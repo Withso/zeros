@@ -45,3 +45,21 @@ it("does not leave maintenance queries scheduled after shutdown", async () => {
   await vi.advanceTimersByTimeAsync(180_000);
   expect(query).toHaveBeenCalledTimes(initial);
 });
+
+it("reads once per idle tick and sweeps only when that read finds work, then reads only deadlines", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const { query, maintenance } = fixture([null, 0, null]), stop = maintenance.start(vi.fn());
+  const statements = () => query.mock.calls.map(([text]) => String(text)).filter(text => !/^(BEGIN|COMMIT|ROLLBACK|SET|RESET|SELECT set_config)/i.test(text.trim()));
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    // At rest: the read before the tick, and nothing else.
+    expect(statements()).toHaveLength(1);
+    expect(statements()[0]).toMatch(/cloud_v2_reassignments WHERE expires_at<=clock_timestamp\(\)\) OR EXISTS\(SELECT 1 FROM cloud_v2_execution_contexts c WHERE c\.state='retired'/);
+    await vi.advanceTimersByTimeAsync(60_000);
+    // Work found: the sweep runs, and the read after it asks only about deadlines.
+    const after = statements().slice(1);
+    expect(after.some(text => text.includes("DELETE FROM cloud_v2_reassignments"))).toBe(true);
+    expect(after.at(-1)).toMatch(/ AS delay\b/);
+    expect(after.at(-1)).not.toMatch(/cloud_v2_reassignments|state='retired'/);
+  } finally { await stop(); }
+});

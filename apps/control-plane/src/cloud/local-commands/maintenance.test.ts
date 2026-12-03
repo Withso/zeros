@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startLocalCommandMaintenance } from "./maintenance.js";
 import type { CloudLocalCommands } from "./requests.js";
 import type { CloudLocalCommandSignals } from "./signals.js";
+import { NOTIFICATION_DUE_AT, type CloudNotifyUser } from "../notify-user/store.js";
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -23,5 +24,21 @@ it("keeps an empty device queue quiet for sixty seconds and still responds to a 
     due = true; notify();
     await vi.advanceTimersByTimeAsync(0);
     expect(requests.sweep).toHaveBeenCalledOnce();
+  } finally { await stop(); }
+});
+
+it("reads the next local command and notification deadline in one statement per idle tick", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  const requests = { nextDue: vi.fn(async () => null), sweep: vi.fn(async () => 0) };
+  const notifications = { nextDue: vi.fn(async () => null), sweep: vi.fn(async () => 0) };
+  const signals = { start: vi.fn(async () => {}), subscribe: () => () => {} };
+  const stop = startLocalCommandMaintenance(requests as unknown as CloudLocalCommands, signals as unknown as CloudLocalCommandSignals,
+    console, notifications as unknown as CloudNotifyUser);
+  try {
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests.nextDue.mock.calls).toEqual([[[NOTIFICATION_DUE_AT]], [[NOTIFICATION_DUE_AT]]]);
+    expect(notifications.nextDue).not.toHaveBeenCalled();
+    expect(requests.sweep).not.toHaveBeenCalled();
+    expect(notifications.sweep).not.toHaveBeenCalled();
   } finally { await stop(); }
 });

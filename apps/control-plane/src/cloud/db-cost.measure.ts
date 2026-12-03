@@ -7,18 +7,23 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { cloudV2SharedBaseName } from "./resource-names.js";
 import { Hono } from "hono";
 import type { AuthedUser } from "../auth.js";
 import { grantTestPro } from "../test-pro.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher, createSecurityEventRoutes } from "../security-events.js";
 import { startWorkerNotifications } from "../worker-notifications.js";
+import { startWorkOSSyncRuntime } from "../workos-sync-runtime.js";
+import type { WorkOSManagementProvider } from "../workos-provider.js";
 
-type Entry = { scenario: string; kind: "tx" | "autocommit" | "stmt"; site: string; sql: string };
+/** `tx` pairs a statement with its own connection's open transaction (statements of concurrent schedulers interleave). */
+type Entry = { scenario: string; kind: "tx" | "autocommit" | "stmt"; site: string; sql: string; tx?: number };
 const entries: Entry[] = [];
 const scope = new AsyncLocalStorage<string>();
 let ambient = "setup";
 const original = pg.Client.prototype.query;
-const inTx = new WeakSet<object>();
+const inTx = new WeakMap<object, number>();
+let transactions = 0;
 const IGNORE = /(\/db\.ts|request-timing|database-timing|db-context|sql-fragment|node_modules|node:|db-cost\.measure)/;
 function site(stack = ""): string {
   const frames = stack.split("\n").slice(1).map(line => line.trim()).filter(line => line.includes("/apps/control-plane/src/") && !IGNORE.test(line));
@@ -32,10 +37,14 @@ function install() {
     const head = sql.trimStart().slice(0, 12).toUpperCase();
     const scenario = scope.getStore() ?? ambient, where = site(new Error().stack);
     if (head.startsWith("BEGIN")) {
-      entries.push({ scenario, kind: "tx", site: where, sql: shape(sql) });
-      if (!/;\s*COMMIT\s*;?\s*$/i.test(sql)) inTx.add(this);
+      const tx = ++transactions;
+      entries.push({ scenario, kind: "tx", site: where, sql: shape(sql), tx });
+      if (!/;\s*COMMIT\s*;?\s*$/i.test(sql)) inTx.set(this, tx);
     } else if (head.startsWith("COMMIT") || head.startsWith("ROLLBACK")) inTx.delete(this);
-    else entries.push({ scenario, kind: inTx.has(this) ? "stmt" : "autocommit", site: where, sql: shape(sql) });
+    else {
+      const tx = inTx.get(this);
+      entries.push({ scenario, kind: tx === undefined ? "autocommit" : "stmt", site: where, sql: shape(sql), ...(tx === undefined ? {} : { tx }) });
+    }
     return (original as (...values: unknown[]) => unknown).apply(this, args);
   } as never;
 }
@@ -70,7 +79,58 @@ function schedulers(scenario: string, windowMs: number) {
     sites.push(`${scheduler}: ${entry.site.split(" <- ")[0]!.replace(/ cloud\/\S+$/, "")}`);
   }
   for (const name of Object.keys(perMinute) as Scheduler[]) perMinute[name] = Math.round(perMinute[name] * 10) / 10;
-  return { perMinute, sites: sites.sort(), probes: sites.filter(line => line.includes("CloudV2SweepProbe.due")).length };
+  return { perMinute, sites: sites.sort(), probes: sites.filter(line => /CloudV2SweepProbe\.(due|read)/.test(line)).length };
+}
+/** Every idle source, by call site or, where the first frames are only the scheduler's, by statement. First match wins. */
+const SOURCES: ReadonlyArray<readonly [string, RegExp, RegExp?]> = [
+  ["sharedBase", /CloudV2SharedBaseSweeper|claimSharedBaseBuild|cleanupSharedBaseBuilders|buildSharedBase/],
+  ["builder", /cloud\/computer\.ts|CloudV2Computer/],
+  ["readyCopies", /ReadyCop/],
+  ["lifecycle", /cloud\/lifecycle\.ts|sweep-probe\.ts/],
+  ["executionMaintenance", /execution\/maintenance\.ts/, /cloud_v2_execution_invalidations|cloud_v2_reassignments|FROM cloud_v2_execution_contexts c WHERE c\.state='retired'/],
+  ["localCommands", /local-commands\/|notify-user\//, /cloud_v2_local_command|cloud_v2_notify_user/],
+  ["recovery", /cloud\/recovery\.ts/],
+  ["securityPublisher", /SecurityEventPublisher|publishPendingSecurityEvents/, /FROM security_events WHERE delivery_sequence IS NULL/],
+  ["workosSync", /workos-|WorkOS/, /workos_|security_notification_outbox|deletion_requests/],
+  ["workerNotifications", /worker-notifications/],
+];
+const sourceOf = (entry: Pick<Entry, "site" | "sql">) =>
+  SOURCES.find(([, where, statement]) => where.test(entry.site) || !!statement?.test(entry.sql))?.[0] ?? "unattributed";
+/** Transactions per minute by idle source, each with its sites and statement shapes. */
+function sources(scenario: string, windowMs: number) {
+  const table: Record<string, { perMinute: number; sites: Record<string, number> }> = {};
+  for (const entry of entries) {
+    if (entry.scenario !== scenario || entry.kind === "stmt") continue;
+    const row = table[sourceOf(entry)] ??= { perMinute: 0, sites: {} };
+    row.perMinute += 60_000 / windowMs;
+    const key = `${entry.site} :: ${entry.kind === "tx" ? "BEGIN" : entry.sql.slice(0, 90)}`;
+    row.sites[key] = (row.sites[key] ?? 0) + 1;
+  }
+  for (const row of Object.values(table)) row.perMinute = Math.round(row.perMinute * 100) / 100;
+  // A transaction's first statement names it where its site does not.
+  for (const [index, entry] of entries.entries()) {
+    if (entry.scenario !== scenario || entry.kind !== "tx" || sourceOf(entry) !== "unattributed") continue;
+    const first = entries.slice(index + 1).find(next => next.kind === "stmt" && next.tx === entry.tx);
+    if (!first) continue;
+    const named = sourceOf(first);
+    if (named === "unattributed") continue;
+    const from = table.unattributed!, to = table[named] ??= { perMinute: 0, sites: {} };
+    from.perMinute = Math.round((from.perMinute - 60_000 / windowMs) * 100) / 100;
+    to.perMinute = Math.round((to.perMinute + 60_000 / windowMs) * 100) / 100;
+    const key = `${entry.site} :: ${first.sql.slice(0, 90)}`;
+    to.sites[key] = (to.sites[key] ?? 0) + 1;
+  }
+  if (table.unattributed && table.unattributed.perMinute <= 0) delete table.unattributed;
+  const total = Math.round(Object.values(table).reduce((sum, row) => sum + row.perMinute, 0) * 100) / 100;
+  return { total, table };
+}
+/** Cluster-side counters for the same window: what pg_stat sees beyond the harness's own count. */
+async function databaseCounters(pool: pg.Pool) {
+  const row = (await pool.query(`SELECT d.xact_commit+d.xact_rollback AS xacts,
+      (SELECT coalesce(sum(autovacuum_count+autoanalyze_count),0) FROM pg_stat_all_tables) AS autovacuum,
+      (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()) AS backends
+    FROM pg_stat_database d WHERE d.datname=current_database()`)).rows[0];
+  return { xacts: Number(row.xacts), autovacuum: Number(row.autovacuum), backends: Number(row.backends) };
 }
 async function commits(pool: pg.Pool) {
   return Number((await pool.query("SELECT xact_commit+xact_rollback AS n FROM pg_stat_database WHERE datname=current_database()")).rows[0].n);
@@ -184,7 +244,7 @@ suite("database cost measurement", () => {
   }, 600_000);
 
   const windowMs = Number(process.env.DB_COST_WINDOW_MS ?? 120_000);
-  const gated: Record<string, ReturnType<typeof schedulers> & { woken: ReturnType<typeof schedulers> }> = {};
+  const gated: Record<string, ReturnType<typeof schedulers> & { woken: ReturnType<typeof schedulers>; sources: ReturnType<typeof sources> }> = {};
   // `probe: false` is today's path: without a probe every timer sweep is full (lifecycle.ts due()).
   for (const running of [false, true]) for (const probe of [false, true]) it(`idle control plane, ${running ? "one running workspace, no client" : "no workspace running"}, probe ${probe ? "on" : "off"}`, async () => {
     const f = await executionFixture(pool, { lifecycle: true, relay: true, teamOwnership: true, readyCopies: true, sharedBase: true });
@@ -193,7 +253,8 @@ suite("database cost measurement", () => {
       if (running) {
         await f.login(f.creator, "codex"); await f.activate();
         expect((await f.hello(`${f.features},message-authority-v1,push-signals-v1`)).status).toBe(200);
-        await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
+        // Its lease is current: the fake Boat refuses a renewal, which the lease scan would retry every minute.
+        await pool.query("UPDATE cloud_v2_workspaces SET state='running', lease_renewed_at=now() WHERE id=$1", [f.workspace.id]);
       } else await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',boat_sandbox_id=NULL WHERE id=$1", [f.workspace.id]);
       // A settled organization: its base is live. Without one the builder queues a base each minute that the fake
       // Boat fails, and each build change notifies the lifecycle into a full sweep: busy, not idle.
@@ -203,27 +264,44 @@ suite("database cost measurement", () => {
         VALUES ($1, $2, 1, '{}', 'succeeded', 'manual', $3, true, '[]', 3, 'cv2-measure-base', now(), now())`, [base, f.organizationId, f.creator.id]);
       await pool.query(`INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name) VALUES ($1, $2, 'cv2-measure-base')
         ON CONFLICT (org_id) DO UPDATE SET active_build_id=excluded.active_build_id, snapshot_name=excluded.snapshot_name`, [f.organizationId, base]);
+      // And this runtime's shared base is ready. Without it the builder claims one each minute that the fake Boat refuses,
+      // leaving a builder create to resolve: due work at every sweep, with the probe on or off.
+      await pool.query(`INSERT INTO cloud_v2_shared_bases (name, channel, runtime_sha256, rebuild, state, build_id, heartbeat_at, ready_at, finished_at)
+        VALUES ($1, 'alpha', $2, 0, 'ready', $3, now(), now(), now())`, [cloudV2SharedBaseName("alpha", "b".repeat(64)), "b".repeat(64), randomUUID()]);
       const name = `${running ? "idle.running-workspace" : "idle.nothing-running"}${probe ? "" : ".probe-off"}`;
       if (!probe) (f.cp.lifecycle as unknown as { deps: { sweepProbe?: unknown } }).deps.sweepProbe = undefined;
       ambient = `${name}.warmup`;
       stops.push(f.cp.lifecycle!.start(), f.cp.startLocalCommands(), f.cp.startAuthority());
       const publisher = new SecurityEventPublisher(pool, console);
       stops.push(publisher.start(), startWorkerNotifications(pool, { security: () => {}, workos: () => {} }));
+      // WorkOS sync as index.ts starts it, against a provider whose Events API is empty.
+      const workos = startWorkOSSyncRuntime({ pool, provider: { listEvents: async () => ({ data: [], after: null }) } as unknown as WorkOSManagementProvider,
+        email: { apiKey: null, from: null }, logger: { info: () => {}, warn: () => {}, error: () => {} } });
+      stops.push(() => workos.stop());
       await delay(15_000);
+      // pg_stat_database is flushed by each backend at most once a second: settle before and after reading it.
+      await delay(1_500);
+      const counters = await databaseCounters(observer);
       const before = await commits(observer);
       ambient = name;
+      const window = { start: new Date().toISOString(), end: "" };
       await delay(windowMs);
+      window.end = new Date().toISOString();
       ambient = `${name}.after`;
       // No worker pulls in this window, so the pull-driven authority barrier never scans.
       const barrier = entries.filter(entry => entry.scenario === name && entry.kind !== "stmt" && entry.site.includes("AuthorityBarrier")).length;
-      results[name] = { windowMs, ...summary(name), barrier, pgStatDelta: await commits(observer) - before - 1 };
+      await delay(1_500);
+      const after = await databaseCounters(observer);
+      results[name] = { windowMs, ...summary(name), barrier, pgStatDelta: await commits(observer) - before - 1,
+        sources: sources(name, windowMs), window,
+        cluster: { xacts: after.xacts - counters.xacts - 2, autovacuum: after.autovacuum - counters.autovacuum, backends: after.backends } };
       expect(barrier).toBe(0);
       // A sweep woken by a lifecycle notice is never gated: the same statements as today's.
       ambient = `${name}.woken`;
       f.cp.lifecycle!.wake();
       await delay(10_000);
       ambient = `${name}.end`;
-      gated[name] = { ...schedulers(name, windowMs), woken: schedulers(`${name}.woken`, 60_000) };
+      gated[name] = { ...schedulers(name, windowMs), woken: schedulers(`${name}.woken`, 60_000), sources: sources(name, windowMs) };
       results[`${name}.schedulers`] = gated[name];
     } finally {
       for (const stop of stops) await stop();
@@ -239,10 +317,29 @@ suite("database cost measurement", () => {
       expect(on.probes).toBeGreaterThanOrEqual(Math.floor(windowMs / 60_000) - 1);
       expect(on.probes).toBeLessThanOrEqual(Math.ceil(windowMs / 60_000) + 1);
       expect(on.woken.probes).toBe(0);
-      expect(on.woken.sites).toEqual(off.woken.sites);
+      // Except the shared base resolver's one-minute cache: with the probe off the minute's base sweep keeps it warm, with
+      // it on the woken claim refreshes it.
+      const resolver = (sites: string[]) => sites.filter(site => site !== "computers: sharedBaseState");
+      expect(resolver(on.woken.sites)).toEqual(resolver(off.woken.sites));
       expect(on.perMinute.readyCopies).toBe(0);
       expect(on.perMinute.computers).toBeLessThan(off.perMinute.computers);
       expect(on.perMinute.lifecycle).toBeLessThan(off.perMinute.lifecycle);
+      // At rest (T3f): the base sweep and the shared base's claim and re-point join the probe.
+      const rest = (source: string) => on.sources.table[source]?.perMinute ?? 0;
+      expect(rest("builder"), `${name} builder`).toBe(0);
+      expect(rest("sharedBase"), `${name} shared base`).toBe(0);
+      // At most one statement per 60 s tick (a window holds up to one tick more than its minutes).
+      const tick = (Math.ceil(windowMs / 60_000) + 1) * 60_000 / windowMs;
+      // Execution maintenance reads once in front and sweeps only what that read found (a running workspace has work).
+      if (name === "idle.nothing-running") expect(rest("executionMaintenance"), `${name} execution maintenance`).toBeLessThanOrEqual(tick);
+      // Local commands read both deadlines in one statement.
+      expect(rest("localCommands"), `${name} local commands`).toBeLessThanOrEqual(tick);
+      // The lifecycle's probe carries its next deadline; recovery keeps its own read.
+      expect(rest("lifecycle"), `${name} lifecycle`).toBeLessThanOrEqual(tick);
+      expect(rest("recovery"), `${name} recovery`).toBeLessThanOrEqual(tick);
+      const floor = ["builder", "sharedBase", "readyCopies", "lifecycle", "localCommands", "recovery", "executionMaintenance"]
+        .reduce((sum, source) => sum + rest(source), 0);
+      if (name === "idle.nothing-running") expect(floor, `${name} floor`).toBeLessThanOrEqual(4 * tick);
     }
   });
 });
