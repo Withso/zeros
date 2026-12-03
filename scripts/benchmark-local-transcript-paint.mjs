@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { assertNoLinkedProfileEntries } from "./transcript-profile-guard.mjs";
 import { _electron as electron } from "@playwright/test";
 
 export const TRANSCRIPT_MARKS = {
@@ -48,7 +49,7 @@ export function parseBenchmarkOptions(argv) {
   }
   if (options.help) return options;
   if (!options.executable || !options.dataDir || !options.expectedChatId || !options.expectedWorkspaceId || !options.sourceRevision || !options.buildLabel) {
-    throw new Error("Usage: node scripts/benchmark-local-transcript-paint.mjs --executable <Electron app binary> --data-dir <existing isolated profile> --expected-chat-id <opaque chat id> --expected-workspace-id <opaque workspace id> --source-revision <sha> --build-label <label> [--runs 5] [--switch-chat-id <id>] [--switch-workspace-id <id>]");
+    throw new Error("Usage: node scripts/benchmark-local-transcript-paint.mjs --executable <Electron app binary> --data-dir <existing isolated data root> --expected-chat-id <opaque chat id> --expected-workspace-id <opaque workspace id> --source-revision <sha> --build-label <label> [--runs 5] [--switch-chat-id <id>] [--switch-workspace-id <id>]");
   }
   if (!Number.isInteger(options.runs) || options.runs < MINIMUM_RUNS) {
     throw new Error(`--runs must be an integer of at least ${MINIMUM_RUNS}`);
@@ -135,6 +136,7 @@ export function summarizeSwitchSamples(samples) {
 async function verifyInputs(options) {
   const executable = path.resolve(options.executable);
   const dataDir = path.resolve(options.dataDir);
+  assertNoLinkedProfileEntries(dataDir);
   const [executableStat, profileStat] = await Promise.all([stat(executable), stat(dataDir)]);
   if (!executableStat.isFile() || !profileStat.isDirectory()) {
     throw new Error("The executable must be a file and --data-dir must be an existing directory");
@@ -156,6 +158,22 @@ function markFor(entries, name, chatId) {
 
 function elapsed(end, start) {
   return end === null || start === null ? null : end - start;
+}
+
+function summarizePaintProbeOverhead(scanDetails) {
+  if (scanDetails.length === 0) return null;
+  const scanMs = scanDetails.reduce((total, detail) => total + (Number(detail.scanMs) || 0), 0);
+  return {
+    events: scanDetails.length,
+    retiredObservers: scanDetails.filter((item) => item.observerRetired === true).length,
+    completedWitnesses: scanDetails.filter((item) => item.completed === true).length,
+    scans: scanDetails.reduce((total, item) => total + (Number(item.scanCount) || 0), 0),
+    rowsScanned: scanDetails.reduce((total, item) => total + (Number(item.rowsScanned) || 0), 0),
+    scanMs,
+    observerCallbacks: scanDetails.reduce((total, item) => total + (Number(item.observerCallbacks) || 0), 0),
+    scheduleCalls: scanDetails.reduce((total, item) => total + (Number(item.scheduleCalls) || 0), 0),
+    observerEvents: scanDetails,
+  };
 }
 
 export function commonStartIntervalIntersectionMs(firstEnd, secondEnd, start) {
@@ -204,7 +222,18 @@ async function readMainTimeline(application) {
   }));
 }
 
-export function deriveRun(launchRequestEpochMs, renderer, main, switchSamples, expectedChatId) {
+export function snapshotStartupTimelines(renderer, main, startupWitnessObserved) {
+  const copyEntry = (entry) => entry.detail && typeof entry.detail === "object"
+    ? { ...entry, detail: { ...entry.detail } }
+    : { ...entry };
+  return {
+    renderer: { ...renderer, entries: renderer.entries.map(copyEntry) },
+    main: { ...main, entries: main.entries.map(copyEntry) },
+    startupWitnessObserved,
+  };
+}
+
+export function deriveRun(launchRequestEpochMs, renderer, main, switchSamples, expectedChatId, startupWitnessObserved = true) {
   const sequence = renderer.sequence;
   const rendererBoot = markFor(renderer.entries, TRANSCRIPT_MARKS.rendererBoot);
   const cachePaint = markFor(renderer.entries, TRANSCRIPT_MARKS.cachePaint, expectedChatId);
@@ -230,8 +259,9 @@ export function deriveRun(launchRequestEpochMs, renderer, main, switchSamples, e
   const scanDetails = renderer.entries
     .filter((entry) => entry.name === TRANSCRIPT_MARKS.paintProbeOverhead)
     .map((entry) => entry.detail ?? {});
-  const scanMs = scanDetails.reduce((total, detail) => total + (Number(detail.scanMs) || 0), 0);
-  const expectedChatScanDetails = scanDetails.filter((detail) => detail.chatId === expectedChatId);
+  const expectedChatScanDetails = scanDetails.filter((detail) =>
+    detail.chatId === expectedChatId && detail.switchSequence == null,
+  );
   const expectedChatScanMs = expectedChatScanDetails.reduce((total, detail) => total + (Number(detail.scanMs) || 0), 0);
   const rendererMeasure = renderer.entries.find((entry) =>
     entry.name === TRANSCRIPT_MARKS.rendererToAuthoritativePaint && entry.entryType === "measure" &&
@@ -263,24 +293,17 @@ export function deriveRun(launchRequestEpochMs, renderer, main, switchSamples, e
     rendererCacheBridgeIntervalIntersectionMs: commonStartIntervalIntersectionMs(t.cachePaint, t.bridgeReady, t.rendererBoot),
     paintProbeScanMs: expectedChatScanDetails.length ? expectedChatScanMs : null,
   };
-  const overhead = scanDetails.length ? {
-    events: scanDetails.length,
-    retiredObservers: scanDetails.filter((item) => item.observerRetired === true).length,
-    completedWitnesses: scanDetails.filter((item) => item.completed === true).length,
-    scans: scanDetails.reduce((total, item) => total + (Number(item.scanCount) || 0), 0),
-    rowsScanned: scanDetails.reduce((total, item) => total + (Number(item.rowsScanned) || 0), 0),
-    scanMs,
-    observerCallbacks: scanDetails.reduce((total, item) => total + (Number(item.observerCallbacks) || 0), 0),
-    scheduleCalls: scanDetails.reduce((total, item) => total + (Number(item.scheduleCalls) || 0), 0),
-    observerEvents: scanDetails,
-  } : null;
+  const reportedMetrics = startupWitnessObserved
+    ? metrics
+    : Object.fromEntries(Object.keys(metrics).map((name) => [name, null]));
+  const overhead = summarizePaintProbeOverhead(scanDetails);
   return {
-    metrics,
+    metrics: reportedMetrics,
     timestampsEpochMs: t,
     rendererTimeOriginEpochMs: renderer.timeOrigin,
     mainTimeOriginEpochMs: main.timeOrigin,
     rendererRunSequence: sequence,
-    firstVisiblePaintSource: firstVisiblePaint?.detail?.source ?? null,
+    firstVisiblePaintSource: startupWitnessObserved ? firstVisiblePaint?.detail?.source ?? null : null,
     witness: "dom-frame-after-two-raf-not-compositor-or-optical",
     paintProbeOverhead: overhead,
     switchSamples,
@@ -288,7 +311,7 @@ export function deriveRun(launchRequestEpochMs, renderer, main, switchSamples, e
   };
 }
 
-async function measureSwitch(page, target, timeoutMs) {
+export async function measureSwitch(page, target, timeoutMs) {
   const selector = target.kind === "chat"
     ? `[data-chat-tab="true"][data-chat-id="${target.id}"]`
     : `[data-workspace-tab="true"][data-workspace-id="${target.id}"]`;
@@ -347,31 +370,66 @@ async function measureSwitch(page, target, timeoutMs) {
   }, { name: TRANSCRIPT_MARKS.switchDestinationFrame, sequence: click.sequence, target, clickEpochMs: click.epochMs });
 }
 
-export async function restoreExpectedLocation(page, options, switchTo = measureSwitch) {
-  const expectedWorkspace = page.locator(
-    `[data-workspace-tab="true"][data-workspace-id="${options.expectedWorkspaceId}"]`,
-  ).first();
-  if (await expectedWorkspace.count() === 0) {
-    throw new Error("Expected workspace tab is unavailable; cannot restore the cold-run starting profile state");
+async function readNavigationState(page, timeoutMs) {
+  try {
+    await page.waitForFunction(() => typeof window.__ZEROS_TRANSCRIPT_BENCHMARK_NAVIGATION__ === "function",
+      null, { timeout: timeoutMs });
+  } catch {
+    throw new Error("Benchmark navigation state is unavailable from the renderer store");
   }
-  if (await expectedWorkspace.getAttribute("data-active") !== "true") {
-    const result = await switchTo(page, { kind: "workspace", id: options.expectedWorkspaceId }, options.timeoutMs);
-    if (result.status !== "observed") {
-      throw new Error(`Could not restore expected workspace after switch: ${result.status}`);
-    }
+  const state = await page.evaluate(() => window.__ZEROS_TRANSCRIPT_BENCHMARK_NAVIGATION__());
+  if (!state || (state.workspaceId !== null && typeof state.workspaceId !== "string") ||
+      (state.chatId !== null && typeof state.chatId !== "string")) {
+    throw new Error("Benchmark navigation state is invalid");
   }
+  return state;
+}
 
-  const expectedChat = page.locator(
-    `[data-chat-tab="true"][data-chat-id="${options.expectedChatId}"]`,
-  ).first();
-  if (await expectedChat.count() === 0) {
-    throw new Error("Expected chat tab is unavailable; cannot restore the cold-run starting profile state");
+async function restoreTabByStoreState(page, selector, label, expected, verifyChat, timeoutMs) {
+  const current = await readNavigationState(page, timeoutMs);
+  if (current.workspaceId === expected.workspaceId && (!verifyChat || current.chatId === expected.chatId)) return;
+  const tab = page.locator(selector).first();
+  if (await tab.count() === 0) {
+    throw new Error(`Expected ${label} tab is unavailable; cannot restore the cold-run starting profile state`);
   }
-  if (await expectedChat.getAttribute("data-active") !== "true") {
-    const result = await switchTo(page, { kind: "chat", id: options.expectedChatId }, options.timeoutMs);
-    if (result.status !== "observed") {
-      throw new Error(`Could not restore expected chat after switch: ${result.status}`);
-    }
+  await tab.click({ timeout: timeoutMs });
+  try {
+    await page.waitForFunction(
+      ({ workspaceId, chatId, verifyChat }) => {
+        const read = window.__ZEROS_TRANSCRIPT_BENCHMARK_NAVIGATION__;
+        if (typeof read !== "function") return false;
+        const state = read();
+        return state.workspaceId === workspaceId && (!verifyChat || state.chatId === chatId);
+      },
+      { workspaceId: expected.workspaceId, chatId: expected.chatId, verifyChat },
+      { timeout: timeoutMs },
+    );
+  } catch {
+    throw new Error(`Could not verify expected ${label} selection from renderer store after restore click`);
+  }
+}
+
+export async function restoreExpectedLocation(page, options) {
+  const expected = { workspaceId: options.expectedWorkspaceId, chatId: options.expectedChatId };
+  await restoreTabByStoreState(
+    page,
+    `[data-workspace-tab="true"][data-workspace-id="${options.expectedWorkspaceId}"]`,
+    "workspace",
+    expected,
+    false,
+    options.timeoutMs,
+  );
+  await restoreTabByStoreState(
+    page,
+    `[data-chat-tab="true"][data-chat-id="${options.expectedChatId}"]`,
+    "chat",
+    expected,
+    true,
+    options.timeoutMs,
+  );
+  const restored = await readNavigationState(page, options.timeoutMs);
+  if (restored.workspaceId !== expected.workspaceId || restored.chatId !== expected.chatId) {
+    throw new Error("Renderer store did not return to the expected workspace and chat");
   }
 }
 
@@ -403,16 +461,38 @@ async function measureRun(options, inputs) {
     const observedToPaintMs = authoritativePaintObserved
       ? Number(process.hrtime.bigint() - monotonicStart) / 1e6
       : null;
+    const [rendererAtStartup, mainAtStartup] = await Promise.all([
+      readRendererTimeline(page, options.expectedChatId),
+      readMainTimeline(application),
+    ]);
+    const startupProbeEventCount = rendererAtStartup.entries.filter(
+      (entry) => entry.name === TRANSCRIPT_MARKS.paintProbeOverhead,
+    ).length;
+    const startupSnapshot = snapshotStartupTimelines(
+      rendererAtStartup,
+      mainAtStartup,
+      authoritativePaintObserved,
+    );
+    const { renderer, main } = startupSnapshot;
     const switchSamples = [];
     for (const target of options.switchTargets) {
       switchSamples.push(await measureSwitch(page, target, options.timeoutMs));
     }
+    const rendererAfterSwitches = await readRendererTimeline(page, options.expectedChatId);
+    const switchProbeDetails = rendererAfterSwitches.entries
+      .filter((entry) => entry.name === TRANSCRIPT_MARKS.paintProbeOverhead)
+      .slice(startupProbeEventCount)
+      .map((entry) => entry.detail ?? {});
     await restoreExpectedLocation(page, options);
-    const [renderer, main] = await Promise.all([
-      readRendererTimeline(page, options.expectedChatId),
-      readMainTimeline(application),
-    ]);
-    const result = deriveRun(launchRequestEpochMs, renderer, main, switchSamples, options.expectedChatId);
+    const result = deriveRun(
+      launchRequestEpochMs,
+      renderer,
+      main,
+      switchSamples,
+      options.expectedChatId,
+      startupSnapshot.startupWitnessObserved,
+    );
+    result.switchPaintProbeOverhead = summarizePaintProbeOverhead(switchProbeDetails);
     result.metrics.hostObservedLaunchToAuthoritativePaintMs = observedToPaintMs;
     result.authoritativePaintObserved = authoritativePaintObserved;
     result.hostTimeOriginEpochMs = performance.timeOrigin;
@@ -425,7 +505,8 @@ async function measureRun(options, inputs) {
 async function main() {
   const options = parseBenchmarkOptions(process.argv.slice(2));
   if (options.help) {
-    console.log("Pass a persistent, isolated, already-seeded Local profile. Each process restart preserves the supplied data directory.");
+    console.log("Pass a persistent, isolated, already-seeded Local data root. Each process restart preserves the supplied directory.");
+    console.log("Copy userData and the full active sessionData profile under <data-root>/electron as documented in scripts/benchmark-local-transcript-paint.md.");
     return;
   }
   const inputs = await verifyInputs(options);
