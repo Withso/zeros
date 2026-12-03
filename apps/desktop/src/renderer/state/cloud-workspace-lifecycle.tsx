@@ -70,7 +70,8 @@ function ActiveCloudWorkspaceLifecycle() {
     // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
     const stopAccountStream = startAccountStream({ listen: nativeListen,
       follow: workspaces => nativeInvoke("cloud_account_stream_follow", { workspaces }),
-      state: () => nativeInvoke<AccountStreamState>("cloud_account_stream_state", {}) });
+      state: () => nativeInvoke<AccountStreamState>("cloud_account_stream_state", {}),
+      behind: (target, chatId) => nativeInvoke<boolean>("cloud_account_stream_behind", { ...target, chatId }) });
     const pruneChats = (confirmedRemovals: readonly string[] = []) => {
       const state = useWorkspaceStore.getState();
       const removed = new Set(confirmedRemovals);

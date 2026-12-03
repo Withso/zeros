@@ -888,7 +888,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     chats.set(scoped, Math.max(chats.get(scoped) ?? 0, revision));
     while (chats.size > 1024) chats.delete(chats.keys().next().value!);
     this.streamRevisions.set(key, chats);
-    this.invalidateHistory(target, { kinds: ["messages"], chatIds: [scoped] });
+    // While the relay is up its own notices drive the live window; only the mirror copy, read when it drops, goes stale.
+    // Worker and mirror revisions are never compared.
+    const peer = this.peers.get(key), relayed = !!peer && !peer.retired && peer.client.status === "connected";
+    this.invalidateHistory(target, { kinds: ["messages"], chatIds: [scoped], ...(relayed ? { mirrorOnly: true } : {}) });
   }
   retainStreamRevisions(keep: (target: CloudWorkspaceTarget) => boolean): void {
     for (const key of [...this.streamRevisions.keys()]) {
@@ -900,13 +903,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   /** Drops cached history reads of a workspace. A worker notice names what changed (`kinds`, and `chatIds` for
    * transcripts): only reads that depend on it go, so another chat's transcript, older pages of other chats and a
    * notice about agents or code review leave them alone. Without a scope, every read goes. */
-  private invalidateHistory(target: CloudWorkspaceTarget, scope?: { kinds: readonly string[]; chatIds?: readonly string[] }): void {
+  private invalidateHistory(target: CloudWorkspaceTarget, scope?: { kinds: readonly string[]; chatIds?: readonly string[]; mirrorOnly?: boolean }): void {
     const prefix = `${cloudWorkspaceKey(target)}\0`;
     const list = !scope || scope.kinds.includes("chats") || scope.kinds.includes("workspaces");
     const messages = !scope || scope.kinds.includes("messages");
     const chats = scope?.chatIds ? new Set(scope.chatIds) : undefined;
     for (const key of this.history.keys()) {
-      if (!key.startsWith(prefix)) continue;
+      if (!key.startsWith(prefix) || scope?.mirrorOnly && key.includes("\0runtime:")) continue;
       const [, , op, params] = key.split("\0");
       const affected = op === "chats.list" ? list
         // A search can match any chat; a window belongs to one.

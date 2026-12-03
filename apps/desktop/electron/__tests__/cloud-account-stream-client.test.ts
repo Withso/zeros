@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
-import { accountStreamProves, type AccountStreamNotice, type AccountStreamState } from "../../shared/cloud-account-stream";
+import { ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
+import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamNotice, type AccountStreamState } from "../../shared/cloud-account-stream";
 
 const ORG = "99999999-9999-4999-8999-999999999999";
 const ws = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`;
@@ -10,9 +10,10 @@ const W1 = ws(1), W2 = ws(2), W3 = ws(3);
 class FakeSocket extends EventEmitter implements AccountStreamSocket {
   readyState = 0;
   sent: Array<Record<string, unknown>> = [];
+  sentTimes: number[] = [];
   closed?: number; terminated = false;
-  constructor(readonly url: string, readonly token: string) { super(); }
-  send(data: string): void { this.sent.push(JSON.parse(data)); }
+  constructor(readonly url: string, readonly token: string, private readonly clock: () => number = () => 0) { super(); }
+  send(data: string): void { this.sent.push(JSON.parse(data)); this.sentTimes.push(this.clock()); }
   close(code = 1000): void { this.closed = code; this.readyState = 3; }
   terminate(): void { this.terminated = true; this.readyState = 3; }
   accept(): void { this.readyState = 1; this.emit("open"); }
@@ -28,7 +29,7 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
   const tokens: Array<string | undefined> = [];
   let issued = 0;
   const client = new AccountStreamClient({
-    dial: (url, token) => { const socket = new FakeSocket(url, token); sockets.push(socket); return socket; },
+    dial: (url, token) => { const socket = new FakeSocket(url, token, () => now); sockets.push(socket); return socket; },
     token: options.token ?? (async rejected => { tokens.push(rejected); return `token-${++issued}`; }),
     stored: target => options.stored?.(target.chatId, target.workspaceId) ?? null,
     state: state => states.push(state), notice: notice => notices.push(notice), log: line => logs.push(line),
@@ -47,13 +48,15 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
     now = end; await flush();
   };
   const socket = () => sockets.at(-1)!;
-  const state = () => states.at(-1) ?? { open: false, live: false, answered: [], proven: {} };
+  const state = (): AccountStreamState => states.at(-1) ?? { open: false, live: false, answered: [], proven: {}, generation: 0 };
   /** Opens a socket and answers every subscribe with the given chats per workspace. */
-  const connect = async (chats: Record<string, Array<{ chatId: string; revision: number; queueRevision: number | null }> | null> = {}) => {
+  const connect = async (chats: Record<string, Array<{ chatId: string; revision: number; queueRevision: number | null }> | null> = {},
+    grants: Record<string, { history: boolean; receipts: boolean }> = {}) => {
     await flush(); socket().accept();
     socket().frame({ type: "ready", state: "live", limits: {} });
     for (const request of socket().subscribes())
-      socket().frame({ type: "subscribed", id: request.id, workspaces: request.workspaces.map(workspaceId => ({ workspaceId, chats: chats[workspaceId] ?? [] })), refused: [], more: false });
+      socket().frame({ type: "subscribed", id: request.id, workspaces: request.workspaces.map(workspaceId => ({ workspaceId,
+        ...(grants[workspaceId] ?? { history: true, receipts: true }), chats: workspaceId in chats ? chats[workspaceId] : [] })), refused: [], more: false });
   };
   return { client, sockets, states, notices, logs, tokens, advance, flush, socket, state, connect, timersPending: () => timers.size };
 }
@@ -73,39 +76,56 @@ describe("account stream client in main", () => {
     expect(h.socket().subscribes().flatMap(request => request.workspaces)).toHaveLength(300);
   });
 
-  describe("proves a chat's receipts only while open, live and named with a queue revision by the last answer", () => {
-    const proves = (h: ReturnType<typeof harness>, workspaceId: string, chatId: string) => accountStreamProves(h.state(), workspaceId, chatId);
+  describe("proves a workspace by the grants of its last complete answer, only while open and live", () => {
+    // The queue revision a chat's receipt polls may rely on, or undefined where they may not.
+    const queue = (h: ReturnType<typeof harness>, workspaceId: string, chatId: string) => accountStreamQueueRevision(h.state(), workspaceId, chatId);
+    const history = (h: ReturnType<typeof harness>, workspaceId: string) => accountStreamProvesHistory(h.state(), workspaceId);
+    const all = { history: true, receipts: true };
+    const subscribed = (h: ReturnType<typeof harness>, id: string, workspaces: unknown[], more = false, refused: string[] = []) =>
+      h.socket().frame({ type: "subscribed", id, workspaces, refused, more });
     const setup = async () => {
       const h = harness();
       h.client.follow([W1, W2, W3].map(workspaceId => ({ organizationId: ORG, workspaceId })));
       h.client.start("wss://api.example.test/s");
-      await h.connect({ [W1]: [{ chatId: "a", revision: 1, queueRevision: 4 }, { chatId: "b", revision: 1, queueRevision: null }], [W2]: null });
+      await h.connect({ [W1]: [{ chatId: "a", revision: 1, queueRevision: 4 }], [W2]: null, [W3]: [] });
       return h;
     };
-    it("a named queue revision proves; chats: null and a null queue revision do not", async () => {
+    it("a chat created after the baseline, and the first chat of an empty workspace, are proven at once; chats: null proves nothing", async () => {
       const h = await setup();
-      expect(proves(h, W1, "a")).toBe(true);
-      expect(proves(h, W1, "b")).toBe(false);
-      expect(proves(h, W2, "a")).toBe(false);
-      expect(proves(h, W1, "new-chat")).toBe(false);
+      expect(queue(h, W1, "a")).toBe(4);
+      expect(queue(h, W1, "created-later")).toBe(0);
+      expect(queue(h, W3, "first")).toBe(0);
+      expect(history(h, W1) && history(h, W3)).toBe(true);
+      expect(queue(h, W2, "a")).toBeUndefined();
+      expect(history(h, W2)).toBe(false);
+    });
+    it("receipts: false keeps the receipt polls; history: false keeps the stored-progress clock", async () => {
+      const h = harness();
+      h.client.follow([W1, W2].map(workspaceId => ({ organizationId: ORG, workspaceId })));
+      h.client.start("wss://api.example.test/s");
+      await h.connect({ [W1]: [{ chatId: "a", revision: 1, queueRevision: null }] }, { [W1]: { history: true, receipts: false }, [W2]: { history: false, receipts: true } });
+      expect(queue(h, W1, "a")).toBeUndefined();
+      expect(history(h, W1)).toBe(true);
+      expect(queue(h, W2, "a")).toBe(0);
+      expect(history(h, W2)).toBe(false);
     });
     it("paused proves nothing at once; live returns it", async () => {
       const h = await setup();
       h.socket().frame({ type: "state", state: "paused" });
-      expect(proves(h, W1, "a")).toBe(false);
+      expect([queue(h, W1, "a"), history(h, W1)]).toEqual([undefined, false]);
       h.socket().frame({ type: "state", state: "live" });
-      expect(proves(h, W1, "a")).toBe(true);
+      expect([queue(h, W1, "a"), history(h, W1)]).toEqual([4, true]);
     });
-    it("resync proves nothing until the new baseline answers", async () => {
+    it("resync proves nothing until the new baseline answers, and the new answer's grants replace the old", async () => {
       const h = await setup();
       const before = h.socket().subscribes().length;
       h.socket().frame({ type: "state", state: "resync" });
-      expect(proves(h, W1, "a")).toBe(false);
+      expect([queue(h, W1, "a"), history(h, W1)]).toEqual([undefined, false]);
       const again = h.socket().subscribes().slice(before);
       expect(again.flatMap(request => request.workspaces).sort()).toEqual([W1, W2, W3].sort());
-      for (const request of again) h.socket().frame({ type: "subscribed", id: request.id,
-        workspaces: request.workspaces.map(workspaceId => ({ workspaceId, chats: workspaceId === W1 ? [{ chatId: "a", revision: 1, queueRevision: 4 }] : [] })), refused: [], more: false });
-      expect(proves(h, W1, "a")).toBe(true);
+      for (const request of again) subscribed(h, request.id, request.workspaces.map(workspaceId => ({ workspaceId,
+        ...(workspaceId === W1 ? { history: true, receipts: false } : all), chats: [] })));
+      expect([queue(h, W1, "a"), history(h, W1), queue(h, W3, "a")]).toEqual([undefined, true, 0]);
     });
     it("removed and refused prove nothing and are not asked again until the follow set changes", async () => {
       const h = harness();
@@ -114,10 +134,11 @@ describe("account stream client in main", () => {
       await h.flush(); h.socket().accept();
       h.socket().frame({ type: "ready", state: "live", limits: {} });
       const [request] = h.socket().subscribes();
-      h.socket().frame({ type: "subscribed", id: request!.id, workspaces: [{ workspaceId: W1, chats: [{ chatId: "a", revision: 1, queueRevision: 1 }] }], refused: [W2], more: false });
-      expect(proves(h, W1, "a")).toBe(true);
+      subscribed(h, request!.id, [{ workspaceId: W1, ...all, chats: [{ chatId: "a", revision: 1, queueRevision: 1 }] }], false, [W2]);
+      expect(queue(h, W1, "a")).toBe(1);
+      expect(queue(h, W2, "a")).toBeUndefined();
       h.socket().frame({ type: "removed", workspaceId: W1 });
-      expect(proves(h, W1, "a")).toBe(false);
+      expect([queue(h, W1, "a"), history(h, W1)]).toEqual([undefined, false]);
       h.client.follow([W1, W2].map(workspaceId => ({ organizationId: ORG, workspaceId })));
       await h.advance(5_000);
       expect(h.socket().subscribes()).toHaveLength(1);
@@ -128,7 +149,7 @@ describe("account stream client in main", () => {
     it("a closed socket proves nothing at once", async () => {
       const h = await setup();
       h.socket().end(1006);
-      expect(h.state()).toEqual({ open: false, live: false, answered: [], proven: {} });
+      expect(h.state()).toMatchObject({ open: false, live: false, answered: [], proven: {} });
     });
     it("the proof waits for the final page of a paged answer", async () => {
       const h = harness();
@@ -137,10 +158,10 @@ describe("account stream client in main", () => {
       await h.flush(); h.socket().accept();
       h.socket().frame({ type: "ready", state: "live", limits: {} });
       const [request] = h.socket().subscribes();
-      h.socket().frame({ type: "subscribed", id: request!.id, workspaces: [{ workspaceId: W1, chats: [{ chatId: "a", revision: 1, queueRevision: 1 }] }], refused: [], more: true });
-      expect(proves(h, W1, "a")).toBe(false);
-      h.socket().frame({ type: "subscribed", id: request!.id, workspaces: [{ workspaceId: W1, chats: [{ chatId: "b", revision: 1, queueRevision: 2 }] }], refused: [], more: false });
-      expect(proves(h, W1, "a") && proves(h, W1, "b")).toBe(true);
+      subscribed(h, request!.id, [{ workspaceId: W1, ...all, chats: [{ chatId: "a", revision: 1, queueRevision: 1 }] }], true);
+      expect([queue(h, W1, "a"), queue(h, W1, "new")]).toEqual([undefined, undefined]);
+      subscribed(h, request!.id, [{ workspaceId: W1, ...all, chats: [{ chatId: "b", revision: 1, queueRevision: 2 }] }]);
+      expect([queue(h, W1, "a"), queue(h, W1, "b"), queue(h, W1, "new")]).toEqual([1, 2, 0]);
     });
   });
 
@@ -228,7 +249,7 @@ describe("account stream client in main", () => {
       { chatId: "c", revision: 9, queueRevision: 9 }, { chatId: "d", revision: 3, queueRevision: 0 }] });
     // The baseline: d is behind; a and b are current; c was never stored here, so it waits until opened.
     expect(h.notices).toEqual([{ kind: "messages", organizationId: ORG, workspaceId: W1, chatId: "d", revision: 3 }]);
-    expect(h.state().proven).toEqual({ [W1]: { a: 4, c: 9, d: 0 } });
+    expect(h.state().proven).toEqual({ [W1]: { history: true, receipts: true, queues: { a: 4, c: 9, d: 0 } } });
     h.notices.length = 0;
     h.socket().frame({ type: "messages", workspaceId: W1, chatId: "a", revision: 5 });
     h.socket().frame({ type: "messages", workspaceId: W1, chatId: "b", revision: 2 });
@@ -244,6 +265,55 @@ describe("account stream client in main", () => {
     await h.advance(60_000);
     expect(h.notices).toHaveLength(3);
     expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 reads_caused=2 reads_avoided=2");
+  });
+
+  it("keeps every request within the server's per-minute budget: fifteen replacements 3 s apart, and a resync on top", async () => {
+    const h = harness();
+    h.client.follow([{ organizationId: ORG, workspaceId: ws(0) }]);
+    h.client.start("wss://api.example.test/s");
+    await h.connect();
+    const socket = h.socket();
+    for (let index = 1; index <= 15; index++) {
+      h.client.follow([{ organizationId: ORG, workspaceId: ws(index) }]);
+      await h.advance(3_000);
+      socket.emit("ping");
+      if (index === 8) socket.frame({ type: "state", state: "resync" });
+    }
+    for (let index = 0; index < 4; index++) { await h.advance(30_000); socket.emit("ping"); }
+    expect(h.sockets).toHaveLength(1);
+    const times = socket.sentTimes;
+    for (const at of times) expect(times.filter(other => other > at - 60_000 && other <= at).length).toBeLessThanOrEqual(ACCOUNT_STREAM_REQUESTS_PER_MINUTE);
+    expect(ACCOUNT_STREAM_REQUESTS_PER_MINUTE).toBeLessThan(30);
+    // Held requests still go: the stream ends following exactly the last set.
+    const followed = new Set<string>();
+    for (const frame of socket.sent) for (const id of frame.workspaces as string[]) { if (frame.type === "subscribe") followed.add(id); else followed.delete(id); }
+    expect([...followed]).toEqual([ws(15)]);
+  });
+
+  it("forwards no notice for a chat this Mac never stored, and answers for the one on screen whether it is behind", async () => {
+    const h = harness({ stored: chatId => chatId === "kept" ? { revision: 2 } : null });
+    h.client.follow([W1, W2].map(workspaceId => ({ organizationId: ORG, workspaceId })));
+    h.client.start("wss://api.example.test/s");
+    await h.connect({ [W1]: [{ chatId: "new", revision: 3, queueRevision: 0 }, { chatId: "kept", revision: 2, queueRevision: 0 },
+      { chatId: "empty", revision: 0, queueRevision: 0 }], [W2]: [{ chatId: "new", revision: 3, queueRevision: 0 }] }, { [W2]: { history: false, receipts: true } });
+    expect(h.notices).toEqual([]);
+    const behind = (workspaceId: string, chatId: string) => h.client.behind({ organizationId: ORG, workspaceId, chatId });
+    expect([behind(W1, "new"), behind(W1, "kept"), behind(W1, "empty"), behind(W1, "unnamed"), behind(W2, "new")]).toEqual([true, false, false, false, false]);
+    h.socket().frame({ type: "state", state: "paused" });
+    expect(behind(W1, "new")).toBe(false);
+  });
+
+  it("drops a coalesced notice when its workspace leaves the follow set or the socket ends inside the window", async () => {
+    const h = harness({ stored: () => ({ revision: 1 }) });
+    h.client.follow([W1, W2].map(workspaceId => ({ organizationId: ORG, workspaceId })));
+    h.client.start("wss://api.example.test/s");
+    await h.connect();
+    h.socket().frame({ type: "messages", workspaceId: W1, chatId: "a", revision: 5 });
+    h.socket().frame({ type: "removed", workspaceId: W1 });
+    h.socket().frame({ type: "messages", workspaceId: W2, chatId: "a", revision: 5 });
+    h.socket().end(1006);
+    await h.advance(1_000);
+    expect(h.notices).toEqual([]);
   });
 
   it("sends follow-set changes at most every 3 s, unsubscribing what left", async () => {
@@ -266,6 +336,6 @@ describe("account stream client in main", () => {
     await h.flush(); await h.flush();
     expect(h.sockets).toHaveLength(0);
     h.client.stop();
-    expect(h.state()).toEqual({ open: false, live: false, answered: [], proven: {} });
+    expect(h.state()).toMatchObject({ open: false, live: false, answered: [], proven: {} });
   });
 });

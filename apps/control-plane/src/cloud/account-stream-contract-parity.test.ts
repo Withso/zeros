@@ -50,8 +50,8 @@ describe("the desktop's account-stream parser and the server's own schema", () =
   it("parse every server frame the control plane sends, and ignore a frame type added later", () => {
     const frames: AccountStreamServerFrame[] = [
       { type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS },
-      { type: "subscribed", id: "s", workspaces: [{ workspaceId: W, chats: [{ chatId: "a", revision: 3, queueRevision: 0 },
-        { chatId: "b", revision: 0, queueRevision: null }] }, { workspaceId: ids(1)[0]!, chats: null }], refused: [ids(2)[1]!], more: false },
+      { type: "subscribed", id: "s", workspaces: [{ workspaceId: W, history: true, receipts: true, chats: [{ chatId: "a", revision: 3, queueRevision: 0 },
+        { chatId: "b", revision: 0, queueRevision: null }] }, { workspaceId: ids(1)[0]!, history: true, receipts: false, chats: null }], refused: [ids(2)[1]!], more: false },
       { type: "unsubscribed", id: "s" },
       { type: "state", state: "resync" },
       { type: "messages", workspaceId: W, chatId: "a", revision: 4 },
@@ -65,5 +65,35 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "messages", workspaceId: W, chatId: "a", revision: -1 })))
       .toEqual({ ok: false, reason: "invalid" });
     expect(protocol.parseAccountStreamServerFrame("{")).toEqual({ ok: false, reason: "invalid" });
+    expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "subscribed", id: "s", workspaces: [{ workspaceId: W, chats: [] }],
+      refused: [], more: false })), "a subscribed workspace without its grants").toEqual({ ok: false, reason: "invalid" });
+  });
+
+  it("accept a field added later at any level of a known server frame, dropping it, so released clients keep working", () => {
+    const later = { delta: { added: 1 } };
+    const sent = [
+      { ...later, type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS },
+      { ...later, type: "subscribed", id: "s", workspaces: [{ ...later, workspaceId: W, history: true, receipts: true,
+        chats: [{ ...later, chatId: "a", revision: 3, queueRevision: 0 }] }], refused: [], more: false },
+      { ...later, type: "unsubscribed", id: "s" },
+      { ...later, type: "state", state: "live" },
+      { ...later, type: "messages", workspaceId: W, chatId: "a", revision: 4 },
+      { ...later, type: "receipt", workspaceId: W, frame: { ...later, type: "CLOUD_PROMPT_RECEIPT", chatId: "a", revision: 2, epoch: "1" } },
+      { ...later, type: "receipt", workspaceId: W, frame: { ...later, type: "CLOUD_PROMPT_RECEIPT", chatId: "a", revision: 3, epoch: "1",
+        userMessageId: "m", sequence: "1", state: "accepted", cancelRequested: false } },
+      { ...later, type: "removed", workspaceId: W },
+    ];
+    const strip = (value: unknown): unknown => Array.isArray(value) ? value.map(strip) : value && typeof value === "object"
+      ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "delta").map(([key, inner]) => [key, key === "limits" ? inner : strip(inner)])) : value;
+    for (const frame of sent) expect(protocol.parseAccountStreamServerFrame(JSON.stringify(frame)), frame.type).toEqual({ ok: true, frame: strip(frame) });
+  });
+
+  it("never read a full receipt whose fields are wrong as a revision-only receipt", () => {
+    for (const frame of [
+      { type: "CLOUD_PROMPT_RECEIPT", chatId: "a", revision: 3, epoch: "1", userMessageId: "m", sequence: "1", state: "unknown", cancelRequested: false },
+      { type: "CLOUD_PROMPT_RECEIPT", chatId: "a", revision: 3, epoch: "1", userMessageId: "m" },
+      { type: "CLOUD_PROMPT_RECEIPT", chatId: "a", revision: 3, epoch: "1", state: "accepted" },
+    ]) expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "receipt", workspaceId: W, frame })), JSON.stringify(frame))
+      .toEqual({ ok: false, reason: "invalid" });
   });
 });

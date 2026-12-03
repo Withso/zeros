@@ -82,3 +82,16 @@ export class TranscriptRereads {
   /** The provider retired: nothing more is scheduled. */
   dispose(): void { this.disposed = true; this.clear(); }
 }
+
+/**
+ * A change notice for an open transcript, from any path (a worker DB_CHANGED, an account stream notice). Counted before
+ * anything else, so a read already in flight, which may predate it, reads once more when it completes; a paced retry
+ * keeps the next read; otherwise it reads now.
+ */
+export function transcriptNoticeReader(rereads: TranscriptRereads, inFlight: ReadonlyMap<string, unknown>,
+  read: (chatId: string) => void): (chatId: string) => void {
+  return chatId => {
+    rereads.noticed(chatId);
+    if (!rereads.waiting(chatId) && !inFlight.has(chatId)) read(chatId);
+  };
+}

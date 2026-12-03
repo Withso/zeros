@@ -54,7 +54,7 @@ const WAKE_LOG_LIMIT = 4_096;
 const HistoryNoticeSchema = z.object({ workspaceId: z.string().uuid(), chatId: z.string().min(1).max(256),
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER) }).strict();
 type Notice = Extract<AccountStreamServerFrame, { type: "messages" | "receipt" }>;
-type AckEntry = { workspaceId: string; chats: AccountStreamChatRevision[] | null };
+type AckEntry = { workspaceId: string; history: boolean; receipts: boolean; chats: AccountStreamChatRevision[] | null };
 
 /** An authority read: when it started, and the wake count then. `at` is -Infinity once a wake names it. */
 type Proof = { at: number; wake: number };
@@ -334,8 +334,8 @@ export class AccountStream {
             // A refusal is final for the person: their other streams stop following it too.
             if (!grant) { refused.push(workspaceId); this.unfollow(stream, workspaceId); this.remove(stream.person, workspaceId); continue; }
             stream.followed.add(workspaceId);
-            stream.person.workspaces.set(workspaceId, { ...grant, ...proof });
-            entries.push({ workspaceId, chats: answer.chats?.get(workspaceId) ?? null });
+            this.stand(stream.person, workspaceId, { ...grant, ...proof }, stream);
+            entries.push({ workspaceId, history: grant.history, receipts: grant.receipts, chats: answer.chats?.get(workspaceId) ?? null });
           }
           const pagesOut = pages(entries, this.limits.ackPageChats);
           pagesOut.forEach((workspaces, index) => {
@@ -427,7 +427,7 @@ export class AccountStream {
           const grant = answer.workspaces.get(workspaceId);
           if (!grant) { this.remove(person, workspaceId); continue; }
           if (!person.workspaces.has(workspaceId)) continue;
-          person.workspaces.set(workspaceId, { ...grant, ...(woken(person.id, workspaceId, grant.organizationId)
+          this.stand(person, workspaceId, { ...grant, ...(woken(person.id, workspaceId, grant.organizationId)
             ? { at: -Infinity, wake: proof.wake } : proof) });
         }
       } finally { done(); }
@@ -437,6 +437,15 @@ export class AccountStream {
       return;
     } finally { stream.reading = false; }
     this.pump(stream);
+  }
+
+  /** Installs a workspace's standing. Clients prove chats by the grants an answer named, so a narrower grant resyncs
+   * every stream of the person that was answered with the wider one (`answered` already carries the new grant). */
+  private stand(person: Person, workspaceId: string, standing: Standing, answered?: Stream): void {
+    const before = person.workspaces.get(workspaceId);
+    person.workspaces.set(workspaceId, standing);
+    if (!before || (!before.history || standing.history) && (!before.receipts || standing.receipts)) return;
+    for (const stream of person.streams) if (stream !== answered && stream.followed.has(workspaceId)) this.resync(stream);
   }
 
   /** Access to the workspace ended for this person: every stream of theirs stops following it. */
@@ -518,7 +527,7 @@ function pages(entries: AckEntry[], size: number): AckEntry[][] {
     do {
       if (count === size) { result.push(page); page = []; count = 0; }
       const part = chats.slice(0, size - count);
-      page.push({ workspaceId: entry.workspaceId, chats: part });
+      page.push({ ...entry, chats: part });
       count += part.length; chats = chats.slice(part.length);
     } while (chats.length);
   }

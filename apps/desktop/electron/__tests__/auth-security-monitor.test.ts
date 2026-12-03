@@ -286,13 +286,20 @@ describe("R1 catalog-events-v1 current state", () => {
 describe("account-stream-v1 offer on the account events stream", () => {
   const API = "https://api-alpha.zeros.build";
   const ready = (value: Record<string, unknown>) => JSON.stringify({ cursor: 4, ...value });
-  it("takes the socket URL only with the feature, over wss, on the API's own site", () => {
-    const url = "wss://realtime-alpha.zeros.build/v2/cloud/account-stream";
+  it("takes the socket URL only with the feature, over wss, on the API's own host: the bearer token goes nowhere else", () => {
+    const url = "wss://api-alpha.zeros.build/v2/cloud/account-stream";
+    // Hosts that share only a suffix, including a public one such as a hosting provider's, are different services.
+    for (const [api, other] of [[API, "wss://realtime-alpha.zeros.build/v2/cloud/account-stream"],
+      ["https://zeros-api.up.railway.app", "wss://someone-else.up.railway.app/v2/cloud/account-stream"],
+      ["https://zeros.pages.dev", "wss://other.pages.dev/s"], [API, "wss://api-alpha.zeros.build:8443/s"]] as const)
+      expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: other }), api), other).toBeNull();
+    expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab/v2/cloud/account-stream" }),
+      "https://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab")).toBe("wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab/v2/cloud/account-stream");
     expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: url }), API)).toBe(url);
     expect(readyOffersAccountStream(ready({ features: [], accountStreamUrl: url }), API)).toBeNull();
     expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"] }), API)).toBeNull();
-    for (const other of ["ws://realtime-alpha.zeros.build/v2/cloud/account-stream", "wss://realtime.example.test/v2/cloud/account-stream",
-      "wss://zeros.build.example.test/s", "wss://user:pass@realtime-alpha.zeros.build/s", "https://realtime-alpha.zeros.build/s", "not a url"])
+    for (const other of ["ws://api-alpha.zeros.build/v2/cloud/account-stream", "wss://realtime.example.test/v2/cloud/account-stream",
+      "wss://zeros.build.example.test/s", "wss://user:pass@api-alpha.zeros.build/s", "https://api-alpha.zeros.build/s", "not a url"])
       expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: other }), API), other).toBeNull();
     expect(readyOffersAccountStream("not json", API)).toBeNull();
   });

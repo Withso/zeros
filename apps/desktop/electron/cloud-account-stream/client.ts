@@ -1,6 +1,6 @@
 import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION, parseAccountStreamServerFrame,
   type AccountStreamChatRevision, type AccountStreamServerFrame } from "@zeros/protocol/cloud-v2-account-stream";
-import type { AccountStreamNotice, AccountStreamState } from "../../shared/cloud-account-stream";
+import type { AccountStreamNotice, AccountStreamState, AccountStreamWorkspaceProof } from "../../shared/cloud-account-stream";
 
 /** The part of a `ws` WebSocket the client uses. `refused` carries an HTTP status that refused the upgrade. */
 export interface AccountStreamSocket {
@@ -18,6 +18,8 @@ export type AccountStreamTarget = { organizationId: string; workspaceId: string 
 /** The history revision this Mac's cache holds for a chat, or null when it holds none. */
 export type AccountStreamStored = { revision: number | null };
 type Timer = unknown;
+/** One workspace across the pages of an answer; null once any page could not name its chats. */
+type Answer = { history: boolean; receipts: boolean; chats: AccountStreamChatRevision[] } | null;
 export interface AccountStreamClientDeps {
   dial(url: string, token: string): AccountStreamSocket;
   /** The access token to connect with. With `rejected`, a server refused that token: refresh once unless the stored
@@ -43,6 +45,9 @@ export const ACCOUNT_STREAM_SILENCE_MS = 70_000;
 export const ACCOUNT_STREAM_COALESCE_MS = 250;
 /** Follow-set changes are sent at most this often: the server closes a stream past 30 requests a minute. */
 const FOLLOW_SPACING_MS = 3_000;
+/** Below the server's 30 subscribe and unsubscribe requests per stream per minute, with room for a resync. */
+export const ACCOUNT_STREAM_REQUESTS_PER_MINUTE = 24;
+const RATE_WINDOW_MS = 60_000;
 const CENSUS_MS = 60_000;
 
 type Census = { connects: number; subscribes: number; baselineChats: number; notices: number; caused: number; avoided: number };
@@ -81,10 +86,16 @@ export class AccountStreamClient {
   /** Asked on this socket (answered or not). */
   private readonly asked = new Set<string>();
   /** Answers being paged, by request id. */
-  private readonly pages = new Map<string, { workspaces: string[]; chats: Map<string, AccountStreamChatRevision[] | null> }>();
+  private readonly pages = new Map<string, { workspaces: string[]; chats: Map<string, Answer> }>();
   private requests = 0;
-  /** From the last complete answer: each workspace's chats, or null when the answer could not name them. */
-  private readonly baseline = new Map<string, Map<string, number | null> | null>();
+  /** From the last answer: each workspace's grants and named queue revisions, or null when it could not name its chats. */
+  private readonly baseline = new Map<string, AccountStreamWorkspaceProof | null>();
+  /** Each followed workspace's history revisions, as its last complete answer named them (history granted only). */
+  private readonly revisions = new Map<string, Map<string, number>>();
+  /** See `AccountStreamState.generation`. */
+  private proofGeneration = 0;
+  /** When each request on this socket was sent, within the last minute. */
+  private readonly sentAt: number[] = [];
   private readonly coalesced = new Map<string, { notice: Extract<AccountStreamNotice, { kind: "messages" }>; timer: Timer }>();
 
   constructor(private readonly deps: AccountStreamClientDeps) {
@@ -126,7 +137,7 @@ export class AccountStreamClient {
     this.drop(1000, "stopped");
   }
 
-  close(): void { this.stop(); this.clear(this.censusTimer); for (const entry of this.coalesced.values()) this.clear(entry.timer); this.coalesced.clear(); }
+  close(): void { this.stop(); this.clear(this.censusTimer); }
 
   /** System resume or a network change: a pending reconnect goes now, and a socket that went quiet is replaced. */
   resumed(): void {
@@ -151,15 +162,19 @@ export class AccountStreamClient {
     this.scheduleFollow();
   }
 
+  /** The last complete answer names a history for this chat above revision 0, and this Mac's cache stores none. Main
+   * forwards only chats the cache holds older; the renderer asks this for the one chat on screen. */
+  behind(target: AccountStreamTarget & { chatId: string }): boolean {
+    const workspaceId = target.workspaceId.toLowerCase();
+    if (!this.open || !this.live || !this.baseline.get(workspaceId)?.history) return false;
+    const revision = this.revisions.get(workspaceId)?.get(target.chatId) ?? 0;
+    return revision > 0 && this.deps.stored({ ...target, workspaceId })?.revision == null;
+  }
+
   snapshot(): AccountStreamState {
-    const proven: Record<string, Record<string, number>> = {};
-    for (const [workspaceId, chats] of this.baseline) {
-      if (!chats) continue;
-      const named: Record<string, number> = {};
-      for (const [chatId, queue] of chats) if (queue !== null) named[chatId] = queue;
-      if (Object.keys(named).length) proven[workspaceId] = named;
-    }
-    return { open: this.open, live: this.live, answered: [...this.baseline.keys()], proven };
+    const proven: Record<string, AccountStreamWorkspaceProof> = {};
+    for (const [workspaceId, proof] of this.baseline) if (proof) proven[workspaceId] = proof;
+    return { open: this.open, live: this.live, answered: [...this.baseline.keys()], proven, generation: this.proofGeneration };
   }
   private publish(): void { this.deps.state(this.snapshot()); }
 
@@ -187,10 +202,10 @@ export class AccountStreamClient {
   }
 
   private opened(): void {
-    this.open = true; this.heard();
+    this.open = true; this.proofGeneration++; this.heard();
     this.clear(this.stableTimer);
     this.stableTimer = this.set(() => { this.attempt = 0; this.revoked = 0; }, STABLE_MS);
-    this.asked.clear(); this.pages.clear(); this.baseline.clear();
+    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.sentAt.length = 0;
     this.lastSent = -Infinity;
     this.sendFollow();
     this.publish();
@@ -215,9 +230,12 @@ export class AccountStreamClient {
     this.clear(this.stableTimer); this.stableTimer = null;
     this.clear(this.followTimer); this.followTimer = null;
     if (socket) { try { if (code === 4000) socket.terminate(); else socket.close(code, reason); } catch { /* already closed */ } }
+    // A notice waiting out its coalescing window belongs to this socket's session and subscriptions: it goes with them.
+    for (const entry of this.coalesced.values()) this.clear(entry.timer);
+    this.coalesced.clear();
     const changed = this.open || this.live || this.baseline.size > 0;
-    this.open = false; this.live = false;
-    this.asked.clear(); this.pages.clear(); this.baseline.clear();
+    this.open = false; this.live = false; this.proofGeneration++;
+    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear();
     if (changed) this.publish();
   }
 
@@ -260,13 +278,14 @@ export class AccountStreamClient {
 
   private frame(frame: AccountStreamServerFrame): void {
     switch (frame.type) {
-      case "ready": this.live = frame.state === "live"; this.publish(); return;
+      case "ready": this.live = frame.state === "live"; this.proofGeneration++; this.publish(); return;
       case "state":
+        this.proofGeneration++;
         if (frame.state === "paused") { this.live = false; this.publish(); return; }
         this.live = true;
         if (frame.state === "resync") {
           // Complete again from here: read the whole baseline again; until it answers, nothing is proven.
-          this.baseline.clear(); this.asked.clear(); this.pages.clear();
+          this.baseline.clear(); this.revisions.clear(); this.asked.clear(); this.pages.clear();
           this.lastSent = -Infinity; this.sendFollow();
         }
         this.publish(); return;
@@ -281,20 +300,27 @@ export class AccountStreamClient {
   private answered(frame: Extract<AccountStreamServerFrame, { type: "subscribed" }>): void {
     const page = this.pages.get(frame.id);
     if (!page) return;
-    for (const { workspaceId, chats } of frame.workspaces) {
+    for (const { workspaceId, history, receipts, chats } of frame.workspaces) {
       const id = workspaceId.toLowerCase(), held = page.chats.get(id);
-      page.chats.set(id, chats === null || held === null ? null : [...(held ?? []), ...chats]);
+      page.chats.set(id, chats === null || held === null ? null : { history, receipts, chats: [...(held?.chats ?? []), ...chats] });
     }
     if (frame.more) return;
     this.pages.delete(frame.id);
+    this.proofGeneration++;
     for (const workspaceId of frame.refused) this.exclude(workspaceId.toLowerCase());
-    for (const [workspaceId, chats] of page.chats) {
+    for (const [workspaceId, answer] of page.chats) {
       const organizationId = this.wanted.get(workspaceId);
       if (!organizationId || this.excluded.has(workspaceId)) continue;
-      if (!chats) { this.baseline.set(workspaceId, null); continue; }
+      if (!answer) { this.baseline.set(workspaceId, null); continue; }
+      const { history, receipts, chats } = answer, queues: Record<string, number> = {};
       this.census.baselineChats += chats.length;
-      this.baseline.set(workspaceId, new Map(chats.map(chat => [chat.chatId, chat.queueRevision])));
-      for (const chat of chats) this.compare({ organizationId, workspaceId, chatId: chat.chatId }, chat);
+      for (const chat of chats) {
+        if (receipts && chat.queueRevision !== null) queues[chat.chatId] = chat.queueRevision;
+        if (history) this.compare({ organizationId, workspaceId, chatId: chat.chatId }, chat);
+      }
+      this.baseline.set(workspaceId, { history, receipts, queues });
+      if (history) this.revisions.set(workspaceId, new Map(chats.map(chat => [chat.chatId, chat.revision])));
+      else this.revisions.delete(workspaceId);
     }
     this.publish();
   }
@@ -337,11 +363,11 @@ export class AccountStreamClient {
 
   /** No longer followed on this socket. The workspace's local data stays; its polls resume from the published state. */
   private exclude(workspaceId: string): void {
-    this.excluded.add(workspaceId); this.asked.delete(workspaceId); this.baseline.delete(workspaceId);
+    this.excluded.add(workspaceId); this.asked.delete(workspaceId); this.forget(workspaceId);
   }
 
   private forget(workspaceId: string): void {
-    this.baseline.delete(workspaceId);
+    this.baseline.delete(workspaceId); this.revisions.delete(workspaceId);
     for (const key of [...this.coalesced.keys()]) if (key.startsWith(`${workspaceId}\0`)) { this.clear(this.coalesced.get(key)!.timer); this.coalesced.delete(key); }
   }
 
@@ -351,23 +377,39 @@ export class AccountStreamClient {
     this.followTimer = this.set(() => { this.followTimer = null; this.sendFollow(); }, wait);
   }
 
+  /** Requests the budget allows now: the server closes a stream beyond its per-minute request limit. */
+  private room(): number {
+    const now = this.now();
+    while (this.sentAt.length && this.sentAt[0]! <= now - RATE_WINDOW_MS) this.sentAt.shift();
+    return ACCOUNT_STREAM_REQUESTS_PER_MINUTE - this.sentAt.length;
+  }
+
   private sendFollow(): void {
     const socket = this.socket;
     if (!socket || !this.open || socket.readyState !== OPEN) return;
     const add = [...this.wanted.keys()].filter(id => !this.asked.has(id) && !this.excluded.has(id));
     const remove = [...this.asked].filter(id => !this.wanted.has(id));
-    for (const id of remove) { this.asked.delete(id); this.baseline.delete(id); }
-    for (let index = 0; index < remove.length; index += ACCOUNT_STREAM_IDS_PER_REQUEST)
-      socket.send(JSON.stringify({ type: "unsubscribe", id: `u${++this.requests}`, workspaces: remove.slice(index, index + ACCOUNT_STREAM_IDS_PER_REQUEST) }));
-    for (let index = 0; index < add.length; index += ACCOUNT_STREAM_IDS_PER_REQUEST) {
+    let room = this.room(), sent = 0;
+    for (let index = 0; index < remove.length && room > 0; index += ACCOUNT_STREAM_IDS_PER_REQUEST, room--, sent++) {
+      const workspaces = remove.slice(index, index + ACCOUNT_STREAM_IDS_PER_REQUEST);
+      for (const id of workspaces) { this.asked.delete(id); this.forget(id); }
+      this.sentAt.push(this.now());
+      socket.send(JSON.stringify({ type: "unsubscribe", id: `u${++this.requests}`, workspaces }));
+    }
+    for (let index = 0; index < add.length && room > 0; index += ACCOUNT_STREAM_IDS_PER_REQUEST, room--, sent++) {
       const workspaces = add.slice(index, index + ACCOUNT_STREAM_IDS_PER_REQUEST), id = `s${++this.requests}`;
       for (const workspaceId of workspaces) this.asked.add(workspaceId);
       this.pages.set(id, { workspaces, chats: new Map() });
       this.census.subscribes++;
+      this.sentAt.push(this.now());
       socket.send(JSON.stringify({ type: "subscribe", id, workspaces }));
     }
-    if (add.length || remove.length) this.lastSent = this.now();
-    if (remove.length) this.publish();
+    if (sent) this.lastSent = this.now();
+    if (sent && remove.length) this.publish();
+    // What did not fit waits for the oldest request to leave the window.
+    const batches = Math.ceil(remove.length / ACCOUNT_STREAM_IDS_PER_REQUEST) + Math.ceil(add.length / ACCOUNT_STREAM_IDS_PER_REQUEST);
+    if (sent < batches && this.followTimer === null)
+      this.followTimer = this.set(() => { this.followTimer = null; this.sendFollow(); }, Math.max(0, this.sentAt[0]! + RATE_WINDOW_MS - this.now()));
   }
 
   private report(): void {

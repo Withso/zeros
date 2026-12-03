@@ -5,13 +5,19 @@ import type { CloudPromptReceiptFrame } from "@zeros/protocol/cloud-v2-prompts";
 export const ACCOUNT_STREAM_STATE_EVENT = "cloud-account-stream";
 export const ACCOUNT_STREAM_NOTICE_EVENT = "cloud-account-notice";
 
+/** A workspace's last complete answer (`chats` not null): the grants it read, and the queue revision of each chat it
+ * named. A chat it did not name, including one created since, has queue revision 0 where `receipts`. */
+export type AccountStreamWorkspaceProof = { history: boolean; receipts: boolean; queues: Record<string, number> };
 /**
- * What the stream proves right now. `proven` maps, per workspace, each chat whose prompt queue revision the last
- * complete `subscribed` answer named (non-null) to that revision. A workspace answered with `chats: null`, a chat with a null queue
- * revision, a refused or removed workspace, a paused stream or a socket that is not open prove nothing.
+ * What the stream proves right now. `answered`: workspaces whose last answer admitted them. `proven`: those whose last
+ * answer was complete. A workspace answered with `chats: null`, a refused or removed workspace, a paused stream or a
+ * socket that is not open prove nothing.
  */
-export type AccountStreamState = { open: boolean; live: boolean; answered: string[]; proven: Record<string, Record<string, number>> };
-export const ACCOUNT_STREAM_IDLE: AccountStreamState = { open: false, live: false, answered: [], proven: {} };
+export type AccountStreamState = { open: boolean; live: boolean; answered: string[]; proven: Record<string, AccountStreamWorkspaceProof>;
+  /** Changes whenever what the stream proves may have changed: a socket opened or closed, a state frame, a complete
+   * answer. A queue revision proven under one generation is not proven under the next. */
+  generation: number };
+export const ACCOUNT_STREAM_IDLE: AccountStreamState = { open: false, live: false, answered: [], proven: {}, generation: 0 };
 
 type Scope = { organizationId: string; workspaceId: string };
 /** `messages`: a history revision this Mac's cache does not hold yet (checked in main). `receipt`: the relay's receipt
@@ -31,7 +37,15 @@ export function accountStreamFollows(state: AccountStreamState, workspaceId: str
   return state.open && state.live && state.answered.includes(workspaceId.toLowerCase());
 }
 
-/** Condition for retiring a receipt poll: an open, live stream whose last answer named this chat's queue revision. */
-export function accountStreamProves(state: AccountStreamState, workspaceId: string, chatId: string): boolean {
-  return state.open && state.live && state.proven[workspaceId.toLowerCase()]?.[chatId] !== undefined;
+/** The queue revision a chat's receipt polls may rely on: an open, live stream whose last complete answer granted
+ * receipts. Undefined where the polls must run. */
+export function accountStreamQueueRevision(state: AccountStreamState, workspaceId: string, chatId: string): number | undefined {
+  const proof = state.open && state.live ? state.proven[workspaceId.toLowerCase()] : undefined;
+  return proof?.receipts ? proof.queues[chatId] ?? 0 : undefined;
+}
+
+/** Every history change of this workspace arrives as a notice: an open, live stream whose last complete answer granted
+ * history. The stored-progress clock may then rest. */
+export function accountStreamProvesHistory(state: AccountStreamState, workspaceId: string): boolean {
+  return state.open && state.live && state.proven[workspaceId.toLowerCase()]?.history === true;
 }

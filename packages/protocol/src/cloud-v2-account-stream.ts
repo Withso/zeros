@@ -24,21 +24,32 @@ export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSc
 
 /** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. */
 export const AccountStreamChatRevisionSchema = z.object({ chatId: z.string().min(1).max(256), revision,
-  queueRevision: revision.nullable() }).strict();
+  queueRevision: revision.nullable() });
 export type AccountStreamChatRevision = z.infer<typeof AccountStreamChatRevisionSchema>;
 
-/** Server frames are read leniently in one way only: an unknown frame type is ignored by the client (see
- * `parseAccountStreamServerFrame`), so the server may add frame types. Known frames are strict. */
+// The relay's receipt frame with its unknown keys dropped. The revision-only form refuses the full form's fields, so a
+// full receipt with a wrong field is invalid rather than read as revision-only.
+const [FullReceipt, RevisionReceipt] = CloudPromptReceiptFrameSchema.options;
+const absent = z.never().optional();
+const ReceiptFrameSchema = z.union([z.object(FullReceipt.shape),
+  z.object({ ...RevisionReceipt.shape, userMessageId: absent, sequence: absent, state: absent, cancelRequested: absent })]);
+
+/** Server frames are read leniently, so the server may add to them without breaking released clients: a frame type
+ * this client does not know is ignored (`parseAccountStreamServerFrame`), and a field it does not know, at any level, is
+ * dropped. What the client sends stays strict. */
 export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("ready"), state: z.enum(["live", "paused"]), limits: z.record(z.string(), z.number()) }).strict(),
+  z.object({ type: z.literal("ready"), state: z.enum(["live", "paused"]), limits: z.record(z.string(), z.number()) }),
+  /** `history` and `receipts`: the grants the answer read. With `chats` not null, a chat it does not name has
+   * revision 0 and, where `receipts`, queue revision 0. A narrower grant later is announced by `resync`. */
   z.object({ type: z.literal("subscribed"), id: requestId,
-    workspaces: z.array(z.object({ workspaceId: uuid, chats: z.array(AccountStreamChatRevisionSchema).nullable() }).strict()),
-    refused: z.array(uuid), more: z.boolean() }).strict(),
-  z.object({ type: z.literal("unsubscribed"), id: requestId }).strict(),
-  z.object({ type: z.literal("state"), state: z.enum(["live", "paused", "resync"]) }).strict(),
-  z.object({ type: z.literal("messages"), workspaceId: uuid, chatId: z.string().min(1).max(256), revision }).strict(),
-  z.object({ type: z.literal("receipt"), workspaceId: uuid, frame: CloudPromptReceiptFrameSchema }).strict(),
-  z.object({ type: z.literal("removed"), workspaceId: uuid }).strict(),
+    workspaces: z.array(z.object({ workspaceId: uuid, history: z.boolean(), receipts: z.boolean(),
+      chats: z.array(AccountStreamChatRevisionSchema).nullable() })),
+    refused: z.array(uuid), more: z.boolean() }),
+  z.object({ type: z.literal("unsubscribed"), id: requestId }),
+  z.object({ type: z.literal("state"), state: z.enum(["live", "paused", "resync"]) }),
+  z.object({ type: z.literal("messages"), workspaceId: uuid, chatId: z.string().min(1).max(256), revision }),
+  z.object({ type: z.literal("receipt"), workspaceId: uuid, frame: ReceiptFrameSchema }),
+  z.object({ type: z.literal("removed"), workspaceId: uuid }),
 ]);
 export type AccountStreamServerFrame = z.infer<typeof AccountStreamServerFrameSchema>;
 const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed"]);

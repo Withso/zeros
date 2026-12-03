@@ -44,8 +44,10 @@ export type AccountStreamChatRevision = { chatId: string; revision: number; queu
 export type AccountStreamServerFrame =
   | { type: "ready"; state: "live" | "paused"; limits: typeof ACCOUNT_STREAM_LIMITS }
   /** One page of an answer; `more: false` ends it. A workspace's chats may continue on the next page.
-   * `refused` (last page only): not admitted now, or beyond the stream's limit. `chats: null`: more than the answer can name. */
-  | { type: "subscribed"; id: string; workspaces: Array<{ workspaceId: string; chats: AccountStreamChatRevision[] | null }>; refused: string[]; more: boolean }
+   * `refused` (last page only): not admitted now, or beyond the stream's limit. `chats: null`: more than the answer can name.
+   * `history` and `receipts` are the grants the answer read; with `chats` not null, a chat it does not name has revision
+   * 0 and, where `receipts`, queue revision 0. A narrower grant later is announced by `resync`. */
+  | { type: "subscribed"; id: string; workspaces: Array<{ workspaceId: string; history: boolean; receipts: boolean; chats: AccountStreamChatRevision[] | null }>; refused: string[]; more: boolean }
   | { type: "unsubscribed"; id: string }
   /** paused: notices may be lost from now on. resync: complete again from here; subscribe again to read the baseline. */
   | { type: "state"; state: "live" | "paused" | "resync" }

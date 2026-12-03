@@ -86,6 +86,8 @@ export class CloudPromptChannel {
   get queueRevision(): number | undefined {
     return this.covered === undefined && this.seen === undefined ? undefined : Math.max(this.covered ?? 0, this.seen ?? 0);
   }
+  /** The queue revision the last complete status read covered; a pushed frame alone does not cover its revision. */
+  get coveredQueueRevision(): number | undefined { return this.covered; }
   private preparing: Promise<unknown> = Promise.resolve();
   private flushing?: Promise<void>;
   private refreshing?: Promise<void>;

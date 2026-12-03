@@ -302,9 +302,10 @@ export function readyOffersAccountStream(data: string, baseUrl: string): string 
   try {
     const ready = JSON.parse(data) as { features?: unknown; accountStreamUrl?: unknown } | null;
     if (!Array.isArray(ready?.features) || !ready.features.includes("account-stream-v1") || typeof ready.accountStreamUrl !== "string") return null;
+    // The socket carries the account's bearer token: only to the API's own host and port, never to a neighbour
+    // under a shared suffix.
     const url = new URL(ready.accountStreamUrl), api = new URL(baseUrl);
-    const site = (host: string) => host.split(".").slice(-2).join(".");
-    if (url.protocol !== "wss:" || url.username || url.password || site(url.hostname) !== site(api.hostname)) return null;
+    if (url.protocol !== "wss:" || url.username || url.password || url.host !== api.host) return null;
     return url.href;
   } catch { return null; }
 }
