@@ -565,7 +565,8 @@ function expressionHasBadgeText(node) {
   ) {
     return false;
   }
-  if (ts.isJsxElement(node) || ts.isJsxFragment(node)) return hasBadgeText(node.children);
+  if (ts.isJsxElement(node)) return hasBadgeText(node.children);
+  if (ts.isJsxFragment(node)) return hasBadgeText(node.children);
   if (ts.isJsxSelfClosingElement(node)) return false;
   if (ts.isParenthesizedExpression(node)) return expressionHasBadgeText(node.expression);
   if (ts.isConditionalExpression(node)) {
@@ -585,7 +586,28 @@ function expressionHasBadgeText(node) {
   return true;
 }
 
-function hasBadgeText(children) {
+function hasRenderedJsxChild(children) {
+  return children.some((child) => {
+    if (ts.isJsxText(child)) return /\S/.test(child.text);
+    if (ts.isJsxExpression(child)) return Boolean(child.expression);
+    return true;
+  });
+}
+
+function explicitBadgeChildrenHaveText(attributes) {
+  const attribute = attributes.find(
+    (candidate) => ts.isJsxAttribute(candidate) && candidate.name.getText() === "children",
+  );
+  if (!attribute?.initializer) return false;
+  if (ts.isStringLiteralLike(attribute.initializer)) return /\S/.test(attribute.initializer.text);
+  if (ts.isJsxExpression(attribute.initializer) && attribute.initializer.expression) {
+    return expressionHasBadgeText(attribute.initializer.expression);
+  }
+  return false;
+}
+
+function hasBadgeText(children, attributes = []) {
+  if (!hasRenderedJsxChild(children)) return explicitBadgeChildrenHaveText(attributes);
   return children.some((child) => {
     if (ts.isJsxText(child)) return /\S/.test(child.text);
     if (ts.isJsxExpression(child)) {
@@ -593,7 +615,8 @@ function hasBadgeText(children) {
       if (!expression) return false;
       return expressionHasBadgeText(expression);
     }
-    if (ts.isJsxElement(child) || ts.isJsxFragment(child)) return hasBadgeText(child.children);
+    if (ts.isJsxElement(child)) return hasBadgeText(child.children);
+    if (ts.isJsxFragment(child)) return hasBadgeText(child.children);
     return false;
   });
 }
@@ -652,7 +675,7 @@ function findPolicyJsxFindings(file, source) {
       if (raised && raisedAncestor) addLine(opening, nestedCards, "Surface kind=raised");
       if (
         opening.tagName.getText(sourceFile) === "Badge" &&
-        !hasBadgeText(node.children) &&
+        !hasBadgeText(node.children, opening.attributes.properties) &&
         !hasAccessibleName(opening.attributes.properties)
       ) {
         addLine(opening, decorativeBadges, DECORATIVE_BADGE_RULE.key);
@@ -664,7 +687,11 @@ function findPolicyJsxFindings(file, source) {
     if (ts.isJsxSelfClosingElement(node)) {
       const raised = isRaisedSurface(node, sourceFile);
       if (raised && raisedAncestor) addLine(node, nestedCards, "Surface kind=raised");
-      if (node.tagName.getText(sourceFile) === "Badge" && !hasAccessibleName(node.attributes.properties)) {
+      if (
+        node.tagName.getText(sourceFile) === "Badge" &&
+        !hasBadgeText([], node.attributes.properties) &&
+        !hasAccessibleName(node.attributes.properties)
+      ) {
         addLine(node, decorativeBadges, DECORATIVE_BADGE_RULE.key);
       }
       checkAttributes(node);

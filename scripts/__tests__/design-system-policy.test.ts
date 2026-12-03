@@ -220,10 +220,26 @@ describe("class rules", () => {
           <Badge>{count}</Badge>
           <Badge>{condition ? count : null}</Badge>
           <Badge>Running</Badge>
+          <Badge children="Running" />
+          <Badge children={"Running"} />
+          <Badge children={count} />
+          <Badge children={<strong>Ready</strong>} />
+          <Badge children={<Sparkles />} />
+          <Badge children={null} />
+          <Badge children={false} />
+          <Badge children={condition ? count : null} />
+          <Badge children={condition ? null : false} />
+          <Badge children="Running"><Sparkles /></Badge>
+          <Badge children={<Sparkles />}>Running</Badge>
         </>
       );`,
     );
     expect(keys(feature)).toEqual([
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
+      "decorative-badge:Badge without text or accessible name",
       "decorative-badge:Badge without text or accessible name",
       "decorative-badge:Badge without text or accessible name",
       "decorative-badge:Badge without text or accessible name",
