@@ -21,6 +21,7 @@ import {
   cloudWorkspaceOwnerGeneration,
   cloudWorkspaceStopVersion,
   refreshCloudWorkspaceCatalog,
+  refreshCloudWorkspaceStreamSnapshot,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
 } from "./cloud-workspace-catalog";
@@ -64,8 +65,12 @@ function ActiveCloudWorkspaceLifecycle() {
     let account = storedAccount();
     let authVersion = 0, lastRefresh: number | undefined, refreshing = false;
     let timer: number | undefined, refreshAgain = false, flight: Promise<void> | undefined;
-    // R1 catalog-events-v1: the account stream's events drive refreshes; the timer is then a 60 s fallback.
-    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: () => refresh(), modeChanged: () => schedule() },
+    let repairPending = false, failed = false;
+    const requestRepair = () => {
+      repairPending = true;
+      return refresh();
+    };
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, modeChanged: () => schedule() },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
     // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
     const stopAccountStream = startAccountStream({ listen: nativeListen,
@@ -98,21 +103,31 @@ function ActiveCloudWorkspaceLifecycle() {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = undefined;
       if (!canRefresh() || refreshing) return;
-      const delay = lastRefresh === undefined ? 0
-        : Math.max(0, lastRefresh + catalogRefreshDelayMs(catalogEvents.active(), cloudCatalogNeedsFastRefresh()) - performance.now());
+      const interval = repairPending && !failed ? CATALOG_HINT_COALESCE_MS
+        : catalogRefreshDelayMs(catalogEvents.active() && !failed, cloudCatalogNeedsFastRefresh());
+      const delay = lastRefresh === undefined ? 0 : Math.max(0, lastRefresh + interval - performance.now());
       timer = window.setTimeout(refresh, Math.ceil(delay));
     };
     const refresh = (): Promise<void> => {
       if (refreshing) { refreshAgain = true; return flight ?? Promise.resolve(); }
       if (!canRefresh()) return Promise.resolve();
+      window.clearTimeout(timer);
+      timer = undefined;
       lastRefresh = performance.now();
       refreshing = true;
       const version = authVersion;
-      flight = refreshCloudWorkspaceCatalog().then(() => {
+      const repair = repairPending;
+      repairPending = false;
+      const read = repair ? refreshCloudWorkspaceStreamSnapshot() : refreshCloudWorkspaceCatalog();
+      flight = read.then(() => {
+        failed = false;
         if (!alive || version !== authVersion) return;
         runtime()?.pruneCloudConnections();
         pruneChats();
-      }).catch(() => {}).finally(() => {
+      }).catch(() => {
+        failed = true;
+        if (repair) repairPending = true;
+      }).finally(() => {
         refreshing = false; flight = undefined;
         // Asked again during this read: one more read, a short delay after it (never back to back).
         if (refreshAgain) {
@@ -157,14 +172,32 @@ function ActiveCloudWorkspaceLifecycle() {
       refresh();
       schedule();
     });
-    // With pushed catalog events a focus or return reads only after a long gap; without them, as before.
-    const returned = () => {
-      if (catalogFocusRefreshDue(catalogEvents.active(), lastRefresh, performance.now())) void refresh();
-      else schedule();
+    let blurredAt = document.hasFocus?.() === false ? performance.now() : undefined;
+    let hiddenAt = document.visibilityState === "hidden" ? performance.now() : undefined;
+    const returned = (awaySince: number | undefined) => {
+      const due = catalogFocusRefreshDue(catalogEvents.active(), awaySince, performance.now());
+      if (due || (repairPending && !refreshing)) {
+        if (!canRefresh()) { repairPending = true; return; }
+        // Focus and visibility can arrive in either order, on either side of the read.
+        if (blurredAt !== undefined) blurredAt = performance.now();
+        hiddenAt = undefined;
+        catalogEvents.catchUp();
+      } else schedule();
+    };
+    const blur = () => { blurredAt ??= performance.now(); };
+    const focus = () => {
+      returned(blurredAt);
+      blurredAt = undefined;
     };
     const visibility = () => {
-      if (document.visibilityState === "hidden") runtime()?.cancelSpeculativeWarmups();
-      returned();
+      if (document.visibilityState === "hidden") {
+        hiddenAt ??= performance.now();
+        runtime()?.cancelSpeculativeWarmups();
+        schedule();
+      } else {
+        returned(hiddenAt);
+        hiddenAt = undefined;
+      }
     };
     const initial = authVersion;
     void getSession().then(session => { if (initial === authVersion) install(session); }).catch(() => {});
@@ -174,13 +207,15 @@ function ActiveCloudWorkspaceLifecycle() {
       refresh();
     }).catch(() => {});
     document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("focus", returned);
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
       offSchedule(); offRows(); offAuth(); offIdentity(); offOrganizations(); catalogEvents.stop(); stopAccountStream();
       document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("focus", returned);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
     };
   }, []);
 
