@@ -1,4 +1,5 @@
-// Opt-in database cost measurement: DB_COST_MEASURE=1 with TEST_DATABASE_URL; writes JSON to DB_COST_OUT.
+// Opt-in database cost measurement: `pnpm --dir apps/control-plane measure:db-cost` with TEST_DATABASE_URL and DB_COST_MEASURE=1;
+// writes JSON to DB_COST_OUT.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -72,9 +73,9 @@ suite("database cost measurement", () => {
     await pool.end(); await observer.end();
   });
 
-  async function per(f: ExecutionFixture, name: string, run: () => Promise<Response | unknown>) {
+  async function per<T>(_f: ExecutionFixture, name: string, run: () => T | Promise<T>): Promise<T> {
     const before = await commits(observer);
-    const value = await scope.run(name, run);
+    const value: T = await scope.run(name, () => Promise.resolve(run()));
     if (value instanceof Response) { expect(value.status, `${name} ${await value.clone().text()}`).toBeLessThan(300); }
     await delay(50);
     results[name] = { ...summary(name), pgStatDelta: await commits(observer) - before - 1 };
@@ -91,13 +92,13 @@ suite("database cost measurement", () => {
       const input = f.prompt(randomUUID(), { agentId: "codex" });
       await per(f, `${p}mac.send`, () => f.send(input));
       const pulled = await per(f, `${p}worker.prompts/pull`, () => f.worker("prompts/pull", { waitMs: 0, held: [] }, { features })) as Response;
-      const delivery = (await pulled.json()).prompts[0];
+      const delivery = (await pulled.json() as { prompts: Array<{ deliveryId: string }> }).prompts[0]!;
       await per(f, `${p}worker.prompts/ack`, () => f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId: delivery.deliveryId }, { features }));
       const begin = { userMessageId: input.userMessageId, deliveryId: delivery.deliveryId, dispatchId: randomUUID() };
-      const begun = await (await per(f, `${p}worker.prompts/begin`, () => f.worker("prompts/begin", begin, { features })) as Response).json();
+      const begun = await (await per(f, `${p}worker.prompts/begin`, () => f.worker("prompts/begin", begin, { features })) as Response).json() as { actingUser: { generation: string }; contextId: string };
       const lease = { chatId: input.chatId, userMessageId: input.userMessageId, dispatchId: begin.dispatchId,
         generation: begun.actingUser.generation, contextId: begun.contextId };
-      const leased = await (await per(f, `${p}worker.turn-lease`, () => f.worker("turn-lease", lease, { features })) as Response).json();
+      const leased = await (await per(f, `${p}worker.turn-lease`, () => f.worker("turn-lease", lease, { features })) as Response).json() as { agents: { codex: { token: string } } };
       const access = await f.cp.execution.proxyAccess(leased.agents.codex.token);
       for (let i = 0; i < 3; i++) await per(f, `${p}proxy.check#${i + 1}`, () => access.check());
       const row = (id: string) => ({ msgId: id, kind: "text", payload: JSON.stringify({ text: id }), createdAt: 1 });
@@ -105,7 +106,7 @@ suite("database cost measurement", () => {
       for (let i = 0; i < 3; i++) {
         const reply = await per(f, `${p}worker.history/batch#${i + 1}`, () => f.worker("history/batch",
           { bootId: f.boot, sequence, frames: [...(i === 0 ? [{ chats: [{ id: "chat" }] }] : []), { messages: { chatId: "chat", rows: [row(`r${i}`)] } }], events: [] }, { features })) as Response;
-        sequence = (await reply.json()).sequence + 1;
+        sequence = (await reply.json() as { sequence: number }).sequence + 1;
       }
       await per(f, `${p}worker.history/batch+outcome+retired`, () => f.worker("history/batch", { bootId: f.boot, sequence,
         frames: [{ messages: { chatId: "chat", rows: [row("last")] } }], events: [
@@ -113,7 +114,7 @@ suite("database cost measurement", () => {
           { t: "retired", contextId: begun.contextId, retired: { retirementId: randomUUID(), reason: "outcome", processes: 0 } }] }, { features }));
       await per(f, `${p}worker.prompts/pull(idle)`, () => f.worker("prompts/pull", { waitMs: 0, held: [] }, { features }));
       await per(f, `${p}worker.environment-reload`, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
-      await per(f, `${p}worker.activity`, () => f.worker("activity", { idle: true }, { features }).catch(error => error));
+      await per(f, `${p}worker.activity`, () => f.worker("activity", { idle: true }, { features }));
     } finally { await f.close(); }
   }, 120_000);
 
@@ -140,7 +141,7 @@ suite("database cost measurement", () => {
       app.use("*", async (c, next) => { c.set("user", users.find(user => user.id === c.req.header("x-test-actor"))!); await next(); });
       app.route("/", createSecurityEventRoutes(pool, broker));
       let flip = false;
-      const notice = () => pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [f.workspace.id, (flip = !flip) ? "running" : "stopped"]);
+      const notice = () => { flip = !flip; return pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [f.workspace.id, flip ? "running" : "stopped"]); };
       for (const count of [1, 2, 10]) {
         const controllers = users.slice(0, count).map(() => new AbortController());
         ambient = `streams.${count}.open`;

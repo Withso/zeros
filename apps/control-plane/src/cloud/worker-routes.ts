@@ -134,6 +134,11 @@ async function currentSession(deps: CloudV2WorkerRouteDeps, token: string, bootI
 }
 /** The worker's bearer and boot, unchecked: only for handlers that verify both again inside their own transaction (the
  * outbox's worker lock, the history write), so a separate session read would cost a transaction and prove nothing. */
+/** A body small enough to parse before authentication, with its length declared. */
+function smallWorkerBody(c: Context): boolean {
+  const declared = c.req.header("content-length"), length = Number(declared);
+  return declared !== undefined && declared !== "" && Number.isSafeInteger(length) && length >= 0 && length <= SMALL_WORKER_BODY_BYTES;
+}
 function credentials(c: Context): { token: string; bootId: string } {
   const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
   if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
@@ -629,38 +634,31 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       ? await deps.execution?.deps.logins.refreshAvailability(auth.workspace.id) : null;
     return c.json({ loginRevision: loginRevision ?? auth.workspace.loginRevision, state: auth.workspace.state });
   });
-  /** Worker boots' workspaces on this process, as for prompt pulls: only where to register a reload wait. */
-  const environmentBoots = new Map<string, string>();
   app.post(`${CLOUD_V2_WORKER_API}/environment-reload`, async c => {
     const reload = deps.environmentReload;
     if (!reload || !workerFeatures(c).has(ENVIRONMENT_RELOAD_FEATURE))
       throw new HttpError(404, "not_found", "Environment reload is unavailable");
     c.header("Cache-Control", "no-store");
-    // A boot this process has seen registers its wait under its workspace before the read, and reads its session as the
-    // first statement of that read's transaction; a private (handoff) boot and an unknown boot read the session first.
-    const handoff = c.req.header("x-zeros-runtime-handoff");
-    const remembered = !handoff && reload.readWith && deps.store.workerSessionIn ? credentials(c) : undefined;
-    const boot = remembered && `${hashCloudV2Token(remembered.token).toString("hex")}:${remembered.bootId.toLowerCase()}`;
-    const knownWorkspace = boot ? environmentBoots.get(boot) : undefined;
+    // As for prompt pulls: a small body of declared length folds the session read into the first pins read, and the wait
+    // registers inside that transaction once the boot is known current. A private (handoff) boot reads its session first.
+    const fold = !c.req.header("x-zeros-runtime-handoff") && !!reload.readWith && !!deps.store.workerSessionIn && smallWorkerBody(c);
     let workspace: CloudV2WorkerSession, token: string, bootId: string, first: EnvironmentReloadReply["updates"] | undefined;
     let known: readonly string[], waiter: ReturnType<typeof reload.wait> | undefined;
-    if (remembered && knownWorkspace) {
-      ({ token, bootId } = remembered);
+    if (fold) {
+      ({ token, bootId } = credentials(c));
       const request = await body(c, EnvironmentReloadRequestSchema);
       known = request.known;
-      const waitMs = request.waitMs;
-      waiter = waitMs ? reload.wait(knownWorkspace, waitMs, c.req.raw.signal) : undefined;
-      const read = await reload.readWith!(async tx => {
-        const current = await deps.store.workerSessionIn!(tx, token, bootId);
-        if (current && current.id !== knownWorkspace) { environmentBoots.delete(boot!); throw new HttpError(503, "worker_retry", "Worker session moved"); }
-        return current;
-      }, current => { assertLegacyMaterial(current); return current.executionMode !== "active"; }, known).catch(error => { waiter?.dispose(); throw error; });
-      if (!read) { waiter?.dispose(); environmentBoots.delete(boot!); throw unauthorized(); }
+      const read = await reload.readWith!(tx => deps.store.workerSessionIn!(tx, token, bootId), current => {
+        assertLegacyMaterial(current);
+        if (current.executionMode === "active") return false;
+        if (request.waitMs) waiter = reload.wait(current.id, request.waitMs, c.req.raw.signal);
+        return true;
+      }, known).catch(error => { waiter?.dispose(); throw error; });
+      if (!read) { waiter?.dispose(); throw unauthorized(); }
       workspace = read.workspace; first = read.updates;
-      if (workspace.executionMode === "active") { waiter?.dispose(); return c.json({ updates: [] }); }
+      if (workspace.executionMode === "active") return c.json({ updates: [] });
     } else {
       ({ workspace, token, bootId } = await session(c, deps, true));
-      if (boot) { environmentBoots.set(boot, workspace.id); if (environmentBoots.size > 4096) environmentBoots.delete(environmentBoots.keys().next().value!); }
       assertLegacyMaterial(workspace);
       if (workspace.executionMode === "active") return c.json({ updates: [] });
       const request = await body(c, EnvironmentReloadRequestSchema);
@@ -730,21 +728,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const outbox = deps.store.prompts;
     if (!outbox) throw new Error("Cloud prompt store is required");
     let promptPullOrder = 0;
-    // The workspace each boot belongs to, from a session read on this process. Only a hint for where to register the
-    // poll before the database read: every pull re-reads the session inside its own transaction.
-    const bootWorkspaces = new Map<string, string>();
     app.post(`${CLOUD_V2_WORKER_API}/prompts/pull`, async c => {
       // An older boot's slow auth or body read must not evict a successor's poll.
       const requestOrder = ++promptPullOrder;
-      const { token, bootId } = credentials(c), boot = `${hashCloudV2Token(token).toString("hex")}:${bootId.toLowerCase()}`;
-      const known = deps.store.workerSessionIn ? bootWorkspaces.get(boot) : undefined;
-      // `auth` holds the last session read; `fresh` means this request read it and no pull has used it yet.
-      let auth: Awaited<ReturnType<typeof session>> = known ? { token, bootId, workspace: undefined! } : await session(c, deps), fresh = !known;
-      const workspaceId = known ?? auth.workspace.id;
-      if (!known && deps.store.workerSessionIn) {
-        bootWorkspaces.set(boot, workspaceId);
-        if (bootWorkspaces.size > 4096) bootWorkspaces.delete(bootWorkspaces.keys().next().value!);
-      }
+      // A small body of declared length is parsed before authentication; the session is then the first statement of the
+      // pull's transaction. A larger or unsized body authenticates first and is parsed with the route's own limit.
+      const fold = !!deps.store.workerSessionIn && smallWorkerBody(c);
+      let auth: Awaited<ReturnType<typeof session>> = fold ? { ...credentials(c), workspace: undefined! } : await session(c, deps);
       const { waitMs, held } = await body(c, CloudV2PromptPullSchema);
       const features = workerFeatures(c);
       if (waitMs > CLOUD_V2_PROMPT_POLL_MS && !features.has("push-signals-v1"))
@@ -771,7 +761,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         }
         return { ...batch, prompts };
       };
-      const waiter = waitMs ? deps.waitForPrompts?.(workspaceId, waitMs, c.req.raw.signal, { id: bootId.toLowerCase(), requestOrder }) : undefined;
+      let waiter: ReturnType<NonNullable<typeof deps.waitForPrompts>> | undefined;
+      // Registered once the boot is known current and before the first outbox read: a wake can never fall between.
+      const register = (workspaceId: string) => {
+        if (waitMs && !waiter) waiter = deps.waitForPrompts?.(workspaceId, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder });
+      };
+      if (!fold) register(auth.workspace.id);
       const options = (mode: "new" | "due") => features.has("chat-edit-v1") ? { chatEdits: mode } : undefined;
       const afterSession = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
         if (auth.workspace.recoveryAttemptId && deps.recovery) {
@@ -781,23 +776,23 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         }
         return outbox.pull(auth.token, auth.bootId, held, options(mode));
       };
-      // The same session statement as session(), now the first statement of the pull's transaction. A recovery attempt
-      // still answers before the outbox is touched: the pull rolls back and the recovery path runs as before.
+      // The same session statement as session(), now the first statement of the pull's transaction. The admission clock is
+      // that transaction's start, as at main (whose pull transaction also begins before its worker lock). A recovery
+      // attempt still answers before the outbox is touched: the pull rolls back and the recovery path runs as before.
       const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
-        if (fresh) { fresh = false; return afterSession(mode); }
-        if (!deps.store.workerSessionIn) { auth = await session(c, deps); return afterSession(mode); }
+        if (!fold) return afterSession(mode);
         let recovering = false;
         try {
-          return await outbox.pull(token, bootId, held, options(mode), async tx => {
-            const workspace = await deps.store.workerSessionIn!(tx, token, bootId);
-            // A refused boot takes the session-first path next time: it cannot keep displacing a successor's poll.
-            if (!workspace) { bootWorkspaces.delete(boot); throw unauthorized(); }
-            if (workspace.id !== workspaceId) { bootWorkspaces.delete(boot); throw new HttpError(503, "worker_retry", "Worker session moved"); }
-            auth = { token, bootId, workspace };
+          return await outbox.pull(auth.token, auth.bootId, held, options(mode), async tx => {
+            const workspace = await deps.store.workerSessionIn!(tx, auth.token, auth.bootId);
+            if (!workspace) throw unauthorized();
+            auth = { token: auth.token, bootId: auth.bootId, workspace };
             if (workspace.recoveryAttemptId && deps.recovery) { recovering = true; throw new HttpError(503, "worker_retry", "Recovery first"); }
+            register(workspace.id);
           });
         } catch (error) {
           if (!recovering) throw error;
+          register(auth.workspace.id);
           return afterSession(mode);
         }
       };
@@ -808,10 +803,11 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         return c.json(value);
       };
       try {
-        const first = await pull(waiter ? "new" : "due");
+        const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
         await waiter.wait;
         if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
+        if (!fold) auth = await session(c, deps);
         return await reply(await pull("due"));
       } finally { waiter?.dispose(); }
     });

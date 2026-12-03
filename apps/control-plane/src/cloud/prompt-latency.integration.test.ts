@@ -141,8 +141,10 @@ database("durable prompt request cost", () => {
       signals.wake(f.workspace.id);
       return batch;
     });
+    // With the Content-Length the worker's fetch sends.
     const request = (path: string, body: object) => app.request(`/v2/cloud/worker/${path}`, {
-      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${f.token}`, "x-zeros-worker-boot": f.boot },
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${f.token}`, "x-zeros-worker-boot": f.boot,
+        "content-length": String(Buffer.byteLength(JSON.stringify(body))) },
       body: JSON.stringify(body),
     });
     try {
@@ -151,8 +153,8 @@ database("durable prompt request cost", () => {
       const queries = f.costs.map(cost => ({ route: cost.route, queries: cost.queriesStarted, transactions: cost.transactions, statements: cost.sqlStatements }));
       console.info("Idle HTTPS fallback cost", queries);
       expect(queries).toMatchObject([
-        // The woken poll's second session read is the first statement of its pull transaction.
-        { route: "/v2/cloud/worker/prompts/pull", queries: 14, transactions: 3 },
+        // Each of the woken poll's two pulls reads the session as the first statement of its own transaction.
+        { route: "/v2/cloud/worker/prompts/pull", queries: 14, transactions: 2 },
         // The session read and the active mark share one transaction (legacy mode has no login refresh).
         { route: "/v2/cloud/worker/activity", queries: 3, transactions: 1 },
       ]);

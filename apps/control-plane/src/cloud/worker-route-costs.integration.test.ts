@@ -26,8 +26,8 @@ suite("worker route transaction costs", () => {
   };
   const pull = () => f.worker("prompts/pull", { waitMs: 0, held: [] }, { features: features() });
 
-  it("pulls in one transaction once this process knows the boot", async () => {
-    expect((await cost(pull)).transactions).toBe(2);
+  it("pulls in one transaction, a boot's first pull included", async () => {
+    expect((await cost(pull)).transactions).toBe(1);
     expect((await cost(pull)).transactions).toBe(1);
     expect((await cost(pull)).transactions).toBe(1);
   });
@@ -62,7 +62,7 @@ suite("worker route transaction costs (legacy workspace)", () => {
   });
   afterEach(async () => { await f?.close(); });
 
-  it("reads an environment reload in one transaction once this process knows the boot", async () => {
+  it("reads an environment reload in one transaction", async () => {
     const reload = async () => {
       let transactions = -1;
       const response = await observeTransactionTiming(() => f.worker("environment-reload", { known: [], waitMs: 0 }, { features: features() }),
@@ -71,27 +71,8 @@ suite("worker route transaction costs (legacy workspace)", () => {
       expect(await response.json()).toEqual({ updates: [] });
       return transactions;
     };
-    expect(await reload()).toBe(2);
     expect(await reload()).toBe(1);
-  });
-});
-
-suite("a refused boot and the poll cache", () => {
-  let pool: pg.Pool, f: ExecutionFixture;
-  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
-  afterAll(async () => pool.end());
-  beforeEach(async () => { f = await executionFixture(pool, { teamOwnership: true }); await f.login(); await f.activate(); expect((await f.hello()).status).toBe(200); });
-  afterEach(async () => { await f?.close(); });
-
-  it("refuses a boot whose session ended, then reads its session first again", async () => {
-    const pull = () => f.worker("prompts/pull", { waitMs: 0, held: [] });
-    expect((await pull()).status).toBe(200);
-    await pool.query("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, randomUUID()]);
-    expect((await pull()).status).toBe(401);
-    let transactions = -1;
-    const again = await observeTransactionTiming(pull, summary => { transactions = summary.transactions; });
-    expect(again.status).toBe(401);
-    expect(transactions).toBe(1);
+    expect(await reload()).toBe(1);
   });
 });
 
