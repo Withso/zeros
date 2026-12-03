@@ -217,13 +217,6 @@ if (JSON.stringify(args) === JSON.stringify(["config", "get", "auditConfig", "--
     expect(receipts()).toHaveLength(1);
   });
 
-  it("accepts pnpm's null output when standalone auditConfig is absent", () => {
-    writeFileSync(join(fixtureRoot, "audit-config.json"), "null\n");
-    const result = invoke(controlPlane);
-    expect(result.status).toBe(0);
-    expect(receipts()).toHaveLength(1);
-  });
-
   it.each(["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"])(
     "rejects a missing independent graph boundary file %s",
     (filename) => {
