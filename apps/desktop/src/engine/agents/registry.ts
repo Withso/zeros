@@ -2,11 +2,6 @@
 // Agent registry — local manifest
 // ──────────────────────────────────────────────────────────
 //
-// Replaces the former remote agent registry. The old registry fetched
-// CDN JSON describing how to spawn npx/uvx adapters. We don't do that
-// anymore — users bring their own CLI installs, and we know exactly
-// which CLIs we support.
-//
 // This file is the single source of truth for:
 //   - which agents Zeros knows about
 //   - what CLI binary to probe on PATH
@@ -72,20 +67,6 @@ export type AuthProbe =
        *  epoch seconds (some OAuth libs). Defaults to "ms". */
       expiryUnit?: "ms" | "s";
     }
-  /** "File" + content-aware field-presence check. Reads a JSON file and
-   *  walks `fieldPath`; authenticated iff the leaf is a non-empty
-   *  string. Returns false on missing file, parse error, or
-   *  missing/empty field. This is the right probe for OAuth credential
-   *  files where a long-lived `refresh_token` — NOT the short-lived
-   *  access-token `expiry_date` — is the real "signed in" signal: the
-   *  CLI silently mints a fresh access token from the refresh token, so
-   *  an expired `expiry_date` does not mean signed-out. The field VALUE
-   *  is read but never escapes the probe — only the boolean does. */
-  | {
-      kind: "file-with-field";
-      path: string;
-      fieldPath: string[];
-    }
   /** Exists-only check for a key in the app's encrypted secret store
    *  (`<userData>/secrets.json`, written by Electron safeStorage). The
    *  engine runs as a separate process and can't call safeStorage, so the
@@ -93,7 +74,7 @@ export type AuthProbe =
    *  var at spawn (apps/desktop/electron/sidecar.ts). Authenticated iff the file holds a
    *  non-empty entry under `account`. The stored value is encrypted and is
    *  NEVER read or decrypted — only key-presence escapes, making this
-   *  strictly more conservative than `file-with-field`. Backs API-key
+   *  strictly more conservative than `file-with-expiry`. Backs API-key
    *  agents whose credential never lands in a CLI dotfile (Cursor's
    *  @cursor/sdk reads CURSOR_API_KEY). Returns false when the env var is
    *  unset (engine run outside Electron), so it's a safe no-op there. */
@@ -446,8 +427,7 @@ export function cloudAgentManifest():EnrichedRegistryAgent[] {
   return AGENT_MANIFEST.map(agent=>({id:agent.id,name:agent.name,version:"",description:agent.description,
     // Package metadata is public and process-local; no provider/auth probe.
     ...(bundledRuntimeVersion(agent.id) ? { installedVersion: bundledRuntimeVersion(agent.id)! } : {}),
-    ...(agent.icon?{icon:agent.icon}:{}),distribution:{},installed:agent.bundledRuntime===true,
-    launchKind:agent.bundledRuntime===true?"binary":"unavailable"}));
+    ...(agent.icon?{icon:agent.icon}:{}),installed:agent.bundledRuntime===true}));
 }
 
 export function toBridgeAgents(
@@ -499,9 +479,7 @@ export function toBridgeAgents(
       version: vinfo?.installedVersion ?? "",
       description: m.description,
       icon: m.icon,
-      distribution: {}, // no npx/uvx/binary registry — user-installed
       installed,
-      launchKind: installed ? "binary" : "unavailable",
       authBinary: m.cliBinary,
       // The Login-in-Terminal flow needs the per-agent args (e.g.
       // `codex login`). Surface them so the IPC handler doesn't have

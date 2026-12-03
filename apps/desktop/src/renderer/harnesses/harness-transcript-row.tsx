@@ -87,7 +87,7 @@ if (cloud) {
 window.__ZEROS_NATIVE__ = { on: () => () => {}, async invoke<T>(): Promise<T> { return null as T; } } as never;
 
 const { setActiveBridge } = await import("../platform/bridge/active-bridge");
-const agents = [{ id: "codex", name: "Codex", installed: true, authenticated: true, version: "1.0.0", description: "", distribution: {} }];
+const agents = [{ id: "codex", name: "Codex", installed: true, authenticated: true, version: "1.0.0", description: "" }];
 setActiveBridge({
   executionIdentity: { kind: "local", sidecar: "active" },
   status: "connected", onStatusChange: () => () => {}, forceReconnect: async () => {},

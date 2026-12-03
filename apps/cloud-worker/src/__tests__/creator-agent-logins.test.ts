@@ -15,7 +15,7 @@ it("advertises creator-agent-logins-v1, so the control plane sends agentLogins o
 it("parses agentLogins as a strict sparse true-only map; known empty is {}", () => {
   expect(CloudV2ControlFrameSchema.safeParse({ ...acting, agentLogins: { claude: true } }).success).toBe(true);
   expect(CloudV2ControlFrameSchema.safeParse({ ...acting, agentLogins: {} }).success).toBe(true);
-  for (const bad of [{ claude: false }, { gemini: true }, { claude: "yes" }]) expect(CloudV2ControlFrameSchema.safeParse({ ...acting, agentLogins: bad }).success).toBe(false);
+  for (const bad of [{ claude: false }, { "unknown-agent": true }, { claude: "yes" }]) expect(CloudV2ControlFrameSchema.safeParse({ ...acting, agentLogins: bad }).success).toBe(false);
 });
 
 it("shows an activated workspace's agents as the Creator's logins allow, and keeps today's answer when the map is absent", () => {

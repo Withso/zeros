@@ -53,10 +53,9 @@ describe("toBridgeAgents — runtime availability gates 'Connected'", () => {
     expect(agent.runtimeUnavailableReason).toBe(REASON);
   });
 
-  it("reports NOT installed and launchKind 'unavailable' when the runtime is missing", () => {
-    // bundledRuntime:true used to force installed=true unconditionally, so the
-    // panel fell through to "CLI not authenticated" — blaming the user's login
-    // for a packaging defect.
+  it("reports NOT installed when the runtime is missing", () => {
+    // A bundled runtime that cannot start is a packaging defect, not a
+    // signed-out CLI, so `installed` must follow runtime availability.
     const [agent] = toBridgeAgents(
       new Set(["claude"]),
       new Set(["claude"]),
@@ -66,7 +65,6 @@ describe("toBridgeAgents — runtime availability gates 'Connected'", () => {
       [entry({ bundledRuntime: true, runtimeUnavailable: () => REASON })],
     );
     expect(agent.installed).toBe(false);
-    expect(agent.launchKind).toBe("unavailable");
   });
 
   it("passes credentials through untouched when the runtime IS available", () => {

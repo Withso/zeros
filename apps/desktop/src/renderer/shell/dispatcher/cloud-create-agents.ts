@@ -15,7 +15,7 @@ type Connection = { provider: string; connected: boolean };
 export function cloudCreateAgents(local: readonly BridgeRegistryAgent[] | null, connections: readonly Connection[] | undefined): BridgeRegistryAgent[] | null {
   if (!connections) return null;
   return CLOUD_AGENTS.map(([id, name]) => {
-    const entry = local?.find(agent => agent.id === id) ?? { id, name, version: "", description: "", distribution: {} };
+    const entry = local?.find(agent => agent.id === id) ?? { id, name, version: "", description: "" };
     return { ...entry, authenticated: connections.some(connection => connection.provider === id && connection.connected) };
   });
 }

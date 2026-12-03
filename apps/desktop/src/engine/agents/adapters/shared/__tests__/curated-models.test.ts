@@ -18,6 +18,6 @@ describe("isCuratedModel", () => {
   });
 
   it("does not restrict an agent family without curated rows", () => {
-    expect(isCuratedModel("opencode", "anything/model")).toBe(true);
+    expect(isCuratedModel("uncurated-agent", "anything/model")).toBe(true);
   });
 });
