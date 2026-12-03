@@ -53,7 +53,7 @@ struct TranscriptReducerTests {
                                                     delta: delta, at: rhs)
             #expect(viaFrame == viaHTTP)
             if revision == 11 {
-                try #require(viaHTTP == .readRanges(atLeast: 11))
+                try #require(viaHTTP == .readTail(atLeast: 11, messageCount: 2))
                 #expect(try await http.read(key).snapshot == lhs.snapshot)
                 #expect(try await stream.read(key).snapshot == rhs.snapshot)
                 let reset = page(12, 2, [row(0, "e"), row(1, "new")])
@@ -105,7 +105,7 @@ struct TranscriptReducerTests {
         for rows in [[row(0, "replacement")], [row(2, "a")], [row(2, "c"), row(2, "d")], [row(4, "e")]] {
             let broken = CloudMessageDeltaResult.changes(fromRevision: 5, revision: 6, messageCount: 4,
                                                         rows: rows, historyState: nil)
-            #expect(try await cache.apply(broken, to: base) == .readRanges(atLeast: 6))
+            #expect(try await cache.apply(broken, to: base) == .readTail(atLeast: 6, messageCount: 4))
             #expect(try await cache.read(key).snapshot == base.snapshot)
         }
     }
@@ -120,13 +120,15 @@ struct TranscriptReducerTests {
         let cache = backend.makeCache()
         let cold = try await cache.read(key)
         let count = 1_205
-        let request = CloudHistoryRequest.tailRange(chatId: key.chatID, messageCount: count)
-        #expect(request == .range(chatId: "chat", fromIndex: 705, toIndex: count))
         let opening = CloudMessageRow(msgId: "question", kind: "text", payload: "outside page", createdAt: 0)
         let tail = TranscriptRange(revision: 5, messageCount: count, indices: 705..<count,
                                    rows: (705..<count).map { row($0, String($0)) }, historyState: state,
                                    turnOpening: opening)
-        try #require(try await cache.replaceTail(tail, replacing: cold, atLeast: 5) == .committed)
+        let started = try await cache.loadTail(messageCount: count, replacing: cold, atLeast: 5) { request in
+            #expect(request == .range(chatId: "chat", fromIndex: 705, toIndex: count))
+            return tail
+        }
+        try #require(started == .committed)
         let baseline = try await cache.read(key)
         #expect(baseline.snapshot?.rows.count == 500)
         #expect(baseline.snapshot?.turnOpenings[705] == opening)
@@ -140,7 +142,38 @@ struct TranscriptReducerTests {
         let full = try await cache.read(key)
         #expect(full.nextRangeRequest == nil)
         #expect(full.snapshot?.messageCount == count && full.snapshot?.rows.count == count)
-        #expect(CloudHistoryRequest.tailRange(chatId: "chat", messageCount: 0) == .range(chatId: "chat", fromIndex: 0, toIndex: 0))
+    }
+
+    @Test(arguments: Backend.allCases)
+    func emptyTailProbeCanDiscoverAppendsSinceTheList(_ backend: Backend) async throws {
+        let cache = backend.makeCache()
+        let cold = try await cache.read(key)
+        let tail = page(6, 3, [])
+        let effect = try await cache.loadTail(messageCount: 0, replacing: cold, atLeast: 5) { request in
+            #expect(request == .range(chatId: "chat", fromIndex: 0, toIndex: 0))
+            return tail
+        }
+        #expect(effect == .committed)
+        let current = try await cache.read(key)
+        #expect(current.nextRangeRequest == .range(chatId: "chat", fromIndex: 0, toIndex: 3))
+    }
+
+    @Test(arguments: Backend.allCases)
+    func shrinkingCountClampsTailBoundsButAWrongPageCannotReplaceIt(_ backend: Backend) async throws {
+        let cache = backend.makeCache()
+        let cold = try await cache.read(key)
+        let clamped = TranscriptRange(revision: 8, messageCount: 7, indices: 7..<7, rows: [], historyState: state)
+        let baseline = try await cache.loadTail(messageCount: 800, replacing: cold, atLeast: 8) { request in
+            #expect(request == .range(chatId: "chat", fromIndex: 300, toIndex: 800))
+            return clamped
+        }
+        try #require(baseline == .committed)
+        let held = try await cache.read(key)
+        #expect(held.nextRangeRequest == .range(chatId: "chat", fromIndex: 0, toIndex: 7))
+        let wrong = page(9, 7, [row(2, "wrong-page")])
+        #expect(try await cache.loadTail(messageCount: 7, replacing: held, atLeast: 9) { _ in wrong }
+                == .readTail(atLeast: 9, messageCount: 7))
+        #expect(try await cache.read(key).snapshot == held.snapshot)
     }
 
     @Test(arguments: Backend.allCases)
@@ -153,9 +186,10 @@ struct TranscriptReducerTests {
         let append = row(4, "e")
         let delta = CloudMessageDeltaResult.changes(fromRevision: 5, revision: 8, messageCount: 5,
                                                     rows: [edit, append], historyState: state)
-        let effect = try await cache.merge(older, into: held) { revision in
+        let effect = try await cache.merge(older, into: held) { revision async throws -> CloudMessageDeltaResult in
             #expect(revision == 5)
-            #expect(try await cache.read(held.key).snapshot == held.snapshot)
+            let beforeSince = try await cache.read(held.key)
+            #expect(beforeSince.snapshot == held.snapshot)
             return delta
         }
         try #require(effect == .committed)
@@ -171,7 +205,7 @@ struct TranscriptReducerTests {
         let held = try await cache.read(key)
         let older = page(6, 4, [row(2, "stale")])
         #expect(try await cache.merge(older, into: held) { _ in .resync(revision: 7, messageCount: 1) }
-                == .readRanges(atLeast: 7))
+                == .readTail(atLeast: 7, messageCount: 1))
         #expect(try await cache.read(key).snapshot == held.snapshot)
         let latest = row(2, "latest")
         #expect(try await cache.merge(older, into: held) { _ in
@@ -179,7 +213,7 @@ struct TranscriptReducerTests {
         } == .ignored)
         let current = try await cache.read(key)
         #expect(current.snapshot?.rows[2] == latest && current.snapshot?.revision == 7)
-        #expect(current.nextRangeRequest == .range(chatId: "chat", fromIndex: 0, toIndex: 4))
+        #expect(current.nextRangeRequest == .range(chatId: "chat", fromIndex: 3, toIndex: 4))
     }
 
     @Test(arguments: Backend.allCases)
@@ -190,7 +224,7 @@ struct TranscriptReducerTests {
         #expect(try await cache.merge(page(4, 4, [row(2, "old")]), into: held, since: Self.noSince) == .ignored)
         for bad in [page(5, 5, [row(2, "c")]), page(5, 4, [row(1, "b", "conflict")]),
                     page(5, 4, [row(2, "b")]), page(5, 4, [row(2, "c"), row(2, "d")])] {
-            #expect(try await cache.merge(bad, into: held, since: Self.noSince) == .readRanges(atLeast: 5))
+            #expect(try await cache.merge(bad, into: held, since: Self.noSince) == .readTail(atLeast: 5, messageCount: 4))
             #expect(try await cache.read(key).snapshot == held.snapshot)
         }
         let overlapping = page(5, 4, [row(1, "b"), row(2, "c")])
@@ -210,6 +244,18 @@ struct TranscriptReducerTests {
         }
         #expect(effect == .invalidated)
         #expect(try await cache.read(key).snapshot == nil)
+    }
+
+    @Test(arguments: Backend.allCases)
+    func pagesRequestedTogetherFillBothGapsAtTheSameRevision(_ backend: Backend) async throws {
+        let cache = backend.makeCache()
+        try await seed(cache)
+        let base = try await cache.read(key)
+        for index in [2, 3] {
+            let older = page(5, 4, [row(index, String(index))])
+            #expect(try await cache.merge(older, into: base, since: Self.noSince) == .committed)
+        }
+        #expect(try await cache.read(key).snapshot?.rows.count == 4)
     }
 
     @Test func injectedFailureCannotPartiallyAdvance() async throws {
@@ -246,7 +292,7 @@ struct TranscriptReducerTests {
         try #require(try await cache.replaceTail(page(10, 1, [row(0, "current")]), replacing: cold, atLeast: 0) == .committed)
         let held = try await cache.read(key)
         let stale = page(8, 1, [row(0, "stale")])
-        #expect(try await cache.replaceTail(stale, replacing: held, atLeast: 0) == .readRanges(atLeast: 10))
+        #expect(try await cache.replaceTail(stale, replacing: held, atLeast: 0) == .readTail(atLeast: 10, messageCount: 1))
         #expect(try await cache.read(key).snapshot == held.snapshot)
     }
 
@@ -256,8 +302,8 @@ struct TranscriptReducerTests {
         try await seed(cache)
         let held = try await cache.read(key)
         let broken = page(6, 2, [row(2, "c")])
-        #expect(try await cache.replaceTail(broken, replacing: held, atLeast: 6) == .readRanges(atLeast: 6))
-        #expect(try await cache.replaceTail(page(5, 0, []), replacing: held, atLeast: 6) == .readRanges(atLeast: 6))
+        #expect(try await cache.replaceTail(broken, replacing: held, atLeast: 6) == .readTail(atLeast: 6, messageCount: 4))
+        #expect(try await cache.replaceTail(page(5, 0, []), replacing: held, atLeast: 6) == .readTail(atLeast: 6, messageCount: 4))
         #expect(try await cache.read(key).snapshot == held.snapshot)
         #expect(try await cache.replaceTail(page(8, 0, []), replacing: held, atLeast: 6) == .committed)
         let empty = try #require(try await cache.read(key).snapshot)
