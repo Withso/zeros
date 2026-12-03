@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { cloudV2SharedBaseName } from "./resource-names.js";
 import { Hono } from "hono";
 import type { AuthedUser } from "../auth.js";
 import { grantTestPro } from "../test-pro.js";
@@ -237,7 +238,7 @@ suite("database cost measurement", () => {
   }, 600_000);
 
   const windowMs = Number(process.env.DB_COST_WINDOW_MS ?? 120_000);
-  const gated: Record<string, ReturnType<typeof schedulers> & { woken: ReturnType<typeof schedulers> }> = {};
+  const gated: Record<string, ReturnType<typeof schedulers> & { woken: ReturnType<typeof schedulers>; sources: ReturnType<typeof sources> }> = {};
   // `probe: false` is today's path: without a probe every timer sweep is full (lifecycle.ts due()).
   for (const running of [false, true]) for (const probe of [false, true]) it(`idle control plane, ${running ? "one running workspace, no client" : "no workspace running"}, probe ${probe ? "on" : "off"}`, async () => {
     const f = await executionFixture(pool, { lifecycle: true, relay: true, teamOwnership: true, readyCopies: true, sharedBase: true });
@@ -256,6 +257,10 @@ suite("database cost measurement", () => {
         VALUES ($1, $2, 1, '{}', 'succeeded', 'manual', $3, true, '[]', 3, 'cv2-measure-base', now(), now())`, [base, f.organizationId, f.creator.id]);
       await pool.query(`INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name) VALUES ($1, $2, 'cv2-measure-base')
         ON CONFLICT (org_id) DO UPDATE SET active_build_id=excluded.active_build_id, snapshot_name=excluded.snapshot_name`, [f.organizationId, base]);
+      // And this runtime's shared base is ready. Without it the builder claims one each minute that the fake Boat refuses,
+      // leaving a builder create to resolve: due work at every sweep, with the probe on or off.
+      await pool.query(`INSERT INTO cloud_v2_shared_bases (name, channel, runtime_sha256, rebuild, state, build_id, heartbeat_at, ready_at, finished_at)
+        VALUES ($1, 'alpha', $2, 0, 'ready', $3, now(), now(), now())`, [cloudV2SharedBaseName("alpha", "b".repeat(64)), "b".repeat(64), randomUUID()]);
       const name = `${running ? "idle.running-workspace" : "idle.nothing-running"}${probe ? "" : ".probe-off"}`;
       if (!probe) (f.cp.lifecycle as unknown as { deps: { sweepProbe?: unknown } }).deps.sweepProbe = undefined;
       ambient = `${name}.warmup`;
@@ -289,7 +294,7 @@ suite("database cost measurement", () => {
       f.cp.lifecycle!.wake();
       await delay(10_000);
       ambient = `${name}.end`;
-      gated[name] = { ...schedulers(name, windowMs), woken: schedulers(`${name}.woken`, 60_000) };
+      gated[name] = { ...schedulers(name, windowMs), woken: schedulers(`${name}.woken`, 60_000), sources: sources(name, windowMs) };
       results[`${name}.schedulers`] = gated[name];
     } finally {
       for (const stop of stops) await stop();
@@ -305,10 +310,17 @@ suite("database cost measurement", () => {
       expect(on.probes).toBeGreaterThanOrEqual(Math.floor(windowMs / 60_000) - 1);
       expect(on.probes).toBeLessThanOrEqual(Math.ceil(windowMs / 60_000) + 1);
       expect(on.woken.probes).toBe(0);
-      expect(on.woken.sites).toEqual(off.woken.sites);
+      // Except the shared base resolver's one-minute cache: with the probe off the minute's base sweep keeps it warm, with
+      // it on the woken claim refreshes it.
+      const resolver = (sites: string[]) => sites.filter(site => site !== "computers: sharedBaseState");
+      expect(resolver(on.woken.sites)).toEqual(resolver(off.woken.sites));
       expect(on.perMinute.readyCopies).toBe(0);
       expect(on.perMinute.computers).toBeLessThan(off.perMinute.computers);
       expect(on.perMinute.lifecycle).toBeLessThan(off.perMinute.lifecycle);
+      // At rest (T3f): the base sweep and the shared base's claim and re-point join the probe.
+      const rest = (source: string) => on.sources.table[source]?.perMinute ?? 0;
+      expect(rest("builder"), `${name} builder`).toBe(0);
+      expect(rest("sharedBase"), `${name} shared base`).toBe(0);
     }
   });
 });

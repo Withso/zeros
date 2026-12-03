@@ -21,7 +21,7 @@ import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRe
   CloudV2LifecycleWorkspace, CloudV2RestoreCreate } from "./store.js";
 import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
 import type { WorkspaceCheckouts, WorkspaceSubmoduleCheckout } from "./workspace-repositories.js";
-import { anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
+import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
 import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
@@ -73,7 +73,10 @@ const FAILED_AT = Symbol("failedAt");
 const IDLE_SWEEP_MS = 60_000;
 /** A timer sweep runs every category at least this often, whatever the probe says. */
 const FULL_SWEEP_MS = 10 * 60_000;
-const ALL_DUE: CloudV2SweepDue = { lifecycle: true, computers: true, readyCopies: true };
+const ALL_DUE = ALL_SWEEP_DUE;
+/** What a probed sweep asks of the builder: claims and cleanup (`candidates`), organizations' bases, the shared base's
+ * claim and re-point. Each absent flag runs as before. */
+export type CloudV2BuilderTick = { candidates?: boolean; bases?: boolean; sharedBase?: boolean };
 export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
 /** Each sweep starts Computer build and maintenance checks in the background;
  * one that settles this quickly found nothing long-running to do. */
@@ -246,7 +249,7 @@ export type CloudV2LifecycleDeps = {
   submoduleToken?(workspace: CloudV2LifecycleWorkspace, repository: string): Promise<{ token: string }>;
   /** Cloud Computer builds share this loop; one runs at a time. `candidates: false` skips the candidate scans
    * (cleanup, retries, claims); work on its own timers still runs. */
-  builds?: { tick(options?: { candidates: boolean }): Promise<void>; cleanup?(): Promise<void>; close?(): void };
+  builds?: { tick(options?: CloudV2BuilderTick): Promise<void>; cleanup?(): Promise<void>; close?(): void };
   /** Ready copies (CloudV2Config.readyCopies): creates fork a repository's
    * stopped, set-up machine; their builds run beside Cloud Computer builds. */
   readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
@@ -541,7 +544,7 @@ export class CloudV2Lifecycle {
       this.cleaning = this.deps.builds.cleanup().catch(() => {}).finally(() => { this.cleaning = null; });
     // A build can take many minutes; it never blocks workspace lifecycle steps.
     if (this.deps.builds && !this.building)
-      this.building = (due === ALL_DUE ? this.deps.builds.tick() : this.deps.builds.tick({ candidates: due.computers }))
+      this.building = (due === ALL_DUE ? this.deps.builds.tick() : this.deps.builds.tick({ candidates: due.computers, bases: due.bases, sharedBase: due.sharedBase }))
         .catch(() => {}).finally(() => { this.building = null; });
     // A ready copy clones and sets up a whole repository; it never waits for, or holds up, a Cloud Computer build.
     if (this.deps.readyCopyBuilds && !this.copying && due.readyCopies)

@@ -242,12 +242,38 @@ const queuedBuilds = (holdShared: SqlFragment, perHour: SqlFragment, perDay: Sql
 /** Whether something will still start a machine from this build's snapshot: a workspace with no machine that is
  * creating, or restoring from its checkpoint, on it; or a recovery about to create one from it. The one rule that keeps
  * a build's snapshot (resources().pinned, for cleanup) and an organization's legacy build (releaseLegacyBuilds). */
-const pinnedBuild = (build: string, org: string) => `(EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.computer_build_id=${build} AND w.org_id=${org}
+const pinnedBuild = (build: SqlFragment, org: SqlFragment) => sql`(EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.computer_build_id=${build} AND w.org_id=${org}
         AND w.boat_sandbox_id IS NULL AND (w.state='creating' OR (w.restore_pending AND w.state<>'deleted')))
         OR EXISTS (SELECT 1 FROM cloud_v2_recovery_attempts a WHERE a.org_id=${org}
           AND a.replacement_create->>'computerBuildId'=${build}::text AND a.replacement_sandbox_id IS NULL
           AND a.replacement_create->>'createRejectedAt' IS NULL
           AND (a.completed_at IS NULL OR a.replacement_create->>'createIssuedAt' IS NOT NULL)))`;
+/** Legacy builds nothing needs any more (releaseLegacyBuilds): 30 days after the base went live, with no workspace left on them.
+ * Only what still starts a machine from its snapshot holds it: a workspace with no machine that is creating or restoring
+ * from it, or a recovery about to create one (the rule cleanup keeps snapshots by). A workspace that has its machine never
+ * reads the image again, and a restore re-pins to the active build (#1257). */
+const LEGACY_RELEASABLE = sql`c.legacy_build_id IS NOT NULL AND c.base_live_at < clock_timestamp() - interval '30 days'
+         AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id = c.active_build_id AND b.org_id = c.org_id AND b.base_only)
+         AND NOT ${pinnedBuild(sql`c.legacy_build_id`, sql`c.org_id`)}`;
+/** Organizations the base sweep may give a base (sweepCandidates), without its order and page. */
+const BASE_SWEEP_CANDIDATES = sql`FROM organizations o
+       LEFT JOIN cloud_v2_computers c ON c.org_id = o.id
+       LEFT JOIN cloud_v2_computer_builds live ON live.id = c.active_build_id AND live.org_id = o.id AND live.state = 'succeeded'
+       WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active' AND cloud_organization_enabled(o)
+         AND (NOT o.is_personal OR EXISTS (SELECT 1 FROM cloud_projects pp WHERE pp.org_id = o.id))
+         AND NOT (coalesce(live.base_only, false) AND c.snapshot_name IS NOT NULL)
+         AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = o.id AND q.state IN ('queued','building'))
+         -- Not in its failure backoff, as readBase reckons it (automaticBaseRetryDelay): the latest base build failed and
+         -- the delay for its run of failures has not passed. Otherwise those organizations would fill the page.
+         AND NOT EXISTS (SELECT 1 FROM (SELECT f.state, f.finished_at FROM cloud_v2_computer_builds f WHERE f.org_id = o.id AND f.base_only
+             AND NOT (f.state = 'cancelled' AND f.error_code = ${SqlFragment.text(CLOUD_ENDED, /^[a-z_]+$/)}) ORDER BY f.version DESC LIMIT 1) last
+           WHERE last.state IN ('failed','cancelled') AND coalesce(last.finished_at, clock_timestamp()) + make_interval(secs => least(${SqlFragment.integer(AUTOMATIC_BASE_RETRY_MAX_MS / 1000, 0, 1e9)},
+             ${SqlFragment.integer(AUTOMATIC_BASE_RETRY_FIRST_MS / 1000, 0, 1e9)} * power(2, (SELECT count(*) - 1 FROM cloud_v2_computer_builds x WHERE x.org_id = o.id AND x.base_only
+               AND x.state IN ('failed','cancelled') AND NOT (x.state = 'cancelled' AND x.error_code = ${SqlFragment.text(CLOUD_ENDED, /^[a-z_]+$/)}) AND x.version > coalesce((SELECT max(y.version) FROM cloud_v2_computer_builds y
+                 WHERE y.org_id = o.id AND y.base_only AND y.state NOT IN ('failed','cancelled')), 0))))) > clock_timestamp())
+         AND (EXISTS (SELECT 1 FROM cloud_projects p WHERE p.org_id = o.id)
+           OR EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.org_id = o.id
+             AND (w.state <> 'deleted' OR coalesce(w.active_at, w.created_at) > clock_timestamp() - interval '30 days')))`;
 const build = (row: Row): CloudV2Build => ({
   id: row.id, organizationId: row.org_id, version: row.version, recipe: row.recipe, state: row.state,
   builderSandboxId: row.builder_sandbox_id, snapshotId: row.snapshot_id, errorCode: row.error_code, createdBy: row.created_by,
@@ -629,24 +655,7 @@ export class CloudV2Computers {
   async sweepCandidates(limit: number): Promise<{ organizationId: string; installScript: string | null }[]> {
     if (!this.options.readyCopies) return [];
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; install_script: string | null }>(
-      `SELECT o.id, c.install_script FROM organizations o
-       LEFT JOIN cloud_v2_computers c ON c.org_id = o.id
-       LEFT JOIN cloud_v2_computer_builds live ON live.id = c.active_build_id AND live.org_id = o.id AND live.state = 'succeeded'
-       WHERE o.deleted_at IS NULL AND o.lifecycle_status = 'active' AND cloud_organization_enabled(o)
-         AND (NOT o.is_personal OR EXISTS (SELECT 1 FROM cloud_projects pp WHERE pp.org_id = o.id))
-         AND NOT (coalesce(live.base_only, false) AND c.snapshot_name IS NOT NULL)
-         AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = o.id AND q.state IN ('queued','building'))
-         -- Not in its failure backoff, as readBase reckons it (automaticBaseRetryDelay): the latest base build failed and
-         -- the delay for its run of failures has not passed. Otherwise those organizations would fill the page.
-         AND NOT EXISTS (SELECT 1 FROM (SELECT f.state, f.finished_at FROM cloud_v2_computer_builds f WHERE f.org_id = o.id AND f.base_only
-             AND NOT (f.state = 'cancelled' AND f.error_code = '${CLOUD_ENDED}') ORDER BY f.version DESC LIMIT 1) last
-           WHERE last.state IN ('failed','cancelled') AND coalesce(last.finished_at, clock_timestamp()) + make_interval(secs => least(${AUTOMATIC_BASE_RETRY_MAX_MS / 1000},
-             ${AUTOMATIC_BASE_RETRY_FIRST_MS / 1000} * power(2, (SELECT count(*) - 1 FROM cloud_v2_computer_builds x WHERE x.org_id = o.id AND x.base_only
-               AND x.state IN ('failed','cancelled') AND NOT (x.state = 'cancelled' AND x.error_code = '${CLOUD_ENDED}') AND x.version > coalesce((SELECT max(y.version) FROM cloud_v2_computer_builds y
-                 WHERE y.org_id = o.id AND y.base_only AND y.state NOT IN ('failed','cancelled')), 0))))) > clock_timestamp())
-         AND (EXISTS (SELECT 1 FROM cloud_projects p WHERE p.org_id = o.id)
-           OR EXISTS (SELECT 1 FROM cloud_v2_workspaces w WHERE w.org_id = o.id
-             AND (w.state <> 'deleted' OR coalesce(w.active_at, w.created_at) > clock_timestamp() - interval '30 days')))
+      `SELECT o.id, c.install_script ${BASE_SWEEP_CANDIDATES.text}
        ORDER BY (SELECT max(coalesce(w.active_at, w.created_at)) FROM cloud_v2_workspaces w WHERE w.org_id = o.id) DESC NULLS LAST, o.id
        LIMIT $1`, [limit]));
     return rows.map(row => ({ organizationId: row.id, installScript: row.install_script }));
@@ -666,13 +675,7 @@ export class CloudV2Computers {
   async releaseLegacyBuilds(): Promise<number> {
     if (!this.options.readyCopies) return 0;
     const { rowCount } = await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_computers c SET legacy_build_id = NULL
-       WHERE c.legacy_build_id IS NOT NULL AND c.base_live_at < clock_timestamp() - interval '30 days'
-         AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id = c.active_build_id AND b.org_id = c.org_id AND b.base_only)
-         -- Only what still starts a machine from its snapshot holds it: a workspace with no machine that is creating or
-         -- restoring from it, or a recovery about to create one (the rule cleanup keeps snapshots by). A workspace that
-         -- has its machine never reads the image again, and a restore re-pins to the active build (#1257).
-         AND NOT ${pinnedBuild("c.legacy_build_id", "c.org_id")}`));
+      `UPDATE cloud_v2_computers c SET legacy_build_id = NULL WHERE ${LEGACY_RELEASABLE.text}`));
     return rowCount ?? 0;
   }
 
@@ -996,6 +999,13 @@ export class CloudV2Computers {
       queuedBuilds(SqlFragment.boolean(false), budgetCount(budget.perHour), budgetCount(budget.perDay))]);
   }
 
+  /** Whether the base sweep (sweepBases) has anything to do: a legacy build to release or an organization to give a base.
+   * The sweep probe's expression, from the same sources; with ready copies off the sweep does nothing. */
+  basesDue(): SqlFragment {
+    if (!this.options.readyCopies) return sql`false`;
+    return anyRow([sql`FROM cloud_v2_computers c WHERE ${LEGACY_RELEASABLE}`, BASE_SWEEP_CANDIDATES]);
+  }
+
   /** `holdShared`: the shared base for the pinned runtime is being built, so an automatic base with no install script
    * (which will be that shared base, at no machine) waits for it, for at most 30 minutes from its queueing; after that,
    * or once the shared build has failed, it is claimed and builds the organization's own. A create bound to it waits
@@ -1184,7 +1194,7 @@ export class CloudV2Computers {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Resources>(`SELECT b.*,
       EXISTS (SELECT 1 FROM cloud_v2_computers c WHERE c.active_build_id=b.id) AS active,
       EXISTS (SELECT 1 FROM cloud_v2_computers c WHERE c.legacy_build_id=b.id) AS legacy,
-      ${pinnedBuild("b.id", "b.org_id")} AS pinned
+      ${pinnedBuild(sql`b.id`, sql`b.org_id`).text} AS pinned
       FROM cloud_v2_computer_builds b WHERE b.id=$1`, [id]));
     return rows[0] ?? null;
   }
@@ -1445,14 +1455,16 @@ export class CloudV2ComputerBuilder {
     /** Ready copies: a base went live. Queues first copies and marks the rest stale. */
     onActivated?(build: { organizationId: string; reason: CloudV2BuildReason }): Promise<void>;
     /** The shared base's hooks (shared-base.ts CloudV2SharedBaseSweeper), each at its own cadence, beside admission. */
-    sharedBases?: { tick(): Promise<void> };
+    sharedBases?: { tick(options?: { due?: boolean }): Promise<void>; due?(): SqlFragment };
   }) {
     this.lastRefreshScan = (deps.now?.() ?? Date.now()) - REFRESH_SCAN_MS + (deps.refreshDelayMs ?? REFRESH_SCAN_MS);
   }
 
-  /** `candidates: false` (sweep-probe.ts found none due) skips cleanup, retries and claims; bases, the shared base
-   * and the refresh scan keep their own cadence. */
-  async tick(options: { candidates: boolean } = { candidates: true }): Promise<void> {
+  /** Each flag false (sweep-probe.ts found nothing due) skips its work: `candidates` cleanup, retries and claims,
+   * `bases` the base sweep, `sharedBase` the shared base's claim and re-point. Each still keeps its own cadence, as does
+   * the refresh scan. */
+  async tick(probed: { candidates?: boolean; bases?: boolean; sharedBase?: boolean } = {}): Promise<void> {
+    const options = { candidates: probed.candidates ?? true, bases: probed.bases ?? true, sharedBase: probed.sharedBase ?? true };
     if (this.closed) return;
     const { computers } = this.deps;
     if (options.candidates) {
@@ -1461,9 +1473,11 @@ export class CloudV2ComputerBuilder {
       await computers.retryInterrupted(this.deps.runtime.sha256);
       if (this.closed) return;
     }
-    await this.sweepBases().catch(() => this.deps.logger?.warn("[cloud-v2] base sweep will retry"));
+    if (options.bases) await this.sweepBases().catch(() => this.deps.logger?.warn("[cloud-v2] base sweep will retry"));
+    // The probe found nothing for this minute's sweep: a full tick inside the minute skips it, as after a sweep.
+    else this.passBaseSweep();
     if (this.closed) return;
-    await this.deps.sharedBases?.tick().catch(() => this.deps.logger?.warn("[cloud-v2] shared base sweep will retry"));
+    await this.deps.sharedBases?.tick({ due: options.sharedBase }).catch(() => this.deps.logger?.warn("[cloud-v2] shared base sweep will retry"));
     if (this.closed) return;
     // GitHub reads can be slow; a scan runs beside admission, never before it.
     this.refreshing ??= this.scheduleRefreshes()
@@ -1487,10 +1501,19 @@ export class CloudV2ComputerBuilder {
 
   /** The sweep probe's expression for this builder's candidate scans. */
   due(): SqlFragment { return this.deps.computers.due(this.deps.runtime.sha256); }
+  /** The sweep probe's expression for the base sweep (sweepBases). */
+  basesDue(): SqlFragment { return this.deps.computers.basesDue(); }
+  /** The sweep probe's expression for the shared base's claim and re-point; nothing to do without a sweeper. */
+  sharedBaseDue(): SqlFragment { return this.deps.sharedBases?.due?.() ?? (this.deps.sharedBases ? sql`true` : sql`false`); }
 
   /** Ready copies: bases for organizations that have none, at most once a minute (BASE_SWEEP_MS). With no install script
    * and the shared base at Boat, a base costs no machine and is made at once; any other is queued only while the
    * automatic budget has room, so the queue never holds what cannot start soon. Legacy builds are released here too. */
+  private passBaseSweep(): void {
+    const now = this.deps.now?.() ?? Date.now();
+    if (now - this.lastSweep >= BASE_SWEEP_MS) this.lastSweep = now;
+  }
+
   private async sweepBases(): Promise<void> {
     const { computers } = this.deps;
     if (!computers.options.readyCopies) return;

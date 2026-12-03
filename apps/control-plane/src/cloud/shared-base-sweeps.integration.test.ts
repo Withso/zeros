@@ -359,6 +359,107 @@ d("cloud v2 shared base sweeps", () => {
     expect((await bases.rows({ channel: "development" })).some(row => row.name === `zeros-development-base-${C.slice(0, 12)}` && row.state === "ready")).toBe(true);
   });
 
+  describe("sweep probe term", () => {
+    /** The term as the probe evaluates it, and a probed tick that acts on its answer, as the lifecycle's sweep does. */
+    const due = async (sweeper: CloudV2SharedBaseSweeper) => (await pool.query<{ due: boolean }>(`SELECT (${sweeper.due().text}) AS due`)).rows[0]!.due;
+    const probed = async (sweeper: CloudV2SharedBaseSweeper) => { await sweeper.tick({ due: await due(sweeper) }); await sweeper.settled(); };
+    let clock = 0;
+    const sweeper = (sha256: string, extra: Partial<SharedBaseSweepDeps> = {}) => new CloudV2SharedBaseSweeper({ ...deps(sha256, extra), now: () => clock });
+    beforeEach(() => { clock = 0; });
+
+    it("is false once the runtime's base is ready and current, and a probed tick then touches neither the rows nor Boat", async () => {
+      const a = await built(A);
+      await onShared(a);
+      const settled = sweeper(A);
+      expect(await due(settled)).toBe(false);
+      // The slower hooks (missing base, deletion, inventory) keep their own cadence: their first turn is now.
+      await probed(settled);
+      clock += 60_000;
+      const calls = boat.calls.length, rows = await bases.rows({ channel: "alpha" });
+      await probed(settled);
+      expect(boat.calls.length).toBe(calls);
+      expect(await bases.rows({ channel: "alpha" })).toEqual(rows);
+    });
+
+    it("counts a probe that found nothing as the claim and re-point's minute, so a full tick inside it runs neither", async () => {
+      const a = await built(A);
+      const { org } = await onShared(a);
+      const fresh = sweeper(B);
+      await fresh.tick({ due: false }); await fresh.settled();
+      clock += 59_999;
+      await fresh.tick(); await fresh.settled();
+      expect(await bases.row(name(B))).toBeNull();
+      clock += 1;
+      await fresh.tick(); await fresh.settled();
+      expect(await bases.row(name(B))).toMatchObject({ state: "ready" });
+      expect((await live(org)).snapshot_name.startsWith(`${name(A)}@`)).toBe(true);
+    });
+
+    it("is true for a new runtime, and the next probed tick builds its base, supersedes the old one and re-points", async () => {
+      const a = await built(A);
+      const { org } = await onShared(a);
+      const next = sweeper(B);
+      expect(await due(next)).toBe(true);
+      await probed(next);
+      expect(await bases.row(name(B))).toMatchObject({ state: "ready", superseded_at: null });
+      expect(await bases.row(a)).toMatchObject({ superseded_at: expect.any(Date) });
+      // The re-point ran before B was ready: still due, and a minute later the probed tick moves the organization.
+      expect(await due(next)).toBe(true);
+      clock += 60_000; await probed(next);
+      expect((await live(org)).snapshot_name.startsWith(`${name(B)}@`)).toBe(true);
+      expect(await due(next)).toBe(false);
+    });
+
+    it("is true for an interrupted build and its leftover builder, and the next probed tick fails it and removes the builder", async () => {
+      const claim = await bases.claim({ channel: "alpha" }, A);
+      if (claim.kind !== "claimed") throw new Error("not claimed");
+      const { sandboxId } = await boat.create({ key: `shared-base:${claim.row.build_id}`, name: "zeros-alpha-build-x", env: {} });
+      await bases.builderCreated(claim.row.name, sandboxId);
+      const s = sweeper(A);
+      // Building and beating: nothing to do.
+      expect(await due(s)).toBe(false);
+      await pool.query("UPDATE cloud_v2_shared_bases SET heartbeat_at = clock_timestamp() - interval '10 minutes'");
+      expect(await due(s)).toBe(true);
+      await probed(s);
+      expect(await bases.row(claim.row.name)).toMatchObject({ state: "failed", error_code: "shared_base_interrupted", builder_deleted_at: expect.any(Date) });
+      // The retry (no backoff for a first interruption) built the base.
+      expect(await bases.row(name(A, 1))).toMatchObject({ state: "ready" });
+      expect(await due(s)).toBe(false);
+    });
+
+    it("is false during a failed build's backoff and true once it passes", async () => {
+      const claim = await bases.claim({ channel: "alpha" }, A);
+      if (claim.kind !== "claimed") throw new Error("not claimed");
+      await bases.fail(claim.row.name, "shared_base_builder_refused");
+      const s = sweeper(A);
+      expect(await due(s)).toBe(false);
+      await pool.query("UPDATE cloud_v2_shared_bases SET next_attempt_at = clock_timestamp() - interval '1 second'");
+      expect(await due(s)).toBe(true);
+      await probed(s);
+      expect(await bases.row(name(A, 1))).toMatchObject({ state: "ready" });
+    });
+
+    it("is true while another ready base is not superseded", async () => {
+      const a = await built(A), b = await built(B);
+      await pool.query("UPDATE cloud_v2_shared_bases SET superseded_at = NULL");
+      const s = sweeper(B);
+      expect(await due(s)).toBe(true);
+      await probed(s);
+      expect(await bases.row(a)).toMatchObject({ superseded_at: expect.any(Date) });
+      expect(await bases.row(b)).toMatchObject({ superseded_at: null });
+      expect(await due(s)).toBe(false);
+    });
+
+    it("re-points onto a pinned name, is false when off, and on a Local control plane looks only for a re-point", async () => {
+      const a = await built(A);
+      await onShared(a);
+      expect(await due(sweeper(A, { override: { kind: "name", name: "zeros-base-1" } }))).toBe(true);
+      expect(await due(sweeper(B, { override: { kind: "off" } }))).toBe(false);
+      const local = { channel: "development", owner: "a".repeat(24) };
+      expect(await due(sweeper(B, { scope: local }))).toBe(false);
+    });
+  });
+
   it("runs every hook at its cadence from one tick", async () => {
     let clock = 0;
     const a = await built(A);

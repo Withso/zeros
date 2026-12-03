@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudV2Lifecycle, type CloudV2LifecycleDeps, type CloudV2LifecycleWorkspace } from "./lifecycle.js";
 import type { CloudV2SweepDue } from "./sweep-probe.js";
 
-const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false };
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false };
 
 function stopping(): CloudV2LifecycleWorkspace & { attempts: number } {
   const at = new Date().toISOString();
@@ -29,7 +29,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
   const prompts = { wakePending: vi.fn(async () => {}), prune: vi.fn(async () => {}) };
   const executionActivations = { tick: vi.fn(async () => {}) };
   const runtimeUpdates = { tick: vi.fn(async () => {}), close: vi.fn() };
-  const builds = { tick: vi.fn(async (_options?: { candidates: boolean }) => {}), close: vi.fn() };
+  const builds = { tick: vi.fn(async (_options?: { candidates?: boolean; bases?: boolean; sharedBase?: boolean }) => {}), close: vi.fn() };
   const readyCopyBuilds = { tick: vi.fn(async () => {}), close: vi.fn() };
   const sweepProbe = { due: vi.fn(async (_now: Date) => due()) };
   let release!: (value: boolean) => void;
@@ -68,9 +68,9 @@ describe("lifecycle sweep gate", () => {
     try {
       await vi.advanceTimersByTimeAsync(2_000);
       await vi.advanceTimersByTimeAsync(3 * 60_000);
-      // The Computer builder still runs its own-timer work (bases, shared base, refresh scan), without candidate scans.
+      // The Computer builder still ticks for its refresh scan, with no candidate scan, base sweep or shared base claim.
       expect(f.counts()).toEqual({ probe: 3, ...FULL, computerTimers: 4 });
-      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false });
+      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: false, sharedBase: false });
       expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(4);
     } finally { await stop(); }
   });
@@ -88,10 +88,16 @@ describe("lifecycle sweep gate", () => {
       due = { ...NONE, computers: true };
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.counts()).toEqual({ probe: 2, ...FULL, activations: 2, runtime: 2, wake: 2, idle: 2, claims: 4, computers: 2, computerTimers: 3 });
-      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: true });
+      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: true, bases: false, sharedBase: false });
+      due = { ...NONE, bases: true };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: true, sharedBase: false });
+      due = { ...NONE, sharedBase: true };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: false, sharedBase: true });
       due = { ...NONE, readyCopies: true };
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(f.counts()).toEqual({ probe: 3, ...FULL, activations: 2, runtime: 2, wake: 2, idle: 2, claims: 4, computers: 2, computerTimers: 4, copies: 2 });
+      expect(f.counts()).toEqual({ probe: 5, ...FULL, activations: 2, runtime: 2, wake: 2, idle: 2, claims: 4, computers: 2, computerTimers: 6, copies: 2 });
     } finally { await stop(); }
   });
 

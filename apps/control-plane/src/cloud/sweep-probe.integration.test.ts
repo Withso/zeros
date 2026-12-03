@@ -10,9 +10,10 @@ import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cl
 import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
 import { CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
+import { sql } from "../sql-fragment.js";
 
 const SHA = "b".repeat(64);
-const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false };
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false };
 const hash = (value: string) => createHash("sha256").update(value).digest();
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -24,8 +25,10 @@ suite("cloud sweep probe", () => {
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
   afterAll(async () => { await pool.end(); });
 
+  // The shared base's term has its own suite (shared-base-sweeps.integration.test.ts).
   const probe = (now = new Date()) => new CloudV2SweepProbe(pool, {
     lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA), readyCopies: () => copies.due(now),
+    bases: () => computers.basesDue(), sharedBase: () => sql`false`,
   }).due(now);
   const only = (category: CloudV2SweepCategory) => ({ ...NONE, [category]: true });
   const q = (text: string, values: unknown[] = []) => pool.query(text, values);
@@ -163,6 +166,44 @@ suite("cloud sweep probe", () => {
       await build({ version: 2, state: "queued" });
       expect(await probe()).toEqual(only("computers"));
     });
+  });
+
+  describe("base sweep", () => {
+    it("reports a legacy build to release only once its thirty days have passed, and the sweep releases it", async () => {
+      const legacy = await build({ version: 2, base_only: false, snapshot_id: "snap-legacy" });
+      await q("UPDATE cloud_v2_computers SET legacy_build_id=$2, base_live_at=clock_timestamp() - interval '29 days' WHERE org_id=$1", [org, legacy]);
+      expect(await probe()).toEqual(NONE);
+      await q("UPDATE cloud_v2_computers SET base_live_at=clock_timestamp() - interval '31 days' WHERE org_id=$1", [org]);
+      expect(await probe()).toEqual(only("bases"));
+      expect(await computers.releaseLegacyBuilds()).toBe(1);
+      // Released, its snapshot is no one's: the builder's cleanup is now due instead.
+      expect(await probe()).toEqual(only("computers"));
+    });
+
+    it("reports an organization the sweep would give a base, and nothing for one in its failure backoff", async () => {
+      const other = randomUUID();
+      await q("INSERT INTO organizations (id, slug, name, created_by, is_personal, cloud_workspaces_allowed) VALUES ($1, $2, 'Other', $3, false, true)", [other, `org-${other}`, admin]);
+      await q("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'owner')", [other, admin]);
+      await q("INSERT INTO cloud_projects (id, org_id, name, level, created_by) VALUES ($1, $2, 'other', 'organization', $3)", [randomUUID(), other, admin]);
+      expect(await probe()).toEqual(only("bases"));
+      expect((await computers.sweepCandidates(25)).map(row => row.organizationId)).toEqual([other]);
+      await build({ org_id: other, version: 1, state: "failed", finished_at: new Date() });
+      expect(await computers.sweepCandidates(25)).toEqual([]);
+      expect(await probe()).toEqual(NONE);
+    });
+
+    it("finds nothing with ready copies off, where the sweep does nothing", async () => {
+      computers = new CloudV2Computers(pool, pool, undefined, undefined, { readyCopies: false });
+      const legacy = await build({ version: 2, base_only: false, snapshot_id: "snap-legacy" });
+      await q("UPDATE cloud_v2_computers SET legacy_build_id=$2, base_live_at=clock_timestamp() - interval '31 days' WHERE org_id=$1", [org, legacy]);
+      expect((await probe()).bases).toBe(false);
+    });
+  });
+
+  it("makes only its own category due when a source cannot build its expression", async () => {
+    const due = await new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA),
+      readyCopies: () => copies.due(new Date()), bases: () => { throw new Error("unavailable"); }, sharedBase: () => sql`false` }).due(new Date());
+    expect(due).toEqual(only("bases"));
   });
 
   describe("ready copies", () => {
