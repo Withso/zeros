@@ -884,9 +884,10 @@ export function PrStatusIsland({
   };
 
   if (presentation === "git-status") {
-    // Up-to-date needs GitHub evidence and resolved PR mergeability.
+    // Terminal PRs don't resolve mergeability; their settled GitHub state suffices.
+    const terminalPr = pr?.state === "merged" || pr?.state === "closed";
     const githubPrKnown = (data?.githubLoaded === true || pr !== null) &&
-      pr?.mergeableState.toLowerCase() !== "unknown";
+      (terminalPr || pr?.mergeableState.toLowerCase() !== "unknown");
     const derivedGitStatus = inputs && status && counts ? deriveGitStatus(inputs) : null;
     const gitStatus = derivedGitStatus?.kind === "up-to-date" && !githubPrKnown
       ? null

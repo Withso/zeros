@@ -224,3 +224,61 @@ it("does not report up to date for an unknown PR until a retry resolves its conf
     vi.useRealTimers();
   }
 });
+
+it.each([
+  { placement: "Local", prState: "merged" },
+  { placement: "Local", prState: "closed" },
+  { placement: "organization-local", prState: "merged" },
+  { placement: "organization-local", prState: "closed" },
+  { placement: "Cloud", prState: "merged" },
+  { placement: "Cloud", prState: "closed" },
+] as const)("shows clean Git status for a terminal $placement $prState PR", async ({ placement, prState }) => {
+  const placementIndex = placement === "Local" ? 0 : placement === "organization-local" ? 1 : 2;
+  const stateIndex = prState === "merged" ? 0 : 1;
+  const idNumber = 301 + stateIndex * 3 + placementIndex;
+  const workspaceUuid = `00000000-0000-4000-8000-${String(idNumber).padStart(12, "0")}`;
+  const organizationId = `00000000-0000-4000-8000-${String(idNumber + 10).padStart(12, "0")}`;
+  const cloudId = cloudWorkspaceKey({ organizationId, workspaceId: workspaceUuid });
+  const workspace = (placement === "Cloud"
+    ? { id: cloudId, path: cloudId, placement: "cloud" }
+    : {
+        id: `terminal-${placement}-${prState}`,
+        path: `/fixture/terminal-${placement}-${prState}`,
+        repoRoot: "/fixture/root",
+        ...(placement === "organization-local" ? { organizationId, placement: "local" } : {}),
+      }) as Workspace;
+  Object.assign(workspace, { branch: "feature", baseBranch: "main", prNumber: 9, prState });
+  const terminalPr = {
+    number: 9,
+    state: prState,
+    mergeableState: "unknown",
+    isMergeable: null,
+    headSha: "e".repeat(40),
+    headBranch: "feature",
+    baseBranch: "main",
+  } as unknown as Awaited<ReturnType<typeof calls.getPr>>;
+  calls.getPr.mockReset().mockResolvedValue(terminalPr);
+  calls.gitStatus.mockReset().mockResolvedValue({ ahead: 0, behind: 0, conflicted: [] });
+  calls.merged = false;
+  calls.archiveOnMerge = false;
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(createElement(PrStatusIsland, {
+    workspace,
+    active: true,
+    localDesktop: placement !== "Cloud",
+    presentation: "git-status",
+  })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render();
+    await act(async () => { await Promise.resolve(); });
+    expect(calls.getPr).toHaveBeenCalledOnce();
+    expect(container.querySelector('[data-review-git-status="up-to-date"]')).not.toBeNull();
+    expect(container.textContent).toContain("Branch is up to date");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
