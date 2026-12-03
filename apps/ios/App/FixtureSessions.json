@@ -14,8 +14,12 @@
       },
       {
         "id": "chat-3",
-        "title": "Empty session",
-        "historyCache": {"revision": 1, "messageCount": 0}
+        "title": "Empty session"
+      },
+      {
+        "id": "chat-4",
+        "title": "Output sample",
+        "historyCache": {"revision": 1, "messageCount": 1}
       }
     ],
     "chatDeletions": []

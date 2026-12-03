@@ -343,7 +343,7 @@ struct StoreTests {
                                                  .range(chatId: key.chatID, fromIndex: 3, toIndex: 503)])
     }
 
-    @Test func transcriptToolsKeepDistinctRowIDsAndUnknownContentStaysLiteral() async throws {
+    @Test func transcriptToolsKeepDistinctRowIDsAndMarkdownStructure() async throws {
         let app = AppDependencies.fixture()
         await app.session.open()
         let scope = try #require(app.session.scope)
@@ -354,8 +354,6 @@ struct StoreTests {
         let groups = try #require(store.transcript.value?.groups)
         #expect(groups.map(\.id) == ["plan-1", "plan-2", "plan-3", "plan-6"])
         #expect(groups[2].entries.map(\.id) == ["plan-3", "plan-4", "plan-5"])
-        let raw = "<script>ignored()</script>"
-        #expect(TranscriptEntry(id: "unknown", kind: "new", payload: raw) { _, _ in [] }.content == .other(raw))
         let blocks = MarkdownBlock.parse("- *item*\n\n| H | X |\n| --- | --- |\n| a | b |\n\n~~~\n*x*\n~~~")
         guard blocks.count == 3, case .prose(let list) = blocks[0], case .table(let table) = blocks[1] else {
             Issue.record("Expected a list, table and code block")
@@ -364,6 +362,89 @@ struct StoreTests {
         #expect(String(list.characters) == "• item")
         #expect(table.map { $0.map { String($0.characters) } } == [["H", "X"], ["a", "b"]])
         #expect(blocks[2] == .code("*x*\n"))
+    }
+
+    @Test func transcriptCopiesOnlyPresentedFields() {
+        let unsupported = "This message isn’t supported in this version"
+        let cases = [
+            ("thinking", #"{"text":"Considering","private":"omit"}"#, "Considering"),
+            ("text", #"{"role":"thought","text":"Considering"}"#, "Considering"),
+            ("thinking", #"{"redacted":true,"text":"omit"}"#, "Thinking (redacted)"),
+            ("text", #"{"role":"thought","redacted":true,"text":"omit"}"#, "Thinking (redacted)"),
+            ("text", #"{"role":"system","text":"Ready","internal":"omit"}"#, "Ready"),
+            ("text", #"{"role":"user","retracted":true,"text":"omit"}"#, ""),
+            ("text", #"{"role":"agent","display":"quiet","text":"omit"}"#, ""),
+            ("error_notice", #"{"severity":"warning","message":"Retry later","rawMessage":"omit"}"#, "Retry later"),
+            ("error_notice", #"{"severity":"error","message":"Stop","display":"quiet"}"#, ""),
+            ("question", #"{"questions":[{"prompt":"Which file?","answer":{"freeText":"omit"}}]}"#, "Which file?"),
+            ("mode_switch", #"{"from":"build","to":"plan","reason":"Review","private":"omit"}"#, "Mode: build → plan\nReview"),
+            ("subagent", #"{"marker":"end","parentToolId":"p","summary":"omit"}"#, ""),
+            ("tool", #"{"title":"Read","toolCallId":"r","private":"omit"}"#, "Read"),
+            ("unknown", #"{"rawPayload":"omit"}"#, unsupported),
+            ("new-kind", #"{"text":"omit"}"#, unsupported),
+            ("text", "{bad", unsupported),
+        ]
+        for (kind, payload, expected) in cases {
+            let entry = TranscriptEntry(id: "row", kind: kind, payload: payload) { _, _ in [] }
+            #expect(entry.copyText == expected)
+        }
+    }
+
+    @Test func missingListCountersUseAuthoritativeHistoryNotAnAssumedEmptyChat() async throws {
+        let owner = OrganizationKey(account: FixtureTransport.account, organizationID: "22222222-2222-4222-8222-222222222222")
+        for (chat, expected) in [("chat-2", 503), ("chat-3", 0)] {
+            let summary = try JSONDecoder().decode(CloudChatSummary.self, from: Data(#"{"id":"\#(chat)"}"#.utf8))
+            let key = ChatCacheKey(workspace: owner.workspace(FixtureTransport.teamLinkID), chatID: chat)
+            let transport = ListTransport { _, _ in throw URLError(.badServerResponse) }
+            let store = ChatStore(key: key, cache: GRDBChatCache.inMemory(), transport: transport, metadata: { _ in summary })
+            await store.open()
+            #expect(!store.transcript.failed && store.transcript.value?.read.snapshot?.messageCount == expected)
+            #expect(await transport.historyReads == [.since(chatId: chat, revision: 0),
+                    .range(chatId: chat, fromIndex: max(0, expected - 500), toIndex: expected)])
+        }
+    }
+
+    @Test func toolHierarchyFoldsByParentAndMergeKeyWithoutShowingHiddenRows() throws {
+        let payloads: [(String, String, String)] = [
+            ("parent", "tool", #"{"title":"Agent","toolCallId":"p"}"#),
+            ("begin", "subagent", #"{"marker":"start","parentToolId":"p"}"#),
+            ("old", "tool", #"{"title":"Old","toolCallId":"c1","parentToolId":"p","mergeKey":"status"}"#),
+            ("root", "tool", #"{"title":"Root","toolCallId":"r","mergeKey":"status"}"#),
+            ("new", "tool", #"{"title":"New","toolCallId":"c2","parentToolId":"p","mergeKey":"status"}"#),
+            ("error", "error_notice", #"{"parentToolId":"c1","severity":"error","message":"Child error"}"#),
+            ("withdrawn", "text", #"{"role":"agent","text":"withdrawn text","retracted":true}"#),
+            ("orphan", "text", #"{"role":"agent","text":"orphaned output","parentToolId":"withdrawn-parent"}"#),
+            ("quiet", "error_notice", #"{"message":"quiet text","severity":"warning","display":"quiet"}"#),
+            ("end", "subagent", #"{"marker":"end","parentToolId":"p"}"#)
+        ]
+        var rows: [Int: CloudIndexedMessage] = [:]
+        for (index, record) in payloads.enumerated() {
+            let data = try JSONSerialization.data(withJSONObject: ["index": index, "msgId": record.0,
+                "kind": record.1, "payload": record.2, "createdAt": index])
+            rows[index] = try JSONDecoder().decode(CloudIndexedMessage.self, from: data)
+        }
+        let key = ChatCacheKey(environment: "fixture", accountID: "a", organizationID: "o", workspaceID: "w", chatID: "c")
+        let snapshot = TranscriptSnapshot(revision: 1, messageCount: rows.count, rows: rows, historyState: nil)
+        let page = TranscriptPage(read: .init(key: key, generation: UUID(), snapshot: snapshot)) { _, _ in [] }
+        #expect(page.groups.flatMap(\.entries).map(\.id) == ["parent", "root"])
+        #expect(page.children["p"]?.map(\.id) == ["new"])
+        #expect(page.predecessors["new"]?.map(\.id) == ["old"])
+        #expect(page.children["c1"]?.map(\.id) == ["error"])
+        #expect(page.copyText == "Agent\n\nOld\n\nRoot\n\nNew\n\nChild error")
+    }
+
+    @Test func largeToolBoundsPreviewAndLayoutButKeepsFullCopy() throws {
+        let output = String(repeating: "x", count: 2 * 1024 * 1024) + "End"
+        let payload = try JSONEncoder().encode(["toolCallId": "t", "title": "Read", "rawOutput": output])
+        let entry = TranscriptEntry(id: "row", kind: "tool", payload: String(decoding: payload, as: UTF8.self)) { _, _ in [] }
+        let tool = try #require(entry.tool)
+        #expect(tool.preview.utf8.count == 200 && tool.detail.truncated)
+        #expect(tool.detail.visible.utf8.count == 16 * 1024)
+        #expect(tool.fullOutput == output)
+        let combining = "a" + String(repeating: "\u{0301}", count: 40_000)
+        let bounded = TranscriptText(combining)
+        #expect(bounded.truncated && bounded.visible.utf8.count <= TranscriptText.displayLimit)
+        #expect(!bounded.visible.contains("\u{fffd}"))
     }
 }
 

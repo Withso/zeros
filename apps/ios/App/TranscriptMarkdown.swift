@@ -15,7 +15,7 @@ actor TranscriptMarkdownCache {
     }
 
     func prepare(_ read: ChatCacheRead) -> TranscriptPage {
-        TranscriptPage(read: read, groups: read.snapshot.map { TranscriptGroup.ordered($0, markdown: blocks) } ?? [])
+        TranscriptPage(read: read, markdown: blocks)
     }
 
     private func blocks(id: String, source: String) -> [MarkdownBlock] {

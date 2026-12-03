@@ -121,6 +121,20 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testTwoMegabyteToolCanExpandAndCopyWithoutLayingOutFullOutput() {
+        let app = fixtureApp()
+        app.launch()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Output sample"].tap()
+        let tool = app.buttons["tool-large-tool"]
+        XCTAssertTrue(tool.waitForExistence(timeout: 5))
+        tool.tap()
+        XCTAssertTrue(app.staticTexts["Output truncated"].waitForExistence(timeout: 5))
+        app.buttons["Copy full output"].tap()
+        XCTAssertTrue(app.buttons["session-switcher"].isHittable)
+    }
+
+    @MainActor
     func testMaximumTypeHeaderKeepsAllThreeActionsOnscreen() {
         let app = fixtureApp()
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]

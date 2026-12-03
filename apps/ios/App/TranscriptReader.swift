@@ -30,11 +30,17 @@ nonisolated struct TranscriptReader: Sendable {
             } else {
                 effect = try await cache.apply(since(held.revision), to: base)
             }
+        } else if count == nil {
+            // Legacy lists omit counters; the mirror still knows the count at revision zero.
+            switch try await since(0) {
+            case let .resync(revision, size), let .changes(_, revision, size, _, _):
+                effect = .readTail(atLeast: revision, messageCount: size)
+            }
         } else {
             effect = .readTail(atLeast: 0, messageCount: count)
         }
         if case let .readTail(floor, newCount) = effect {
-            guard let size = newCount ?? count, size >= 0 else { throw ShellError.missingFixture }
+            guard let size = newCount ?? count, size >= 0, floor >= 0 else { throw ShellError.invalidHistory }
             effect = try await cache.loadTail(messageCount: size, replacing: base, atLeast: floor, fetch: range)
         }
         switch effect {

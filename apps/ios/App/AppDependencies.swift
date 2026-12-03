@@ -146,7 +146,7 @@ final class SessionStore {
     }
 }
 
-enum ShellError: Error { case mismatchedOwner, missingFixture, historyChanged }
+enum ShellError: Error { case mismatchedOwner, missingFixture, invalidHistory, historyChanged }
 
 @MainActor
 final class OrganizationStores {

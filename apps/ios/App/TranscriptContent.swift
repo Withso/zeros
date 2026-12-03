@@ -1,86 +1,197 @@
 import Foundation
 import ZerosCore
 
-nonisolated struct TranscriptPage: Sendable {
-    let read: ChatCacheRead
-    let groups: [TranscriptGroup]
+nonisolated struct TranscriptText: Equatable, Sendable {
+    static let displayLimit = 16 * 1024
+    let full: String
+    let visible: String
+    let truncated: Bool
+
+    init(_ text: String, limit: Int = Self.displayLimit) {
+        full = text
+        let bytes = text.utf8
+        guard var end = bytes.index(bytes.startIndex, offsetBy: limit, limitedBy: bytes.endIndex),
+              end != bytes.endIndex else {
+            visible = text
+            truncated = false
+            return
+        }
+        // A byte budget also bounds a single grapheme with many combining marks.
+        while bytes[end] & 0xc0 == 0x80 { bytes.formIndex(before: &end) }
+        visible = String(decoding: bytes[..<end], as: UTF8.self)
+        truncated = true
+    }
 }
 
-nonisolated struct TranscriptEntry: Identifiable, Equatable {
-    enum Content: Equatable {
-        case user(String), assistant(String, [MarkdownBlock]), tool(title: String, kind: String?, detail: String), other(String)
+nonisolated struct TranscriptTool: Equatable, Sendable {
+    let callID: String
+    let mergeKey: String?
+    let title: String
+    let kind: String?
+    let detail: TranscriptText
+    let preview: String
+    let fullOutput: String
+}
+
+nonisolated struct TranscriptEntry: Identifiable, Equatable, Sendable {
+    enum Content: Equatable, Sendable {
+        case user(TranscriptText), assistant(TranscriptText, [MarkdownBlock]), system(TranscriptText)
+        case tool(TranscriptTool), thinking(TranscriptText?), question(TranscriptText)
+        case notice(TranscriptText, error: Bool), mode(String, TranscriptText?)
+        case unsupported, hidden
     }
     let id: String
+    let parent: String?
     let content: Content
 
     init(id: String, kind: String, payload: String, markdown: (String, String) -> [MarkdownBlock]) {
         self.id = id
-        guard let fields = try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8)) else {
-            content = .other(payload)
+        guard let f = try? JSONDecoder().decode([String: CloudJSONValue].self, from: Data(payload.utf8)) else {
+            parent = nil
+            content = .unsupported
             return
         }
-        if kind == "text", case .string(let text) = fields["text"] {
-            switch fields["role"] {
-            case .string("user"): content = .user(text)
-            case .string("agent"), .string("assistant"): content = .assistant(text, markdown(id, text))
-            default: content = .other(text)
+        parent = f["parentToolId"]?.string
+        if f["display"] == .string("quiet") || (kind == "text" && f["retracted"] == .bool(true)) {
+            content = .hidden
+            return
+        }
+        if kind == "thinking" || (kind == "text" && f["role"] == .string("thought")) {
+            if f["redacted"] == .bool(true) { content = .thinking(nil) }
+            else if let text = f["text"]?.string { content = .thinking(.init(text)) }
+            else { content = .unsupported }
+            return
+        }
+        switch kind {
+        case "text":
+            guard let text = f["text"]?.string else { content = .unsupported; return }
+            let bounded = TranscriptText(text)
+            switch f["role"] {
+            case .string("user"): content = .user(bounded)
+            case .string("agent"), .string("assistant"): content = .assistant(bounded, markdown(id, bounded.visible))
+            case .string("system"): content = .system(bounded)
+            default: content = .unsupported
             }
-        } else if kind == "tool", case .string(let title) = fields["title"] {
-            let details = ["rawInput", "rawOutput", "content"].compactMap { fields[$0]?.readable }
-            content = .tool(title: title, kind: fields["toolKind"]?.readable,
-                            detail: details.isEmpty ? payload : details.joined(separator: "\n"))
-        } else {
-            content = .other(payload)
+        case "tool":
+            guard let title = f["title"]?.string, let callID = f["toolCallId"]?.string else { content = .unsupported; return }
+            let input = f["rawInput"]?.toolText
+            let output = [f["rawOutput"]?.toolText, f["content"]?.toolText].compactMap { $0 }.joined(separator: "\n")
+            let detail = TranscriptText([input, output].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n"))
+            let preview = TranscriptText(detail.visible, limit: 200).visible.prefix { !$0.isNewline }
+            content = .tool(.init(callID: callID, mergeKey: f["mergeKey"]?.string,
+                                  title: TranscriptText(title, limit: 200).visible,
+                                  kind: f["toolKind"]?.string.map { TranscriptText($0, limit: 40).visible },
+                                  detail: detail, preview: String(preview), fullOutput: output.isEmpty ? detail.full : output))
+        case "question":
+            guard case let .array(questions) = f["questions"] else { content = .unsupported; return }
+            let prompts = questions.compactMap { question -> String? in
+                guard case let .object(field) = question else { return nil }
+                return field["prompt"]?.string
+            }
+            content = prompts.isEmpty ? .unsupported : .question(.init(prompts.joined(separator: "\n")))
+        case "error_notice":
+            guard let message = f["message"]?.string, let severity = f["severity"]?.string,
+                  ["warning", "error"].contains(severity) else { content = .unsupported; return }
+            content = .notice(.init(message), error: severity == "error")
+        case "mode_switch":
+            guard let from = f["from"]?.string, let to = f["to"]?.string else { content = .unsupported; return }
+            content = .mode(String(localized: "Mode: \(TranscriptText(from, limit: 200).visible) → \(TranscriptText(to, limit: 200).visible)"),
+                            f["reason"]?.string.flatMap { $0.isEmpty ? nil : TranscriptText($0) })
+        case "subagent":
+            content = parent != nil && (f["marker"] == .string("start") || f["marker"] == .string("end")) ? .hidden : .unsupported
+        default: content = .unsupported
         }
     }
 
+    var tool: TranscriptTool? { if case .tool(let tool) = content { tool } else { nil } }
+
     var copyText: String {
         switch content {
-        case .user(let text), .assistant(let text, _), .other(let text): text
-        case let .tool(title, _, detail): "\(title)\n\(detail)"
+        case .user(let t), .assistant(let t, _), .system(let t), .question(let t), .notice(let t, _): t.full
+        case .tool(let t): [t.title, t.detail.full].filter { !$0.isEmpty }.joined(separator: "\n")
+        case .thinking(let text): text?.full ?? String(localized: "Thinking (redacted)")
+        case let .mode(label, reason): [label, reason?.full].compactMap { $0 }.joined(separator: "\n")
+        case .unsupported: String(localized: "This message isn’t supported in this version")
+        case .hidden: ""
         }
     }
 }
 
 private extension CloudJSONValue {
-    nonisolated var readable: String? {
-        if case .string(let text) = self { return text }
-        if case .null = self { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) }
+    nonisolated var string: String? { if case .string(let text) = self { text } else { nil } }
+
+    nonisolated var toolText: String? {
+        switch self {
+        case .string(let text): return text
+        case .array(let items):
+            return items.compactMap(\.toolText).joined(separator: "\n")
+        case .object(let object):
+            // Extract display fields, not the stored provider envelope or attachment bytes.
+            if object["type"] == .string("content"), case .object(let block) = object["content"],
+               block["type"] == .string("text") { return block["text"]?.string }
+            return ["command", "file_path", "path", "description", "stdout", "stderr", "text", "report", "message"]
+                .compactMap { object[$0]?.string }.joined(separator: "\n")
+        default: return nil
+        }
     }
 }
 
 nonisolated struct TranscriptGroup: Identifiable {
     let id: String
     var entries: [TranscriptEntry]
+}
 
-    static func ordered(_ snapshot: TranscriptSnapshot, markdown: (String, String) -> [MarkdownBlock]) -> [Self] {
-        let indexedIDs = Set(snapshot.rows.values.map(\.msgId))
-        var contextualIDs = Set<String>()
-        var groups: [Self] = []
-        var previousTool: Int?
+nonisolated struct TranscriptPage: Sendable {
+    let read: ChatCacheRead
+    var groups: [TranscriptGroup] = []
+    var children: [String: [TranscriptEntry]] = [:]
+    var predecessors: [String: [TranscriptEntry]] = [:]
+    private var presented: [TranscriptEntry] = []
+    var copyText: String {
+        var pending = groups.flatMap(\.entries)
+        var reachable = Set<String>()
+        while let entry = pending.popLast() {
+            guard reachable.insert(entry.id).inserted else { continue }
+            if let tool = entry.tool { pending += children[tool.callID] ?? [] }
+            pending += predecessors[entry.id] ?? []
+        }
+        return presented.lazy.filter { reachable.contains($0.id) }.map(\.copyText).joined(separator: "\n\n")
+    }
+
+    init(read: ChatCacheRead, markdown: (String, String) -> [MarkdownBlock]) {
+        self.read = read
+        guard let snapshot = read.snapshot else { return }
+        let ids = Set(snapshot.rows.values.map(\.msgId))
+        var openings = Set<String>()
+        var entries: [(Int?, TranscriptEntry)] = []
         for index in snapshot.rows.keys.sorted() {
             guard let row = snapshot.rows[index] else { continue }
-            if let opening = snapshot.turnOpenings[index], !indexedIDs.contains(opening.msgId),
-               contextualIDs.insert(opening.msgId).inserted {
-                groups.append(Self(id: opening.msgId, entries: [.init(id: opening.msgId, kind: opening.kind, payload: opening.payload, markdown: markdown)]))
-                previousTool = nil
+            if let opening = snapshot.turnOpenings[index], !ids.contains(opening.msgId), openings.insert(opening.msgId).inserted {
+                entries.append((nil, .init(id: opening.msgId, kind: opening.kind, payload: opening.payload, markdown: markdown)))
             }
-            let entry = TranscriptEntry(id: row.msgId, kind: row.kind, payload: row.payload, markdown: markdown)
-            if case .tool = entry.content {
-                if previousTool == index - 1 {
+            entries.append((index, .init(id: row.msgId, kind: row.kind, payload: row.payload, markdown: markdown)))
+        }
+        struct MergeSlot: Hashable { let parent: String?; let key: String }
+        var latest: [MergeSlot: String] = [:]
+        for (_, entry) in entries {
+            if let key = entry.tool?.mergeKey { latest[.init(parent: entry.parent, key: key)] = entry.id }
+        }
+        var previousTool: Int?
+        for (index, entry) in entries {
+            guard entry.content != .hidden else { continue }
+            presented.append(entry)
+            if let key = entry.tool?.mergeKey, let winner = latest[.init(parent: entry.parent, key: key)], winner != entry.id {
+                predecessors[winner, default: []].append(entry)
+            } else if let parent = entry.parent {
+                children[parent, default: []].append(entry)
+            } else {
+                if entry.tool != nil, let index, previousTool == index - 1 {
                     groups[groups.count - 1].entries.append(entry)
                 } else {
-                    groups.append(Self(id: row.msgId, entries: [entry]))
+                    groups.append(.init(id: entry.id, entries: [entry]))
                 }
-                previousTool = index
-            } else {
-                groups.append(Self(id: row.msgId, entries: [entry]))
-                previousTool = nil
+                previousTool = entry.tool != nil ? index : nil
             }
         }
-        return groups
     }
 }

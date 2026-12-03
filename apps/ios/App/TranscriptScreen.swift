@@ -31,7 +31,7 @@ struct TranscriptScreen: View {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
             }
             if let page = store.transcript.value {
-                if page.read.snapshot?.messageCount == 0 {
+                if page.groups.isEmpty && page.read.nextRangeRequest == nil {
                     ContentUnavailableView("No messages yet", systemImage: "text.bubble")
                 } else {
                     timeline(page)
@@ -68,9 +68,7 @@ struct TranscriptScreen: View {
                         Button(page.read.nextRangeRequest == nil ? "Copy transcript" : "Copy loaded transcript",
                                systemImage: "doc.on.doc") {
                             guard store.metadata != nil, let current = store.transcript.value else { return }
-                            UIPasteboard.general.setItems([["public.utf8-plain-text":
-                                current.groups.flatMap(\.entries).map(\.copyText).joined(separator: "\n\n")]],
-                                options: [.localOnly: true])
+                            copy(current.copyText)
                             switching = false
                         }
                     }
@@ -162,18 +160,17 @@ struct TranscriptScreen: View {
                         VStack(alignment: .leading, spacing: 8) {
                             disclosure(group.id, expanded: $expandedRuns) {
                                 let kinds = Set(group.entries.compactMap { entry -> String? in
-                                    if case let .tool(_, kind, _) = entry.content { return kind }
-                                    return nil
+                                    entry.tool?.kind
                                 }).sorted().joined(separator: ", ")
                                 Label("\(group.entries.count) tools · \(kinds)", systemImage: "wrench.and.screwdriver")
                             }
                             if expandedRuns.contains(group.id) {
-                                ForEach(group.entries) { entry in message(entry) }
+                                ForEach(group.entries) { entry in row(entry, page: page) }
                             }
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(group.entries) { entry in message(entry) }
+                            ForEach(group.entries) { entry in row(entry, page: page) }
                         }
                     }
                 }
@@ -210,49 +207,119 @@ struct TranscriptScreen: View {
         .accessibilityIdentifier("transcript-timeline")
     }
 
-    private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>>,
-                                         @ViewBuilder label: () -> Label) -> some View {
-        Button {
-            if !expanded.wrappedValue.insert(id).inserted { expanded.wrappedValue.remove(id) }
-        } label: {
-            HStack {
-                label()
-                Spacer()
-                Image(systemName: expanded.wrappedValue.contains(id) ? "chevron.up" : "chevron.down")
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: 44).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityValue(expanded.wrappedValue.contains(id) ? "Expanded" : "Collapsed")
+    private func row(_ entry: TranscriptEntry, page: TranscriptPage) -> some View {
+        TranscriptRow(entry: entry, page: page, expanded: $expanded, copy: copy)
     }
 
-    @ViewBuilder private func message(_ entry: TranscriptEntry) -> some View {
+    private func copy(_ text: String) {
+        guard store.metadata != nil else { return }
+        UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
+    }
+}
+
+private struct TranscriptRow: View {
+    let entry: TranscriptEntry
+    let page: TranscriptPage
+    @Binding var expanded: Set<String>
+    let copy: (String) -> Void
+    var ancestors: Set<String> = []
+    @State private var showingPrevious = false
+
+    @ViewBuilder var body: some View {
         switch entry.content {
         case .user(let text):
-            Text(verbatim: text).font(.body).textSelection(.enabled)
+            VStack(alignment: .leading) { literal(text) }.font(.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(12).background(.quaternary, in: .rect(cornerRadius: 12))
                 .padding(.leading, 36).frame(maxWidth: .infinity, alignment: .trailing)
-        case .assistant(_, let blocks):
+        case let .assistant(text, blocks):
             TranscriptMarkdown(blocks: blocks).frame(maxWidth: .infinity, alignment: .leading)
-        case let .tool(title, _, detail):
+            if text.truncated { truncation(text.full) }
+        case .tool(let tool):
             disclosure(entry.id, expanded: $expanded) {
                 VStack(alignment: .leading) {
-                    Label(title, systemImage: "wrench")
-                    Text(verbatim: String(detail.prefix(while: { !$0.isNewline }))).font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary).lineLimit(1)
+                    Label(tool.title, systemImage: "wrench")
+                    if !tool.preview.isEmpty {
+                        Text(verbatim: tool.preview).font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
-                .frame(minHeight: 44)
             }
             .accessibilityIdentifier("tool-" + entry.id)
             if expanded.contains(entry.id) {
-                Text(verbatim: detail).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if tool.detail.truncated { truncation(tool.fullOutput, output: true) }
+                if !tool.detail.visible.isEmpty {
+                    Text(verbatim: tool.detail.visible).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let children = page.children[tool.callID] { nested(children) }
             }
-        case .other(let text):
-            Text(verbatim: text).font(.callout).textSelection(.enabled)
+            if let older = page.predecessors[entry.id] {
+                Button("+\(older.count) more") { showingPrevious.toggle() }.frame(minHeight: 44)
+                if showingPrevious { nested(older) }
+            }
+        case .thinking(let text):
+            if let text {
+                disclosure(entry.id, expanded: $expanded) { Label("Thinking", systemImage: "ellipsis.bubble") }
+                if expanded.contains(entry.id) { literal(text) }
+            } else { Label("Thinking (redacted)", systemImage: "lock").foregroundStyle(.secondary) }
+        case .system(let text): literal(text).foregroundStyle(.secondary)
+        case .question(let text):
+            Label("Question", systemImage: "questionmark.bubble")
+            literal(text)
+        case let .notice(text, error):
+            Label(error ? "Error" : "Warning", systemImage: error ? "xmark.octagon" : "exclamationmark.triangle")
+                .font(.headline).foregroundStyle(error ? Color.red : Color.primary)
+            literal(text)
+        case let .mode(label, reason):
+            if let reason {
+                disclosure(entry.id, expanded: $expanded) { Text(verbatim: label) }
+                if expanded.contains(entry.id) { literal(reason) }
+            } else { Text(verbatim: label) }
+        case .unsupported:
+            Text("This message isn’t supported in this version").font(.callout).foregroundStyle(.secondary)
+        case .hidden: EmptyView()
         }
     }
+
+    @ViewBuilder private func literal(_ text: TranscriptText) -> some View {
+        Text(verbatim: text.visible).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        if text.truncated { truncation(text.full) }
+    }
+
+    private func truncation(_ full: String, output: Bool = false) -> some View {
+        VStack(alignment: .leading) {
+            Text(output ? "Output truncated" : "Text truncated").font(.caption)
+            Button(output ? "Copy full output" : "Copy full text") { copy(full) }.frame(minHeight: 44)
+        }
+    }
+
+    private func nested(_ entries: [TranscriptEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(entries) { child in
+                if child.id != entry.id && !ancestors.contains(child.id) {
+                    TranscriptRow(entry: child, page: page, expanded: $expanded, copy: copy,
+                                  ancestors: ancestors.union([entry.id]))
+                }
+            }
+        }
+        .padding(.leading, 12)
+    }
+}
+
+private func disclosure<Label: View>(_ id: String, expanded: Binding<Set<String>>,
+                                     @ViewBuilder label: () -> Label) -> some View {
+    Button {
+        if !expanded.wrappedValue.insert(id).inserted { expanded.wrappedValue.remove(id) }
+    } label: {
+        HStack {
+            label()
+            Spacer()
+            Image(systemName: expanded.wrappedValue.contains(id) ? "chevron.up" : "chevron.down").accessibilityHidden(true)
+        }
+        .frame(minHeight: 44).contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .accessibilityValue(expanded.wrappedValue.contains(id) ? "Expanded" : "Collapsed")
 }

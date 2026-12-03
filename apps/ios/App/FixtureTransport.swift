@@ -115,11 +115,11 @@ actor FixtureTransport: ShellTransport {
         return try decode(["result": ["chats": [], "chatDeletions": []]])
     }
 
-    private func history(_ key: ChatCacheKey) throws -> CloudChatHistoryCache {
-        guard let history = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID })?.historyCache else {
+    private func history(_ key: ChatCacheKey) throws -> (revision: Int, messageCount: Int) {
+        guard let chat = try sessions(key.workspace).result.chats.first(where: { $0.id == key.chatID }) else {
             throw ShellError.mismatchedOwner
         }
-        return history
+        return chat.historyCache.map { ($0.revision, $0.messageCount) } ?? (0, 0)
     }
 
     func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
@@ -129,6 +129,12 @@ actor FixtureTransport: ShellTransport {
         let bounds = min(from, history.messageCount)..<min(to, history.messageCount)
         let sample: [CloudMessageRow] = try decode("FixtureTranscript")
         func row(_ index: Int) throws -> [String: Any] {
+            if key.chatID == "chat-4" {
+                let payload = try JSONEncoder().encode(["toolCallId": "sample", "title": "Read output sample",
+                    "toolKind": "read", "status": "completed", "rawOutput": String(repeating: "x", count: 2 * 1024 * 1024) + "End of sample"])
+                return ["index": index, "msgId": "large-tool", "kind": "tool", "createdAt": index,
+                        "payload": String(decoding: payload, as: UTF8.self)]
+            }
             if key.chatID == "chat-1" {
                 guard sample.indices.contains(index) else { throw ShellError.missingFixture }
                 let item = sample[index]
