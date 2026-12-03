@@ -238,25 +238,89 @@ describe("Changes snapshot persistence", () => {
     ).toBe(false);
   });
 
-  it("never persists a partial oversized list", () => {
-    const scope = { kind: "all" } as const;
-    persistChangesSections("workspace-a", scope, [
-      { kind: "committed", title: null, files: [changedFile("kept.ts")] },
-    ]);
-    const oversized = Array.from(
-      { length: changesSnapshotCacheLimits.filesPerKey + 1 },
-      (_, index) => changedFile(`src/file-${index}.ts`),
-    );
-    persistChangesSections("workspace-a", scope, [
-      { kind: "committed", title: null, files: oversized },
-    ]);
+  it.each([
+    {
+      target: "workspace-local-files",
+      otherTarget: "workspace-local-files-other",
+      oversize: "files",
+    },
+    {
+      target: "cloud://org/files",
+      otherTarget: "cloud://org/files-other",
+      oversize: "files",
+    },
+    {
+      target: "workspace-local-bytes",
+      otherTarget: "workspace-local-bytes-other",
+      oversize: "bytes",
+    },
+    {
+      target: "cloud://org/bytes",
+      otherTarget: "cloud://org/bytes-other",
+      oversize: "bytes",
+    },
+  ])(
+    "invalidates only the stale persisted $target Uncommitted snapshot when fresh data exceeds the $oversize bound",
+    ({ target, otherTarget, oversize }) => {
+      const scope = { kind: "uncommitted" } as const;
+      const otherScope = { kind: "all" } as const;
+      const key = changesSnapshotKey(target, scope);
+      const stale = [
+        {
+          kind: "changes" as const,
+          title: null,
+          files: Array.from({ length: 10 }, (_, index) =>
+            changedFile(`stale-${index}.ts`),
+          ),
+        },
+      ];
+      const otherScopeSections = [
+        {
+          kind: "committed" as const,
+          title: null,
+          files: [changedFile("other-scope.ts")],
+        },
+      ];
+      const otherTargetSections = [
+        {
+          kind: "changes" as const,
+          title: null,
+          files: [changedFile("other-target.ts")],
+        },
+      ];
+      writeChangesSections(target, scope, stale);
+      writeChangesSections(target, otherScope, otherScopeSections);
+      writeChangesSections(otherTarget, scope, otherTargetSections);
 
-    expect(
-      loadPersistedChangesSnapshots()
-        .sections.get(changesSnapshotKey("workspace-a", scope))?.[0]
-        .files.map((file) => file.path),
-    ).toEqual(["kept.ts"]);
-  });
+      const freshFiles =
+        oversize === "files"
+          ? Array.from({ length: 2_513 }, (_, index) =>
+              changedFile(`src/file-${index}.ts`),
+            )
+          : Array.from({ length: 400 }, (_, index) =>
+              changedFile(`${index}-${"x".repeat(4_000)}`),
+            );
+      const fresh = [{ kind: "changes" as const, title: null, files: freshFiles }];
+      writeChangesSections(target, scope, fresh);
+
+      const persisted = loadPersistedChangesSnapshots().sections;
+      const inMemoryFiles = readChangesSections(key)?.[0]?.files;
+      expect(inMemoryFiles).toHaveLength(freshFiles.length);
+      expect(inMemoryFiles?.[freshFiles.length - 1]?.path).toBe(
+        freshFiles[freshFiles.length - 1]?.path,
+      );
+      expect(persisted.has(key)).toBe(false);
+      expect(
+        persisted
+          .get(changesSnapshotKey(target, otherScope))?.[0]?.files.map((file) => file.path),
+      ).toEqual(["other-scope.ts"]);
+      expect(
+        persisted
+          .get(changesSnapshotKey(otherTarget, scope))?.[0]?.files.map((file) => file.path),
+      ).toEqual(["other-target.ts"]);
+      expect(persisted.size).toBe(2);
+    },
+  );
 
   it("bounds exact section owners and evicts the oldest snapshot", () => {
     for (
