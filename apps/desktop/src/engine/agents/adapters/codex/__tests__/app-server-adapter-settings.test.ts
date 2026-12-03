@@ -91,7 +91,7 @@ describe("Codex active-turn settings", () => {
       ? { data: [{ id: "gpt-6.1-sol", serviceTiers }] }
       : method === "config/read" ? { config: {} } : {});
     const f = await setup();
-    await f.update({ ...env(), ZEROS_FAST_MODE: "ultrafast" });
+    await f.update({ ...env(), ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" });
     const turn = await f.start();
     expect(native.runTurn.mock.calls.at(-1)?.[0]).toHaveProperty("serviceTierForTurn", expected);
     await turn.finish();

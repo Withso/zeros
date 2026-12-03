@@ -240,6 +240,7 @@ const AUTO_EDIT_AUTO_APPROVE_METHODS = new Set<CodexApprovalMethod>([
 export function autoEditCanAutoApprove(
   request: Pick<CodexApprovalRequest, "method" | "params">,
 ): boolean {
+  if (request.params.kind === "humanCommand") return false;
   if (!AUTO_EDIT_AUTO_APPROVE_METHODS.has(request.method)) return false;
   // All envelopes (including legacy exec/patch) can carry an expansion.
   // A one-shot accept decision does not mean that the operation stays inside
@@ -351,7 +352,7 @@ type CodexAdvertisedModel = AdvertisedModel & { speedTiers?: CodexSpeedTiers };
 function selectedFastTier(session: CodexSession, model: string | undefined): string | null {
   const mode = session.env?.ZEROS_FAST_MODE;
   const tiers = session.modelState.models?.find(entry => entry.value === model)?.speedTiers;
-  return serviceTierForSpeed(codexSpeedFromEnv(mode), tiers);
+  return serviceTierForSpeed(codexSpeedFromEnv(mode, session.env?.ZEROS_SPEED), tiers);
 }
 
 export interface CodexSession {
@@ -1997,6 +1998,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     const incomingModel = opts.env.OPENAI_MODEL?.trim();
     if (incomingModel && incomingModel !== session.modelSelection.model) session.modelSelection.select(incomingModel);
     delete carried.ZEROS_FAST_MODE;
+    delete carried.ZEROS_SPEED;
     delete carried.ZEROS_THINKING_EFFORT;
     delete carried.ZEROS_ADDITIONAL_DIRS;
     session.env = { ...carried, ...opts.env };
@@ -4546,7 +4548,8 @@ export function mapCodexQuestionAnswer(
 }
 
 export function mapApprovalToCanonical(session: CodexSession, request: CodexApprovalRequest): RequestPermissionRequest {
-  return mapCodexApprovalToPermission(session, request, { path, newId: randomUUID });
+  const canonical = mapCodexApprovalToPermission(session, request, { path, newId: randomUUID });
+  return canonical.requiresExplicitApproval && request.nativeRequestId ? { ...canonical, nativeRequestId: request.nativeRequestId } : canonical;
 }
 
 export function mapResponseToCodexDecision(pending: PendingApproval, response: RequestPermissionResponse): unknown {

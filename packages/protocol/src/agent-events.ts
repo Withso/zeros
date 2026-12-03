@@ -590,6 +590,8 @@ export interface UserMessageChunkUpdate {
 export type AgentMessagePhase = "commentary" | "partial_answer" | "final_answer";
 
 export interface AgentMessageChunkUpdate {
+  moderation?: import("./codex-chat").CodexModeration;
+  codexPlanReady?: true;
   sessionUpdate: "agent_message_chunk";
   content: ContentBlock;
   messageId?: string | null;

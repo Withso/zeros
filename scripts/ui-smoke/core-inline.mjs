@@ -1034,7 +1034,7 @@ export async function runModelMenuSmoke({
   await modelEditor()
     .getByRole("radio", { name: "Medium", exact: true })
     .click();
-  check("cold Codex row has no advertised speed", await modelEditor().getByRole("slider").count() === 0);
+  check("cold Codex row offers curated Fast", await modelEditor().getByRole("slider").getAttribute("aria-valuemax") === "1");
   check(
     "editing a non-selected model keeps the catalog and editor open",
     (await catalog().isVisible()) && (await modelEditor().isVisible()),

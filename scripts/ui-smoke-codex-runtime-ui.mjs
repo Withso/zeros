@@ -5,6 +5,28 @@ export async function runCodexRuntimeUiSmoke({ page, check, harnessBase }) {
     const placement = owner === "organization-cloud" ? "cloud" : "local";
     for (const theme of ["dark", "light"]) {
       await page.goto(`${harnessBase}/harness-codex-runtime-ui.html?placement=${placement}&owner=${owner}&theme=${theme}`);
+      const cards = page.locator("[data-codex-chat-cards]");
+      await expect(cards).not.toContainText("Private fixture answer");
+      await expect(cards.locator('[data-shot="hide"]')).toContainText("This response isn't shown");
+      await expect(cards.locator('[data-shot="block"]')).toContainText("Ask your organization admin");
+      await expect(cards.locator('[data-shot="show"]')).toContainText("wellbeing helpline");
+      const spend = cards.locator('[data-shot="spend"]');
+      await expect(spend.getByRole("button")).toHaveCount(placement === "cloud" ? 0 : 1);
+      if (placement === "local") {
+        await spend.getByRole("button", { name: "Open Codex settings" }).click();
+        await expect(cards).toHaveAttribute("data-action", "settings");
+      } else await expect(spend).toContainText("Ask your organization admin");
+      const plan = cards.locator('[data-shot="plan"]');
+      await expect(plan.getByRole("button")).toHaveCount(placement === "cloud" ? 2 : 3);
+      await plan.getByRole("button", { name: placement === "cloud" ? "Implement here" : "Implement in child session" }).click();
+      await expect(cards).toHaveAttribute("data-action", placement === "cloud" ? "here" : "child");
+      await plan.getByRole("button", { name: "Keep planning" }).click();
+      await expect(cards).toHaveAttribute("data-action", "keep");
+      const approval = cards.locator('[data-shot="approval"]');
+      await expect(approval.getByRole("button")).toHaveCount(2);
+      await approval.getByRole("button", { name: /^Approve once/ }).click();
+      await expect(cards).toHaveAttribute("data-action", "accept");
+      check(`Moderated answers, terminal failures, plan choices and human approvals in ${owner}/${theme}`, true);
       await checkTranscript({ page, check, owner, theme });
       const row = state => page.locator(`#codex-mcp-${state} [data-tool-id=linear]`);
       await expect(row("authenticate").getByRole("button", { name: "Authenticate linear", exact: true })).toHaveText("Authenticate");

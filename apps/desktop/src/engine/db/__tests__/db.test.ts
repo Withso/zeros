@@ -407,8 +407,15 @@ describe("Zeros DB (unified engine store)", () => {
     setZerosDbPathForTesting(tmpDbFile());
     upsertChat(makeChat("ultra", { agentId: "codex", fast: true, speed: "ultrafast" }));
     upsertChat(makeChat("legacy", { fast: true }));
+    expect(openZerosDb().prepare("SELECT fast FROM chats WHERE id = 'ultra'").pluck().get()).toBe(1);
     expect(listChats().find(chat => chat.id === "ultra")).toMatchObject({ fast: true, speed: "ultrafast" });
     expect(listChats().find(chat => chat.id === "legacy")?.fast).toBe(true);
+    // Older builds only update the boolean. Toggling Fast off and back on
+    // in such a build must not revive an old Ultrafast selection.
+    const legacyToggle = openZerosDb().prepare("UPDATE chats SET fast = ? WHERE id = 'ultra'");
+    legacyToggle.run(0);
+    legacyToggle.run(1);
+    expect(listChats().find(chat => chat.id === "ultra")?.speed).toBeUndefined();
     upsertChat(makeChat("ultra", { fast: false }));
     expect(listChats().find(chat => chat.id === "ultra")?.speed).toBeUndefined();
   });

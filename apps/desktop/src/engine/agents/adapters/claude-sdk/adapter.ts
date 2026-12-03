@@ -3129,6 +3129,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // that envForChat does NOT carry.
     const carried = { ...prevEnv };
     delete carried.ZEROS_FAST_MODE;
+    delete carried.ZEROS_SPEED;
     delete carried.ZEROS_THINKING_EFFORT;
     delete carried.ZEROS_ADDITIONAL_DIRS;
     // Retired app configuration must not survive older clients or saved env.

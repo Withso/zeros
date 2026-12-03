@@ -26,7 +26,7 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
       check("Cloud provider priority uses actor grants instead of the device's three connections", authenticated.filter(agent => agent.authenticated).map(agent => agent.id).join() === "codex");
     }
     await pill.click();
-    if (state.id === "saved" || state.id === "codex") await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
+    if (state.id === "saved") await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
     else await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveAttribute("aria-valuetext", "Off");
     await page.getByTestId("selected-model-browser").hover();
     const catalog = page.getByTestId("model-catalog-sidecar");
@@ -112,6 +112,21 @@ async function runModelSpeedSmoke(page, harness) {
     await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 5 });
     await page.mouse.up();
     await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
+    for (const [key, expected] of [["ArrowDown", "Fast"], ["ArrowUp", "Ultrafast"], ["PageDown", "Off"], ["PageUp", "Ultrafast"]]) {
+      await slider.press(key);
+      await expect(slider).toHaveAttribute("aria-valuetext", expected);
+    }
+    // Lose capture without a click, then activate using the keyboard.
+    for (const key of ["Enter", "Space"]) {
+      await slider.evaluate(button => button.addEventListener("click", event => event.stopImmediatePropagation(), { capture: true, once: true }));
+      await page.mouse.move(box.x + 4, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 3 });
+      await page.mouse.up();
+      await slider.press(key);
+      await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+      await slider.press("End");
+    }
     await slider.press("ArrowLeft");
     await expect(slider).toHaveAttribute("aria-valuetext", "Fast");
     await slider.press("ArrowRight");

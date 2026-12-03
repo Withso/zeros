@@ -1,3 +1,4 @@
+import { codexModeration, moderationNotice, codexTerminalAdvice } from "@zeros/protocol/codex-chat";
 import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 // Ported from apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts
@@ -216,6 +217,13 @@ export class CodexEventMapper {
    * turn completion so a companion final agentMessage remains authoritative. */
   private completedReview: { id: string; review: string } | undefined;
   private hasFinalAgentMessage = false;
+  private completedPlan?: { id: string; text: string };
+  private terminalCodeReported = false;
+  // Modern items can acquire a hide/block display on completion. Their full
+  // completed snapshot is the first text safe to persist or publish.
+  private readonly moderatedItems = new Map<string, string>();
+  private readonly awaitingDisplay = new Map<string, ReturnType<typeof codexModeration>>();
+  private readonly legacyStreamingItems = new Set<string>();
 
   /** Codex command output notifications are true deltas. Session updates,
    * however, replace a tool card's rawOutput snapshot. Retain one cumulative
@@ -474,6 +482,11 @@ export class CodexEventMapper {
     this.messagePhases.clear();
     this.emittedMessagePhases.clear();
     this.completedReview = undefined;
+    this.completedPlan = undefined;
+    this.terminalCodeReported = false;
+    this.awaitingDisplay.clear();
+    this.legacyStreamingItems.clear();
+    this.moderatedItems.clear();
     this.hasFinalAgentMessage = false;
     this.emittedToolOutput.clear();
     this.hasSeenTurnTerminal = false;
@@ -683,6 +696,14 @@ export class CodexEventMapper {
       this.lastStopReason = cls.stopReason;
     } else {
       this.lastStopReason = "end_turn";
+    }
+    if (status === "failed" && this.turnNativeFailure && codexTerminalAdvice(this.turnNativeFailure.code) && !this.terminalCodeReported)
+      this.emitTerminalNotice(this.turnNativeFailure);
+    if (status === "completed" && this.completedPlan) {
+      const { id, text } = this.completedPlan;
+      this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: `${this.turnPrefix}-${id}`,
+        content: { type: "text", text }, phase: "commentary", textMode: "replace", codexPlanReady: true } });
+      this.completedPlan = undefined;
     }
     if (status === "completed" && this.completedReview && !this.hasFinalAgentMessage) {
       this.emitMessageDelta(`review-${this.completedReview.id}`, false, this.completedReview.review, "final_answer");
@@ -911,6 +932,12 @@ export class CodexEventMapper {
     const item = p?.item;
     if (!item || typeof item.type !== "string") return;
     if (this.completedItemIds.has(item.id)) return;
+    if (item.type === "agentMessage" && "moderation" in item) {
+      this.awaitingDisplay.set(item.id, codexModeration(item.moderation));
+      return;
+    }
+
+    if (item.type === "agentMessage") this.legacyStreamingItems.add(item.id);
 
     switch (item.type) {
       case "subAgentActivity":
@@ -1029,7 +1056,27 @@ export class CodexEventMapper {
       if (typeof item.review === "string") this.completedReview = { id: item.id, review: item.review };
       return;
     }
+    if (item.type === "agentMessage") {
+      const started = this.awaitingDisplay.get(item.id);
+      const display = started && started.mode !== "show" ? started : codexModeration(item.moderation) ?? started;
+      if (display) {
+        const text = display.mode === "show" ? item.text : moderationNotice(display);
+        // A recovered moderation decision supersedes earlier delivery of this exact item.
+        const key = JSON.stringify([display, text]);
+        if (this.moderatedItems.get(item.id) === key) return;
+        if (this.moderatedItems.has(item.id) && display.mode === "show") return;
+        this.moderatedItems.set(item.id, key);
+        this.completedItemIds.add(item.id);
+        this.completedPlan = undefined;
+        this.hasFinalAgentMessage = true;
+        this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: `${this.turnPrefix}-${item.id}`,
+          content: { type: "text", text }, textMode: "replace", phase: item.phase ?? "final_answer", moderation: display } });
+        return;
+      }
+    }
     if (this.completedItemIds.has(item.id)) return;
+    if (item.type === "plan" && item.text.trim()) this.completedPlan = { id: item.id, text: item.text };
+    else if (item.type !== "userMessage") this.completedPlan = undefined;
     // Reconnect/replay may deliver only the authoritative completed item.
     // Materialize its row before settling it, using the same native identity.
     if (!this.toolCallIds.has(item.id)) this.onItemStarted(params);
@@ -1250,7 +1297,7 @@ export class CodexEventMapper {
     const p = params as { itemId?: string; delta?: string };
     if (typeof p?.itemId !== "string" || typeof p?.delta !== "string") return;
     if (this.completedItemIds.has(p.itemId)) return;
-    if (this.asyncQuestionItems.has(p.itemId)) return;
+    if ((!phase && !this.legacyStreamingItems.has(p.itemId)) || this.awaitingDisplay.has(p.itemId) || this.asyncQuestionItems.has(p.itemId)) return;
     this.emitMessageDelta(
       p.itemId,
       false,
@@ -1706,7 +1753,8 @@ export class CodexEventMapper {
     if (failure) this.emitTerminalNotice(failure);
   }
 
-  private emitTerminalNotice({ category, message }: ProviderError): void {
+  private emitTerminalNotice({ category, code, message }: ProviderError): void {
+    if (codexTerminalAdvice(code)) this.terminalCodeReported = true;
     this.onLog(message);
     this.emit({
       sessionId: this.sessionId,
@@ -1715,6 +1763,7 @@ export class CodexEventMapper {
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
         failureKind: category,
+        ...(codexTerminalAdvice(code) ? { code } : {}),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
           : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,
@@ -1894,6 +1943,7 @@ type CompatibleThreadItem =
   | { type: "userMessage"; id: string; content?: unknown[] }
   | {
       type: "agentMessage";
+      moderation?: unknown;
       id: string;
       text: string;
       phase?: MessagePhase | null;

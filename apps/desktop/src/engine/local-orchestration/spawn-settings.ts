@@ -78,6 +78,7 @@ function coerceOption(x: unknown): ModelOption | null {
   }
   if (typeof o.defaultEffort === "string" && (VALID_EFFORTS as readonly string[]).includes(o.defaultEffort)) out.defaultEffort = o.defaultEffort;
   if (typeof o.supportsFast === "boolean") out.supportsFast = o.supportsFast;
+  else if (typeof o.supportsUltrafast === "boolean") out.supportsFast = false;
   return out;
 }
 
@@ -244,6 +245,7 @@ function agentSupportsEffort(agentId: string | null, model: string | null, initi
 
 function agentSupportsFast(agentId: string | null, model: string | null, initialize: InitializeResponse | null): boolean {
   const option = resolveModelOption(agentId, model, initialize);
+  if (familyOf(agentId) === "codex" && option?.selectable === false) return false;
   if (option && typeof option.supportsFast === "boolean") return option.supportsFast;
   const family = familyOf(agentId);
   const m = (model ?? "").toLowerCase();
@@ -409,10 +411,9 @@ export function resolveChildSettings(input: {
   // Fast: explicit, else the creator's for the same model.
   const advertised = initialize?._meta?.models?.find(entry => entry.value === envModel);
   const codex = localAgentFamily(agentId) === "codex";
-  const supportsFast = codex && initialize?._meta?.models ? advertised?.supportsFast === true
-    : agentSupportsFast(agentId, envModel, initialize);
+  const supportsFast = agentSupportsFast(agentId, envModel, initialize);
   const ultrafast = codex && sameModel && input.requested.fast === undefined && input.parent.speed === "ultrafast"
-    && (!initialize?._meta?.models || advertised?.supportsUltrafast === true);
+    && advertised?.supportsUltrafast === true;
   if (input.requested.fast === true && !supportsFast) {
     throw new LocalOrchestrationError("USAGE", `${label} has no Fast mode.`);
   }
@@ -460,7 +461,8 @@ export function resolveChildSettings(input: {
   if (!(family === "claude" || family === "codex" || family === "cursor") || agentSupportsEffort(agentId, envModel, initialize)) {
     env.ZEROS_THINKING_EFFORT = effort in EFFORT_RANK ? effectiveEffort(agentId, envModel, effort, initialize) : effort;
   }
-  if (fast) env.ZEROS_FAST_MODE = ultrafast ? "ultrafast" : "1";
+  if (fast) env.ZEROS_FAST_MODE = "1";
+  if (ultrafast) env.ZEROS_SPEED = "ultrafast";
   if (additionalDirectories.length > 0) env.ZEROS_ADDITIONAL_DIRS = JSON.stringify(additionalDirectories);
   if (modeId) env.ZEROS_PERMISSION_MODE = modeId;
   if (localAgentFamily(agentId) === "claude") {

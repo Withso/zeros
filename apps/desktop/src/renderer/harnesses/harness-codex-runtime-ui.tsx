@@ -1,3 +1,4 @@
+import { CodexChatCardsFixture } from "./codex-chat-cards-fixture";
 // Offline canonical snapshots. Adapter regressions exercise native login ids
 // and approval mapping; this harness uses the shipping renderer components.
 import "../../../../../styles/zeros-tokens.css";
@@ -84,6 +85,7 @@ function Harness() {
   return (
     <TooltipProvider>
     <Surface role="main" kind="canvas" className="text-fg1 flex min-h-screen flex-col gap-6 p-6" data-placement={placement}>
+      <CodexChatCardsFixture cloud={placement === "cloud"} />
       <CodexRuntimeTranscriptFixture initialOwner={owner} />
       <div className="grid gap-4 lg:grid-cols-3">{states.map(id => <OAuthFixture key={id} id={id} />)}</div>
       <div className="grid gap-4 lg:grid-cols-2">

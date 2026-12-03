@@ -403,7 +403,7 @@ export function AgentModelMenu({
 
   const configureActive = (next: Partial<ModelConfiguration>) => {
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
-    const speed = next.speed ?? effectiveModelSpeed(value.agentId, activeModel, initialize, value.speed, value.fast, true);
+    const speed = next.speed ?? activeSpeed;
     const configuration = { ...activeConfiguration, ...next, speed, fast: speed !== "off" };
     rememberModelConfiguration(value.agentId, activeModel, next);
     onConfigure(configuration);
@@ -804,7 +804,7 @@ export function AgentModelMenu({
 
 function rowSpeedLabel(row: Row, configuration: ModelConfiguration): string {
   if (configuration.speed === "ultrafast" && row.model.supportsUltrafast) return " Ultrafast";
-  const fast = row.family === "codex" ? row.model.fastAdvertised : rowSupportsFast(row);
+  const fast = rowSupportsFast(row);
   return configuration.fast && fast ? " Fast" : "";
 }
 
@@ -1331,7 +1331,7 @@ function ModelConfigurationEditor({
 }) {
   const levels = effortLevelsForRow(row);
   const stops: ChatSpeed[] = ["off"];
-  if (row.family === "codex" ? row.model.fastAdvertised : rowSupportsFast(row)) stops.push("fast");
+  if (rowSupportsFast(row)) stops.push("fast");
   if (row.family === "codex" && row.model.supportsUltrafast) stops.push("ultrafast");
   const speed = configuration.speed ?? (configuration.fast ? "fast" : "off");
   const sliderId = useId();

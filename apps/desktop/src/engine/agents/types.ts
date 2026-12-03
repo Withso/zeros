@@ -96,6 +96,7 @@ export type AgentFailureStage =
   | "setMode";
 
 export interface AgentFailure {
+  providerCode?: string;
   kind: AgentFailureKind;
   message: string;
   stage?: AgentFailureStage;

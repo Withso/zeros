@@ -156,6 +156,7 @@ describe("Codex generated image previews", () => {
     t.item(native);
     t.item(native);
     await expect.poll(() => reader.mock.calls.length).toBe(1);
+    t.mapper.handle("item/started", { item: { type: "agentMessage", id: "reply", text: "" } });
     t.mapper.handle("item/agentMessage/delta", { itemId: "reply", delta: "Continuing immediately" });
     t.mapper.handle("turn/completed", { turn: { status: "completed" } });
     expect(t.messages()[1]).toMatchObject({ text: "Continuing immediately" });

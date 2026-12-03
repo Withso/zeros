@@ -9,7 +9,7 @@ import type { ApplicationEnvironment } from "../credentials/application-environm
 export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
 export const BACKGROUND_WORK_POLL_MS = 5_000;
 
-export type CodexCatalog = ReadonlyMap<string, { supportsFast: boolean; supportsUltrafast: boolean }>;
+export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
 
 interface DriverSession {
   sessionId: string;

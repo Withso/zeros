@@ -394,6 +394,12 @@ describe("Daybreak model access", () => {
 });
 
 describe("advertised Codex speeds", () => {
+  it("retains Fast on an effort edit with a grant but no native tier fields", () => {
+    const model = "gpt-6.2-sol";
+    const initialize = live([{ value: model, label: "Sol" }]);
+    expect(envForChatSettings({ agentId: "codex", model, effort: "max", fast: true, initialize }).ZEROS_FAST_MODE).toBe("1");
+    expect(configuredModelLabel("codex", model, "Sol", "high", true, initialize, "ultrafast")).toBe("Sol High Fast");
+  });
   it("clamps the label and outgoing tier together when the account loses stops", () => {
     const model = "gpt-6.2-sol";
     for (const [fast, ultra, label, mode] of [
@@ -402,7 +408,9 @@ describe("advertised Codex speeds", () => {
     ] as const) {
       const initialize = live([{ value: model, label: "Sol", supportsFast: fast, supportsUltrafast: ultra }]);
       expect(configuredModelLabel("codex", model, "Sol", "high", true, initialize, "ultrafast")).toBe(["Sol High", label].filter(Boolean).join(" "));
-      expect(envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize }).ZEROS_FAST_MODE).toBe(mode);
+      const env = envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize });
+      expect(env.ZEROS_FAST_MODE).toBe(mode ? "1" : undefined);
+      expect(env.ZEROS_SPEED).toBe(ultra ? "ultrafast" : undefined);
     }
   });
 });
@@ -848,13 +856,13 @@ describe("configuredModelLabel (single composer model pill)", () => {
         "high",
         true,
       ),
-    ).toEqual({ model: "GPT-6.2 Sol", metadata: ["High"] });
+    ).toEqual({ model: "GPT-6.2 Sol", metadata: ["High", "Fast"] });
   });
 
-  it("includes effort and waits for account discovery before displaying Codex speed", () => {
+  it("shows remembered Fast from the curated model before discovery", () => {
     expect(
       configuredModelLabel("codex", "gpt-6.2-sol", "GPT-6.2 Sol", "high", true),
-    ).toBe("GPT-6.2 Sol High");
+    ).toBe("GPT-6.2 Sol High Fast");
     expect(
       configuredModelLabel(
         "claude",

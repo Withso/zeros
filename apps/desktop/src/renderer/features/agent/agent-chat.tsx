@@ -1,3 +1,5 @@
+import { addChildSession, canAddChildSession } from "./add-child-session";
+import { latestCodexPlan, dismissCodexPlan, isCodexPlanDismissed } from "./codex-plan-review";
 import { subscribeProjectCatalogChanges } from "../../state/use-projects";
 import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
@@ -1193,13 +1195,14 @@ function AgentChatBody({
     const backId = chatThread.prePlanModeId && (!cloudModes || effectiveModes.some(mode => mode.id === chatThread.prePlanModeId))
       ? chatThread.prePlanModeId : autoAgentModeId;
     if (cloudModes && !effectiveModes.some(mode => mode.id === backId)) return;
-    void session.setMode?.(backId);
+    const switching = session.setMode?.(backId);
     rememberPermissionMode(chatAgentId, backId);
     updateChatSettings({
       lastModeId: backId,
       permissionMode: permissionForAgentMode(backId, chatAgentId),
       prePlanModeId: undefined,
     });
+    return switching;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     chatThread,
@@ -3263,6 +3266,15 @@ function AgentChatBody({
     return planReview && parked?.id !== planReview.permissionId ? null : parked;
   }, [planReview, session.cwd, session.messages]);
   const [dismissedPlanReview, setDismissedPlanReview] = useState<string | null>(null);
+  const planMessage = useMemo(() => agentFamily(chatThread?.agentId ?? session.agentId) === "codex" && session.status !== "streaming"
+    ? latestCodexPlan(session.messages) : null, [chatThread?.agentId, session.agentId, session.status, session.messages]);
+  const codexPlanKey = planMessage && chatThread ? JSON.stringify([chatThread.folder, chatThread.id, planMessage.messageId]) : null;
+  const codexPlan = codexPlanKey && dismissedPlanReview !== codexPlanKey && !isCodexPlanDismissed(codexPlanKey) ? planMessage : null;
+  const planAction = useRef<string | null>(null);
+  const dismissPlan = (key: string) => {
+    dismissCodexPlan(key);
+    setDismissedPlanReview(key);
+  };
   const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
     capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
   const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
@@ -5177,6 +5189,37 @@ function AgentChatBody({
             still-live composer. Approve allows the gate + exits
             Plan mode; typing a follow-up below refines the plan (see
             handleSend's plan-review branch). */}
+          {interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !pendingQuestion &&
+            codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
+              <PlanReviewCard codex planText={codexPlan.text}
+                onReject={() => dismissPlan(codexPlanKey)}
+                onApprove={async () => {
+                  if (planAction.current === codexPlanKey) return;
+                  planAction.current = codexPlanKey;
+                  try {
+                    await exitPlanMode();
+                    if (useWorkspaceStore.getState().activeChatId !== chatThread.id) return;
+                    await handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) });
+                  } catch {
+                    toast.error("Couldn't implement the plan in this session.");
+                  } finally { planAction.current = null; }
+                }}
+                onImplementInChild={canAddChildSession(chatThread) ? () => {
+                  if (planAction.current === codexPlanKey) return;
+                  planAction.current = codexPlanKey;
+                  const mode = isPlanMode ? chatThread.prePlanModeId ?? autoAgentModeId : chatThread.lastModeId;
+                  const parent = { ...chatThread, ...(mode ? { lastModeId: mode, permissionMode: permissionForAgentMode(mode, chatThread.agentId) } : {}), prePlanModeId: undefined };
+                  const child = addChildSession(parent, {
+                    publishChat: chat => {
+                      dispatch({ type: "SET_CHAT_DRAFT", chatId: chat.id, draft: { text: "Implement the attached approved plan.", attachments: [] } });
+                      dispatch({ type: "ADD_CHAT", chat });
+                    },
+                    approvedPlan: { text: codexPlan.text, send: chatId => dispatch({ type: "REQUEST_AUTO_SEND", chatId }) },
+                  });
+                  if (child) dismissPlan(codexPlanKey);
+                  planAction.current = null;
+                } : undefined} />
+            )}
           {(planReview || parkedPlanReview) && !nativePermissionCardActive && (
             <PlanReviewCard
               planText={parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput)}

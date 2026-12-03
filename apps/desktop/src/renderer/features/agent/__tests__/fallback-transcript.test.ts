@@ -192,3 +192,16 @@ describe("fallback transcript persistence", () => {
     }
   });
 });
+
+it("keeps a moderated replacement across overlapping history, export, and stale deltas", () => {
+  const raw = applyUpdate([], { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "a", content: { type: "text", text: "private draft" } } });
+  const safe = applyUpdate(raw, { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "a", textMode: "replace",
+    moderation: { mode: "block", reason: "cyber", trustedAccess: false }, content: { type: "text", text: "private answer" } } });
+  const newer = { ...raw[0], updatedAt: Date.now() + 1000 };
+  for (const rows of [[...safe, newer], [newer, ...safe]]) {
+    const merged = reconcileHistoryMessages(rows);
+    const replay = applyUpdate(merged, { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "a", content: { type: "text", text: "late private delta" } } });
+    expect(JSON.stringify(replay)).not.toContain("private");
+    expect(formatTranscript(replay, "full").text).toContain("Response blocked");
+  }
+});

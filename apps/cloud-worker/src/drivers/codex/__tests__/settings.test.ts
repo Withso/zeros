@@ -35,10 +35,10 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(drivers.splice(0).map(driver => driver.dispose())); vi.restoreAllMocks(); });
 
-async function setup() {
+async function setup(onCodexCatalog?: Parameters<CodexDriver["open"]>[0]["onCodexCatalog"]) {
   const driver = new CodexDriver({ command: "offline-codex", args: [], environment: {} });
   drivers.push(driver);
-  await driver.open({ sessionId: "execution-settings", cwd: process.cwd(), model: "gpt-6.1-sol", effort: "low",
+  await driver.open({ onCodexCatalog, sessionId: "execution-settings", cwd: process.cwd(), model: "gpt-6.1-sol", effort: "low",
     proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" } });
   async function start(id = "turn-1", acknowledge = true) {
     let accept!: (status?: string) => void;
@@ -66,6 +66,17 @@ describe("cloud Codex active-turn settings", () => {
     const turn = await f.start();
     expect(turnParams()).toHaveProperty("serviceTierForTurn", expected);
     await turn.finish();
+  });
+
+  it("distinguishes missing tier fields from an advertised empty list", async () => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "unknown" }, { id: "standard", serviceTiers: [] }] }
+      : method.startsWith("thread/") ? { thread: { id: "thread-settings" } } : {});
+    const catalog = vi.fn();
+    await setup(catalog);
+    expect(catalog).toHaveBeenCalledWith(new Map([
+      ["unknown", {}], ["standard", { supportsFast: false, supportsUltrafast: false }],
+    ]));
   });
 
   it.each([{}, { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("requests default when no Fast tier is advertised (%j)", async tiers => {

@@ -1,3 +1,4 @@
+import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
 import { SESSION_EXPIRED_KEYWORDS } from "./session-expiry";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { claudeStartupRecovery } from "../claude/startup-failure";
@@ -351,6 +352,8 @@ export function providerErrorFailure(
     Object.defineProperty(failure, "cause", { value: error });
     return failure;
   }
+  const policyAdvice = provider === "codex" ? codexTerminalAdvice(error.code) : undefined;
+  if (policyAdvice) return new AgentFailureError({ kind: "protocol-error", providerCode: error.code, message, advice: policyAdvice, stage, agentId: provider }, message);
   const startupRecovery = provider === "claude" ? claudeStartupRecovery(error.code) : undefined;
   const actionAdvice =
     startupRecovery?.advice ?? (category === "verification-required"

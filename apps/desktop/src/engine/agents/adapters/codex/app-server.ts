@@ -206,7 +206,7 @@ export function buildInitializeCapabilities({
   requestAttestation: boolean;
 }): GenInitializeCapabilities {
   return {
-    experimentalApi: true,
+    experimentalApi: true, requiredHumanApproval: true,
     requestAttestation,
     mcpServerOpenaiFormElicitation: true,
   };
@@ -309,6 +309,7 @@ export interface CodexApprovalRequest {
   /** Stable id Zeros mints; survives across method-specific decision
    *  shapes (used as the lookup key in respondToPermission). */
   permissionId: string;
+  nativeRequestId?: string;
   /** Server method name — tells the adapter which response shape to send. */
   method: CodexApprovalMethod;
   params: Record<string, unknown>;
@@ -822,7 +823,7 @@ export async function bootCodexAppServerRuntime(
         // so the inactivity watchdog cannot beat the auto-cancel timer.
         touchActiveTurnActivity();
         opts.onApprovalRequest({
-          permissionId,
+          permissionId, nativeRequestId: rpcRequestId,
           method,
           params: (params ?? {}) as Record<string, unknown>,
         });

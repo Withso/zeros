@@ -18,6 +18,8 @@ const snapshots: Record<string, InitializeResponse | null> = {
   scoped: { _meta: { modelsAccountScoped: true, models: [{ value: "claude-opus-5-5[1m]", label: "Opus" }] } } as never,
   malformedScoped: { _meta: { modelsAccountScoped: true, models: [{ value: "x" }] } } as never,
   codexLive: { _meta: { models: [{ value: "gpt-6.1-sol", label: "Sol", effortLevels: ["low", "high"] }] } } as never,
+  codexUltra: { _meta: { models: [{ value: "gpt-6.2-sol", label: "Sol", supportsUltrafast: true, supportsFast: true }] } } as never,
+  codexOnlyUltra: { _meta: { models: [{ value: "gpt-6.2-sol", label: "Sol", supportsUltrafast: true }] } } as never,
   cursorLive: { _meta: { models: [{ value: "grok-4.5", label: "Grok 4.5", selectable: true }] } } as never,
 };
 
@@ -50,6 +52,7 @@ const PICK = (env: Record<string, string>) => ({
   model: env.ANTHROPIC_MODEL ?? env.OPENAI_MODEL ?? env.CURSOR_MODEL,
   effort: env.ZEROS_THINKING_EFFORT,
   fast: env.ZEROS_FAST_MODE,
+  speed: env.ZEROS_SPEED,
 });
 
 describe("engine and picker agree", () => {
@@ -67,6 +70,10 @@ describe("engine and picker agree", () => {
     ["Sonnet with a retired tier", { agentId: "claude", model: "claude-sonnet-5[1m]", effort: "ultracode" }, "none"],
     ["Codex with a retired tier", { agentId: "codex", model: "gpt-5.5", effort: "ultracode", lastModeId: "auto-edit" }, "none"],
     ["Codex against a live ladder", { agentId: "codex", model: "gpt-6.1-sol", effort: "max", fast: true, lastModeId: "auto-edit" }, "codexLive"],
+    ["Codex Ultrafast before discovery", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true, speed: "ultrafast" }, "none"],
+    ["Codex Ultrafast advertised", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true, speed: "ultrafast" }, "codexUltra"],
+    ["Codex Fast when only Ultrafast is advertised", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true }, "codexOnlyUltra"],
+    ["Codex Fast on an ineligible model", { agentId: "codex", model: "gpt-6.2-sol", lastModeId: "auto-edit", fast: true }, "scoped"],
     ["Cursor default", { agentId: "cursor", model: "default", effort: "high", lastModeId: "auto" }, "none"],
     ["Cursor Grok", { agentId: "cursor", model: "grok-4.7", effort: "xhigh", fast: true, lastModeId: "auto" }, "cursorLive"],
     ["Claude default model", { agentId: "claude", model: null, effort: "max" }, "none"],
@@ -91,6 +98,7 @@ describe("engine and picker agree", () => {
       model: from.model ?? rendererLegacyModel(from.agentId),
       effort: from.effort as never,
       fast: from.fast,
+      speed: from.speed,
       permissionMode: from.permissionMode,
       lastModeId: from.lastModeId,
     });

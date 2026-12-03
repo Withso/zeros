@@ -7,8 +7,9 @@ export function chatSpeed(speed: unknown, legacyFast?: boolean): ChatSpeed {
   return speed === "ultrafast" || speed === "fast" || speed === "off" ? speed : legacyFast ? "fast" : "off";
 }
 
-export function codexSpeedFromEnv(mode: string | undefined): ChatSpeed {
-  return mode === "ultrafast" ? "ultrafast" : mode === "1" ? "fast" : "off";
+export function codexSpeedFromEnv(mode: string | undefined, speed?: string): ChatSpeed {
+  if (mode !== "1") return "off";
+  return speed === "ultrafast" ? "ultrafast" : "fast";
 }
 
 export function codexSpeedTiers(model: { serviceTiers?: unknown; additionalSpeedTiers?: unknown }): CodexSpeedTiers | undefined {

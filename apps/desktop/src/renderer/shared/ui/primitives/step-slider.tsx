@@ -9,7 +9,6 @@ export function StepSlider({ id, label, stops, value, onChange }: {
   onChange: (index: number) => void;
 }) {
   const press = useRef<{ x: number; dragged: boolean } | null>(null);
-  const suppressClick = useRef(false);
   const max = stops.length - 1;
   function selectStop(index: number) {
     const stop = Math.max(0, Math.min(max, index));
@@ -23,7 +22,11 @@ export function StepSlider({ id, label, stops, value, onChange }: {
         stops.length === 3 ? "w-12" : "w-8",
         value ? "border-transparent bg-(--switch-on-bg)" : "border-border4 bg-border3 hover:border-fg3")}
       onKeyDown={event => {
-        const next = { ArrowLeft: value - 1, ArrowRight: value + 1, Home: 0, End: max }[event.key];
+        press.current = null;
+        const next = {
+          ArrowLeft: value - 1, ArrowDown: value - 1, ArrowRight: value + 1, ArrowUp: value + 1,
+          Home: 0, PageDown: 0, End: max, PageUp: max,
+        }[event.key];
         if (next === undefined) return;
         event.preventDefault();
         event.stopPropagation();
@@ -31,7 +34,6 @@ export function StepSlider({ id, label, stops, value, onChange }: {
       }}
       onPointerDown={event => {
         if (!event.isPrimary || event.button !== 0) return;
-        suppressClick.current = false;
         press.current = { x: event.clientX, dragged: false };
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
@@ -43,11 +45,20 @@ export function StepSlider({ id, label, stops, value, onChange }: {
         const stop = Math.round((event.clientX - box.left - box.height / 2) / (box.width - box.height) * max);
         selectStop(stop);
       }}
-      onPointerUp={() => { suppressClick.current = !!press.current?.dragged; press.current = null; }}
-      onPointerCancel={() => { press.current = null; suppressClick.current = false; }}
-      onClick={() => {
-        if (!suppressClick.current) onChange((value + 1) % stops.length);
-        suppressClick.current = false;
+      onPointerUp={event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        const start = press.current;
+        press.current = null;
+        if (start && !start.dragged) onChange((value + 1) % stops.length);
+      }}
+      onPointerCancel={() => { press.current = null; }}
+      onLostPointerCapture={() => { press.current = null; }}
+      onClick={event => {
+        // Direct pointers finish on pointerup. Label, keyboard and assistive
+        // activations deliver clicks without a physical pointer on the slider.
+        const click = event.nativeEvent;
+        if (click.detail && "pointerId" in click && Number(click.pointerId) >= 0) return;
+        onChange((value + 1) % stops.length);
       }}
     >
       {stops.map((stop, i) => (

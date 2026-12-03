@@ -57,7 +57,6 @@ export type ModelOption = {
   supportsFast?: boolean;
   supportsUltrafast?: boolean;
   runtimeAdvertised?: boolean;
-  fastAdvertised?: boolean;
   /** Minimum provider CLI version recorded by the catalog. */
   minCliVersion?: string;
 };
@@ -173,6 +172,7 @@ function coerceModelOption(x: unknown): ModelOption | null {
   if (o.runtimeAdvertised === true) out.runtimeAdvertised = true;
   if (typeof o.supportsUltrafast === "boolean") out.supportsUltrafast = o.supportsUltrafast;
   if (typeof o.supportsFast === "boolean") out.supportsFast = o.supportsFast;
+  else if (typeof o.supportsUltrafast === "boolean") out.supportsFast = false;
   if (typeof o.defaultEffort === "string" && (VALID_EFFORTS as readonly string[]).includes(o.defaultEffort))
     out.defaultEffort = o.defaultEffort as ChatEffort;
   if (typeof o.minCliVersion === "string") out.minCliVersion = o.minCliVersion;
@@ -591,16 +591,14 @@ export function effectiveModelSpeed(
   initialize: InitializeResponse | null,
   speed?: ChatSpeed,
   fast?: boolean,
-  deferUntilDiscovery = false,
 ): ChatSpeed {
   const requested = chatSpeed(speed, fast);
   if (requested === "off") return requested;
   if (agentFamily(agentId) === "codex") {
     const option = resolveModelOption(agentId, model, initialize);
-    // A cold chat can retain its request. Both Codex drivers resolve it against model/list before sending.
-    if (!initialize?._meta?.models && deferUntilDiscovery) return option?.supportsFast ? requested : "off";
-    if (requested === "ultrafast" && option?.supportsUltrafast) return requested;
-    return option?.fastAdvertised ? "fast" : "off";
+    if (!option || option.selectable === false) return "off";
+    if (requested === "ultrafast" && option.supportsUltrafast) return requested;
+    return option.supportsFast ? "fast" : "off";
   }
   return agentSupportsFast(agentId, model, initialize) ? "fast" : "off";
 }
@@ -1076,7 +1074,6 @@ export function overlayLiveCapabilities(
     // key on both sides, which TS can't narrow across a union of keys.
     (out as Record<string, unknown>)[field] = live[field];
   }
-  if (live.supportsFast === true) out.fastAdvertised = true;
   return out;
 }
 
@@ -1112,7 +1109,7 @@ function catalogModels(agentId: string | null, initialize: InitializeResponse | 
         const organization = initialize?._meta?.cloudModelScope?.startsWith("cloud/") ? live?.runtimeAdvertised : organizationLocal;
         if (!organization || live?.value !== c.value || live.selectable === false) return [];
         const option = overlayLiveCapabilities(c, live);
-        return [{ ...option, effortLevels: option.effortLevels?.filter(level => c.effortLevels?.includes(level)), supportsFast: false, supportsUltrafast: false, fastAdvertised: false }];
+        return [{ ...option, effortLevels: option.effortLevels?.filter(level => c.effortLevels?.includes(level)), supportsFast: false, supportsUltrafast: false }];
       } else if (live?.selectable !== true) return [];
     }
     if (initialize?._meta?.modelsAccountScoped === true) {
@@ -1263,9 +1260,10 @@ export function envForChatSettings(args: {
   }
   // Only emit the fast flag when ON, so an off→off toggle never perturbs the
   // env tuple (the respawn key) for agents that don't support it.
-  const speed = effectiveModelSpeed(args.agentId, model, args.initialize, args.speed, args.fast, true);
+  const speed = effectiveModelSpeed(args.agentId, model, args.initialize, args.speed, args.fast);
   if (speed !== "off") {
-    env[FAST_MODE_ENV_VAR] = speed === "ultrafast" ? speed : "1";
+    env[FAST_MODE_ENV_VAR] = "1";
+    if (speed === "ultrafast") env.ZEROS_SPEED = speed;
   }
   // Same: only carry extra dirs when there's at least one, so the empty case
   // never changes the env tuple. JSON encodes any path safely (spaces/commas).

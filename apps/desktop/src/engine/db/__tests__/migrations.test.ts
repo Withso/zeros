@@ -79,6 +79,19 @@ function tableColumnsForTest(
 }
 
 describe("Zeros DB — migration ladder data safety (forward-only)", () => {
+  it("upgrades draft Ultrafast to a boolean Fast column and preserves old Fast/Off chats", () => {
+    const db = new Database(":memory:");
+    try {
+      applyUpTo(db, 48);
+      db.exec("INSERT INTO chats (id, fast) VALUES ('off', 0), ('fast', 1), ('ultra', 2)");
+      runMigrations(db);
+      expect(db.prepare("SELECT id, fast, speed FROM chats ORDER BY fast, id").all()).toEqual([
+        { id: "off", fast: 0, speed: null }, { id: "fast", fast: 1, speed: null },
+        { id: "ultra", fast: 1, speed: "ultrafast" },
+      ]);
+    } finally { db.close(); }
+  });
+
   it("adds remote identity tracking without renaming existing projects or workspace history", () => {
     const db = new Database(":memory:");
     try {

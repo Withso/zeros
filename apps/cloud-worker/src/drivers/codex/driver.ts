@@ -75,7 +75,7 @@ export class CodexDriver implements Driver {
   private readonly fileEditPathsByItemId = new Map<string, string[]>();
   private effort?: ReturnType<typeof codexEffort>;
   private speed: ChatSpeed = "off";
-  private fastModels = new Map<string, CodexSpeedTiers>();
+  private fastModels = new Map<string, CodexSpeedTiers | undefined>();
   private fastCatalogAvailable = false;
   private loggedFastCatalogUnavailable = false;
   private active?: Turn;
@@ -131,7 +131,7 @@ export class CodexDriver implements Driver {
       redact: (message) => this.redact(message),
     });
     try {
-      await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true } });
+      await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
       this.rpc.notify("initialized", {});
       const fastModels = this.readFastModels();
       // Managed policy (e.g. requirements.toml in the Cloud Computer) rejects a
@@ -160,7 +160,7 @@ export class CodexDriver implements Driver {
       this.model = response.model ?? input.model;
       this.fastModels = await fastModels;
       input.onCodexCatalog?.(new Map([...this.fastModels].map(([id, tiers]) =>
-        [id, { supportsFast: !!tiers.fast, supportsUltrafast: !!tiers.ultrafast }])));
+        [id, tiers ? { supportsFast: !!tiers.fast, supportsUltrafast: !!tiers.ultrafast } : {}])));
       if (this.state !== "opening") throw new Error("Codex session closed during startup.");
       this.mapper.handle("thread/started", { thread: { id: this.nativeSessionId } });
       this.state = "ready";
@@ -504,8 +504,8 @@ export class CodexDriver implements Driver {
     return serviceTierForSpeed(this.speed, tier);
   }
 
-  private async readFastModels(): Promise<Map<string, CodexSpeedTiers>> {
-    const supported = new Map<string, CodexSpeedTiers>();
+  private async readFastModels(): Promise<Map<string, CodexSpeedTiers | undefined>> {
+    const supported = new Map<string, CodexSpeedTiers | undefined>();
     let cursor: string | undefined;
     const seen = new Set<string>();
     const deadline = performance.now() + 2500;
@@ -522,7 +522,7 @@ export class CodexDriver implements Driver {
         for (const model of page.data) {
           if (!model || model.hidden || typeof model.id !== "string" || !model.id || model.id.length > 256) continue;
           const tier = codexSpeedTiers(model);
-          supported.set(model.id, tier ?? {});
+          supported.set(model.id, tier);
         }
         cursor = typeof page.nextCursor === "string" && !seen.has(page.nextCursor) ? page.nextCursor : undefined;
         if (cursor) seen.add(cursor);

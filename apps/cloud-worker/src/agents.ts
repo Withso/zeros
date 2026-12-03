@@ -598,7 +598,7 @@ export class Agents {
           this.assertCurrent(route);
           if (route.configRevision !== revision) return;
           const effort = message.env.ZEROS_THINKING_EFFORT || undefined;
-          const speed = route.agentId === "codex" ? codexSpeedFromEnv(message.env.ZEROS_FAST_MODE) : message.env.ZEROS_FAST_MODE === "1" ? "fast" : "off";
+          const speed = route.agentId === "codex" ? codexSpeedFromEnv(message.env.ZEROS_FAST_MODE, message.env.ZEROS_SPEED) : message.env.ZEROS_FAST_MODE === "1" ? "fast" : "off";
           const fast = speed !== "off";
           if (model) route.model = model;
           route.effort = effort; route.fast = fast; route.speed = speed;
@@ -795,7 +795,7 @@ export class Agents {
       selected.preparing = (async () => {
         await retiring;
         const mode = message.env?.ZEROS_FAST_MODE;
-        const speed = agentId === "codex" ? codexSpeedFromEnv(mode) : mode === "1" ? "fast" : "off";
+        const speed = agentId === "codex" ? codexSpeedFromEnv(mode, message.env?.ZEROS_SPEED) : mode === "1" ? "fast" : "off";
         const chat = await this.store.selectAgent({ id: chatId, folder: this.scope.root, agentId, agentName: NAMES[agentId], executionId: selected.id, ...creation,
           // These existing open couriers carry selections only. Credentials
           // always come from the control plane, never the caller's env.
@@ -911,7 +911,7 @@ export class Agents {
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
           const update = notification.update;
           const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
-          const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.kind;
+          const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.providerCode ?? failure.kind;
           notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
             ...(failure.cloud ? { cloud: failure.cloud } : {}),
             ...(active && !update.parentToolId && !update.turnFailure ? { turnFailure: { turnId: active.userMessageId, kind: failure.kind } } : {}) };
@@ -925,7 +925,7 @@ export class Agents {
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
-              { cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
+              { code: notification.update.code, cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
         let backgroundTurnId: string | undefined;
         if (notification.update.sessionUpdate === "workflow_progress_update") {
           route.workflowRunning = notification.update.workflows.some(workflow => workflow.status === "running");
@@ -1439,7 +1439,7 @@ export class Agents {
           const error = failure ? sanitizeProviderDisplayText(failure.message) || "The turn failed." : undefined;
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
-                severity: "error", message: error ?? failure.message,
+                severity: "error", message: error ?? failure.message, ...(failure.providerCode ? { code: failure.providerCode } : {}),
                 ...(failure.cloud ? { cloud: failure.cloud } : {}),
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;

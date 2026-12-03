@@ -2124,3 +2124,54 @@ describe("CodexAppServerTranslator", () => {
     });
   });
 });
+
+describe.each([CodexAppServerTranslator, CodexEventMapper])("%p recovered answers and completed plans", Translator => {
+  it.each(["hide", "block", "future"])("keeps %s text out of every event, including late deltas and full replay", mode => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    const item = { type: "agentMessage", id: "a", text: "PRIVATE BODY", moderation: null };
+    t.handle("item/started", { item });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE DELTA" });
+    const completed = { ...item, moderation: { moderated: true, display: { mode, version: mode === "future" ? 2 : 1,
+      reason: { kind: "cyber", trustedAccess: false }, replacement: { kind: "wellbeingPromptHelpline" } } } };
+    t.handle("item/completed", { item: completed });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE LATE" });
+    t.handle("turn/completed", { turn: { status: "completed", itemsView: "full", items: [completed] } });
+    expect(JSON.stringify(out.emitted)).not.toContain("PRIVATE");
+    expect(out.emitted.filter(event => event.update.sessionUpdate === "agent_message_chunk")).toHaveLength(1);
+    expect(out.emitted[0].update).toMatchObject({ moderation: { mode: mode === "future" ? "hide" : mode } });
+  });
+  it("preserves only a successful turn's final plan as an actionable snapshot", () => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    t.handle("item/completed", { item: { type: "plan", id: "p", text: "Implement step A." } });
+    expect(JSON.stringify(out.emitted)).not.toContain("codexPlanReady");
+    t.handle("turn/completed", { turn: { id: "turn", status: "completed" } });
+    expect(out.emitted.at(-1)?.update).toMatchObject({ codexPlanReady: true, textMode: "replace", content: { text: "Implement step A." } });
+  });
+});
+
+describe.each([CodexAppServerTranslator, CodexEventMapper])("%p terminal display", Translator => {
+  it("holds an orphan delta and applies the show annotation to the authoritative answer", () => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    t.handle("item/agentMessage/delta", { itemId: "a", delta: "unconfirmed draft" });
+    t.handle("item/completed", { item: { type: "agentMessage", id: "a", text: "Approved answer", moderation: { moderated: true,
+      display: { version: 1, mode: "show", annotation: { kind: "wellbeingHelpline", subject: "prompt" }, trustedContacts: "skip" } } } });
+    expect(out.emitted.map(event => event.update)).toEqual([expect.objectContaining({ content: { type: "text", text: "Approved answer" },
+      moderation: { mode: "show", annotation: "prompt", trustedContacts: "skip" } })]);
+  });
+  it.each(["failed", "interrupted"])("does not offer a plan after a %s turn", status => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    t.handle("item/completed", { item: { type: "plan", id: "p", text: "Partial plan" } });
+    t.handle("turn/completed", { turn: { id: "t", status } });
+    expect(JSON.stringify(out.emitted)).not.toContain("codexPlanReady");
+  });
+  it("preserves the native error code when only the terminal snapshot arrives", () => {
+    const out = collect();
+    const t = new Translator({ sessionId: "s", ...out });
+    t.handle("turn/completed", { turn: { status: "failed", error: { message: "Budget exhausted", codexErrorInfo: "projectSpendLimitExceeded" } } });
+    expect(out.emitted.at(-1)?.update).toMatchObject({ sessionUpdate: "error_notice", code: "projectSpendLimitExceeded" });
+  });
+});

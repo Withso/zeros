@@ -291,6 +291,22 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers[2].opened?.effort).toBeUndefined();
   });
 
+  it("opens Ultrafast with a legacy Fast flag and clears the extension on a Fast-only update", async () => {
+    const { relay, drivers } = await setup(undefined, "codex");
+    const open = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: WORKSPACE_KEY, workspaceId: WORKSPACE_ID,
+      env: { ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" } });
+    await relay.request(CLIENT_A, open);
+    const sessionId = (relay.response(open.id) as Extract<BridgeMessage, { type: "AGENT_SESSION_CREATED" }>).session.sessionId;
+    expect(drivers[0].opened).toMatchObject({ fast: true, speed: "ultrafast" });
+    for (const [env, expected] of [
+      [{ ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" }, { fast: true, speed: "ultrafast" }],
+      [{ ZEROS_FAST_MODE: "1" }, { fast: true }],
+    ] as const) {
+      await relay.request(CLIENT_A, browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", sessionId, env }));
+      expect(drivers[0].configs.at(-1)).toEqual(expected);
+    }
+  });
+
   it.each(["codex", "claude", "cursor"] as const)("routes %s config to the exact execution and preserves effort and Fast across reopen", async agentId => {
     const { relay, drivers, chat, prompt } = await setup(undefined, agentId);
     const sessionId = await chat();

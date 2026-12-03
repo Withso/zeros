@@ -81,6 +81,12 @@ function nativeCommandChoice(
 function nativeCommandChoices(
   params: Record<string, unknown>,
 ): NativeCommandChoice[] | null {
+  if (params.kind === "humanCommand") {
+    return [
+      { option: { optionId: "accept", name: "Approve once", kind: "allow_once" }, decision: "accept" },
+      { option: { optionId: "decline", name: "No", kind: "reject_once" }, decision: "decline" },
+    ];
+  }
   const available = params.availableDecisions;
   if (!Array.isArray(available)) return null;
   const choices: NativeCommandChoice[] = [];
@@ -181,9 +187,9 @@ export function mapCodexApprovalToPermission(
   const command = commandField(params, "command");
   const cwd = stringField(params, "cwd");
   const commandApprovalKind =
-    stringField(params, "kind") === "writeStdin" ? "writeStdin" : "command";
+    params.kind === "humanCommand" ? "humanCommand" : params.kind === "writeStdin" ? "writeStdin" : "command";
   const writeAccessPath = request.method === "item/commandExecution/requestApproval"
-    ? commandWriteAccessPath(params, session.cwd, runtime.path) : null;
+    && commandApprovalKind !== "humanCommand" ? commandWriteAccessPath(params, session.cwd, runtime.path) : null;
 
   let title: string;
   let kind: "execute" | "edit" | "switch_mode";
@@ -281,6 +287,8 @@ export function mapCodexApprovalToPermission(
   return {
     sessionId: session.zerosSessionId as never,
     ...(writeAccessPath ? { title: "Do you want to allow write access outside the workspace?" } : {}),
+    ...(request.method === "item/commandExecution/requestApproval" && commandApprovalKind === "humanCommand"
+      ? { requiresExplicitApproval: true, title: "Your organization requires your approval for this command" } : {}),
     toolCall: {
       toolCallId: itemId,
       title,
