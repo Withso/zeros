@@ -612,7 +612,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
   const environmentSignals = new CloudV2PromptSignals();
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
-  const authorityBarrier = new AuthorityBarrier(pool, Date.now, console);
+  const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
   const workers: CloudV2WorkerRouteDeps = { store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     helloTransaction: work => withSystemTx(pool, work),
