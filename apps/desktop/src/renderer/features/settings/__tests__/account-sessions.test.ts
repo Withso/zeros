@@ -3,10 +3,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { AccountSessionsGroup } from "../account-sessions-group";
-import { controlPlane, type AccountSession } from "../../team/control-plane";
+import { controlPlane, ControlPlaneError, type AccountSession } from "../../team/control-plane";
 
-vi.mock("../../team/control-plane", () => ({
-  ControlPlaneError: class extends Error {},
+vi.mock("../../team/control-plane", async (importOriginal) => ({
+  ControlPlaneError: (await importOriginal<typeof import("../../team/control-plane")>()).ControlPlaneError,
   controlPlane: {
     listAccountSessions: vi.fn(),
     revokeAccountSession: vi.fn(),
@@ -35,6 +35,27 @@ function pendingRead() {
   return { promise, resolve };
 }
 
+it("explains the one-minute limit and the bulk sign-out action after a 429", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const sessions = [row("here", "Studio Mac", true), row("away", "Safari")];
+  vi.mocked(controlPlane.listAccountSessions).mockResolvedValueOnce({ sessions }).mockResolvedValueOnce({ sessions });
+  vi.mocked(controlPlane.revokeAccountSession).mockRejectedValueOnce(
+    new ControlPlaneError(429, "rate_limited", "Too many requests — slow down"),
+  );
+  try {
+    await act(() => root.render(createElement(AccountSessionsGroup, {
+      active: true, sessionKey: "rate-limited-account", signOut: vi.fn(), signOutEverywhere: vi.fn(),
+    })));
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Sign out Safari"]')!.click());
+    const alert = host.querySelector('[role="alert"]')?.textContent;
+    expect(alert).toMatch(/wait a minute/i);
+    expect(alert).toContain("Sign out other sessions");
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("reads on open and action only, retains confirmed rows and isolates sign-in switches", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -43,6 +64,7 @@ it("reads on open and action only, retains confirmed rows and isolates sign-in s
   const signOut = vi.fn(async () => {}),
     signOutEverywhere = vi.fn(async () => {});
   const read = vi.mocked(controlPlane.listAccountSessions);
+  read.mockClear();
   const draw = async (
     active: boolean,
     sessionKey: string | null,

@@ -20,6 +20,7 @@ import {
 } from "./cloud/local-commands/test-fixture.js";
 import { ingestWorkOSManagementEvent } from "./workos-sync-events.js";
 import type { WorkOSDesktopProvider } from "./workos-provider.js";
+import { requestTiming, type RequestDatabaseCost } from "./request-timing.js";
 
 const url = process.env.TEST_DATABASE_URL;
 describe.skipIf(!url)("Account sessions", () => {
@@ -49,7 +50,7 @@ describe.skipIf(!url)("Account sessions", () => {
       active.delete(id);
     });
     const provider = {
-      listSessions: vi.fn(async (subject: string) => ({
+      listSessions: vi.fn<WorkOSDesktopProvider["listSessions"]>(async (subject) => ({
         data: [...active].map((id) => ({
           id,
           status: "active",
@@ -61,6 +62,10 @@ describe.skipIf(!url)("Account sessions", () => {
       revokeSession,
     } satisfies Pick<WorkOSDesktopProvider, "listSessions" | "revokeSession">;
     const app = new Hono();
+    const costs: RequestDatabaseCost[] = [];
+    app.use("*", requestTiming({
+      slowMs: Infinity, databasePool: pool, costObserver: (cost) => { costs.push(cost); },
+    }));
     app.use("*", async (c, next) => {
       c.set("user", user);
       await next();
@@ -73,8 +78,39 @@ describe.skipIf(!url)("Account sessions", () => {
     app.route("/", createAccountSessionRoutes(pool, provider));
     const call = (suffix = "", method = "GET") =>
       app.request(`/v1/auth/sessions${suffix}`, { method });
-    return { call, provider };
+    return { call, provider, costs };
   }
+
+  it("sends the list and the authorized target lookup in one database query apiece", async () => {
+    const { call, costs } = routes(f.owner, new Set([f.owner.authentication.sessionId!]));
+    const list = await call();
+    expect(list.status).toBe(200);
+    const current = (await list.json()).sessions[0];
+    expect((await call(`/${current.id}`, "DELETE")).status).toBe(409);
+    expect(await (await call("/revoke-others", "POST")).json()).toEqual({ revoked: 0 });
+    // BEGIN, role, RLS context, one application SELECT, COMMIT in one driver call.
+    for (const cost of costs) {
+      expect.soft(cost).toMatchObject({ queriesCompleted: 1, sqlStatements: 5, transactions: 1 });
+    }
+    expect(costs).toHaveLength(3);
+  });
+
+  it("signs out odd and past-expiry provider targets while preserving the live caller", async () => {
+    const caller = f.owner.authentication.sessionId!;
+    const odd = await addSession(f.owner, "web"), past = await addSession(f.owner, "ios");
+    const { call, provider } = routes(f.owner, new Set([caller, odd.providerId, past.providerId]));
+    const createdAt = new Date(0).toISOString();
+    provider.listSessions.mockResolvedValueOnce({ data: [
+      { id: caller, status: "active", createdAt },
+      { id: odd.providerId, status: "unrecognized", createdAt },
+      { id: past.providerId, status: "active", createdAt, expiresAt: createdAt },
+    ], listMetadata: { after: null } });
+    expect(await (await call("/revoke-others", "POST")).json()).toEqual({ revoked: 2 });
+    const attempted = new Set(provider.revokeSession.mock.calls.map(([id]) => id));
+    expect(attempted.has(odd.providerId) && attempted.has(past.providerId)).toBe(true);
+    expect(attempted.has(caller)).toBe(false);
+    expect((await (await call()).json()).sessions).toHaveLength(1);
+  });
 
   it("lists only live owned sessions with public UUIDs, coarse web labels and future mobile kinds", async () => {
     const user = f.owner;
@@ -305,6 +341,8 @@ describe.skipIf(!url)("Account sessions", () => {
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
     expect((await call()).status).toBe(200);
+    const other = routes(f.other, new Set([f.other.authentication.sessionId!]));
+    expect((await other.call("/revoke-others", "POST")).status).toBe(200);
     expect(provider.revokeSession).not.toHaveBeenCalled();
   });
 });

@@ -64,11 +64,13 @@ export function AccountSessionsGroup({
     try {
       await action();
     } catch (error) {
-      setActionError(
-        error instanceof Error
-          ? error.message
-          : "Could not sign out. Try again.",
-      );
+      if (error instanceof ControlPlaneError && error.status === 429) {
+        setActionError(key === "others"
+          ? "Wait a minute before trying again."
+          : "Wait a minute, then try again or choose “Sign out other sessions”.");
+      } else {
+        setActionError(error instanceof Error ? error.message : "Could not sign out. Try again.");
+      }
     } finally {
       if (refresh) cache.invalidate(sessionKey);
       setPending(null);

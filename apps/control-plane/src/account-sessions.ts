@@ -2,16 +2,14 @@ import { Hono } from "hono";
 import type pg from "pg";
 import { z } from "zod";
 import type { AuthedUser } from "./auth.js";
+import { WorkOSIdentifier } from "./auth-token-contract.js";
 import { HttpError } from "./authz.js";
-import { withSystemTx } from "./db.js";
+import { withSystemStatement, withSystemTx } from "./db.js";
 import { rateLimit } from "./ratelimit.js";
+import { securityStreamAuthoritySql } from "./security-events.js";
+import { sql, SqlFragment } from "./sql-fragment.js";
 import {
-  SECURITY_STREAM_AUTHORITY,
-  securityStreamAuthority,
-  securityStreamParameters,
-} from "./security-events.js";
-import {
-  activeWorkOSSessions,
+  revocableWorkOSSessions,
   revokeInBatches,
   type WorkOSSessionProvider,
 } from "./workos-desktop-revocation.js";
@@ -41,11 +39,31 @@ const inactive = () =>
     "Sign in again to manage your sessions.",
   );
 
-const listSql = `SELECT s.id, s.client_kind AS kind,
+function liveCaller(user: AuthedUser, sessionId: string) {
+  const account = SqlFragment.uuid(user.id);
+  const provider = SqlFragment.text(user.identity.provider, WorkOSIdentifier);
+  const subject = SqlFragment.text(user.identity.subject, WorkOSIdentifier);
+  const session = SqlFragment.text(sessionId, WorkOSIdentifier);
+  const revision = SqlFragment.integer(user.accountRevision, 0, Number.MAX_SAFE_INTEGER);
+  const expiresAt = user.authentication.tokenExpiresAt;
+  const expiry = expiresAt === null
+    ? sql`NULL`
+    : SqlFragment.integer(expiresAt, Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+  return sql`SELECT ${account} AS user_id,${provider} AS provider,${subject} AS subject,${session} AS session_id
+    WHERE ${securityStreamAuthoritySql(account, provider, subject, revision, session, expiry)}`;
+}
+
+async function listSessions(pool: pg.Pool, user: AuthedUser) {
+  const caller = user.authentication.sessionId;
+  if (!caller) throw inactive();
+  const { rows } = await withSystemStatement<SessionRow>(pool, sql`
+  WITH caller AS (${liveCaller(user, caller)})
+  SELECT s.id, s.client_kind AS kind,
     COALESCE(device.name, CASE WHEN s.client_kind='web' THEN created.client_label END) AS name,
     COALESCE(created.event_created_at,s.created_at) AS signed_in_at, s.last_seen_at,
-    s.provider_session_id=$5 AS is_current
-  FROM auth_sessions s
+    s.provider_session_id=caller.session_id AS is_current
+  FROM caller JOIN auth_sessions s
+    ON s.user_id=caller.user_id AND s.provider=caller.provider AND s.provider_sub=caller.subject
   LEFT JOIN LATERAL (
     SELECT d.name FROM local_command_devices d
     WHERE d.user_id=s.user_id AND d.provider_session_id=s.provider_session_id AND d.revoked_at IS NULL
@@ -57,18 +75,9 @@ const listSql = `SELECT s.id, s.client_kind AS kind,
       AND e.workos_user_id=s.provider_sub AND e.state='applied'
     ORDER BY e.event_created_at DESC LIMIT 1
   ) created ON true
-  WHERE s.user_id=$1 AND s.provider=$2 AND s.provider_sub=$3 AND s.status='active'
+  WHERE s.status='active'
     AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>now())
-    AND ${SECURITY_STREAM_AUTHORITY}
-  ORDER BY is_current DESC,s.last_seen_at DESC,s.id`;
-
-async function listSessions(pool: pg.Pool, user: AuthedUser) {
-  if (!user.authentication.sessionId) throw inactive();
-  const { rows } = await withSystemTx(
-    pool,
-    (tx) => tx.query<SessionRow>(listSql, securityStreamParameters(user)),
-    { consistentRead: true },
-  );
+  ORDER BY is_current DESC,s.last_seen_at DESC,s.id`);
   if (!rows.length) throw inactive();
   return rows.map((row) => ({
     id: row.id,
@@ -88,29 +97,23 @@ async function revokeSessions(
 ) {
   const caller = user.authentication.sessionId;
   if (!caller) throw inactive();
-  const local = await withSystemTx(
-    pool,
-    async (tx) => {
-      if (!(await securityStreamAuthority(tx, user))) throw inactive();
-      if (target !== undefined && !z.string().uuid().safeParse(target).success)
-        throw new HttpError(404, "not_found", "Session not found.");
-      const { rows } = await tx.query<{ provider_session_id: string }>(
-        `SELECT provider_session_id FROM auth_sessions WHERE user_id=$1 AND provider='workos' AND provider_sub=$2
-       AND ${target === undefined ? "status='active' AND provider_session_id<>$3" : "id=$3::uuid"}`,
-        [user.id, user.identity.subject, target ?? caller],
-      );
-      if (target !== undefined && !rows.length)
-        throw new HttpError(404, "not_found", "Session not found.");
-      if (target !== undefined && rows[0]!.provider_session_id === caller)
-        throw new HttpError(
-          409,
-          "current_session",
-          "Use Sign out on this device.",
-        );
-      return rows.map((row) => row.provider_session_id);
-    },
-    { consistentRead: true },
-  );
+  let match = sql`s.status='active' AND s.provider_session_id<>caller.session_id`;
+  if (target !== undefined) {
+    match = z.string().uuid().safeParse(target).success
+      ? sql`s.id=${SqlFragment.uuid(target.toLowerCase())}`
+      : sql`FALSE`;
+  }
+  // An authorized caller gets a row even when no target matches.
+  const { rows } = await withSystemStatement<{ provider_session_id: string | null }>(pool, sql`
+    WITH caller AS (${liveCaller(user, caller)})
+    SELECT s.provider_session_id FROM caller LEFT JOIN auth_sessions s
+      ON s.user_id=caller.user_id AND s.provider=caller.provider AND s.provider_sub=caller.subject AND ${match}`);
+  if (!rows.length) throw inactive();
+  const local = rows.map((row) => row.provider_session_id).filter((id) => id !== null);
+  if (target !== undefined && !local.length)
+    throw new HttpError(404, "not_found", "Session not found.");
+  if (target !== undefined && local[0] === caller)
+    throw new HttpError(409, "current_session", "Use Sign out on this device.");
 
   if (!provider)
     throw new HttpError(
@@ -119,18 +122,18 @@ async function revokeSessions(
       "Session management is unavailable.",
     );
   try {
-    const active = await activeWorkOSSessions(
+    const revocable = await revocableWorkOSSessions(
       provider,
       user.identity.subject,
       caller,
     );
-    active.delete(caller);
+    revocable.delete(caller);
     const targets =
-      target === undefined ? [...active] : local.filter((id) => active.has(id));
+      target === undefined ? [...revocable] : local.filter((id) => revocable.has(id));
     const fence = (ids: string[]) => fenceRevokedSessions(pool, user, ids);
     // The local snapshot predates the provider listing. A retry can finish local teardown
     // after a lost response without sweeping sign-ins created during pagination.
-    const alreadyEnded = local.filter((id) => !active.has(id));
+    const alreadyEnded = local.filter((id) => !revocable.has(id));
     if (alreadyEnded.length) await fence(alreadyEnded);
     await revokeInBatches(provider, targets, fence);
     return { revoked: targets.length };
