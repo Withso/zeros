@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { CloudGithubApi } from "./github-api.js";
-import { CloudGithubReviewApi } from "./github-review-api.js";
+import { CloudGithubApi } from "../../apps/control-plane/src/cloud/github-api.js";
+import { CloudGithubReviewApi } from "../../apps/control-plane/src/cloud/github-review-api.js";
+import * as mac from "../../apps/desktop/electron/cloud-pr-reader.js";
 
+// Repository-level, so neither app imports the other's source (the control plane never depends on the desktop).
 // One PR as GitHub answers it, both ways: the REST pages and GraphQL the control plane reads, and the single GraphQL
 // reply the Mac reads (`apps/desktop/electron/cloud-pr-reader.ts`). Shapes follow replies recorded on 2026-12-03;
 // content is synthetic. Where the two APIs differ on GitHub (a bot's `[bot]` login suffix, a user's avatar cache
@@ -150,8 +152,6 @@ const macReply = { viewer: { ...viewer, databaseId: 77 }, repository: { database
 
 describe("Review's reads on the Mac equal the control plane's", () => {
   it("projects the same commits, timeline and inline review from one PR", async () => {
-    // The desktop module has no Electron imports; its projections are pure.
-    const mac = await import("../../../desktop/electron/cloud-pr-reader.js") as typeof import("../../../desktop/electron/cloud-pr-reader");
     const api = new CloudGithubApi({ apiBaseUrl: "https://api.github.com", token: "synthetic-user-token", assertCurrent: async () => {},
       fetch: serverFetch() as typeof fetch });
     const target = { repositoryId: "4242", repository: "withso/zeros-dev-fixture", branch: "feature", baseBranch: "main" };
