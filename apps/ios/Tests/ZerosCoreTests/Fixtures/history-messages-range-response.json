@@ -1,0 +1,14 @@
+{
+  "result": {
+    "revision": 7,
+    "messageCount": 3,
+    "fromIndex": 1,
+    "toIndex": 3,
+    "rows": [
+      { "index": 1, "msgId": "answer", "kind": "text", "payload": "{\"role\":\"assistant\",\"text\":\"Hello\"}", "createdAt": 1790000000001 },
+      { "index": 2, "msgId": "follow-up", "kind": "text", "payload": "{\"role\":\"user\",\"text\":\"Thanks\"}", "createdAt": 1790000000002 }
+    ],
+    "turnOpening": { "msgId": "question", "kind": "text", "payload": "{\"role\":\"user\",\"text\":\"Hi\"}", "createdAt": 1790000000000 },
+    "historyState": { "revision": 3, "beforeEpoch": "4" }
+  }
+}

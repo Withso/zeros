@@ -67,6 +67,18 @@ struct CloudContractFixtureTests {
         #expect(response.result.messages.first?.msgId == "message-099")
     }
 
+    @Test func messagesRangeRequestMatchesWireFixture() throws {
+        let name = "history-messages-range-request"
+        let request = try fixture(name, as: CloudHistoryRequest.self)
+        try expectWireRoundTrip(request, name)
+        #expect(request == .range(chatId: "chat-42", fromIndex: 1, toIndex: 3))
+        let response = "history-messages-range-response"
+        let reply = try fixture(response, as: CloudHistoryReply<TranscriptRange>.self)
+        #expect(reply.result.rows.map(\.index) == [1, 2])
+        #expect(reply.result.turnOpening?.msgId == "question")
+        try expectWireRoundTrip(reply, response)
+    }
+
     @Test func messagesSinceDeltaAndResyncFixtures() throws {
         let request = try fixture("history-messages-since-request", as: CloudHistoryRequest.self)
         let delta = try fixture("history-messages-since-response", as: CloudHistoryReply<CloudMessageDeltaResult>.self)
