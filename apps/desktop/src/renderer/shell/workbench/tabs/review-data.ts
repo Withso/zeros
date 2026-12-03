@@ -657,7 +657,7 @@ export function useReviewLiveData(args: {
   // this bounded active-only lane remains live for every state.
   useEffect(() => {
     if (!active) return;
-    return pollWhileForeground(() => {
+    const poll = () => {
       const entry = entryFor(key);
       // A visibility/focus pair observes the same boundary. It must not
       // invalidate the first read and force an unnecessary successor.
@@ -665,8 +665,19 @@ export function useReviewLiveData(args: {
       const snapshot = entry.snap;
       if (shouldRefreshReviewSnapshot(effectivePrPollState(snapshot.pr), "resume") &&
           shouldRefreshReviewOnResume(snapshot)) void refresh();
-    }, FULL_POLL_MS);
-  }, [active, key, refresh]);
+    };
+    // A PR this Mac reads from GitHub itself: the full lane lands on the cadence's wall-clock boundaries, so its PR
+    // and checks read shares the status lane's GitHub query instead of adding one.
+    if (provider.family === "github" && canReadCloudPrDirect(target.workspaceId, Number(target.reviewRef))) {
+      // Returning to the window still refreshes at once, as the foreground poll does.
+      if (documentIsForeground()) poll();
+      const stopReturn = observeForeground(() => { if (documentIsForeground()) poll(); });
+      const stopCadence = pollAtCadence(poll, () => documentIsForeground() ? FULL_POLL_MS : null);
+      return () => { stopReturn(); stopCadence(); };
+    }
+    return pollWhileForeground(poll, FULL_POLL_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+  }, [active, key, refresh, provider]);
 
   // Fast lane: checks only, while CI is in flight. A merge can land before the
   // head's checks/deployments settle; `pending` naturally disarms the lane as
@@ -687,11 +698,13 @@ export function useReviewLiveData(args: {
   );
   // Decided per render (the catalog pin and connection status arrive with reads); focus is the cadence's own gate.
   const live = active && provider.family === "github" && canReadCloudPrDirect(target.workspaceId, Number(target.reviewRef));
+  // Re-armed when the observed PR's state changes, so a reopened PR returns to the cadence at once.
+  const shownState = snap.pr?.state;
   useEffect(() => {
     if (!live) return;
     return pollAtCadence(() => { void refreshStatusOnly(provider, target, key); }, liveCadence);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-  }, [live, provider, key, liveCadence]);
+  }, [live, provider, key, liveCadence, shownState]);
   useEffect(() => {
     if (!pollChecks || live) return;
     return pollWhileForeground(() => {

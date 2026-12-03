@@ -34,7 +34,7 @@ const lifetimeOf = (workspaceId: string, prNumber: number) => {
 
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
 export function resetCloudPrDirect(): void {
-  declined.clear(); batches.clear(); recent.clear(); quota = null;
+  declined.clear(); batches.clear(); quota = null;
 }
 
 function request(workspaceId: string, prNumber: number) {
@@ -77,14 +77,17 @@ export function cloudPrLiveCadenceMs(workspaceId: string, prNumber: number | nul
   return pr?.mergeableState === "unknown" ? CLOUD_PR_UNKNOWN_MS : CLOUD_PR_LIVE_MS;
 }
 
-/** A settled Mac read answers later readers of the same PR and lifetime for a little less than its cadence, so every
- * surface together makes at most one GitHub query per interval. A write to the PR or a new lifetime starts afresh. */
-const recent = new Map<string, { at: number; result: Direct }>();
-const reuseMs = (workspaceId: string, prNumber: number, result: Direct) =>
-  Math.max(0, (cloudPrLiveCadenceMs(workspaceId, prNumber, result.pr) ?? CLOUD_PR_LIVE_MS) - 500);
-// Subscribed on first use: the PR module is mid-evaluation when this one loads through the catalog.
+/** How long a settled Mac read answers the island's later reads: until just before the next cadence boundary, so
+ * ordinary file changes never add GitHub queries between the scheduler's ticks. */
+export function cloudPrReadWindowMs(cadenceMs: number, at = Date.now()): number {
+  const next = Math.ceil((at + 1) / cadenceMs) * cadenceMs;
+  return Math.max(0, next - at - 100);
+}
+
+// No settled answer is reused: like Conductor's fresh command per poll, every read reaches main, which applies the
+// current credential and access. Surfaces share only reads still in flight; a write starts new ones.
 let writesWatched = false;
-const watchWrites = () => { if (!writesWatched) { writesWatched = true; onCloudGithubPrWrite(() => recent.clear()); } };
+const watchWrites = () => { if (!writesWatched) { writesWatched = true; onCloudGithubPrWrite(() => batches.clear()); } };
 
 /** A cloud workspace's PR details or checks read on this Mac, or null to use the control-plane path. */
 export function readCloudPrDirect(workspaceId: string, part: "pr", prNumber: number): Promise<PR> | null;
@@ -108,9 +111,6 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
   if ((declined.get(key) ?? 0) > Date.now()) return null;
   watchWrites();
-  const settled = recent.get(key);
-  if (settled && Date.now() - settled.at < reuseMs(workspaceId, prNumber, settled.result))
-    return Promise.resolve(part === "pr" ? settled.result.pr : settled.result.checks);
   return new Promise((resolve, reject) => {
     const joined = batches.get(key);
     if (joined && !joined.settled) { joined.waiters.push({ part, resolve, reject }); return; }
@@ -128,8 +128,6 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
       }
       const remaining = result.rateLimit?.remaining;
       if (typeof remaining === "number") quota = { remaining, resetAt: typeof result.rateLimit?.resetAt === "number" ? result.rateLimit.resetAt : null };
-      recent.delete(key); recent.set(key, { at: Date.now(), result });
-      while (recent.size > 64) recent.delete(recent.keys().next().value!);
       for (const waiter of batch.waiters) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);
     }, error => {
       settle();

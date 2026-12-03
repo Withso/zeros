@@ -17,17 +17,17 @@ import { useDocumentActive } from "../../../state/use-document-active";
 const source = ts.createSourceFile("pr-status-island.tsx", readFileSync(new URL("../pr-status-island.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const effects: string[] = [], declarations: string[] = [];
 function visit(node: ts.Node) {
-  if (ts.isFunctionDeclaration(node) && ["livePr", "rememberIslandData"].includes(node.name?.text ?? "")) declarations.push(node.getText(source));
+  if (ts.isFunctionDeclaration(node) && ["livePr", "rememberIslandData", "islandReadWindow", "reconcilePrRow"].includes(node.name?.text ?? "")) declarations.push(node.getText(source));
   if (ts.isVariableDeclaration(node) && ["local", "cloudDocument", "scope", "refsVersion", "nativeReads", "foreground", "observing", "ISLAND_FRESH_MS", "MAX_PR_ISLAND_SNAPSHOTS"].includes(node.name.getText(source)))
     declarations.push(`const ${node.getText(source)};`);
   if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect") {
     const body = node.arguments[0]?.getText(source) ?? "";
-    if (["classifyPrStatusEffectTrigger", "requestExternalRefresh", "checkingRetryRef.current.tries"].some(marker => body.includes(marker))) effects.push(body);
+    if (["classifyPrStatusEffectTrigger", "requestExternalRefresh", "checkingRetryRef.current.tries", "githubTickAt"].some(marker => body.includes(marker))) effects.push(body);
   }
   ts.forEachChild(node, visit);
 }
 visit(source);
-if (effects.length !== 3) throw new Error("PR island passive effect coverage changed");
+if (effects.length !== 4) throw new Error("PR island passive effect coverage changed");
 const code = ts.transpileModule(`${declarations.join("\n")}\nglobalThis.disposers = [${effects.map(effect => `(${effect})()`).join(",")}].filter(Boolean);`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 let page: EventTarget & { visibilityState: string; hasFocus: () => boolean };
@@ -48,7 +48,7 @@ beforeEach(() => {
 afterEach(() => { unmount(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.unstubAllGlobals(); });
 function mount(path = "/personal/project", id = "personal-workspace", rawKind = "ready", cache = new Map(),
   options: { refreshKey?: number; forceRefreshAt?: number; failed?: boolean; reads?: ReturnType<typeof vi.fn>[];
-    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string; liveMs?: number; githubOnlyAt?: number } = {}) {
+    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string; liveMs?: number; githubTickAt?: number } = {}) {
   const reads = options.reads ?? [vi.fn(async () => null), vi.fn(async () => null),
     vi.fn(async () => { if (options.failed) throw new Error("unavailable"); return { number: 42, state: "ready" }; }), vi.fn(async () => null)];
   const setLive = vi.fn();
@@ -60,7 +60,7 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
     useCloudGithubPrScope: () => cloudScope, cloudGithubPrScope: () => cloudScope,
     workspace: { id, path, repoRoot: path, prState: options.prState ?? "ready", repoSlug: "repo", prNumber: 42 },
     active: true, localDesktop: true, prNumber: 42, dataKey: `${id}#42`, refreshKey: options.refreshKey ?? 1, forceRefreshAt: options.forceRefreshAt ?? 0,
-    activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, githubOnlyAtRef: { current: options.githubOnlyAt ?? 0 }, lastKnownData: cache,
+    activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, githubTickAt: options.githubTickAt ?? 0, setGithubTickAt: vi.fn(), cloudPrReadWindowMs: (ms: number) => ms - 100, lastKnownData: cache,
     reconcileAttempts: new Map(), CLOUD_PR_SERVER_FRESH_MS: 30_000, RECONCILE_RETRY_MS: 60_000,
     statusForGeneration: reads[0], changeCountsForGeneration: reads[1], ghPrGet: reads[2], ghPrChecks: reads[3],
     ghPrSync: options.sync ?? vi.fn(async () => null), notifyWorkspacesChanged: vi.fn(), setLive, setForceRefreshAt: vi.fn(),
@@ -68,7 +68,7 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
     disposers: [] as Array<() => void>,
   };
   vm.runInNewContext(code, context); cleanups.push(...context.disposers);
-  return { reads, setLive, cache, setForceRefreshAt: context.setForceRefreshAt };
+  return { reads, setLive, cache, setForceRefreshAt: context.setForceRefreshAt, setGithubTickAt: context.setGithubTickAt };
 }
 
 describe("Local PR island activity", () => {
@@ -177,25 +177,27 @@ describe("Local PR island activity", () => {
     expect(first.reads[2]).toHaveBeenCalledOnce();
     expect(first.reads[3]).toHaveBeenCalledOnce();
   });
-  it("asks for a fresh read at Conductor's 5 s cadence for a cloud PR this Mac reads itself, and only while focused", async () => {
+  it("ticks the GitHub lane at Conductor's 5 s cadence for a cloud PR this Mac reads itself, and only while focused", async () => {
     const id = "cloud://organization/live";
-    const { setForceRefreshAt } = mount(id, id, "ready", new Map(), { liveMs: 5_000 });
+    const { setGithubTickAt, setForceRefreshAt } = mount(id, id, "ready", new Map(), { liveMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(setForceRefreshAt).toHaveBeenCalledOnce();
+    expect(setGithubTickAt).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(setForceRefreshAt).toHaveBeenCalledTimes(2);
+    expect(setGithubTickAt).toHaveBeenCalledTimes(2);
+    // A tick is not a forced round: the Git read is not restarted.
+    expect(setForceRefreshAt).not.toHaveBeenCalled();
     focused = false;
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(setForceRefreshAt).toHaveBeenCalledTimes(2);
+    expect(setGithubTickAt).toHaveBeenCalledTimes(2);
   });
   it("reads only GitHub on a cadence tick, not the VM's Git state", async () => {
     const id = "cloud://organization/github-only", cache = new Map();
     const first = mount(id, id, "ready", cache);
     await vi.advanceTimersByTimeAsync(0); unmount();
     first.reads.forEach(read => read.mockClear());
-    const at = Date.now() + 1;
-    vi.setSystemTime(at + 31_000);
-    mount(id, id, "ready", cache, { reads: first.reads, forceRefreshAt: at, githubOnlyAt: at, liveMs: 5_000 });
+    vi.setSystemTime(Date.now() + 31_000);
+    mount(id, id, "ready", cache, { reads: first.reads, githubTickAt: Date.now(), liveMs: 5_000 });
     await vi.advanceTimersByTimeAsync(0);
     expect(first.reads[0]).not.toHaveBeenCalled();
     expect(first.reads[1]).not.toHaveBeenCalled();

@@ -181,13 +181,29 @@ describe("Conductor's cadence and budget (cadence review)", () => {
     expect(cloudPrLiveCadenceMs(id, 7, { state: "ready" })).toBe(60_000);
   });
 
-  it("answers every surface from one GitHub query per interval, and starts afresh after a write", async () => {
+  it("never answers from a settled read: each read reaches main (which applies current access), as Conductor's fresh command", async () => {
     f.invoke.mockResolvedValue({ pr, checks });
     await readCloudPrDirect(id, "pr", 7);
     await readCloudPrDirect(id, "checks", 7);
-    expect(f.invoke).toHaveBeenCalledOnce();
-    for (const listener of f.writeListeners) listener();
-    await readCloudPrDirect(id, "pr", 7);
     expect(f.invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not join a read in flight from before a write", async () => {
+    let release!: (value: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const before = readCloudPrDirect(id, "pr", 7);
+    await Promise.resolve();
+    for (const listener of f.writeListeners) listener();
+    f.invoke.mockResolvedValue({ pr: { ...pr, title: "saved" }, checks });
+    await expect(readCloudPrDirect(id, "pr", 7)).resolves.toMatchObject({ title: "saved" });
+    release({ pr, checks });
+    await before;
+  });
+
+  it("windows the island's later reads until just before the next cadence boundary", async () => {
+    const { cloudPrReadWindowMs } = await import("../cloud-pr-direct");
+    expect(cloudPrReadWindowMs(5_000, 10_300)).toBe(4_600);
+    expect(cloudPrReadWindowMs(5_000, 14_950)).toBe(0);
+    expect(cloudPrReadWindowMs(5_000, 15_000)).toBe(4_900);
   });
 });
