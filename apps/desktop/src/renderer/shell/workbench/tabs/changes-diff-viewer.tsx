@@ -458,6 +458,19 @@ export function ChangesDiffViewer({
         setProtection: (protection) => {
           trailingProtectionRef.current = protection;
         },
+        onProtectedOffsetRendered: (offset) => {
+          // Keep the layout anchor at the protected offset; CodeView position
+          // targets subtract its sticky header.
+          const instance = view.current?.getInstance() as unknown as
+            | { getStickyHeaderOffset?: () => number }
+            | undefined;
+          const stickyHeaderOffset =
+            instance?.getStickyHeaderOffset?.() ?? 0;
+          view.current?.scrollTo({
+            type: "position",
+            position: offset + stickyHeaderOffset,
+          });
+        },
         isCurrent: () =>
           shouldApplyConflictScrollMeasurement({
             active: activeRef.current,

@@ -80,6 +80,7 @@ export function handleChangesDiffConflictItemRendered(
     key,
     getProtection,
     setProtection,
+    onProtectedOffsetRendered,
     isCurrent,
     paddingTop,
     paddingBottom,
@@ -95,6 +96,7 @@ export function handleChangesDiffConflictItemRendered(
     key: string;
     getProtection: () => ConflictScrollRangeProtection | null;
     setProtection: (protection: ConflictScrollRangeProtection | null) => void;
+    onProtectedOffsetRendered?: (offset: number) => void;
     isCurrent: () => boolean;
     paddingTop: number;
     paddingBottom: number;
@@ -117,6 +119,7 @@ export function handleChangesDiffConflictItemRendered(
   const rendered = markConflictScrollRangeRendered(current, key, path);
   if (rendered === current) return;
   setProtection(rendered);
+  onProtectedOffsetRendered?.(current.offset);
   // CodeView reconciles mounted file heights after onPostRender.
   let frame = 0;
   frame = requestFrame(() => {

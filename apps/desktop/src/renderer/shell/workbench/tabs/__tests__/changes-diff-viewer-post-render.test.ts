@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe("Changes diff viewer post-render lifecycle", () => {
-  it("settles a Local Uncommitted markerless conflict fallback at the preserved offset", async () => {
+  it("settles a Local markerless conflict fallback at the preserved offset (synthetic geometry)", async () => {
     const path = "src/conflict.ts";
     const indexedContents = Array.from(
       { length: 160 },
@@ -182,6 +182,9 @@ describe("Changes diff viewer post-render lifecycle", () => {
     ).toEqual({ path, file: fileContents });
     expect(
       changesDiffPostRenderTarget({ type: "diff", fileDiff: data.fileDiff }),
+    ).toEqual({ path });
+    expect(
+      changesDiffPostRenderTarget({ type: "file-diff", fileDiff: data.fileDiff }),
     ).toEqual({ path });
 
     const scrollKey = JSON.stringify(["/repo", "all"]);
