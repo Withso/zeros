@@ -1,9 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, MoreHorizontal } from "lucide-react";
+import { ChevronLeft, ChevronRight, MoreHorizontal } from "lucide-react";
 import type {
   CodexProvider,
   ProviderInventory,
+  ProviderDevice,
   ProviderSaveWarning,
 } from "@zeros/protocol/codex-providers";
 import { Badge } from "../../shared/ui/primitives/badge";
@@ -33,7 +34,7 @@ import {
 
 export type ClaudeBedrock = {
   selected: boolean;
-  fields: ReactNode;
+  fields: (onSaved: () => void) => ReactNode;
   region?: string;
 };
 const saveWarnings: Record<ProviderSaveWarning, string> = {
@@ -46,6 +47,7 @@ const saveWarnings: Record<ProviderSaveWarning, string> = {
 type Editor = {
   kind: "choose" | "claude" | ProviderKind;
   current?: CodexProvider;
+  fromPicker?: boolean;
 };
 const clients = new WeakMap<
   ManageProvider,
@@ -81,6 +83,8 @@ export function CustomProvidersSection({
   });
   const inventory = read.data;
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [device, setDevice] = useState<ProviderDevice>();
+  const focusKind = useRef<Editor["kind"] | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
@@ -89,6 +93,7 @@ export function CustomProvidersSection({
   const refresh = read.refresh;
   const saved = useCallback(
     (warning?: ProviderSaveWarning) => {
+      setDevice(undefined);
       setEditor(null);
       setBusy(false);
       setError(warning ? saveWarnings[warning] : "");
@@ -149,7 +154,9 @@ export function CustomProvidersSection({
       <h3 className="text-fg1 text-sm font-medium">Custom providers</h3>
       {rows.length === 0 && !bedrock?.selected && (
         <p className="text-fg2 text-xs">
-          Connect a gateway, Amazon Bedrock or Google Cloud Vertex AI.
+          {bedrock
+            ? "Connect Amazon Bedrock with AWS credentials from this computer."
+            : "Connect a gateway, Amazon Bedrock or Google Cloud Vertex AI."}
         </p>
       )}
       {bedrock?.selected && (
@@ -263,6 +270,7 @@ export function CustomProvidersSection({
         open={editor !== null}
         onOpenChange={(open) => {
           if (!open) {
+            setDevice(undefined);
             setEditor(null);
             setBusy(false);
           }
@@ -271,7 +279,7 @@ export function CustomProvidersSection({
         {editor && (
           <SheetContent
             aria-describedby={undefined}
-            className="overflow-y-auto motion-reduce:animate-none motion-reduce:transition-none"
+            className="overflow-hidden motion-reduce:animate-none motion-reduce:transition-none"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               (returnFocus.current?.isConnected
@@ -281,12 +289,35 @@ export function CustomProvidersSection({
             }}
           >
             <SheetHeader>
-              <SheetTitle>{title}</SheetTitle>
+              <div className="flex items-center gap-2 pr-6">
+                {editor.kind !== "choose" && !device && (
+                  <IconButton
+                    label="Back"
+                    size="standard"
+                    disabled={busy}
+                    onClick={() => {
+                      if (editor.fromPicker) {
+                        focusKind.current = editor.kind;
+                        setEditor({ kind: "choose" });
+                      } else setEditor(null);
+                    }}
+                  >
+                    <ChevronLeft />
+                  </IconButton>
+                )}
+                <SheetTitle>{title}</SheetTitle>
+              </div>
               {editor.kind === "choose" && (
                 <SheetDescription>Choose a provider type.</SheetDescription>
               )}
             </SheetHeader>
-            <div className="flex flex-col gap-3 px-4 pb-4">
+            <div
+              className={
+                editor.kind === "choose"
+                  ? "flex min-h-0 flex-col gap-3 overflow-y-auto px-4 pb-4"
+                  : "flex min-h-0 flex-1 flex-col"
+              }
+            >
               {editor.kind === "choose"
                 ? (bedrock
                     ? [
@@ -301,9 +332,17 @@ export function CustomProvidersSection({
                   ).map((row) => (
                     <Button
                       key={row.id}
-                      variant="secondary"
-                      className="h-auto justify-between gap-3 py-3 text-left"
-                      onClick={() => setEditor({ kind: row.id })}
+                      ref={(node) => {
+                        if (node && focusKind.current === row.id) {
+                          focusKind.current = undefined;
+                          node.focus();
+                        }
+                      }}
+                      variant="ghost"
+                      className="border-border1 hover:bg-bg1-hover h-auto w-full justify-between gap-3 rounded-xl border px-4 py-3 text-left"
+                      onClick={() =>
+                        setEditor({ kind: row.id, fromPicker: true })
+                      }
                     >
                       <span className="flex min-w-0 flex-col gap-1">
                         <span>{row.label}</span>
@@ -315,13 +354,19 @@ export function CustomProvidersSection({
                     </Button>
                   ))
                 : editor.kind === "claude"
-                  ? bedrock?.fields
+                  ? bedrock?.fields(() =>
+                      setEditor((active) =>
+                        active === editor ? null : active,
+                      ),
+                    )
                   : manage && (
                       <CustomProviderForm
                         key={editor.current?.id ?? editor.kind}
                         kind={editor.kind}
                         current={editor.current}
                         manage={manage}
+                        device={device}
+                        setDevice={setDevice}
                         canChangeDefault={!!inventory?.canChangeDefault}
                         isDefault={
                           !!editor.current &&
@@ -332,16 +377,6 @@ export function CustomProvidersSection({
                         setBusy={setBusy}
                       />
                     )}
-              <Button
-                variant="ghost"
-                className="self-start"
-                onClick={() => {
-                  setEditor(null);
-                  setBusy(false);
-                }}
-              >
-                Back
-              </Button>
             </div>
           </SheetContent>
         )}

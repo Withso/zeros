@@ -24,12 +24,13 @@ describe("connected provider feedback", () => {
   it("moves Claude Bedrock into the Custom providers section and hides unavailable Codex providers", () => {
     const markup = renderToStaticMarkup(React.createElement(ProviderConnectionDialog, {
       provider: "claude", name: "Claude", open: true, onOpenChange: () => {}, method: "cli", onMethodChange: () => {},
-      busy: false, connected: false, children: null, bedrock: { selected: false, fields: null },
+      busy: false, connected: false, children: null, bedrock: { selected: false, fields: () => null },
     }));
     expect(markup).toContain("Custom providers");
     expect(markup).toContain("Add provider");
+    expect(markup).toContain("Connect Amazon Bedrock with AWS credentials from this computer.");
     expect(markup).not.toContain("Coming soon");
-    expect(render("cli", true)).not.toContain("Custom Providers");
+    expect(render("cli", true)).not.toContain("Custom providers");
   });
 
   it("identifies an already authenticated CLI without asking it to sign in again", () => {

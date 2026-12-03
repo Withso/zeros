@@ -11,7 +11,16 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
     const add = section.getByRole("button", { name: "Add provider" });
     await add.click();
     const sheet = page.locator('[data-slot="sheet-content"]');
-    await expect(sheet.getByRole("button")).toHaveCount(6);
+    await expect(sheet.getByRole("button", { name: "Back" })).toHaveCount(0);
+    const options = sheet.getByRole("button", {
+      name: /Custom gateway|Amazon Bedrock|Vertex AI/,
+    });
+    await expect(options).toHaveCount(4);
+    const widths = await options.evaluateAll((rows) =>
+      rows.map((row) => Math.round(row.getBoundingClientRect().width)),
+    );
+    expect(new Set(widths).size).toBe(1);
+    expect(widths[0]).toBeGreaterThan((await sheet.boundingBox()).width - 40);
     for (const [label, field] of [
       ["Amazon Bedrock (Mantle)", "AWS region"],
       ["Amazon Bedrock Runtime", "AWS region"],
@@ -19,13 +28,31 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
     ]) {
       await sheet.getByRole("button", { name: label, exact: false }).click();
       await expect(sheet.getByLabel(field)).toBeVisible();
-      await sheet.getByRole("button", { name: "Back" }).click();
-      await expect(add).toBeFocused();
-      await add.click();
+      await sheet
+        .locator('[data-slot="sheet-header"]')
+        .getByRole("button", { name: "Back" })
+        .click();
+      await expect(
+        sheet.getByRole("button", { name: label, exact: false }),
+      ).toBeFocused();
     }
     await sheet.getByRole("button", { name: /Custom gateway/ }).click();
     await sheet.getByLabel("Name", { exact: true }).fill("Design gateway");
     await sheet.getByLabel("Base URL").fill("https://design.example/v1");
+    const footer = sheet.locator('[data-slot="sheet-footer"]');
+    await expect(footer.getByRole("button", { name: "Cancel" })).toBeVisible();
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: viewport.width, height: 285 });
+    try {
+      await sheet.getByLabel("Default for new chats").scrollIntoViewIfNeeded();
+      const footerBox = await footer.boundingBox();
+      const sheetBox = await sheet.boundingBox();
+      expect(
+        Math.abs(footerBox.y + footerBox.height - sheetBox.y - sheetBox.height),
+      ).toBeLessThan(2);
+    } finally {
+      await page.setViewportSize(viewport);
+    }
     const variable = sheet.getByLabel("Environment variable", { exact: true });
     await variable.fill("sk-fixture-rejected");
     await expect(
@@ -46,6 +73,17 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
     await page.getByRole("menuitem", { name: "Edit" }).click();
     await sheet.getByRole("button", { name: "Start device sign-in" }).click();
     await expect(sheet.getByText("ZERO-CODE")).toBeVisible();
+    await expect(sheet.getByRole("button", { name: "Back" })).toHaveCount(0);
+    await expect(
+      sheet.getByRole("button", { name: "Copy code" }),
+    ).toBeVisible();
+    await expect(
+      sheet.getByRole("button", { name: "Open verification page" }),
+    ).toBeVisible();
+    await expect(sheet.getByRole("status")).toHaveAttribute(
+      "aria-live",
+      "polite",
+    );
     await sheet.getByRole("button", { name: "Cancel" }).click();
     await expect(sheet.getByText("ZERO-CODE")).toHaveCount(0);
     await page.keyboard.press("Escape");
@@ -61,6 +99,11 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
       section.getByText("Amazon Bedrock", { exact: true }),
     ).toHaveCount(0);
     await open(`claude&theme=${theme}`);
+    await expect(
+      section.getByText(
+        "Connect Amazon Bedrock with AWS credentials from this computer.",
+      ),
+    ).toBeVisible();
     await add.click();
     await expect(
       sheet.getByRole("button", { name: /gateway|Vertex AI|Runtime/ }),
@@ -69,6 +112,11 @@ export async function runCustomProvidersSmoke({ page, harnessBase, check }) {
     await expect(
       sheet.getByLabel("AWS profile", { exact: false }),
     ).toBeVisible();
+    await expect(
+      footer.getByRole("button", { name: "Save provider" }),
+    ).toBeVisible();
+    await footer.getByRole("button", { name: "Cancel" }).click();
+    await expect(add).toBeFocused();
     await open("codex&older");
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(section).toHaveCount(0);

@@ -903,7 +903,7 @@ function ProviderCard({
             bedrock={agent.id === "claude" ? {
               selected: bedrockSelected,
               region: prefs.awsRegion,
-              fields: <BedrockConnectionFields key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
+              fields: onSaved => <BedrockConnectionFields onSaved={onSaved} key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
                 adding={!bedrockSelected} needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
                 region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
                   if (!bedrockSelected) {

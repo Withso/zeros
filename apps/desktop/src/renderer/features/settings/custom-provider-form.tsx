@@ -7,6 +7,9 @@ import {
   type ProviderResult,
   type ProviderSaveWarning,
 } from "@zeros/protocol/codex-providers";
+import { Copy } from "lucide-react";
+import { IconButton } from "../../shared/ui/primitives/icon-button";
+import { ProviderDrawerFooter } from "./provider-drawer-footer";
 import { Switch } from "../../shared/ui/primitives/switch";
 import { Field } from "../../shared/ui/primitives/field";
 import { Button, Input } from "../../shared/ui";
@@ -53,6 +56,8 @@ export function CustomProviderForm({
   saved,
   busy,
   setBusy,
+  device,
+  setDevice,
   canChangeDefault,
   isDefault,
 }: {
@@ -62,6 +67,8 @@ export function CustomProviderForm({
   saved: (warning?: ProviderSaveWarning) => void;
   canChangeDefault: boolean;
   isDefault: boolean;
+  device?: ProviderDevice;
+  setDevice: (device?: ProviderDevice) => void;
   busy: boolean;
   setBusy: (value: boolean) => void;
 }) {
@@ -81,7 +88,6 @@ export function CustomProviderForm({
   const [location, setLocation] = useState(gcp?.location ?? "global");
   const [credentialFile, setFile] = useState(gcp?.credentialFile ?? "");
   const [deviceReady, setDeviceReady] = useState(false);
-  const [device, setDevice] = useState<ProviderDevice>();
   const [makeDefault, setMakeDefault] = useState(false);
   const [warning, setWarning] = useState("");
   const [profiles, setProfiles] = useState<string[]>([]);
@@ -157,7 +163,7 @@ export function CustomProviderForm({
           () => {},
         );
     };
-  }, [device, manage, saved]);
+  }, [device, manage, saved, setDevice]);
   const command: CodexProviderCommand =
     kind === "gateway"
       ? {
@@ -216,34 +222,43 @@ export function CustomProviderForm({
   }
   if (device)
     return (
-      <div className="flex flex-col gap-3" aria-label="Device sign-in">
+      <div
+        className="flex min-h-0 flex-col gap-3 overflow-y-auto px-4 pb-4"
+        aria-label="Device sign-in"
+      >
         <p className="text-fg2 text-xs">
           Enter this code on the verification page.
         </p>
-        <div className="flex items-center gap-2">
+        <div className="border-border1 flex items-center justify-between gap-2 rounded-md border px-3 py-1">
           <code className="text-fg1 font-mono text-sm">{device.userCode}</code>
-          <Button
-            variant="secondary"
+          <IconButton
+            label="Copy code"
+            size="standard"
             onClick={() =>
               void navigator.clipboard
                 .writeText(device.userCode)
                 .catch(() => setError("Could not copy the code."))
             }
           >
-            Copy
+            <Copy />
+          </IconButton>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="primary"
+            onClick={() =>
+              void shellOpenUrl(device.verificationUrl).catch(() =>
+                setError("Could not open the verification page."),
+              )
+            }
+          >
+            Open verification page
+          </Button>
+          <Button variant="ghost" onClick={() => setDevice(undefined)}>
+            Cancel
           </Button>
         </div>
-        <Button
-          variant="primary"
-          onClick={() =>
-            void shellOpenUrl(device.verificationUrl).catch(() =>
-              setError("Could not open the verification page."),
-            )
-          }
-        >
-          Open page
-        </Button>
-        <p role="status" className="text-fg2 text-xs">
+        <p role="status" aria-live="polite" className="text-fg2 text-xs">
           Waiting for sign-in…
         </p>
         {error && (
@@ -251,168 +266,168 @@ export function CustomProviderForm({
             {error}
           </p>
         )}
-        <Button variant="secondary" onClick={() => setDevice(undefined)}>
-          Cancel
-        </Button>
       </div>
     );
   return (
     <form
-      className="flex flex-col gap-4"
+      className="flex min-h-0 flex-1 flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         void submit(command);
       }}
     >
-      {kind === "gateway" ? (
-        <>
-          <Field label="Name">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-              maxLength={100}
-            />
-          </Field>
-          <Field label="Base URL">
-            <Input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://gateway.example/v1"
-              required
-              type="url"
-            />
-          </Field>
-          <ProviderSelect
-            label="Authentication"
-            value={auth}
-            onChange={(value) => setAuth(value as typeof auth)}
-            disabled={gateway?.auth === "externallyConfigured"}
-            options={
-              gateway?.auth === "externallyConfigured"
-                ? [
-                    [
-                      "externallyConfigured",
-                      deviceReady ? "Device sign-in" : "Externally configured",
-                    ],
-                  ]
-                : [
-                    ["environmentVariable", "API key environment variable"],
-                    ["none", "None"],
-                  ]
-            }
-          />
-          {auth === "environmentVariable" && (
-            <Field
-              label="Environment variable"
-              hint="Enter the variable name only."
-            >
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
+        {kind === "gateway" ? (
+          <>
+            <Field label="Name">
               <Input
-                value={envKey}
-                onChange={(e) => setEnvKey(e.target.value)}
-                placeholder="GATEWAY_API_KEY"
-                autoComplete="off"
-                spellCheck={false}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                required
+                maxLength={100}
+              />
+            </Field>
+            <Field label="Base URL">
+              <Input
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://gateway.example/v1"
+                required
+                type="url"
+              />
+            </Field>
+            <ProviderSelect
+              label="Authentication"
+              value={auth}
+              onChange={(value) => setAuth(value as typeof auth)}
+              disabled={gateway?.auth === "externallyConfigured"}
+              options={
+                gateway?.auth === "externallyConfigured"
+                  ? [
+                      [
+                        "externallyConfigured",
+                        deviceReady
+                          ? "Device sign-in"
+                          : "Externally configured",
+                      ],
+                    ]
+                  : [
+                      ["environmentVariable", "API key environment variable"],
+                      ["none", "None"],
+                    ]
+              }
+            />
+            {auth === "environmentVariable" && (
+              <Field
+                label="Environment variable"
+                hint="Enter the variable name only."
+              >
+                <Input
+                  value={envKey}
+                  onChange={(e) => setEnvKey(e.target.value)}
+                  placeholder="GATEWAY_API_KEY"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                />
+              </Field>
+            )}
+            {auth === "externallyConfigured" && deviceReady && gateway && (
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void submit({ op: "deviceStart", id: gateway.id })
+                }
+              >
+                Start device sign-in
+              </Button>
+            )}
+          </>
+        ) : kind === "gcp" ? (
+          <>
+            <Field label="Project ID">
+              <Input
+                value={projectId}
+                onChange={(e) => setProject(e.target.value)}
                 required
               />
             </Field>
-          )}
-          {auth === "externallyConfigured" && deviceReady && gateway && (
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => void submit({ op: "deviceStart", id: gateway.id })}
-            >
-              Start device sign-in
-            </Button>
-          )}
-        </>
-      ) : kind === "gcp" ? (
-        <>
-          <Field label="Project ID">
-            <Input
-              value={projectId}
-              onChange={(e) => setProject(e.target.value)}
-              required
-            />
-          </Field>
-          <Field label="Location">
-            <Input
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              required
-            />
-          </Field>
-          <Field label="Credential file path" optional>
-            <Input
-              value={credentialFile}
-              onChange={(e) => setFile(e.target.value)}
-              placeholder="/path/to/credentials.json"
-            />
-          </Field>
-        </>
-      ) : (
-        <>
-          <ProviderSelect
-            label="AWS credentials"
-            value={awsSource}
-            onChange={setAwsSource}
-            options={[
-              ["environment", "Environment"],
-              ["profile", "AWS profile"],
-            ]}
-          />
-          {awsSource === "profile" && (
-            <Field label="AWS profile">
+            <Field label="Location">
               <Input
-                value={profile}
-                onChange={(e) => setProfile(e.target.value)}
-                list="codex-aws-profiles"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
                 required
               />
             </Field>
-          )}
-          <datalist id="codex-aws-profiles">
-            {profiles.map((value) => (
-              <option key={value} value={value} />
-            ))}
-          </datalist>
-          <Field label="AWS region">
-            <Input
-              value={region}
-              onChange={(e) => setRegion(e.target.value)}
-              placeholder="us-east-1"
-              required
+            <Field label="Credential file path" optional>
+              <Input
+                value={credentialFile}
+                onChange={(e) => setFile(e.target.value)}
+                placeholder="/path/to/credentials.json"
+              />
+            </Field>
+          </>
+        ) : (
+          <>
+            <ProviderSelect
+              label="AWS credentials"
+              value={awsSource}
+              onChange={setAwsSource}
+              options={[
+                ["environment", "Environment"],
+                ["profile", "AWS profile"],
+              ]}
             />
-          </Field>
-          {warning && (
-            <p role="status" className="text-fg2 text-xs">
-              {warning}
-            </p>
-          )}
-        </>
-      )}
-      {error && (
-        <p role="alert" className="text-red-text text-xs">
-          {error}
-        </p>
-      )}
-      <label className="flex items-center justify-between gap-3 text-xs">
-        Default for new chats
-        <Switch
-          aria-label="Default for new chats"
-          checked={isDefault || makeDefault}
-          disabled={isDefault || !canChangeDefault || busy}
-          onCheckedChange={setMakeDefault}
-        />
-      </label>
-      <Button
-        type="submit"
-        variant="primary"
-        disabled={busy || !codexProviderCommand.safeParse(command).success}
-      >
-        {busy ? "Connecting…" : "Save provider"}
-      </Button>
+            {awsSource === "profile" && (
+              <Field label="AWS profile">
+                <Input
+                  value={profile}
+                  onChange={(e) => setProfile(e.target.value)}
+                  list="codex-aws-profiles"
+                  required
+                />
+              </Field>
+            )}
+            <datalist id="codex-aws-profiles">
+              {profiles.map((value) => (
+                <option key={value} value={value} />
+              ))}
+            </datalist>
+            <Field label="AWS region">
+              <Input
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                placeholder="us-east-1"
+                required
+              />
+            </Field>
+            {warning && (
+              <p role="status" className="text-fg2 text-xs">
+                {warning}
+              </p>
+            )}
+          </>
+        )}
+        {error && (
+          <p role="alert" className="text-red-text text-xs">
+            {error}
+          </p>
+        )}
+        <label className="flex items-center justify-between gap-3 text-xs">
+          Default for new chats
+          <Switch
+            aria-label="Default for new chats"
+            checked={isDefault || makeDefault}
+            disabled={isDefault || !canChangeDefault || busy}
+            onCheckedChange={setMakeDefault}
+          />
+        </label>
+      </div>
+      <ProviderDrawerFooter
+        saving={busy}
+        disabled={!codexProviderCommand.safeParse(command).success}
+      />
     </form>
   );
 }
