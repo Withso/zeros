@@ -381,10 +381,26 @@ export function useOrganizations() {
 /** The active organization resolved against the cached list (selection falls
  *  back to Personal/first while a stale id reconciles). Re-renders on both
  *  store and compatibility active-team-key changes. */
-export function useActiveTeam(): TeamSummary | null {
-  const { me, presentation } = useTeams();
+export function useActiveOrganizationContext(): {
+  organization: TeamSummary | null;
+  accountSnapshotConfirmed: boolean;
+  accountSnapshotStatus: TeamStoreStatus;
+  accountSnapshotError: string | null;
+  reloadAccountSnapshot: () => Promise<Me | null>;
+} {
+  const snapshot = useTeams();
   const activeId = useSyncExternalStore(subscribeActiveTeam, getActiveTeamId);
-  return activeOrganization(me ?? presentation, activeId);
+  return {
+    organization: activeOrganization(snapshot.me ?? snapshot.presentation, activeId),
+    accountSnapshotConfirmed: snapshot.me !== null,
+    accountSnapshotStatus: snapshot.status,
+    accountSnapshotError: snapshot.error,
+    reloadAccountSnapshot: snapshot.reload,
+  };
+}
+
+export function useActiveTeam(): TeamSummary | null {
+  return useActiveOrganizationContext().organization;
 }
 
 export const useActiveOrganization = useActiveTeam;

@@ -6,8 +6,12 @@ import { setActiveBridge } from "../../../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
 
 const boundary = vi.hoisted(() => ({ account: 1, owner: 1 as number | undefined, stop: 0 }));
-vi.mock("../../../state/cloud-workspace-catalog", () => ({ cloudCatalogGeneration: () => boundary.account,
-  cloudWorkspaceOwnerGeneration: () => boundary.owner, cloudWorkspaceStopVersion: () => boundary.stop }));
+vi.mock("../../../state/cloud-workspace-catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../state/cloud-workspace-catalog")>()),
+  cloudCatalogGeneration: () => boundary.account,
+  cloudWorkspaceOwnerGeneration: () => boundary.owner,
+  cloudWorkspaceStopVersion: () => boundary.stop,
+}));
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const id = cloudScopedId(target, "chat"), folder = cloudWorkspaceKey(target);
 beforeEach(() => {
