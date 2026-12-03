@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+    <key>UIAppFonts</key><array><string>GeistMono.ttf</string><string>GeistMonoLight.ttf</string></array>
     <key>ZerosAuthAccessGroup</key><string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).shared</string>
     <key>ZerosWorkOSClientID</key><string>$(ZEROS_IOS_CLIENT_ID)</string>
     <key>CFBundleURLTypes</key>

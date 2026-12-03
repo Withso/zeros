@@ -23,6 +23,29 @@ transcript” until all indexed rows are present. This is an offline read-only
 preview; it does not fetch live history, send prompts or edit sessions.
 Release builds do not enable the fixture account.
 
+### Native design foundations
+
+Launch a Debug build with `-design-gallery` for offline type, symbols, adaptive
+colors, activity leads, contextual glass controls and a 500-row stress list.
+The gallery bypasses account initialization; no Release route opens it.
+The gallery menu switches specimens. Both the Workspaces and Search controls
+and the compose action are interactive fixtures, not live mutations.
+
+Generate the native catalog with `python3 apps/ios/Tools/design-colors.py`
+from the repository root. Append `--check` to verify the assets and AA text
+pairs. Use green/red text for small diff counts, not the graphical diff accents.
+Geist Mono comes from the desktop’s pinned Fontsource package: the Latin
+variable font converted to TrueType, plus its light instance for branch labels.
+Both fonts ship with the SIL OFL notice. Provider names are text. To regenerate the original symbol masters, run
+`swift Tools/design-symbols.swift` from the iOS directory.
+
+The desktop puzzle model is the oracle for the Swift starting cells and timed
+moves. Regenerate the synthetic fixture from the root with
+`pnpm exec tsx scripts/__tests__/fixtures/ios-puzzle-vectors.ts`. Nothing in
+the app build imports the generator. Row owners supply a confirmed state and
+a visibility flag for retained tabs, and include the lead's state in the
+row's accessible label. Pull-request state never colors a workspace lead.
+
 The core tests use synthetic JSON fixtures built from the server schemas, not
 captures from Alpha or Production. The initial envelopes were exercised with
 in-process handlers backed by stub data. Edge cases, including future enum
