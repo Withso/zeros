@@ -35,14 +35,14 @@ import { PERSON_MUST_LOOK, accountNumber, inventoryClean, rehearsalRunId } from 
 import { completeHostedSignIn } from "./native-alpha/signin.mjs";
 import { foreignSockets, identify, killRun, runProcesses, runSockets } from "./native-unified/processes.mjs";
 import { scrub, table } from "./native-unified/report.mjs";
-import { electronInstall, worktreeRemoval } from "./native-unified/setup.mjs";
+import { BUN_VERSION, electronInstall, worktreeRemoval } from "./native-unified/setup.mjs";
 
 const exec = promisify(execFile);
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = path.resolve(process.env.ZEROS_NATIVE_ALPHA_ROOT ?? path.join(os.tmpdir(), "zeros-native-alpha"));
 const realHome = os.homedir();
 const ALPHA_API = "https://api-alpha.zeros.build";
-const BUN_VERSION = "1.4.4"; // CI's pin (preflight.yml): the Dev engine runs from source under bun.
+const bunRoot = path.join(root, `bun-${BUN_VERSION}`);
 const RUN_BUDGET_MS = 120 * 60_000;
 const FIXTURE_ONE = process.env.ZEROS_NATIVE_ALPHA_REPOSITORY ?? "Withso/zeros-dev-fixture";
 const FIXTURE_TWO = process.env.ZEROS_NATIVE_ALPHA_REPOSITORY_TWO ?? "Withso/zeros-dev-fixture-2";
@@ -88,10 +88,10 @@ async function build() {
     await run(process.execPath, [path.join(repo, "node_modules", "electron", "install.js")], { cwd: path.join(repo, "node_modules", "electron") });
   }
   await fs.mkdir(root, { recursive: true });
-  const bun = path.join(root, "bun", "node_modules", ".bin", "bun");
+  const bun = path.join(bunRoot, "node_modules", ".bin", "bun");
   if (!existsSync(bun)) {
     say("installing bun into the temp folder");
-    await run("npm", ["install", "--prefix", path.join(root, "bun"), "--no-save", "--no-audit", "--no-fund", "--no-package-lock", `bun@${BUN_VERSION}`]);
+    await run("npm", ["install", "--prefix", bunRoot, "--no-save", "--no-audit", "--no-fund", "--no-package-lock", `bun@${BUN_VERSION}`]);
   }
   // Alpha's public sign-in settings for Dev desktops, read once into the temp folder (never the person's ~/.zeros-dev).
   const authHome = path.join(root, "auth-home");
@@ -197,7 +197,7 @@ async function runCheck() {
     const calls = path.join(runDir, "tool-calls.log");
     await fs.writeFile(path.join(bin, "git"), `#!/bin/sh\necho git >> '${calls}'\nGIT_CONFIG_GLOBAL='${gitconfig}'\nGIT_CONFIG_NOSYSTEM=1\nexport GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM\nexec '${await realGit()}' "$@"\n`, { mode: 0o755 });
     await fs.symlink(process.execPath, path.join(bin, "node"));
-    await fs.symlink(path.join(root, "bun", "node_modules", ".bin", "bun"), path.join(bin, "bun"));
+    await fs.symlink(path.join(bunRoot, "node_modules", ".bin", "bun"), path.join(bin, "bun"));
     await fs.writeFile(path.join(bin, "gh"), `#!/bin/sh\necho gh >> '${calls}'\necho 'You are not logged into any GitHub hosts. To log in, run: gh auth login' >&2\nexit 1\n`, { mode: 0o755 });
     await fs.writeFile(path.join(bin, "security"), `#!/bin/sh\necho security >> '${calls}'\necho 'security: not available in the Alpha check' >&2\nexit 1\n`, { mode: 0o755 });
     const systemPath = `${bin}${path.delimiter}/usr/bin:/bin:/usr/sbin:/sbin`;
