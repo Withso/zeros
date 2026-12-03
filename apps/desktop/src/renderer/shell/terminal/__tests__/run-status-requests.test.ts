@@ -41,6 +41,23 @@ it("reuses only the same resume intent across pending and settled reads", async 
   expect(read).toHaveBeenCalledTimes(2);
 });
 
+it("isolates the same resume intent by workspace, repo, and session identity", async () => {
+  read.mockResolvedValue({ actions: {} });
+  const queries = [
+    { ...query, workspaceId: "ws-resume-identity-a" },
+    { ...query, workspaceId: "ws-resume-identity-b" },
+    { ...query, workspaceId: "ws-resume-identity-a", repoRoot: "/repo/b" },
+    { ...query, workspaceId: "ws-resume-identity-a", sessionIds: ["run-b"] },
+  ];
+  const requests = queries.map((args) => runInfoForRefresh(args, 1, "focus-shared"));
+  expect(new Set(requests).size).toBe(queries.length);
+  await Promise.all(requests);
+  await Promise.all(
+    queries.map((args) => runInfoForRefresh(args, 2, "focus-shared")),
+  );
+  expect(read).toHaveBeenCalledTimes(queries.length);
+});
+
 it("keeps unrelated generations fresh after a settled resume intent", async () => {
   read.mockResolvedValue({ actions: {} });
   const unrelatedQuery = { ...query, workspaceId: "ws-unrelated" };

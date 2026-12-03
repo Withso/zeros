@@ -57,9 +57,11 @@ vi.mock("../../../../state/workspace-store", async (importOriginal) => ({
 
 import { useRunStatuses } from "../../../terminal/use-run-status";
 import { useProjectCapabilitiesRefresh } from "../../../use-project-capabilities-refresh";
+import { subscribeRunStatusResumeIntent } from "../../../terminal/run-status-resume-intent";
 import {
   resetGitRefreshKeysForTests,
   triggerGitRefresh,
+  triggerGitRefreshForRunStatusResume,
   triggerGitRefreshForWorkspaceIdsForTests,
 } from "../../../use-git-refresh-key";
 import { RunActionOverlay } from "../terminal-tab";
@@ -139,13 +141,44 @@ describe("Run action status presentation", () => {
       postActionRace: true,
     },
     {
-      label: "visibility return in native Local",
-      folderKey: "/fixture/native-visibility-local",
-      workspaceId: "ws-native-visibility-local",
+      label: "second genuine focus after visibility-only recovery",
+      folderKey: "/fixture/native-success-focus-local",
+      workspaceId: "ws-native-success-focus-local",
       signal: "visibility",
       cloud: false,
       laterFocus: false,
       postActionRace: false,
+      followup: "visibility-second-focus",
+    },
+    {
+      label: "fresh retry after reactivating following rejection",
+      folderKey: "/fixture/native-reactivate",
+      workspaceId: "ws-native-reactivate",
+      signal: "focus",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: false,
+      followup: "reactivate",
+    },
+    {
+      label: "rejoins a pending retry after reactivating native Workbench",
+      folderKey: "/fixture/native-reactivate-pending",
+      workspaceId: "ws-native-reactivate-pending",
+      signal: "focus",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: false,
+      followup: "reactivate-pending",
+    },
+    {
+      label: "older resume completion after newer resume and workspace refresh",
+      folderKey: "/fixture/native-old-resume",
+      workspaceId: "ws-native-old-resume",
+      signal: "focus",
+      cloud: false,
+      laterFocus: false,
+      postActionRace: false,
+      followup: "older-intent-race",
     },
     {
       label: "focus immediately before native visibility return",
@@ -176,7 +209,7 @@ describe("Run action status presentation", () => {
     },
   ])(
     "starts one Run read for $label while capability work is pending",
-    async ({ folderKey, workspaceId, signal, cloud, laterFocus, postActionRace }) => {
+    async ({ folderKey, workspaceId, signal, cloud, laterFocus, postActionRace, followup }) => {
       const workspace = {
         id: workspaceId,
         repoRoot: folderKey,
@@ -187,6 +220,7 @@ describe("Run action status presentation", () => {
       const reads: Array<ReturnType<typeof deferred<{
         actions: Record<string, WorkspaceRunActionStatus>;
       }>>> = [];
+      let statusActive = true;
 
       nativeRuntime.value = true;
       activeFolder.value = folderKey;
@@ -222,9 +256,13 @@ describe("Run action status presentation", () => {
       containers.push(container);
       const root = createRoot(container);
       roots.push(root);
+      const resumeIntentIds: string[] = [];
+      const stopCapturingIntent = subscribeRunStatusResumeIntent(folderKey, (id) => {
+        resumeIntentIds.push(id);
+      });
       function Harness() {
         useProjectCapabilitiesRefresh();
-        const snapshot = useRunStatuses(workspace, folderKey, actions);
+        const snapshot = useRunStatuses(workspace, folderKey, actions, statusActive);
         return h(RunActionOverlay, {
           folderKey,
           action,
@@ -309,7 +347,122 @@ describe("Run action status presentation", () => {
         expect(container.querySelector('[aria-busy="true"]')).toBeNull();
         expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
 
-        if (postActionRace) {
+        if (followup === "visibility-second-focus") {
+          await act(async () => {
+            reads[1].resolve({ actions: { [action.id]: finished } });
+            await reads[1].promise;
+            await Promise.resolve();
+          });
+          await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(2);
+          await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await vi.advanceTimersByTimeAsync(50);
+            await Promise.resolve();
+          });
+          capabilityRead.resolve(false);
+          await act(async () => {
+            await capabilityRead.promise;
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(3);
+          await act(async () => {
+            reads[2].resolve({ actions: { [action.id]: finished } });
+            await reads[2].promise;
+            await Promise.resolve();
+          });
+        } else if (followup === "reactivate") {
+          await act(async () => {
+            reads[1].reject(new Error("still offline"));
+            await reads[1].promise.catch(() => {});
+            await Promise.resolve();
+          });
+          capabilityRead.resolve(false);
+          await act(async () => {
+            await capabilityRead.promise;
+            await vi.advanceTimersByTimeAsync(50);
+            await Promise.resolve();
+          });
+          statusActive = false;
+          await act(async () => {
+            root.render(h(Harness));
+            await Promise.resolve();
+          });
+          statusActive = true;
+          await act(async () => {
+            root.render(h(Harness));
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(3);
+          expect(container.querySelector("button")?.textContent).toContain(
+            "Start Fixture Check",
+          );
+          expect(container.querySelector("button")?.disabled).toBe(false);
+          expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+          expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+          await act(async () => {
+            reads[2].resolve({ actions: { [action.id]: finished } });
+            await reads[2].promise;
+            await Promise.resolve();
+          });
+        } else if (followup === "reactivate-pending") {
+          statusActive = false;
+          await act(async () => {
+            root.render(h(Harness));
+            await Promise.resolve();
+          });
+          statusActive = true;
+          await act(async () => {
+            root.render(h(Harness));
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(2);
+          expect(container.querySelector("button")?.textContent).toContain(
+            "Start Fixture Check",
+          );
+          expect(container.querySelector("button")?.disabled).toBe(false);
+          expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+          expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(0);
+          await act(async () => {
+            reads[1].resolve({ actions: { [action.id]: finished } });
+            await reads[1].promise;
+            await Promise.resolve();
+          });
+        } else if (followup === "older-intent-race") {
+          await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await Promise.resolve();
+          });
+          expect(resumeIntentIds).toHaveLength(2);
+          expect(reads).toHaveLength(3);
+          await act(async () => {
+            triggerGitRefreshForWorkspaceIdsForTests([workspaceId]);
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(4);
+          await act(async () => {
+            triggerGitRefreshForRunStatusResume(folderKey, resumeIntentIds[0]);
+            await Promise.resolve();
+          });
+          expect(reads).toHaveLength(4);
+          await act(async () => {
+            reads[3].resolve({ actions: { [action.id]: finished } });
+            await reads[3].promise;
+            await Promise.resolve();
+          });
+          await act(async () => {
+            reads[1].reject(new Error("old resume failed"));
+            reads[2].reject(new Error("new resume failed"));
+            await Promise.all([reads[1].promise, reads[2].promise].map((p) => p.catch(() => {})));
+            await Promise.resolve();
+          });
+          expect(
+            container.querySelector("[data-run-action-copy-current]")?.textContent,
+          ).toContain("Last run finished successfully.");
+        } else if (postActionRace) {
           await act(async () => {
             triggerGitRefreshForWorkspaceIdsForTests([workspaceId]);
             await Promise.resolve();
@@ -369,11 +522,20 @@ describe("Run action status presentation", () => {
           await vi.advanceTimersByTimeAsync(50);
           await Promise.resolve();
         });
-        expect(reads).toHaveLength(postActionRace || laterFocus ? 3 : 2);
+        expect(reads).toHaveLength(
+          followup === "older-intent-race"
+            ? 4
+            : followup === "reactivate-pending"
+              ? 2
+            : postActionRace || laterFocus || followup
+              ? 3
+              : 2,
+        );
         expect(
           container.querySelector("[data-run-action-label-current]")?.textContent,
         ).toBe("Run Fixture Check again");
       } finally {
+        stopCapturingIntent();
         capabilityRead.resolve(false);
         unrelatedLocalRead.resolve(false);
         await act(async () => {

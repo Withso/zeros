@@ -79,6 +79,55 @@ type SettledRunInfoResult =
 const runInfoResumeResults = new Map<string, SettledRunInfoResult>();
 const runInfoResumeRequests = new Set<string>();
 
+function runInfoRequestKey(
+  args: Parameters<typeof workspaceRunInfo>[0],
+  generation: number,
+  resumeIntentId?: string,
+): string {
+  return JSON.stringify([
+    args.workspaceId,
+    args.repoRoot,
+    args.sessionIds,
+    resumeIntentId ? ["resume", resumeIntentId] : ["generation", generation],
+  ]);
+}
+
+function pendingRunInfoRequest(
+  args: Parameters<typeof workspaceRunInfo>[0],
+  generation: number,
+  resumeIntentId?: string,
+): ReturnType<typeof workspaceRunInfo> | undefined {
+  return runInfoRequests.get(runInfoRequestKey(args, generation, resumeIntentId));
+}
+
+function rememberResumeIntent(
+  state: RunStatusResumeState,
+  intentId: string,
+  baseGeneration: number,
+): void {
+  state.latestIntentId = intentId;
+  state.baseUnrelatedGenerations.delete(intentId);
+  state.baseUnrelatedGenerations.set(intentId, baseGeneration);
+  while (state.baseUnrelatedGenerations.size > MAX_RUN_STATUS_RESUME_RESULTS) {
+    const oldest = state.baseUnrelatedGenerations.keys().next().value as
+      | string
+      | undefined;
+    if (oldest === undefined) break;
+    state.baseUnrelatedGenerations.delete(oldest);
+  }
+}
+
+function isOlderResumeIntent(
+  state: RunStatusResumeState,
+  intentId: string,
+  currentIntentId: string,
+): boolean {
+  const intents = Array.from(state.baseUnrelatedGenerations.keys());
+  const intentIndex = intents.indexOf(intentId);
+  const currentIndex = intents.indexOf(currentIntentId);
+  return intentIndex >= 0 && currentIndex >= 0 && intentIndex < currentIndex;
+}
+
 function rememberRunInfoResumeRequest(key: string): void {
   runInfoResumeRequests.delete(key);
   runInfoResumeRequests.add(key);
@@ -112,11 +161,7 @@ export function runInfoForRefresh(
   generation: number,
   resumeIntentId?: string,
 ): ReturnType<typeof workspaceRunInfo> {
-  const requestIdentity = [args.workspaceId, args.repoRoot, args.sessionIds];
-  const key = JSON.stringify([
-    ...requestIdentity,
-    resumeIntentId ? ["resume", resumeIntentId] : ["generation", generation],
-  ]);
+  const key = runInfoRequestKey(args, generation, resumeIntentId);
   if (resumeIntentId) {
     const settled = runInfoResumeResults.get(key);
     if (settled) {
@@ -192,6 +237,7 @@ export function useRunStatuses(
   const [retryVersion, setRetryVersion] = useState(0);
   const retryVersionRef = useRef(0);
   const requestRef = useRef<RunStatusRequest | null>(null);
+  const wasActiveRef = useRef(false);
   const resumeStateRef = useRef<RunStatusResumeState>({
     key: cacheKey,
     baseUnrelatedGenerations: new Map(),
@@ -223,51 +269,94 @@ export function useRunStatuses(
     !runStatusCache.has(cacheKey) &&
     (failedKeysRef.current.has(cacheKey) || readFailed);
   useEffect(() => {
-    const actionIds = actionIdsKey ? actionIdsKey.split("\n") : [];
-    if (!active || !workspaceId || !folderKey || actionIds.length === 0) return;
-    let cancelled = false;
+    const becameActive = active && !wasActiveRef.current;
+    wasActiveRef.current = active;
     const resumeState = resumeStateRef.current;
-    const pendingResume = resumeState.pending;
-    let resumeIntentId: string | undefined;
-    let readGeneration = refreshKey;
-    let reusePreviousRequest = false;
-    if (pendingResume?.retryVersion === retryVersion) {
-      resumeIntentId = pendingResume.intentId;
+    if (!active) {
+      resumeState.baseUnrelatedGenerations.clear();
       resumeState.pending = null;
+      resumeState.latestIntentId = null;
+      return;
     }
+    const actionIds = actionIdsKey ? actionIdsKey.split("\n") : [];
+    if (!workspaceId || !folderKey || actionIds.length === 0) return;
+    let cancelled = false;
+    const sessionIds = actionIds.map((id) => runSessionId(folderKey, id));
+    const requestArgs = { workspaceId, repoRoot, sessionIds };
+    const pendingResume = resumeState.pending;
     const taggedResume = getRunStatusResumeRefreshIntent(
       folderKey,
       refreshKey,
     );
-    if (!resumeIntentId && taggedResume) {
+    let resumeIntentId: string | undefined;
+    let readGeneration = refreshKey;
+    let reusePreviousRequest = false;
+    if (becameActive) {
+      const previousRequest = requestRef.current;
+      const taggedResumeRequest = taggedResume
+        ? pendingRunInfoRequest(requestArgs, refreshKey, taggedResume.intentId)
+        : undefined;
+      if (taggedResume && taggedResumeRequest) {
+        resumeIntentId = taggedResume.intentId;
+      } else if (
+        previousRequest?.key === cacheKey &&
+        previousRequest.generation === refreshKey &&
+        pendingRunInfoRequest(
+          requestArgs,
+          previousRequest.generation,
+          previousRequest.resumeIntentId,
+        ) === previousRequest.promise
+      ) {
+        resumeIntentId = previousRequest.resumeIntentId;
+        reusePreviousRequest = true;
+      }
+    } else if (pendingResume?.retryVersion === retryVersion) {
+      resumeIntentId = pendingResume.intentId;
+      resumeState.pending = null;
+    }
+    if (!becameActive && !resumeIntentId && taggedResume) {
+      const latestIntentId = resumeState.latestIntentId;
       if (
-        resumeState.latestIntentId &&
-        taggedResume.intentId !== resumeState.latestIntentId
+        latestIntentId &&
+        taggedResume.intentId !== latestIntentId &&
+        isOlderResumeIntent(resumeState, taggedResume.intentId, latestIntentId)
       ) {
         const previousRequest = requestRef.current;
-        if (
+        const taggedBaseGeneration = resumeState.baseUnrelatedGenerations.get(
+          taggedResume.intentId,
+        );
+        const hasNewerRequest =
           previousRequest?.key === cacheKey &&
-          previousRequest.resumeIntentId === resumeState.latestIntentId
-        ) {
+          ((previousRequest.resumeIntentId &&
+            previousRequest.resumeIntentId !== taggedResume.intentId &&
+            !isOlderResumeIntent(
+              resumeState,
+              previousRequest.resumeIntentId,
+              taggedResume.intentId,
+            )) ||
+            (!previousRequest.resumeIntentId &&
+              taggedBaseGeneration !== undefined &&
+              previousRequest.generation > taggedBaseGeneration));
+        if (hasNewerRequest && previousRequest) {
           readGeneration = previousRequest.generation;
           resumeIntentId = previousRequest.resumeIntentId;
           reusePreviousRequest = true;
         } else {
-          return;
+          resumeIntentId = latestIntentId;
         }
       } else {
-        const baseGeneration = resumeState.baseUnrelatedGenerations.get(
-          taggedResume.intentId,
-        );
+        let baseGeneration = resumeState.baseUnrelatedGenerations.get(taggedResume.intentId);
+        if (baseGeneration === undefined) {
+          baseGeneration = taggedResume.previousUnrelatedGeneration;
+          rememberResumeIntent(resumeState, taggedResume.intentId, baseGeneration);
+        } else {
+          resumeState.latestIntentId = taggedResume.intentId;
+        }
         if (
-          baseGeneration !== undefined &&
           taggedResume.previousUnrelatedGeneration <= baseGeneration
         ) {
           resumeIntentId = taggedResume.intentId;
-        } else if (
-          baseGeneration !== undefined &&
-          taggedResume.previousUnrelatedGeneration > baseGeneration
-        ) {
+        } else {
           readGeneration = taggedResume.previousUnrelatedGeneration;
           reusePreviousRequest = true;
         }
@@ -275,11 +364,9 @@ export function useRunStatuses(
     }
     const attempt = { key: cacheKey, refreshKey, retryVersion };
     setReadState({ ...attempt, state: "pending" });
-    const sessionIds = actionIds.map((id) => runSessionId(folderKey, id));
     const pull = async () => {
       try {
         const previousRequest = requestRef.current;
-        const requestArgs = { workspaceId, repoRoot, sessionIds };
         const request =
           reusePreviousRequest &&
           previousRequest?.key === cacheKey &&
@@ -346,22 +433,15 @@ export function useRunStatuses(
       retryVersionRef.current = nextRetryVersion;
       if (intentId) {
         const resumeState = resumeStateRef.current;
-        resumeState.latestIntentId = intentId;
         const baseUnrelatedGeneration = getRunStatusUnrelatedRefreshGeneration(
           folderKey,
           workspaceId,
         );
-        resumeState.baseUnrelatedGenerations.delete(intentId);
-        resumeState.baseUnrelatedGenerations.set(
+        rememberResumeIntent(
+          resumeState,
           intentId,
           baseUnrelatedGeneration,
         );
-        while (resumeState.baseUnrelatedGenerations.size > MAX_RUN_STATUS_RESUME_RESULTS) {
-          const oldest = resumeState.baseUnrelatedGenerations.keys().next()
-            .value as string | undefined;
-          if (oldest === undefined) break;
-          resumeState.baseUnrelatedGenerations.delete(oldest);
-        }
         resumeState.pending = {
           intentId,
           retryVersion: nextRetryVersion,
