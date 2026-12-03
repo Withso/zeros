@@ -39,6 +39,7 @@ import { finishDiffRender } from "@/renderer/shared/theme/diff-theme";
 import { savedScrollOffset, useScrollMemory } from "../../scroll-memory";
 import type { WorkspaceFileDiffQuery } from "../../workspace-file-data-cache";
 import type { ChangedFile } from "./changes-parse";
+import { shouldSkipInitialLocalConflictNavigation } from "./changes-selection";
 import { setDiffStyle, useDiffStyle } from "./diff-style-store";
 import {
   hashString,
@@ -704,6 +705,18 @@ export function ChangesDiffViewer({
     )
       return;
     lastNavigation.current = { selected, request: selectionRequest };
+    if (
+      !previous &&
+      shouldSkipInitialLocalConflictNavigation({
+        selectedPath: selected,
+        firstPath: byPath.keys().next().value,
+        status: byPath.get(selected)?.status,
+        requestedPath: requestedFile,
+        selectionRequest,
+        isLocal: !isCloudWorkspace(cwd),
+      })
+    )
+      return;
     // Reactivating a retained surface is not navigation. On remount, let keyed
     // scroll memory restore the reader; consume only new file/open intents.
     if (!previous && restoringPosition.current && requestedFile !== selected) return;
@@ -716,7 +729,7 @@ export function ChangesDiffViewer({
       return { ...old, exceptions };
     });
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
-  }, [active, selected, selectionRequest, requestedFile, scroller, byPath]);
+  }, [active, selected, selectionRequest, requestedFile, scroller, byPath, cwd]);
   // A comment pill or the Overview list asked for a line: once its file is
   // a renderable diff here (seeded from the patch or hydrated), unfold it and
   // bring the line (and its thread) up.
