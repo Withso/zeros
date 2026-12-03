@@ -2,6 +2,7 @@ import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { logSignedOut, type SignedOutReason } from "./auth-signed-out-log";
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const SECURITY_SILENCE_MS = 60_000;
+const SSE_WATCHDOG_MS = 150_000; // Two one-minute heartbeats plus scheduling slack.
 const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_SSE_EVENT_BYTES = 64 * 1024;
 const MAX_STREAM_LIFETIME_MS = 15 * 60_000;
@@ -619,7 +620,12 @@ export class WorkOSDesktopSecurityMonitor {
       }
       this.lastContactAt = this.now();
       this.reconnectAttempt = 0;
-      if (this.stopped || generation !== this.streamGeneration) return "idle";
+      if (this.stopped) return "idle";
+      if (generation !== this.streamGeneration) {
+        // A revocation on the old stream may have interrupted its replacement's check.
+        this.rerunRequested = true;
+        return "idle";
+      }
       const prior = this.lastSnapshot;
       const sameScope = prior !== null && !snapshot.workspacesTruncated &&
         snapshotSignature(prior) === snapshotSignature(snapshot);
@@ -631,8 +637,8 @@ export class WorkOSDesktopSecurityMonitor {
       }
       // The snapshot cursor is global. Advancing to it on renewal would skip committed
       // revocations and catalog notices between the two connections.
-      const replay = prior?.account.id === binding.accountId && prior.session.id === binding.sessionId && this.cursor <= snapshot.cursor;
-      if (!sameScope || !replay || !this.renewalTimer || this.now() >= this.renewalDeadline) this.catalogDisconnected();
+      const replay = sameScope && this.renewalTimer && this.now() < this.renewalDeadline && this.cursor <= snapshot.cursor;
+      if (!replay) this.catalogDisconnected();
       this.lastSnapshot = snapshot;
       if (!replay) this.cursor = snapshot.cursor;
       if (this.connectStreams) this.connectStream(session, binding, this.cursor);
@@ -674,12 +680,20 @@ export class WorkOSDesktopSecurityMonitor {
       controller.abort();
     });
 
+    let watchdog: NodeJS.Timeout;
+    const armWatchdog = () => {
+      clearTimeout(watchdog);
+      watchdog = timeout(SSE_WATCHDOG_MS, () => controller.abort());
+    };
+    armWatchdog();
+    controller.signal.addEventListener("abort", () => clearTimeout(watchdog), { once: true });
     void this.consumeConnection(
       session,
       binding,
       after,
       generation,
       controller,
+      armWatchdog,
     )
       .catch((error) => {
         if (!controller.signal.aborted) {
@@ -691,6 +705,7 @@ export class WorkOSDesktopSecurityMonitor {
       })
       .finally(() => {
         clearTimeout(lifetimeTimer);
+        clearTimeout(watchdog);
         if (
           this.stopped ||
           generation !== this.streamGeneration ||
@@ -710,6 +725,7 @@ export class WorkOSDesktopSecurityMonitor {
     after: number,
     generation: number,
     controller: AbortController,
+    armWatchdog: () => void,
   ): Promise<void> {
     const response = await this.fetchImpl(
       `${this.baseUrl}/v1/auth/events?after=${encodeURIComponent(String(after))}`,
@@ -739,6 +755,7 @@ export class WorkOSDesktopSecurityMonitor {
       ) {
         return;
       }
+      armWatchdog();
       if (frame.event === "ready" || frame.event === "heartbeat") {
         this.lastContactAt = this.now();
         this.reconnectAttempt = 0;
@@ -751,11 +768,6 @@ export class WorkOSDesktopSecurityMonitor {
           // token rollover); only a ready frame without the offer, or the end of the session, stops it.
           this.options.accountStream?.(readyOffersAccountStream(frame.data, this.baseUrl));
         }
-        return;
-      }
-      // The server can end a stream whose authority expired with an unsequenced session.revoked.
-      if (frame.event === "session.revoked" && frame.id === null && securityFrameData(frame.data)?.reason === "authentication_changed") {
-        this.terminate(binding, frame.event);
         return;
       }
       const event = parseSecurityEvent(frame.data);

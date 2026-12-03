@@ -79,7 +79,7 @@ it("keeps the saved cloud route and chat when the same account first installs", 
   } finally { off?.(); }
 });
 
-it("coalesces long blur and visibility returns, preserves hidden hints and retries failed gap repair", async () => {
+async function readyWindow() {
   harness.enabled = true;
   const { CloudWorkspaceLifecycle } = await import("../cloud-workspace-lifecycle");
   const { acceptOrganizationSnapshot } = await import("../../features/team/team-store");
@@ -94,13 +94,21 @@ it("coalesces long blur and visibility returns, preserves hidden hints and retri
   const visible = (value: boolean) => {
     doc.visibilityState = value ? "visible" : "hidden"; doc.dispatchEvent(new Event("visibilitychange"));
   };
+  acceptOrganizationSnapshot({ user: { id: "account-a", email: "a@example.test", displayName: null, staffRole: null }, organizations: [], teams: [] });
+  await vi.advanceTimersByTimeAsync(0);
+  harness.listeners.get("cloud-catalog-stream")!({ catalogEvents: true });
+  await vi.advanceTimersByTimeAsync(0);
+  harness.list.mockClear();
+  const hint = () => harness.listeners.get("cloud-catalog-changed")!({ organizationId: "org", workspaceId: "ws" });
+  const stop = () => { off?.(); vi.useRealTimers(); };
+  return { blur, focus, visible, doc, hint, stop };
+}
+
+it("coalesces long blur and visibility returns, preserves hidden hints and retries failed gap repair", async () => {
+  const { blur, focus, visible, stop } = await readyWindow();
   try {
-    acceptOrganizationSnapshot({ user: { id: "account-a", email: "a@example.test", displayName: null, staffRole: null }, organizations: [], teams: [] });
-    await vi.advanceTimersByTimeAsync(0);
-    harness.listeners.get("cloud-catalog-stream")!({ catalogEvents: true });
-    await vi.advanceTimersByTimeAsync(0);
-    harness.list.mockClear();
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(harness.list).not.toHaveBeenCalled();
     blur(); await vi.advanceTimersByTimeAsync(59_999); focus();
     expect(harness.list).not.toHaveBeenCalled();
     blur(); visible(false); await vi.advanceTimersByTimeAsync(60_000); visible(true); await vi.advanceTimersByTimeAsync(20); focus(); focus();
@@ -134,5 +142,48 @@ it("coalesces long blur and visibility returns, preserves hidden hints and retri
     expect(harness.list).toHaveBeenCalledTimes(7);
     finish(); await vi.advanceTimersByTimeAsync(1001);
     expect(harness.list).toHaveBeenCalledTimes(8);
-  } finally { off?.(); vi.useRealTimers(); }
+  } finally { stop(); }
+});
+
+it("owes one focus catch-up when a pre-return list is in flight", async () => {
+  const w = await readyWindow();
+  let release!: () => void;
+  try {
+    w.blur();
+    await vi.advanceTimersByTimeAsync(60_000);
+    harness.list.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ workspaces: [], complete: true });
+    }));
+    w.hint();
+    await vi.advanceTimersByTimeAsync(1000);
+    w.focus();
+    expect(harness.list).toHaveBeenCalledTimes(1);
+    release();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(harness.list).toHaveBeenCalledTimes(2);
+  } finally { w.stop(); }
+});
+
+it("reads once when focus precedes visibility on the same return", async () => {
+  const w = await readyWindow();
+  try {
+    w.blur(); w.visible(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    w.doc.visibilityState = "visible";
+    w.focus();
+    await vi.advanceTimersByTimeAsync(0);
+    w.visible(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(harness.list).toHaveBeenCalledTimes(1);
+  } finally { w.stop(); }
+});
+
+it("reads once for a hint on a permanently capped catalog", async () => {
+  const w = await readyWindow();
+  try {
+    harness.list.mockResolvedValue({ workspaces: [], catalogVersion: null, complete: false });
+    w.hint();
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(harness.list).toHaveBeenCalledTimes(1);
+  } finally { w.stop(); }
 });

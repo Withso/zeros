@@ -49,7 +49,7 @@ export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise
     const change = payload as { organizationId?: unknown; workspaceId?: unknown } | null;
     if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string") hint();
   });
-  return { active: () => active, catchUp: () => { if (!reading) now(); }, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
+  return { active: () => active, catchUp: now, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
 }
 
 

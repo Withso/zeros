@@ -119,9 +119,8 @@ function ActiveCloudWorkspaceLifecycle() {
       const repair = repairPending;
       repairPending = false;
       const read = repair ? refreshCloudWorkspaceStreamSnapshot() : refreshCloudWorkspaceCatalog();
-      flight = read.then(snapshot => {
-        failed = snapshot?.complete === false;
-        if (failed) repairPending = true;
+      flight = read.then(() => {
+        failed = false;
         if (!alive || version !== authVersion) return;
         runtime()?.pruneCloudConnections();
         pruneChats();
@@ -177,11 +176,12 @@ function ActiveCloudWorkspaceLifecycle() {
     let hiddenAt = document.visibilityState === "hidden" ? performance.now() : undefined;
     const returned = (awaySince: number | undefined) => {
       const due = catalogFocusRefreshDue(catalogEvents.active(), awaySince, performance.now());
-      if (due || repairPending) {
+      if (due || (repairPending && !refreshing)) {
         if (!canRefresh()) { repairPending = true; return; }
         // Focus and visibility can arrive in either order, on either side of the read.
         if (blurredAt !== undefined) blurredAt = performance.now();
-        if (!refreshing) catalogEvents.catchUp();
+        hiddenAt = undefined;
+        catalogEvents.catchUp();
       } else schedule();
     };
     const blur = () => { blurredAt ??= performance.now(); };
