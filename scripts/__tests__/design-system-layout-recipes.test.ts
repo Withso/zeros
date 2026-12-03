@@ -88,6 +88,10 @@ describe("typed layout recipe docs", () => {
     expect(brief).toContain("never invent a primitive");
     expect(brief).toContain("`agents/skills/zeros-ui-layout-recipes.md`");
     expect(brief).not.toContain("### Panel or pane");
+    expect(brief).toContain("Related aiforui.dev sources:");
+    expect(brief.indexOf("Related aiforui.dev sources:")).toBeLessThan(
+      brief.indexOf("## Layout recipes"),
+    );
     expect(reference).toContain('<Surface kind="canvas"');
     expect(
       checkGeneratedDocs(ROOT).filter(
