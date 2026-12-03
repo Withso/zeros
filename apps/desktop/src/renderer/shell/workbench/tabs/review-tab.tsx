@@ -35,6 +35,7 @@ import { parseUnifiedDiffFiles, type ChangedFile } from "./changes-parse";
 import { useScrollMemoryRef } from "../../scroll-memory";
 import { usePrIslandKind } from "../../pr/pr-island-state-store";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
+import { clearReviewPrStatusView, stabilizeReviewPrStatusView } from "../../pr/pr-status-stability";
 import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import {
   type ReviewMergeMethod,
@@ -48,7 +49,7 @@ import {
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
-import { activityCount, composerChatFor, derivePrStatusView, reviewCommentViewer, summarizeChecks } from "./review-model";
+import { activityCount, composerChatFor, derivePrStatusView, isPrStatusViewChecking, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
   githubPullRequestRepository,
   reviewCommentDocument,
@@ -561,15 +562,17 @@ export function ReviewView({
       { files: 0, additions: 0, deletions: 0 },
     );
   }, [snap.pr, files, filesLoading]);
-  const statusView = useMemo(
-    () =>
-      snap.pr
-        ? derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline })
-        : null,
-    [snap.pr, branch, snap.checks, snap.timeline],
-  );
-  const statusLoading = reviewStatusPending(snap);
+  const statusStabilityKey = `${workspaceId}#${provider.cacheKey}#${prNumber}@${snap.pr?.baseBranch ?? baseBranch}:${snap.pr?.headSha ?? "unknown"}`;
+  const statusResolution = useMemo(() => {
+    if (!snap.pr) return { view: null, coldChecking: false, mergeabilityChecking: false };
+    const derived = derivePrStatusView({ pr: snap.pr, branch, checks: snap.checks, timeline: snap.timeline });
+    const mergeabilityChecking = isPrStatusViewChecking(derived);
+    const stable = stabilizeReviewPrStatusView(statusStabilityKey, derived);
+    return { view: stable ?? derived, coldChecking: stable === null, mergeabilityChecking };
+  }, [statusStabilityKey, snap.pr, branch, snap.checks, snap.timeline]);
+  const statusView = statusResolution.view;
   const statusUnavailable = reviewStatusUnavailable(snap);
+  const statusLoading = reviewStatusPending(snap) || (statusResolution.coldChecking && !statusUnavailable);
   // Comments: the PR conversation, GitHub line comments, workspace comments
   // and code-scanning findings (the GitHub review source joins the last).
   const codeReview = useCodeReview({
@@ -621,9 +624,10 @@ export function ReviewView({
 
   const runMerge = useCallback(
     async (method: ReviewMergeMethod) => {
-      if (agentWorking) return;
+      if (agentWorking || statusResolution.mergeabilityChecking) return;
       const owner = claimWorkspaceGitAction(workspaceId, { kind: "merge", behavior: "merge" });
       if (!owner) return;
+      clearReviewPrStatusView(statusStabilityKey);
       setBusy(true);
       try {
         await merge(method);
@@ -638,7 +642,7 @@ export function ReviewView({
         releaseWorkspaceGitAction(owner);
       }
     },
-    [agentWorking, merge, prNumber, repoSlug, workspaceId],
+    [agentWorking, merge, prNumber, repoSlug, statusResolution.mergeabilityChecking, statusStabilityKey, workspaceId],
   );
 
   const runRerunFailed = useCallback(async () => {
@@ -655,6 +659,7 @@ export function ReviewView({
   const runMarkReady = useCallback(async () => {
     const owner = claimWorkspaceGitAction(workspaceId, { kind: "ready-for-review", behavior: "ready" });
     if (!owner) return;
+    clearReviewPrStatusView(statusStabilityKey);
     setBusy(true);
     try {
       await markReady();
@@ -667,7 +672,7 @@ export function ReviewView({
       setBusy(false);
       releaseWorkspaceGitAction(owner);
     }
-  }, [markReady, prNumber, repoSlug, workspaceId]);
+  }, [markReady, prNumber, repoSlug, statusStabilityKey, workspaceId]);
 
   // ── top-level gates ──
   if (signedOut) return <WorkbenchEmptyState type="review" />;
@@ -741,6 +746,7 @@ export function ReviewView({
                 view={statusView}
                 loading={statusLoading}
                 unavailable={statusUnavailable}
+                mergeabilityChecking={statusResolution.mergeabilityChecking}
                 provider={provider}
                 pr={pr}
                 islandKind={islandKind}

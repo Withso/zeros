@@ -33,28 +33,35 @@
 // ──────────────────────────────────────────────────────────
 
 import type { PrIslandState } from "./pr-status";
+import { isPrStatusViewChecking, type PrStatusView } from "../workbench/tabs/review-model";
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 
 const MAX_STABILITY_ENTRIES = 64;
 const lastDefinitive = new Map<string, PrIslandState>();
+const lastGitStatus = new Map<string, PrIslandState>();
+const lastReviewDefinitive = new Map<string, PrStatusView>();
 
-// Deletion purge (pr-cache-forget): stability keys embed the island dataKey
-// (`workspaceId#prNumber@generation`), so a prefix match drops every
-// generation's mask for the permanently deleted workspace.
+// Stability keys start with the workspace ID, so permanent deletion purges every status mask.
 registerPrWorkspaceCacheForget((workspaceId) => {
   const prefix = `${workspaceId}#`;
   for (const key of lastDefinitive.keys()) {
     if (key.startsWith(prefix)) lastDefinitive.delete(key);
   }
+  for (const key of lastGitStatus.keys()) {
+    if (key.startsWith(prefix)) lastGitStatus.delete(key);
+  }
+  for (const key of lastReviewDefinitive.keys()) {
+    if (key.startsWith(prefix)) lastReviewDefinitive.delete(key);
+  }
 });
 
-function remember(key: string, state: PrIslandState): void {
-  lastDefinitive.delete(key);
-  lastDefinitive.set(key, state);
-  while (lastDefinitive.size > MAX_STABILITY_ENTRIES) {
-    const oldest = lastDefinitive.keys().next().value as string | undefined;
+function remember<T>(states: Map<string, T>, key: string, state: T): void {
+  states.delete(key);
+  states.set(key, state);
+  while (states.size > MAX_STABILITY_ENTRIES) {
+    const oldest = states.keys().next().value as string | undefined;
     if (oldest === undefined) break;
-    lastDefinitive.delete(oldest);
+    states.delete(oldest);
   }
 }
 
@@ -67,10 +74,36 @@ export function stabilizePrIslandState(
   derived: PrIslandState,
 ): PrIslandState {
   if (derived.kind !== "checking") {
-    remember(key, derived);
+    remember(lastDefinitive, key, derived);
     return derived;
   }
   return lastDefinitive.get(key) ?? derived;
+}
+
+export function stabilizeGitStatusState(
+  key: string,
+  derived: PrIslandState | null,
+): PrIslandState | null {
+  if (derived && derived.kind !== "checking") {
+    remember(lastGitStatus, key, derived);
+    return derived;
+  }
+  return lastGitStatus.get(key) ?? derived;
+}
+
+export function stabilizeReviewPrStatusView(
+  key: string,
+  derived: PrStatusView,
+): PrStatusView | null {
+  if (!isPrStatusViewChecking(derived)) {
+    remember(lastReviewDefinitive, key, derived);
+    return derived;
+  }
+  return lastReviewDefinitive.get(key) ?? null;
+}
+
+export function clearReviewPrStatusView(key: string): void {
+  lastReviewDefinitive.delete(key);
 }
 
 /** Arm the mask from a PERSISTED state (pr-island-last-state hydration) so
@@ -80,7 +113,7 @@ export function stabilizePrIslandState(
 export function seedPrIslandStability(key: string, state: PrIslandState): void {
   if (state.kind === "checking") return;
   if (lastDefinitive.has(key)) return;
-  remember(key, state);
+  remember(lastDefinitive, key, state);
 }
 
 /** Forget the definitive state for a key — called by direct actions right
@@ -89,8 +122,11 @@ export function seedPrIslandStability(key: string, state: PrIslandState): void {
  *  PR-number change. */
 export function clearPrIslandStability(key: string): void {
   lastDefinitive.delete(key);
+  lastGitStatus.delete(key);
 }
 
 export function resetPrIslandStabilityForTesting(): void {
   lastDefinitive.clear();
+  lastGitStatus.clear();
+  lastReviewDefinitive.clear();
 }

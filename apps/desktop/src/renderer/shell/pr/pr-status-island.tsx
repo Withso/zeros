@@ -69,6 +69,7 @@ import {
 import { buildActionPrompt, promptActionBubble } from "./pr-action-prompts";
 import {
   clearPrIslandStability,
+  stabilizeGitStatusState,
   stabilizePrIslandState,
 } from "./pr-status-stability";
 import {
@@ -883,9 +884,16 @@ export function PrStatusIsland({
   };
 
   if (presentation === "git-status") {
+    // Up-to-date needs GitHub evidence and resolved PR mergeability.
+    const githubPrKnown = (data?.githubLoaded === true || pr !== null) &&
+      pr?.mergeableState.toLowerCase() !== "unknown";
+    const derivedGitStatus = inputs && status && counts ? deriveGitStatus(inputs) : null;
+    const gitStatus = derivedGitStatus?.kind === "up-to-date" && !githubPrKnown
+      ? null
+      : derivedGitStatus;
     return (
       <GitStatusCard
-        state={inputs && status && counts ? deriveGitStatus(inputs) : null}
+        state={stabilizeGitStatusState(stabilityKey, gitStatus)}
         checklist={{
           uncommitted: counts ? counts.uncommitted : null,
           ahead: status?.ahead ?? null,

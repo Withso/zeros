@@ -6,11 +6,27 @@ import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key"
 import type { Workspace } from "../../../platform/git";
 import { PrStatusIsland } from "../pr-status-island";
 
-const calls = vi.hoisted(() => ({ push: vi.fn(), error: vi.fn(), archive: vi.fn(), archiveOnMerge: false, merged: false }));
+const calls = vi.hoisted(() => ({
+  push: vi.fn(),
+  error: vi.fn(),
+  archive: vi.fn(),
+  archiveOnMerge: false,
+  merged: false,
+  getPr: vi.fn(async () => ({
+    number: 1,
+    state: calls.merged ? "merged" : "ready",
+    mergeableState: "clean",
+    isMergeable: true,
+    headSha: "f".repeat(40),
+    headBranch: "feature",
+    baseBranch: "main",
+  })),
+  gitStatus: vi.fn(async () => ({ ahead: 1, behind: 0, conflicted: [] })),
+}));
 vi.mock("../../../platform/git", async importOriginal => ({
   ...await importOriginal<typeof import("../../../platform/git")>(),
   gitPush: calls.push,
-  ghPrGet: vi.fn(async () => ({ number: 1, state: calls.merged ? "merged" : "ready", headSha: "f".repeat(40), headBranch: "feature", baseBranch: "main" })),
+  ghPrGet: calls.getPr,
   ghPrChecks: vi.fn(async () => null),
 }));
 vi.mock("../../../platform/use-cloud-github-pr", async () => ({
@@ -19,7 +35,7 @@ vi.mock("../../../platform/use-cloud-github-pr", async () => ({
 }));
 vi.mock("../../workbench/tabs/changes-tab", () => ({
   changeCountsForGeneration: vi.fn(async () => ({ uncommitted: 0 })),
-  statusForGeneration: vi.fn(async () => ({ ahead: 1, behind: 0, conflicted: [] })),
+  statusForGeneration: calls.gitStatus,
 }));
 vi.mock("../../../shared/ui/primitives/elements", async importOriginal => ({
   ...await importOriginal<typeof import("../../../shared/ui/primitives/elements")>(),
@@ -103,5 +119,108 @@ it("does not submit a merged Local archive until the owner enables Archive on me
     calls.archiveOnMerge = false;
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
+  }
+});
+
+it.each(["Local", "Cloud"] as const)("does not show up to date while a conflicting PR loads (%s)", async placement => {
+  const confirmedPr = {
+    number: 1,
+    state: "ready",
+    mergeableState: "dirty",
+    isMergeable: false,
+    headSha: "a".repeat(40),
+    headBranch: "feature",
+    baseBranch: "main",
+  };
+  let resolvePr!: (pr: Awaited<ReturnType<typeof calls.getPr>>) => void;
+  const pendingPr = new Promise<Awaited<ReturnType<typeof calls.getPr>>>(resolve => { resolvePr = resolve; });
+  calls.getPr.mockReset().mockReturnValueOnce(pendingPr).mockResolvedValue(confirmedPr);
+  calls.gitStatus.mockReset().mockResolvedValue({ ahead: 0, behind: 0, conflicted: [] });
+
+  const workspaceId = "00000000-0000-4000-8000-000000000091";
+  const cloudId = cloudWorkspaceKey({
+    organizationId: "00000000-0000-4000-8000-000000000092",
+    workspaceId,
+  });
+  const workspace = (placement === "Local"
+    ? { id: `review-loading-${workspaceId}`, path: "/fixture/checkout", repoRoot: "/fixture/root" }
+    : { id: cloudId, path: cloudId, placement: "cloud" }) as Workspace;
+  Object.assign(workspace, { branch: "feature", baseBranch: "main", prNumber: 1, prState: "ready" });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(createElement(PrStatusIsland, {
+    workspace,
+    active: true,
+    localDesktop: placement === "Local",
+    presentation: "git-status",
+  })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render();
+    expect(container.querySelector('[data-review-git-status="loading"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Branch is up to date");
+
+    await act(async () => {
+      resolvePr(confirmedPr);
+      await pendingPr;
+    });
+    expect(container.querySelector('[data-review-git-status="merge-conflicts"]')).not.toBeNull();
+    expect(container.textContent).toContain("Conflicts with the base branch");
+    expect(container.textContent).not.toContain("Branch is up to date");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("does not report up to date for an unknown PR until a retry resolves its conflicts", async () => {
+  vi.useFakeTimers();
+  const unknownPr = {
+    number: 1,
+    state: "ready",
+    mergeableState: "unknown",
+    isMergeable: null,
+    headSha: "c".repeat(40),
+    headBranch: "feature",
+    baseBranch: "main",
+  } as unknown as Awaited<ReturnType<typeof calls.getPr>>;
+  const conflictPr = { ...unknownPr, mergeableState: "dirty", isMergeable: false };
+  calls.getPr.mockReset().mockResolvedValueOnce(unknownPr).mockResolvedValue(conflictPr);
+  calls.gitStatus.mockReset().mockResolvedValue({ ahead: 0, behind: 0, conflicted: [] });
+
+  const workspace = {
+    id: "review-unknown-conflict-local",
+    path: "/fixture/unknown-conflict",
+    repoRoot: "/fixture/root",
+    branch: "feature",
+    baseBranch: "main",
+    prNumber: 1,
+    prState: "ready",
+  } as Workspace;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = () => act(async () => root.render(createElement(PrStatusIsland, {
+    workspace,
+    active: true,
+    localDesktop: true,
+    presentation: "git-status",
+  })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render();
+    expect(container.querySelector('[data-review-git-status="loading"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("Branch is up to date");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(calls.getPr).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-review-git-status="merge-conflicts"]')).not.toBeNull();
+    expect(container.textContent).toContain("Conflicts with the base branch");
+    expect(container.textContent).not.toContain("Branch is up to date");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });
