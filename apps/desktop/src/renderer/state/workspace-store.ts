@@ -2468,6 +2468,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 }));
 bindActiveWorkspaceFolder(() => selectActiveFolder(useWorkspaceStore.getState()));
 
+export function getTranscriptBenchmarkNavigationState(
+  state: WorkspaceState = useWorkspaceStore.getState(),
+  workspaces: readonly GitWorkspace[] = peekLiveWorkspaceUnion(),
+): { workspaceId: string | null; chatId: string | null } {
+  const folder = selectActiveFolder(state);
+  return {
+    workspaceId: workspaces.find((workspace) => workspace.path === folder)?.id ?? null,
+    chatId: state.activeChatId,
+  };
+}
+
 // Start reading the boot chat's Local transcript copy before React renders, so
 // the first frames after launch paint it while the engine is still starting.
 {

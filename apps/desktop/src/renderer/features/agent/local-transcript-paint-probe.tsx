@@ -16,6 +16,8 @@ type LocalTranscriptPaintProbeProps = {
   scrollRoot: HTMLElement | null;
   transcriptState: AgentSessionState["transcriptState"];
   transcriptPresentation: AgentSessionState["transcriptPresentation"];
+  windowVersion: number;
+  acceptedRevision: number | null;
 };
 
 function paintRect(rect: DOMRect): PaintRect {
@@ -56,8 +58,9 @@ function visibleTurnIds(
   ) return { ids: [], rowsScanned: 0 };
 
   const scrollRect = paintRect(scrollRoot.getBoundingClientRect());
-  const renderedWindowVersion = Number(transcript.dataset.localTranscriptWindowVersion);
-  const revisionValue = transcript.dataset.localTranscriptAcceptedRevision;
+  const windowVersionValue = transcript.dataset.transcriptWindowVersion;
+  const renderedWindowVersion = windowVersionValue === undefined ? null : Number(windowVersionValue);
+  const revisionValue = transcript.dataset.transcriptContentRevision;
   const renderedAcceptedRevision = revisionValue === undefined ? null : Number(revisionValue);
   if (renderedWindowVersion !== windowVersion || renderedAcceptedRevision !== acceptedRevision) {
     return { ids: [], rowsScanned: 0 };
@@ -75,10 +78,6 @@ function visibleTurnIds(
   ).map((row) => ({
     checkpointId: row.getAttribute("data-checkpoint-id"),
     contentId: row.getAttribute("data-transcript-content-id"),
-    windowVersion: Number(row.dataset.transcriptWindowVersion),
-    acceptedRevision: row.dataset.transcriptContentRevision === undefined
-      ? null
-      : Number(row.dataset.transcriptContentRevision),
     rect: paintRect(row.getBoundingClientRect()),
     deferred: row.hasAttribute("data-transcript-deferred"),
     shown: shownThroughScrollRoot(row, scrollRoot),
@@ -89,6 +88,8 @@ function visibleTurnIds(
       scrollRect,
       viewportRect,
       rows,
+      rootWindowVersion: renderedWindowVersion,
+      rootAcceptedRevision: renderedAcceptedRevision,
       windowVersion,
       acceptedRevision,
       requireAcceptedRevision,
@@ -104,13 +105,13 @@ export const LocalTranscriptPaintProbe = React.memo(function LocalTranscriptPain
   scrollRoot,
   transcriptState,
   transcriptPresentation,
+  windowVersion,
+  acceptedRevision,
 }: LocalTranscriptPaintProbeProps) {
   const isLocal = !!chatId && isLocalTranscriptChat(chatId, folder);
   const benchmarkEnabled = window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true;
   const presentationPresent = !!transcriptPresentation;
   const cachePresentation = transcriptPresentation?.source === "cache";
-  const windowVersion = localTranscriptPerformance.windowVersion(chatId);
-  const acceptedRevision = localTranscriptPerformance.acceptedRevision(chatId);
   const paintContext = JSON.stringify([
     chatId ?? null,
     folder ?? null,
@@ -310,3 +311,11 @@ export const LocalTranscriptPaintProbe = React.memo(function LocalTranscriptPain
 
   return null;
 });
+
+export function LocalTranscriptPaintProbeMount({
+  enabled,
+  ...props
+}: LocalTranscriptPaintProbeProps & { enabled: boolean }) {
+  if (!enabled) return null;
+  return <LocalTranscriptPaintProbe {...props} />;
+}

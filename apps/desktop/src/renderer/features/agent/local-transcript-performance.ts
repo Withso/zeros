@@ -45,8 +45,6 @@ export type PaintRect = { top: number; left: number; bottom: number; right: numb
 export type TranscriptPaintRow = {
   checkpointId: string | null;
   contentId: string | null;
-  windowVersion: number | null;
-  acceptedRevision: number | null;
   rect: PaintRect;
   deferred: boolean;
   shown: boolean;
@@ -57,10 +55,18 @@ export function visibleLocalTranscriptTurnIds(input: {
   scrollRect: PaintRect;
   viewportRect: PaintRect;
   rows: readonly TranscriptPaintRow[];
+  rootWindowVersion: number | null;
+  rootAcceptedRevision: number | null;
   windowVersion: number;
   acceptedRevision: number | null;
   requireAcceptedRevision: boolean;
 }): string[] {
+  if (
+    input.rootWindowVersion !== input.windowVersion ||
+    input.rootAcceptedRevision !== input.acceptedRevision ||
+    (input.requireAcceptedRevision && input.rootAcceptedRevision === null)
+  ) return [];
+
   const left = Math.max(input.scrollRect.left, input.viewportRect.left);
   const top = Math.max(input.scrollRect.top, input.viewportRect.top);
   const right = Math.min(input.scrollRect.right, input.viewportRect.right);
@@ -73,8 +79,6 @@ export function visibleLocalTranscriptTurnIds(input: {
     if (
       !id ||
       row.contentId !== id ||
-      row.windowVersion !== input.windowVersion ||
-      (input.requireAcceptedRevision && (input.acceptedRevision === null || input.acceptedRevision !== row.acceptedRevision)) ||
       row.deferred ||
       !row.shown ||
       !row.connected
@@ -109,6 +113,7 @@ export class LocalTranscriptPerformanceTracker {
   }
 
   markBridgeReady(chatId: string): void {
+    if (!this.benchmarkEnabled()) return;
     const run = this.runFor(chatId);
     if (run.bridgeMarked) return;
     run.bridgeMarked = true;
@@ -127,8 +132,9 @@ export class LocalTranscriptPerformanceTracker {
   }
 
   rememberAuthoritativeWindow(chatId: string, turnIds: readonly string[], revision?: number | null): void {
+    if (!this.benchmarkEnabled()) return;
     const run = this.runFor(chatId);
-    run.authoritativeTurnIds = this.benchmarkEnabled() ? new Set(turnIds.filter(Boolean)) : new Set();
+    run.authoritativeTurnIds = new Set(turnIds.filter(Boolean));
     run.version += 1;
     run.authoritativeRevision = revision === undefined ? run.version : revision;
     run.authoritativeRevisionKind = revision === undefined ? "accepted-local-window" : "source-history";

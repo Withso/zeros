@@ -144,8 +144,6 @@ describe("Local transcript performance witnesses", () => {
     const row = (checkpointId: string, overrides: Partial<TranscriptPaintRow> = {}): TranscriptPaintRow => ({
       checkpointId,
       contentId: checkpointId,
-      windowVersion: 3,
-      acceptedRevision: 8,
       rect: rect(10, 10, 40, 90),
       deferred: false,
       shown: true,
@@ -155,6 +153,8 @@ describe("Local transcript performance witnesses", () => {
     expect(visibleLocalTranscriptTurnIds({
       scrollRect: rect(0, 0, 100, 100),
       viewportRect: rect(0, 0, 100, 100),
+      rootWindowVersion: 3,
+      rootAcceptedRevision: 8,
       windowVersion: 3,
       acceptedRevision: 8,
       requireAcceptedRevision: true,
@@ -164,17 +164,39 @@ describe("Local transcript performance witnesses", () => {
         row("deferred", { deferred: true }),
         row("header-only", { contentId: null }),
         row("wrong-content-id", { contentId: "other-message" }),
-        row("stale-window", { windowVersion: 2 }),
-        row("stale-revision", { acceptedRevision: 7 }),
         row("detached", { connected: false }),
         row("hidden", { shown: false }),
       ],
     })).toEqual(["visible"]);
+
+    const input = {
+      scrollRect: rect(0, 0, 100, 100),
+      viewportRect: rect(0, 0, 100, 100),
+      windowVersion: 3,
+      acceptedRevision: 8,
+      requireAcceptedRevision: true,
+      rows: [row("visible")],
+    };
+    expect(visibleLocalTranscriptTurnIds({ ...input, rootWindowVersion: 2, rootAcceptedRevision: 8 })).toEqual([]);
+    expect(visibleLocalTranscriptTurnIds({ ...input, rootWindowVersion: 3, rootAcceptedRevision: 7 })).toEqual([]);
+    expect(visibleLocalTranscriptTurnIds({ ...input, rootWindowVersion: 3, rootAcceptedRevision: null })).toEqual([]);
+  });
+
+  it("does not allocate transcript tracking state when benchmarking is disabled", () => {
+    const timeline = new Timeline();
+    const tracker = new LocalTranscriptPerformanceTracker(timeline as unknown as Performance, () => false);
+    tracker.markBridgeReady("local-chat");
+    tracker.rememberAuthoritativeWindow("local-chat", ["database-turn"], 42);
+
+    expect(tracker.runSequence("local-chat")).toBe(null);
+    expect(tracker.windowVersion("local-chat")).toBe(0);
+    expect(tracker.acceptedRevision("local-chat")).toBe(null);
+    expect(timeline.marks).toEqual([]);
   });
 
   it("records the opt-in observer scan cost as aggregate timing counters", () => {
     const timeline = new Timeline();
-    const tracker = new LocalTranscriptPerformanceTracker(timeline as unknown as Performance);
+    const tracker = new LocalTranscriptPerformanceTracker(timeline as unknown as Performance, () => true);
     tracker.rememberAuthoritativeWindow("local-chat", ["turn"]);
     tracker.recordPaintProbeOverhead("local-chat", {
       scanCount: 2,
