@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null,
   /** Replaces the stamp from the Nth lookup on, to change the lifetime between two steps of one read. */
-  changeAt: Infinity, lookups: 0, generation: "a".repeat(64) }));
+  changeAt: Infinity, lookups: 0, generation: "a".repeat(64), writeListeners: [] as Array<() => void> }));
 vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
 vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
-  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
+  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }),
+  onCloudGithubPrWrite: (listener: () => void) => { f.writeListeners.push(listener); return () => {}; } }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
 import { cloudPrLiveCadenceMs, readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
@@ -95,6 +96,7 @@ describe("the request main receives", () => {
     for (const parsed of [cloudTargetForValue(id)!, cloudTargetForValue(`${id}/web`)!, scoped]) {
       f.route.mockReturnValue({ target: parsed });
       f.invoke.mockClear();
+      resetCloudPrDirect();
       await readCloudPrDirect(id, "pr", 7);
       expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
     }
@@ -156,12 +158,36 @@ describe("readCloudPr: the control plane when this Mac cannot read", () => {
 describe("Conductor's cadence for a PR this Mac reads itself", () => {
   it("is 5 s, 1 s while mergeability is unknown, and none for a PR read through the control plane", async () => {
     expect(cloudPrLiveCadenceMs(id, 7)).toBe(5_000);
-    expect(cloudPrLiveCadenceMs(id, 7, "unknown")).toBe(1_000);
+    expect(cloudPrLiveCadenceMs(id, 7, { state: "ready", mergeableState: "unknown" })).toBe(1_000);
     expect(cloudPrLiveCadenceMs(id, null)).toBeNull();
     f.invoke.mockRejectedValueOnce(declined());
     await readCloudPrDirect(id, "pr", 7)!.catch(() => {});
     expect(cloudPrLiveCadenceMs(id, 7)).toBeNull();
     f.pin.mockReturnValue(null);
     expect(cloudPrLiveCadenceMs(id, 8)).toBeNull();
+  });
+});
+
+describe("Conductor's cadence and budget (cadence review)", () => {
+  it("does not poll a merged or closed PR, and uses 1 s only for an open PR whose mergeability is unknown", () => {
+    expect(cloudPrLiveCadenceMs(id, 7, { state: "merged", mergeableState: "unknown" })).toBeNull();
+    expect(cloudPrLiveCadenceMs(id, 7, { state: "closed" })).toBeNull();
+    expect(cloudPrLiveCadenceMs(id, 7, { state: "draft", mergeableState: "unknown" })).toBe(1_000);
+  });
+
+  it("slows to once a minute while GitHub reports fewer than 1,000 points left", async () => {
+    f.invoke.mockResolvedValue({ pr, checks, rateLimit: { remaining: 900, resetAt: Date.now() + 600_000 } });
+    await readCloudPrDirect(id, "pr", 7);
+    expect(cloudPrLiveCadenceMs(id, 7, { state: "ready" })).toBe(60_000);
+  });
+
+  it("answers every surface from one GitHub query per interval, and starts afresh after a write", async () => {
+    f.invoke.mockResolvedValue({ pr, checks });
+    await readCloudPrDirect(id, "pr", 7);
+    await readCloudPrDirect(id, "checks", 7);
+    expect(f.invoke).toHaveBeenCalledOnce();
+    for (const listener of f.writeListeners) listener();
+    await readCloudPrDirect(id, "pr", 7);
+    expect(f.invoke).toHaveBeenCalledTimes(2);
   });
 });

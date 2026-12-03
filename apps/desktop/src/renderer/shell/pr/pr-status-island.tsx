@@ -275,6 +275,11 @@ registerPrWorkspaceCacheForget((workspaceId) => {
  *  bumps the refresh key and always refetches. Matches the Review store's
  *  full-poll cadence. */
 const ISLAND_FRESH_MS = PR_STATUS_FULL_POLL_MS;
+/** How long a control-plane PR read answers later island reads (its observation window). */
+const CLOUD_PR_SERVER_FRESH_MS = 30_000;
+/** A PR state transition the workspace row has not caught up with is reconciled once per this interval. */
+const RECONCILE_RETRY_MS = 60_000;
+const reconcileAttempts = new Map<string, number>();
 
 export function PrStatusIsland({
   workspace,
@@ -310,6 +315,9 @@ export function PrStatusIsland({
   // refresh generations can use the normal freshness check again.
   const [forceRefreshAt, setForceRefreshAt] = useState(0);
   const lastRequestAtRef = useRef(0);
+  // A forced round requested by the GitHub cadence lane reads only GitHub: Conductor schedules PR status apart from
+  // the workspace's Git state, which follows its own refresh signal.
+  const githubOnlyAtRef = useRef(0);
   // The dataKey active on the previous effect run. Hidden retained surfaces
   // clear it, so every false→true reveal is an activation even though their
   // semantic dataKey and component instance remain unchanged.
@@ -433,13 +441,15 @@ export function PrStatusIsland({
       rememberIslandData(dataKey, next);
       setLive({ key: dataKey, data: next });
     };
-    let remaining = nativeReads ? 2 : 1;
+    const githubOnly = forceRefreshAt !== 0 && githubOnlyAtRef.current === forceRefreshAt && prev?.refreshKey === refreshKey;
+    githubOnlyAtRef.current = 0;
+    let remaining = nativeReads && !githubOnly ? 2 : 1;
     const settle = (update: Partial<IslandData>) => {
       remaining -= 1;
       publish({ ...update, refreshing: remaining > 0, ...(remaining === 0 ? { at: Date.now() } : {}) });
     };
     publish({ refreshing: true });
-    if (nativeReads) void Promise.allSettled([
+    if (nativeReads && !githubOnly) void Promise.allSettled([
       statusForGeneration(workspace.id, refreshKey, workspace.path),
       changeCountsForGeneration(workspace.id, refreshKey),
     ]).then(([status, counts]) => settle({
@@ -448,20 +458,32 @@ export function PrStatusIsland({
     }));
     // A PR this Mac reads from GitHub itself costs the control plane nothing: its observation window is Conductor's
     // cadence rather than the control-plane window.
-    const live = local ? null : cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(prev?.pr ?? null)?.mergeableState);
-    void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion, live === null ? undefined : live / 2)).then(([p, c]) => {
+    // The window is chosen when the read settles, by the path that answered: a PR main declined keeps the
+    // control-plane window.
+    const freshMs = () => {
+      const live = cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(lastKnownData.get(dataKey)?.pr ?? null));
+      return live === null ? CLOUD_PR_SERVER_FRESH_MS : live / 2;
+    };
+    void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion, freshMs)).then(([p, c]) => {
       if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
       settle({
         ...(p.status === "fulfilled" ? { pr: p.value } : {}),
         ...(c.status === "fulfilled" ? { checks: c.value } : {}),
         githubLoaded: p.status === "fulfilled" && c.status === "fulfilled",
       });
+      const transition = `${dataKey}|${workspace.prState}|${p.status === "fulfilled" ? p.value.state : ""}`;
       if (
         p.status === "fulfilled" &&
-        (local || !reconciledCloudPrReads.has(p)) &&
+        (local || (!reconciledCloudPrReads.has(p) && (reconcileAttempts.get(transition) ?? 0) <= Date.now())) &&
         shouldReconcileWorkspacePrState(workspace.prState, p.value.state)
       ) {
-        if (!local) reconciledCloudPrReads.add(p);
+        if (!local) {
+          reconciledCloudPrReads.add(p);
+          // One reconciliation per observed transition a minute, however often the cadence lane reads it.
+          reconcileAttempts.delete(transition);
+          reconcileAttempts.set(transition, Date.now() + RECONCILE_RETRY_MS);
+          while (reconcileAttempts.size > 64) reconcileAttempts.delete(reconcileAttempts.keys().next().value!);
+        }
         // ghPrGet supplies detailed mergeability for this row; ghPrSync is the
         // durable/cross-device reconciliation path for an external draft,
         // ready, closed, or merged transition. It broadcasts only as a write
@@ -499,7 +521,7 @@ export function PrStatusIsland({
   // them; the gate reads the current batch on each event.
   useEffect(() => {
     if (!active || prNumber == null) return;
-    const requestExternalRefresh = (trigger: "interval" | "resume") => {
+    const requestExternalRefresh = (trigger: "interval" | "resume", githubOnly = false) => {
       if (document.visibilityState !== "visible") return;
       if (!documentIsForeground()) return;
       const batch = lastKnownData.get(dataKey);
@@ -513,10 +535,11 @@ export function PrStatusIsland({
       }
       const now = Date.now();
       const latestActivity = Math.max(batch?.at ?? 0, lastRequestAtRef.current);
-      const live = local ? null : cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(batch?.pr ?? null)?.mergeableState);
+      const live = local ? null : cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(batch?.pr ?? null));
       if (trigger === "interval" && live !== null ? now - latestActivity < live / 2 : !shouldRefreshPrStatusOnResume(latestActivity, now)) return;
       // Claim this boundary synchronously so visibilitychange + focus coalesce.
       lastRequestAtRef.current = now;
+      githubOnlyAtRef.current = githubOnly ? now : 0;
       setForceRefreshAt(now);
     };
     const timer = observing ? window.setInterval(
@@ -525,8 +548,8 @@ export function PrStatusIsland({
     ) : undefined;
     // A cloud PR this Mac reads itself also follows Conductor's cadence. Until it can (the catalog pin and connection
     // status arrive with reads), the lane only re-checks once a minute and the slow poll above stays in charge.
-    const liveMs = () => cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(lastKnownData.get(dataKey)?.pr ?? null)?.mergeableState);
-    const stopCadence = observing && !local ? pollAtCadence(() => { if (liveMs() !== null) requestExternalRefresh("interval"); },
+    const liveMs = () => cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(lastKnownData.get(dataKey)?.pr ?? null));
+    const stopCadence = observing && !local ? pollAtCadence(() => { if (liveMs() !== null) requestExternalRefresh("interval", true); },
       () => liveMs() ?? PR_STATUS_FULL_POLL_MS) : undefined;
     // Keep the return listener while this surface is selected. It advances
     // the force generation promptly even when its interval was disarmed.

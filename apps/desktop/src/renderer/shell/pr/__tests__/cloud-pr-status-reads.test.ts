@@ -10,6 +10,16 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
 afterEach(() => { expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); });
 
 describe("cloud PR observation cadence", () => {
+  it("chooses a read's window when it settles, by the path that answered", async () => {
+    const cache = new CloudPrStatusReads(), load = vi.fn(async () => success());
+    let answeredByServer = false;
+    load.mockImplementationOnce(async () => { answeredByServer = true; return success(); });
+    await cache.read("pat#42", load, 0, () => answeredByServer ? 30_000 : 2_500);
+    vi.setSystemTime(1_000_000 + 6_000);
+    await cache.read("pat#42", load, 0, () => answeredByServer ? 30_000 : 2_500);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
   it("answers later calls for the control-plane window by default, and for the given window for a Mac read", async () => {
     const cache = new CloudPrStatusReads(), load = vi.fn(async () => success());
     await cache.read("server#42", load);

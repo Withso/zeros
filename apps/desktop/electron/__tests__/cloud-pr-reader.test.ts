@@ -662,3 +662,14 @@ describe("review round 9", () => {
     expect(controlPlane.mock.calls.filter(([path]) => path.endsWith(workspaceId))).toHaveLength(1);
   });
 });
+
+describe("Conductor's quota gate (cadence review)", () => {
+  it("records a low budget even when the reply itself is declined", async () => {
+    const { reader, githubFetch } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ labels: { totalCount: 101, nodes: [] } },
+      { rateLimit: { cost: 1, remaining: 499, resetAt: new Date(1_000_000 + 600_000).toISOString() } }) }));
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(reader.read({ ...request, prNumber: 57 }))).toBe("GITHUB_RATE_LIMITED");
+    expect(githubFetch).toHaveBeenCalledOnce();
+  });
+});

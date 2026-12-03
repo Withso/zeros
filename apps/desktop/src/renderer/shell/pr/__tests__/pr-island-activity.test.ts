@@ -48,7 +48,7 @@ beforeEach(() => {
 afterEach(() => { unmount(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.unstubAllGlobals(); });
 function mount(path = "/personal/project", id = "personal-workspace", rawKind = "ready", cache = new Map(),
   options: { refreshKey?: number; forceRefreshAt?: number; failed?: boolean; reads?: ReturnType<typeof vi.fn>[];
-    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string; liveMs?: number } = {}) {
+    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string; liveMs?: number; githubOnlyAt?: number } = {}) {
   const reads = options.reads ?? [vi.fn(async () => null), vi.fn(async () => null),
     vi.fn(async () => { if (options.failed) throw new Error("unavailable"); return { number: 42, state: "ready" }; }), vi.fn(async () => null)];
   const setLive = vi.fn();
@@ -60,7 +60,8 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
     useCloudGithubPrScope: () => cloudScope, cloudGithubPrScope: () => cloudScope,
     workspace: { id, path, repoRoot: path, prState: options.prState ?? "ready", repoSlug: "repo", prNumber: 42 },
     active: true, localDesktop: true, prNumber: 42, dataKey: `${id}#42`, refreshKey: options.refreshKey ?? 1, forceRefreshAt: options.forceRefreshAt ?? 0,
-    activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, lastKnownData: cache,
+    activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, githubOnlyAtRef: { current: options.githubOnlyAt ?? 0 }, lastKnownData: cache,
+    reconcileAttempts: new Map(), CLOUD_PR_SERVER_FRESH_MS: 30_000, RECONCILE_RETRY_MS: 60_000,
     statusForGeneration: reads[0], changeCountsForGeneration: reads[1], ghPrGet: reads[2], ghPrChecks: reads[3],
     ghPrSync: options.sync ?? vi.fn(async () => null), notifyWorkspacesChanged: vi.fn(), setLive, setForceRefreshAt: vi.fn(),
     checkingRetryRef: { current: { key: "", tries: 0 } }, stabilityKey: id, rawKind,
@@ -186,6 +187,19 @@ describe("Local PR island activity", () => {
     focused = false;
     await vi.advanceTimersByTimeAsync(30_000);
     expect(setForceRefreshAt).toHaveBeenCalledTimes(2);
+  });
+  it("reads only GitHub on a cadence tick, not the VM's Git state", async () => {
+    const id = "cloud://organization/github-only", cache = new Map();
+    const first = mount(id, id, "ready", cache);
+    await vi.advanceTimersByTimeAsync(0); unmount();
+    first.reads.forEach(read => read.mockClear());
+    const at = Date.now() + 1;
+    vi.setSystemTime(at + 31_000);
+    mount(id, id, "ready", cache, { reads: first.reads, forceRefreshAt: at, githubOnlyAt: at, liveMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(first.reads[0]).not.toHaveBeenCalled();
+    expect(first.reads[1]).not.toHaveBeenCalled();
+    expect(first.reads[2]).toHaveBeenCalledOnce();
   });
   it("keeps the slow poll for a cloud PR read through the control plane", async () => {
     const id = "cloud://organization/server";

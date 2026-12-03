@@ -198,6 +198,13 @@ function clickedRevision(revision: unknown, params: Record<string, unknown>): Pa
   return { headSha: heads[0] as string, ...(bases.length ? { baseSha: bases[0] as string } : {}) };
 }
 
+/** Listeners told when a PR write was sent, so a Mac read from before it is not reused. */
+const writeListeners = new Set<() => void>();
+export function onCloudGithubPrWrite(listener: () => void): () => void {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
 /** The last confirmed authority for a workspace id, resolved the same way as its requests. */
 export function cloudGithubPrAuthorityFor(workspaceId: unknown, op = "gh.repoAccess"): CloudGithubPrAuthority | undefined {
   let scope: CloudGithubPrRoute | null;
@@ -359,6 +366,7 @@ export function requestCloudGithubPr(
       );
     })
     .then(async (response) => {
+      if (write) for (const listener of writeListeners) listener();
       if (write && (!current() || response.authorityCurrent === false)) {
         // Preserve the successful receipt without publishing its snapshot into a different GitHub authority.
         if (current()) {

@@ -419,7 +419,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     current();
     // A Mac credential known to be another GitHub account than the cloud connection's is not used at all.
     if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
-    if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
+    if (now() < Math.max(blocked.get(identity(held)) ?? 0, blocked.get(request.githubUserId) ?? 0)) throw failure.limited();
     let response = await query(held, request);
     current();
     if (response.status === 401) {
@@ -459,6 +459,15 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       block(identity(held), reset !== null && reset > now() ? Math.min(reset, now() + 3_600_000) : now() + 60_000);
       throw failure.limited();
     }
+    // Conductor's gate, recorded before anything can decline the reply: with under 500 points left, no PR status
+    // polls until GitHub's window resets. Charged to the verified viewer (whose quota it is) and to this credential.
+    const rate = record(record(body.data)?.rateLimit), remaining = rate?.remaining, resetAt = time(rate?.resetAt);
+    if (typeof remaining === "number" && remaining < RATE_LIMIT_FLOOR) {
+      const until = Math.min(resetAt !== null && resetAt > now() ? resetAt : now() + 60_000, now() + 3_600_000);
+      const viewer = record(record(body.data)?.viewer)?.databaseId;
+      block(identity(held), until);
+      if (typeof viewer === "number") block(String(viewer), until);
+    }
     // An error on a requirement source leaves only the unreported required checks unknown; any other field is missing.
     const failedRequired = new Set<string>();
     for (const error of errors) {
@@ -468,12 +477,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       failedRequired.add(source[source.length - 1]!);
     }
     if (!body.data || !sameIdentity(body.data, request, held)) throw failure.fallback();
-    const status = projectCloudPrStatus(body.data, failedRequired);
-    // Conductor's gate: with under 500 points left, no PR status polls until GitHub's window resets.
-    const { remaining, resetAt } = status.rateLimit;
-    if (remaining !== null && remaining < RATE_LIMIT_FLOOR)
-      block(identity(held), Math.min(resetAt !== null && resetAt > now() ? resetAt : now() + 60_000, now() + 3_600_000));
-    return status;
+    return projectCloudPrStatus(body.data, failedRequired);
   };
   return {
     async read(value: unknown): Promise<CloudPrStatus> {

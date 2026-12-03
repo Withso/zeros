@@ -436,7 +436,8 @@ async function refreshStatusOnly(
 ): Promise<void> {
   if (key !== reviewCacheKey(provider, target.workspaceId, Number(target.reviewRef))) return;
   const e = entryFor(key);
-  if (e.inflightChecks || e.inflightFull) return;
+  // A full refresh waiting on commits or the timeline does not hold the header: the status lane still runs.
+  if (e.inflightChecks) return;
   const generation = e.generation;
   e.inflightChecks = (async () => {
     try {
@@ -680,13 +681,12 @@ export function useReviewLiveData(args: {
   // Live lane: a cloud PR this Mac reads from GitHub itself follows Conductor's cadence for its row and checks,
   // and replaces the checks-only lane.
   const liveCadence = useCallback(
-    () => active ? cloudPrLiveCadenceMs(target.workspaceId, Number(target.reviewRef), entryFor(key).snap.pr?.mergeableState) : null,
+    () => active ? cloudPrLiveCadenceMs(target.workspaceId, Number(target.reviewRef), entryFor(key).snap.pr) : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
     [active, key],
   );
   // Decided per render (the catalog pin and connection status arrive with reads); focus is the cadence's own gate.
-  const live = active && provider.family === "github" && isCloudWorkspace(target.workspaceId) &&
-    canReadCloudPrDirect(target.workspaceId, Number(target.reviewRef));
+  const live = active && provider.family === "github" && canReadCloudPrDirect(target.workspaceId, Number(target.reviewRef));
   useEffect(() => {
     if (!live) return;
     return pollAtCadence(() => { void refreshStatusOnly(provider, target, key); }, liveCadence);
