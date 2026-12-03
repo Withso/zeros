@@ -42,7 +42,8 @@ struct AppDependencies {
     static func configured() -> Self {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-scripted-sign-in") {
-            return Self(native: .scripted(), cache: GRDBChatCache.inMemory())
+            let disabled = ProcessInfo.processInfo.arguments.contains("-scripted-client-disabled")
+            return Self(native: .scripted(clientDisabled: disabled), cache: GRDBChatCache.inMemory())
         }
         if ProcessInfo.processInfo.arguments.contains("-fixture-account") { return .fixture() }
         #endif

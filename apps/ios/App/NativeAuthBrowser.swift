@@ -28,9 +28,9 @@ final class NativeAuthBrowser {
                     Task { @MainActor in
                         guard self.attempt == id else { return }
                         if let callback { self.finish(.success(callback)) }
-                        else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
-                            self.finish(.failure(CancellationError()))
-                        } else { self.finish(.failure(AuthFailure.unavailable)) }
+                        else if let error = error as? ASWebAuthenticationSessionError {
+                            self.finish(.failure(error.code == .canceledLogin ? CancellationError() : AuthFailure.unavailable))
+                        } else { self.finish(.failure(AuthFailure.missingCallback)) }
                     }
                 }
                 presenter = Presenter(window)
@@ -42,7 +42,7 @@ final class NativeAuthBrowser {
                 timer = Task {
                     do { try await Task.sleep(for: .seconds(600)) } catch { return }
                     guard attempt == id else { return }
-                    finish(.failure(AuthFailure.timeout))
+                    finish(.failure(AuthFailure.missingCallback))
                 }
             }
         } onCancel: {

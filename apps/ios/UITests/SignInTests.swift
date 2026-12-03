@@ -8,7 +8,7 @@ final class SignInTests: XCTestCase {
         XCTAssertFalse(app.buttons["Sign in"].exists)
     }
 
-    @MainActor func testCancelledLoginReturnsQuietlyAndSignOutClearsBoundIdentity() throws {
+    @MainActor func testSignInOutcomesAndSignOutClearsBoundIdentity() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-scripted-sign-in"]
         app.launch()
@@ -17,6 +17,15 @@ final class SignInTests: XCTestCase {
         signIn.tap()
         XCTAssertTrue(signIn.exists)
         XCTAssertFalse(app.staticTexts["Couldn’t sign in. Try again."].exists)
+        let unavailable = app.staticTexts["Sign-in isn't available yet"]
+        let denied = app.staticTexts["Sign-in was cancelled or refused"]
+        XCTAssertFalse(unavailable.exists)
+        XCTAssertFalse(denied.exists)
+        signIn.tap()
+        XCTAssertTrue(denied.waitForExistence(timeout: 5))
+        signIn.tap()
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
+        XCTAssertFalse(denied.exists)
         signIn.tap()
         let bound = app.staticTexts["fixture@example.invalid"]
         XCTAssertTrue(bound.waitForExistence(timeout: 10))
@@ -26,5 +35,17 @@ final class SignInTests: XCTestCase {
         XCTAssertTrue(signIn.waitForExistence(timeout: 5))
         XCTAssertFalse(bound.exists)
         try app.performAccessibilityAudit()
+    }
+
+    @MainActor func testDisabledServerAfterExchangeDoesNotOfferRetry() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-scripted-sign-in", "-scripted-client-disabled"]
+        app.launch()
+        let signIn = app.buttons["Sign in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        signIn.tap()
+        XCTAssertTrue(app.staticTexts["Sign-in isn't available yet"].waitForExistence(timeout: 5))
+        XCTAssertFalse(signIn.exists)
+        XCTAssertFalse(app.staticTexts["fixture@example.invalid"].exists)
     }
 }

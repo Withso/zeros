@@ -55,17 +55,20 @@ struct AuthorizationAttempt {
         var params = URLComponents()
         params.percentEncodedQuery = fragment
         let items = params.queryItems ?? []
-        let states = items.filter { $0.name == "state" }, codes = items.filter { $0.name == "code" }
-        guard !items.contains(where: { $0.name == "error" }), states.count == 1, codes.count == 1,
+        let states = items.filter { $0.name == "state" }
+        guard states.count == 1,
               let received = states.first?.value, received.utf8.count == state.utf8.count,
-              zip(state.utf8, received.utf8).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0,
+              zip(state.utf8, received.utf8).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0 else { throw AuthFailure.callback }
+        let codes = items.filter { $0.name == "code" }, errors = items.filter { $0.name == "error" }
+        if codes.isEmpty, errors.count == 1, errors[0].value == "provider_error" { throw AuthFailure.providerDenied }
+        guard errors.isEmpty, codes.count == 1,
               let code = codes.first?.value, !code.isEmpty, code.utf8.count <= 8192 else { throw AuthFailure.callback }
         return code
     }
 }
 
 public enum AuthFailure: Error, Equatable {
-    case callback, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
+    case callback, providerDenied, missingCallback, clientDisabled, timeout, unavailable, invalidGrant, binding, signedOut, busy, storage
 }
 
 struct TokenReply: Decodable {
@@ -96,12 +99,17 @@ struct TokenReply: Decodable {
 struct AuthHTTPError: Error {
     let status: Int
     let code: String?
+    let clientDisabled: Bool
     let retryAfter: TimeInterval?
+    var isTransient: Bool { status == 408 || status == 429 || (500..<600).contains(status) }
 
     init(_ response: HTTPURLResponse, data: Data) {
         status = response.statusCode
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        code = (body?["error"] as? [String: Any])?["code"] as? String ?? body?["error"] as? String
+        let detail = body?["error"] as? [String: Any]
+        code = detail?["code"] as? String ?? body?["error"] as? String
+        clientDisabled = status == 401 && code == "unauthorized"
+            && (detail?["message"] as? String)?.contains("[AUTH_CLIENT_ID_REJECTED]") == true
         let raw = response.value(forHTTPHeaderField: "Retry-After")
         if let raw, let seconds = TimeInterval(raw), seconds >= 0, seconds.isFinite {
             retryAfter = seconds
@@ -227,7 +235,7 @@ struct NativeAuthWire: Sendable {
             } catch {
                 try Task.checkCancellation()
                 let http = error as? AuthHTTPError
-                guard attempt < limit, http.map({ [408, 429].contains($0.status) || (500..<600).contains($0.status) }) ?? (error is URLError),
+                guard attempt < limit, http?.isTransient ?? (error is URLError),
                       (error as? URLError)?.code != .cancelled else { throw AuthFailure.unavailable }
                 let delay = http?.retryAfter ?? Double(attempt)
                 // Do not truncate a long Retry-After and retry earlier than the provider allows.
@@ -239,7 +247,9 @@ struct NativeAuthWire: Sendable {
     }
 
     func me(_ reply: TokenReply, expected: String?) async throws -> CloudMeResponse {
-        let data = try await request(config.api.appending(path: "v1/me"), bearer: reply.access_token)
+        let data: Data
+        do { data = try await request(config.api.appending(path: "v1/me"), bearer: reply.access_token) }
+        catch let error as AuthHTTPError where error.clientDisabled { throw AuthFailure.clientDisabled }
         let me = try JSONDecoder().decode(CloudMeResponse.self, from: data)
         // The Zeros account UUID is not the WorkOS subject.
         guard !me.user.id.isEmpty, expected == nil || me.user.id == expected,
