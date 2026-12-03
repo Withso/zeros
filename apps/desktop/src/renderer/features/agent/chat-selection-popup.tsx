@@ -14,6 +14,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/renderer/shared/ui/pri
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { AttachmentValidation } from "./agent-attachments";
+import { CHAT_SCROLL_NAVIGATION_EVENT } from "./chat-scroll-navigation";
 import {
   CHAT_REPLY_SOURCE,
   CHAT_SELECTION_SOURCE,
@@ -164,15 +165,27 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
   useEffect(() => {
     if (!active || !root) return;
     let frame = 0;
+    let anchorSettleFrame = 0;
+    let settlingAnchor: { node: Node; offset: number } | null = null;
     let pointerDown = false;
     let materializeSelection = false;
+    const cancelAnchorSettle = () => {
+      if (anchorSettleFrame) cancelAnimationFrame(anchorSettleFrame);
+      anchorSettleFrame = 0;
+      settlingAnchor = null;
+    };
     const read = () => {
       frame = 0;
       if (pointerDown || latest.current.reply) return;
+      const currentSelection = root.ownerDocument.getSelection();
+      if (settlingAnchor && (currentSelection?.anchorNode !== settlingAnchor.node || currentSelection?.anchorOffset !== settlingAnchor.offset)) {
+        cancelAnchorSettle();
+      }
       let next = readChatSelection(root);
       if (materializeSelection && next) {
         const deferred = deferredTurnsIntersectingRange(root, next.range);
         if (deferred.length) {
+          cancelAnchorSettle();
           const selection = root.ownerDocument.getSelection();
           const anchorNode = selection?.anchorNode ?? null;
           const anchorOffset = selection?.anchorOffset ?? 0;
@@ -186,7 +199,6 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
           const visibleAnchorTop = anchorRect && anchorRect.bottom >= rootRect.top && anchorRect.top <= rootRect.bottom
             ? anchorRect.top
             : null;
-          const scrollTop = root.scrollTop;
           flushSync(() => {
             for (const turn of deferred) {
               turn.dispatchEvent(new Event(TRANSCRIPT_SELECTION_REVEAL_EVENT));
@@ -201,9 +213,41 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
               selection.extend(focusNode, focusOffset);
             }
           }
-          if (visibleAnchorTop !== null && anchorElement?.isConnected) {
-            const delta = anchorElement.getBoundingClientRect().top - visibleAnchorTop;
-            if (Math.abs(delta) > 0.5) root.scrollTop = scrollTop + delta;
+          if (visibleAnchorTop !== null && anchorElement?.isConnected && anchorNode) {
+            const restoreAnchor = () => {
+              const delta = anchorElement.getBoundingClientRect().top - visibleAnchorTop;
+              if (Math.abs(delta) <= 0.5) return false;
+              root.scrollTop += delta;
+              return true;
+            };
+            restoreAnchor();
+            settlingAnchor = { node: anchorNode, offset: anchorOffset };
+            let previousSizes = deferred.map((turn) => turn.isConnected ? turn.getBoundingClientRect().height : 0);
+            let frames = 0;
+            let stableFrames = 0;
+            const settleAnchor = () => {
+              anchorSettleFrame = 0;
+              const currentSelection = root.ownerDocument.getSelection();
+              if (
+                pointerDown || !root.isConnected || !anchorElement.isConnected ||
+                currentSelection?.anchorNode !== anchorNode || currentSelection?.anchorOffset !== anchorOffset
+              ) {
+                cancelAnchorSettle();
+                return;
+              }
+              const sizes = deferred.map((turn) => turn.isConnected ? turn.getBoundingClientRect().height : 0);
+              const resized = sizes.some((size, index) => Math.abs(size - previousSizes[index]) > 0.5);
+              previousSizes = sizes;
+              const moved = restoreAnchor();
+              frames += 1;
+              stableFrames = resized || moved ? 0 : stableFrames + 1;
+              if (frames >= 12 || (frames >= 2 && stableFrames >= 2)) {
+                settlingAnchor = null;
+                return;
+              }
+              anchorSettleFrame = requestAnimationFrame(settleAnchor);
+            };
+            anchorSettleFrame = requestAnimationFrame(settleAnchor);
           }
           next = readChatSelection(root);
         }
@@ -219,6 +263,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     readSoon.current = schedule;
     const down = (event: PointerEvent) => {
       if (event.button !== 0) return;
+      cancelAnchorSettle();
       pointerDown = true;
       setSelection(null);
       setDismissed(null);
@@ -231,17 +276,30 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     const up = () => finishPointer(true);
     const selectionChanged = () => schedule(true);
     const cancelled = () => finishPointer(false);
+    const cancelForNavigation = () => cancelAnchorSettle();
+    const cancelForKeyNavigation = (event: KeyboardEvent) => {
+      if (["ArrowDown", "ArrowUp", "End", "Home", "PageDown", "PageUp", " "].includes(event.key)) cancelAnchorSettle();
+    };
     const doc = root.ownerDocument;
     doc.addEventListener("selectionchange", selectionChanged);
     root.addEventListener("pointerdown", down, true);
+    root.addEventListener(CHAT_SCROLL_NAVIGATION_EVENT, cancelForNavigation);
+    root.addEventListener("wheel", cancelForNavigation, { passive: true });
+    root.addEventListener("touchstart", cancelForNavigation, { passive: true });
+    root.addEventListener("keydown", cancelForKeyNavigation);
     doc.addEventListener("pointerup", up, true);
     doc.addEventListener("pointercancel", cancelled, true);
     schedule();
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      cancelAnchorSettle();
       readSoon.current = () => {};
       doc.removeEventListener("selectionchange", selectionChanged);
       root.removeEventListener("pointerdown", down, true);
+      root.removeEventListener(CHAT_SCROLL_NAVIGATION_EVENT, cancelForNavigation);
+      root.removeEventListener("wheel", cancelForNavigation);
+      root.removeEventListener("touchstart", cancelForNavigation);
+      root.removeEventListener("keydown", cancelForKeyNavigation);
       doc.removeEventListener("pointerup", up, true);
       doc.removeEventListener("pointercancel", cancelled, true);
     };
