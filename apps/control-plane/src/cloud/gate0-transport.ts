@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CloudV2Compute } from "./boat.js";
 import { CLOUD_V2_WORKER_PORT } from "./contract.js";
+import { CloudV2AgentSchema } from "./agent-providers.js";
 import { Gate0Failure } from "./gate0.js";
 import type { CloudV2WorkerSigner } from "./worker-auth.js";
 
 export type Gate0TransportWorkspace = { id: string; boatSandboxId?: string | null | undefined };
 
 const TimingSchema = z.object({
-  agent: z.enum(["codex", "claude", "cursor"]), chat: z.string().regex(/^[A-Za-z0-9_-]{1,8}$/),
+  agent: CloudV2AgentSchema, chat: z.string().regex(/^[A-Za-z0-9_-]{1,8}$/),
   phase: z.enum(["open", "turn"]), elapsedMs: z.number().int().nonnegative(),
   stage: z.enum(["open_received", "turn_received", "process_ready", "driver_ready", "turn_sent", "first_provider_event", "turn_done"]),
 }).strict();

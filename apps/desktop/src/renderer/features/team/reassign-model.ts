@@ -1,7 +1,8 @@
+import { AGENT_PROVIDERS, CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import type { ReassignCandidate } from "../../platform/team-sharing";
 
 /** Team sharing 3B: the Reassign dialog's words and choices, kept apart from its view so each state is tested. */
-const AGENTS = [["claude", "Claude"], ["codex", "Codex"], ["cursor", "Cursor"]] as const;
+const AGENTS = CLOUD_AGENT_PROVIDER_IDS.map((id) => [id, AGENT_PROVIDERS[id].name] as const);
 const REASONS = { on_hold: "On hold", account_inactive: "Account inactive", repository_access_required: "No repository access" } as const;
 
 export interface ReassignRow { userId: string; name: string; eligible: boolean; hint: string | null }

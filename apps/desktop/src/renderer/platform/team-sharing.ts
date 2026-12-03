@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cloudAgentProviderRecord } from "@zeros/protocol/agent-providers";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { cloudV2Document, CloudV2WorkspaceSchema, workspaceTitleFeatures } from "./cloud-v2";
@@ -54,7 +55,7 @@ export async function listCloudWorkspaceFollowers(target: CloudWorkspaceTarget):
 
 /** Agent login availability is presentation-only and never determines Creator eligibility. */
 const revision = z.string().regex(/^[1-9][0-9]{0,18}$/);
-const agentLogins = z.object({ claude: z.literal(true).optional(), codex: z.literal(true).optional(), cursor: z.literal(true).optional() }).strict();
+const agentLogins = cloudAgentProviderRecord(z.literal(true));
 export const ReassignCandidateSchema = z.union([
   z.object({ userId: uuid, eligible: z.literal(true), agentLogins: agentLogins.optional() }).strict(),
   z.object({ userId: uuid, eligible: z.literal(false), reason: z.enum(["on_hold", "account_inactive", "repository_access_required"]) }).strict(),

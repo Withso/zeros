@@ -391,7 +391,7 @@ describe("worker bridge routing through a fake relay", () => {
   });
   it("sends hello and the normal ENGINE_READY handshake without a VM path", async () => {
     const { relay } = await setup();
-    expect(relay.frames[0]).toMatchObject({ t: "hello", capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex", "claude", "cursor"] } });
+    expect(relay.frames[0]).toMatchObject({ t: "hello", capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude", "codex", "cursor"] } });
     expect(relay.bridge("ENGINE_READY").map((item) => item.clientId)).toEqual([CLIENT_A, CLIENT_B]);
     expect(relay.bridge("ENGINE_READY")[0].frame).toMatchObject({ source: "engine", root: "", protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL });
     await relay.request(CLIENT_A, browserFrame("CONNECTED", { protocolVersion: PROTOCOL_VERSION + 1, capabilities: [] }));

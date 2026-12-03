@@ -2,13 +2,14 @@
 // registry only names and draws them; its own CLI logins say nothing about the cloud. A created workspace lists its own
 // agents from its worker (workspace-agent-registry.ts); before it exists, the organization's logins are the truth.
 import { useMemo } from "react";
+import { AGENT_PROVIDERS, CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "../../features/settings/cloud-provider-connection";
 import { settingsOwnerKey } from "../../features/settings/settings-scope";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 
 /** The agents a cloud workspace runs, in the order the menu groups them. */
-const CLOUD_AGENTS = [["claude", "Claude"], ["codex", "Codex"], ["cursor", "Cursor"]] as const;
+const CLOUD_AGENTS = CLOUD_AGENT_PROVIDER_IDS.map((id) => [id, AGENT_PROVIDERS[id].name] as const);
 type Connection = { provider: string; connected: boolean };
 
 /** Null while the organization's logins are unknown. */

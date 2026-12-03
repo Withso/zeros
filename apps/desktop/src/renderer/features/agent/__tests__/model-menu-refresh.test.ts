@@ -39,7 +39,7 @@ describe("cloud model menu revalidation", () => {
       : { modelsAccountScoped: true, models: [{ value: "claude-haiku-5-5", label: "Haiku" }] } };
     const run = vm.runInNewContext(ts.transpileModule(`(${callback})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
       ...catalog, initialize, value: { agentId: "claude" }, isEnabled: () => true, isSelectableAgent: () => true,
-      registry: [{ id: "codex" }, { id: "claude" }], hasSavedDefault: false, FAMILY_ORDER: { claude: 0, codex: 1, cursor: 2 },
+      registry: [{ id: "codex" }, { id: "claude" }], hasSavedDefault: false, familyOrder: (family: string) => ["claude", "codex", "cursor"].indexOf(family),
     }) as () => Array<{ agent: { id: string }; models: Array<{ value: string; selectable?: boolean }> }>;
     const sol = run().find(group => group.agent.id === "codex")?.models.find(model => model.value === "gpt-6.1-sol");
     // Cloud lists only what the paying login shares; Local keeps the curated row.

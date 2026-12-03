@@ -1,3 +1,4 @@
+import { isAgentProviderId } from "@zeros/protocol/agent-providers";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState } from "../team/team-store";
 import { settingsOwnerKey, writeScopedSettingsSelection } from "./settings-scope";
 
@@ -33,12 +34,11 @@ export function subscribeUserSettingsSection(
 }
 
 const PROVIDER_TAB_EVENT = "zeros:provider-settings-requested";
-const PROVIDER_IDS = new Set(["claude", "codex", "cursor"]);
 
 /** Publish both nested selections before changing the app route. Retained and
  * cold Settings surfaces see the same provider on their first visible paint. */
 export function requestProviderSettings(provider: string): void {
-  if (!PROVIDER_IDS.has(provider)) return;
+  if (!isAgentProviderId(provider)) return;
   const owner = activeSettingsOwner();
   writeScopedSettingsSelection(owner, "provider", provider);
   if (typeof window !== "undefined")
@@ -54,7 +54,7 @@ export function subscribeProviderSettingsTab(
   if (typeof window === "undefined") return () => {};
   const onRequest = (event: Event) => {
     const detail = (event as CustomEvent<unknown>).detail;
-    if (detail && typeof detail === "object" && "owner" in detail && detail.owner === owner && "provider" in detail && typeof detail.provider === "string" && PROVIDER_IDS.has(detail.provider))
+    if (detail && typeof detail === "object" && "owner" in detail && detail.owner === owner && "provider" in detail && isAgentProviderId(detail.provider))
       listener(detail.provider);
   };
   window.addEventListener(PROVIDER_TAB_EVENT, onRequest);

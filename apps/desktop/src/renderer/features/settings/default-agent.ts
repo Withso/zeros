@@ -1,6 +1,7 @@
 // Keep these exports outside the Settings component module so Vite Fast Refresh does not reload it.
 
 import { useCallback, useEffect, useState } from "react";
+import { AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 
 import { getSetting, setSetting } from "../../platform/settings";
 import { isRunnableAgent, isSelectableAgent } from "../agent/agent-runnable";
@@ -23,7 +24,7 @@ function pickByPreference<T extends BridgeRegistryAgent>(
 ): T | null {
   const starred = findStarredAgent(candidates, starredId);
   if (starred) return starred;
-  for (const family of ["claude", "codex", "cursor"] as const) {
+  for (const family of AGENT_PROVIDER_IDS) {
     const preferred = candidates.find(
       (agent) => agentFamily(agent.id) === family,
     );

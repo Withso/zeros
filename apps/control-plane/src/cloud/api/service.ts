@@ -6,6 +6,7 @@ import type { CloudV2RouteDeps } from "../routes.js";
 import type { CloudV2Store, CloudV2Workspace } from "../store.js";
 import type { CloudApiPrompt } from "../prompt-outbox.js";
 import { CloudV2PromptIdSchema } from "../prompt-contract.js";
+import { CloudV2AgentSchema } from "../agent-providers.js";
 import { createCloudWorkspaceOperations } from "../workspace-create.js";
 import type { ApiChatRow } from "./reads.js";
 import { readApiRepositories } from "./repositories.js";
@@ -202,7 +203,7 @@ export class CloudApiService {
     const { saved, workspace } = await this.session(credential, id);
     const input = apiInput(ApiMessageSendSchema, raw);
     this.requirePrompts();
-    const agent = z.enum(["codex", "claude", "cursor"]).safeParse(saved.row.agentId);
+    const agent = CloudV2AgentSchema.safeParse(saved.row.agentId);
     if (!agent.success) throw new HttpError(409, "session_unavailable", "This session has no supported agent");
     await this.authorizePrompt(credential, workspace.id);
     const createdBySessionId = await this.deps.store.api.attribution(credential, sourceSessionId);

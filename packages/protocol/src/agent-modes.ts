@@ -1,7 +1,8 @@
 import type { SessionModeState } from "./agent-events";
+import type { CloudAgentProviderId } from "./agent-providers";
 
 export type CloudPermissionMode = "plan" | "bypass";
-export type CloudInteractionAgent = "claude" | "codex" | "cursor";
+export type CloudInteractionAgent = CloudAgentProviderId;
 
 export function claudeRequiresExplicitApproval(options: { matchedAskRule?: unknown; defaultToNo?: boolean; suppressAlwaysAllowRule?: boolean }): boolean {
   return options.matchedAskRule != null || options.defaultToNo === true || options.suppressAlwaysAllowRule === true;

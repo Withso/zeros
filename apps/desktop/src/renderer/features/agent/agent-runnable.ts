@@ -12,6 +12,7 @@
 // An unavailable probe still permits admission to report the actual runtime
 // problem. Auth-free adapters only require installation.
 
+import { isAgentProviderId } from "@zeros/protocol/agent-providers";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 
 export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
@@ -37,7 +38,7 @@ export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
  * An unavailable runtime probe may still be admitted for an existing chat, but
  * cannot make an unconfirmed provider selectable in a new chat. */
 export function isSelectableAgent(agent: BridgeRegistryAgent): boolean {
-  return ["claude", "codex", "cursor"].includes(agent.id)
+  return isAgentProviderId(agent.id)
     ? agent.authenticated === true
     : isRunnableAgent(agent);
 }

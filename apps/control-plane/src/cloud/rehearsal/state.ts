@@ -4,6 +4,7 @@ import { chmod, mkdir, open, readFile, rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { CloudV2AgentSchema } from "../agent-providers.js";
 import { RehearsalFailure, type OwnerKind, type RehearsalState } from "./contract.js";
 import { runPrefix } from "./guard.js";
 
@@ -22,7 +23,7 @@ const Created = z.object({
   installScript: z.boolean().optional(),
   staffGrant: z.object({ userId: Uuid, email: z.string().email(), organizationId: Uuid,
     previousRole: z.enum(["platform_owner", "developer", "support_admin"]).nullable(), madeOrganization: z.boolean().optional() }).strict().optional(),
-  agentLogins: z.array(z.object({ organizationId: Uuid, provider: z.enum(["claude", "codex", "cursor"]), credentialId: Uuid }).strict()).max(8).optional(),
+  agentLogins: z.array(z.object({ organizationId: Uuid, provider: CloudV2AgentSchema, credentialId: Uuid }).strict()).max(8).optional(),
   isolationOrg: z.object({ organizationId: Uuid, projects: z.array(Uuid).max(8), workspaces: z.array(Uuid).max(8),
     environments: z.array(z.object({ repository: z.string(), repositoryId: z.string() }).strict()).max(4), signIn: z.boolean(),
     pro: z.object({ before: Grant.nullable(), operations: z.array(Uuid).max(16) }).strict().optional() }).strict().optional(),
