@@ -115,6 +115,9 @@ export function githubEnvironment(socketPath: string, askpassPath: string): Node
 
 /** Same-user VM broker. The socket is private to the worker's Unix account;
  * agents and terminals intentionally share that workspace trust domain. */
+/** A PR `gh pr create` printed, and the execution context it ran in. */
+export type GithubPullRequestReport = { url: string; contextId?: string };
+const PULL_REQUEST = /^https:\/\/github\.com\/[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
 export class GithubBroker {
   private server?: Server;
   private starting?: Promise<void>;
@@ -123,7 +126,7 @@ export class GithubBroker {
   private ownedSocket?: Stats;
   private ownedDirectory?: Stats;
   private readonly sockets = new Set<Socket>();
-  constructor(readonly socketPath: string, private readonly token: (purpose: "git" | "gh", failedTokenSha256?: string, contextId?: string, repository?: string) => Promise<GithubToken>, private readonly changed: () => void = () => {}) {}
+  constructor(readonly socketPath: string, private readonly token: (purpose: "git" | "gh", failedTokenSha256?: string, contextId?: string, repository?: string) => Promise<GithubToken>, private readonly changed: (created?: GithubPullRequestReport) => void = () => {}) {}
   start(): Promise<void> {
     if (this.disposed) return Promise.reject(new Error("The GitHub broker is disposed."));
     if (this.server) return Promise.resolve();
@@ -193,9 +196,14 @@ export class GithubBroker {
       const reply = async () => {
         const request: unknown = JSON.parse(buffer.trim());
         if (!request || typeof request !== "object" || !("kind" in request)) throw unavailable();
-        if (request.kind === "changed") { this.changed(); return { ok: true }; }
         // The helper's execution context (team sharing); an invalid one names none, and the worker decides what none may have.
         const contextId = "contextId" in request && typeof request.contextId === "string" && CONTEXT_ID.test(request.contextId) ? request.contextId : undefined;
+        if (request.kind === "changed") {
+          // Any process on this VM can say this: the control plane treats the URL as untrusted and uses only its number.
+          const url = "pullRequest" in request && typeof request.pullRequest === "string" && PULL_REQUEST.test(request.pullRequest) ? request.pullRequest : undefined;
+          this.changed(url ? { url, ...(contextId ? { contextId } : {}) } : undefined);
+          return { ok: true };
+        }
         // The repository Git named (credential.useHttpPath), for a workspace of several.
         const repository = "repository" in request && typeof request.repository === "string" && REPOSITORY.test(request.repository) ? request.repository : undefined;
         // Legacy callers keep their exact arguments; a context and a repository are passed only when named.

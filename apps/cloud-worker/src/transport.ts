@@ -38,6 +38,8 @@ export interface Transport {
   /** Pending local commands fence runtime replacement until they settle. */
   readonly localCommandsPending?: number;
   reportGithubCheckout?: ReportGithubCheckout;
+  /** The agent's `gh pr create` printed this PR; the control plane runs its own lookup (an older one answers 404). */
+  reportGithubPullRequest?(value: { url: string; repository?: string; contextId?: string }): Promise<void>;
   reportCheckoutFailure?: () => Promise<void>;
   reportEnvironment?: (report: CloudEnvironmentReport, signal?: AbortSignal) => Promise<void>;
   environmentUpdates?: (known: readonly string[], waitMs: number, signal: AbortSignal) => Promise<EnvironmentReloadReply["updates"]>;

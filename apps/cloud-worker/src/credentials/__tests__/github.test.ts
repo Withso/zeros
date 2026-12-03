@@ -303,3 +303,53 @@ it("provides askpass only to HTTPS GitHub and keeps other credentials out of gh"
   });
   expect(code).toBe(0); expect(changes).toBe(1);
 });
+
+it.each([
+  [["pr", "create", "--fill"], 0, "https://github.com/o/r/pull/7"],
+  [["-R", "o/r", "pr", "new"], 0, "https://github.com/o/r/pull/7"],
+  [["--repo=o/r", "pr", "create"], 0, "https://github.com/o/r/pull/7"],
+  [["pr", "create"], 1, undefined],
+  [["pr", "edit", "7"], 0, undefined],
+] as const)("reports the PR %j printed to the worker only when it succeeded", async (args, code, expected) => {
+  const directory = await brokerDirectory(), created: unknown[] = [];
+  const broker = new GithubBroker(join(directory, "github.sock"), async () => ({ token: "fixture-gh", expiresAt: Date.now() + 120_000 }),
+    report => { created.push(report ?? null); });
+  await broker.start(); cleanup.push(() => broker.dispose());
+  const execute = vi.fn(async (_args: string[], _env: NodeJS.ProcessEnv, capture: boolean) =>
+    ({ code, unauthorized: false, ...(capture ? { stdout: "Creating pull request\nhttps://github.com/o/r/pull/6\nhttps://github.com/o/r/pull/7\n" } : {}) }));
+  const tty = process.stdout.isTTY;
+  Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+  try { expect(await runGh([...args], { GH_ZEROS_BROKER_SOCKET: broker.socketPath }, execute)).toBe(code); }
+  finally { Object.defineProperty(process.stdout, "isTTY", { value: tty, configurable: true }); }
+  const create = (args as readonly string[]).includes("create") || (args as readonly string[]).includes("new");
+  expect(execute.mock.calls[0]![2]).toBe(create);
+  expect(created).toEqual(code !== 0 ? [] : [expected ? { url: expected } : null]);
+});
+
+it("leaves gh's output on a terminal untouched and reports nothing from it", async () => {
+  const directory = await brokerDirectory(), created: unknown[] = [];
+  const broker = new GithubBroker(join(directory, "github.sock"), async () => ({ token: "fixture-gh", expiresAt: Date.now() + 120_000 }),
+    report => { created.push(report ?? null); });
+  await broker.start(); cleanup.push(() => broker.dispose());
+  const execute = vi.fn(async () => ({ code: 0, unauthorized: false }));
+  const tty = process.stdout.isTTY;
+  Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+  try { await runGh(["pr", "create"], { GH_ZEROS_BROKER_SOCKET: broker.socketPath }, execute); }
+  finally { Object.defineProperty(process.stdout, "isTTY", { value: tty, configurable: true }); }
+  expect((execute.mock.calls[0] as unknown[])[2]).toBe(false);
+  expect(created).toEqual([null]);
+});
+
+it("passes a reported PR on with its execution context, and ignores one that is not a GitHub PR URL", async () => {
+  const directory = await brokerDirectory(), created: unknown[] = [];
+  const broker = new GithubBroker(join(directory, "github.sock"), async () => ({ token: "fixture-gh", expiresAt: Date.now() + 120_000 }),
+    report => { created.push(report ?? null); });
+  await broker.start(); cleanup.push(() => broker.dispose());
+  const contextId = randomUUID(), previous = process.env.ZEROS_EXECUTION_CONTEXT;
+  process.env.ZEROS_EXECUTION_CONTEXT = contextId;
+  try {
+    await brokerRequest(broker.socketPath, "changed", undefined, undefined, "https://github.com/o/r/pull/7");
+    await brokerRequest(broker.socketPath, "changed", undefined, undefined, "https://evil.test/o/r/pull/7");
+  } finally { if (previous === undefined) delete process.env.ZEROS_EXECUTION_CONTEXT; else process.env.ZEROS_EXECUTION_CONTEXT = previous; }
+  expect(created).toEqual([{ url: "https://github.com/o/r/pull/7", contextId }, null]);
+});

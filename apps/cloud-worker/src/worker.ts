@@ -33,7 +33,7 @@ import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CA
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
 import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
-import { GithubBroker, GithubTokens, githubEnvironment, type GithubToken } from "./credentials/github";
+import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestReport, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
 import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
@@ -192,6 +192,9 @@ export class CloudWorker {
   private workspace?: WorkspaceService;
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
+  /** PRs this boot reported, so the control plane is told each one once. */
+  private readonly reportedPullRequests = new Set<string>();
+  private githubPullRequests = false;
   private sync?: SyncService;
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
@@ -254,10 +257,11 @@ export class CloudWorker {
     this.instanceId = options.runtimeResume?.instanceId ?? randomUUID();
     this.tokens = new GithubTokens((frame, timeoutMs) => this.send(frame, timeoutMs));
     this.githubCredentials = new GithubCredentialRecovery(this.tokens, { fetch: options.githubFetch, supportsRecovery: () => this.githubUserTokensEnabled });
-    this.github = new GithubBroker(`/tmp/zeros-github-${this.instanceId}/github.sock`, (purpose, failed, contextId, repository) => this.githubToken(purpose, failed, contextId, repository), () => {
+    this.github = new GithubBroker(`/tmp/zeros-github-${this.instanceId}/github.sock`, (purpose, failed, contextId, repository) => this.githubToken(purpose, failed, contextId, repository), created => {
       // A gh mutation can be in any repository of a workspace of several: each one rereads its own.
       this.workspace?.githubChanged();
       for (const entry of this.repositories.values()) entry.service?.githubChanged();
+      if (created) this.reportPullRequest(created);
     });
     this.gitEnvironment = githubEnvironment(this.github.socketPath, options.gitAskpassPath ?? fileURLToPath(new URL("../bin/git-askpass", import.meta.url)));
     this.personal = new PersonalEnvironments(options.homeDirectory ?? homedir());
@@ -346,6 +350,22 @@ export class CloudWorker {
   }
 
   /** An activated workspace never gives a credential outside a live context: no Creator fallback. */
+  /** Tell the control plane once that the agent created a PR in one of this workspace's repositories, so it looks it up
+   * instead of every Mac asking it to after each turn. A URL naming none of them is left to the Macs' own lookup. */
+  private reportPullRequest(created: GithubPullRequestReport): void {
+    const transport = this.options.transport;
+    if (!transport.reportGithubPullRequest || !this.githubPullRequests || !this.scope || this.reportedPullRequests.has(created.url)) return;
+    const slug = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(created.url)?.[1]?.toLowerCase();
+    const index = this.scope.repositories.findIndex(entry => entry.repository.toLowerCase() === slug);
+    if (index < 0) return;
+    this.reportedPullRequests.add(created.url);
+    while (this.reportedPullRequests.size > 64) this.reportedPullRequests.delete(this.reportedPullRequests.values().next().value!);
+    const repository = index === 0 ? undefined : this.scope.repositories[index]!.repository;
+    // Best effort: an older control plane (404) or a refusal leaves it to the Macs' lookup.
+    void transport.reportGithubPullRequest({ url: created.url, ...(repository ? { repository } : {}),
+      ...(created.contextId ? { contextId: created.contextId } : {}) }).catch(() => {});
+  }
+
   private githubToken(purpose: "git" | "gh", failed: string | undefined, contextId: string | undefined, repository?: string): Promise<GithubToken> {
     // A repository after the first of a workspace of several: its own token, asked for by name.
     const other = repository && this.scope?.several ? this.scope.repositories.slice(1).find(entry => entry.repository.toLowerCase() === repository.toLowerCase()) : undefined;
@@ -920,6 +940,7 @@ export class CloudWorker {
       const sync = new SyncService(scope, (program, args, options) => run(program, args, options), () => this.syncHint(sync),
         { bundleDirectory: join(this.options.directory, "sync-bundles"), baseBranch: config.workspace.baseBranch, onActive: () => workspace?.refreshWatch(),
           ...(this.options.onSync ? { log: this.options.onSync } : {}) });
+      this.githubPullRequests = config.githubPullRequests === 1;
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),

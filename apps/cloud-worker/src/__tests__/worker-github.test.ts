@@ -149,3 +149,31 @@ it("keeps serving credentials when another process replaces the old shared broke
   await f.worker.dispose();
   expect((await stat(legacy)).ino).toBe(foreignInode);
 });
+
+it("tells the control plane once about a PR the agent's gh created in this workspace's repository", async () => {
+  const f = await fixture();
+  const reported: unknown[] = [];
+  Object.assign(f.relay, { reportGithubPullRequest: async (value: unknown) => { reported.push(value); } });
+  await f.relay.receive({ ...f.configuration, githubPullRequests: 1 });
+  const contextless = { ...process.env };
+  delete process.env.ZEROS_EXECUTION_CONTEXT;
+  try {
+    await brokerRequest(f.socketPath(), "changed", undefined, undefined, "https://github.com/Fixture/Repo/pull/7");
+    await brokerRequest(f.socketPath(), "changed", undefined, undefined, "https://github.com/Fixture/Repo/pull/7");
+    // Another repository's PR, or a plain mutation, reports nothing.
+    await brokerRequest(f.socketPath(), "changed", undefined, undefined, "https://github.com/someone/else/pull/9");
+    await brokerRequest(f.socketPath(), "changed");
+  } finally { process.env = contextless; }
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(reported).toEqual([{ url: "https://github.com/Fixture/Repo/pull/7" }]);
+});
+
+it("reports nothing where the workspace has no pull requests", async () => {
+  const f = await fixture();
+  const reported: unknown[] = [];
+  Object.assign(f.relay, { reportGithubPullRequest: async (value: unknown) => { reported.push(value); } });
+  await f.configure(identity);
+  await brokerRequest(f.socketPath(), "changed", undefined, undefined, "https://github.com/fixture/repo/pull/7");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(reported).toEqual([]);
+});
