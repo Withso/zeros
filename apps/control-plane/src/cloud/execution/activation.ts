@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../../db.js";
+import { sql } from "../../sql-fragment.js";
 import { HttpError } from "../../authz.js";
 import { preparedExecutionSnapshot, type PreparedExecutionSnapshot } from "./activation-snapshot.js";
 import type { CloudV2Runtime } from "../runtime.js";
@@ -19,12 +20,16 @@ const unchanged = (a: PreparedExecutionSnapshot, b: PreparedExecutionSnapshot) =
 
 /** Lifecycle replicas resume the persisted transition. Provider calls belong
  * to the existing Stop/start engine, never the operator's database transaction. */
+/** Activations whose next step is due (CloudExecutionActivations.tick); the sweep probe asks whether any exists. */
+export const CLOUD_EXECUTION_ACTIVATIONS_DUE = sql`FROM cloud_v2_execution_activations
+  WHERE phase IN ('draining','authorizing','booting') AND next_attempt_at<=clock_timestamp()`;
+
 export class CloudExecutionActivations {
   constructor(readonly pool: pg.Pool, readonly contexts: CloudExecutionContexts) {}
 
   async tick() {
-    const due = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(`SELECT id FROM cloud_v2_execution_activations
-      WHERE phase IN ('draining','authorizing','booting') AND next_attempt_at<=clock_timestamp() ORDER BY next_attempt_at,id LIMIT 8`));
+    const due = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(
+      `SELECT id ${CLOUD_EXECUTION_ACTIVATIONS_DUE.text} ORDER BY next_attempt_at,id LIMIT 8`));
     for (const { id } of due.rows) await this.step(id);
   }
 

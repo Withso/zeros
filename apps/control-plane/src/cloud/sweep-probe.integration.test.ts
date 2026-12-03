@@ -1,0 +1,238 @@
+import { createHash, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { observeTransactionTiming } from "../request-timing.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { grantTestPro } from "../test-pro.js";
+import { CloudV2Computers } from "./computer.js";
+import { CLOUD_V2_IDLE_STOP_MS, cloudV2LifecycleDue } from "./lifecycle.js";
+import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
+import { CloudV2Store } from "./store.js";
+import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
+
+const SHA = "b".repeat(64);
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false };
+const hash = (value: string) => createHash("sha256").update(value).digest();
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+suite("cloud sweep probe", () => {
+  let pool: pg.Pool, store: CloudV2Store, computers: CloudV2Computers, copies: CloudV2ReadyCopies;
+  let org: string, admin: string, member: string, project: string, workspace: string, activeBuild: string;
+
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
+  afterAll(async () => { await pool.end(); });
+
+  const probe = (now = new Date()) => new CloudV2SweepProbe(pool, {
+    lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA), readyCopies: () => copies.due(now),
+  }).due(now);
+  const only = (category: CloudV2SweepCategory) => ({ ...NONE, [category]: true });
+  const q = (text: string, values: unknown[] = []) => pool.query(text, values);
+
+  async function build(extra: Record<string, unknown>): Promise<string> {
+    const id = randomUUID();
+    const row: Record<string, unknown> = { id, org_id: org, version: 1, recipe: {}, state: "succeeded", reason: "manual", created_by: admin,
+      base_only: true, source_targets: [], source_policy_version: 3, runtime_sha256: SHA, ...extra };
+    const keys = Object.keys(row);
+    await q(`INSERT INTO cloud_v2_computer_builds (${keys.join(",")}) VALUES (${keys.map((_, index) => `$${index + 1}`).join(",")})`,
+      keys.map(key => typeof row[key] === "object" && row[key] !== null && !(row[key] instanceof Date) ? JSON.stringify(row[key]) : row[key]));
+    return id;
+  }
+  async function copy(extra: Record<string, unknown>, projectId = project): Promise<string> {
+    const id = randomUUID();
+    const row: Record<string, unknown> = { id, org_id: org, project_id: projectId, generation: 1, state: "ready", idempotency_key: `k-${id}`,
+      machine_id: `m-${id}`, stopped_at: new Date(), last_forked_at: new Date(), computer_build_id: activeBuild, ...extra };
+    const keys = Object.keys(row);
+    await q(`INSERT INTO cloud_v2_ready_copies (${keys.join(",")}) VALUES (${keys.map((_, index) => `$${index + 1}`).join(",")})`, keys.map(key => row[key]));
+    return id;
+  }
+
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    store = new CloudV2Store(pool);
+    computers = new CloudV2Computers(pool, pool, undefined, undefined, { readyCopies: true });
+    copies = new CloudV2ReadyCopies(pool);
+    [admin, member, org, project] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const id of [admin, member]) await q("INSERT INTO users (id, email, display_name) VALUES ($1, $2, 'U')", [id, `u-${id}@example.test`]);
+    await grantTestPro(pool, admin, member);
+    await q("INSERT INTO organizations (id, slug, name, created_by, is_personal, cloud_workspaces_allowed) VALUES ($1, $2, 'Org', $3, false, true)", [org, `org-${org}`, admin]);
+    await q("INSERT INTO organization_members (org_id, user_id, role) VALUES ($1, $2, 'owner'), ($1, $3, 'member')", [org, admin, member]);
+    activeBuild = await build({ snapshot_id: "snap-1" });
+    await q("INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name) VALUES ($1, $2, 'snap-1')", [org, activeBuild]);
+    await q("INSERT INTO cloud_projects (id, org_id, name, level, created_by) VALUES ($1, $2, 'zeros', 'organization', $3)", [project, org, admin]);
+    workspace = (await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: admin,
+      repository: "example/project", branch: "topic", baseBranch: "main", name: "Project", computerBuildId: null })).id;
+    await q("UPDATE cloud_v2_workspaces SET state='stopped', next_attempt_at=NULL WHERE id=$1", [workspace]);
+  });
+
+  it("finds nothing due in a settled organization, in one statement and one round trip", async () => {
+    await copy({});
+    let due: CloudV2SweepDue | null = null, transactions = -1;
+    await observeTransactionTiming(async () => { due = await probe(); }, summary => { transactions = summary.transactions; });
+    expect(due).toEqual(NONE);
+    expect(transactions).toBe(1);
+  });
+
+  describe("lifecycle", () => {
+    it("reports an activation step that is due", async () => {
+      await q(`INSERT INTO cloud_v2_execution_activations (id, workspace_id, org_id, phase, request_hash, reason_hash, prepared_snapshot,
+          runtime_sha256, target_fingerprint, started_at, deadline_at, next_attempt_at, access_epoch, stop_generation)
+        VALUES ($1, $2, $3, 'booting', $4, $4, '{}', $5, $6, now(), now() + interval '1 hour', now(), 1, 0)`,
+        [randomUUID(), workspace, org, hash("x"), SHA, "a".repeat(16)]);
+      expect(await probe()).toEqual(only("lifecycle"));
+    });
+
+    it("reports a runtime handoff to observe", async () => {
+      await q(`INSERT INTO cloud_worker_runtime_handoffs (id, workspace_id, org_id, creator_user_id, repository, instance_id, target_sha256, previous_sha256,
+          access_epoch, login_revision, stop_generation, worker_generation, state, expires_at, source_identity, sandbox_id, token_hash,
+          old_boot_id, next_boot_id, rollback_boot_id)
+        VALUES ($1, $2, $3, $4, 'example/project', $5, $6, $7, 1, 1, 0, 1, 'activating', now() + interval '1 hour', '[]', 'bx', $8, $9, $10, $11)`,
+        [randomUUID(), workspace, org, admin, randomUUID(), "c".repeat(64), SHA, hash("t"), randomUUID(), randomUUID(), randomUUID()]);
+      expect(await probe()).toEqual(only("lifecycle"));
+    });
+
+    it("reports a stopped workspace that committed work asked to wake", async () => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL session_replication_role = replica");
+        await client.query(`INSERT INTO cloud_v2_prompt_outbox (workspace_id, user_message_id, chat_id, sequence, creator_user_id, epoch, access_epoch,
+            payload_hash, payload_bytes, receipt, state, wake_after_stop)
+          SELECT id, 'm1', 'c1', 1, creator_user_id, 1, access_epoch, $2, 1, '{}', 'queued', true FROM cloud_v2_workspaces WHERE id=$1`, [workspace, "a".repeat(64)]);
+        await client.query("COMMIT");
+      } finally { client.release(); }
+      expect(await probe()).toEqual(only("lifecycle"));
+    });
+
+    it("reports an idle running workspace once only the clock has passed its deadline", async () => {
+      await q("UPDATE cloud_v2_workspaces SET state='running', running_at=now(), active_at=now(), updated_at=now() WHERE id=$1", [workspace]);
+      const now = Date.now();
+      expect(await probe(new Date(now))).toEqual(NONE);
+      const later = new Date(now + CLOUD_V2_IDLE_STOP_MS + 5_000);
+      expect(await probe(later)).toEqual(only("lifecycle"));
+      expect((await store.idleSince(new Date(later.getTime() - CLOUD_V2_IDLE_STOP_MS))).map(row => row.id)).toEqual([workspace]);
+    });
+
+    it.each(["starting", "stopping", "creating", "deleting"])("reports a %s claim once only the clock reaches its retry", async state => {
+      await q("UPDATE cloud_v2_workspaces SET state=$2, next_attempt_at=clock_timestamp() + interval '1 second' WHERE id=$1", [workspace, state]);
+      expect(await probe()).toEqual(NONE);
+      await wait(1_100);
+      expect(await probe()).toEqual(only("lifecycle"));
+      expect((await store.claimPending(4, 60_000, [], [state as "starting"])).map(row => row.id)).toEqual([workspace]);
+    });
+  });
+
+  describe("Cloud Computer builds", () => {
+    it("reports a build whose server stopped beating once only the clock passes five minutes", async () => {
+      await build({ version: 2, state: "building", started_at: new Date(), heartbeat_at: null });
+      await q("UPDATE cloud_v2_computer_builds SET started_at=clock_timestamp() - interval '5 minutes' + interval '1 second' WHERE version=2 AND org_id=$1", [org]);
+      expect(await probe()).toEqual(NONE);
+      await wait(1_100);
+      expect(await probe()).toEqual(only("computers"));
+    });
+
+    it("reports an interrupted build's retry once only the clock passes its backoff", async () => {
+      await build({ version: 2, state: "failed", reason: "runtime", error_code: "computer_build_interrupted", retry_attempt: 1,
+        automatic_base_build_id: activeBuild, automatic_recipe_revision: 0, finished_at: new Date() });
+      await q("UPDATE cloud_v2_computer_builds SET finished_at=clock_timestamp() - interval '1 minute' + interval '1 second' WHERE version=2 AND org_id=$1", [org]);
+      expect(await probe()).toEqual(NONE);
+      await wait(1_100);
+      expect(await probe()).toEqual(only("computers"));
+    });
+
+    it("reports a builder still to delete", async () => {
+      await build({ version: 2, builder_sandbox_id: "bx-builder" });
+      expect(await probe()).toEqual(only("computers"));
+      expect((await computers.cleanupCandidates()).length).toBe(1);
+    });
+
+    it("reports a build whose creator lost admin", async () => {
+      await build({ version: 2, state: "building", created_by: member, started_at: new Date(), heartbeat_at: new Date() });
+      expect(await probe()).toEqual(only("computers"));
+    });
+
+    it("reports a retry superseded by a newer build", async () => {
+      const failed = await build({ version: 2, state: "failed", finished_at: new Date() });
+      await build({ version: 3, state: "building", retry_of: failed, started_at: new Date(), heartbeat_at: new Date() });
+      await build({ version: 4, state: "failed", finished_at: new Date() });
+      expect(await probe()).toEqual(only("computers"));
+    });
+
+    it("reports a queued build to claim", async () => {
+      await build({ version: 2, state: "queued" });
+      expect(await probe()).toEqual(only("computers"));
+    });
+  });
+
+  describe("ready copies", () => {
+    it("reports a copy of an organization that lost cloud", async () => {
+      await copy({});
+      await q("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [org]);
+      expect((await probe()).readyCopies).toBe(true);
+    });
+
+    it("reports a copy of a personal project whose member left", async () => {
+      const personal = randomUUID();
+      await q("INSERT INTO cloud_projects (id, org_id, name, level, owner_user_id, created_by) VALUES ($1, $2, 'mine', 'personal', $3, $3)", [personal, org, member]);
+      await copy({}, personal);
+      await q("DELETE FROM organization_members WHERE user_id=$1", [member]);
+      expect(await probe()).toEqual(only("readyCopies"));
+    });
+
+    it("reports a copy of a repository on an uninstalled GitHub App", async () => {
+      const installation = randomUUID();
+      await q(`INSERT INTO cloud_github_installations (id, org_id, installation_id, account_login, level, added_by, state)
+        VALUES ($1, $2, 77, 'withso', 'organization', $3, 'uninstalled')`, [installation, org, admin]);
+      await q(`INSERT INTO cloud_project_repositories (project_id, position, repository, repository_id, connection)
+        VALUES ($1, 0, 'withso/zeros', '1', $2)`, [project, installation]);
+      await copy({});
+      expect(await probe()).toEqual(only("readyCopies"));
+    });
+
+    it("reports a copy near Boat's deletion once only the clock passes it", async () => {
+      const now = Date.now();
+      // Unused for longer than any refresh window, so only expiry can make it due.
+      await copy({ stopped_at: new Date(now - READY_COPY_EXPIRY_MS + 60_000), last_forked_at: null, created_at: new Date(now - 90 * 86_400_000) });
+      expect(await probe(new Date(now))).toEqual(NONE);
+      expect(await probe(new Date(now + 120_000))).toEqual(only("readyCopies"));
+      expect(await copies.markExpiring(new Date(now + 120_000))).toBe(1);
+    });
+
+    it("reports a build whose server stopped beating once only the clock passes five minutes", async () => {
+      const now = Date.now();
+      await copy({ state: "building", machine_id: null, stopped_at: null, started_at: new Date(now), heartbeat_at: new Date(now - 4 * 60_000) });
+      expect(await probe(new Date(now))).toEqual(NONE);
+      expect(await probe(new Date(now + 120_000))).toEqual(only("readyCopies"));
+    });
+
+    it("reports a stale copy due a refresh", async () => {
+      await copy({ stale: true });
+      expect(await probe()).toEqual(only("readyCopies"));
+      expect((await copies.refreshCandidates(new Date())).length).toBe(1);
+    });
+
+    it("reports a project whose first copy failed", async () => {
+      await copy({ state: "failed", machine_id: null, machine_deleted_at: new Date(), finished_at: new Date() });
+      expect(await probe()).toEqual(only("readyCopies"));
+      expect((await copies.unrecovered()).length).toBe(1);
+    });
+
+    it("reports a project still waiting for a base that is now live", async () => {
+      await q("UPDATE cloud_projects SET copy_requested_at=now() WHERE id=$1", [project]);
+      expect(await probe()).toEqual(only("readyCopies"));
+      expect((await copies.requestedWithBase()).length).toBe(1);
+    });
+
+    it("reports a queued generation to claim", async () => {
+      await copy({ state: "building", machine_id: null, stopped_at: null });
+      expect(await probe()).toEqual(only("readyCopies"));
+    });
+
+    it("reports a retired generation whose machine can go", async () => {
+      await copy({ generation: 1, state: "retired" });
+      await copy({ generation: 2 });
+      expect(await probe()).toEqual(only("readyCopies"));
+      expect((await copies.cleanupCandidates(new Date())).length).toBe(1);
+    });
+  });
+});

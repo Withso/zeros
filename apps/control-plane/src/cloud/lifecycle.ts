@@ -21,6 +21,12 @@ import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRe
   CloudV2LifecycleWorkspace, CloudV2RestoreCreate } from "./store.js";
 import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
 import type { WorkspaceCheckouts, WorkspaceSubmoduleCheckout } from "./workspace-repositories.js";
+import { anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
+import { sql, SqlFragment } from "../sql-fragment.js";
+import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
+import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
+import { CLOUD_V2_PROMPT_WAKE_PENDING } from "./prompt-outbox.js";
+import { cloudV2ClaimableWorkspaces, cloudV2IdleWorkspaces } from "./store.js";
 import { checkpointSubmodules, restoreSubmodules, submoduleOutcome, unrestoredPlace } from "./submodule-checkpoints.js";
 import { CLOUD_V2_BACKUP_PROBE_SECONDS, CLOUD_V2_CHECKPOINT_ERRORS, CLOUD_V2_CHECKPOINT_SECONDS, WORKER_OFF_COMMAND, WORKER_UNIT_CHECK, backupProbeCommand, checkpointCommand,
   cloudV2CheckpointObject, heldSubmodulesCommand, parseBackupProbe, parseCheckpointResult, parseRestoreResult, restoreCommand, workerUnitOff, type BackupProbe,
@@ -65,6 +71,9 @@ const FAILED_AT = Symbol("failedAt");
 /** An idle control plane sweeps this often; lifecycle notifications and due
  * deferrals wake it sooner. */
 const IDLE_SWEEP_MS = 60_000;
+/** A timer sweep runs every category at least this often, whatever the probe says. */
+const FULL_SWEEP_MS = 10 * 60_000;
+const ALL_DUE: CloudV2SweepDue = { lifecycle: true, computers: true, readyCopies: true };
 export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
 /** Each sweep starts Computer build and maintenance checks in the background;
  * one that settles this quickly found nothing long-running to do. */
@@ -235,8 +244,9 @@ export type CloudV2LifecycleDeps = {
   checkouts?(workspace: CloudV2LifecycleWorkspace): Promise<WorkspaceCheckouts>;
   /** C4: a read-only token for one planned, non-public submodule (workspace-submodules.ts lifecycleSubmoduleToken). */
   submoduleToken?(workspace: CloudV2LifecycleWorkspace, repository: string): Promise<{ token: string }>;
-  /** Cloud Computer builds share this loop; one runs at a time. */
-  builds?: { tick(): Promise<void>; cleanup?(): Promise<void>; close?(): void };
+  /** Cloud Computer builds share this loop; one runs at a time. `candidates: false` skips the candidate scans
+   * (cleanup, retries, claims); work on its own timers still runs. */
+  builds?: { tick(options?: { candidates: boolean }): Promise<void>; cleanup?(): Promise<void>; close?(): void };
   /** Ready copies (CloudV2Config.readyCopies): creates fork a repository's
    * stopped, set-up machine; their builds run beside Cloud Computer builds. */
   readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
@@ -245,6 +255,8 @@ export type CloudV2LifecycleDeps = {
   runtimeUpdates?: { tick(): Promise<void>; close(): void };
   recovery?: { start(): () => Promise<void> };
   executionActivations?: { tick(): Promise<void> };
+  /** Gates an idle timer sweep's candidate scans (sweep-probe.ts). Without it every sweep is full. */
+  sweepProbe?: Pick<CloudV2SweepProbe, "due">;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
   /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
@@ -356,6 +368,15 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
     `(sudo -n systemctl restart zeros-worker.service || true))`;
 }
 
+/** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
+ * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
+export function cloudV2LifecycleDue(now: Date): SqlFragment {
+  return anyRow([CLOUD_EXECUTION_ACTIVATIONS_DUE, CLOUD_RUNTIME_HANDOFFS_PENDING,
+    sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_PROMPT_WAKE_PENDING}`,
+    cloudV2IdleWorkspaces(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_IDLE_STOP_MS))),
+    cloudV2ClaimableWorkspaces(sql`ARRAY['creating','starting','stopping','deleting']::text[]`, sql`ARRAY[]::uuid[]`)]);
+}
+
 export class CloudV2Lifecycle {
   private timer: NodeJS.Timeout | null = null;
   /** Only admission is serialized; provider calls run in separate slots. */
@@ -401,10 +422,14 @@ export class CloudV2Lifecycle {
   private stopped = false;
   private sweeping = false;
   private woken = false;
+  /** A notice or the first sweep: the next timer sweep runs every category. */
+  private fullRequested = true;
+  private lastFullSweep = -Infinity;
 
   /** A lifecycle row changed: sweep now rather than at the next deadline. */
   wake(): void {
     if (!this.started || this.stopped) return;
+    this.fullRequested = true;
     if (this.sweeping) this.woken = true;
     else this.schedule(0);
   }
@@ -421,7 +446,7 @@ export class CloudV2Lifecycle {
     let next = this.intervalMs;
     try {
       const running = new Set([this.building, this.copying, this.cleaning, this.retrying, this.renewing, this.maintaining, this.archiving]);
-      await this.poll();
+      await this.poll(true);
       next = await this.nextSweep(running);
     } catch (error) {
       this.deps.logger?.warn(`[cloud-v2] lifecycle poll failed (${errorCode(error)})`);
@@ -473,15 +498,35 @@ export class CloudV2Lifecycle {
     await this.healing;
   }
 
-  private poll(): Promise<void> {
-    return this.running ??= this.admit().finally(() => { this.running = null; });
+  private poll(scheduled = false): Promise<void> {
+    return this.running ??= this.admit(scheduled).finally(() => { this.running = null; });
   }
 
-  private async admit(): Promise<void> {
+  /** A timer sweep asks the probe which categories have due work. A notice, the
+   * periodic full pass, a probe failure or a step in flight runs them all. */
+  private async due(now: number, scheduled: boolean): Promise<CloudV2SweepDue> {
+    const probe = this.deps.sweepProbe;
+    const full = !scheduled || !probe || this.fullRequested || now - this.lastFullSweep >= FULL_SWEEP_MS;
+    // Cleared before the probe's await, so a notice arriving during it makes the next sweep full.
+    if (scheduled) this.fullRequested = false;
+    if (!full) {
+      try {
+        const due = await probe.due(new Date(now));
+        return { ...due, lifecycle: due.lifecycle || this.inFlight.size > 0 };
+      } catch (error) { this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
+    }
+    this.lastFullSweep = now;
+    return ALL_DUE;
+  }
+
+  private async admit(scheduled: boolean): Promise<void> {
     const now = this.deps.now?.() ?? Date.now();
-    await this.deps.executionActivations?.tick();
-    await this.deps.runtimeUpdates?.tick();
-    await this.deps.prompts?.wakePending();
+    const due = await this.due(now, scheduled);
+    if (due.lifecycle) {
+      await this.deps.executionActivations?.tick();
+      await this.deps.runtimeUpdates?.tick();
+      await this.deps.prompts?.wakePending();
+    }
     if (now - this.lastPromptPrune > 10 * 60_000) {
       await this.deps.prompts?.prune();
       await this.deps.pruneEnvironments?.();
@@ -491,16 +536,17 @@ export class CloudV2Lifecycle {
       this.cleaning = this.deps.builds.cleanup().catch(() => {}).finally(() => { this.cleaning = null; });
     // A build can take many minutes; it never blocks workspace lifecycle steps.
     if (this.deps.builds && !this.building)
-      this.building = this.deps.builds.tick().catch(() => {}).finally(() => { this.building = null; });
+      this.building = (due === ALL_DUE ? this.deps.builds.tick() : this.deps.builds.tick({ candidates: due.computers }))
+        .catch(() => {}).finally(() => { this.building = null; });
     // A ready copy clones and sets up a whole repository; it never waits for, or holds up, a Cloud Computer build.
-    if (this.deps.readyCopyBuilds && !this.copying)
+    if (this.deps.readyCopyBuilds && !this.copying && due.readyCopies)
       this.copying = this.deps.readyCopyBuilds.tick().catch(() => {}).finally(() => { this.copying = null; });
     // Idle stop skips a workspace with pending messages; this finds the ones whose VM Boat stopped underneath them.
     if (this.deps.providerStop && !this.providerStopScan && now - this.lastProviderStopScan >= 60_000) {
       this.lastProviderStopScan = now;
       this.providerStopScan = this.deps.providerStop.scan().catch(() => {}).finally(() => { this.providerStopScan = null; });
     }
-    for (const idle of await this.deps.store.idleSince(new Date(now - CLOUD_V2_IDLE_STOP_MS))) {
+    for (const idle of due.lifecycle ? await this.deps.store.idleSince(new Date(now - CLOUD_V2_IDLE_STOP_MS)) : []) {
       if (this.deps.stopIdle) await this.deps.stopIdle(idle.id, new Date(now - CLOUD_V2_IDLE_STOP_MS));
       else await this.deps.store.transition(idle.id, ["running"], "stopping");
     }
@@ -513,10 +559,12 @@ export class CloudV2Lifecycle {
     await this.checkBreaker(now);
     const slots = CONCURRENCY - this.inFlight.size;
     if (slots <= 0) return;
-    // Creates, wakes and deletions first; stops then take at most their own slots.
-    this.admitClaimed(await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"]), now);
-    const stopSlots = Math.min(CONCURRENCY - this.inFlight.size, STOPPING_SLOTS - this.stopping.size);
-    if (stopSlots > 0) this.admitClaimed(await this.deps.store.claimPending(stopSlots, LEASE_MS, [...this.inFlight.keys()], ["stopping"]), now);
+    if (due.lifecycle) {
+      // Creates, wakes and deletions first; stops then take at most their own slots.
+      this.admitClaimed(await this.deps.store.claimPending(slots, LEASE_MS, [...this.inFlight.keys()], ["creating", "starting", "deleting"]), now);
+      const stopSlots = Math.min(CONCURRENCY - this.inFlight.size, STOPPING_SLOTS - this.stopping.size);
+      if (stopSlots > 0) this.admitClaimed(await this.deps.store.claimPending(stopSlots, LEASE_MS, [...this.inFlight.keys()], ["stopping"]), now);
+    }
     // One retry at a time, only with a slot to spare, and never in a slot: a
     // fork runs for minutes and nobody is waiting for it.
     let retryStarted: Promise<void> | null = null;
