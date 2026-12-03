@@ -48,7 +48,7 @@ const agent = (id: string, text = id): AgentMessage => ({ id, kind: "text", role
 
 type Page = { messages: AgentMessage[]; source: "local"; leadingPrompt?: AgentTextMessage };
 
-function harness(connected = true) {
+function harness(connected = true, benchmarkEnabled = false) {
   const timeline = {
     marks: [] as { name: string; startTime: number; detail?: unknown }[],
     measures: [] as { name: string; options: unknown }[],
@@ -62,7 +62,10 @@ function harness(connected = true) {
       return {} as PerformanceMeasure;
     },
   };
-  const performanceTracker = new LocalTranscriptPerformanceTracker(timeline as unknown as Performance);
+  const performanceTracker = new LocalTranscriptPerformanceTracker(
+    timeline as unknown as Performance,
+    () => benchmarkEnabled,
+  );
   let resolve!: (page: Page) => void;
   const pending = new Promise<Page>(done => { resolve = done; });
   const read = vi.fn(async () => pending);
@@ -237,7 +240,7 @@ describe("conversation context reset", () => {
 describe("Local transcript hydration", () => {
   it("marks only an accepted authoritative Local window, before paint is witnessed", async () => {
     useSessionsStore.getState().setSession("chat-1", { ...BLANK, cwd: "/repo", transcriptState: "cold" });
-    const h = harness();
+    const h = harness(true, true);
     const pending = h.hydrate("chat-1");
     expect(h.timeline.marks.map((entry) => entry.name)).toContain(LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.bridgeReady);
     h.resolve({ source: "local", messages: [user("confirmed-turn")] });

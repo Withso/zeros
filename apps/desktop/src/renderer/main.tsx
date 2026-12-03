@@ -20,8 +20,16 @@ import { applyBootLayoutVars } from "./shell/boot-layout-vars";
 import { installResizeGestureFreeze } from "./shell/resize-gesture-freeze";
 import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
 import { localTranscriptPerformance } from "./features/agent/local-transcript-performance";
+import { getTranscriptBenchmarkNavigationState } from "./state/workspace-store";
 
 localTranscriptPerformance.markRendererBoot();
+
+if (window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true) {
+  const benchmarkWindow = window as Window & {
+    __ZEROS_TRANSCRIPT_BENCHMARK_NAVIGATION__?: typeof getTranscriptBenchmarkNavigationState;
+  };
+  benchmarkWindow.__ZEROS_TRANSCRIPT_BENCHMARK_NAVIGATION__ = getTranscriptBenchmarkNavigationState;
+}
 
 // Structured log capture FIRST — everything the renderer logs from here on
 // (React warnings, bridge chatter, agent lifecycle) lands in the shared

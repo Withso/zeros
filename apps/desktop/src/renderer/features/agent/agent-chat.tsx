@@ -1,6 +1,7 @@
 import { LocalLinksProvider } from "./local-links/provider";
-import { LocalTranscriptPaintProbe } from "./local-transcript-paint-probe";
+import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
 import { localTranscriptPerformance } from "./local-transcript-performance";
+import { transcriptBenchmarkRootMetadata } from "./transcript-benchmark-metadata";
 import { layoutScrollHeight } from "@/renderer/shared/ui/motion/soft-motion";
 import { editChat } from "../../state/cloud-chat-edits";
 import { LocalCommandChatApprovals } from "./local-command-approvals";
@@ -433,6 +434,11 @@ function AgentChatBody({
   const transcriptBenchmarkEnabled = typeof window !== "undefined" && window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true;
   const transcriptWindowVersion = transcriptBenchmarkEnabled ? localTranscriptPerformance.windowVersion(chatId) : undefined;
   const transcriptAcceptedRevision = transcriptBenchmarkEnabled ? localTranscriptPerformance.acceptedRevision(chatId) : null;
+  const transcriptBenchmarkMetadata = transcriptBenchmarkRootMetadata(
+    transcriptBenchmarkEnabled,
+    transcriptWindowVersion,
+    transcriptAcceptedRevision,
+  );
   const browserPickerSelection = useBrowserPickerSelection();
   const pendingChatSubmission = usePendingChatSubmission();
   const pendingAutoSend = usePendingAutoSend(chatId);
@@ -4710,8 +4716,6 @@ function AgentChatBody({
       signInAgentId,
       surfaceActive,
       deferContent: true,
-      transcriptWindowVersion,
-      transcriptAcceptedRevision,
       provisionalTranscript,
       scrollRoot: scrollEl,
       readOnly,
@@ -4729,8 +4733,6 @@ function AgentChatBody({
       transcriptAgentName,
       signInAgentId,
       surfaceActive,
-      transcriptWindowVersion,
-      transcriptAcceptedRevision,
       provisionalTranscript,
       scrollEl,
       readOnly,
@@ -4854,18 +4856,22 @@ function AgentChatBody({
             // first message below the 32px top fade; px-7 clears the checkpoint rail.
             // Mirror any change on the composer column.
             className="zeros-agent-messages mx-auto flex w-full max-w-(--chat-column) min-w-0 flex-none flex-col gap-5 overflow-visible px-7 pt-8 pb-8"
-            data-local-transcript-window-version={transcriptWindowVersion}
-            data-local-transcript-accepted-revision={transcriptAcceptedRevision ?? undefined}
+            {...transcriptBenchmarkMetadata}
             data-local-transcript-benchmark-active={transcriptBenchmarkEnabled && transcriptActive ? "true" : undefined}
           >
-            <LocalTranscriptPaintProbe
-              chatId={chatId}
-              folder={transcriptFolder}
-              active={transcriptActive}
-              scrollRoot={scrollEl}
-              transcriptState={session.transcriptState}
-              transcriptPresentation={session.transcriptPresentation}
-            />
+            {transcriptBenchmarkEnabled && (
+              <LocalTranscriptPaintProbeMount
+                enabled
+                chatId={chatId}
+                folder={transcriptFolder}
+                active={transcriptActive}
+                scrollRoot={scrollEl}
+                transcriptState={session.transcriptState}
+                transcriptPresentation={session.transcriptPresentation}
+                windowVersion={transcriptWindowVersion ?? 0}
+                acceptedRevision={transcriptAcceptedRevision}
+              />
+            )}
             {/* Older history auto-pages in via the nearTop effect above, with
               no visible affordance: scrolling back should show everything. */}
             {transcriptLoadingVisible && (
