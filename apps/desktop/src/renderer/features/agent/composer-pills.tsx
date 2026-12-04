@@ -192,7 +192,7 @@ export function ModelPill({
   // If the agent family has no catalog (unknown wrapper) AND the agent
   // didn't advertise its own models either, hide the pill — a dropdown
   // with no choices is confusing.
-  if (!liveModel && !canDiscover && !(managed && value) && models.length === 0) return null;
+  if (!liveModel && !canDiscover && !((managed || openCode) && value) && models.length === 0) return null;
 
   return (
     <AgentModelMenu
