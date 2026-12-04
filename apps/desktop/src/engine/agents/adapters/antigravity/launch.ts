@@ -1,9 +1,39 @@
 import { chmod, lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { isAntigravityAuthEnvName } from "@zeros/protocol";
+import { isAntigravityStartupEnvName } from "@zeros/protocol";
 import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
 import { zerosDataDir } from "../../../db/paths";
 import { stripEngineAuthorityEnv } from "../shared/config-isolation";
+
+const GOOGLE_AUTH_AND_ROUTING = new Set([
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_VERTEX_BASE_URL",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GEMINI_DEFAULT_PROJECT",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_QUOTA_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_CLOUD_REGION",
+  "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GOOGLE_GENAI_USE_ENTERPRISE",
+  "GOOGLE_GENAI_API_VERSION",
+  "CLOUD_CODE_URL",
+  "CLOUDSDK_CONFIG",
+  "CLOUDSDK_ACTIVE_CONFIG_NAME",
+  "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT",
+  "CLOUDSDK_CORE_ACCOUNT",
+  "CLOUDSDK_CORE_PROJECT",
+  "GCE_METADATA_HOST",
+  "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
+  "GOOGLE_API_CERTIFICATE_CONFIG",
+  "GOOGLE_API_USE_CLIENT_CERTIFICATE",
+  "GOOGLE_API_USE_MTLS",
+  "GOOGLE_API_USE_MTLS_ENDPOINT",
+  "EXPERIMENTAL_GOOGLE_API_USE_S2A",
+]);
 
 export const GEMINI_KEY_SLOT = "gemini-api-key";
 
@@ -13,7 +43,16 @@ export function antigravityEnvironment(
 ): Record<string, string> {
   const env = stripEngineAuthorityEnv(environment);
   for (const name of Object.keys(env)) {
-    if (isAntigravityAuthEnvName(name)) delete env[name];
+    const upper = name.toUpperCase();
+    if (isAntigravityStartupEnvName(upper) || GOOGLE_AUTH_AND_ROUTING.has(upper)) {
+      delete env[name];
+    } else if (upper === "XDG_RUNTIME_DIR" || upper === "DBUS_SESSION_BUS_ADDRESS") {
+      // A workspace can set these for its own processes. Only the device can
+      // choose the location of the native keyring that receives this login.
+      delete env[name];
+      const deviceValue = process.env[upper];
+      if (deviceValue) env[upper] = deviceValue;
+    }
   }
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   if (credential?.method === "api-key") {

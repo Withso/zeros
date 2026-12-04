@@ -80,76 +80,69 @@ const DANGEROUS_ENV_NAMES = new Set([
   "NODE_PATH",
 ]);
 
-// The native CLI and its Google auth/Gen AI libraries read these during startup.
-// Team settings, repository env files and cloud application variables cannot own them.
-const GOOGLE_AUTH_ENV_NAMES = new Set([
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "GEMINI_DEFAULT_PROJECT",
-  "GOOGLE_APPLICATION_CREDENTIALS",
-  "GOOGLE_CLOUD_PROJECT",
-  "GOOGLE_CLOUD_QUOTA_PROJECT",
-  "GOOGLE_CLOUD_LOCATION",
-  "GOOGLE_CLOUD_REGION",
-  "GOOGLE_CLOUD_UNIVERSE_DOMAIN",
-  "GOOGLE_GENAI_USE_VERTEXAI",
-  "GOOGLE_GENAI_USE_ENTERPRISE",
-  "GOOGLE_GENAI_API_VERSION",
-  "CLOUD_CODE_URL",
-  "CLOUDSDK_CONFIG",
-  "CLOUDSDK_ACTIVE_CONFIG_NAME",
-  "CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT",
-  "CLOUDSDK_CORE_ACCOUNT",
-  "CLOUDSDK_CORE_PROJECT",
-  "GCE_METADATA_HOST",
-  "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
-  "GOOGLE_API_CERTIFICATE_CONFIG",
-  "GOOGLE_API_USE_CLIENT_CERTIFICATE",
-  "GOOGLE_API_USE_MTLS",
-  "GOOGLE_API_USE_MTLS_ENDPOINT",
-  "EXPERIMENTAL_GOOGLE_API_USE_S2A",
-]);
-
-const ANTIGRAVITY_AUTH_OVERRIDES = new Set([
+// Dedicated Antigravity state, executable, credential and network selectors.
+// The Google SDK's general application settings belong to individual launches.
+const ANTIGRAVITY_STARTUP_ENV_NAMES = new Set([
   "AGY_ACCOUNT",
   "AGY_ADC_AUTH",
   "AGY_ACP_ENABLE_GATEWAY_AUTH",
+  "AGY_ALLOWED_DOMAINS",
+  "AGY_CA_CERT",
   "AGY_CDE_ENTERPRISE_AUTH",
   "AGY_CDE_SEAMLESS_AUTH",
-  "AGY_CLI_CDE_AUTH_ACTION",
-  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+  "AGY_CMD",
+  "AGY_DEV_UI_URL",
+  "AGY_PLUGIN_AUTH_CALLBACK_PORT",
+  "AGY_PROXY_STRICT_SSL",
+  "AGY_REMOTE_CONTROL_VERSION_OVERRIDE",
+  "ANTIGRAVITY_AGENTAPI_EXE",
   "ANTIGRAVITY_APP_DATA_DIR",
-  "ANTIGRAVITY_CONFIG_REL_DIR",
-  "ANTIGRAVITY_GEMINI_DIR",
+  "ANTIGRAVITY_BROWSER",
   "ANTIGRAVITY_CDE",
+  "ANTIGRAVITY_CONFIG_REL_DIR",
+  "ANTIGRAVITY_CONTROL_IN",
+  "ANTIGRAVITY_CONTROL_OUT",
   "ANTIGRAVITY_CREDENTIAL_SCOPE",
+  "ANTIGRAVITY_CSRF_TOKEN",
+  "ANTIGRAVITY_EDITOR_APP_ROOT",
+  "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+  "ANTIGRAVITY_GEMINI_DIR",
+  "ANTIGRAVITY_LOGIN_PATH",
+  "ANTIGRAVITY_LS_ADDRESS",
+  "ANTIGRAVITY_MULTICALL_DESTINATION",
+  "ANTIGRAVITY_NODE_PATH",
+  "ANTIGRAVITY_PERM_GRANTS",
+  "ANTIGRAVITY_PLUGIN_SHIM_DIR",
   "ANTIGRAVITY_PROJECT_ID",
   "ANTIGRAVITY_REMOTE_OOB_AUTH",
+  "ANTIGRAVITY_SERVER_CSRF_TOKEN",
   "JETSKI_APP_DATA_DIR",
+  "JETSKI_BROWSER_USER_DATA_DIR",
+  "JETSKI_DEV_FORCE_ADMIN_CONTROLS",
+  "JETSKI_DEV_PRIVILEGED_PLUGINS",
+  "JETSKI_ENABLE_RPC_SANDBOX_PROXY",
+  "JETSKI_EVAL_CHROME_DEVTOOLS_MCP_COMMAND",
+  "JETSKI_EVAL_CHROME_EXECUTABLE_PATH",
+  "JETSKI_MCP_ENV_RESTORE_PREFIX",
+  "JETSKI_MCP_ENV_RESTORE_VARS",
   "JETSKI_OAUTH_TOKEN",
+  "JETSKI_PROXY_SOCKET",
   "JETSKI_SERVICE_ENDPOINT_URL",
+  "JETSKI_SWARM_BACKEND",
   "JETSKI_TEST_GAIA_TOKEN",
-  "GOOGLE_GEMINI_BASE_URL",
-  "GOOGLE_VERTEX_BASE_URL",
 ]);
 
-/** Ambient provider authentication and routing must yield to the device's selected method. */
-export function isAntigravityAuthEnvName(name: string): boolean {
+export function isAntigravityStartupEnvName(name: string): boolean {
   const upper = name.toUpperCase();
-  return GOOGLE_AUTH_ENV_NAMES.has(upper) || ANTIGRAVITY_AUTH_OVERRIDES.has(upper) || upper.startsWith("AGY_LLM_GATEWAY_");
+  return ANTIGRAVITY_STARTUP_ENV_NAMES.has(upper) ||
+    upper.startsWith("AGY_CLI_") || upper.startsWith("AGY_LLM_GATEWAY_") ||
+    upper.startsWith("ANTIGRAVITY_SIDECAR_");
 }
 
 /** Excludes Zeros control names so trusted admission can still supply engine context. */
 export function isRuntimeInjectionEnvName(name: string): boolean {
-  // Windows treats environment names case-insensitively, including CLI overrides.
-  const upper = name.toUpperCase();
   return (
-    GOOGLE_AUTH_ENV_NAMES.has(upper) ||
-    upper === "XDG_RUNTIME_DIR" ||
-    upper === "DBUS_SESSION_BUS_ADDRESS" ||
-    upper.startsWith("AGY_") ||
-    upper.startsWith("ANTIGRAVITY_") ||
-    upper.startsWith("JETSKI_") ||
+    isAntigravityStartupEnvName(name) ||
     DANGEROUS_ENV_NAMES.has(name) ||
     isNewlyReservedProviderEnvName(name) ||
     name.startsWith("DYLD_") ||
@@ -188,11 +181,9 @@ const CREDENTIAL_REDIRECT_ENV_NAMES = new Set([
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
-  "NO_PROXY",
   "http_proxy",
   "https_proxy",
   "all_proxy",
-  "no_proxy",
 
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",

@@ -1,8 +1,11 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite, opSettingsWriteRaw, projectResolvedSettingsForClient } from "../ops";
+import { applyUserProviderConfig } from "../provider-env";
+import { antigravityEnvironment } from "../../agents/adapters/antigravity/launch";
 import {
   clearTeamContext,
   configureSettingsOwnerLookup,
@@ -17,23 +20,15 @@ const providerEnvironmentNames = [
   "agy_CLI_DISABLE_AUTO_UPDATE",
   "ANTIGRAVITY_GEMINI_DIR",
   "JETSKI_APP_DATA_DIR",
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
-  "GOOGLE_APPLICATION_CREDENTIALS",
-  "GOOGLE_CLOUD_PROJECT",
-  "GOOGLE_CLOUD_LOCATION",
   "GOOGLE_GEMINI_BASE_URL",
   "GOOGLE_VERTEX_BASE_URL",
-  "CLOUD_CODE_URL",
-  "CLOUDSDK_CONFIG",
-  "GCE_METADATA_HOST",
   "HTTPS_PROXY",
-  "no_proxy",
   "XDG_CONFIG_HOME",
-  "XDG_RUNTIME_DIR",
 ];
 const appEnvironment = {
-  APP_GOOGLE_CLOUD_PROJECT: "fixture-project",
+  GOOGLE_CLOUD_PROJECT: "fixture-project",
+  GOOGLE_CLOUD_LOCATION: "fixture-region",
+  CLOUDSDK_CORE_PROJECT: "fixture-project",
   APP_AGY_LABEL: "fixture",
   GOOGLE_MAPS_REGION: "fixture-region",
 };
@@ -212,6 +207,25 @@ describe("resolveSpawnEnv", () => {
     expect(env).toEqual({ APP_CONFIG_DIR: "app-dir" });
     expect(warnings).toHaveLength(3);
     expect(warnings.join("\n")).not.toContain("fixture-");
+  });
+
+  it.each(["team settings", "workspace env file"])("passes the Google project from %s to other Local processes and strips it for Antigravity", source => {
+    if (source === "team settings") {
+      configureSettingsOwnerLookup(() => ({ organizationId: "team-1" }));
+      setTeamContext({ teamId: "team-1", doc: { env: { GOOGLE_CLOUD_PROJECT: "fixture-project" } } });
+    } else {
+      writeUserToml('env_files = ["project.env"]\n');
+      writeFileSync(path.join(dir, "project.env"), "GOOGLE_CLOUD_PROJECT=fixture-project\n");
+    }
+    const merged = mergeSpawnEnv(dir, {});
+    const { env } = applyUserProviderConfig(dir, "codex", { env: merged });
+    const child = spawnSync(
+      process.execPath,
+      ["-e", 'process.exit(process.env.GOOGLE_CLOUD_PROJECT === "fixture-project" ? 0 : 1)'],
+      { env: env ?? {}, stdio: "ignore" },
+    );
+    expect(child.status).toBe(0);
+    expect(antigravityEnvironment(merged ?? {}, null)).not.toHaveProperty("GOOGLE_CLOUD_PROJECT");
   });
 
   it("rejects native provider selectors in an organization-owned Local workspace's team layer", () => {

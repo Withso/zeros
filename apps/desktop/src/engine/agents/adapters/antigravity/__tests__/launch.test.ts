@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   antigravityCredentialReady,
   antigravityEnvironment,
@@ -65,6 +65,24 @@ describe("Antigravity Local launch", () => {
   });
   const native = { ...keyringEnvironment, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
   const keys = { [GEMINI_KEY_SLOT]: "fixture-selected" };
+
+  beforeEach(() => {
+    vi.stubEnv("XDG_RUNTIME_DIR", keyringEnvironment.XDG_RUNTIME_DIR);
+    vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", keyringEnvironment.DBUS_SESSION_BUS_ADDRESS);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the device's keyring endpoints when the workspace supplies different ones", () => {
+    const input = { XDG_RUNTIME_DIR: "/workspace/runtime", DBUS_SESSION_BUS_ADDRESS: "unix:path=/workspace/bus" };
+    expect(antigravityEnvironment(input, null)).toEqual({
+      XDG_RUNTIME_DIR: keyringEnvironment.XDG_RUNTIME_DIR,
+      DBUS_SESSION_BUS_ADDRESS: keyringEnvironment.DBUS_SESSION_BUS_ADDRESS,
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    });
+    vi.stubEnv("XDG_RUNTIME_DIR", undefined);
+    vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", undefined);
+    expect(antigravityEnvironment(input, null)).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
+  });
 
   it("keeps Google sign-in on the native keyring despite ambient auth selectors", () => {
     const credential = { method: "google", revision: "r", keys };

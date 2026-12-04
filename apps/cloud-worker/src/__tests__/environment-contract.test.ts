@@ -34,8 +34,7 @@ it.each(["PATH", "HOME", "SHELL", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "http_p
   "CURSOR_API_KEY", "CODEX_HOME", "XDG_CONFIG_HOME", "LD_PRELOAD", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG",
   "OPENCODE_CONFIG_DIR", "opencode_config_dir", "OPENCODE_BUN", "OPENCODE_FLAGS", "OPENCODE_MODELS_URL", "OPENCODE_PTY_BIN",
   "AGY_ADC_AUTH", "AGY_CLI_DISABLE_AUTO_UPDATE", "AGY_LLM_GATEWAY_URL",
-  "agy_CLI_DISABLE_AUTO_UPDATE", "ANTIGRAVITY_GEMINI_DIR", "JETSKI_APP_DATA_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
-  "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "CLOUDSDK_CONFIG", "GCE_METADATA_HOST",
+  "agy_CLI_DISABLE_AUTO_UPDATE", "ANTIGRAVITY_GEMINI_DIR", "JETSKI_APP_DATA_DIR", "GOOGLE_GEMINI_BASE_URL",
   "XDG_RUNTIME_DIR", "no_proxy", "constructor", "__proto__"])("refuses reserved %s instead of shadowing it", name => {
   for (const contract of [shared, control]) {
     const result = contract.CloudEnvironmentMaterialSchema.safeParse({ ...material, variables: { [name]: canary } });
@@ -44,6 +43,18 @@ it.each(["PATH", "HOME", "SHELL", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "http_p
       expect(result.error.issues[0]?.message).toBe("cloud_environment_reserved");
       expect(JSON.stringify(result.error.issues)).not.toContain("synthetic-app-canary");
     }
+  }
+});
+
+it("delivers application-owned Google project, credentials and model routing to the cloud worker", () => {
+  const variables = {
+    GOOGLE_CLOUD_PROJECT: "fixture-project", CLOUDSDK_CORE_PROJECT: "fixture-project",
+    GOOGLE_CLOUD_LOCATION: "fixture-region", GOOGLE_GENAI_USE_VERTEXAI: "true",
+    GOOGLE_APPLICATION_CREDENTIALS: "/app/fixture/credentials.json", GEMINI_API_KEY: canary, GOOGLE_API_KEY: canary,
+  };
+  const frame = { ...config, environment: { ...environment, variables } };
+  for (const schema of [shared.CloudV2ControlFrameSchema, cpConfig]) {
+    expect(schema.parse(frame)).toEqual(frame);
   }
 });
 
