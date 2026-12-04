@@ -122,7 +122,7 @@ export async function runPrActionsSmoke({ page, check }) {
         agentId: "codex",
         cwd: "/pr-fixture",
         env: {
-          OPENAI_MODEL: "gpt-5.4",
+          OPENAI_MODEL: "gpt-6.2-astra",
           ZEROS_THINKING_EFFORT: "high",
           ZEROS_PERMISSION_MODE: "auto",
         },

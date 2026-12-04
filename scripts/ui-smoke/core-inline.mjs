@@ -316,6 +316,8 @@ export async function runModelMenuSmoke({
     catalog().locator("[data-default-model-indicator]");
   const modelEditor = () => page.getByTestId("model-configuration-popover");
 
+  const standaloneFast = responsiveHost.getByRole("slider", { name: /fast mode/i })
+    .or(responsiveHost.getByRole("button", { name: /fast mode/i }));
   const initialPillText = (
     (await pill.locator("[data-model-pill-label]").textContent()) ?? ""
   )
@@ -351,7 +353,7 @@ export async function runModelMenuSmoke({
   );
   check(
     "composer has no standalone Fast or effort controls",
-    (await page.getByRole("button", { name: /fast mode/i }).count()) === 0 &&
+    (await standaloneFast.count()) === 0 &&
       (await page
         .getByRole("button", { name: /reasoning effort:/i })
         .count()) === 0,
@@ -1048,15 +1050,17 @@ export async function runModelMenuSmoke({
       !((await selectedModel().textContent()) ?? "").includes("High") &&
       !((await selectedModel().textContent()) ?? "").includes("Fast"),
   );
-  check(
-    "edited model row immediately shows remembered Medium",
-    ((await catalogRow("GPT-6.2 Astra").textContent()) ?? "").includes(
-      "Medium",
-    ) &&
-      !((await catalogRow("GPT-6.2 Astra").textContent()) ?? "").includes(
-        "Fast",
-      ),
-  );
+  const astraMetadata = catalogRow("GPT-6.2 Astra").locator("[data-model-metadata]");
+  const astraSpeed = modelEditor().getByRole("slider", { name: "Fast mode for gpt-6.2-astra" });
+  await expect(astraMetadata).toHaveText("Medium");
+  await expect(astraMetadata.locator("svg")).toHaveCount(0);
+  await astraSpeed.press("End");
+  await expect(astraSpeed).toHaveAttribute("aria-valuetext", "Fast");
+  await expect(astraMetadata.locator("svg")).toHaveCount(1);
+  await astraSpeed.press("Home");
+  await expect(astraMetadata.locator("svg")).toHaveCount(0);
+  await expect(astraMetadata).toHaveText("Medium");
+  check("Edited Codex row keeps its effort and shows one bolt only while Fast is on", true);
   await page.keyboard.press("Escape");
   check(
     "Escape closes only the model editor before the catalog",
@@ -1417,13 +1421,13 @@ export async function runModelMenuSmoke({
       (await selectedModel().count()) === 1,
   );
   await page.getByRole("radio", { name: "Max", exact: true }).click();
-  const fastSwitch = page.getByRole("slider", {
+  const fastSlider = page.getByRole("slider", {
     name: "Fast mode for claude-opus-5-5[1m]",
   });
-  await fastSwitch.click();
+  await fastSlider.click();
   check(
     "popover enables Fast",
-    (await fastSwitch.getAttribute("aria-valuetext")) === "Fast",
+    (await fastSlider.getAttribute("aria-valuetext")) === "Fast",
   );
   check(
     "selected model shows its remembered Max Fast state",
@@ -1448,7 +1452,7 @@ export async function runModelMenuSmoke({
   );
   check(
     "configured composer still has no standalone Fast or effort controls",
-    (await page.getByRole("button", { name: /fast mode/i }).count()) === 0 &&
+    (await standaloneFast.count()) === 0 &&
       (await page
         .getByRole("button", { name: /reasoning effort:/i })
         .count()) === 0,

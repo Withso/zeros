@@ -10,6 +10,10 @@ import type {
   ProviderSubscriptionStatus,
 } from "@zeros/protocol/provider-auth";
 import { QueueFixture } from "./queue-fixture";
+import { CloudAgentConnection } from "../features/settings/cloud-provider-connections";
+import { cloudOrganizationConnectionsCache } from "../features/settings/cloud-provider-connection";
+import { settingsOwnerKey } from "../features/settings/settings-scope";
+import type { ProviderInventory } from "@zeros/protocol/codex-providers";
 import { ProvidersPanel } from "../features/settings/providers-panel";
 import {
   requestProviderSettings,
@@ -51,6 +55,14 @@ const params = new URLSearchParams(location.search);
 // Each navigation supplies a new fake engine; revalidate any registry snapshot
 // persisted by the preceding fixture rather than reusing its credentials.
 invalidateAgentsCache();
+const cloudProvider = ids.find((id) => id === params.get("cloudProvider"));
+const cloudUserId = "00000000-0000-4000-a000-000000000001";
+const cloudOrganizationId = "00000000-0000-4000-a000-000000000002";
+if (cloudProvider) {
+  cloudOrganizationConnectionsCache.setData(settingsOwnerKey(cloudUserId, cloudOrganizationId), {
+    credentials: [], connections: [],
+  });
+}
 const queueFixture = ids.find((id) => id === params.get("queue"));
 const queueTurns = new Map<string, (reason: "cancelled" | "end_turn") => void>();
 const queueSteers = new Map<string, (outcome: string) => void>();
@@ -694,6 +706,8 @@ RuntimeClient.prototype.request = async function <
     }));
   else if (request.op === "turns.get") result = null;
   else if (request.op === "workspace.list") result = { workspaces: [] };
+  else if (request.op === "providers.codex.manage" && params.op === "list")
+    result = { supported: true, providers: [], defaultId: "openai", canChangeDefault: true } satisfies ProviderInventory;
   else if (request.op === "settings.read")
     result = { doc: {}, raw: "", exists: true };
   return { type: "WORKSPACE_RESPONSE", op: request.op, result } as unknown as T;
@@ -883,7 +897,10 @@ createRoot(document.getElementById("root")!).render(
                   : [] } } });
             for (const listener of queueBridgeListeners.get("AGENT_SESSION_UPDATE") ?? []) listener(notification);
           }}
-          acknowledge={(sessionId, outcome) => queueSteers.get(sessionId)?.(outcome)} /> : <Harness />}
+          acknowledge={(sessionId, outcome) => queueSteers.get(sessionId)?.(outcome)} /> : cloudProvider ? (
+            <CloudAgentConnection organizationId={cloudOrganizationId} userId={cloudUserId}
+              agentId={cloudProvider} title={names[cloudProvider]} surfaceActive />
+          ) : <Harness />}
       </AgentSessionsProvider>
     </BridgeProvider>
   </TooltipProvider>,

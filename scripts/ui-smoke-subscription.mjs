@@ -101,43 +101,53 @@ export async function runSubscriptionSmoke({ page, check }) {
     await expect(
       dialog.getByRole("button", { name: "API", exact: true }),
     ).toBeVisible();
-    if (provider === "claude") {
-      await dialog.getByRole("button", { name: "Amazon Bedrock" }).click();
-      await dialog.getByLabel("AWS region").fill("invalid");
-      await expect(dialog.getByText("Enter an AWS region such as us-east-1.")).toBeVisible();
-      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-      await dialog.getByLabel("AWS region").fill("eu-west-1");
-      await dialog.getByLabel("AWS profile").fill("invalid/profile");
-      await expect(dialog.getByText("Use letters, numbers, spaces, or _ + = , . @ -.")).toBeVisible();
-      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
-      await dialog.getByLabel("AWS profile").fill("fixture");
-      await dialog.getByRole("button", { name: "Save", exact: true }).click();
-      await page.keyboard.press("Escape");
-      await expect(page.getByText("Amazon Bedrock · eu-west-1", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "Amazon Bedrock · eu-west-1", exact: true }).click();
-      await expect(dialog.getByLabel("AWS profile")).toHaveValue("fixture");
-      await dialog.getByRole("button", { name: "Account", exact: true }).click();
-      check("Local Claude selects, saves and switches away from a Bedrock profile", true);
-    } else {
-      await expect(dialog.getByRole("button", { name: "Amazon Bedrock" })).toHaveCount(0);
-    }
+    const custom = dialog.getByRole("region", { name: "Custom providers", exact: true });
+    const add = custom.getByRole("button", { name: "Add provider", exact: true });
+    const account = dialog.getByRole("button", { name: "Account", exact: true });
+    const cli = dialog.getByRole("button", { name: "CLI", exact: true });
     if (provider === "cursor") {
-      await expect(
-        dialog.getByRole("button", { name: "CLI", exact: true }),
-      ).toHaveCount(0);
-      await expect(
-        dialog.getByRole("button", { name: /Custom Providers/ }),
-      ).toHaveCount(0);
-      await dialog
-        .getByRole("button", { name: "Account", exact: true })
-        .click();
+      await expect(custom).toHaveCount(0);
+      await expect(cli).toHaveCount(0);
+      await account.click();
     } else {
-      await expect(
-        dialog.getByRole("button", { name: "CLI", exact: true }),
-      ).toBeVisible();
-      await expect(
-        dialog.getByRole("button", { name: /Custom Providers/ }),
-      ).toBeDisabled();
+      await expect(cli).toBeVisible();
+      await expect(add).toBeEnabled();
+    }
+    if (provider === "claude") {
+      await add.click();
+      const picker = page.getByRole("dialog", { name: "Add provider", exact: true });
+      await picker.getByRole("button", { name: /^Amazon Bedrock\b/ }).click();
+      const drawer = page.getByRole("dialog", { name: "Amazon Bedrock", exact: true });
+      const footer = drawer.locator('[data-slot="sheet-footer"]');
+      const save = footer.getByRole("button", { name: "Save provider", exact: true });
+      const region = drawer.getByLabel("AWS region");
+      const profile = drawer.getByLabel("AWS profile");
+      await region.fill("invalid");
+      await expect(drawer.getByText("Enter an AWS region such as us-east-1.", { exact: true })).toBeVisible();
+      await expect(save).toBeDisabled();
+      await region.fill("eu-west-1");
+      await profile.fill("invalid/profile");
+      await expect(drawer.getByText("Use letters, numbers, spaces, or _ + = , . @ -.", { exact: true })).toBeVisible();
+      await expect(save).toBeDisabled();
+      await profile.fill("fixture");
+      await expect(save).toBeEnabled();
+      await save.click();
+      await expect(drawer).toHaveCount(0);
+      const saved = custom.getByRole("button", { name: "Amazon Bedrock eu-west-1", exact: true });
+      await expect(saved).toBeVisible();
+      await page.keyboard.press("Escape");
+      const summary = page.getByRole("button", { name: "Amazon Bedrock · eu-west-1", exact: true });
+      await expect(summary).toBeVisible();
+      await summary.click();
+      await saved.click();
+      await expect(region).toHaveValue("eu-west-1");
+      await expect(profile).toHaveValue("fixture");
+      await footer.getByRole("button", { name: "Cancel", exact: true }).click();
+      await account.click();
+      await expect(account).toHaveAttribute("aria-pressed", "true");
+      check("Local Claude validates, saves and reopens Bedrock in Custom providers, then switches to Account", true);
+    } else {
+      await expect(dialog.getByRole("button", { name: /^Amazon Bedrock\b/ })).toHaveCount(0);
     }
     await expect(dialog.getByRole("status")).toHaveText(
       `Sign in through ${provider === "codex" ? "ChatGPT" : provider === "claude" ? "Claude" : "Cursor"} to use your subscription`,
@@ -431,6 +441,16 @@ export async function runSubscriptionSmoke({ page, check }) {
   expect((await counts()).usageReads).toBe(hiddenUsageReads);
   check("Hidden connection surfaces do not poll or respond to focus", true);
   await runUsageSmoke({ page, check });
+
+  for (const provider of ["claude", "codex", "cursor"]) {
+    await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-subscription.html?cloudProvider=${provider}`);
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    const cloudDialog = page.getByRole("dialog", { name: names[provider], exact: true });
+    await expect(cloudDialog.getByRole("button", { name: "Account", exact: true })).toBeVisible();
+    await expect(cloudDialog.getByRole("region", { name: "Custom providers", exact: true })).toHaveCount(0);
+    await expect(cloudDialog.getByRole("button", { name: "Add provider", exact: true })).toHaveCount(0);
+    check(`${provider}: cloud connections omit Custom providers`, true);
+  }
 }
 
 export async function runUsageSmoke({ page, check }) {

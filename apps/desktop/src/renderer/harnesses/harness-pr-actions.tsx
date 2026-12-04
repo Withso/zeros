@@ -53,7 +53,7 @@ const chat: ChatThread = {
   kind: params.get("terminal") ? "terminal" : "chat",
   agentId: "codex",
   agentName: "Codex",
-  model: "gpt-5.4",
+  model: "gpt-6.2-astra",
   effort: "high",
   permissionMode: "auto",
   title: "Untitled",
