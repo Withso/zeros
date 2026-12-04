@@ -19,6 +19,8 @@ import { EventRow, WORKING_FEED_GAP } from "./event-row";
 import type { EventMeta } from "./event-meta";
 import { DiffHoverPreview } from "./diff-hover-preview";
 import { toolCompletionUnreported } from "./raw-output";
+import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
+import { fileRefPath } from "../markdown-file-path";
 
 interface DiffSource {
   /** File path the diff applies to. */
@@ -136,6 +138,10 @@ const EditFileRow = memo(function EditFileRow({
     () => (!source || failed ? editFallbackText(tool) : null),
     [source, failed, tool],
   );
+  const documents = useMemo(
+    () => (settled && source ? editMarkdownDocuments(tool, batch ? source.path : null) : []),
+    [settled, source, batch, tool],
+  );
   const detail = (
     <>
       <div className="text-fg2 px-3 py-2 text-xs break-words">
@@ -165,6 +171,18 @@ const EditFileRow = memo(function EditFileRow({
           </div>
         )
       )}
+      {documents.length > 0 && (
+        <div className="px-3 py-2">
+          {documents.map((document) => (
+            <ToolMarkdownResource
+              key={document.uri}
+              label={document.label}
+              text={document.text}
+              active={ctx.attachmentImagesActive !== false}
+            />
+          ))}
+        </div>
+      )}
     </>
   );
   return (
@@ -190,6 +208,26 @@ const EditFileRow = memo(function EditFileRow({
     />
   );
 });
+
+/** Markdown documents a completed edit embedded in its own content, previewed
+ *  from those bytes rather than read from disk. A batched row shows only the
+ *  document for its own path. */
+function editMarkdownDocuments(
+  tool: AgentToolMessage,
+  path: string | null,
+): { uri: string; label: string; text: string }[] {
+  const documents = new Map<string, { uri: string; label: string; text: string }>();
+  for (const block of tool.content ?? []) {
+    if (block.type !== "content") continue;
+    const resource = embeddedMarkdownResource(block.content);
+    if (!resource || documents.has(resource.uri)) continue;
+    const filePath = fileRefPath(resource.uri, true);
+    if (path !== null && filePath !== path) continue;
+    const label = (filePath ?? resource.uri).split("/").at(-1) || "Document";
+    documents.set(resource.uri, { uri: resource.uri, label, text: resource.text });
+  }
+  return [...documents.values()];
+}
 
 // disableFileHeader: the row above already shows the path and counts.
 // disableWorkerPool keeps these small diffs on the main thread.

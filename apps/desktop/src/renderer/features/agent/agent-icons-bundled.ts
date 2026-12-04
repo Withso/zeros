@@ -15,6 +15,7 @@
 // agent without a reviewed bundled mark stays on AgentIcon's Lucide fallback.
 // ──────────────────────────────────────────────────────────
 
+import antigravitySvg from "../../../assets/agents/antigravity.svg?raw";
 import claudeSvg from "../../../assets/agents/claude.svg?raw";
 import codexColorSvg from "../../../assets/agents/codex-color.svg?raw";
 import codexSvg from "../../../assets/agents/codex.svg?raw";
@@ -27,6 +28,7 @@ const BUNDLED_AGENT_SVG: Record<string, string> = {
   codex: codexColorSvg,
   cursor: cursorSvg,
   opencode: opencodeSvg,
+  antigravity: antigravitySvg,
 };
 
 /** Single-colour twins for marks that carry their own colours, for surfaces

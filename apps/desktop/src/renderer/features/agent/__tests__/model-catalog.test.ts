@@ -95,6 +95,7 @@ describe("agentFamily", () => {
     ["claude", "claude"],
     ["codex", "codex"],
     ["cursor", "cursor"],
+    ["antigravity", "antigravity"],
   ];
   for (const [id, family] of cases) {
     it(`maps "${id}" → "${family}"`, () => {

@@ -59,6 +59,7 @@ const commandTable: Record<string, CommandHandler> = {
   local_navigation_ready: notImpl("local_navigation_ready", 1),
   cursor_subscription: notImpl("cursor_subscription", 1),
   provider_subscription: notImpl("provider_subscription", 1),
+  antigravity_settings: notImpl("antigravity_settings", 1),
   cloud_provider_auth: notImpl("cloud_provider_auth", 1),
 
   // ── App settings (plain-JSON, main-readable) + engine restart ──

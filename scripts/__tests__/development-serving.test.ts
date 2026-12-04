@@ -94,6 +94,25 @@ describe("development file serving", () => {
     } finally { await server.close(); }
   });
 
+  it("serves the public contract imported by Antigravity Settings", async () => {
+    const server = await createServer({
+      root, configFile: path.join(root, "vite.config.ts"), logLevel: "silent",
+      server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false, watch: null },
+      optimizeDeps: { noDiscovery: true, include: [] },
+    });
+    try {
+      await server.listen();
+      const origin = `http://127.0.0.1:${(server.httpServer!.address() as { port: number }).port}`;
+      const settings = await fetch(origin + "/apps/desktop/src/renderer/features/settings/antigravity-settings.tsx");
+      expect(settings.status).toBe(200);
+      const contract = (await settings.text()).match(/from "(\/[^"]*\/antigravity-settings\.ts)"/)?.[1];
+      expect(contract).toBeDefined();
+      const response = await fetch(origin + contract);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain("antigravitySettingsRequest");
+    } finally { await server.close(); }
+  });
+
   for (const app of ["desktop", "marketing"] as const) {
     const appRoot = app === "desktop" ? root : path.join(root, "apps/marketing");
     const configFile = path.join(appRoot, "vite.config.ts");

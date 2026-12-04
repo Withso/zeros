@@ -25,8 +25,16 @@ const local = (id: string, authenticated: boolean): BridgeRegistryAgent =>
 
 describe("the agents a cloud create offers", () => {
   it("follows the organization's cloud logins, not this Mac's", () => {
-    const agents = cloudCreateAgents([local("claude", false), local("codex", true), local("unknown-agent", true)],
-      [{ provider: "claude", connected: true }, { provider: "codex", connected: false }, { provider: "cursor", connected: true }]);
+    const agents = cloudCreateAgents(
+      [local("claude", false), local("codex", true), local("antigravity", true), local("opencode", true), local("unknown-agent", true)],
+      [
+        { provider: "claude", connected: true },
+        { provider: "codex", connected: false },
+        { provider: "cursor", connected: true },
+        { provider: "antigravity", connected: true },
+        { provider: "opencode", connected: true },
+      ],
+    );
     expect(agents?.map(agent => [agent.id, agent.authenticated])).toEqual([["claude", true], ["codex", false], ["cursor", true]]);
     // This Mac's entry still names and draws the agent; one this Mac does not list is still offered.
     expect(agents?.find(agent => agent.id === "claude")?.name).toBe("claude (this Mac)");

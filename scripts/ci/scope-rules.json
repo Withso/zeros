@@ -171,6 +171,11 @@
       "lanes": ["desktop-renderer", "electron"]
     },
     {
+      "id": "desktop-antigravity-settings-contract",
+      "include": ["apps/desktop/shared/antigravity-settings.ts"],
+      "lanes": ["desktop-renderer", "electron"]
+    },
+    {
       "id": "desktop-cloud-request-census",
       "include": ["apps/desktop/shared/cloud-request-census.ts"],
       "lanes": ["desktop-renderer", "electron"]

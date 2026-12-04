@@ -76,6 +76,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "local_navigation_ready",
   "cursor_subscription",
   "provider_subscription",
+  "antigravity_settings",
   "cloud_provider_auth",
   "auth_cancel_signin",
   "auth_clear_session",

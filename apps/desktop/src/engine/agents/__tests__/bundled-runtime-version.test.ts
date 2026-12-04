@@ -10,11 +10,27 @@
 
 import { describe, expect, it } from "vitest";
 
-import { bundledRuntimeVersion, cloudAgentManifest } from "../registry";
+import { bundledRuntimeVersion, cloudAgentManifest, findAgent, toBridgeAgents } from "../registry";
 
 const SEMVER = /^\d+\.\d+\.\d+/;
 
 describe("bundledRuntimeVersion", () => {
+  it("lists Antigravity locally and preserves the cloud inventory", () => {
+    expect(findAgent("antigravity")).toMatchObject({
+      id: "antigravity",
+      loginCommand: { args: ["acp", "--login"] },
+      managedAcp: { id: "antigravity" },
+    });
+    const overrides = new Map([["antigravity", "/opt/antigravity/agy"]]);
+    expect(toBridgeAgents(new Set(), new Set(["antigravity"]), undefined, undefined, overrides)).toContainEqual(expect.objectContaining({
+      id: "antigravity",
+      name: "Antigravity",
+      authenticated: true,
+      installed: true,
+    }));
+    expect(cloudAgentManifest().map(row => row.id)).toEqual(["claude", "codex", "cursor"]);
+  });
+
   it("reports the actual bundled Claude CLI in public cloud inventory without authentication discovery", () => {
     const agent = cloudAgentManifest().find(row => row.id === "claude")!;
     expect(agent.installedVersion).toBe(bundledRuntimeVersion("claude"));
