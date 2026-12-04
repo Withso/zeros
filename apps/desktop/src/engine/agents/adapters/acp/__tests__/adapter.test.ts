@@ -1093,6 +1093,55 @@ it("keeps a steered turn open when the provider settles it and continues under t
   expect(events().find(event => event.update.sessionUpdate === "wakeup_notice")).toBeUndefined();
 });
 
+it("keeps a settled reply and warns when the provider refuses a superseding follow-up", async () => {
+  const { adapter, opts, prompt, events } = setup({ followUp: "steer" });
+  await adapter.newSession(opts);
+  const inflight = prompt("hold", { turnId: "refused-turn" });
+  await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ update: messageChunk("Started") })));
+  const receipt = adapter.capabilityPorts.turnControl.steer({
+    sessionId: opts.executionId, prompt: [{ type: "text", text: "superseding rejected follow-up" }],
+  }).then(outcome => outcome, () => "threw");
+
+  await expect(inflight).resolves.toMatchObject({ stopReason: "end_turn" });
+  expect(["delivered", "threw"]).toContain(await receipt);
+  expect(events()).toContainEqual(expect.objectContaining({
+    turnId: "refused-turn", update: expect.objectContaining({ sessionUpdate: "error_notice", severity: "warning" }),
+  }));
+});
+
+it("does not acknowledge a steer when the request it replaces fails", async () => {
+  const { adapter, opts, prompt, events, control } = setup({ followUp: "steer" });
+  await adapter.newSession(opts);
+  const inflight = prompt("hold").then(() => "settled", () => "failed");
+  await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ update: messageChunk("Started") })));
+  const receipt = adapter.capabilityPorts.turnControl.steer({
+    sessionId: opts.executionId, prompt: [{ type: "text", text: "superseding failure" }],
+  }).then(outcome => outcome, () => "threw");
+
+  expect(await inflight).toBe("failed");
+  await control("release");
+  expect(await receipt).not.toBe("delivered");
+});
+
+it("acknowledges a second steer only with evidence from the provider", async () => {
+  const { adapter, opts, prompt, events, control } = setup({ followUp: "steer" });
+  await adapter.newSession(opts);
+  const inflight = prompt("hold");
+  await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ update: messageChunk("Started") })));
+  const steer = (text: string) => adapter.capabilityPorts.turnControl.steer({ sessionId: opts.executionId, prompt: [{ type: "text", text }] });
+  expect(await steer("superseding follow-up")).toBe("delivered");
+  let second: string | undefined;
+  const pending = steer("silent follow-up").then(outcome => (second = outcome));
+  await vi.waitFor(async () => expect((await calls()).filter(call => call.command === "silent follow-up")).toHaveLength(1));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(second).toBeUndefined();
+
+  await control("release");
+  await pending;
+  expect(second).toBe("delivered");
+  await inflight;
+});
+
 it("classifies native authentication errors separately from ordinary turn endings", async () => {
   const { adapter, opts, prompt } = setup();
   await adapter.newSession(opts);

@@ -143,7 +143,6 @@ export function isAntigravityStartupEnvName(name: string): boolean {
 /** Excludes Zeros control names so trusted admission can still supply engine context. */
 export function isRuntimeInjectionEnvName(name: string): boolean {
   return (
-    isAntigravityStartupEnvName(name) ||
     DANGEROUS_ENV_NAMES.has(name) ||
     isNewlyReservedProviderEnvName(name) ||
     name.startsWith("DYLD_") ||

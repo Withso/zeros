@@ -108,6 +108,12 @@ function mcpConfig(
   });
 }
 
+interface NativeRequest {
+  response: Promise<unknown>;
+  settled: boolean;
+  failed: boolean;
+}
+
 interface Gate {
   options: PermissionOption[];
   resolve(response: RequestPermissionResponse): void;
@@ -162,9 +168,8 @@ export class AcpSession {
   private active?: Parameters<AgentAdapter["prompt"]>[0];
   // Antigravity settles the running native request when a steer arrives and
   // continues the same generation under the follow-up. The Zeros turn ends
-  // with the newest follow-up that was still pending at that point.
-  private followUps: Array<{ response: Promise<unknown>; settled: boolean }> = [];
-  private nativeSettled?: Promise<void>;
+  // with the newest request that was still pending at that point.
+  private requests: NativeRequest[] = [];
   private lastTurn?: string;
   private awake = false;
   private watchdog?: NodeJS.Timeout;
@@ -810,16 +815,25 @@ export class AcpSession {
           turnId: opts.turnId,
         });
       }
-      const original = this.send(outgoing, () =>
+      const original = this.track(this.send(outgoing, () =>
         opts.onNativePromptStage?.("native_write"),
-      );
-      this.nativeSettled = original.then(() => {}, () => {});
-      let result = record(await original);
-      for (;;) {
-        const pending = this.followUps.filter(entry => !entry.settled);
-        this.followUps = [];
-        if (pending.length === 0) break;
-        result = record(await pending[pending.length - 1]!.response);
+      ));
+      let result = record(await original.response);
+      for (let latest; (latest = this.requests.filter(entry => !entry.settled).at(-1));) {
+        try {
+          result = record(await latest.response);
+        } catch {
+          // The reply already settled. A follow-up the provider refused must
+          // not discard it; the refusal is reported after the loop.
+        }
+      }
+      if (this.requests.some(entry => entry !== original && entry.failed)) {
+        this.emit({
+          sessionUpdate: "error_notice",
+          noticeId: randomUUID(),
+          severity: "warning",
+          message: "The agent did not apply your follow-up.",
+        }, this.lastTurn);
       }
       const response: PromptResponse = {
         stopReason: stopReason.parse(result.stopReason),
@@ -845,8 +859,7 @@ export class AcpSession {
     } finally {
       this.emptyPromptNotice = undefined;
       this.active = undefined;
-      this.followUps = [];
-      this.nativeSettled = undefined;
+      this.requests = [];
       this.settleGates();
       this.clearTimers();
       this.onActivity();
@@ -860,13 +873,22 @@ export class AcpSession {
       this.descriptor.followUp === "queue"
     )
       return "queued" as const;
-    const followUp = { response: this.send(this.commandPrompt(prompt, gatewayPrefixLength)), settled: false };
-    void followUp.response.then(() => { followUp.settled = true; }, () => { followUp.settled = true; });
-    this.followUps.push(followUp);
-    // Either the follow-up's own reply or the provider settling the running
-    // request acknowledges delivery; a rejected follow-up still throws here.
-    await Promise.race([followUp.response, this.nativeSettled ?? followUp.response]);
+    const replaced = this.requests.filter(entry => !entry.settled).at(-1);
+    const followUp = this.track(this.send(this.commandPrompt(prompt, gatewayPrefixLength)));
+    // The provider acknowledges a follow-up by answering it or by successfully
+    // ending the request it replaces. Either failing leaves delivery unknown.
+    await Promise.race([followUp.response, replaced?.response ?? followUp.response]);
     return "delivered" as const;
+  }
+
+  private track(response: Promise<unknown>): NativeRequest {
+    const entry: NativeRequest = { response, settled: false, failed: false };
+    void response.then(
+      () => { entry.settled = true; },
+      () => { entry.settled = true; entry.failed = true; },
+    );
+    this.requests.push(entry);
+    return entry;
   }
 
   cancel() {
