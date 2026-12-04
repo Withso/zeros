@@ -261,6 +261,13 @@ function handlePrompt(params, id) {
       promptInFlight = id;
       message("Started");
       return;
+    // Antigravity 1.5.23 wire shape: a mid-turn prompt settles the running one
+    // at once, then the same generation continues under the newer request.
+    case "superseding follow-up":
+      if (promptInFlight != null) reply(promptInFlight, { stopReason: "end_turn" });
+      promptInFlight = id;
+      message("Continued original");
+      return;
     case "follow-up":
       message("Applied follow-up");
       reply(id, { stopReason: "end_turn" });

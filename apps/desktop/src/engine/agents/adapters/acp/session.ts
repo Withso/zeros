@@ -160,6 +160,11 @@ export class AcpSession {
   private early: string[] = [];
   private earlyBytes = 0;
   private active?: Parameters<AgentAdapter["prompt"]>[0];
+  // Antigravity settles the running native request when a steer arrives and
+  // continues the same generation under the follow-up. The Zeros turn ends
+  // with the newest follow-up that was still pending at that point.
+  private followUps: Array<{ response: Promise<unknown>; settled: boolean }> = [];
+  private nativeSettled?: Promise<void>;
   private lastTurn?: string;
   private awake = false;
   private watchdog?: NodeJS.Timeout;
@@ -805,11 +810,17 @@ export class AcpSession {
           turnId: opts.turnId,
         });
       }
-      const result = record(
-        await this.send(outgoing, () =>
-          opts.onNativePromptStage?.("native_write"),
-        ),
+      const original = this.send(outgoing, () =>
+        opts.onNativePromptStage?.("native_write"),
       );
+      this.nativeSettled = original.then(() => {}, () => {});
+      let result = record(await original);
+      for (;;) {
+        const pending = this.followUps.filter(entry => !entry.settled);
+        this.followUps = [];
+        if (pending.length === 0) break;
+        result = record(await pending[pending.length - 1]!.response);
+      }
       const response: PromptResponse = {
         stopReason: stopReason.parse(result.stopReason),
         usage: turnUsage(result.usage, this.descriptor.outputTokens),
@@ -834,6 +845,8 @@ export class AcpSession {
     } finally {
       this.emptyPromptNotice = undefined;
       this.active = undefined;
+      this.followUps = [];
+      this.nativeSettled = undefined;
       this.settleGates();
       this.clearTimers();
       this.onActivity();
@@ -847,7 +860,12 @@ export class AcpSession {
       this.descriptor.followUp === "queue"
     )
       return "queued" as const;
-    await this.send(this.commandPrompt(prompt, gatewayPrefixLength));
+    const followUp = { response: this.send(this.commandPrompt(prompt, gatewayPrefixLength)), settled: false };
+    void followUp.response.then(() => { followUp.settled = true; }, () => { followUp.settled = true; });
+    this.followUps.push(followUp);
+    // Either the follow-up's own reply or the provider settling the running
+    // request acknowledges delivery; a rejected follow-up still throws here.
+    await Promise.race([followUp.response, this.nativeSettled ?? followUp.response]);
     return "delivered" as const;
   }
 

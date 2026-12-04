@@ -1068,6 +1068,31 @@ it.each(["queue", "steer"] as const)("honors %s follow-up policy while a prompt 
   expect(nativePrompts.map(call => call.command)).toEqual(followUp === "steer" ? ["hold", "follow-up"] : ["hold"]);
 });
 
+it("keeps a steered turn open when the provider settles it and continues under the follow-up request", async () => {
+  const { adapter, opts, prompt, events, control } = setup({ followUp: "steer" });
+  await adapter.newSession(opts);
+  let settled: string | undefined;
+  const inflight = prompt("hold", { turnId: "steered-turn" }).then(result => (settled = result.stopReason));
+  await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ update: messageChunk("Started") })));
+  let receipt: string | undefined;
+  const steering = adapter.capabilityPorts.turnControl.steer({
+    sessionId: opts.executionId, prompt: [{ type: "text", text: "superseding follow-up" }],
+  }).then(outcome => (receipt = outcome));
+  await vi.waitFor(() => expect(events()).toContainEqual(expect.objectContaining({ update: messageChunk("Continued original") })));
+  await vi.waitFor(() => expect(receipt).toBe("delivered"));
+
+  expect(settled).toBeUndefined();
+  expect(events().find(event => event.update.sessionUpdate === "wakeup_notice")).toBeUndefined();
+  expect(events().find(event => event.update.sessionUpdate === "agent_message_chunk" &&
+    (event.update.content as { text?: string }).text === "Continued original")?.turnId).toBe("steered-turn");
+
+  await control("release");
+  await inflight;
+  await steering;
+  expect(settled).toBe("end_turn");
+  expect(events().find(event => event.update.sessionUpdate === "wakeup_notice")).toBeUndefined();
+});
+
 it("classifies native authentication errors separately from ordinary turn endings", async () => {
   const { adapter, opts, prompt } = setup();
   await adapter.newSession(opts);
