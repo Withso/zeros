@@ -352,6 +352,21 @@ describe("resolveSpawnEnv", () => {
     expect(opSettingsRead("user").text).toBe(clean);
   });
 
+  it("projects stored Antigravity selectors out of a Local settings read and refuses new assignments", () => {
+    const original = '[env]\nGOOGLE_CLOUD_PROJECT = "fixture-project"\nANTIGRAVITY_GEMINI_DIR = "fixture-hidden-dir"\nAGY_CLI_FIXTURE_FLAG = "fixture-hidden-flag"\n';
+    writeUserToml(original);
+    const result = opSettingsRead("user");
+    expect(result.doc.env).toEqual({ GOOGLE_CLOUD_PROJECT: "fixture-project" });
+    expect(result.text).toBe(original);
+    const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
+    expect(resolved.effective).toMatchObject({ env: { GOOGLE_CLOUD_PROJECT: "fixture-project" } });
+    expect(JSON.stringify(resolved)).not.toContain("fixture-hidden");
+    expect(() => opSettingsWrite("user", { env: { AGY_CLI_FIXTURE_FLAG: "updated" } })).toThrow(/reserved/i);
+    expect(readFileSync(path.join(userDir, "settings.toml"), "utf8")).toBe(original);
+    expect(opSettingsWrite("user", { env: { GOOGLE_CLOUD_PROJECT: "updated-project" } }).doc.env)
+      .toEqual({ GOOGLE_CLOUD_PROJECT: "updated-project" });
+  });
+
   it("rejects reserved assignments but allows ordinary edits, removal and clear", () => {
     const original = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\nOPENCODE_CONFIG_DIR = "fixture-hidden-dir"\n';
     writeUserToml(original);

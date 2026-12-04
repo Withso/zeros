@@ -39,7 +39,7 @@ const NEWLY_RESERVED_PROVIDER_ENV_NAMES = new Set([
 ]);
 
 export function isNewlyReservedProviderEnvName(name: string): boolean {
-  return NEWLY_RESERVED_PROVIDER_ENV_NAMES.has(name.toUpperCase());
+  return NEWLY_RESERVED_PROVIDER_ENV_NAMES.has(name.toUpperCase()) || isAntigravityStartupEnvName(name);
 }
 
 // Ordinary settings must not select provider authority or executable startup hooks.

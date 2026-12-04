@@ -46,7 +46,27 @@ it("projects only newly reserved variables after authenticating a stored v1 vers
   expect(() => CloudEnvironmentPatchSchema.parse({ expectedRevision: 0, variables: historical.variables })).toThrow("cloud_environment_reserved");
 });
 
-it.each(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PATH"])("preserves the existing rejection of %s in stored material", name => {
+it("projects Antigravity startup selectors from a stored v1 version and keeps Google application values", () => {
+  const stored = {
+    variables: {
+      ANTIGRAVITY_GEMINI_DIR: "/fixture/gemini",
+      AGY_CLI_FIXTURE_FLAG: "fixture",
+      jetski_app_data_dir: "/fixture/jetski",
+      GOOGLE_CLOUD_PROJECT: "fixture-project",
+      APP_SECRET: canary,
+    },
+    files: [{ path: ".env.local", content: "ANTIGRAVITY_GEMINI_DIR=file-fixture\nGOOGLE_CLOUD_PROJECT=fixture-project" }],
+  };
+  const envelope = sealLegacyEnvironmentForTest(stored, binding, keys);
+  expect(openCloudEnvironment(envelope, binding, keys)).toEqual({
+    variables: { GOOGLE_CLOUD_PROJECT: "fixture-project", APP_SECRET: canary },
+    files: stored.files,
+  });
+  expect(() => sealCloudEnvironment(stored, binding, keys)).toThrow("cloud_environment_reserved");
+  expect(() => CloudEnvironmentPatchSchema.parse({ expectedRevision: 0, variables: { AGY_CLI_FIXTURE_FLAG: "x" } })).toThrow("cloud_environment_reserved");
+});
+
+it.each(["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PATH", "GOOGLE_GEMINI_BASE_URL", "XDG_RUNTIME_DIR"])("preserves the existing rejection of %s in stored material", name => {
   const envelope = sealLegacyEnvironmentForTest({ ...historical, variables: { ...historical.variables, [name]: "fixture" } }, binding, keys);
   expect(() => openCloudEnvironment(envelope, binding, keys)).toThrow("cloud_environment_reserved");
 });

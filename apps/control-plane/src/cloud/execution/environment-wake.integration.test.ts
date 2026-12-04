@@ -25,12 +25,12 @@ database("environment isolation across real start and prompt wake routes", () =>
   afterEach(async () => { await f?.close(); if (directory) rmSync(directory, { recursive: true, force: true }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
 
-  it("wakes with an authenticated older pin after clearing its head", async () => {
+  it.each(["OPENCODE_CONFIG_DIR", "ANTIGRAVITY_GEMINI_DIR", "AGY_CLI_FIXTURE_FLAG"])("wakes with an authenticated older pin carrying %s after clearing its head", async reservedName => {
     const environments = f.cp.routes.environments!;
     const { organizationId, creator, workspace } = f;
     const repositoryId = "42";
     const material = {
-      variables: { APP_VALUE: "fixture-value" },
+      variables: { APP_VALUE: "fixture-value", GOOGLE_CLOUD_PROJECT: "fixture-project" },
       files: [{ path: ".env.fixture", content: "APP_FILE_VALUE=fixture-only\n" }],
     };
     const saved = await environments.patch(organizationId, creator.id, repositoryId, workspace.repository,
@@ -38,7 +38,7 @@ database("environment isolation across real start and prompt wake routes", () =>
     const { versionId, revision } = saved;
     if (!versionId) throw new Error("Fixture has no environment version");
     const envelope = sealLegacyEnvironmentForTest(
-      { ...material, variables: { ...material.variables, OPENCODE_CONFIG_DIR: "/fixture/legacy-config" } },
+      { ...material, variables: { ...material.variables, [reservedName]: "/fixture/legacy-config" } },
       { versionId, revision, organizationId, userId: creator.id, repositoryId }, f.keys,
     );
     await withSystemTx(pool, async tx => {
