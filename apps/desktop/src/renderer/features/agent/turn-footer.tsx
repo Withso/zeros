@@ -739,7 +739,7 @@ export const TurnFooter = memo(function TurnFooter({
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
   const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
-  const commandCompletionLabel = !live && !retrying && !turn?.usage &&
+  const commandCompletionLabel = !retrying && !turn?.usage &&
     (!turn?.agentId || turn.agentId === "opencode") &&
     (!footerTurn || footerTurn.status === "completed" && (!footerTurn.stopReason || footerTurn.stopReason === "end_turn")) &&
     (!fallbackStopReason || fallbackStopReason === "end_turn")

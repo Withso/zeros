@@ -274,8 +274,8 @@ export function AgentModelMenu({
   const hasSavedDefault = !!getFavoriteModel(defaultAgent?.id);
   const defaultValue = defaultAgent ? modelForNewChat(defaultAgent.id) : null;
   const defaultOption = useMemo(() => defaultAgent && defaultValue
-    ? resolveModelOption(defaultAgent.id, defaultValue, modelCatalogInitialize(defaultAgent.id, value?.agentId, initialize), selectedOpenCodeModels)
-    : null, [defaultAgent, defaultValue, value?.agentId, initialize, selectedOpenCodeModels]);
+    ? resolveModelOption(defaultAgent.id, defaultValue, modelCatalogInitialize(defaultAgent.id, value?.agentId, initialize))
+    : null, [defaultAgent, defaultValue, value?.agentId, initialize]);
   const defaultModel = defaultOption?.value ?? defaultValue;
 
   const rowUnavailable = useCallback((agent: BridgeRegistryAgent, model: ModelOption) =>
