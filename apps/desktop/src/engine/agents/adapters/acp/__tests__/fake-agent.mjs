@@ -145,7 +145,10 @@ function transcript() {
 
 function handlePrompt(params, id) {
   const command = params.prompt?.[0]?.text;
-  note("session/prompt", { sessionId: params.sessionId, command, types: params.prompt.map(block => block.type) });
+  note("session/prompt", {
+    sessionId: params.sessionId, command, types: params.prompt.map(block => block.type),
+    ...(process.env.FIXTURE_CAPTURE_PROMPT === "1" ? { wirePrompt: params.prompt, wireKeys: Object.keys(params).sort() } : {}),
+  });
   switch (command) {
     case "matrix":
       transcript();
@@ -279,8 +282,12 @@ function handlePrompt(params, id) {
     case "refusal":
       reply(id, { stopReason: command });
       return;
+    case '/fixture  --label "two words"':
     case "empty":
       break;
+    case "/fixture cancelled":
+      reply(id, { stopReason: "cancelled" });
+      return;
     default:
       message("Hello");
   }

@@ -377,7 +377,7 @@ export interface AgentBackgroundWorkCapabilityPort {
 }
 
 export interface AgentTurnControlCapabilityPort {
-  steer?(opts: { sessionId: string; prompt: ContentBlock[] }): Promise<SteerOutcome | void>;
+  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number }): Promise<SteerOutcome | void>;
   setMode?(opts: { sessionId: string; modeId: string }): Promise<void>;
   compactContext?(opts: { sessionId: string }): Promise<void>;
 }
@@ -556,6 +556,10 @@ export interface AgentAdapter {
    * take precedence over same-named legacy methods during migration. */
   readonly capabilityPorts?: AgentCapabilityPorts;
 
+  /** Receives the count of engine-authored leading blocks so advertised slash
+   * commands can use the native command channel without treating user text as instructions. */
+  readonly acceptsGatewayPrefixLength?: boolean;
+
   /** Declares that this adapter delivers Zeros' first-turn system instruction
    *  over the agent's NATIVE instruction channel (e.g. Codex
    *  `thread/start.developerInstructions`) when the gateway passes
@@ -658,6 +662,8 @@ export interface AgentAdapter {
      * session identity. Older/internal callers may omit it. */
     turnId?: string;
     prompt: ContentBlock[];
+    /** Set only by the gateway, after it has assembled the outgoing prompt. */
+    gatewayPrefixLength?: number;
     /** Trusted nonblocking observer. Adapters may ignore it. Carries no native
      * identity, payload, credentials or clock values. */
     onNativePromptStage?: (stage: NativePromptStage) => void;
@@ -691,7 +697,7 @@ export interface AgentAdapter {
    * acknowledgement. Idle or rejected-before-submission input returns queued.
    * Only adapters advertising agentCapabilities.steering implement this.
    * Legacy adapters returning void retain their delivered-ack behavior. */
-  steer?(opts: { sessionId: string; prompt: ContentBlock[] }): Promise<SteerOutcome | void>;
+  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number }): Promise<SteerOutcome | void>;
 
   /** Switch session mode (e.g. plan/default/accept-edits). */
   setMode?(opts: { sessionId: string; modeId: string }): Promise<void>;

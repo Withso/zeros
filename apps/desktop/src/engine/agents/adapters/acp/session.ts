@@ -510,7 +510,7 @@ export class AcpSession {
     if (parent && typeof raw.messageId === "string")
       raw.messageId = JSON.stringify(["child", parent, raw.messageId]);
     const update = translateUpdate(raw, this.seenTools, parent, ownerTurn);
-    if (this.descriptor.emptyPromptNotice && sid === this.nativeId && raw.sessionUpdate === "available_commands_update") {
+    if (sid === this.nativeId && raw.sessionUpdate === "available_commands_update") {
       this.availableCommands = update?.sessionUpdate === "available_commands_update" ? update.availableCommands : [];
     }
     if (!update) return;
@@ -752,6 +752,24 @@ export class AcpSession {
     this.emit({ sessionUpdate: "current_mode_update", currentModeId: modeId });
   }
 
+  private commandPrompt(prompt: ContentBlock[], prefixLength = 0): ContentBlock[] {
+    if (!Number.isInteger(prefixLength) || prefixLength <= 0 || prefixLength >= prompt.length) return prompt;
+    const index = prompt.findIndex((block, i) => i >= prefixLength && block.type === "text");
+    const command = prompt[index];
+    if (command?.type !== "text" || command.annotations?.audience?.length === 1) return prompt;
+    const name = /^\s*\/(\S+)/u.exec(command.text)?.[1];
+    if (!name || !this.availableCommands.some(entry => entry.name === name)) return prompt;
+
+    // Only the gateway supplies this boundary. Never infer instructions from a
+    // tag in user text. Assistant-only context stays outside native slash args.
+    const trusted = prompt.slice(0, prefixLength);
+    if (!trusted.every(block => block.type === "text")) return prompt;
+    const context = trusted.map((block): ContentBlock => ({
+      ...block, annotations: { ...block.annotations, audience: ["assistant"] },
+    }));
+    return [command, ...context, ...prompt.slice(prefixLength, index), ...prompt.slice(index + 1)];
+  }
+
   private send(prompt: ContentBlock[], written?: () => void) {
     return this.rpc.request(
       "session/prompt",
@@ -778,16 +796,17 @@ export class AcpSession {
     this.awake = false;
     this.touch();
     try {
+      const outgoing = this.commandPrompt(opts.prompt, opts.gatewayPrefixLength);
       if (opts.turnId) {
         this.emptyPromptNotice = this.descriptor.emptyPromptNotice?.({
           runtimeVersion: this.runtimeVersion,
           availableCommands: this.availableCommands,
-          prompt: opts.prompt,
+          prompt: outgoing,
           turnId: opts.turnId,
         });
       }
       const result = record(
-        await this.send(opts.prompt, () =>
+        await this.send(outgoing, () =>
           opts.onNativePromptStage?.("native_write"),
         ),
       );
@@ -821,14 +840,14 @@ export class AcpSession {
     }
   }
 
-  async steer(prompt: ContentBlock[]) {
+  async steer(prompt: ContentBlock[], gatewayPrefixLength?: number) {
     if (
       !this.active ||
       this.cancelTimer ||
       this.descriptor.followUp === "queue"
     )
       return "queued" as const;
-    await this.send(prompt);
+    await this.send(this.commandPrompt(prompt, gatewayPrefixLength));
     return "delivered" as const;
   }
 

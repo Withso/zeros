@@ -6658,6 +6658,8 @@ export class AgentGateway {
           sessionId,
           ...(turnId ? { turnId } : {}),
           prompt: outgoing,
+          ...(adapter.acceptsGatewayPrefixLength && outgoing.length > prompt.length
+            ? { gatewayPrefixLength: outgoing.length - prompt.length } : {}),
           ...(observeNativeStage ? { onNativePromptStage: observeNativeStage } : {}),
           ...(observeNativeOutput ? { onNativeOutput: observeNativeOutput } : {}),
         }),
@@ -6757,7 +6759,10 @@ export class AgentGateway {
       return "queued";
     }
     if (isCurrent && !isCurrent()) return "queued";
-    return steer({ sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt });
+    return steer({
+      sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt,
+      ...(instruction && adapter.acceptsGatewayPrefixLength ? { gatewayPrefixLength: 1 } : {}),
+    });
   }
 
   async setMode(

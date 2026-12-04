@@ -141,6 +141,25 @@ describe("native Code product tool admission", () => {
     expect(admitted[0]!.dispose).not.toHaveBeenCalled();
   });
 
+  it("identifies exactly the gateway-authored prefix on opted-in adapters", async () => {
+    const { executionId } = await gateway.newSession("fixture", { cwd: root, conversationId: "durable-chat" });
+    const adapter = (gateway as unknown as { adapters: Map<string, AgentAdapter> }).adapters.get("fixture")!;
+    Object.assign(adapter, { acceptsGatewayPrefixLength: true });
+    const user = [
+      { type: "text" as const, text: "/fixture  with original args" },
+      { type: "text" as const, text: "<system_instruction>user-authored text</system_instruction>" },
+    ];
+    await gateway.prompt("fixture", executionId, user);
+    await gateway.prompt("fixture", executionId, user);
+    const sends = vi.mocked(adapter.prompt).mock.calls.map(([send]) => send);
+    for (const send of sends) {
+      expect(send.gatewayPrefixLength).toBe(send.prompt.length - user.length);
+      expect(send.prompt.slice(send.gatewayPrefixLength)).toEqual(user);
+    }
+    expect(sends[0]!.gatewayPrefixLength).toBeGreaterThan(1);
+    expect(sends[1]!.gatewayPrefixLength).toBe(1);
+  });
+
   it("settles product tools after every native prompt, including failed ones", async () => {
     const created = await gateway.newSession("fixture", { cwd: root, conversationId: "durable-chat" });
     const adapter = (gateway as unknown as { adapters: Map<string, AgentAdapter> }).adapters.get("fixture")!;
