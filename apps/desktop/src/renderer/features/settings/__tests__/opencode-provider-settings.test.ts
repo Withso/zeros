@@ -303,3 +303,42 @@ it("shows the same minimum-version fix when the custom executable cannot discove
     await act(async () => hydrateProviderPreferences({}));
   }
 });
+
+it("offers a confirmed reset only for an unreadable saved record and reloads the inventory", async () => {
+  let unreadable = true;
+  invoke.mockImplementation(async (_command: string, args: Record<string, unknown>) => {
+    if (args.action === "reset") {
+      unreadable = false;
+      revision = nextRevision;
+    }
+    return unreadable ? { ids: [], revision: null, unreadable: true } : { ids, revision };
+  });
+  await draw();
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("Saved OpenCode providers can’t be unlocked");
+  expect(document.body.textContent).not.toContain("0 configured");
+  expect(() => button("Add your first provider")).toThrow();
+
+  await click("Reset providers");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("re-enter");
+  await click("Cancel");
+  expect(invoke).not.toHaveBeenCalledWith("opencode_provider_keys", { action: "reset" });
+
+  await click("Reset providers");
+  await click("Reset");
+  expect(invoke).toHaveBeenCalledWith("opencode_provider_keys", { action: "reset" });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(document.body.textContent).toContain("0 configured");
+});
+
+it("keeps the reset dialog actionable when the repair fails", async () => {
+  invoke.mockImplementation(async (_command: string, args: Record<string, unknown>) => {
+    if (args.action === "reset") throw new Error("fixture failure");
+    return { ids: [], revision: null, unreadable: true };
+  });
+  await draw();
+  await click("Reset providers");
+  await click("Reset");
+  expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe("Couldn’t reset the saved providers. Try again.");
+  expect(button("Reset")).toBeTruthy();
+});

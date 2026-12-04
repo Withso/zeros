@@ -13,6 +13,7 @@ import { subscribeProviderAuth } from "../../platform/provider-auth-state";
 import { nativeInvoke, useNativeRuntime } from "../../platform/runtime";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { Button } from "../../shared/ui/primitives/button";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -24,11 +25,13 @@ import { getOpenCodeModelSelection, getOpenCodeSelectedModels, setOpenCodeModelS
 import { getKnownPersonalOrganizationIds } from "../team/organization-membership-history";
 import { PERSONAL_ORGANIZATION_ID } from "../team/personal-organization";
 import { ProviderAdvanced, ProviderCatalogSettings, ProviderKeysDialog, ProviderModelsDialog } from "./acp-provider-settings";
+import { ProviderSettingsError, useProviderSettingsAction } from "./acp-provider-settings-action";
 import { getProviderPrefs, setProviderPrefs, subscribeProviderPreferences } from "./provider-prefs";
 import { openCodeSettingsOwner } from "./settings-navigation";
 import { SettingsSection } from "./settings-ui";
 
-interface KeyInventory { ids: string[]; revision: string | null }
+// `unreadable` means this provider's saved record can't be decoded; only an explicit reset recovers it.
+interface KeyInventory { ids: string[]; revision: string | null; unreadable?: true }
 interface Installation { version?: string; executable?: string }
 interface Checkout { id: string; owner: string }
 interface RuntimeScope { owner: string; checkout?: Checkout; executablePath: string }
@@ -57,6 +60,7 @@ const listKeys = () => nativeInvoke<KeyInventory>("opencode_provider_keys", { ac
 const writeKey = (id: string, value: string | null) => nativeInvoke<KeyInventory>(
   "opencode_provider_keys", { action: "save", id, value },
 );
+const resetKeys = () => nativeInvoke<KeyInventory>("opencode_provider_keys", { action: "reset" });
 
 function localRequest(
   bridge: RuntimeClient | null,
@@ -152,15 +156,16 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
   const runtime = useRecoveringRead(installations, installationKey, key => readInstallation(bridge, key, "inspect"), {
     connected, maxAgeMs: 30_000,
   });
-  const modelsKey = keys.data ? JSON.stringify({ ...scope, revision: keys.data.revision }) : null;
+  const inventory = keys.data?.unreadable ? undefined : keys.data;
+  const modelsKey = inventory ? JSON.stringify({ ...scope, revision: inventory.revision }) : null;
   const catalog = useRecoveringRead(modelCatalog, modelsKey, key => discoverModels(bridge, key), {
     enabled: dialog === "models", connected, maxAgeMs: MODEL_MAX_AGE_MS,
     retryFetcher: key => discoverModels(bridge, key, true),
   });
   const providers = useMemo(() => {
-    const configured = new Set(keys.data?.ids);
+    const configured = new Set(inventory?.ids);
     return openCodeProviders.map(provider => ({ ...provider, configured: configured.has(provider.id) }));
-  }, [keys.data]);
+  }, [inventory]);
   const models = useMemo(() => {
     if (!catalog.data) return [];
     const available = catalog.data.filter(model => model.selectable !== false);
@@ -173,15 +178,16 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
     ];
   }, [catalog.data, selected]);
 
-  async function saveKey(id: string, value: string | null) {
+  async function commitKeys(write: () => Promise<KeyInventory>) {
     try {
-      providerKeys.setData(inventoryKey, await writeKey(id, value));
+      providerKeys.setData(inventoryKey, await write());
     } catch (error) {
       // Main may have saved the key before the engine acknowledged it.
       providerKeys.invalidate(inventoryKey);
       throw error;
     }
   }
+  const saveKey = (id: string, value: string | null) => commitKeys(() => writeKey(id, value));
   async function savePath(value: string) {
     const path = value.trim();
     if (path && !path.startsWith("/")) throw new Error("Use an absolute executable path.");
@@ -199,11 +205,13 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
         description="The open source AI coding agent"
         action={<Button asChild variant="ghost"><a href={docs} target="_blank" rel="noreferrer">Docs <ExternalLink aria-hidden /></a></Button>}
       />
-      {keys.data && (
-        <ProviderCatalogSettings configuredCount={keys.data.ids.length} selectedCount={selected.length}
+      {inventory && (
+        <ProviderCatalogSettings configuredCount={inventory.ids.length} selectedCount={selected.length}
           onProviders={() => setDialog("providers")} onModels={() => setDialog("models")} />
       )}
-      {keys.error ? (
+      {keys.data?.unreadable ? (
+        <UnreadableProviders onReset={() => commitKeys(resetKeys)} />
+      ) : keys.error ? (
         <MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" onClick={keys.refresh}>Retry</Button>}>
           Couldn’t read the saved providers.
         </MessageRow>
@@ -247,5 +255,40 @@ function LocalOpenCodeSettings({ owner, bridge }: { owner: string; bridge: Runti
           if (!setOpenCodeModelSelection(owner, ids, catalog.data)) throw new Error("Couldn’t save the model selection.");
         }} />
     </div>
+  );
+}
+
+function UnreadableProviders({ onReset }: { onReset: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const request = useProviderSettingsAction();
+  const resetting = request.pending === "reset";
+  return (
+    <>
+      <MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" onClick={() => setOpen(true)}>Reset providers</Button>}>
+        Saved OpenCode providers can’t be unlocked on this Mac.
+      </MessageRow>
+      <Dialog open={open} onOpenChange={next => {
+        if (resetting) return;
+        request.clearError();
+        setOpen(next);
+      }}>
+        <DialogContent size="sm" showCloseButton={!resetting} onEscapeKeyDown={event => { if (resetting) event.preventDefault(); }}>
+          <DialogHeader>
+            <DialogTitle>Reset saved providers?</DialogTitle>
+            <DialogDescription>You’ll need to re-enter your OpenCode provider API keys.</DialogDescription>
+          </DialogHeader>
+          {request.error && <DialogBody><ProviderSettingsError>{request.error}</ProviderSettingsError></DialogBody>}
+          <DialogFooter>
+            <Button variant="ghost" autoFocus disabled={resetting} onClick={() => {
+              request.clearError();
+              setOpen(false);
+            }}>Cancel</Button>
+            <Button variant="destructive" loading={resetting} onClick={() => void request.run(
+              "reset", onReset, "Couldn’t reset the saved providers. Try again.", () => setOpen(false),
+            )}>Reset</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
