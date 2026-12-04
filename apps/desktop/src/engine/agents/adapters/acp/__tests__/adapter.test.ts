@@ -32,6 +32,12 @@ afterEach(async () => {
   }
 });
 
+function advanceDeadlineAndRestoreTimers(delayMs: number) {
+  vi.advanceTimersByTime(delayMs);
+  // Native process shutdown starts in a microtask and must keep its real timers.
+  vi.useRealTimers();
+}
+
 interface Call {
   pid: number;
   method: string;
@@ -844,7 +850,7 @@ it("holds early extension output until bound, retaining the process until the ch
   expect(early).toEqual([expect.objectContaining({
     turnId: "buffered-turn", update: expect.objectContaining({ ...messageChunk("Early child result"), parentToolId: "delegate" }),
   })]);
-  await vi.advanceTimersByTimeAsync(31 * 60_000);
+  vi.advanceTimersByTime(31 * 60_000);
   expect((await calls()).filter(call => call.method === "session/close")).toEqual([]);
   const reported = new Promise<void>(resolve => {
     emit.onSessionUpdate.mockImplementation((_, { update }) => {
@@ -856,8 +862,7 @@ it("holds early extension output until bound, retaining the process until the ch
   expect(updates()).toContainEqual(expect.objectContaining({
     sessionUpdate: "agent_message_chunk", parentToolId: "delegate", content: { type: "text", text: "Finished child report" },
   }));
-  await vi.advanceTimersByTimeAsync(30 * 60_000);
-  vi.useRealTimers();
+  advanceDeadlineAndRestoreTimers(30 * 60_000);
   await vi.waitFor(async () => expect((await calls()).filter(call => call.method === "session/close")).toHaveLength(1));
 });
 
@@ -869,8 +874,7 @@ it("does not retain an already completed child when its native binding arrives l
   expect(events()).toContainEqual(expect.objectContaining({
     turnId: "completed-child-turn", update: expect.objectContaining({ ...messageChunk("Early child result"), parentToolId: "delegate" }),
   }));
-  await vi.advanceTimersByTimeAsync(30 * 60_000);
-  vi.useRealTimers();
+  advanceDeadlineAndRestoreTimers(30 * 60_000);
   await vi.waitFor(async () => expect((await calls()).filter(call => call.method === "session/close")).toHaveLength(1));
 });
 
@@ -956,11 +960,11 @@ it("keeps a responsive long prompt alive across the ordinary RPC deadline and re
   const started = new Promise<void>(resolve => emit.onSessionUpdate.mockImplementationOnce(() => resolve()));
   const running = prompt("hold");
   await started;
-  await vi.advanceTimersByTimeAsync(8 * 60_000);
+  vi.advanceTimersByTime(8 * 60_000);
   const heartbeat = new Promise<void>(resolve => emit.onSessionUpdate.mockImplementationOnce(() => resolve()));
   await control("heartbeat");
   await heartbeat;
-  await vi.advanceTimersByTimeAsync(8 * 60_000);
+  vi.advanceTimersByTime(8 * 60_000);
   await control("release");
   expect((await running).stopReason).toBe("end_turn");
 });
@@ -968,13 +972,14 @@ it("keeps a responsive long prompt alive across the ordinary RPC deadline and re
 it("expires an unresponsive turn and reopens the saved native session on the next prompt", async () => {
   const { adapter, opts, prompt, emit } = setup();
   await adapter.newSession(opts);
+  const pid = (await calls()).find(call => call.method === "initialize")!.pid;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
   const started = new Promise<void>(resolve => emit.onSessionUpdate.mockImplementationOnce(() => resolve()));
   const expired = expect(prompt("hold")).rejects.toThrow(/timed out/i);
   await started;
-  await vi.advanceTimersByTimeAsync(11 * 60_000);
+  advanceDeadlineAndRestoreTimers(11 * 60_000);
   await expired;
-  vi.useRealTimers();
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/));
   expect((await prompt("hello")).stopReason).toBe("end_turn");
   expect((await calls()).filter(call => call.method === "session/resume")).toHaveLength(1);
 });
@@ -984,8 +989,7 @@ it("reaps an idle process and reopens its native session for the next prompt", a
   const { session } = await adapter.newSession(opts);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
   await prompt("first");
-  await vi.advanceTimersByTimeAsync(30 * 60_000);
-  vi.useRealTimers();
+  advanceDeadlineAndRestoreTimers(30 * 60_000);
   await vi.waitFor(async () => expect((await calls()).filter(call => call.method === "session/close")).toHaveLength(1));
   await prompt("second");
   expect((await calls()).filter(call => call.method === "session/resume").map(call => call.sessionId)).toEqual([session.providerBinding.resumeId]);
