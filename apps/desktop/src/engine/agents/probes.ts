@@ -309,10 +309,14 @@ export async function secretAccountFingerprint(
 /** macOS keychain probe. `security find-generic-password` returns 0 if
  *  the entry exists, non-zero otherwise. We don't pass `-w` (which
  *  would print the secret); we only care about the exit code. */
-async function keychainEntryExists(service: string): Promise<boolean> {
+function keychainMetadataArgs(probe: Extract<AuthProbe, { kind: "keychain" }>) {
+  return ["find-generic-password", "-s", probe.service, ...(probe.account === undefined ? [] : ["-a", probe.account])];
+}
+
+async function keychainEntryExists(probe: Extract<AuthProbe, { kind: "keychain" }>): Promise<boolean> {
   if (process.platform !== "darwin") return false;
   try {
-    await execFileP("security", ["find-generic-password", "-s", service], {
+    await execFileP("security", keychainMetadataArgs(probe), {
       timeout: 1500,
       // SIGKILL (not the default SIGTERM) so a wedged `security` child is
       // actually reaped on timeout instead of lingering past the budget.
@@ -439,7 +443,7 @@ export async function latestAuthFileMtimeMs(probe: AuthProbe): Promise<number> {
       try {
         const { stdout } = await execFileP(
           "security",
-          ["find-generic-password", "-s", probe.service],
+          keychainMetadataArgs(probe),
           {
             timeout: 1500,
             killSignal: "SIGKILL",
@@ -485,7 +489,7 @@ export async function evaluateAuthProbe(
     case "secret-account":
       return secretAccountExists(probe.account);
     case "keychain":
-      return keychainEntryExists(probe.service);
+      return keychainEntryExists(probe);
     case "command":
       return commandExitsZero(probe.binary, probe.args, runner);
     case "any-of": {

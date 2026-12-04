@@ -113,6 +113,7 @@ export interface RendererContext {
    *  so the per-card lookup is O(1). Empty map when no subagent is
    *  active. */
   subagentChildren: Map<string, AgentMessage[]>;
+  openChild?: (parentToolId: string, childSessionId: string) => void;
   /** Click-to-edit on past user messages. The renderer calls this with
    *  `(messageId, editedText)`;
    *  agent-chat truncates SQLite + the in-memory store at messageId

@@ -153,6 +153,7 @@ export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
  *  tool-call update that resets `title` to nothing). Renderers/consumers
  *  treat both as absent. */
 export interface ToolCall {
+  childSessionId?: string;
   toolCallId: ToolCallId;
   display?: "quiet";
   /** The vendor's own id for this call (Claude `toolu_…` tool_use id, Codex
@@ -188,6 +189,7 @@ export interface ToolCall {
 }
 
 export interface ToolCallUpdate {
+  childSessionId?: string;
   toolCallId: ToolCallId;
   display?: "quiet";
   /** Late artifacts enrich an existing result without replacing its content.
@@ -217,6 +219,23 @@ export type ToolCallContent =
   | { type: "content"; content: ContentBlock }
   | { type: "diff"; path: string; oldText?: string; newText: string }
   | { type: "terminal"; terminalId: string };
+
+export interface SessionConfigChoice {
+  value: string;
+  name: string;
+  description?: string;
+  group?: string;
+}
+
+export type AgentSessionConfigOption = {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+} & (
+  | { type: "select"; currentValue: string; options: SessionConfigChoice[] }
+  | { type: "boolean"; currentValue: boolean }
+);
 
 export interface SessionMode {
   id: SessionModeId;
@@ -252,6 +271,7 @@ export interface SessionModelState {
  *  to) and `modelsDynamic: true` (this adapter fills `models` asynchronously
  *  after a runtime boots — the gateway re-polls `initialize` until present). */
 export interface AdvertisedModel {
+  group?: string;
   value: string;
   /** The provider's own display name. ADVISORY: it does NOT name a curated
    *  row. Every provider brands the same wire id differently (the Claude CLI
@@ -501,6 +521,7 @@ export type SessionUpdate =
   | BackgroundTasksUpdate
   | WorkflowProgressUpdate
   | CurrentModeUpdate
+  | { sessionUpdate: "session_config_options_update"; configOptions: AgentSessionConfigOption[]; configRevision?: number }
   | CurrentEffortUpdate
   | ModeSwitchUpdate
   | ErrorNoticeUpdate
@@ -712,7 +733,8 @@ export interface ModelFallbackUpdate extends ModelFallbackInfo {
 }
 
 export interface WakeupNoticeInfo {
-  source: "loop_wakeup" | "schedule_wakeup";
+  source: "loop_wakeup" | "schedule_wakeup" | "provider_activity";
+  turnId?: string;
   /** A matched task's short label, never the hook's unrecognized prompt. */
   reason?: string;
   /** Provider due time in epoch milliseconds. The renderer owns timezone formatting. */
@@ -889,6 +911,8 @@ export interface ProviderBindingDetachedNotification {
 /** Top-level notification carried by AGENT_SESSION_UPDATE bridge
  *  messages. Maps `sessionId` to the session state it mutates. */
 export interface SessionNotification {
+  /** Originating foreground turn for provider activity that may arrive later. */
+  turnId?: string;
   /** Canonical Zeros-owned live route. */
   executionId?: ExecutionId;
   /** @deprecated Compatibility alias for executionId. */
@@ -1139,6 +1163,9 @@ export interface SessionInfo {
 }
 
 export interface NewSessionResponse {
+  configOptions?: AgentSessionConfigOption[];
+  configRevision?: number;
+  followUpPolicy?: "queue" | "steer";
   /** Exact live task snapshot when attaching to an existing execution. */
   backgroundTasks?: BackgroundTasksUpdate;
   /** Canonical Zeros-owned live route, never persisted as provider identity. */
@@ -1157,6 +1184,9 @@ export interface NewSessionResponse {
 }
 
 export interface LoadSessionResponse {
+  configOptions?: AgentSessionConfigOption[];
+  configRevision?: number;
+  followUpPolicy?: "queue" | "steer";
   executionId?: ExecutionId;
   providerBinding?: ProviderBinding;
   providerMetadata?: ProviderMetadata;
@@ -1318,6 +1348,7 @@ export interface AgentCapabilities {
    *  streaming input queue; codex calls `turn/steer`. Absent/false → the
    *  queued-messages card disables its "Send now" action for this agent. */
   steering?: boolean;
+  followUpPolicy?: "queue" | "steer";
   /** Provider-neutral, engine-derived product capability descriptors. */
   domains?: AgentDomainCapabilities;
 }
@@ -1328,6 +1359,7 @@ export interface AgentInfo {
 }
 
 export interface AgentInitializeMetadata {
+  selectedModelIds?: string[];
   models?: AdvertisedModel[];
   modelEnvVar?: string;
   modelsDynamic?: boolean;

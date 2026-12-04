@@ -183,12 +183,23 @@ const credentialSchema = z.object({
   expiresAtMs: z.number().finite().positive().optional(),
   email: z.string().max(320).optional(),
 });
+const acpId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/).refine(id => !["constructor", "prototype", "__proto__"].includes(id));
+export const acpCredentialSnapshotSchema = z.object({
+  method: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/),
+  accountId: z.string().min(1).max(256).optional(),
+  revision: z.string().uuid(),
+  keys: z.record(acpId, z.string().min(1).max(32768)),
+}).strict();
+export type AcpCredentialSnapshot = z.infer<typeof acpCredentialSnapshotSchema>;
+export const acpCredentialSetSchema = z.record(acpId, acpCredentialSnapshotSchema);
 export const providerCredentialsSchema = z
   .object({
     claude: credentialSchema.nullable(),
     codex: credentialSchema.nullable(),
     cursor: credentialSchema.nullable(),
     cursorSubscription: credentialSchema.nullable(),
+    acp: acpCredentialSetSchema.optional(),
+    acpUnavailable: z.union([z.literal(true), z.array(acpId)]).optional(),
     // Carry device-owned auth selection into new checkouts before renderer preferences exist.
     authMethods: z
       .object({
@@ -230,3 +241,18 @@ export const providerCredentialsSchema = z
   })
   .strict();
 export type ProviderCredentials = z.infer<typeof providerCredentialsSchema>;
+
+/** One malformed ACP record must not invalidate independent provider accounts. */
+export function projectAcpCredentialRecords(raw: unknown): Pick<ProviderCredentials, "acp" | "acpUnavailable"> {
+  if (raw == null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) return { acpUnavailable: true };
+  const acp: Record<string, AcpCredentialSnapshot> = {};
+  const unavailable: string[] = [];
+  for (const [id, record] of Object.entries(raw)) {
+    if (!acpId.safeParse(id).success) continue;
+    const parsed = acpCredentialSnapshotSchema.safeParse(record);
+    if (parsed.success) acp[id] = parsed.data;
+    else unavailable.push(id);
+  }
+  return { ...(Object.keys(acp).length ? { acp } : {}), ...(unavailable.length ? { acpUnavailable: unavailable } : {}) };
+}

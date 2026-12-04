@@ -2,9 +2,8 @@
 // turn-grouping — flat message list → turns (pure, no React)
 // ──────────────────────────────────────────────────────────
 //
-// Every user message starts a visual prompt segment; everything else
-// (assistant text, thinking, tool calls) belongs to the most recent segment's
-// `events`. A mid-turn steer is still a distinct segment, but points back to
+// Every user message starts a visual prompt segment. Unstamped events follow
+// the most recent segment. A mid-turn steer is a distinct segment, but points back to
 // the opening prompt's provider turn so only the final segment owns its
 // footer. Messages arriving before any user prompt land in a "system turn"
 // with `userPrompt: null` (rare; agent warm-up).
@@ -92,6 +91,7 @@ export function groupMessagesIntoTurns(messages: AgentMessage[], { includeQuiet 
   const turns: Turn[] = [];
   let current: Turn | null = null;
   const moved = new Set<AgentMessage>();
+  let outOfOrder: Map<string, AgentMessage[]> | undefined;
   for (const m of withoutRedundantAgentTasks(uniqueDurableMessages(messages))) {
     if (m.kind === "tool" && isLegacyEnvironmentConnection(m)) continue;
     if (!includeQuiet && isQuietTranscriptNotice(m)) continue;
@@ -136,6 +136,13 @@ export function groupMessagesIntoTurns(messages: AgentMessage[], { includeQuiet 
         providerEvents: events,
       };
     } else {
+      if (m.turnId && m.turnId !== current?.recordedTurnId) {
+        outOfOrder ??= new Map();
+        const events = outOfOrder.get(m.turnId);
+        if (events) events.push(m);
+        else outOfOrder.set(m.turnId, [m]);
+        continue;
+      }
       if (!current) {
         // Leading event before any user prompt — rare
         const events: AgentMessage[] = [];
@@ -152,6 +159,19 @@ export function groupMessagesIntoTurns(messages: AgentMessage[], { includeQuiet 
     }
   }
   if (current && !isSleepOnlySystemTurn(current)) turns.push(current);
+  if (outOfOrder) {
+    // A provider may resume after the next prompt, or after its opening row
+    // left the resident window. Keep it with the last segment of its own turn.
+    const byTurn = new Map(turns.map(turn => [turn.recordedTurnId, turn]));
+    const leading: Turn[] = [];
+    for (const [turnId, events] of outOfOrder) {
+      const owner = byTurn.get(turnId);
+      if (owner) owner.events.push(...events);
+      else leading.push({ userPrompt: null, recordedTurnId: turnId, recordedStartedAt: events[0].createdAt,
+        isSteer: false, events, providerEvents: events });
+    }
+    turns.unshift(...leading);
+  }
   for (let index = 1; index < turns.length; index += 1) {
     if (isProviderTurnTail(turns, index - 1)) continue;
     const preceding = turns[index - 1].providerEvents;

@@ -121,6 +121,7 @@ export function useChatSession(
     setModel: (model: string) => ctx.setModel(chatId, model),
     compactContext: () => ctx.compactContext(chatId),
     updateConfig: () => ctx.updateConfig(chatId),
+    setConfigOption: (id, value) => ctx.setConfigOption(chatId, id, value),
     setGoal: (update) => ctx.setGoal(chatId, update),
     clearGoal: () => ctx.clearGoal(chatId),
     retrySafetyReview: (retryId) => ctx.retrySafetyReview(chatId, retryId),

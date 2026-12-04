@@ -186,7 +186,7 @@ export function applyUserProviderConfig(
     trusted(`providers.${agentId}.executable_path`)
   ) {
     const p = exe.trim();
-    if (path.isAbsolute(p) && existsSync(p)) cliBinary = p;
+    if (!["claude", "codex", "cursor"].includes(agentId) || (path.isAbsolute(p) && existsSync(p))) cliBinary = p;
   }
 
   return { env, cliBinary };

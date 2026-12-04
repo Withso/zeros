@@ -127,6 +127,7 @@ export function toolDescribed(tool: AgentToolMessage): boolean {
     case "skill":
       return has("skill", "command", "name") || titled;
     case "subagent":
+      return !!tool.childSessionId || has("description", "prompt", "task", "agentPath", "name") || titled;
     case "task":
       return has("description", "prompt", "task", "agentPath", "name") || titled;
     default:
