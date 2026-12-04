@@ -5,13 +5,13 @@ import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // state.
 
 import {
-  createContext,
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   Map as MapIcon,
@@ -43,6 +43,14 @@ import {
 } from "./permission-feedback-placement";
 import "./composer-pills.css";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
+import { sessionOptionLabel, type SelectSessionOption } from "./session-config-options";
+import { ComposerConcealedContext } from "./composer-concealed";
+import { AgentSessionOptionPill } from "./agent-session-options";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { subscribeActiveTeam } from "../team/active-team";
+import { getActiveOrganizationIdSnapshot, getActiveOrganizationSnapshot, subscribeOrganizationSnapshots } from "../team/team-store";
+
+export { ComposerConcealedContext } from "./composer-concealed";
 
 // Wave 3 close-out (2026-05-16): the in-file useClickAway helper that
 // every pill once shared was deleted. All pills now use shadcn Popover,
@@ -61,11 +69,20 @@ export const TOOLBAR_PILL =
 export const TOOLBAR_PILL_ACTIVE =
   "inline-flex h-7 items-center gap-1.5 rounded-md border-0 bg-selected-bg px-2 py-0 text-xs font-medium text-yellow-text cursor-pointer transition-[background-color,color] duration-base ease-out";
 
-// True while a permission or question card has taken the composer's slot and
-// the composer card is display:none (not unmounted, so the draft survives).
-// Pills whose popovers portal to <body> must close then, or Radix re-parks them
-// at the viewport origin. Default false: the edit composer has no provider.
-export const ComposerConcealedContext = createContext(false);
+const noModelLabelOwner = () => null;
+const noModelLabelSubscription = () => () => {};
+
+function modelLabelOwner(): string | null {
+  const organization = getActiveOrganizationSnapshot();
+  if (organization) return organization.isPersonal ? "personal" : organization.id;
+  return getActiveOrganizationIdSnapshot() === null ? "personal" : null;
+}
+
+function subscribeModelLabelOwner(listener: () => void): () => void {
+  const stopSelection = subscribeActiveTeam(listener);
+  const stopSnapshot = subscribeOrganizationSnapshots(listener);
+  return () => { stopSelection(); stopSnapshot(); };
+}
 
 // Opens the unified agent+model menu. A same-agent pick calls `onChange`; a
 // pick under another agent calls `onSelectAgentModel`, since a chat's agentId
@@ -87,6 +104,9 @@ export function ModelPill({
   redirectCrossAgent,
   onCloseFocus,
   active = true,
+  liveModel,
+  disabled = false,
+  discoveryCwd,
 }: {
   agents?: BridgeRegistryAgent[] | null;
   organizationLocal?: boolean;
@@ -114,15 +134,26 @@ export function ModelPill({
    *  chat) — those rows then show a ↗ in the dropdown. */
   redirectCrossAgent?: boolean;
   active?: boolean;
+  liveModel?: SelectSessionOption;
+  disabled?: boolean;
+  discoveryCwd?: string | null;
   /** Gives the keyboard back to the host composer after a pick or Escape. */
   onCloseFocus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [pickedLabel, setPickedLabel] = useState<{ scope: string; agentId: string; value: string; label: string } | null>(null);
   // Close while the host composer is concealed (see ComposerConcealedContext).
   // The derived prop closes in the SAME render the composer hides (no
   // one-frame strand at the viewport origin); the effect syncs local state so
   // the popover doesn't spring back open when the composer returns.
   const concealed = useContext(ComposerConcealedContext);
+  const managed = agents?.some(agent => agent.id === agentId && agent.managedAcp) === true;
+  const localDiscovery = discoveryCwd !== undefined && !isCloudWorkspace(discoveryCwd);
+  const canDiscover = localDiscovery && agents?.some(agent => agent.managedAcp);
+  const readsLabelOwner = canDiscover && active && !concealed;
+  const owner = useSyncExternalStore(readsLabelOwner ? subscribeModelLabelOwner : noModelLabelSubscription,
+    readsLabelOwner ? modelLabelOwner : noModelLabelOwner, noModelLabelOwner);
+  const labelScope = owner === null ? null : JSON.stringify([owner, discoveryCwd]);
   useEffect(() => {
     if ((concealed || !active) && open) setOpen(false);
   }, [concealed, active, open]);
@@ -140,8 +171,12 @@ export function ModelPill({
   const current =
     models.find((m) => m.value === value) ??
     resolveModelOption(agentId, value ?? null, initialize);
-  const activeValue = current?.value ?? value ?? null;
-  const displayLabel = configuredModelLabelParts(
+  const activeValue = liveModel?.currentValue ?? (managed ? value : current?.value ?? value);
+  const exactPickedLabel = labelScope && pickedLabel?.scope === labelScope && pickedLabel.agentId === agentId && pickedLabel.value === value
+    ? pickedLabel.label : null;
+  const displayLabel = liveModel || managed ? {
+    model: liveModel ? sessionOptionLabel(liveModel) : exactPickedLabel ?? value ?? "Model", metadata: [],
+  } : configuredModelLabelParts(
     agentId,
     activeValue,
     current?.liveRequired && agentFamily(agentId) === "codex" && !models.includes(current) ? "Model" : current?.label ?? "Model",
@@ -153,7 +188,7 @@ export function ModelPill({
   // If the agent family has no catalog (unknown wrapper) AND the agent
   // didn't advertise its own models either, hide the pill — a dropdown
   // with no choices is confusing.
-  if (models.length === 0) return null;
+  if (!liveModel && !canDiscover && !(managed && value) && models.length === 0) return null;
 
   return (
     <AgentModelMenu
@@ -161,13 +196,19 @@ export function ModelPill({
       organizationLocal={organizationLocal}
       initialize={initialize}
       value={{ agentId, model: activeValue, effort, fast, speed }}
+      liveModel={liveModel}
+      discoveryCwd={discoveryCwd}
       open={open && !concealed && active}
       onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) onRefreshModels?.(); setOpen(nextOpen); }}
       redirectCrossAgent={redirectCrossAgent}
       onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}
       onSelect={(sel) => {
-        if (agentFamily(sel.agentId) === agentFamily(agentId)) {
+        if (labelScope && sel.model && sel.modelLabel?.trim() && agents?.some(agent => agent.id === sel.agentId && agent.managedAcp)) {
+          setPickedLabel({ scope: labelScope, agentId: sel.agentId, value: sel.model, label: sel.modelLabel });
+        }
+        const family = agentFamily(sel.agentId);
+        if (sel.agentId === agentId || !liveModel && family && family === agentFamily(agentId)) {
           onChange(sel.model);
         } else {
           onSelectAgentModel?.(sel);
@@ -175,7 +216,7 @@ export function ModelPill({
       }}
     >
       {/* 12px logo and no ChevronDown caret; the pill is just logo + label. */}
-      <button type="button" className={`${TOOLBAR_PILL} min-w-0`}>
+      <button type="button" className={`${TOOLBAR_PILL} min-w-0`} disabled={disabled}>
         <AgentIcon
           agentId={agentId}
           iconUrl={iconUrl ?? null}
@@ -207,12 +248,13 @@ export function ModelPill({
 // High). No resting background; the label drops in only on a user click (see
 // labelAnimKey).
 
-export function EffortPill({
-  agentId,
-  levels,
-  value,
-  onChange,
-}: {
+type LiveComposerOptionProps = {
+  option: SelectSessionOption;
+  pending?: boolean;
+  onChange: (id: string, value: string | boolean) => void;
+};
+
+type NativeEffortPillProps = {
   /** The agent whose family brands the effort tiers (e.g. Codex "Ultra" vs
    *  Claude "Ultracode" for the same internal level). Drives {@link effortLabel}. */
   agentId: string | null;
@@ -221,7 +263,14 @@ export function EffortPill({
   levels: ChatEffort[];
   value: ChatEffort;
   onChange: (v: ChatEffort) => void;
-}) {
+};
+
+export function EffortPill(props: NativeEffortPillProps | LiveComposerOptionProps) {
+  if ("option" in props) return <AgentSessionOptionPill {...props} label="Reasoning" />;
+  return <NativeEffortPill {...props} />;
+}
+
+function NativeEffortPill({ agentId, levels, value, onChange }: NativeEffortPillProps) {
   // The drop-in replays only on a user click, never on mount or when another
   // chat's value renders: onClick arms `userToggledRef`, and the layout effect
   // bumps the key only when it is set, before paint so nothing flashes. Hooks sit
@@ -338,15 +387,7 @@ const PERMISSION_FEEDBACK_DURATION_MS = 3000;
 const PERMISSION_FEEDBACK_BOUNDARY = "[data-permission-feedback-boundary]";
 const COMPOSER_TOOLBAR_ACTIONS = "[data-composer-toolbar-actions]";
 
-export function PermissionToggle({
-  agentId,
-  model,
-  boundary = null,
-  availableModes,
-  advertisedModes,
-  currentModeId,
-  onSelectMode,
-}: {
+type NativePermissionToggleProps = {
   agentId: string | null;
   /** The picked model — Claude Haiku drops "auto" from the cycle. */
   model: string | null;
@@ -360,7 +401,25 @@ export function PermissionToggle({
   /** A cycle lands on the NEXT native mode id — the caller switches the live
    *  session (session/set_mode) and persists chat.lastModeId. */
   onSelectMode: (modeId: string) => void;
-}) {
+};
+
+export function PermissionToggle(props: NativePermissionToggleProps | LiveComposerOptionProps) {
+  if ("option" in props) {
+    const Icon = props.option.currentValue === "bypass" ? ShieldHalf : ShieldQuestionMark;
+    return <AgentSessionOptionPill {...props} label="Permission mode" icon={Icon} iconOnly />;
+  }
+  return <NativePermissionToggle {...props} />;
+}
+
+function NativePermissionToggle({
+  agentId,
+  model,
+  boundary = null,
+  availableModes,
+  advertisedModes,
+  currentModeId,
+  onSelectMode,
+}: NativePermissionToggleProps) {
   // Same click-armed contract as EffortPill's labelAnimKey. One key drives the
   // icon and the transient name label, so rapid clicks replay both in lockstep;
   // each click re-arms the label's 3s hide timer.
@@ -541,6 +600,10 @@ export function PermissionToggle({
       )}
     </span>
   );
+}
+
+export function PlanModePill(props: LiveComposerOptionProps) {
+  return <AgentSessionOptionPill {...props} icon={MapIcon} />;
 }
 
 // In the guarded modes (permissionModeShowsFrame) the composer card gets an

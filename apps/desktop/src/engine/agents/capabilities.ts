@@ -99,10 +99,12 @@ export function resolveAgentCapabilityPorts(
       : undefined);
   // Port-only: credential adoption has no legacy flat-method shim.
   const updateCredentials = declared?.runtimeConfiguration?.updateCredentials;
+  const setConfigOption = declared?.runtimeConfiguration?.setConfigOption;
   const runtimeConfiguration =
-    setModel || updateConfig || updateCredentials
+    setModel || updateConfig || updateCredentials || setConfigOption
       ? {
           ...(setModel ? { setModel } : {}),
+          ...(setConfigOption ? { setConfigOption } : {}),
           ...(updateConfig ? { updateConfig } : {}),
           ...(updateCredentials ? { updateCredentials } : {}),
         }
@@ -233,7 +235,7 @@ function domainCapabilities(
     },
     turn: {
       steering: implemented(
-        ports.turnControl?.steer,
+        initialize.agentCapabilities?.followUpPolicy === "queue" ? undefined : ports.turnControl?.steer,
         ["live-session", "active-turn"],
         "This harness does not expose mid-turn steering.",
       ),

@@ -55,7 +55,10 @@ export function secretsFilePath(): string {
   return filePath();
 }
 
-function readAll(file = filePath()): Record<string, string> {
+export const ACP_CREDENTIAL_ACCOUNT = "acp-provider-connections";
+type EncryptedAccounts = Record<string, unknown>;
+
+function readAll(file = filePath()): EncryptedAccounts {
   let raw: string;
   try {
     raw = fs.readFileSync(file, "utf8");
@@ -71,9 +74,12 @@ function readAll(file = filePath()): Record<string, string> {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("secrets.json must be an object");
     }
-    const data = Object.create(null) as Record<string, string>;
+    const data = Object.create(null) as EncryptedAccounts;
     for (const [account, encrypted] of Object.entries(parsed)) {
-      if (typeof encrypted !== "string" || encrypted.length === 0) {
+      // Retain damaged ACP ciphertext verbatim on unrelated writes. Its owning
+      // provider handles validation and explicit repair independently.
+      const scopedAcp = account === ACP_CREDENTIAL_ACCOUNT || account.startsWith(ACP_CREDENTIAL_ACCOUNT + ":");
+      if (!scopedAcp && (typeof encrypted !== "string" || encrypted.length === 0)) {
         throw new Error(
           `secrets.json entry for ${JSON.stringify(account)} is invalid`,
         );
@@ -91,7 +97,7 @@ function readAll(file = filePath()): Record<string, string> {
   }
 }
 
-function writeAll(data: Record<string, string>, file = filePath()): void {
+function writeAll(data: EncryptedAccounts, file = filePath()): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // Per-pid tmp so two worktrees flushing at once don't collide on the tmp name;
   // the rename is atomic so a reader always sees a complete file.
@@ -179,6 +185,19 @@ export function setSecret(account: string, value: string): void {
   });
 }
 
+/** A stale Settings recovery action must not overwrite a newer sign-in.
+ * The predicate reads the owning account synchronously under the writer lock. */
+export function repairSecretIf(account: string, value: string, needsRepair: () => boolean): boolean {
+  return withSecretsLock(() => {
+    const data = readAll();
+    if (!needsRepair()) return false;
+    ensureEncryptionAvailable();
+    data[account] = safeStorage.encryptString(value).toString("base64");
+    writeAll(data);
+    return true;
+  });
+}
+
 /** Create one encrypted value only when the account is still absent. The
  * absence check and whole-file update share the cross-process mutation lock,
  * so sibling Electron main processes cannot both publish different device
@@ -195,15 +214,22 @@ export function createSecretIfAbsent(account: string, value: string, file = file
   }, file);
 }
 
-function selectedSecretValues(data: Record<string, string>, accounts: readonly string[]): Record<string, string | null> {
+function selectedSecretValues(data: EncryptedAccounts, accounts: readonly string[]): Record<string, string | null> {
   return Object.fromEntries(accounts.map(account => {
     if (!(account in data)) return [account, null];
     try {
-      return [account, safeStorage.decryptString(Buffer.from(data[account], "base64"))];
+      const encrypted = data[account];
+      if (typeof encrypted !== "string" || !encrypted) throw new Error("Malformed encrypted value");
+      return [account, safeStorage.decryptString(Buffer.from(encrypted, "base64"))];
     } catch {
       throw new SecretStoreReadError("Saved credentials could not be unlocked.");
     }
   }));
+}
+
+/** Main-only account names for independently encrypted provider records. */
+export function readSecretAccountNames(prefix: string): string[] {
+  return Object.keys(readAll()).filter(account => account.startsWith(prefix));
 }
 
 /** One exact snapshot for related private entries; unreadable is never absent. */
@@ -254,7 +280,9 @@ export function migrateSecretsIfAbsent(
       if (!(account in source) || account in current) continue;
       // Verify the source is unlockable before publishing any part of a move.
       // Never replace an unreadable existing destination with an older value.
-      const value = safeStorage.decryptString(Buffer.from(source[account], "base64"));
+      const encrypted = source[account];
+      if (typeof encrypted !== "string" || !encrypted) throw new SecretStoreReadError("Encrypted secret is malformed");
+      const value = safeStorage.decryptString(Buffer.from(encrypted, "base64"));
       current[account] = safeStorage.encryptString(value).toString("base64");
     }
     current[migrationKey] = safeStorage.encryptString("1").toString("base64");
@@ -354,7 +382,7 @@ export function watchSecrets(
 ): () => void {
   const dir = path.dirname(file);
   const base = path.basename(file); // "secrets.json"
-  let previous: Record<string, string>;
+  let previous: EncryptedAccounts;
   try {
     previous = readAll(file);
   } catch (err) {
@@ -371,7 +399,7 @@ export function watchSecrets(
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
-      let next: Record<string, string>;
+      let next: EncryptedAccounts;
       try {
         next = readAll(file);
       } catch (err) {

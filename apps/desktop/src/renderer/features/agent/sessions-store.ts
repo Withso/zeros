@@ -1,4 +1,5 @@
 import { trackAgentTurnUsage } from "@/renderer/platform/observability/analytics/agent-events";
+import { newerSessionConfigSnapshot } from "./session-config-options";
 import { refreshChatTurnRows, turnRowCache, turnRowKey } from "@/renderer/state/read-caches";
 // Per-chat session slots in Zustand, so a subscriber re-renders only when its
 // own slice changes: chat A's stream never re-renders chat B. Bridge actions
@@ -488,6 +489,8 @@ export function canBatchLocalTranscriptUpdate(state: SessionsStoreState, notific
 function reduceTranscriptUpdate(state: SessionsStoreState, chatId: string, notification: SessionNotification): SessionsStoreState {
   const slot = state.sessions[chatId];
   if (!slot) return state;
+  const execution = slot.executionId ?? slot.sessionId;
+  if (notification.turnId && execution && execution !== (notification.executionId ?? notification.sessionId)) return state;
   if (slot.transcriptState !== "resident") {
     // Keep evicted transcripts absent; the engine owns their durable content.
     const producesMessage = applyUpdate([], notification).length > 0;
@@ -776,6 +779,13 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
           : patch.sessionId !== undefined
             ? patch.sessionId
             : (existing.executionId ?? existing.sessionId);
+      if ((existing.executionId ?? existing.sessionId) !== executionId || existing.cwd !== updated.cwd || existing.agentId !== updated.agentId) {
+        updated.configOptions = patch.configOptions;
+        updated.configRevision = patch.configRevision;
+        updated.pendingConfigOption = undefined;
+        updated.rejectedConfigOption = undefined;
+        updated.followUpPolicy = patch.followUpPolicy;
+      }
       if (existing.cloudPromptPending && patch.cloudPromptPending === undefined &&
           (!["streaming", "warming", "reconnecting"].includes(updated.status) || existing.cwd !== updated.cwd || existing.agentId !== updated.agentId ||
             (existing.executionId ?? existing.sessionId) !== executionId || existing.foregroundTurnId !== updated.foregroundTurnId))
@@ -1026,6 +1036,17 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
     // notify-user-v1: live only, never a transcript change.
     if ((notification.update as { sessionUpdate?: string }).sessionUpdate === "attention") {
       attentionHandler?.(chatId, notification.update);
+      return;
+    }
+
+    if (notification.update.sessionUpdate === "session_config_options_update") {
+      const slot = get().sessions[chatId];
+      const update = notification.update;
+      if (slot && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId) &&
+          (slot.executionId ?? slot.sessionId) === (notification.executionId ?? notification.sessionId) &&
+          newerSessionConfigSnapshot(slot, update)) {
+        get().patchSession(chatId, { configOptions: update.configOptions, configRevision: update.configRevision });
+      }
       return;
     }
 

@@ -395,6 +395,7 @@ export interface ProviderCredentialUpdate {
 }
 
 export interface AgentRuntimeConfigurationCapabilityPort {
+  setConfigOption?(opts: { sessionId: string; configId: string; value: string | boolean; revision?: number }): Promise<{ configOptions: import("@zeros/protocol/agent-events").AgentSessionConfigOption[]; configRevision: number }>;
   setModel?(opts: { sessionId: string; model: string }): Promise<void>;
   updateConfig?(opts: {
     sessionId: string;
@@ -569,6 +570,7 @@ export interface AgentAdapter {
 
   /** Read metadata for an existing execution without starting a native process.
    * Cloud account catalogs must not populate provider-wide Local metadata. */
+  discoverProviderModels?(launch: Parameters<AgentAdapter["newSession"]>[0]): Promise<import("@zeros/protocol/agent-events").AdvertisedModel[]>;
   initializeSession?(sessionId: string): Promise<InitializeResponse>;
 
   /** Start a new session. Returns the session metadata the UI needs.
@@ -604,6 +606,7 @@ export interface AgentAdapter {
    *  instructions, and covers the degraded resume-→-fresh-thread fallback,
    *  whose new thread would otherwise have no orientation at all). */
   loadSession(opts: {
+    hasLocalTranscript?: boolean;
     /** Private authentication fingerprint captured before admission awaits. */
     authenticationContext?: string;
     executionId?: ExecutionId;

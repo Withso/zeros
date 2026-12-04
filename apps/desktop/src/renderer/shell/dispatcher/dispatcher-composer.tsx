@@ -162,6 +162,7 @@ interface DispatcherComposerProps {
   /** Selected project root — the @-file picker reads files from here, and it's
    *  the cwd the "Link workspaces" picker excludes. */
   cwd: string | null;
+  localModelDiscovery?: boolean;
   /** Selected project origin — enables the #-PR picker. */
   originUrl: string | null;
   /** Create pressed (button or ⌘/Ctrl+Enter). */
@@ -190,6 +191,7 @@ export function DispatcherComposer({
   onAttachmentsChange,
   agents,
   cwd,
+  localModelDiscovery,
   originUrl,
   onCreate,
   busy,
@@ -654,6 +656,7 @@ export function DispatcherComposer({
               />
               <AgentModelPicker
                 agents={agents}
+                discoveryCwd={localModelDiscovery && active ? cwd : undefined}
                 value={selection}
                 effort={effort}
                 fast={fast} speed={speed}

@@ -36,6 +36,16 @@ const render = (value: AgentToolMessage) =>
   );
 
 describe("expanded tool details", () => {
+  it("uses an embedded markdown preview for a provider-owned plan URI", () => {
+    const uri = "file:///fixture/provider/verified-session/implementation_plan.md";
+    const html = render(tool({ toolKind: "other", content: [
+      { type: "content", content: { type: "resource_link", uri, name: "Implementation plan" } },
+      { type: "content", content: { type: "resource", resource: { uri, mimeType: "text/markdown", text: "# Plan text" } } },
+    ] }));
+    expect(html).toContain('aria-label="Preview Implementation plan"');
+    expect(html).not.toContain("data-file-path");
+    expect(html).not.toContain("# Plan text");
+  });
   it("keeps structured results beside other providers' generated images", () => {
     const html = render(tool({ title: "generate_image", toolKind: "other",
       rawOutput: { structuredContent: { caption: "Retained artifact description" } },

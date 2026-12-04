@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS, agentProviderHas, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { isFeatureEnabled } from "../../config/release-channel";
 import {
@@ -428,7 +428,7 @@ function LocalProvidersPanel({
                     <div className="min-h-24" aria-busy="true" />
                   )}
                 </SettingsSection>
-                {cloud?.(activeTab.id)}
+                {agentProviderHas(activeTab.id, "cloud") && cloud?.(activeTab.id)}
               </TabsContent>
             )}
           </Tabs>

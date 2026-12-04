@@ -147,7 +147,7 @@ function partitionVisible(
     events = events.filter(event => event.kind !== "error_notice" || event.code !== "model_safety_buffering");
     while (events.length > 0) {
       const last = events.at(-1)!;
-      if (last.kind !== "text" || !last.wakeupNotice) break;
+      if (last.kind !== "text" || !last.wakeupNotice || last.wakeupNotice.source === "provider_activity") break;
       events.pop();
     }
   }
@@ -155,7 +155,7 @@ function partitionVisible(
   // it in the working feed. A repeated receipt adds no row.
   if (events.some(isUsageNotice)) {
     const usage = usageStatusChanges(options?.usageEvents ?? events);
-    events = events.flatMap((event) => {
+    events = events.flatMap<AgentMessage>((event) => {
       if (!isUsageNotice(event)) return [event];
       const row = usage.get(event.id);
       return row ? [row] : [];
@@ -183,8 +183,10 @@ function partitionVisible(
   // Legacy providers have no phase. Keep their settled trailing-answer
   // convention, while explicit answers survive further work and bookkeeping.
   for (let i = events.length - 1; !options?.live && i >= 0; i--) {
-    if (events[i].kind === "unknown" || isBackgroundTask(events[i]) || isUsageNotice(events[i])) continue;
-    if (isFinalOutputEvent(events[i])) {
+    const event = events[i];
+    if (event.kind === "unknown" || isBackgroundTask(event) || isUsageNotice(event) ||
+        event.kind === "text" && event.wakeupNotice?.source === "provider_activity") continue;
+    if (isFinalOutputEvent(event)) {
       finalOutputIndexes.add(i);
     } else {
       break;

@@ -61,6 +61,7 @@ import {
 } from "../git/state";
 import { workspacePushEnvironment } from "../git/workspace-push-default";
 import { listKnownRepoRoots } from "../db/projects";
+import { maxChatMessageOrd } from "../db/messages";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
 import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
@@ -186,7 +187,9 @@ import {
   WarmSessionBoundaryPool,
   warmSessionBoundariesEnabled,
 } from "./containment/warm-session-boundary-pool";
-import { providerAccountProfile } from "./provider-credentials";
+import { AcpModelInventory } from "./adapters/acp/inventory";
+import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
+import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
 import { designSkillPackage } from "../design/design-skill";
@@ -3920,6 +3923,12 @@ export class AgentGateway {
     const configured = applyUserProviderConfig(this.projectRoot, agentId, {
       env: {},
     });
+    const credential = acpCredentialSnapshot(agentId);
+    if (findAgent(agentId)?.managedAcp) {
+      return createHmac("sha256", this.providerAuthFingerprintNonce)
+        .update(JSON.stringify([agentId, configured.cliBinary, credential?.method, credential?.accountId, credential?.revision, acpCredentialUnavailable(agentId)]))
+        .digest("hex");
+    }
     const variables =
       agentId === "claude"
         ? [
@@ -3933,7 +3942,7 @@ export class AgentGateway {
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
-          : ["CURSOR_API_KEY"];
+          : agentId === "cursor" ? ["CURSOR_API_KEY"] : [];
     // Credentials key a signature of a private per-gateway challenge. Neither
     // the challenge nor these in-memory change signals are persisted or shared.
     return createHmac(
@@ -3986,7 +3995,7 @@ export class AgentGateway {
     const updateCredentials =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration
         ?.updateCredentials;
-    const keys = PROVIDER_CONNECTION_ENV[agentId];
+    const keys = findAgent(agentId)?.managedAcp ? [] : PROVIDER_CONNECTION_ENV[agentId];
     if (!updateCredentials || !keys) {
       if (!options.retireUnsupported) return adopted;
       // Without an adoption path the old process must not keep its credential.
@@ -4384,7 +4393,7 @@ export class AgentGateway {
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
     >();
     const runtimeOverrides = this.resolveRuntimeOverrides();
-    const selectedBinaries = AGENT_MANIFEST.map(
+    const selectedBinaries = AGENT_MANIFEST.filter(agent => !agent.managedAcp).map(
       (agent) => runtimeOverrides.get(agent.id) ?? agent.cliBinary,
     );
     // Install-probe + auth-probe fan out in parallel. Version probe
@@ -4413,6 +4422,18 @@ export class AgentGateway {
               this.lastConfirmedAuthentication.set(m.id, false);
             }
             try {
+              if (m.managedAcp) {
+                if (acpCredentialUnavailable(m.id)) {
+                  this.lastConfirmedAuthentication.delete(m.id);
+                  unavailable.set(m.id, "Re-enter the saved connection for " + m.name + ".");
+                  return;
+                }
+                const ready = !invalidated && (m.managedAcp.credentialOptional ||
+                  (m.managedAcp.credentialReady?.(acpCredentialSnapshot(m.id)) ?? await evaluateAuthProbe(m.authProbe, this.providerProbeRunner(m.id))));
+                this.lastConfirmedAuthentication.set(m.id, Boolean(ready));
+                if (ready) authenticated.add(m.id);
+                return;
+              }
               const keyVar =
                 m.id === "claude"
                   ? "ANTHROPIC_API_KEY"
@@ -4493,6 +4514,7 @@ export class AgentGateway {
         // version so the picker + Providers page reflect what actually runs
         // (e.g. 2.1.170), not a possibly-stale global install (e.g. 2.1.169).
         // Falls through to the PATH probe if the bundle can't be read.
+        if (m.managedAcp) return;
         const selectedBinary = runtimeOverrides.get(m.id) ?? m.cliBinary;
         const bundled = runtimeOverrides.has(m.id)
           ? null
@@ -4792,7 +4814,7 @@ export class AgentGateway {
   private resolveRuntimeOverrides(): Map<string, string> {
     const out = new Map<string, string>();
     for (const m of AGENT_MANIFEST) {
-      if (!m.runtimeUnavailable) continue;
+      if (!m.runtimeUnavailable && !m.managedAcp) continue;
       try {
         const { cliBinary } = applyUserProviderConfig(
           this.projectRoot,
@@ -5040,6 +5062,35 @@ export class AgentGateway {
       },
       opts.leasePurpose,
     );
+  }
+
+  private readonly acpModelInventory = new AcpModelInventory();
+
+  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models",
+    owner: string, workspaceCwd?: string, force = false) {
+    const provider = findAgent(agentId)?.managedAcp;
+    if (!provider) throw new Error("Unknown Local ACP provider");
+    const override = applyUserProviderConfig(workspaceCwd ?? this.projectRoot, agentId, {}).cliBinary;
+    const passive = await inspectAcpRuntime(provider, override);
+    if (action === "inspect") return passive;
+    const cwd = workspaceCwd ?? await this.providerProbeRoot("acp-inventory-" + agentId);
+    if (action === "refresh") {
+      if (!passive.executable && !override) return {};
+      return this.runProviderOneShot({ agentId, executionPrefix: "acp-runtime", cwd,
+        operation: context => resolveAcpRuntime(provider, context.cliBinary, context) });
+    }
+    const identity = this.providerAuthConfigFingerprint(agentId);
+    const file = override ? await fsp.stat(override).catch(() => null) : null;
+    const key = JSON.stringify([owner, cwd, agentId, identity, override, provider.runtime.version, file?.ino, file?.mtimeMs, file?.size]);
+    const models = await this.acpModelInventory.read(key, force, () => this.runProviderOneShot({
+      agentId, executionPrefix: "acp-models", cwd,
+      operation: async ({ adapter, ...launch }) => {
+        if (!adapter.discoverProviderModels) throw new Error("This provider has no model inventory");
+        return adapter.discoverProviderModels({ ...launch, authenticationContext: identity });
+      },
+    }));
+    if (identity !== this.providerAuthConfigFingerprint(agentId)) throw new Error("The agent connection changed. Refresh the model list.");
+    return { models, selectedModelIds: provider.selectedModelIds?.({ cwd, cliBinary: override, authenticationContext: identity }) };
   }
 
   /** Save-time provider-key validation (AGENT_VALIDATE_KEY). Delegates to
@@ -5691,6 +5742,9 @@ export class AgentGateway {
     const providerStartedAt = Date.now();
     try {
       const loadOptions = {
+        ...(findAgent(agentId)?.managedAcp ? {
+          hasLocalTranscript: !!opts.conversationId && maxChatMessageOrd(opts.conversationId) > 0,
+        } : {}),
         authenticationContext: authFingerprint,
         executionId,
         providerBinding,
@@ -6750,6 +6804,13 @@ export class AgentGateway {
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setModel;
     if (!setModel) return;
     await setModel({ sessionId, model });
+  }
+
+  async setConfigOption(agentId: string, sessionId: string, configId: string, value: string | boolean, revision?: number) {
+    const adapter = this.adapterForSession(sessionId, agentId);
+    const apply = resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setConfigOption;
+    if (!apply) throw new Error("This agent does not support session options.");
+    return apply({ sessionId, configId, value, revision });
   }
 
   /** Apply a mid-session config change (effort / fast / ultracode /

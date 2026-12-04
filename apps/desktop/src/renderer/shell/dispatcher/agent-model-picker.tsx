@@ -45,6 +45,7 @@ interface AgentModelPickerProps {
   speed?: ChatSpeed;
   onConfigure: (configuration: ModelConfiguration) => void;
   onChange: (next: AgentModelSelection) => void;
+  discoveryCwd?: string | null;
 }
 
 export function AgentModelPicker({
@@ -54,6 +55,7 @@ export function AgentModelPicker({
   fast, speed,
   onConfigure,
   onChange,
+  discoveryCwd,
 }: AgentModelPickerProps) {
   const [open, setOpen] = useState(false);
 
@@ -72,6 +74,7 @@ export function AgentModelPicker({
         value.agentId,
         activeModel,
         models.find((m) => m.value === activeModel)?.label ??
+          value.modelLabel ??
           activeModel ??
           "Model",
         effort,
@@ -82,6 +85,7 @@ export function AgentModelPicker({
   return (
     <AgentModelMenu
       agents={agents}
+      discoveryCwd={discoveryCwd}
       value={
         value
           ? { agentId: value.agentId, model: activeModel, effort, fast, speed }
