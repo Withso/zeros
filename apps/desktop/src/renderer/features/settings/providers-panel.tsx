@@ -655,7 +655,7 @@ function ProviderCard({
     [agent.id],
   );
 
-  const handleAuthMethod = async (nextMethod: ConnectionMethod, bedrock = false, aws?: Pick<ProviderPrefs, "awsRegion" | "awsProfile">) => {
+  const changeConnectionMethod = async (nextMethod: ConnectionMethod, bedrock = false, aws?: Pick<ProviderPrefs, "awsRegion" | "awsProfile">) => {
     if (methodInFlight.current || (nextMethod === method && bedrock === bedrockSelected)) return;
     methodInFlight.current = true;
     setChangingMethod(true);
@@ -894,7 +894,7 @@ function ProviderCard({
               if (!open) setCliOpen(false);
             }}
             method={method}
-            onMethodChange={(next) => void handleAuthMethod(next)}
+            onMethodChange={(next) => void changeConnectionMethod(next)}
             connected={connected}
             connectedIdentity={method !== "apiKey" ? subscription.data?.email : undefined}
             busy={changingMethod || savingApiKey}
@@ -907,7 +907,7 @@ function ProviderCard({
                 adding={!bedrockSelected} needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
                 region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
                   if (!bedrockSelected) {
-                    if (!await handleAuthMethod("cli", true, { awsRegion, awsProfile })) throw new Error("Could not select Bedrock.");
+                    if (!await changeConnectionMethod("cli", true, { awsRegion, awsProfile })) throw new Error("Could not select Bedrock.");
                     return;
                   }
                   writePrefs({ awsRegion, awsProfile });
