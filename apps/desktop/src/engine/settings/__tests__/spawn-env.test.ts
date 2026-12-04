@@ -269,7 +269,9 @@ describe("resolveSpawnEnv", () => {
     const result = opSettingsRead("user");
     expect(result.doc).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
     expect(result.doc.env).not.toHaveProperty("OPENCODE_CONFIG_CONTENT");
-    expect(JSON.stringify(result)).not.toContain("fixture-hidden-config");
+    expect(JSON.stringify(result.doc)).not.toContain("fixture-hidden-config");
+    // The raw editor saves whole files, so it must load the complete file rather than an empty draft.
+    expect(result.text).toBe(original);
     const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
     expect(resolved.effective).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
     expect(resolved.sources).not.toHaveProperty(["env.OPENCODE_CONFIG_CONTENT"]);

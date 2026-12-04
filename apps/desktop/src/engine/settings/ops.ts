@@ -108,8 +108,9 @@ export function opSettingsRead(
     repoRoot && layer !== "user" && layer !== "managed"
       ? readLocalLayer(layer, repoRoot)
       : readSettingsFile(filePath);
-  const doc = omitReservedProviderEnv(read.doc);
-  return { layer, path: filePath, ...read, ...(doc === read.doc ? {} : { doc, text: undefined }) };
+  // Local raw `text` stays complete: the raw editor replaces the whole file, and a
+  // save that still assigns a reserved name is rejected. Remote reads drop `text`.
+  return { layer, path: filePath, ...read, doc: omitReservedProviderEnv(read.doc) };
 }
 
 function readLocalLayer(
