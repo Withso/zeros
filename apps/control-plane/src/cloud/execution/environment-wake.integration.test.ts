@@ -10,10 +10,11 @@ import { checkpointArchiveSteps, parseCheckpointResult, sealCheckpointKey } from
 import { pinCloudEnvironment } from "../environment-store.js";
 import { CloudProviderError } from "../provider-error.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
+import { sealLegacyEnvironmentForTest } from "../__fixtures__/legacy-environment-envelope.js";
 import { OFFLINE_GIT_ENV } from "../__fixtures__/offline-git.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
-database("active environment isolation across real start and prompt wake routes", () => {
+database("environment isolation across real start and prompt wake routes", () => {
   let pool: pg.Pool, f: ExecutionFixture, directory: string;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 6000 }); });
   beforeEach(async () => {
@@ -23,6 +24,67 @@ database("active environment isolation across real start and prompt wake routes"
   });
   afterEach(async () => { await f?.close(); if (directory) rmSync(directory, { recursive: true, force: true }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   afterAll(() => pool.end());
+
+  it("wakes with an authenticated older pin after clearing its head", async () => {
+    const environments = f.cp.routes.environments!;
+    const { organizationId, creator, workspace } = f;
+    const repositoryId = "42";
+    const material = {
+      variables: { APP_VALUE: "fixture-value" },
+      files: [{ path: ".env.fixture", content: "APP_FILE_VALUE=fixture-only\n" }],
+    };
+    const saved = await environments.patch(organizationId, creator.id, repositoryId, workspace.repository,
+      { expectedRevision: 0, ...material });
+    const { versionId, revision } = saved;
+    if (!versionId) throw new Error("Fixture has no environment version");
+    const envelope = sealLegacyEnvironmentForTest(
+      { ...material, variables: { ...material.variables, OPENCODE_CONFIG_DIR: "/fixture/legacy-config" } },
+      { versionId, revision, organizationId, userId: creator.id, repositoryId }, f.keys,
+    );
+    await withSystemTx(pool, async tx => {
+      await tx.query("UPDATE cloud_environment_versions SET envelope=$2 WHERE id=$1", [versionId, envelope]);
+      await pinCloudEnvironment(tx, workspace, repositoryId);
+    });
+    const versions = async () => (await pool.query(
+      "SELECT id, revision, envelope, xmin::text AS row_version FROM cloud_environment_versions WHERE org_id=$1 ORDER BY id",
+      [organizationId],
+    )).rows;
+    const originalVersions = await versions();
+    expect(await environments.get(organizationId, creator.id, repositoryId, workspace.repository)).toEqual(saved);
+    expect(await versions()).toEqual(originalVersions);
+    expect(await environments.patch(organizationId, creator.id, repositoryId, workspace.repository,
+      { expectedRevision: revision, clear: true })).toMatchObject({
+      revision: revision + 1, versionId: null, variables: [], files: [],
+    });
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='stopped',execution_mode='legacy',worker_token_hash=NULL,
+      worker_boot_id=NULL,lease_renewed_at=clock_timestamp() WHERE id=$1`, [workspace.id]);
+
+    const ready = { exitCode: 0, stdout: "", timedOut: false };
+    const resumed = vi.spyOn(f.cp.compute, "resume").mockResolvedValue();
+    const issued = vi.spyOn(f.cp.store, "rotateWorkerToken");
+    vi.spyOn(f.cp.compute, "exec").mockResolvedValue(ready);
+    vi.spyOn(f.cp.compute, "execLong").mockResolvedValue(ready);
+    vi.spyOn(f.cp.compute, "hostPort").mockResolvedValue({ url: "https://fixture.example.test", token: "synthetic-port-value" });
+    vi.spyOn(f.cp.runtimeUpdates, "tick").mockResolvedValue();
+    const started = await f.call(`/v1/cloud-v2/workspaces/${workspace.id}/start`, "POST");
+    expect(started.status).toBe(202);
+    await f.cp.lifecycle!.tick();
+    expect(resumed).toHaveBeenCalledWith("bx_fixture1234");
+
+    const token = await issued.mock.results[0]?.value;
+    if (typeof token !== "string") throw new Error("Wake did not issue a worker token");
+    const boot = randomUUID();
+    const hello = await f.worker("hello", { protocol: 2, bootId: boot, runtimeSha256: "b".repeat(64) }, { token, boot });
+    const reply = await hello.json();
+    expect({ status: hello.status, code: reply.error?.code }).toEqual({ status: 200, code: undefined });
+    const pinned = { versionId, repositoryId, ...material };
+    expect(reply.config.environment).toEqual(pinned);
+    expect((await f.cp.store.get(workspace.id, creator.id)).state).toBe("starting");
+    expect((await f.worker("environment", { versionId, sequence: 1, state: "ready" }, { token, boot })).status).toBe(200);
+    expect((await f.cp.store.get(workspace.id, creator.id)).state).toBe("running");
+    expect(await environments.resolve(workspace)).toEqual(pinned);
+    expect(await versions()).toEqual(originalVersions);
+  }, 30_000);
 
   it.each([
     { route: "start", restore: false }, { route: "prompt", restore: false },

@@ -87,6 +87,7 @@ import {
   type ModelConfiguration,
 } from "./model-preferences";
 import { claimShortcutPriority } from "./shortcut-priority";
+import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
@@ -187,7 +188,7 @@ export function AgentModelMenu({
   redirectCrossAgent = false,
   liveModel,
   discoveryCwd,
-  selectedModelsByAgent,
+  selectedModelsByAgent: otherSelectedModels,
   onCloseFocus,
   footer,
   children,
@@ -232,12 +233,17 @@ export function AgentModelMenu({
 }) {
   const snapshot = useAgentsSnapshot();
   const { isEnabled } = useEnabledAgents();
+  const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
+  const hasOpenCode = registry?.some(agent => agent.id === "opencode") ?? false;
+  const selectedOpenCodeModels = useSelectedOpenCodeModels(hasOpenCode);
+  const selectedModelsByAgent = useMemo(() => hasOpenCode
+    ? new Map(otherSelectedModels).set("opencode", selectedOpenCodeModels.map(model => model.value))
+    : otherSelectedModels, [hasOpenCode, otherSelectedModels, selectedOpenCodeModels]);
   // Re-render on any ★ change (this menu reads favorites across families,
   // which a per-family hook can't cover).
   useFavoritesVersion();
   const modelPreferencesVersion = useModelPreferencesVersion();
 
-  const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
   const organization = useActiveOrganization();
   const authRevision = useSyncExternalStore(subscribeProviderAuth, providerAuthRevision, providerAuthRevision);
   const discoveryAvailable = discoveryCwd !== undefined && !isCloudWorkspace(discoveryCwd);
@@ -291,7 +297,7 @@ export function AgentModelMenu({
           ? advertisedSessionModels(liveModel, confirmedIds)
           : managedHere
             ? acpInventoryChoices(ownedModels, confirmedIds, agent.id === value?.agentId ? value?.model ?? null : null)
-            : modelsForAgent(agent.id, catalog, agent, organizationLocal);
+            : modelsForAgent(agent.id, catalog, agent, organizationLocal, selectedOpenCodeModels);
         // A cloud workspace lists only what its paying login shares; Local
         // keeps a plan's ineligible models visible but disabled.
         const sharedOnly = catalog?._meta?.cloudModelScope?.startsWith("cloud/") === true;
@@ -315,7 +321,7 @@ export function AgentModelMenu({
         (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
   }, [organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
-    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, discoveryAvailable]);
+    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
 
   const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
   const displayedSelection = selectedInventoryIds ?? selectedModelIds;
@@ -418,9 +424,10 @@ export function AgentModelMenu({
       groups.find((candidate) => candidate.family === currentFamily);
     if (!group) return null;
     const model = group.models.find((option) => option.value === activeModel) ??
-      resolveModelOption(value.agentId, activeModel, initialize) ?? {
+      resolveModelOption(value.agentId, activeModel, initialize, selectedOpenCodeModels) ?? {
         value: activeModel,
         label: activeModel,
+        ...(currentFamily === "opencode" ? { selectable: false } : {}),
       };
     if (model.liveRequired && group.family === "codex" && !group.models.includes(model)) return null;
     return {

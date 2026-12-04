@@ -289,6 +289,7 @@ export function createAcpAdapter(
 
   return {
     agentId,
+    acceptsGatewayPrefixLength: true,
     capabilityPorts: {
       account: provider.account,
       conversation: {
@@ -316,8 +317,8 @@ export function createAcpAdapter(
         },
       },
       turnControl: {
-        steer: async ({ sessionId, prompt }) =>
-          requireSlot(sessionId).native?.steer(prompt) ?? "queued",
+        steer: async ({ sessionId, prompt, gatewayPrefixLength }) =>
+          requireSlot(sessionId).native?.steer(prompt, gatewayPrefixLength) ?? "queued",
         setMode: async ({ sessionId, modeId }) =>
           (await live(sessionId)).setMode(modeId),
       },

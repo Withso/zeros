@@ -14,6 +14,7 @@ import { setCommand } from "../router";
 import { editHistory } from "./edit-history";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
+import { openCodeProviderKeys } from "./opencode-provider-keys";
 import { cloudProviderAuth } from "./cloud-provider-auth";
 import {
   nativeAppIcons,
@@ -207,6 +208,7 @@ export function registerAllCommands(): void {
   setCommand("auth_cancel_signin", authCancelSignIn);
 
   // Keychain, CSS, skills, and localhost
+  setCommand("opencode_provider_keys", openCodeProviderKeys);
   setCommand("keychain_set", keychainSet);
   setCommand("keychain_get", keychainGet);
   setCommand("keychain_has", keychainHas);

@@ -31,7 +31,9 @@ it("keeps only names, sizes and revisions in public metadata", () => {
 
 it.each(["PATH", "HOME", "SHELL", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "http_proxy", "HTTPS_PROXY", "GIT_ASKPASS", "GH_TOKEN",
   "GH_ZEROS_SOCKET", "CLOUD_V2_WORKER_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL",
-  "CURSOR_API_KEY", "CODEX_HOME", "XDG_CONFIG_HOME", "LD_PRELOAD", "constructor", "__proto__"])("refuses reserved %s instead of shadowing it", name => {
+  "CURSOR_API_KEY", "CODEX_HOME", "XDG_CONFIG_HOME", "LD_PRELOAD", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_DIR", "opencode_config_dir", "OPENCODE_BUN", "OPENCODE_FLAGS", "OPENCODE_MODELS_URL", "OPENCODE_PTY_BIN",
+  "constructor", "__proto__"])("refuses reserved %s instead of shadowing it", name => {
   for (const contract of [shared, control]) {
     const result = contract.CloudEnvironmentMaterialSchema.safeParse({ ...material, variables: { [name]: canary } });
     expect(result.success).toBe(false);

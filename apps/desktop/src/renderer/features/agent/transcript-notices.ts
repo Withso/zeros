@@ -1,5 +1,6 @@
 import type { AgentErrorNoticeMessage, AgentMessage } from "@zeros/protocol/agent-messages";
-import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isQuietTranscriptNotice, openCodeCommandCompletedCode } from "@zeros/protocol/provider-notice-policy";
+import { isHarnessSwitchMessage } from "./harness-switch";
 import { isLegacyEnvironmentConnection, isRoutineNativeSleep } from "./renderers/tool-readiness";
 
 const USAGE_PREFIX = "claude-rate-limit:";
@@ -19,6 +20,23 @@ export function isAuthenticationFailureText(text: string): boolean {
 export function isLegacyAuthenticationNotice(event: AgentMessage): boolean {
   return event.kind === "text" && event.role !== "user" && !event.parentToolId &&
     isAuthenticationFailureText(event.text);
+}
+
+export function isOpenCodeCommandCompletion(event: AgentMessage): event is AgentErrorNoticeMessage & { turnId: string } {
+  return event.kind === "error_notice" && event.code === openCodeCommandCompletedCode &&
+    event.display === "quiet" && !event.parentToolId && !!event.turnId;
+}
+
+/** A native command can return before its output arrives. The durable receipt
+ * belongs in the footer only while the exact turn has no provider output. */
+export function openCodeCommandCompletionLabel(events: readonly AgentMessage[], turnId: string): string | undefined {
+  const receipt = events.find((event): event is AgentErrorNoticeMessage =>
+    isOpenCodeCommandCompletion(event) && event.turnId === turnId);
+  if (!receipt) return;
+  const output = events.some(event => (!event.turnId || event.turnId === turnId) &&
+    !isQuietTranscriptNotice(event) && !isHarnessSwitchMessage(event) &&
+    event.kind !== "mode_switch" && (event.kind !== "text" || event.role !== "user"));
+  if (!output) return receipt.message;
 }
 
 /** Only native notice identities qualify. A model quoting the same sentence

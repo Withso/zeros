@@ -26,6 +26,8 @@ import {
   claudeCliMissingMessage,
   resolveClaudeCli,
 } from "./adapters/claude-sdk/binary-resolver";
+import { acpManifestEntry } from "./adapters/acp";
+import { openCodeDescriptor } from "./adapters/opencode/descriptor";
 import { createCodexAdapter } from "./adapters/codex";
 import { createCursorSdkAdapter } from "./adapters/cursor-sdk";
 
@@ -40,6 +42,7 @@ import { createCursorSdkAdapter } from "./adapters/cursor-sdk";
 //   don't pin down the answer.
 
 export type AuthProbe =
+  | { kind: "none" }
   | { kind: "file"; paths: string[] }
   | { kind: "keychain"; service: string; account?: string }
   | {
@@ -299,6 +302,7 @@ export const AGENT_MANIFEST: AgentManifestEntry[] = [
     bundledRuntime: true,
     createAdapter: (ctx) => createCursorSdkAdapter(ctx),
   },
+  acpManifestEntry(openCodeDescriptor),
 ];
 
 // ── Public API ───────────────────────────────────────────

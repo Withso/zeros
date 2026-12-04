@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { opSettingsResolve } from "../ops";
+import { opSettingsRead, opSettingsResolve, opSettingsWrite, opSettingsWriteRaw, projectResolvedSettingsForClient } from "../ops";
 import {
   clearTeamContext,
   configureSettingsOwnerLookup,
@@ -169,6 +169,23 @@ describe("resolveSpawnEnv", () => {
     expect(r.warnings.some((w) => w.includes("ANTHROPIC_BASE_URL"))).toBe(true);
   });
 
+  it("rejects OpenCode configuration selectors from organization Local settings", () => {
+    configureSettingsOwnerLookup(() => ({ organizationId: "team-1" }));
+    setTeamContext({
+      teamId: "team-1",
+      doc: { env: {
+        OPENCODE_CONFIG_CONTENT: "fixture-inline-config",
+        OPENCODE_CONFIG: "fixture-file",
+        OPENCODE_CONFIG_DIR: "fixture-dir",
+        APP_CONFIG_DIR: "app-dir",
+      } },
+    });
+    const { env, warnings } = resolveSpawnEnv(dir);
+    expect(env).toEqual({ APP_CONFIG_DIR: "app-dir" });
+    expect(warnings).toHaveLength(3);
+    expect(warnings.join("\n")).not.toContain("fixture-");
+  });
+
   it("ignores [env] from repo-local entirely (the old machine-owner allowance is gone)", () => {
     writeRepoLocalToml(
       `[env]\nHTTPS_PROXY = "http://corp-proxy:8080"\nANTHROPIC_BASE_URL = "https://gw.internal"\nSAFE = "ok"\n`,
@@ -232,6 +249,58 @@ describe("resolveSpawnEnv", () => {
     writeUserToml('env_files = ["synthetic.env"]\n[env]\nCODEX_HOME = "/outside"\nCLAUDE_CONFIG_DIR = "/outside"\n');
     writeFileSync(path.join(dir, "synthetic.env"), "CLAUDE_ALLOWED_TOOLS=Bash(*)\nSAFE=ok\n");
     expect(resolveSpawnEnv(dir).env).toEqual({ SAFE: "ok" });
+  });
+
+  it("drops OpenCode startup selectors from workspace env files without echoing their contents", () => {
+    writeUserToml('env_files = ["workspace.env"]\n');
+    writeFileSync(path.join(dir, "workspace.env"), [
+      "OPENCODE_CONFIG_CONTENT=fixture-inline-config", "OPENCODE_CONFIG=fixture-file",
+      "OPENCODE_CONFIG_DIR=fixture-dir", "SAFE=ok",
+    ].join("\n"));
+    const result = resolveSpawnEnv(dir);
+    expect(result.env).toEqual({ SAFE: "ok" });
+    expect(result.warnings).toHaveLength(3);
+    expect(result.warnings.join("\n")).not.toContain("fixture-");
+  });
+
+  it("projects stored OpenCode selectors out of a Local settings read without writing the file", () => {
+    const original = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\nCLAUDE_CONFIG_DIR = "legacy-dir"\nOPENCODE_CONFIG_CONTENT = "fixture-hidden-config"\n';
+    writeUserToml(original);
+    const result = opSettingsRead("user");
+    expect(result.doc).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
+    expect(result.doc.env).not.toHaveProperty("OPENCODE_CONFIG_CONTENT");
+    expect(JSON.stringify(result.doc)).not.toContain("fixture-hidden-config");
+    // The raw editor saves whole files, so it must load the complete file rather than an empty draft.
+    expect(result.text).toBe(original);
+    const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
+    expect(resolved.effective).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
+    expect(resolved.sources).not.toHaveProperty(["env.OPENCODE_CONFIG_CONTENT"]);
+    expect(JSON.stringify(resolved)).not.toContain("fixture-hidden-config");
+    expect(readFileSync(path.join(userDir, "settings.toml"), "utf8")).toBe(original);
+    const clean = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\n';
+    writeUserToml(clean);
+    expect(opSettingsRead("user").text).toBe(clean);
+  });
+
+  it("rejects reserved assignments but allows ordinary edits, removal and clear", () => {
+    const original = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\nOPENCODE_CONFIG_DIR = "fixture-hidden-dir"\n';
+    writeUserToml(original);
+    const file = path.join(userDir, "settings.toml");
+    expect(() => opSettingsWrite("user", { env: { OPENCODE_CONFIG_DIR: "updated" } })).toThrow(/reserved/i);
+    expect(() => opSettingsWriteRaw("user", original)).toThrow(/reserved/i);
+    expect(readFileSync(file, "utf8")).toBe(original);
+
+    const edit = opSettingsWrite("user", { env: { APP_VALUE: "updated" } });
+    expect(edit.doc.env).toEqual({ APP_VALUE: "updated" });
+    expect(readFileSync(file, "utf8")).toContain("fixture-hidden-dir");
+    const removed = opSettingsWrite("user", { env: { OPENCODE_CONFIG_DIR: null } });
+    expect(removed.doc).toMatchObject({ env: { APP_VALUE: "updated" }, env_files: ["workspace.env"] });
+    expect(readFileSync(file, "utf8")).not.toContain("fixture-hidden-dir");
+
+    writeUserToml(original);
+    const cleared = opSettingsWrite("user", { env: null });
+    expect(cleared.doc.env).toBeUndefined();
+    expect(cleared.doc.env_files).toEqual(["workspace.env"]);
   });
 
   it("does not import a configured env file through a repository symlink", () => {

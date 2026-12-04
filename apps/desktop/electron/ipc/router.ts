@@ -141,6 +141,7 @@ const commandTable: Record<string, CommandHandler> = {
   auth_security_revalidate: notImpl("auth_security_revalidate", 5),
 
   // ── Keychain / CSS / skills / localhost ────────────
+  opencode_provider_keys: notImpl("opencode_provider_keys", 1),
   keychain_set: notImpl("keychain_set", 5),
   keychain_get: notImpl("keychain_get", 5),
   keychain_has: notImpl("keychain_has", 5),

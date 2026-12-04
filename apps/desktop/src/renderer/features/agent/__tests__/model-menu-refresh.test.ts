@@ -29,7 +29,7 @@ function modelGroups(context: object) {
     ...catalog, acpInventoryChoices, advertisedSessionModels,
     isEnabled: () => true, isSelectableAgent: () => true, hasSavedDefault: false,
     familyOrder: (family: string) => ["claude", "codex", "cursor"].indexOf(family),
-    inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined, organizationLocal: false,
+    inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined, organizationLocal: false, selectedOpenCodeModels: [],
     ...context,
   }) as () => Array<{ agent: { id: string }; models: Array<{ value: string; selectable?: boolean }> }>;
   return run();

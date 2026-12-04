@@ -36,6 +36,7 @@ import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
 import type { ModelConfiguration } from "./model-preferences";
 import { AgentModelMenu, type AgentModelSelection } from "./agent-model-menu";
 import { AgentIcon } from "./agent-icon";
+import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import {
   resolvePermissionFeedbackPlacement,
@@ -158,19 +159,21 @@ export function ModelPill({
     if ((concealed || !active) && open) setOpen(false);
   }, [concealed, active, open]);
 
+  const openCode = agentFamily(agentId) === "opencode";
+  const openCodeModels = useSelectedOpenCodeModels(openCode);
   // Curated rows, capability-overlaid from the agent's advertised
   // `_meta.models` (via the `initialize` prop) or the cold-start floor — both
   // reactive to prop changes, so no manual catalog warm/refresh is needed (the
   // remote system is gone). The label the pill prints is curated either way, so
   // it does not shift when live discovery lands mid-session.
-  const models = catalogModelsForAgent(agentId, initialize, undefined, organizationLocal);
+  const models = catalogModelsForAgent(agentId, initialize, undefined, organizationLocal, openCodeModels);
   // A null model means "the agent's global default". resolveModelOption is the
   // ONE place that chain lives, and the Effort/Fast capability gates plus the
   // spawn env resolve through it too — so the pill, the menu's ✓, the toggles,
   // and the model the engine actually runs can never disagree.
   const current =
     models.find((m) => m.value === value) ??
-    resolveModelOption(agentId, value ?? null, initialize);
+    resolveModelOption(agentId, value ?? null, initialize, openCodeModels);
   const activeValue = liveModel?.currentValue ?? (managed ? value : current?.value ?? value);
   const exactPickedLabel = labelScope && pickedLabel?.scope === labelScope && pickedLabel.agentId === agentId && pickedLabel.value === value
     ? pickedLabel.label : null;
@@ -179,7 +182,8 @@ export function ModelPill({
   } : configuredModelLabelParts(
     agentId,
     activeValue,
-    current?.liveRequired && agentFamily(agentId) === "codex" && !models.includes(current) ? "Model" : current?.label ?? "Model",
+    current?.liveRequired && agentFamily(agentId) === "codex" && !models.includes(current)
+      ? "Model" : current?.label ?? (openCode && value ? value : "Model"),
     effort,
     fast,
     initialize, speed,
@@ -188,7 +192,7 @@ export function ModelPill({
   // If the agent family has no catalog (unknown wrapper) AND the agent
   // didn't advertise its own models either, hide the pill — a dropdown
   // with no choices is confusing.
-  if (!liveModel && !canDiscover && !(managed && value) && models.length === 0) return null;
+  if (!liveModel && !canDiscover && !((managed || openCode) && value) && models.length === 0) return null;
 
   return (
     <AgentModelMenu

@@ -2,7 +2,13 @@ import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 
 export default defineConfig({
-  resolve: { alias: { "@zeros/protocol": fileURLToPath(new URL("../../packages/protocol/src", import.meta.url)) } },
+  resolve: {
+    alias: {
+      "@zeros/protocol": fileURLToPath(new URL("../../packages/protocol/src", import.meta.url)),
+      // model-availability.test.ts loads the desktop model catalog, whose renderer imports use this alias.
+      "@": fileURLToPath(new URL("../desktop/src", import.meta.url)),
+    },
+  },
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],

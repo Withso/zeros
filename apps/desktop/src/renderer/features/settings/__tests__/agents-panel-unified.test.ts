@@ -1,6 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BridgeContext } from "../../../platform/bridge/use-bridge";
+import type { RuntimeClient } from "../../../platform/bridge/ws-client";
 
 const f = vi.hoisted(() => ({
   organization: null as null | { id: string; isPersonal: boolean },
@@ -39,7 +41,8 @@ vi.mock("../experimental-features", async (original) => ({
   ...(await original<typeof import("../experimental-features")>()),
   useExperimentalFeature: () => [f.terminalAgents, () => {}],
 }));
-vi.mock("../settings-navigation", () => ({
+vi.mock("../settings-navigation", async original => ({
+  ...await original<typeof import("../settings-navigation")>(),
   activeSettingsOwner: () => f.owner,
   subscribeProviderSettingsTab: () => () => {},
 }));
@@ -51,8 +54,9 @@ vi.mock("../settings-scope", async (original) => ({
 
 import { ProvidersPanel } from "../providers-panel";
 
-const render = () =>
-  renderToStaticMarkup(createElement(ProvidersPanel, { surfaceActive: true, unified: true }));
+const render = (runtime: RuntimeClient | null = null) =>
+  renderToStaticMarkup(createElement(BridgeContext.Provider, { value: runtime },
+    createElement(ProvidersPanel, { surfaceActive: true, unified: true })));
 
 beforeEach(() => {
   f.organization = null;
@@ -81,6 +85,31 @@ describe("unified Agents page", () => {
     expect(html).toContain('aria-busy="true"');
     expect(html).not.toContain('role="tablist"');
     expect(f.cloud).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: "personal", isPersonal: true },
+    { id: "org-a", isPersonal: false },
+  ])("shows OpenCode's Mac settings for $id without a cloud connection", organization => {
+    f.organization = organization;
+    f.owner = organization.isPersonal ? "local" : JSON.stringify(["member", organization.id]);
+    f.savedProvider = "opencode";
+    f.agents = [{ id: "opencode", name: "OpenCode" }];
+    const html = render();
+    expect(html).toMatch(/aria-selected="true"[^>]*>OpenCode/);
+    expect(html).toContain("OpenCode executable path");
+    expect(html).toContain("This Mac");
+    expect(f.cloud).not.toHaveBeenCalled();
+  });
+
+  it("does not add OpenCode to a cloud runtime's registry tabs or cloud settings", () => {
+    f.organization = { id: "org-a", isPersonal: false };
+    f.owner = JSON.stringify(["member", "org-a"]);
+    f.savedProvider = "opencode";
+    f.agents = [{ id: "opencode", name: "OpenCode" }];
+    const cloud = { executionIdentity: { kind: "cloud" }, status: "connected" } as unknown as RuntimeClient;
+    expect(render(cloud)).not.toContain("OpenCode");
+    expect(f.cloud).toHaveBeenCalledWith("claude", "org-a");
   });
 
   it("folds Terminal Agents in after the agents when that feature is on", () => {

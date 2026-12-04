@@ -1,6 +1,9 @@
 import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
 import type {
   AdvertisedModel,
+  AvailableCommand,
+  ContentBlock,
+  ErrorNoticeUpdate,
   SessionUpdate,
 } from "@zeros/protocol/agent-events";
 import type {
@@ -38,6 +41,8 @@ export interface AcpExtensionContext {
   /** Local execution route and confirmed native root session respectively. */
   sessionId: string;
   nativeSessionId: string;
+  /** Version reported by this connection's initialize handshake. */
+  runtimeVersion?: string;
   emit(update: SessionUpdate): void;
   forwardChildUpdate(
     childSessionId: string,
@@ -90,4 +95,11 @@ export interface AcpProviderDescriptor {
     update: Record<string, unknown>,
     context: AcpExtensionContext,
   ): void | false;
+  /** Snapshot a receipt from the exact native prompt before sending it. */
+  emptyPromptNotice?(input: {
+    runtimeVersion?: string;
+    availableCommands: readonly AvailableCommand[];
+    prompt: readonly ContentBlock[];
+    turnId: string;
+  }): ErrorNoticeUpdate | undefined;
 }

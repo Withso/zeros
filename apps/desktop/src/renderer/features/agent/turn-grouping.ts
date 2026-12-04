@@ -16,6 +16,7 @@
 
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isOpenCodeCommandCompletion } from "./transcript-notices";
 import { isHarnessSwitchMessage } from "./harness-switch";
 import { isLegacyEnvironmentConnection, isRoutineNativeSleep, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
 
@@ -94,7 +95,7 @@ export function groupMessagesIntoTurns(messages: AgentMessage[], { includeQuiet 
   let outOfOrder: Map<string, AgentMessage[]> | undefined;
   for (const m of withoutRedundantAgentTasks(uniqueDurableMessages(messages))) {
     if (m.kind === "tool" && isLegacyEnvironmentConnection(m)) continue;
-    if (!includeQuiet && isQuietTranscriptNotice(m)) continue;
+    if (!includeQuiet && isQuietTranscriptNotice(m) && !isOpenCodeCommandCompletion(m)) continue;
     if (m.kind === "text" && m.resumeBoundary) {
       // Session-continuity notices are invisible by design (2026-07-06 user
       // spec: no resume/continuation UI, ever). Newer sessions no longer

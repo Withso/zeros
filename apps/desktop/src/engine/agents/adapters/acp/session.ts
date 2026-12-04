@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type {
   AgentSessionConfigOption,
+  AvailableCommand,
   ContentBlock,
+  ErrorNoticeUpdate,
   InitializeResponse,
   PermissionOption,
   PromptResponse,
@@ -152,6 +154,9 @@ export class AcpSession {
   private readonly seenTools = new Set<string>();
   private readonly gates = new Map<string, Gate>();
   private capabilities: Record<string, unknown> = {};
+  private runtimeVersion?: string;
+  private availableCommands: readonly AvailableCommand[] = [];
+  private emptyPromptNotice?: ErrorNoticeUpdate;
   private early: string[] = [];
   private earlyBytes = 0;
   private active?: Parameters<AgentAdapter["prompt"]>[0];
@@ -229,6 +234,8 @@ export class AcpSession {
     );
     if (response.protocolVersion !== 1)
       throw new Error("Unsupported ACP protocol version");
+    const version = record(response.agentInfo).version;
+    if (typeof version === "string") this.runtimeVersion = version;
     this.capabilities = record(response.agentCapabilities);
     const media = record(this.capabilities.promptCapabilities);
     this.initialize = {
@@ -346,6 +353,7 @@ export class AcpSession {
     return {
       sessionId: this.executionId,
       nativeSessionId: this.nativeId!,
+      runtimeVersion: this.runtimeVersion,
       emit: (update) => this.emit(update, turnId),
       forwardChildUpdate: (sid, update) => {
         if (!sid || sid === this.nativeId) return;
@@ -502,6 +510,9 @@ export class AcpSession {
     if (parent && typeof raw.messageId === "string")
       raw.messageId = JSON.stringify(["child", parent, raw.messageId]);
     const update = translateUpdate(raw, this.seenTools, parent, ownerTurn);
+    if (sid === this.nativeId && raw.sessionUpdate === "available_commands_update") {
+      this.availableCommands = update?.sessionUpdate === "available_commands_update" ? update.availableCommands : [];
+    }
     if (!update) return;
     if (update.sessionUpdate === "session_config_options_update") {
       this.nativeOptions = update.configOptions;
@@ -530,6 +541,9 @@ export class AcpSession {
       }
     }
     const output = transcript || update.sessionUpdate === "usage_update";
+    if (this.emptyPromptNotice && output && (!ownerTurn || ownerTurn === this.lastTurn)) {
+      this.emptyPromptNotice = undefined;
+    }
     if (transcript && this.active && ownerTurn === this.lastTurn)
       this.active.onNativeOutput?.(
         update.sessionUpdate.startsWith("tool") ? "tool" : "text",
@@ -611,6 +625,10 @@ export class AcpSession {
     const toolCallId = parentToolId
       ? JSON.stringify(["child", parentToolId, tool.toolCallId])
       : tool.toolCallId;
+    if (this.emptyPromptNotice) {
+      const ownerTurn = this.childTurns.get(hint ?? String(params.sessionId)) ?? this.toolTurns.get(toolCallId);
+      if (!ownerTurn || ownerTurn === this.lastTurn) this.emptyPromptNotice = undefined;
+    }
     const request = {
       sessionId: this.executionId,
       executionId: this.executionId,
@@ -734,6 +752,24 @@ export class AcpSession {
     this.emit({ sessionUpdate: "current_mode_update", currentModeId: modeId });
   }
 
+  private commandPrompt(prompt: ContentBlock[], prefixLength = 0): ContentBlock[] {
+    if (!Number.isInteger(prefixLength) || prefixLength <= 0 || prefixLength >= prompt.length) return prompt;
+    const index = prompt.findIndex((block, i) => i >= prefixLength && block.type === "text");
+    const command = prompt[index];
+    if (command?.type !== "text" || command.annotations?.audience?.length === 1) return prompt;
+    const name = /^\s*\/(\S+)/u.exec(command.text)?.[1];
+    if (!name || !this.availableCommands.some(entry => entry.name === name)) return prompt;
+
+    // Only the gateway supplies this boundary. Never infer instructions from a
+    // tag in user text. Assistant-only context stays outside native slash args.
+    const trusted = prompt.slice(0, prefixLength);
+    if (!trusted.every(block => block.type === "text")) return prompt;
+    const context = trusted.map((block): ContentBlock => ({
+      ...block, annotations: { ...block.annotations, audience: ["assistant"] },
+    }));
+    return [command, ...context, ...prompt.slice(prefixLength, index), ...prompt.slice(index + 1)];
+  }
+
   private send(prompt: ContentBlock[], written?: () => void) {
     return this.rpc.request(
       "session/prompt",
@@ -760,8 +796,17 @@ export class AcpSession {
     this.awake = false;
     this.touch();
     try {
+      const outgoing = this.commandPrompt(opts.prompt, opts.gatewayPrefixLength);
+      if (opts.turnId) {
+        this.emptyPromptNotice = this.descriptor.emptyPromptNotice?.({
+          runtimeVersion: this.runtimeVersion,
+          availableCommands: this.availableCommands,
+          prompt: outgoing,
+          turnId: opts.turnId,
+        });
+      }
       const result = record(
-        await this.send(opts.prompt, () =>
+        await this.send(outgoing, () =>
           opts.onNativePromptStage?.("native_write"),
         ),
       );
@@ -769,6 +814,10 @@ export class AcpSession {
         stopReason: stopReason.parse(result.stopReason),
         usage: turnUsage(result.usage, this.descriptor.outputTokens),
       };
+      if (this.emptyPromptNotice && response.stopReason === "end_turn" &&
+          result.usage === undefined && !signal.aborted && !this.cancelTimer) {
+        this.emit(this.emptyPromptNotice, this.lastTurn);
+      }
       return { response, stopReason: response.stopReason };
     } catch (error) {
       if (error instanceof JsonRpcRequestError)
@@ -783,6 +832,7 @@ export class AcpSession {
         });
       throw error;
     } finally {
+      this.emptyPromptNotice = undefined;
       this.active = undefined;
       this.settleGates();
       this.clearTimers();
@@ -790,14 +840,14 @@ export class AcpSession {
     }
   }
 
-  async steer(prompt: ContentBlock[]) {
+  async steer(prompt: ContentBlock[], gatewayPrefixLength?: number) {
     if (
       !this.active ||
       this.cancelTimer ||
       this.descriptor.followUp === "queue"
     )
       return "queued" as const;
-    await this.send(prompt);
+    await this.send(this.commandPrompt(prompt, gatewayPrefixLength));
     return "delivered" as const;
   }
 

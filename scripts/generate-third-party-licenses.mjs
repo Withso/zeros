@@ -137,6 +137,15 @@ const STAGED_RELEASE_BINARIES = [
 // fixed upstream release whose reviewed terms sit under third_party/.
 const COPIED_SOURCE_ASSETS = [
   {
+    name: "OpenCode",
+    version: "2.4.4",
+    license: "MIT",
+    repository: "https://github.com/anomalyco/opencode",
+    termsDirectory: "third_party/opencode",
+    surface: "desktop provider directory (derived catalog)",
+    pinFile: "packages/protocol/src/generated/opencode-providers.json",
+  },
+  {
     // The keyboard-shortcut glyphs (Bold weight) inlined in
     // apps/desktop/src/renderer/shared/ui/primitives/key-glyphs.tsx.
     name: "@phosphor-icons/core",

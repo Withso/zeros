@@ -119,6 +119,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "keychain_delete",
   "keychain_get",
   "keychain_has",
+  "opencode_provider_keys",
   "keychain_set",
   "log_submit",
   "logs_export_open",

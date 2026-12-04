@@ -376,6 +376,64 @@ d("organization routes", () => {
     });
   });
 
+  async function createSettingsOrganization(name: string): Promise<string> {
+    const response = await request("/v1/organizations", { method: "POST", body: { name } });
+    expect(response.status).toBe(201);
+    const { organization } = await response.json() as { organization: { id: string } };
+    return organization.id;
+  }
+
+  it("projects newly reserved provider selectors from stored organization settings", async () => {
+    const organizationId = await createSettingsOrganization("Settings Reader");
+    const scope = "fixture/repository";
+    const safe = {
+      env: { APP_VALUE: "fixture-value", OPENCODE_APP_HINT: "fixture-hint", CLAUDE_CONFIG_DIR: "fixture-legacy" },
+      unknown: { env: { OPENCODE_CONFIG_DIR: "fixture-nested" } },
+      "env.OPENCODE_CONFIG_DIR": "fixture-literal-field",
+    };
+    const stored = { ...safe, env: { ...safe.env, OPENCODE_CONFIG_DIR: "fixture-path", opencode_config: "fixture-config" } };
+    await pool.query("INSERT INTO organization_settings (org_id, scope, doc, updated_by) VALUES ($1,$2,$3,$4)",
+      [organizationId, scope, JSON.stringify(stored), owner.id]);
+    const readRow = async () => (await pool.query<{ doc: unknown; updated_at: Date; row_version: string }>(
+      "SELECT doc, updated_at, xmin::text AS row_version FROM organization_settings WHERE org_id=$1 AND scope=$2",
+      [organizationId, scope],
+    )).rows[0]!;
+    const original = await readRow();
+    for (const route of ["organizations", "teams"]) {
+      const response = await request(`/v1/${route}/${organizationId}/settings?scope=${encodeURIComponent(scope)}`);
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ scope, doc: safe, updated_at: original.updated_at.toISOString() });
+    }
+    expect(await readRow()).toEqual(original);
+  });
+
+  it("rejects newly reserved provider selectors in organization settings writes", async () => {
+    const organizationId = await createSettingsOrganization("Settings Writer");
+    const doc = {
+      env: { APP_VALUE: "fixture-value", OPENCODE_APP_HINT: "fixture-hint", CLAUDE_CONFIG_DIR: "fixture-legacy" },
+      unknown: ["fixture"],
+    };
+    const path = `/v1/organizations/${organizationId}/settings`;
+    expect((await request(path, { method: "PUT", body: { doc } })).status).toBe(200);
+    const snapshot = async () => (await pool.query(
+      "SELECT s.doc, s.xmin::text AS row_version, o.data_revision FROM organization_settings s JOIN organizations o ON o.id=s.org_id WHERE s.org_id=$1 AND s.scope='*'",
+      [organizationId],
+    )).rows;
+    const original = await snapshot();
+    for (const route of ["organizations", "teams"]) {
+      const response = await request(`/v1/${route}/${organizationId}/settings`, {
+        method: "PUT",
+        body: { doc: { ...doc, env: { ...doc.env, opencode_config_dir: "fixture-rejected-value" } } },
+      });
+      expect(response.status).toBe(422);
+      await expect(response.json()).resolves.toEqual({
+        error: { code: "invalid_input", message: "opencode_config_dir is reserved for provider startup." },
+      });
+    }
+    expect(await snapshot()).toEqual(original);
+    await expect((await request(path)).json()).resolves.toMatchObject({ doc });
+  });
+
   it("blocks additional teams now but exposes the future-safe child-team API", async () => {
     const me = (await (await request("/v1/me")).json()) as {
       organizations: Array<{ id: string; isPersonal: boolean }>;

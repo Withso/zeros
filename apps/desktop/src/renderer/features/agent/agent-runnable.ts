@@ -45,14 +45,7 @@ export function isSelectableAgent(agent: BridgeRegistryAgent): boolean {
     : isRunnableAgent(agent);
 }
 
-// CURRENT product agent families. A chat bound to any of these is NEVER
-// "removed" — install/auth problems surface through the spawn path instead.
-// This guard is deliberately independent of the runtime registry snapshot so
-// a transiently-empty/partial snapshot (probe race, stale localStorage cache)
-// or a legacy/variant id (e.g. "claude-code" vs the manifest's "claude")
-// can never flash a false "agent removed" over a perfectly valid chat — the
-// exact bug we hit: a Claude chat showing "removed" while Claude is live.
-// Mirrors agentFamily(): the three first-class agents.
+// Older chats can carry provider IDs that differ from the current manifest.
 const CURRENT_AGENT_PATTERNS: RegExp[] = [
   /claude|anthropic/i,
   /codex|openai|\bgpt\b/i,
@@ -74,6 +67,7 @@ export function isRemovedAgent(
   agents: BridgeRegistryAgent[] | null,
 ): boolean {
   if (!agentId) return false;
+  if (isAgentProviderId(agentId)) return false;
   if (CURRENT_AGENT_PATTERNS.some((re) => re.test(agentId))) return false;
   if (agents == null) return false;
   return !agents.some((a) => a.id === agentId);

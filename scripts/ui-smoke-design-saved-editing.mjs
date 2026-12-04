@@ -43,6 +43,7 @@ export async function runDesignSavedEditingSmoke({ page, check }) {
   expect(await frame.locator("iframe[data-design-agent-draft-buffer]").count()).toBe(0);
   await page.locator('[data-design-layer-id="home-heading"]').click();
   await page.getByLabel("Design canvas", { exact: true }).focus();
+  await expect(page.locator('[data-design-workspace-surface]')).toHaveAttribute("data-design-saved-editing", "ready");
   await page.keyboard.press("ArrowRight");
   await expect.poll(async () => (await read()).x).toBe(saved.x + 1);
   check("direct editing restores saved pixels and admits a one-pixel nudge without replaying newer drafts", true);

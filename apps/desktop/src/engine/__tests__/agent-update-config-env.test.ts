@@ -18,6 +18,19 @@ describe("remote agent spawn env authority clamp", () => {
   const scrub = (ZerosEngine.prototype as unknown as RelayScrubber)
     .scrubRemoteAgentSpawnEnv;
 
+  it("drops OpenCode startup selectors from remote spawn and live config", () => {
+    const receiver = { pty: { isWithinAllowed: () => false } };
+    const config = {
+      OPENCODE_CONFIG_CONTENT: "fixture-inline-config",
+      OPENCODE_CONFIG: "fixture-file",
+      OPENCODE_CONFIG_DIR: "fixture-dir",
+      OPENAI_MODEL: "gpt-5.6-sol",
+    };
+    const expected = { OPENAI_MODEL: "gpt-5.6-sol" };
+    expect(scrub.call(receiver, config)).toEqual(expected);
+    expect((ZerosEngine.prototype as unknown as RelayScrubber).scrubRelayUpdateConfigEnv.call(receiver, config)).toEqual(expected);
+  });
+
   it("carries validated Claude preferences through remote spawn and live config without widening authority", () => {
     const receiver = { pty: { isWithinAllowed: () => false } };
     const env = { ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1", NODE_OPTIONS: "untrusted" };
