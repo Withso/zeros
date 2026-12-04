@@ -134,3 +134,31 @@ describe("Codex native → canonical event parity", () => {
     });
   }
 });
+
+describe("Codex answers moderated on completion", () => {
+  it.each(["hide", "block"])("streams, then keeps none of the streamed text in cloud history (%s)", async (mode) => {
+    const directory = await mkdtemp(join(tmpdir(), "zeros-worker-moderation-"));
+    try {
+      const store = await SessionStore.open(directory, "moderation-workspace");
+      await store.upsert({ id: "chat", folder: "moderation-workspace", agentId: "codex" });
+      const events: SessionNotification[] = [];
+      const mapper = new CodexEventMapper({ sessionId: "execution", emit: (event: SessionNotification) => events.push(event) });
+      mapper.startTurn();
+      const item = { type: "agentMessage", id: "a", text: "", phase: "final_answer", moderation: null };
+      mapper.handle("item/started", { item });
+      mapper.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE streamed answer" });
+      expect(JSON.stringify(events)).toContain("PRIVATE");
+      for (const event of events.splice(0)) await store.fold("chat", event);
+      await store.flush();
+      mapper.handle("item/completed", { item: { ...item, text: "PRIVATE streamed answer",
+        moderation: { moderated: true, display: { version: 1, mode, reason: { kind: "cyber", trustedAccess: false } } } } });
+      for (const event of events.splice(0)) await store.fold("chat", event);
+      await store.flush();
+      const reloaded = await SessionStore.open(directory, "moderation-workspace");
+      const rows = reloaded.window("chat").messages;
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain("PRIVATE");
+      expect(JSON.parse(rows[0]!.payload)).toMatchObject({ moderation: { mode } });
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+});

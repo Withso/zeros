@@ -1,3 +1,5 @@
+import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
+import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from "@zeros/protocol/codex-mcp-inventory";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
@@ -6,7 +8,7 @@ import { codexAnyModeAllowed, codexModeAllowed, codexModePolicy, codexPolicyBloc
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
-import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
+import { CODEX_FAST_CATALOG_UNAVAILABLE, chatSpeed, codexSpeedTiers, serviceTierForSpeed, type ChatSpeed, type CodexSpeedTiers } from "@zeros/protocol/codex-service-tiers";
 import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
@@ -19,7 +21,7 @@ import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environme
 import { CodexEventMapper } from "./event-mapper";
 import { CodexBackgroundWork } from "./background-work";
 
-export const CODEX_VERSION = "0.166.0";
+export const CODEX_VERSION = "0.173.0";
 
 interface CodexOptions {
   /** Offline fixtures may replace the executable; production uses the pinned package. */
@@ -40,7 +42,7 @@ interface Turn {
   id?: string;
   model?: string;
   effort: ReturnType<typeof codexEffort>;
-  fastTier: CodexFastTier | null;
+  fastTier: string | null;
   settingsPending?: Promise<void>;
   stopping: boolean;
   ack: Promise<void>;
@@ -74,8 +76,8 @@ export class CodexDriver implements Driver {
   private readonly lifetime = new AbortController();
   private readonly fileEditPathsByItemId = new Map<string, string[]>();
   private effort?: ReturnType<typeof codexEffort>;
-  private fast = false;
-  private fastModels = new Map<string, CodexFastTier>();
+  private speed: ChatSpeed = "off";
+  private fastModels = new Map<string, CodexSpeedTiers | undefined>();
   private fastCatalogAvailable = false;
   private loggedFastCatalogUnavailable = false;
   private active?: Turn;
@@ -98,7 +100,7 @@ export class CodexDriver implements Driver {
     if (input.modeId !== undefined && input.modeId !== "read-only" && input.modeId !== "full-access") throw new Error("Invalid Codex mode.");
     this.modeId = input.modeId ?? "full-access";
     this.effort = codexEffort(input.effort);
-    this.fast = input.fast === true;
+    this.speed = chatSpeed(input.speed, input.fast);
     this.mapper = new CodexEventMapper({ onLog: message => logProviderDiagnostic("codex", input, message), onAsyncQuestion: request => {
       if (this.state !== "ready" || !input.onQuestion) return;
       void input.onQuestion(cleanInteraction({ ...request, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS }, input), this.lifetime.signal).catch(() => {});
@@ -131,7 +133,7 @@ export class CodexDriver implements Driver {
       redact: (message) => this.redact(message),
     });
     try {
-      await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true } });
+      await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true, requiredHumanApproval: true } });
       this.rpc.notify("initialized", {});
       const fastModels = this.readFastModels();
       // Managed policy (e.g. requirements.toml in the Cloud Computer) rejects a
@@ -159,6 +161,8 @@ export class CodexDriver implements Driver {
       if (input.onBackgroundWorkChange) this.inventory = new CodexBackgroundWork(this.rpc, response.thread.id, input.onBackgroundWorkChange);
       this.model = response.model ?? input.model;
       this.fastModels = await fastModels;
+      input.onCodexCatalog?.(new Map([...this.fastModels].map(([id, tiers]) =>
+        [id, tiers ? { supportsFast: !!tiers.fast, supportsUltrafast: !!tiers.ultrafast } : {}])));
       if (this.state !== "opening") throw new Error("Codex session closed during startup.");
       this.mapper.handle("thread/started", { thread: { id: this.nativeSessionId } });
       this.state = "ready";
@@ -171,6 +175,17 @@ export class CodexDriver implements Driver {
       await this.dispose();
       throw failure;
     }
+  }
+
+  async toolsInventory(): Promise<SessionToolsInventorySnapshot> {
+    this.assertReady();
+    const threadId = this.nativeSessionId!;
+    const snapshot = await readCodexConnections((cursor, timeoutMs) => this.rpc!.request<McpStatusPage>("mcpServerStatus/list",
+      { threadId, detail: "toolsAndAuthOnly", limit: 100, ...(cursor ? { cursor } : {}) }, { timeoutMs, fatalTimeout: false }));
+    const entries = snapshot.entries.map(entry => ({ ...entry, canAuthenticate: false }));
+    return { ...snapshot, entries: legacyCodexConnections(entries), groups: [{
+      kind: "mcp", state: snapshot.state === "ready" ? "ready" : "partial", entries, detail: snapshot.detail,
+    }] };
   }
 
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
@@ -268,11 +283,11 @@ export class CodexDriver implements Driver {
       update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
-  async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
+  async updateConfig(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed }): Promise<void> {
     this.assertReady();
     if (config.model !== undefined) { validateModel(config.model); this.model = config.model; }
     this.effort = codexEffort(config.effort);
-    this.fast = config.fast;
+    this.speed = chatSpeed(config.speed, config.fast);
     if (this.active) await this.syncActiveTurnSettings(this.active);
   }
 
@@ -492,18 +507,18 @@ export class CodexDriver implements Driver {
   private assertReady(): void {
     if (this.state !== "ready" || !this.rpc || !this.nativeSessionId) throw new Error("Codex driver is not ready.");
   }
-  private selectedFastTier(model: string | undefined): CodexFastTier | null {
-    if (!this.fast) return null;
+  private selectedFastTier(model: string | undefined): string | null {
+    if (this.speed === "off") return null;
     const tier = model ? this.fastModels.get(model) : undefined;
     if (!tier && !this.fastCatalogAvailable && !this.loggedFastCatalogUnavailable) {
       this.loggedFastCatalogUnavailable = true;
       logProviderDiagnostic("codex", this.input!, CODEX_FAST_CATALOG_UNAVAILABLE);
     }
-    return tier ?? null;
+    return serviceTierForSpeed(this.speed, tier);
   }
 
-  private async readFastModels(): Promise<Map<string, CodexFastTier>> {
-    const supported = new Map<string, CodexFastTier>();
+  private async readFastModels(): Promise<Map<string, CodexSpeedTiers | undefined>> {
+    const supported = new Map<string, CodexSpeedTiers | undefined>();
     let cursor: string | undefined;
     const seen = new Set<string>();
     const deadline = performance.now() + 2500;
@@ -512,15 +527,15 @@ export class CodexDriver implements Driver {
         const timeoutMs = Math.ceil(deadline - performance.now());
         if (timeoutMs <= 0 || seen.size >= 32) break;
         const page = await this.rpc!.request<{
-          data?: Array<{ id?: string; serviceTiers?: unknown; additionalSpeedTiers?: unknown }>;
+          data?: Array<{ id?: string; hidden?: boolean; serviceTiers?: unknown; additionalSpeedTiers?: unknown }>;
           nextCursor?: string | null;
         }>("model/list", { includeHidden: false, ...(cursor ? { cursor } : {}) }, { timeoutMs, fatalTimeout: false });
-        if (!Array.isArray(page?.data)) break;
+        if (!Array.isArray(page?.data) || supported.size + page.data.length > 2048) break;
         this.fastCatalogAvailable = true;
         for (const model of page.data) {
-          if (typeof model?.id !== "string") continue;
-          const tier = codexFastTier(model);
-          if (tier) supported.set(model.id, tier);
+          if (!model || model.hidden || typeof model.id !== "string" || !model.id || model.id.length > 256) continue;
+          const tier = codexSpeedTiers(model);
+          supported.set(model.id, tier);
         }
         cursor = typeof page.nextCursor === "string" && !seen.has(page.nextCursor) ? page.nextCursor : undefined;
         if (cursor) seen.add(cursor);

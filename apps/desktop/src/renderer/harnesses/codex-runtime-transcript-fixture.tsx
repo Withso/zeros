@@ -11,7 +11,7 @@ const owners = ["personal-local", "organization-local", "organization-cloud"] as
 type Owner = typeof owners[number];
 interface Snapshot { messages: AgentMessage[]; startedAt: number; live: boolean; partial: boolean; childPartial: boolean }
 const storageKey = `codex-runtime-transcript:${location.search}`;
-const context: RendererContext = {
+export const codexTranscriptContext: RendererContext = {
   isStreaming: true, lastMessageId: null, activeTurnStartedAt: 0, editBaselines: new Map(),
   pendingPermission: null, pendingQuestionToolCallIds: new Set(), chatId: null, setMode: null,
   subagentChildren: new Map(), respondToQuestion: () => {}, respondToPermission: () => {},
@@ -87,7 +87,7 @@ export function CodexRuntimeTranscriptFixture({ initialOwner }: { initialOwner: 
       <div id="codex-runtime-feed" {...(!visible ? { inert: "" } : {})} style={{ visibility: visible ? "visible" : "hidden" }}>
         <TurnEventList events={events} isActive isStreaming={snapshot.live} surfaceActive={visible} activityStartedAt={snapshot.startedAt}
           // Deliberately reuse native chat/row ids across different workspaces.
-          ctx={{ ...context, chatId: alternateChat ? "alternate-chat" : "fixture-chat", isStreaming: snapshot.live, activeTurnStartedAt: snapshot.startedAt,
+          ctx={{ ...codexTranscriptContext, chatId: alternateChat ? "alternate-chat" : "fixture-chat", isStreaming: snapshot.live, activeTurnStartedAt: snapshot.startedAt,
             attachmentCwd: owner === "organization-cloud" ? "cloud://fixture/workspace" : `/Users/fixture/${owner}`,
             attachmentImagesActive: visible, subagentChildren: children }}
           footer={!snapshot.live ? <div data-codex-fixture-footer="" className="text-fg3 text-xs">Turn complete</div> : undefined} />

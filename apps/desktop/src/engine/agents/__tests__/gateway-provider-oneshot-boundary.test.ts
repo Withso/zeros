@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { DeviceHandoff } from "../adapters/codex/provider-device";
 import { AgentGateway } from "../gateway";
 import type { AgentAdapter } from "../types";
 import type { BoundaryRequest } from "../containment/types";
@@ -27,6 +28,70 @@ function installAdapter(gateway: AgentGateway, adapter: AgentAdapter): void {
 }
 
 describe("AgentGateway provider one-shots", () => {
+  it("serves quota and provider settings on a separate boundary while device sign-in waits", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "zeros-device-sign-in-"));
+    temporaryDirectories.push(root);
+    const admitted: BoundaryRequest[] = [];
+    const stopped: BoundaryRequest[] = [];
+    const gateway = new AgentGateway({
+      projectRoot: root,
+      executionBoundary: testExecutionBoundary({
+        onPrepare: (request) => admitted.push(request),
+        onStop: (request) => stopped.push(request),
+      }),
+      events: {
+        onSessionUpdate: vi.fn(),
+        onPermissionRequest: vi.fn(),
+        onQuestionRequest: vi.fn(),
+        onAgentStderr: vi.fn(),
+        onAgentExit: vi.fn(),
+      },
+    });
+    const readQuota = vi.fn(async () => null);
+    const list = vi.fn(() => ({ providers: [] }));
+    installAdapter(gateway, {
+      agentId: "codex",
+      dispose: async () => {},
+      capabilityPorts: {
+        configuration: {
+          manageProviders: async (_opts: unknown, _command: unknown, handoff?: DeviceHandoff) => {
+            if (!handoff) return list();
+            handoff.prompt({ userCode: "ABC", verificationUrl: "https://example.test" });
+            await new Promise<void>((resolve) =>
+              handoff.signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
+            return { status: "failed" };
+          },
+        },
+        account: { readQuota },
+      },
+    } as unknown as AgentAdapter);
+    const device = await gateway.manageCodexProviders({ op: "deviceStart", id: "fixture" });
+    if (!("ticket" in device)) throw new Error("Missing device ticket");
+    const reads = Promise.all([
+      gateway.readProviderQuota("codex"),
+      gateway.manageCodexProviders({ op: "list" }),
+    ]);
+    try {
+      await vi.waitFor(
+        () => {
+          expect(list).toHaveBeenCalledOnce();
+          expect(readQuota).toHaveBeenCalledOnce();
+        },
+        { timeout: 4_000 },
+      );
+      expect(admitted).toHaveLength(2);
+      await expect(
+        gateway.manageCodexProviders({ op: "deviceStatus", ticket: device.ticket }),
+      ).resolves.toEqual({ status: "waiting" });
+    } finally {
+      await gateway.manageCodexProviders({ op: "deviceCancel", ticket: device.ticket });
+      await reads;
+      await gateway.dispose();
+    }
+    expect(stopped).toHaveLength(2);
+  });
+
   it("contains and retires key validation without reflecting the candidate secret", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "zeros-key-check-"));
     temporaryDirectories.push(root);

@@ -373,7 +373,7 @@ describe("sanitizeLayer", () => {
       {
         models: {
           model_preferences: [
-            { agent: "codex", model: "gpt-5.6-sol", effort: "max", fast: true },
+            { agent: "codex", model: "gpt-6.2-sol", speed: "ultrafast" },
             { agent: "codex", model: "", effort: "high", fast: false },
             {
               agent: "claude",
@@ -390,7 +390,7 @@ describe("sanitizeLayer", () => {
     expect(result.doc).toEqual({
       models: {
         model_preferences: [
-          { agent: "codex", model: "gpt-5.6-sol", effort: "max", fast: true },
+          { agent: "codex", model: "gpt-6.2-sol", speed: "ultrafast" },
         ],
       },
     });

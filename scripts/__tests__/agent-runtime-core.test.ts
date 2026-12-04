@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   compareVersions,
@@ -6,7 +7,9 @@ import {
   parseJson,
   validateTask,
 } from "../agent-runtime/contracts.mjs";
-import { managedPath } from "../agent-runtime/config.mjs";
+import { companionPins, managedPath } from "../agent-runtime/config.mjs";
+import { companionPinValues } from "../agent-runtime/patch.mjs";
+import { renderPrBody } from "../agent-runtime/report.mjs";
 import { publicFetch, publicUrl } from "../agent-runtime/network.mjs";
 
 describe("runtime automation input boundaries", () => {
@@ -36,6 +39,45 @@ describe("runtime automation input boundaries", () => {
         "apps/desktop/src/engine/agents/adapters/codex/generated/.version",
       ),
     ).toBe(false);
+  });
+  it("grants only Codex ownership of the exact cloud worker pin sources", () => {
+    for (const file of [
+      "apps/cloud-worker/package.json",
+      "apps/cloud-worker/src/agents.ts",
+      "apps/cloud-worker/src/drivers/codex/driver.ts",
+      "apps/cloud-worker/src/__tests__/package.test.ts",
+    ]) {
+      expect(managedPath("codex", file), file).toBe(true);
+      expect(managedPath("claude", file), file).toBe(false);
+      expect(managedPath("cursor", file), file).toBe(false);
+    }
+    for (const file of [
+      "apps/cloud-worker/src/drivers/codex/native-types.ts",
+      "apps/cloud-worker/src/drivers/codex/../../agents.ts",
+      "apps/cloud-worker/pnpm-lock.yaml",
+    ])
+      expect(managedPath("codex", file), file).toBe(false);
+  });
+  it("finds each Codex cloud worker pin exactly once at the Local pin", () => {
+    const local = JSON.parse(readFileSync("package.json", "utf8")).dependencies[
+      "@openai/codex"
+    ];
+    for (const site of companionPins("codex").files)
+      expect(
+        companionPinValues(site, readFileSync(site.path, "utf8")),
+        site.path,
+      ).toEqual(site.patterns.map(({ encode }) => [encode(local)]));
+    expect(companionPins("claude").files).toEqual([]);
+    expect(companionPins("cursor").files).toEqual([]);
+  });
+  it("states in the PR body which providers move the cloud worker pin", () => {
+    expect(renderPrBody("codex", "1.1.0")).toContain(
+      "This PR moves the worker's runtime pin with the Local pin",
+    );
+    for (const provider of ["claude", "cursor"])
+      expect(renderPrBody(provider, "1.1.0")).toContain(
+        "Review its runtime pins separately; this PR does not publish a worker version",
+      );
   });
   it("bounds JSON and neutralizes upstream Markdown and mentions", () => {
     expect(() => parseJson('{"__proto__": {}}')).toThrow();

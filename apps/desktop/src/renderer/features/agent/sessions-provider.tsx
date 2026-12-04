@@ -1910,6 +1910,7 @@ export function AgentSessionsProvider({
                 ...(settled.failure
                   ? { recoveryFailure: {
                       kind: settled.failure.kind,
+                      ...(settled.failure.providerCode ? { providerCode: settled.failure.providerCode } : {}),
                       message: redactLogSecrets(settled.failure.message).slice(0, 8000),
                     } }
                   : {}),
@@ -4007,6 +4008,7 @@ export function AgentSessionsProvider({
             ...terminalPrompt,
             recoveryFailure: {
               kind: terminalSlot.failure.kind,
+              ...(terminalSlot.failure.providerCode ? { providerCode: terminalSlot.failure.providerCode } : {}),
               message: redactLogSecrets(terminalSlot.failure.message).slice(0, 8000),
             },
           };

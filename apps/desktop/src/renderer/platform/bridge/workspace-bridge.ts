@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { AttachmentTransferOptions } from "@zeros/protocol/attachment-policy";
 import type { WorkspaceErrorMessage } from "@zeros/protocol";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
@@ -698,6 +699,7 @@ export async function bridgeChatSwitchAgent(
     model: string | null;
     effort: string;
     fast: boolean;
+    speed?: ChatSpeed;
     message?: { msgId: string; kind: string; payload: string; createdAt: number };
   },
 ): Promise<ChatSwitchAgentOutcome> {

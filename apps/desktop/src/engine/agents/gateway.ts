@@ -1,3 +1,5 @@
+import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
+import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, type McpGatewayEndpoint } from "./gateway/capability";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
@@ -180,7 +182,7 @@ import {
 } from "./containment/types";
 import { HostExecutionBoundary } from "./containment/host-boundary";
 import { RoutingExecutionBoundary } from "./containment/routing-boundary";
-import { UtilityBoundaryPool } from "./containment/utility-boundary-pool";
+import { UtilityBoundaryPool, type UtilityLeasePurpose } from "./containment/utility-boundary-pool";
 import {
   WarmSessionBoundaryPool,
   warmSessionBoundariesEnabled,
@@ -3144,8 +3146,8 @@ export class AgentGateway {
 
   /** Run an engine-owned background one-shot inside a reusable boundary.
    *
-   * The boundary is shared with any other one-shot whose BoundaryRequest is
-   * byte-identical (executionId excluded) and released back to the pool on
+   * One-shots with the same lease purpose and identical admission authority
+   * (executionId excluded) reuse a boundary. It returns to the pool on
    * success, so a burst of probes/titles pays ONE admission instead of one each.
    * A failure retires it rather than reusing it. Local services declared by the
    * request are leased once, at admission, exactly as the per-call path did.
@@ -3164,12 +3166,14 @@ export class AgentGateway {
       executionId: string;
       reused: boolean;
     }) => Promise<T>,
+    purpose?: UtilityLeasePurpose,
   ): Promise<T> {
     let lease;
     try {
       lease = await this.utilityBoundaries.acquire(
         request,
         territoryContributions,
+        purpose,
       );
     } catch (error) {
       throw this.boundaryAdmissionFailure(providerId, stage, error);
@@ -4972,6 +4976,7 @@ export class AgentGateway {
   private async runProviderOneShot<T>(opts: {
     agentId: string;
     executionPrefix: string;
+    leasePurpose?: UtilityLeasePurpose;
     cwd?: string;
     env?: Record<string, string>;
     operation: (context: {
@@ -5055,6 +5060,7 @@ export class AgentGateway {
           executionBoundary: boundary,
         });
       },
+      opts.leasePurpose,
     );
   }
 
@@ -6912,6 +6918,20 @@ export class AgentGateway {
     });
   }
 
+  private readonly providerDevice = new ProviderDeviceSession();
+  manageCodexProviders(command: CodexProviderCommand): Promise<ProviderResult> {
+    return this.providerDevice.run(command, (request, handoff) => this.runProviderOneShot({
+      agentId: "codex", executionPrefix: "model-providers",
+      // The initiating process stays alive until the user finishes the device flow.
+      leasePurpose: request.op === "deviceStart" ? "device-sign-in" : "shared",
+      operation: async ({ adapter, cwd, env, cliBinary, executionBoundary }) => {
+        const manage = resolveAgentCapabilityPorts(adapter).configuration?.manageProviders;
+        if (!manage) throw new Error("Codex provider settings are unavailable.");
+        return manage({ cwd, env, cliBinary, executionBoundary }, request, handoff);
+      },
+    }));
+  }
+
   async readProviderQuota(agentId: string): Promise<AgentProviderQuota | null> {
     return this.runProviderOneShot({
       agentId,
@@ -7199,6 +7219,7 @@ export class AgentGateway {
   }
 
   async dispose(): Promise<void> {
+    this.providerDevice.dispose();
     this.disposed = true;
     // Prevent a canary killed by intentional shutdown from publishing a late
     // Design-protection failure into a renderer whose execution is closing.

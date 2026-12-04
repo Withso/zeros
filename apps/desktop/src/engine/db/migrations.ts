@@ -1766,6 +1766,20 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 49,
+  name: "store the extended chat speed alongside legacy Fast",
+  up: `
+    ALTER TABLE chats ADD COLUMN speed TEXT;
+    UPDATE chats SET fast = 1, speed = 'ultrafast' WHERE fast = 2;
+    CREATE TRIGGER chats_clear_speed_on_legacy_fast_off AFTER UPDATE OF fast ON chats
+    WHEN NEW.fast = 0 AND NEW.speed IS NOT NULL
+    BEGIN
+      UPDATE chats SET speed = NULL WHERE id = NEW.id;
+    END;
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/

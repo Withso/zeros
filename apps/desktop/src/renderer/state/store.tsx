@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { ComposerAttachment } from "../features/agent/composer-attachments";
 import type { AgentTextMessageAttachment } from "../features/agent/use-agent-session";
 import type { WorkbenchScopeMap } from "../shell/workbench/tab-model";
@@ -436,6 +437,7 @@ export type ChatThread = {
    *  an account-advertised fast model variant. Carried via ZEROS_FAST_MODE and
    *  applied live by native adapters. undefined ≡ off. */
   fast?: boolean;
+  speed?: ChatSpeed;
   /** Extra working directories Claude can access beyond `folder` (the `/add-dir`
    *  command, SDK `Options.additionalDirectories`). Absolute paths, de-duped.
    *  Carried via env (ZEROS_ADDITIONAL_DIRS) and applied live by the Claude

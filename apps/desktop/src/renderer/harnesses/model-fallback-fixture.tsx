@@ -60,7 +60,7 @@ export function ModelFallbackFixture({ ctx }: { ctx: RendererContext }) {
     setAgent("codex");
     accept({
       sessionUpdate: "current_model_update",
-      model: "gpt-5.6-sol",
+      model: "gpt-6.2-sol",
       previousModel: "gpt-6-astra",
       turnStartedAt: 1,
     });
@@ -71,7 +71,7 @@ export function ModelFallbackFixture({ ctx }: { ctx: RendererContext }) {
       reason: "cybersecurity",
       scope: "session",
       fromModel: "gpt-6-astra",
-      toModel: "gpt-5.6-sol",
+      toModel: "gpt-6.2-sol",
     });
   };
   const nested = useMemo(

@@ -20,6 +20,8 @@ export function reconcileHistoryMessages(
       const previous = output[position];
       if (previous.kind === "text" && previous.retracted) continue;
       if (message.kind === "text" && message.retracted) { output[position] = message; continue; }
+      if (previous.kind === "text" && previous.moderation && previous.moderation.mode !== "show") continue;
+      if (message.kind === "text" && message.moderation && message.moderation.mode !== "show") { output[position] = message; continue; }
       if (message.kind === "tool" && previous.kind === "tool" && (message.resultRevision ?? 0) !== (previous.resultRevision ?? 0)) {
         if ((message.resultRevision ?? 0) > (previous.resultRevision ?? 0)) output[position] = message;
         continue;

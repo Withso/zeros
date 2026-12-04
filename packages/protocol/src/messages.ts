@@ -1096,6 +1096,7 @@ export interface AgentAgentExitedMessage extends BaseMessage {
  *  `message`. The string `message` field stays populated as a
  *  fallback / log-friendly description. */
 export interface BridgeAgentFailure {
+  providerCode?: string;
   cloud?: CloudFailure;
   kind:
     | "timeout"

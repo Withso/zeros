@@ -1,3 +1,5 @@
+import { CustomProvidersSection, type ClaudeBedrock } from "./custom-providers-section";
+import type { ManageProvider } from "./custom-provider-form";
 import React from "react";
 import { Check } from "lucide-react";
 import { Button } from "../../shared/ui";
@@ -9,7 +11,6 @@ import {
   DialogBody,
   DialogTitle,
   DialogDescription,
-  DialogFooter,
 } from "../../shared/ui/primitives/dialog";
 import { connectedAccountLabel, type ConnectionMethod } from "./connection-methods";
 
@@ -25,7 +26,7 @@ export function ProviderConnectionDialog({
   busy,
   children,
   methodOptions,
-  bedrock,
+  bedrock, codexProviders, scopeKey = "local",
 }: {
   provider: string;
   name: string;
@@ -36,7 +37,9 @@ export function ProviderConnectionDialog({
   connected: boolean;
   connectedIdentity?: string;
   busy: boolean;
-  bedrock?: { selected: boolean; onSelect: () => void; fields: React.ReactNode };
+  bedrock?: ClaudeBedrock;
+  codexProviders?: ManageProvider;
+  scopeKey?: string;
   children: React.ReactNode;
   methodOptions?: Array<{ id: ConnectionMethod; label: string; description: string }>;
 }) {
@@ -56,10 +59,6 @@ export function ProviderConnectionDialog({
             description: "Sign in from the terminal below.",
           },
         ]),
-    ...(bedrock ? [{
-      id: "bedrock" as const, label: "Amazon Bedrock",
-      description: "Use AWS credentials from this computer.",
-    }] : []),
     {
       id: "apiKey" as const,
       label: "API",
@@ -90,7 +89,7 @@ export function ProviderConnectionDialog({
                   className="hover:bg-bg1-hover aria-pressed:bg-transparent aria-pressed:border-transparent h-auto w-full justify-start gap-3 rounded-none px-4 py-3 text-left"
                   aria-pressed={selected === entry.id}
                   disabled={busy}
-                  onClick={() => entry.id === "bedrock" ? bedrock?.onSelect() : onMethodChange(entry.id)}
+                  onClick={() => onMethodChange(entry.id)}
                 >
                   <span
                     aria-hidden="true"
@@ -115,31 +114,21 @@ export function ProviderConnectionDialog({
                 </Button>
                 {selected === entry.id && (
                   <div className="border-border1 flex min-w-0 flex-col gap-3 border-t p-4">
-                    {entry.id !== "account" && entry.id !== "bedrock" && (
+                    {entry.id !== "account" && (
                       connected ? (
                         <p className="text-fg1 min-w-0 break-words text-sm" role="status">
                           {connectedAccountLabel(method, connectedIdentity)}
                         </p>
                       ) : <p className="text-fg2 text-xs">{entry.description}</p>
                     )}
-                    {entry.id === "bedrock" ? bedrock?.fields : children}
+                    {children}
                   </div>
                 )}
               </section>
             ))}
           </div>
+          {open && (bedrock || codexProviders) && <CustomProvidersSection key={scopeKey} scopeKey={scopeKey} manage={codexProviders} bedrock={bedrock} />}
         </DialogBody>
-        {provider !== "cursor" && (
-          <DialogFooter>
-            <Button
-              variant="secondary"
-              disabled
-              className="h-auto w-full justify-start px-4 py-3"
-            >
-              Custom Providers <span className="text-fg2">(Coming soon)</span>
-            </Button>
-          </DialogFooter>
-        )}
       </DialogContent>
     </Dialog>
   );

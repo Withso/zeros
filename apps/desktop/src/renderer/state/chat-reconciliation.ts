@@ -44,6 +44,7 @@ const PERSISTED_CHAT_FIELDS: readonly PersistedChatField[] = [
   ["agentName", (l, r) => l.agentName === r.agentName],
   ["model", (l, r) => l.model === r.model],
   ["effort", (l, r) => l.effort === r.effort],
+  ["speed", (l, r) => (l.speed === "ultrafast") === (r.speed === "ultrafast")],
   ["fast", (l, r) => l.fast === r.fast],
   ["permissionMode", (l, r) => l.permissionMode === r.permissionMode],
   ["lastModeId", (l, r) => l.lastModeId === r.lastModeId],

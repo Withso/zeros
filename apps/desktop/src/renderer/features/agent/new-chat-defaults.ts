@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // new-chat-defaults — what a freshly created chat is born with
 // ──────────────────────────────────────────────────────────
@@ -109,7 +110,7 @@ function getDefaultFastMode(): boolean {
 export function rememberModelConfiguration(
   agentId: string | null | undefined,
   model: string | null | undefined,
-  next: Partial<{ effort: ChatEffort; fast: boolean }>,
+  next: Partial<{ effort: ChatEffort; fast: boolean; speed?: ChatSpeed }>,
 ): void {
   const exactModel = model ?? effectiveFavoriteModel(agentId);
   migrateLegacyConfigurationFor(agentId ?? null, exactModel);
@@ -229,10 +230,11 @@ export function newChatBornDefaults(agentId: string | null): {
   permissionMode: ChatPermissionMode;
   lastModeId?: string;
   fast: boolean;
+  speed?: ChatSpeed;
 } {
   const model = modelForNewChat(agentId);
   migrateLegacyConfigurationFor(agentId, model);
-  const { effort, fast } = resolveModelConfiguration(agentId, model, null);
+  const { effort, fast, speed } = resolveModelConfiguration(agentId, model, null);
   // Default exact native modes: Claude Auto, Codex Approve for me, Cursor Auto.
   // A user's last choice wins independently per family. The explicit Settings
   // "Default to plan mode" switch remains a higher-priority override for agents
@@ -245,7 +247,7 @@ export function newChatBornDefaults(agentId: string | null): {
   const permissionMode: ChatPermissionMode = forcePlan
     ? "plan"
     : remembered.permissionMode;
-  return { model, effort, permissionMode, lastModeId, fast };
+  return { model, effort, permissionMode, lastModeId, fast, ...(speed ? { speed } : {}) };
 }
 
 // ── settings.toml mirror — the user [models] table ─────

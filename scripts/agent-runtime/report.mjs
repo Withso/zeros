@@ -1,4 +1,4 @@
-import { LIMITS, PROVIDERS, REPOSITORY } from "./config.mjs";
+import { LIMITS, PROVIDERS, REPOSITORY, companionPins } from "./config.mjs";
 import { invariant, markdown, sha } from "./contracts.mjs";
 import { DIGEST_MARKER, digestId } from "./state.mjs";
 
@@ -97,7 +97,10 @@ export function updateOwnedDashboard(body, replacement) {
 }
 
 export function renderPrBody(provider, version) {
-  return `Automated runtime maintenance for ${PROVIDERS[provider].name} ${version}.\n\nImplement integration changes directly on this PR's branch. New eligible upstream versions update this same PR while preserving your commits. See the maintained runtime report for required work and check results.\n\nApply \`agent-runtime:hold\` for final review; wait for the report to acknowledge the current head. This updater never merges.\n\n### Local workspace impact\n\nUpdates the bundled runtime used by Local and organization-local workspaces through the normal desktop release process. Global CLI overrides and credentials are unchanged.\n\n### Cloud workspace impact\n\nCloud v2 runs the standalone worker in \`apps/cloud-worker\`. Review its runtime pins separately; this PR does not publish a worker version or restart workspaces.\n`;
+  const worker = companionPins(provider).files.length
+    ? "This PR moves the worker's runtime pin with the Local pin; review its driver behavior here. It"
+    : "Review its runtime pins separately; this PR";
+  return `Automated runtime maintenance for ${PROVIDERS[provider].name} ${version}.\n\nImplement integration changes directly on this PR's branch. New eligible upstream versions update this same PR while preserving your commits. See the maintained runtime report for required work and check results.\n\nApply \`agent-runtime:hold\` for final review; wait for the report to acknowledge the current head. This updater never merges.\n\n### Local workspace impact\n\nUpdates the bundled runtime used by Local and organization-local workspaces through the normal desktop release process. Global CLI overrides and credentials are unchanged.\n\n### Cloud workspace impact\n\nCloud v2 runs the standalone worker in \`apps/cloud-worker\`. ${worker} does not publish a worker version or restart workspaces.\n`;
 }
 
 export function renderPrReport(

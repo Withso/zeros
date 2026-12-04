@@ -115,8 +115,8 @@ describe("familyForModelValue (catalog membership, not substring)", () => {
     expect(familyForModelValue("claude-opus-4-8[1m]")).toBe("claude");
     expect(familyForModelValue("claude-fable-5[1m]")).toBe("claude");
     expect(familyForModelValue("claude-fable-5-1[1m]")).toBe("claude");
-    expect(familyForModelValue("gpt-5.5")).toBe("codex");
-    expect(familyForModelValue("gpt-5.6-sol")).toBe("codex");
+    expect(familyForModelValue("gpt-5.5")).toBe("");
+    expect(familyForModelValue("gpt-6.2-sol")).toBe("codex");
     expect(familyForModelValue("gpt-6-astra")).toBe("codex");
     expect(familyForModelValue("default")).toBe("cursor");
     expect(familyForModelValue("composer-2.5")).toBe("cursor");
@@ -375,6 +375,55 @@ type LiveInitialize = Parameters<typeof modelsForAgent>[1];
 const live = (models: unknown[]): LiveInitialize =>
   ({ protocolVersion: 1, _meta: { models } }) as unknown as LiveInitialize;
 
+describe("Daybreak model access", () => {
+  const blue = "gpt-daybreak-blue-latest";
+  const advertised = { value: blue, label: blue };
+  const visible = (models: ReturnType<typeof modelsForAgent>, id = blue) => models.some(model => model.value === id);
+  it("requires both local organization ownership and an exact live advertisement", () => {
+    expect(visible(modelsForAgent("codex", live([advertised])))).toBe(false);
+    expect(visible(modelsForAgent("codex", null, undefined, true))).toBe(false);
+    expect(visible(modelsForAgent("codex", live([{ ...advertised, selectable: false }]), undefined, true))).toBe(false);
+    expect(visible(modelsForAgent("codex", live([advertised]), undefined, true))).toBe(true);
+  });
+  it("requires the worker's matching live advertisement in a cloud grant", () => {
+    const cloud = (runtimeAdvertised: boolean) => ({ protocolVersion: 1, _meta: { cloudModelScope: "cloud/workspace/1",
+      modelsAccountScoped: true, models: [{ ...advertised, runtimeAdvertised }] } });
+    expect(visible(modelsForAgent("codex", cloud(false)))).toBe(false);
+    expect(visible(modelsForAgent("codex", cloud(true)))).toBe(true);
+  });
+});
+
+describe("advertised Codex speeds", () => {
+  it("retains Fast on an effort edit with a grant but no native tier fields", () => {
+    const model = "gpt-6.2-sol";
+    const initialize = live([{ value: model, label: "Sol" }]);
+    expect(envForChatSettings({ agentId: "codex", model, effort: "max", fast: true, initialize }).ZEROS_FAST_MODE).toBe("1");
+    expect(configuredModelLabel("codex", model, "Sol", "high", true, initialize, "ultrafast")).toBe("Sol High Fast");
+  });
+  it("keeps a saved Ultrafast before discovery on a curated Fast row", () => {
+    const model = "gpt-6.2-sol";
+    const env = envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize: null });
+    expect(env.ZEROS_FAST_MODE).toBe("1");
+    expect(env.ZEROS_SPEED).toBe("ultrafast");
+    expect(configuredModelLabel("codex", model, "Sol", "high", true, null, "ultrafast")).toBe("Sol High Ultrafast");
+    // Once live models exist they decide, even when they omit the row's tiers.
+    expect(envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize: live([{ value: model, label: "Sol" }]) }).ZEROS_SPEED).toBeUndefined();
+  });
+  it("clamps the label and outgoing tier together when the account loses stops", () => {
+    const model = "gpt-6.2-sol";
+    for (const [fast, ultra, label, mode] of [
+      [true, true, "Ultrafast", "ultrafast"], [true, false, "Fast", "1"],
+      [false, true, "Ultrafast", "ultrafast"], [false, false, "", undefined],
+    ] as const) {
+      const initialize = live([{ value: model, label: "Sol", supportsFast: fast, supportsUltrafast: ultra }]);
+      expect(configuredModelLabel("codex", model, "Sol", "high", true, initialize, "ultrafast")).toBe(["Sol High", label].filter(Boolean).join(" "));
+      const env = envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast", initialize });
+      expect(env.ZEROS_FAST_MODE).toBe(mode ? "1" : undefined);
+      expect(env.ZEROS_SPEED).toBe(ultra ? "ultrafast" : undefined);
+    }
+  });
+});
+
 describe("modelsForAgent — provider renames never reach the UI", () => {
   it("keeps curated claude names against the CLI's real branding", () => {
     // Verbatim shape of what `query.supportedModels()` advertised in the bug
@@ -429,15 +478,15 @@ describe("modelsForAgent — provider renames never reach the UI", () => {
   it("keeps curated codex and cursor names too", () => {
     const codex = live([
       { value: "gpt-6-astra", label: "Astra" },
-      { value: "gpt-5.6-sol", label: "Sol (thinking)" },
+      { value: "gpt-6.2-sol", label: "Sol (thinking)" },
       { value: "gpt-5.5", label: "GPT-5.5 renamed upstream" },
     ]);
     const codexLabels = new Map(
       modelsForAgent("codex", codex).map((m) => [m.value, m.label]),
     );
     expect(codexLabels.get("gpt-6-astra")).toBe("GPT-6 Astra");
-    expect(codexLabels.get("gpt-5.6-sol")).toBe("GPT-5.6 Sol");
-    expect(codexLabels.get("gpt-5.5")).toBe("GPT-5.5");
+    expect(codexLabels.get("gpt-6.2-sol")).toBe("GPT-6.2 Sol");
+    expect(codexLabels.has("gpt-5.5")).toBe(false);
 
     const cursor = live([
       { value: "default", label: "Cursor picks", selectable: true },
@@ -720,10 +769,10 @@ describe("effortLevelsFor (per-model ladder)", () => {
       "xhigh",
     ]);
   });
-  it("Codex 5.6 Sol / Terra expose the full six-tier ladder (…max, ultracode)", () => {
+  it("Codex 6.2 Sol / Terra expose the full six-tier ladder (…max, ultracode)", () => {
     // Displayed as Low…Extra High / Max / Ultra; Max stays native `max` and
     // Ultra maps to native `ultra` in the Codex adapter.
-    for (const model of ["gpt-5.6-sol", "gpt-5.6-terra"]) {
+    for (const model of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
       expect(effortLevelsFor("codex", model)).toEqual([
         "low",
         "medium",
@@ -811,18 +860,18 @@ describe("configuredModelLabel (single composer model pill)", () => {
     expect(
       configuredModelLabelParts(
         "codex",
-        "gpt-5.6-sol",
-        "GPT-5.6 Sol",
+        "gpt-6.2-sol",
+        "GPT-6.2 Sol",
         "high",
         true,
       ),
-    ).toEqual({ model: "GPT-5.6 Sol", metadata: ["High", "Fast"] });
+    ).toEqual({ model: "GPT-6.2 Sol", metadata: ["High", "Fast"] });
   });
 
-  it("appends supported effort and enabled Fast in reading order", () => {
+  it("shows remembered Fast from the curated model before discovery", () => {
     expect(
-      configuredModelLabel("codex", "gpt-5.6-sol", "GPT-5.6 Sol", "high", true),
-    ).toBe("GPT-5.6 Sol High Fast");
+      configuredModelLabel("codex", "gpt-6.2-sol", "GPT-6.2 Sol", "high", true),
+    ).toBe("GPT-6.2 Sol High Fast");
     expect(
       configuredModelLabel(
         "claude",
@@ -862,12 +911,12 @@ describe("configuredModelLabel (single composer model pill)", () => {
     expect(
       configuredModelLabel(
         "codex",
-        "gpt-5.6-luna",
-        "GPT-5.6 Luna",
+        "gpt-6-luna",
+        "GPT-6 Luna",
         "ultracode",
         false,
       ),
-    ).toBe("GPT-5.6 Luna High");
+    ).toBe("GPT-6 Luna High");
     expect(
       configuredModelLabel(
         "cursor",
@@ -882,14 +931,14 @@ describe("configuredModelLabel (single composer model pill)", () => {
 
 describe("effectiveEffort (the one stale-tier clamp)", () => {
   it("keeps a tier the ladder advertises", () => {
-    expect(effectiveEffort("codex", "gpt-5.6-sol", "ultracode")).toBe(
+    expect(effectiveEffort("codex", "gpt-6.2-sol", "ultracode")).toBe(
       "ultracode",
     );
     expect(effectiveEffort("claude", "claude-opus-5[1m]", "max")).toBe("max");
   });
 
   it("falls back to the ladder's own default when the tier is gone", () => {
-    expect(effectiveEffort("codex", "gpt-5.6-luna", "ultracode")).toBe("high");
+    expect(effectiveEffort("codex", "gpt-6-luna", "ultracode")).toBe("high");
     expect(effectiveEffort("codex", "gpt-5.5", "max")).toBe("high");
     expect(effectiveEffort("cursor", "grok-4.5", "xhigh")).toBe("high");
   });
@@ -905,7 +954,7 @@ describe("effectiveEffort (the one stale-tier clamp)", () => {
     // clamp and new-chat memory share defaultEffortForLevels for that reason.
     for (const [agentId, model] of [
       ["claude", "claude-opus-5[1m]"],
-      ["codex", "gpt-5.6-luna"],
+      ["codex", "gpt-6-luna"],
       ["cursor", "grok-4.5"],
     ] as const) {
       const levels = effortLevelsFor(agentId, model, null);
@@ -926,9 +975,9 @@ describe("agentSupportsFast (Fast-mode capability gate)", () => {
     expect(agentSupportsFast("claude", "claude-sonnet-5[1m]")).toBe(false);
     expect(agentSupportsFast("claude", "claude-haiku-4-5")).toBe(false);
   });
-  it("Codex: GPT-5.x and GPT-6 Astra", () => {
-    expect(agentSupportsFast("codex", "gpt-5.5")).toBe(true);
-    expect(agentSupportsFast("codex", "gpt-5.4")).toBe(true);
+  it("checks curated Codex Fast support without guessing from the model prefix", () => {
+    expect(agentSupportsFast("codex", "gpt-5.5")).toBe(false);
+    expect(agentSupportsFast("codex", "gpt-5.4")).toBe(false);
     expect(agentSupportsFast("codex", "gpt-6-astra")).toBe(true);
   });
   it("Cursor: Auto and Grok 4.6 both expose Fast", () => {
@@ -943,7 +992,7 @@ describe("agentSupportsFast (Fast-mode capability gate)", () => {
     //   • Cursor default = Composer 2.5 (fast) → SHOWS (the reported bug: it was
     //     hidden because the old null path fell to the cursor heuristic → false).
     expect(agentSupportsFast("cursor", null)).toBe(true);
-    //   • Codex default = 5.6 Sol (fast) → shows.
+    //   • Codex default = 6.1 Sol (fast) → shows.
     expect(agentSupportsFast("codex", null)).toBe(true);
     //   • Claude default = the starred Opus 5 (fast) → shows. The list HEAD is
     //     Fable 5 (no fast); reading the head here is what hid the toggle on a
@@ -1120,7 +1169,7 @@ describe("permissionMenuItems (native permission modes shown in the '+' menu)", 
     expect(items.some((i) => i.modeId === "auto")).toBe(false);
   });
   it("Codex lists exactly Ask for approval / Approve for me / Full access (no plan/read-only)", () => {
-    const items = permissionMenuItems("codex", "gpt-5.6-sol");
+    const items = permissionMenuItems("codex", "gpt-6.2-sol");
     expect(items.map((i) => i.modeId)).toEqual([
       "ask",
       "auto-edit",
@@ -1140,7 +1189,7 @@ describe("permissionMenuItems (native permission modes shown in the '+' menu)", 
   });
   it("keeps Design protection implicit in native permission labels", () => {
     expect(
-      permissionMenuItems("codex", "gpt-5.6-sol", protectedBoundary),
+      permissionMenuItems("codex", "gpt-6.2-sol", protectedBoundary),
     ).toContainEqual({
       modeId: "full-access",
       label: "Full access",
@@ -1180,23 +1229,23 @@ describe("permissionMenuItems (native permission modes shown in the '+' menu)", 
     // Ask is blocked, so its stricter stand-in (read-only, shown as Plan)
     // takes its place and stays reselectable after switching away.
     expect(
-      permissionMenuItems("codex", "gpt-5.6-sol", null, undefined, advertised),
+      permissionMenuItems("codex", "gpt-6.2-sol", null, undefined, advertised),
     ).toEqual([{ modeId: "read-only", label: "Plan" }, { modeId: "auto-edit", label: "Approve for me" }]);
     expect(
-      coerceModeIdForModel("codex", "gpt-5.6-sol", "full-access", null, undefined, advertised),
+      coerceModeIdForModel("codex", "gpt-6.2-sol", "full-access", null, undefined, advertised),
     ).toBe("auto-edit");
     // Nothing offered is as strict as Ask: the blocked choice stays visible
     // instead of silently becoming a looser mode.
     expect(
-      coerceModeIdForModel("codex", "gpt-5.6-sol", "ask", null, undefined, [{ id: "auto-edit", name: "Auto-Edit" }, { id: "full-access", name: "Full Access" }]),
+      coerceModeIdForModel("codex", "gpt-6.2-sol", "ask", null, undefined, [{ id: "auto-edit", name: "Auto-Edit" }, { id: "full-access", name: "Full Access" }]),
     ).toBe("ask");
     // Before bind the session advertises nothing; the static vocabulary stays.
     expect(
-      permissionMenuItems("codex", "gpt-5.6-sol", null, undefined, []).map((i) => i.modeId),
+      permissionMenuItems("codex", "gpt-6.2-sol", null, undefined, []).map((i) => i.modeId),
     ).toEqual(["ask", "auto-edit", "full-access"]);
   });
   it("shows a Codex mode managed policy blocks as itself, never as a looser offered mode", () => {
-    const items = permissionMenuItems("codex", "gpt-5.6-sol", null, undefined, [{ id: "auto-edit", name: "Auto-Edit" }, { id: "full-access", name: "Full Access" }]);
+    const items = permissionMenuItems("codex", "gpt-6.2-sol", null, undefined, [{ id: "auto-edit", name: "Auto-Edit" }, { id: "full-access", name: "Full Access" }]);
     expect(permissionToggleState("codex", items, "ask")).toEqual({
       current: { modeId: "ask", label: "Ask for approval" },
       next: { modeId: "auto-edit", label: "Approve for me" },
@@ -1344,7 +1393,7 @@ describe("envForChatSettings — permission posture carriage", () => {
     const codex = envForChatSettings({
       agentId: "codex",
       initialize: null,
-      model: "gpt-5.6-sol",
+      model: "gpt-6.2-sol",
       effort: "high",
     });
     expect(codex[CLAUDE_IDLE_TIMEOUT_ENV_VAR]).toBeUndefined();
@@ -1564,15 +1613,15 @@ describe("a null ChatThread.model means ONE model everywhere", () => {
     const env = envForChatSettings({
       agentId: "codex",
       initialize: null,
-      model: "gpt-5.6-luna",
+      model: "gpt-6-luna",
       effort: "ultracode",
     });
     expect(env[EFFORT_ENV_VAR]).toBe("high");
     expect(
       configuredModelLabelParts(
         "codex",
-        "gpt-5.6-luna",
-        "GPT-5.6 Luna",
+        "gpt-6-luna",
+        "GPT-6 Luna",
         "ultracode",
         false,
       ).metadata,

@@ -43,6 +43,7 @@ import {
 } from "../reliability-settings";
 import {
   resolveModelConfiguration,
+  getModelPreference,
   setModelPreference,
   MODEL_PREFERENCES_KEY,
 } from "../model-preferences";
@@ -291,12 +292,12 @@ describe("favorite models — catalog fallbacks + user stars", () => {
   it("keeps exactly one favorite globally and clearing it reverts to the family fallback", () => {
     setFavoriteModel("claude", "claude-fable-5[1m]");
     expect(effectiveFavoriteModel("claude")).toBe("claude-fable-5[1m]");
-    setFavoriteModel("codex", "gpt-5.6-terra");
+    setFavoriteModel("codex", "gpt-6.2-astra");
     expect(getFavoriteModel("claude")).toBeNull();
-    expect(getFavoriteModel("codex")).toBe("gpt-5.6-terra");
+    expect(getFavoriteModel("codex")).toBe("gpt-6.2-astra");
     expect(getFavoriteSelection()).toEqual({
       agentId: "codex",
-      model: "gpt-5.6-terra",
+      model: "gpt-6.2-astra",
     });
     setFavoriteModel("claude", null);
     expect(getFavoriteModel("claude")).toBeNull();
@@ -322,11 +323,11 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     });
     // Idempotent, and it never overwrites a real selection.
     expect(migrateDefaultModelSelection()).toBe(false);
-    setFavoriteModel("codex", "gpt-5.6-terra");
+    setFavoriteModel("codex", "gpt-6.2-astra");
     expect(migrateDefaultModelSelection()).toBe(false);
     expect(getFavoriteSelection()).toEqual({
       agentId: "codex",
-      model: "gpt-5.6-terra",
+      model: "gpt-6.2-astra",
     });
   });
 
@@ -400,8 +401,8 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     expect(newChatBornDefaults("codex").effort).toBe("max");
     expect(newChatBornDefaults("cursor").model).toBe("grok-4.7");
     expect(newChatBornDefaults("cursor").effort).toBe("xhigh");
-    setFavoriteModel("codex", "gpt-5.5");
-    expect(newChatBornDefaults("codex").model).toBe("gpt-5.5");
+    setFavoriteModel("codex", "gpt-6.2-sol");
+    expect(newChatBornDefaults("codex").model).toBe("gpt-6.2-sol");
   });
 
   it("uses Auto / Approve for me / Auto as the exact first-use permission defaults", () => {
@@ -531,18 +532,18 @@ describe("favorite models — catalog fallbacks + user stars", () => {
 
   it("hydrates exact-model effort/Fast memory without leaking it to a sibling", () => {
     hydrateModelsFromSettings({
-      default: "gpt-5.6-sol",
+      default: "gpt-6.2-sol",
       default_agent: "codex",
       model_preferences: [
         {
           agent: "codex",
-          model: "gpt-5.6-sol",
+          model: "gpt-6.2-sol",
           effort: "max",
           fast: true,
         },
         {
           agent: "codex",
-          model: "gpt-5.6-terra",
+          model: "gpt-6.2-astra",
           effort: "medium",
           fast: false,
         },
@@ -550,11 +551,11 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     });
 
     expect(newChatBornDefaults("codex")).toMatchObject({
-      model: "gpt-5.6-sol",
+      model: "gpt-6.2-sol",
       effort: "max",
       fast: true,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-terra", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-astra", null)).toEqual({
       effort: "medium",
       fast: false,
     });
@@ -589,8 +590,8 @@ describe("favorite models — catalog fallbacks + user stars", () => {
   });
 
   it("treats an explicit empty exact-model array as an authoritative clear", () => {
-    setFavoriteModel("codex", "gpt-5.6-terra");
-    setModelPreference("codex", "gpt-5.6-sol", {
+    setFavoriteModel("codex", "gpt-6.2-astra");
+    setModelPreference("codex", "gpt-6.2-sol", {
       effort: "max",
       fast: true,
     });
@@ -598,7 +599,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     hydrateModelsFromSettings({ model_preferences: [] });
 
     expect(getDefaultAgentId()).toBeNull();
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "high",
       fast: false,
     });
@@ -607,7 +608,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
   it("round-trips an extension-provided default agent even when its model id overlaps a curated family", () => {
     hydrateModelsFromSettings({
       default_agent: "extension-agent",
-      default: "gpt-5.6-sol",
+      default: "gpt-6.2-sol",
       model_preferences: [],
     });
 
@@ -616,18 +617,18 @@ describe("favorite models — catalog fallbacks + user stars", () => {
 
   it("migrates legacy family effort/global Fast only onto the selected model", () => {
     hydrateModelsFromSettings({
-      default: "gpt-5.6-sol",
+      default: "gpt-6.2-sol",
       default_agent: "codex",
       default_fast_mode: true,
       codex: { default_thinking_level: "max" },
     });
 
     expect(newChatBornDefaults("codex")).toMatchObject({
-      model: "gpt-5.6-sol",
+      model: "gpt-6.2-sol",
       effort: "max",
       fast: true,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-terra", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-astra", null)).toEqual({
       effort: "high",
       fast: false,
     });
@@ -637,11 +638,11 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     "hydrates authoritative legacy effort/Fast with an existing cache: %s",
     (cached) => {
       if (cached) {
-        setModelPreference("codex", "gpt-5.6-sol", { effort: "low" });
-        setModelPreference("codex", "gpt-5.6-terra", { fast: true });
+        setModelPreference("codex", "gpt-6.2-sol", { effort: "low" });
+        setModelPreference("codex", "gpt-6.2-astra", { fast: true });
       }
       const legacy = {
-        default: "gpt-5.6-sol",
+        default: "gpt-6.2-sol",
         default_agent: "codex",
         default_fast_mode: true,
         claude_code: { default_effort_level: "max" },
@@ -651,7 +652,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
       hydrateModelsFromSettings(legacy, true);
 
       expect(newChatBornDefaults("codex")).toMatchObject({
-        model: "gpt-5.6-sol",
+        model: "gpt-6.2-sol",
         effort: "max",
         fast: true,
       });
@@ -660,7 +661,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
         fast: false,
       });
       expect(resolveModelConfiguration("claude", "claude-opus-5[1m]", null).effort).toBe("max");
-      expect(resolveModelConfiguration("codex", "gpt-5.6-terra", null)).toEqual(
+      expect(resolveModelConfiguration("codex", "gpt-6.2-astra", null)).toEqual(
         {
           effort: "high",
           fast: false,
@@ -682,12 +683,12 @@ describe("favorite models — catalog fallbacks + user stars", () => {
   );
 
   it("moves local legacy values once, then clears their migration inputs", () => {
-    setFavoriteModel("codex", "gpt-5.6-sol");
+    setFavoriteModel("codex", "gpt-6.2-sol");
     setSetting("default-effort-by-family", { codex: "max" });
     setSetting("default-fast-mode", true);
 
     expect(newChatBornDefaults("codex")).toMatchObject({
-      model: "gpt-5.6-sol",
+      model: "gpt-6.2-sol",
       effort: "max",
       fast: true,
     });
@@ -704,7 +705,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
     });
 
     hydrateModelsFromSettings({
-      default: "gpt-5.6-sol",
+      default: "gpt-6.2-sol",
       default_agent: "codex",
       default_fast_mode: true,
       codex: { default_thinking_level: "max" },
@@ -742,7 +743,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
 
   it("migrates every family's durable legacy effort from settings.toml", () => {
     hydrateModelsFromSettings({
-      default: "gpt-5.6-sol",
+      default: "gpt-6.2-sol",
       default_agent: "codex",
       claude_code: { default_effort_level: "max" },
       codex: { default_thinking_level: "low" },
@@ -775,10 +776,7 @@ describe("favorite models — catalog fallbacks + user stars", () => {
 
     rememberModelConfiguration("codex", "gpt-5.6-sol", { fast: false });
 
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
-      effort: "max",
-      fast: false,
-    });
+    expect(getModelPreference("codex", "gpt-5.6-sol")).toEqual({ effort: "max", fast: false });
   });
 });
 

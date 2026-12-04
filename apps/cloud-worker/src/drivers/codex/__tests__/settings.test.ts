@@ -35,10 +35,10 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(drivers.splice(0).map(driver => driver.dispose())); vi.restoreAllMocks(); });
 
-async function setup() {
+async function setup(onCodexCatalog?: Parameters<CodexDriver["open"]>[0]["onCodexCatalog"]) {
   const driver = new CodexDriver({ command: "offline-codex", args: [], environment: {} });
   drivers.push(driver);
-  await driver.open({ sessionId: "execution-settings", cwd: process.cwd(), model: "gpt-6.1-sol", effort: "low",
+  await driver.open({ onCodexCatalog, sessionId: "execution-settings", cwd: process.cwd(), model: "gpt-6.1-sol", effort: "low",
     proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" } });
   async function start(id = "turn-1", acknowledge = true) {
     let accept!: (status?: string) => void;
@@ -54,6 +54,45 @@ async function setup() {
 }
 
 describe("cloud Codex active-turn settings", () => {
+  it("reads the admitted thread's lazy and environment-scoped MCPs without a sign-in action", async () => {
+    const { driver } = await setup();
+    native.request.mockResolvedValueOnce({ data: [
+      { name: "docs", runtimeStatus: "notStarted" },
+      ...["alpha", "beta"].map(environmentId => ({ name: "notes", environmentId, runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" })),
+    ] });
+    const snapshot = await driver.toolsInventory();
+    expect(native.request).toHaveBeenLastCalledWith("mcpServerStatus/list",
+      { threadId: "thread-settings", detail: "toolsAndAuthOnly", limit: 100 }, expect.anything());
+    expect(snapshot.groups![0].entries.map(row => [row.environmentId, row.status, row.canAuthenticate])).toEqual([
+      [undefined, "deferred", false], ["alpha", "needs-auth", false], ["beta", "needs-auth", false],
+    ]);
+  });
+
+  it.each([
+    [[{ id: "priority" }, { id: "express", name: "Ultrafast" }], "express"],
+    [[{ id: "priority" }], "priority"], [[], "default"],
+  ] as const)("selects the advertised wire tier for Ultrafast (%j)", async (serviceTiers, expected) => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "gpt-6.1-sol", serviceTiers }] }
+      : method.startsWith("thread/") ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {});
+    const f = await setup();
+    await f.driver.updateConfig({ speed: "ultrafast", fast: true });
+    const turn = await f.start();
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", expected);
+    await turn.finish();
+  });
+
+  it("distinguishes missing tier fields from an advertised empty list", async () => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "unknown" }, { id: "standard", serviceTiers: [] }] }
+      : method.startsWith("thread/") ? { thread: { id: "thread-settings" } } : {});
+    const catalog = vi.fn();
+    await setup(catalog);
+    expect(catalog).toHaveBeenCalledWith(new Map([
+      ["unknown", {}], ["standard", { supportsFast: false, supportsUltrafast: false }],
+    ]));
+  });
+
   it.each([{}, { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("requests default when no Fast tier is advertised (%j)", async tiers => {
     native.request.mockImplementation(async (method: string) => method === "model/list"
       ? { data: [{ id: "gpt-6.1-sol", ...tiers }] }

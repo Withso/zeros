@@ -44,7 +44,7 @@ describe("per-model effort and fast preferences", () => {
       effort: "high",
       fast: false,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "high",
       fast: false,
     });
@@ -67,17 +67,24 @@ describe("per-model effort and fast preferences", () => {
     expect(resolveModelConfiguration("claude", "haiku")).toEqual({ effort: "high", fast: false });
   });
 
+  it("keeps a saved Codex Ultrafast before discovery, then follows the advertised tiers", () => {
+    setModelPreference("codex", "gpt-6.2-sol", { effort: "high", speed: "ultrafast" });
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({ effort: "high", fast: true, speed: "ultrafast" });
+    const fastOnly = { _meta: { models: [{ value: "gpt-6.2-sol", label: "Sol", supportsFast: true, supportsUltrafast: false }] } } as never;
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", fastOnly)).toEqual({ effort: "high", fast: true, speed: "fast" });
+  });
+
   it("does not invent a Haiku effort control when the exact live runtime says none", () => {
     const initialize = { _meta: { models: [{ value: "claude-haiku-5-5", label: "Haiku", effortLevels: [], supportsFast: false }] } } as never;
     expect(resolveModelConfiguration("claude", "claude-haiku-5-5", initialize)).toEqual({ effort: "high", fast: false });
   });
 
   it("isolates settings by exact agent family and model across A -> B -> A", () => {
-    setModelPreference("codex", "gpt-5.6-sol", {
+    setModelPreference("codex", "gpt-6.2-sol", {
       effort: "max",
       fast: true,
     });
-    setModelPreference("codex", "gpt-5.6-terra", {
+    setModelPreference("codex", "gpt-6.2-astra", {
       effort: "medium",
       fast: false,
     });
@@ -90,11 +97,11 @@ describe("per-model effort and fast preferences", () => {
       fast: true,
     });
 
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "max",
       fast: true,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-terra", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-astra", null)).toEqual({
       effort: "medium",
       fast: false,
     });
@@ -140,7 +147,7 @@ describe("per-model effort and fast preferences", () => {
         fast: "yes",
       },
       { agent: "codex", model: "no-op-record" },
-      { agent: "codex", model: "gpt-5.6-sol", effort: "max", fast: true },
+      { agent: "codex", model: "gpt-6.2-sol", effort: "max", fast: true },
     ]);
 
     expect(
@@ -153,7 +160,7 @@ describe("per-model effort and fast preferences", () => {
       effort: "high",
       fast: false,
     });
-    expect(resolveModelConfiguration("codex", "gpt-5.6-sol", null)).toEqual({
+    expect(resolveModelConfiguration("codex", "gpt-6.2-sol", null)).toEqual({
       effort: "max",
       fast: true,
     });

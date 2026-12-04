@@ -292,3 +292,12 @@ describe("local provider sign-in failure", () => {
     });
   });
 });
+
+it.each(["apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded", "bioPolicy", "inferenceHookDenied"])("routes terminal %s to settings locally and admin advice in cloud", code => {
+  const failure = turnFailureForCard({ provider: "codex", turnId: "t", events: [{ kind: "error_notice", id: "e", code, message: "Request denied", severity: "error", createdAt: 1 } as never] })!;
+  for (const folder of ["/repo", "cloud://org/ws"]) {
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, folder, onReconnect: vi.fn(), onRetry: vi.fn(), onRetryNewChat: vi.fn() }));
+    expect(html).not.toContain("Retry");
+    expect(html).toContain(folder.startsWith("cloud:") ? "Ask your organization admin" : "Open Codex settings");
+  }
+});

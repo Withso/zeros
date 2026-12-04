@@ -15,7 +15,13 @@ const root = (version: string) =>
     scripts: { test: "vitest" },
   });
 const lock = (version: string, cursor = "1.0.0") =>
-  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\n      '@cursor/sdk':\n        specifier: ${cursor}\n        version: ${cursor}\npackages: {}\nsnapshots: {}\n`;
+  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\n      '@cursor/sdk':\n        specifier: ${cursor}\n        version: ${cursor}\n  apps/cloud-worker:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\npackages: {}\nsnapshots: {}\n`;
+const worker = (version: string): Record<string, string> => ({
+  "apps/cloud-worker/package.json": `${JSON.stringify({ dependencies: { "@openai/codex": version } }, null, 2)}\n`,
+  "apps/cloud-worker/src/drivers/codex/driver.ts": `export const CODEX_VERSION = "${version}";\n`,
+  "apps/cloud-worker/src/agents.ts": `const VERSIONS = { codex: "${version}", claude: "1.0.0", cursor: "1.0.0" };\n`,
+  "apps/cloud-worker/src/__tests__/package.test.ts": `    pins: { "@openai/codex": "${version}" } });\n    assert.equal(require(codexManifest).version, '${version}');\n    assert.match(execFileSync(process.execPath, [codex, '--version']), /${version.replaceAll(".", "\\\\.")}/);\n`,
+});
 function fixture() {
   let remote = "a".repeat(40);
   let labels: any[] = [];
@@ -41,6 +47,7 @@ function fixture() {
     "package.json": root("1.0.0"),
     "pnpm-lock.yaml": lock("1.0.0"),
     "adapter.ts": "the maintainer's implementation",
+    ...worker("1.0.0"),
   };
   const tree = Object.entries(contents).map(([path, text]) => ({
     path,
@@ -65,6 +72,11 @@ function fixture() {
         beforeBlob: gitBlob(contents["pnpm-lock.yaml"]),
         after: lock("1.1.0"),
       },
+      ...Object.entries(worker("1.1.0")).map(([path, after]) => ({
+        path,
+        beforeBlob: gitBlob(contents[path]),
+        after,
+      })),
     ],
   };
   const github = {
@@ -447,5 +459,46 @@ describe("trusted runtime branch writer", () => {
       ).toBe(false);
       expect(f.remote()).toBe(f.task.head);
     }
+  });
+  it("writes the Codex cloud worker pins only as the exact selected substitution", async () => {
+    const f = fixture();
+    await writeProposal({ ...f, appSlug: "runtime-updater" });
+    const blobs = f.calls
+      .filter((call) => call.path === "/git/blobs")
+      .map((call) => call.body.content);
+    for (const text of Object.values(worker("1.1.0")))
+      expect(blobs).toContain(text);
+    const agents = "apps/cloud-worker/src/agents.ts";
+    for (const change of ["extra-edit", "omitted", "other-provider"] as const) {
+      const f = fixture();
+      const index = f.patch.files.findIndex(
+        (file: any) => file.path === agents,
+      );
+      if (change === "extra-edit")
+        f.patch.files[index].after = worker("1.1.0")[agents].replace(
+          'claude: "1.0.0"',
+          'claude: "9.0.0"',
+        );
+      if (change === "omitted") f.patch.files.splice(index, 1);
+      if (change === "other-provider")
+        f.patch.files[index].after = worker("1.1.0")[agents].replace(
+          'codex: "1.1.0"',
+          'codex: "1.1.0", cursor2: "1.1.0"',
+        );
+      await expect(
+        writeProposal({ ...f, appSlug: "runtime-updater" }),
+        change,
+      ).rejects.toThrow("cloud worker");
+      expect(f.calls).toHaveLength(0);
+    }
+  });
+  it("refuses to acknowledge regeneration while the cloud worker Codex pin differs", async () => {
+    const f = regeneration();
+    f.contents["apps/cloud-worker/src/drivers/codex/driver.ts"] =
+      worker("0.9.0")["apps/cloud-worker/src/drivers/codex/driver.ts"];
+    await expect(
+      writeProposal({ ...f, appSlug: "runtime-updater" }),
+    ).rejects.toThrow("Cloud worker runtime pin does not match");
+    expect(f.calls).toEqual([]);
   });
 });

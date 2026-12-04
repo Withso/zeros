@@ -454,6 +454,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_AUTO_MEMORY",
   "ZEROS_CLAUDE_IDLE_COMPACTION",
   "ZEROS_FAST_MODE",
+  "ZEROS_SPEED",
   "ZEROS_PERMISSION_MODE",
   "ZEROS_THINKING_EFFORT",
 ]);
@@ -1220,6 +1221,7 @@ export class ZerosEngine {
       try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
       finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
     });
+    this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
       inventory: (agentId, sessionId, cwd) =>
         this.agents.readSessionToolInventory(agentId, sessionId, cwd),
@@ -7111,6 +7113,7 @@ export class ZerosEngine {
     const RELAY_SAFE_KEYS = new Set([
       "ZEROS_THINKING_EFFORT",
       "ZEROS_FAST_MODE",
+      "ZEROS_SPEED",
       "ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES",
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",

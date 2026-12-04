@@ -55,8 +55,8 @@ describe("Codex fallback selection", () => {
     let calls = 0;
     vi.mocked(session.runtime.runTurn).mockImplementation(async () => {
       if (calls++ === 0) {
-        if (manual) await instance.setModel({ sessionId: info.sessionId, model: "gpt-5.6-luna" });
-        const fallback = { threadId: session.threadId, turnId: "native-turn", fromModel: "gpt-6-astra", toModel: "gpt-5.6-sol", reason: "highRiskCyberActivity" };
+        if (manual) await instance.setModel({ sessionId: info.sessionId, model: "gpt-6-luna" });
+        const fallback = { threadId: session.threadId, turnId: "native-turn", fromModel: "gpt-6-astra", toModel: "gpt-6.2-sol", reason: "highRiskCyberActivity" };
         native.state.notificationHandlers.get("model/rerouted")?.(fallback);
         native.state.notificationHandlers.get("model/rerouted")?.(fallback);
       }
@@ -64,7 +64,7 @@ describe("Codex fallback selection", () => {
     });
     await instance.prompt({ sessionId: info.sessionId, prompt: [{ type: "text", text: "First" }] });
     await instance.prompt({ sessionId: info.sessionId, prompt: [{ type: "text", text: "Next" }] });
-    const model = manual ? "gpt-5.6-luna" : "gpt-5.6-sol";
+    const model = manual ? "gpt-6-luna" : "gpt-6.2-sol";
     expect(vi.mocked(session.runtime.runTurn).mock.calls.at(-1)?.[0]).toMatchObject({ model, collaborationMode: { settings: { model } } });
     expect(updates.filter((u) => (u as { sessionUpdate: string }).sessionUpdate === "current_model_update")).toHaveLength(manual ? 0 : 1);
     await instance.dispose();
@@ -514,6 +514,26 @@ describe("Codex native memory capability", () => {
     } finally { await instance.dispose(); }
   });
 
+  it("correlates same-name MCP completions with the exact environment login", async () => {
+    const instance = adapter();
+    const request = native.requestTyped.getMockImplementation()!;
+    native.requestTyped.mockImplementation(async (method, params) => {
+      if (method === "mcpServerStatus/list") return { data: ["alpha", "beta"].map(environmentId => ({
+        name: "notes", environmentId, runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn",
+      })) };
+      if (method === "mcpServer/oauth/login") return { authorizationUrl: "https://auth.example/fixture", loginId: (params as { environmentId: string }).environmentId };
+      return request(method, params);
+    });
+    try {
+      const { session } = await instance.newSession({ cwd: "/tmp/proj" });
+      const port = instance.capabilityPorts.sessionTools, opts = { sessionId: session.executionId };
+      const entries = async () => (await port.inventory(opts)).groups!.find(group => group.kind === "mcp")!.entries;
+      for (const entry of await entries()) await port.authenticate({ ...opts, toolId: entry.id });
+      native.state.notificationHandlers.get("mcpServer/oauthLogin/completed")!({ name: "notes", loginId: "beta", success: true });
+      expect((await entries()).map(row => [row.environmentId, row.status])).toEqual([["alpha", "connecting"], ["beta", "connected"]]);
+    } finally { await instance.dispose(); native.requestTyped.mockImplementation(request); }
+  });
+
   it("keeps the latest MCP sign-in pending when an older attempt completes", async () => {
     const emit = vi.fn(), instance = adapter(emit);
     const original = native.requestTyped.getMockImplementation()!;
@@ -920,6 +940,92 @@ describe("Codex native memory capability", () => {
       await instance.dispose();
     }
   });
+
+  it("preserves confirmed quota on same-user updates and clears it for changed or unknown users", async () => {
+    const instance = adapter(), publish = vi.fn();
+    (instance as unknown as { ctx: AgentAdapterContext }).ctx.emit.onProviderQuotaUpdated = publish;
+    const request = native.requestTyped.getMockImplementation()!;
+    let userId: string | null = "first-user";
+    native.requestTyped.mockImplementation(async (method, params) => method === "account/read"
+      ? { account: { type: "chatgpt", planType: "plus" }, userId } : request(method, params));
+    try {
+      await instance.newSession({ cwd: "/tmp/proj" });
+      const updated = native.state.notificationHandlers.get("account/updated")!;
+      for (const [next, cleared] of [["first-user", false], ["second-user", true], [null, true]] as const) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        publish.mockClear();
+        userId = next;
+        updated({ authMode: "chatgpt", planType: "plus" });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(publish.mock.calls.some(([, quota]) => quota === null)).toBe(cleared);
+      }
+    } finally { await instance.dispose(); native.requestTyped.mockImplementation(request); }
+  });
+
+  it.each(["still signed in", "signed out"])(
+    "resolves a pending account check after peer invalidation when the session is %s",
+    async (state) => {
+      const instance = adapter(),
+        publish = vi.fn();
+      (instance as unknown as { ctx: AgentAdapterContext }).ctx.emit.onProviderQuotaUpdated = publish;
+      const request = native.requestTyped.getMockImplementation()!;
+      const account = (userId: string) => ({
+        account: { type: "chatgpt", planType: "plus" },
+        userId,
+      });
+      let user = "before";
+      let holdNext = false;
+      let release!: (value: ReturnType<typeof account>) => void;
+      const held = new Promise<ReturnType<typeof account>>((resolve) => {
+        release = resolve;
+      });
+      native.requestTyped.mockImplementation(async (method, params) => {
+        if (method !== "account/read") return request(method, params);
+        if (holdNext) {
+          holdNext = false;
+          return held;
+        }
+        return account(user);
+      });
+      try {
+        await instance.newSession({ cwd: "/tmp/proj" });
+        const updateA = native.state.notificationHandlers.get("account/updated")!;
+        const rollingA = native.state.notificationHandlers.get("account/rateLimits/updated")!;
+        await instance.newSession({ cwd: "/tmp/proj" });
+        const updateB = native.state.notificationHandlers.get("account/updated")!;
+        await new Promise((resolve) => setImmediate(resolve));
+        holdNext = true;
+        user = "after";
+        publish.mockClear();
+        updateA({ authMode: "chatgpt" });
+        expect(holdNext).toBe(false);
+        updateB({ authMode: "chatgpt" });
+        await vi.waitFor(() => expect(publish).toHaveBeenCalledWith("codex", null));
+        if (state === "signed out") updateA({ authMode: null });
+        native.requestTyped.mockClear();
+        publish.mockClear();
+        release(account("before"));
+        await new Promise((resolve) => setImmediate(resolve));
+        const methods = native.requestTyped.mock.calls.map(([method]) => method);
+        rollingA({
+          rateLimits: { primary: { usedPercent: 79, windowDurationMins: 300, resetsAt: null } },
+        });
+        if (state === "signed out") {
+          expect(methods).not.toContain("account/read");
+          expect(methods).not.toContain("account/rateLimits/read");
+          expect(publish).not.toHaveBeenCalled();
+        } else {
+          expect(methods).toContain("account/read");
+          expect(methods).toContain("account/rateLimits/read");
+          expect(publish.mock.lastCall?.[1]?.primary?.usedPercent).toBe(79);
+        }
+      } finally {
+        release(account("before"));
+        native.requestTyped.mockImplementation(request);
+        await instance.dispose();
+      }
+    },
+  );
 
   it("clears account-scoped quota immediately when Codex signs out", async () => {
     const onProviderQuotaUpdated = vi.fn();

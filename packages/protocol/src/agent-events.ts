@@ -295,9 +295,11 @@ export interface AdvertisedModel {
    *  the live runtime says this model has no effort knob. Omit only when the
    *  adapter has no capability answer and the renderer may use its fallback. */
   effortLevels?: string[];
-  /** Whether this model supports Fast mode (drives the FastPill). Explicit
+  /** Whether this model supports Fast mode. Explicit
    *  false is authoritative; omit only when capability is unknown. */
   supportsFast?: boolean;
+  supportsUltrafast?: boolean;
+  runtimeAdvertised?: boolean;
 }
 
 export interface AdvertisedModelParameterValue {
@@ -609,6 +611,8 @@ export interface UserMessageChunkUpdate {
 export type AgentMessagePhase = "commentary" | "partial_answer" | "final_answer";
 
 export interface AgentMessageChunkUpdate {
+  moderation?: import("./codex-chat").CodexModeration;
+  codexPlanReady?: true;
   sessionUpdate: "agent_message_chunk";
   content: ContentBlock;
   messageId?: string | null;

@@ -2,6 +2,19 @@ import { expect, it } from "vitest";
 import { normalizeProviderError } from "./provider-error";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 
+it.each([
+  "apiKeySpendLimitExceeded",
+  "projectSpendLimitExceeded",
+  "organizationSpendLimitExceeded",
+  "bioPolicy",
+  "inferenceHookDenied",
+])("keeps the Codex 0.172 terminal %s ahead of HTTP 429 rate-limit recovery", code => {
+  const message = "Request blocked by account policy.";
+  expect(normalizeProviderError("codex", { message, codexErrorInfo: code, httpStatusCode: 429 })).toEqual({
+    category: "protocol-error", code, message, status: 429,
+  });
+});
+
 it("keeps Codex policy capacity failures out of overload recovery", () => {
   expect(normalizeProviderError("codex", { message: "server overloaded", codexErrorInfo: "policyCapacityUnavailable" })).toEqual({
     category: "protocol-error", code: "policyCapacityUnavailable", message: "server overloaded",

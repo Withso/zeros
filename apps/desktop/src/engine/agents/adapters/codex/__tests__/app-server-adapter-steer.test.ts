@@ -137,7 +137,7 @@ describe("CodexAppServerAdapter.steer", () => {
     fire("turn/completed", { threadId: "thread-steer", turn: { id: "old", status: "completed", items: [] } });
     rt.resolveTurn?.({ turnId: "old", status: "completed", raw: {} });
     await first;
-    await adapter.setModel({ sessionId: info.sessionId, model: "gpt-5.6-luna" });
+    await adapter.setModel({ sessionId: info.sessionId, model: "gpt-6-luna" });
     await adapter.setModel({ sessionId: info.sessionId, model: "gpt-6-astra" });
     onSessionUpdate.mockClear();
 
@@ -147,7 +147,7 @@ describe("CodexAppServerAdapter.steer", () => {
     );
     const run = vi.spyOn(session.runtime, "runTurn");
     const next = adapter.prompt({ sessionId: info.sessionId, prompt: text("Next") });
-    const reroute = { threadId: "thread-steer", turnId: "old", fromModel: "gpt-6-astra", toModel: "gpt-5.6-sol", reason: "highRiskCyberActivity" };
+    const reroute = { threadId: "thread-steer", turnId: "old", fromModel: "gpt-6-astra", toModel: "gpt-6.2-sol", reason: "highRiskCyberActivity" };
     fire("model/rerouted", reroute);
     release([{ type: "text", text: "Next", text_elements: [] }]);
     await tick();
@@ -160,9 +160,9 @@ describe("CodexAppServerAdapter.steer", () => {
     // A reroute owned by the new native turn still updates the selection.
     fire("turn/started", { threadId: "thread-steer", turn: { id: "new", status: "inProgress", items: [] } });
     fire("model/rerouted", { ...reroute, turnId: "new" });
-    expect(session.env.OPENAI_MODEL).toBe("gpt-5.6-sol");
+    expect(session.env.OPENAI_MODEL).toBe("gpt-6.2-sol");
     expect(onSessionUpdate).toHaveBeenCalledWith("codex", expect.objectContaining({
-      update: expect.objectContaining({ sessionUpdate: "current_model_update", model: "gpt-5.6-sol" }),
+      update: expect.objectContaining({ sessionUpdate: "current_model_update", model: "gpt-6.2-sol" }),
     }));
     rt.resolveTurn?.({ turnId: "new", status: "completed", raw: {} });
     await next;

@@ -29,7 +29,7 @@ function modelGroups(context: object) {
     ...catalog, acpInventoryChoices, advertisedSessionModels,
     isEnabled: () => true, isSelectableAgent: () => true, hasSavedDefault: false,
     familyOrder: (family: string) => ["claude", "codex", "cursor"].indexOf(family),
-    inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined,
+    inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined, organizationLocal: false,
     ...context,
   }) as () => Array<{ agent: { id: string }; models: Array<{ value: string; selectable?: boolean }> }>;
   return run();
@@ -49,7 +49,7 @@ describe("cloud model menu revalidation", () => {
     const initialize = { protocolVersion: 1, _meta: placement === "cloud"
       ? { cloudModelScope: "cloud/workspace/1", modelsDynamic: true, cloudCodexModels: [{ value: "gpt-6-luna", label: "Luna" }] }
       : { modelsAccountScoped: true, models: [{ value: "claude-haiku-5-5", label: "Haiku" }] } };
-    const groups = modelGroups({ initialize, value: { agentId: "claude" }, registry: [{ id: "codex" }, { id: "claude" }] });
+    const groups = modelGroups({ initialize, organizationLocal: placement === "organization-local", value: { agentId: "claude" }, registry: [{ id: "codex" }, { id: "claude" }] });
     const sol = groups.find(group => group.agent.id === "codex")?.models.find(model => model.value === "gpt-6.1-sol");
     // Cloud lists only what the paying login shares; Local keeps the curated row.
     expect(sol === undefined).toBe(placement === "cloud");

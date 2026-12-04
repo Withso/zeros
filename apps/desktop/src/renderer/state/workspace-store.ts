@@ -261,6 +261,7 @@ export type Action =
           | "model"
           | "effort"
           | "fast"
+          | "speed"
           | "additionalDirectories"
           | "permissionMode"
           | "lastModeId"
@@ -588,10 +589,7 @@ export function selectActiveFolder(s: WorkspaceState): string | null {
   return selectLiveFolder(s) || s.lastWorkspaceFolder || null;
 }
 
-function captureSettingsReturn(
-  state: WorkspaceState,
-): NonNullable<WorkspaceState["settingsReturn"]> {
-  const folder = selectActiveFolder(state);
+export function localWorkspaceOrganizationId(folder: string | null): string | null {
   const localOwner = folder && !isCloudWorkspace(folder)
     ? peekLiveWorkspaceUnion()
       .filter((workspace) =>
@@ -602,6 +600,15 @@ function captureSettingsReturn(
       .sort((a, b) => normalizeProjectRoot(b.path).length - normalizeProjectRoot(a.path).length)[0]
     : null;
   const localOwnerId = localOwner?.organizationId;
+  return localOwnerId && localOwnerId !== PERSONAL_ORGANIZATION_ID && !getKnownPersonalOrganizationIds().includes(localOwnerId)
+    ? localOwnerId : null;
+}
+
+function captureSettingsReturn(
+  state: WorkspaceState,
+): NonNullable<WorkspaceState["settingsReturn"]> {
+  const folder = selectActiveFolder(state);
+  const localOwnerId = localWorkspaceOrganizationId(folder);
   return {
     page: state.activePage,
     chatId: state.activeChatId,
@@ -609,11 +616,7 @@ function captureSettingsReturn(
     repoId: state.activeRepoId,
     organizationId: folder && isCloudWorkspace(folder)
       ? getActiveTeamId()
-      : localOwnerId &&
-          localOwnerId !== PERSONAL_ORGANIZATION_ID &&
-          !getKnownPersonalOrganizationIds().includes(localOwnerId)
-        ? localOwnerId
-        : null,
+      : localOwnerId,
   };
 }
 
@@ -1768,6 +1771,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           return {
             ...c,
             ...action.updates,
+            ...(action.updates.fast !== undefined ? { speed: action.updates.speed } : {}),
             // A durable provider binding belongs to exactly one provider. An
             // agent switch keeps the Zeros conversation but must never carry
             // the old provider's resume handle into the new adapter.

@@ -1,6 +1,7 @@
 import {
   sessionToolsInventorySnapshotSchema,
   SESSION_TOOL_GROUPS,
+  SCOPED_SESSION_INVENTORY_OP,
   type SessionToolQuery,
   type SessionToolsInventorySnapshot,
   type SessionToolGroup,
@@ -148,27 +149,31 @@ export function createSessionToolsResource(
   };
 }
 
-/** Negotiate the additive inventory operation without changing the strict
- * legacy list response. Capability fallback is scoped to one engine identity;
- * transport, authentication and provider errors must still surface normally. */
+/** Remember unsupported inventory operations for this engine connection only. */
 export function createSessionInventoryReader(
   read: (op: string, query: SessionToolQuery) => Promise<unknown>,
   identity: () => string,
 ) {
-  let legacyIdentity: string | undefined;
+  const grouped = [SCOPED_SESSION_INVENTORY_OP, "tools.session.inventory"] as const;
+  let capability: { owner: string; firstSupported: number } | undefined;
   return async (query: SessionToolQuery): Promise<unknown> => {
     const owner = identity();
-    if (legacyIdentity !== owner) {
+    if (capability?.owner !== owner) capability = { owner, firstSupported: 0 };
+    const current = capability;
+    for (let index = current.firstSupported; index < grouped.length; index++) {
+      const op = grouped[index]!;
       try {
-        return await read("tools.session.inventory", query);
+        return await read(op, query);
       } catch (error) {
         const value = error as { code?: string; message?: string };
         const unsupported =
           value?.code === "REMOTE_OP_NOT_ALLOWED" ||
           (value?.code === "VALIDATION_FAILED" &&
-            value.message === "unknown workspace op: tools.session.inventory");
-        if (!unsupported || owner !== identity()) throw error;
-        legacyIdentity = owner;
+            value.message === `unknown workspace op: ${op}`) ||
+          (value?.code === "CLOUD_V2_UNSUPPORTED" &&
+            value.message === "This operation is not available in cloud workspaces yet.");
+        if (!unsupported || current !== capability || owner !== identity()) throw error;
+        current.firstSupported = Math.max(current.firstSupported, index + 1);
       }
     }
     return read("tools.session.list", query);

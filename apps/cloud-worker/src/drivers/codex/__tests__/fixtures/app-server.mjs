@@ -24,7 +24,10 @@ const ask = (method, params, id = ++nextRequest) => new Promise((resolve) => {
   output({ id, method, params });
 });
 const complete = (status = "completed", thread = threadId, turn = turnId) => notify("turn/completed", { threadId: thread, turn: { id: turn, status } });
-const text = (value, thread = threadId, turn = turnId) => notify("item/agentMessage/delta", { threadId: thread, turnId: turn, itemId: "answer", delta: value });
+const text = (value, thread = threadId, turn = turnId) => {
+  notify("item/started", { threadId: thread, turnId: turn, item: { type: "agentMessage", id: "answer", text: "" } });
+  notify("item/agentMessage/delta", { threadId: thread, turnId: turn, itemId: "answer", delta: value });
+};
 
 input.on("line", async (line) => {
   const frame = JSON.parse(line);

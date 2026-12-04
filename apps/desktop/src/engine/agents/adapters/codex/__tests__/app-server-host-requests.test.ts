@@ -23,17 +23,19 @@ describe("Codex app-server host requests", () => {
   it("advertises attestation only when a host provider exists", () => {
     expect(buildInitializeCapabilities({ requestAttestation: false })).toEqual({
       experimentalApi: true,
+      requiredHumanApproval: true,
       mcpServerOpenaiFormElicitation: true,
       requestAttestation: false,
     });
     expect(buildInitializeCapabilities({ requestAttestation: true })).toEqual({
       experimentalApi: true,
+      requiredHumanApproval: true,
       mcpServerOpenaiFormElicitation: true,
       requestAttestation: true,
     });
   });
 
-  it("answers currentTime/read with whole Unix seconds", async () => {
+  it("keeps answering legacy currentTime/read from pre-0.172 override or PATH CLIs with whole Unix seconds", async () => {
     const { handlers, onRequest } = collectHandlers();
     registerCodexHostRequestHandlers(
       { onRequest },

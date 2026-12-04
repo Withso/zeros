@@ -1,3 +1,5 @@
+import { ModelMetadata } from "./model-metadata";
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Composer toolbar pills (model, effort, permissions, context). All state is
 // per-chat and dispatched through UPDATE_CHAT_SETTINGS; no local component
 // state.
@@ -17,7 +19,6 @@ import {
   ShieldEllipsis,
   ShieldHalf,
   ShieldQuestionMark,
-  Zap,
   type LucideIcon,
 } from "lucide-react";
 import type { ChatEffort } from "../../state/store";
@@ -65,10 +66,6 @@ export { ComposerConcealedContext } from "./composer-concealed";
 export const TOOLBAR_PILL =
   "inline-flex h-7 items-center gap-1 rounded-md border-0 bg-transparent px-2 py-0 text-xs font-medium text-fg2 cursor-pointer transition-[background-color,color] duration-base ease-out hover:bg-selected-bg hover:text-fg1";
 
-// The model pill is just logo + label, with no caret.
-
-// The engaged pill chrome, used only by the Fast pill when on: --bg3-hover fill
-// and --yellow-on-bg text, hugging its content.
 export const TOOLBAR_PILL_ACTIVE =
   "inline-flex h-7 items-center gap-1.5 rounded-md border-0 bg-selected-bg px-2 py-0 text-xs font-medium text-yellow-text cursor-pointer transition-[background-color,color] duration-base ease-out";
 
@@ -93,12 +90,13 @@ function subscribeModelLabelOwner(listener: () => void): () => void {
 
 export function ModelPill({
   agents,
+  organizationLocal = false,
   agentId,
   iconUrl,
   initialize,
   value,
   effort,
-  fast,
+  fast, speed,
   onChange,
   onConfigure,
   onRefreshModels,
@@ -111,6 +109,7 @@ export function ModelPill({
   discoveryCwd,
 }: {
   agents?: BridgeRegistryAgent[] | null;
+  organizationLocal?: boolean;
   agentId: string | null;
   /** Optional brand-logo URL fallback. Usually unset — AgentIcon prefers
    *  the bundled SVG keyed by agentId (claude/codex/cursor/…). */
@@ -122,6 +121,7 @@ export function ModelPill({
   value: string | null;
   effort: ChatEffort;
   fast: boolean;
+  speed?: ChatSpeed;
   onChange: (next: string | null) => void;
   onConfigure: (configuration: ModelConfiguration) => void;
   /** Optional cloud metadata revalidation. Opens immediately with the retained
@@ -163,7 +163,7 @@ export function ModelPill({
   // reactive to prop changes, so no manual catalog warm/refresh is needed (the
   // remote system is gone). The label the pill prints is curated either way, so
   // it does not shift when live discovery lands mid-session.
-  const models = catalogModelsForAgent(agentId, initialize);
+  const models = catalogModelsForAgent(agentId, initialize, undefined, organizationLocal);
   // A null model means "the agent's global default". resolveModelOption is the
   // ONE place that chain lives, and the Effort/Fast capability gates plus the
   // spawn env resolve through it too — so the pill, the menu's ✓, the toggles,
@@ -179,10 +179,10 @@ export function ModelPill({
   } : configuredModelLabelParts(
     agentId,
     activeValue,
-    current?.label ?? "Model",
+    current?.liveRequired && agentFamily(agentId) === "codex" && !models.includes(current) ? "Model" : current?.label ?? "Model",
     effort,
     fast,
-    initialize,
+    initialize, speed,
   );
 
   // If the agent family has no catalog (unknown wrapper) AND the agent
@@ -193,8 +193,9 @@ export function ModelPill({
   return (
     <AgentModelMenu
       agents={agents}
+      organizationLocal={organizationLocal}
       initialize={initialize}
-      value={{ agentId, model: activeValue, effort, fast }}
+      value={{ agentId, model: activeValue, effort, fast, speed }}
       liveModel={liveModel}
       discoveryCwd={discoveryCwd}
       open={open && !concealed && active}
@@ -234,7 +235,7 @@ export function ModelPill({
           <span data-model-pill-name>{displayLabel.model} </span>
           {displayLabel.metadata.length > 0 && (
             <span data-model-pill-metadata className="text-fg2 opacity-80">
-              {displayLabel.metadata.join(" ")}
+              <ModelMetadata parts={displayLabel.metadata} />
             </span>
           )}
         </span>
@@ -325,10 +326,6 @@ function NativeEffortPill({ agentId, levels, value, onChange }: NativeEffortPill
   );
 }
 
-// Fast mode trades token cost for latency (Claude `fastMode`, Codex
-// `service_tier: "fast"`, Cursor a fast model variant). Rendered only when the
-// model supports it (agentSupportsFast).
-
 export function FastPill({
   active,
   onToggle,
@@ -345,7 +342,7 @@ export function FastPill({
         aria-label={active ? "Disable fast mode" : "Enable fast mode"}
         className={active ? TOOLBAR_PILL_ACTIVE : TOOLBAR_PILL}
       >
-        <Zap size={16} className={active ? "fill-current" : ""} />
+        <ModelMetadata parts={["Fast"]} />
       </button>
     </Tooltip>
   );

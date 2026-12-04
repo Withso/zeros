@@ -408,7 +408,7 @@ export async function runOverlayDismissalSmoke({ page, check, harnessBase }) {
                   await catalog
                     .getByRole("button", { name: /^Select / })
                     .first()
-                    .click();
+                    .click({ position: { x: 16, y: 10 } });
               },
               dismissal === "escape" ? catalog : page.locator(popupSelector),
             );
@@ -458,17 +458,17 @@ export async function runModelCatalogFocusSmoke({ page, check, harnessBase }) {
         catalog
           .locator("[data-model-catalog-item]")
           .filter({ has: page.getByText(label, { exact: true }) });
-      await row("GPT-5.6 Terra").hover();
-      await row("GPT-5.6 Terra")
-        .getByRole("button", { name: "Edit settings for GPT-5.6 Terra" })
+      await row("GPT-6.2 Astra").hover();
+      await row("GPT-6.2 Astra")
+        .getByRole("button", { name: "Edit settings for GPT-6.2 Astra" })
         .click();
       const editor = page.getByTestId("model-configuration-popover");
       await expect(editor).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(editor).toHaveCount(0);
       await expect(
-        row("GPT-5.6 Terra").getByRole("button", {
-          name: "Edit settings for GPT-5.6 Terra",
+        row("GPT-6.2 Astra").getByRole("button", {
+          name: "Edit settings for GPT-6.2 Astra",
         }),
       ).toBeFocused();
       await row("Opus 5").hover();

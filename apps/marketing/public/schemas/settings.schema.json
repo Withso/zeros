@@ -742,6 +742,14 @@
                   "fast": {
                     "type": "boolean",
                     "description": "Last Fast-mode selection for this exact model."
+                  },
+                  "speed": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "fast",
+                      "ultrafast"
+                    ]
                   }
                 },
                 "required": [
@@ -778,12 +786,64 @@
                   "fast": {
                     "type": "boolean",
                     "description": "Last Fast-mode selection for this exact model."
+                  },
+                  "speed": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "fast",
+                      "ultrafast"
+                    ]
                   }
                 },
                 "required": [
                   "agent",
                   "model",
                   "fast"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "agent": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Canonical agent family, or extension agent id, that owns this model."
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Exact provider model identifier."
+                  },
+                  "effort": {
+                    "type": "string",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultracode"
+                    ],
+                    "description": "Last reasoning effort selected for this exact model."
+                  },
+                  "fast": {
+                    "type": "boolean",
+                    "description": "Last Fast-mode selection for this exact model."
+                  },
+                  "speed": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "fast",
+                      "ultrafast"
+                    ]
+                  }
+                },
+                "required": [
+                  "agent",
+                  "model",
+                  "speed"
                 ]
               }
             ]

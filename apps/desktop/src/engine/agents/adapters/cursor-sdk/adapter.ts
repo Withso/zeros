@@ -3207,6 +3207,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     delete carried.CURSOR_MODEL;
     delete carried.ZEROS_THINKING_EFFORT;
     delete carried.ZEROS_FAST_MODE;
+    delete carried.ZEROS_SPEED;
     delete carried.ZEROS_ADDITIONAL_DIRS;
     delete carried.ZEROS_PERMISSION_MODE;
     const env = { ...carried, ...opts.env };

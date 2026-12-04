@@ -26,6 +26,7 @@
     "create-source-tooltip-escape",
     "design-preview",
     "native-tools",
+    "custom-providers",
     "workbench-status",
     "file-prefetch",
     "design-shadow-layers",

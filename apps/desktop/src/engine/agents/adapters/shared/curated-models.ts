@@ -6,7 +6,7 @@ import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 // never saves it as the chat's model.
 
 interface CuratedCatalog {
-  families: Record<string, Array<{ value: string }>>;
+  families: Record<string, Array<{ value: string; liveRequired?: boolean }>>;
   aliases?: Record<string, Record<string, string>>;
 }
 
@@ -24,7 +24,7 @@ function curatedSlug(family: string, id: string): string {
 const CURATED_SLUGS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   Object.entries(catalog.families).map(([family, models]) => [
     family,
-    new Set(models.map((model) => curatedSlug(family, model.value))),
+    new Set(models.filter(model => family !== "codex" || !model.liveRequired).map((model) => curatedSlug(family, model.value))),
   ]),
 );
 

@@ -3,6 +3,7 @@
 // even while no client is connected) run this same reducer, so they cannot
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
+import { moderationNotice } from "./codex-chat";
 import type {
   AgentMessagePhase,
   ModeSwitchUpdate,
@@ -20,6 +21,8 @@ import type { TurnSummary } from "./turns";
 export type AgentMessageRole = "user" | "agent" | "thought" | "system";
 
 export interface AgentTextMessage {
+  moderation?: import("./codex-chat").CodexModeration;
+  codexPlanReady?: true;
   turnId?: string;
   id: string;
   kind: "text";
@@ -51,7 +54,7 @@ export interface AgentTextMessage {
   /** Failure before engine admission, or while the renderer lost its request
    * transport. Engine-confirmed failures also have a terminal error notice. */
   /** cloud/ownAccount: team sharing's refusal of a person without their own agent login (their own sign-in fixes it). */
-  recoveryFailure?: { kind: string; message: string; cloud?: { source: "provider"; provider: "claude" | "codex" | "cursor"; reason: "auth-required";
+  recoveryFailure?: { kind: string; message: string; providerCode?: string; cloud?: { source: "provider"; provider: "claude" | "codex" | "cursor"; reason: "auth-required";
     /** Creator pays: whose agent login is missing. */
     loginRequiredFrom?: "self" | "creator" }; ownAccount?: true };
   /** Engine-side message id from the SessionNotification chunk. Used
@@ -797,22 +800,24 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
       }
       return appendText(messages, "user", upd.content, incomingId);
     }
-    case "agent_message_chunk":
-      // `messageId` is `string | null | undefined`.
-      // Treat null the same as undefined — both mean "no engine id yet",
-      // which falls through to role-only coalescing in appendText.
-      return appendText(
-        messages,
-        "agent",
-        upd.content,
-        upd.messageId ?? undefined,
-        undefined,
-        upd.parentToolId ?? undefined,
-        undefined,
-        upd.phase ?? undefined,
-        upd.textMode,
-        notification.turnId,
-      );
+    case "agent_message_chunk": {
+      // `messageId` is `string | null | undefined`; null means no engine id yet.
+      const id = upd.messageId ?? undefined;
+      const display = upd.moderation;
+      const content = display && display.mode !== "show" ? { type: "text" as const, text: moderationNotice(display) } : upd.content;
+      const parentToolId = upd.parentToolId ?? undefined;
+      const result = appendText(messages, "agent", content, id, undefined, parentToolId,
+        undefined, upd.phase ?? undefined, display ? "replace" : upd.textMode, notification.turnId);
+      if (!id || (!display && !upd.codexPlanReady)) return result;
+      const index = result.findIndex(m => m.kind === "text" && m.role === "agent" && m.messageId === id &&
+        m.parentToolId === parentToolId && (m.turnId === undefined || m.turnId === notification.turnId));
+      if (index < 0) return result;
+      const target = result[index] as AgentTextMessage;
+      if (target.retracted || (target.moderation && target.moderation.mode !== "show")) return result;
+      const next = [...result];
+      next[index] = { ...target, ...(display ? { moderation: display } : {}), ...(upd.codexPlanReady ? { codexPlanReady: true as const } : {}) };
+      return next;
+    }
     case "agent_thought_chunk":
       return appendText(
         messages,
@@ -1083,7 +1088,8 @@ function appendText(
   const hasTextOwner = (m: AgentMessage): m is AgentTextMessage =>
     m.kind === "text" && m.role === role && m.turnId === turnId &&
     m.parentToolId === parentToolId && sameMessageId(m.messageId, messageId);
-  if (messageId && messages.some(m => hasTextOwner(m) && m.retracted)) return messages;
+  // A restricted answer keeps its notice; later deltas or replays never restore the text.
+  if (messageId && messages.some(m => hasTextOwner(m) && (m.retracted || (m.moderation && m.moderation.mode !== "show")))) return messages;
 
   // A provider's completed item can correct or shorten earlier deltas. Match
   // the exact owner/id, even when a concurrent tool split it into fragments.

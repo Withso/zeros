@@ -49,6 +49,8 @@ import type {
  * private HOME is not held open across a normal pause in activity. */
 export const UTILITY_BOUNDARY_IDLE_MS = 60_000;
 
+export type UtilityLeasePurpose = "shared" | "device-sign-in";
+
 export interface UtilityBoundaryLease {
   readonly boundary: PreparedBoundary;
   readonly executionId: string;
@@ -123,7 +125,7 @@ export function utilityBoundaryKey(request: BoundaryRequest): string {
     .slice(0, 32);
 }
 
-/** Complete pool key: request identity (minus executionId) plus the exact
+/** Admission authority key: request identity (minus executionId) plus the exact
  * per-owner contribution snapshot. Shared with the warm session-boundary pool
  * so "byte-identical request" means the same thing on both sides. */
 export function pooledBoundaryRequestKey(
@@ -187,6 +189,7 @@ export class UtilityBoundaryPool {
   async acquire(
     request: BoundaryRequest,
     territoryContributions?: readonly BoundaryTerritoryContributionSnapshot[],
+    purpose: UtilityLeasePurpose = "shared",
   ): Promise<UtilityBoundaryLease> {
     // Capture transition generations before the first possible queue await.
     // A request already waiting behind an identical busy/cold admission still
@@ -208,7 +211,7 @@ export class UtilityBoundaryPool {
             ([root, epoch]) =>
               (this.workspaceTerritoryEpochs.get(root) ?? 0) !== epoch,
           ));
-    const key = pooledBoundaryRequestKey(request, territoryContributions);
+    const key = `${purpose}:${pooledBoundaryRequestKey(request, territoryContributions)}`;
     // Queue behind whatever holds this key, so at most one one-shot at a time
     // uses a pooled boundary. Waiting is correct rather than merely convenient:
     // these are background operations, and serializing them also stops them

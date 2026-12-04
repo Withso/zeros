@@ -8,7 +8,7 @@ import {
   AgentNoticeText,
 } from "./agent-notice";
 import { turnFailureDisplay, type TurnFailure } from "./turn-failure";
-import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
@@ -79,7 +79,7 @@ export function TurnFailureCard({
   const reassignable = useCanReassign(folder, failure.kind === "creator-required" || (failure.cloud?.source === "provider" && failure.cloud.reason === "creator-required"));
   const localSignIn = failure.remedy === "sign-in" && !failure.cloud;
   const localProviderName = isAgentControlFamily(failure.provider) ? agentControlName(failure.provider) : providerName;
-  const display = turnFailureDisplay(failure, creatorName, reassignable.allowed, localProviderName);
+  const display = turnFailureDisplay(failure, creatorName, reassignable.allowed, localProviderName, isCloudWorkspace(folder));
   const retryAction = !readOnly && display.retry ? onRetry : undefined;
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;

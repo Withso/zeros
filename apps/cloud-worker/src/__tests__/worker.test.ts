@@ -51,6 +51,19 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 }
 
 describe("worker bridge routing through a fake relay", () => {
+  it("returns only the active execution's MCP inventory and keeps OAuth host-only", async () => {
+    const snapshot = { state: "ready", entries: [], groups: [{ kind: "mcp", state: "ready", entries: [{ id: "slow", name: "slow", status: "deferred", environmentId: "staging" }] }] };
+    const { op, chat } = await setup(driver => Object.assign(driver, { toolsInventory: async () => snapshot }));
+    const sessionId = await chat();
+    const query = { workspaceId: WORKSPACE_ID, agentId: "codex", sessionId };
+    const old = await op("tools.session.inventory", query);
+    expect(old).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { groups: [{ entries: [{ id: "slow", status: "connecting" }] }] } });
+    expect(JSON.stringify(old)).not.toContain("environmentId");
+    expect(await op("tools.session.scopedInventory", query)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: snapshot });
+    expect(await op("tools.session.inventory", { ...query, sessionId: "other" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+    expect(await op("tools.session.authenticate", { ...query, toolId: "slow" })).toMatchObject({ type: "WORKSPACE_ERROR" });
+  });
+
   it.each(["pull", "terminal", "rebase", "wake", "first push"] as const)("runs deferred repository setup once when the first commit is available via %s", async arrival => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "zeros-worker-deferred-setup-")));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
@@ -289,6 +302,22 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers).toHaveLength(3);
     expect(drivers[2].opened?.model).toBe("fixture-next-model");
     expect(drivers[2].opened?.effort).toBeUndefined();
+  });
+
+  it("opens Ultrafast with a legacy Fast flag and clears the extension on a Fast-only update", async () => {
+    const { relay, drivers } = await setup(undefined, "codex");
+    const open = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "chat", cwd: WORKSPACE_KEY, workspaceId: WORKSPACE_ID,
+      env: { ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" } });
+    await relay.request(CLIENT_A, open);
+    const sessionId = (relay.response(open.id) as Extract<BridgeMessage, { type: "AGENT_SESSION_CREATED" }>).session.sessionId;
+    expect(drivers[0].opened).toMatchObject({ fast: true, speed: "ultrafast" });
+    for (const [env, expected] of [
+      [{ ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" }, { fast: true, speed: "ultrafast" }],
+      [{ ZEROS_FAST_MODE: "1" }, { fast: true }],
+    ] as const) {
+      await relay.request(CLIENT_A, browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", sessionId, env }));
+      expect(drivers[0].configs.at(-1)).toEqual(expected);
+    }
   });
 
   it.each(["codex", "claude", "cursor"] as const)("routes %s config to the exact execution and preserves effort and Fast across reopen", async agentId => {

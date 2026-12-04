@@ -136,7 +136,7 @@ export type SessionToolsSnapshot = z.infer<typeof sessionToolsSnapshotSchema>;
 export const SESSION_TOOL_GROUPS = ["plugins", "apps", "mcp"] as const;
 export type SessionToolGroupKind = (typeof SESSION_TOOL_GROUPS)[number];
 
-/** Inventory is opt-in through tools.session.inventory; the list reply stays unchanged for clients that parse it strictly. */
+/** Scoped inventory entries are opt-in because older renderers parse statuses and fields strictly. */
 export const sessionToolInventoryEntrySchema = z
   .object({
     id: z.string().min(1).max(512),
@@ -144,6 +144,7 @@ export const sessionToolInventoryEntrySchema = z
     status: z.enum([
       "connected",
       "connecting",
+      "deferred",
       "needs-auth",
       "error",
       "available",
@@ -155,6 +156,7 @@ export const sessionToolInventoryEntrySchema = z
     ]),
     detail: z.string().max(1000).optional(),
     canAuthenticate: z.boolean().optional(),
+    environmentId: z.string().max(512).optional(),
     /** Local means provider files on this device, not registry or account inventory. */
     source: z.enum(["local"]).optional(),
   })
@@ -187,6 +189,25 @@ export const sessionToolsInventorySnapshotSchema =
 export type SessionToolsInventorySnapshot = z.infer<
   typeof sessionToolsInventorySnapshotSchema
 >;
+
+export const SCOPED_SESSION_INVENTORY_OP = "tools.session.scopedInventory";
+
+/** Clients of the original grouped operation parse each entry strictly. */
+export function legacySessionToolInventory(
+  snapshot: SessionToolsInventorySnapshot,
+): SessionToolsInventorySnapshot {
+  if (!snapshot.groups) return snapshot;
+  return {
+    ...snapshot,
+    groups: snapshot.groups.map((group) => ({
+      ...group,
+      entries: group.entries.map(({ environmentId: _scope, status, ...entry }) => ({
+        ...entry,
+        status: status === "deferred" ? "connecting" : status,
+      })),
+    })),
+  };
+}
 
 /** Keep legacy MCP connections visible without interpreting unsupported groups as empty. */
 export function sessionToolGroups(

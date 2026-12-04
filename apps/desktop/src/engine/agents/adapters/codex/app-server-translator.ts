@@ -1,3 +1,4 @@
+import { codexModeration, codexModerationHeld, moderationNotice, codexTerminalAdvice, type CodexModeration } from "@zeros/protocol/codex-chat";
 import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { boundedStructuredOutput, canonicalToolContent } from "../shared/tool-content";
@@ -60,6 +61,7 @@ import type { McpServerOauthLoginCompletedNotification } from "./generated/v2/Mc
 
 type McpOauthCompletion = Pick<McpServerOauthLoginCompletedNotification, "loginId" | "success">;
 interface McpOauthAttempt {
+  serverName: string;
   awaitingResponse: boolean;
   loginId?: string;
   state: "opening" | "connected" | "error";
@@ -257,6 +259,13 @@ export class CodexAppServerTranslator {
    * turn completion so a companion final agentMessage remains authoritative. */
   private completedReview: { id: string; review: string } | undefined;
   private hasFinalAgentMessage = false;
+  private completedPlan?: { id: string; text: string };
+  private terminalCodeReported = false;
+  // An item declared moderated is held until its completed snapshot. Others
+  // stream; a hide/block display on completion replaces every streamed
+  // fragment under the same message id.
+  private readonly moderatedItems = new Map<string, string>();
+  private readonly awaitingDisplay = new Map<string, ReturnType<typeof codexModeration>>();
 
   /** Codex command output notifications are true deltas. Session updates,
    * however, replace a tool card's rawOutput snapshot. Retain one cumulative
@@ -461,8 +470,8 @@ export class CodexAppServerTranslator {
     });
   }
 
-  beginMcpOauthLogin(name: string): McpOauthAttempt {
-    const attempt: McpOauthAttempt = { awaitingResponse: true, state: "opening", early: [] };
+  beginMcpOauthLogin(name: string, serverName = name): McpOauthAttempt {
+    const attempt: McpOauthAttempt = { serverName, awaitingResponse: true, state: "opening", early: [] };
     this.mcpOauthAttempts.delete(name);
     if (this.mcpOauthAttempts.size >= 1000) this.mcpOauthAttempts.delete(this.mcpOauthAttempts.keys().next().value!);
     this.mcpOauthAttempts.set(name, attempt);
@@ -477,7 +486,7 @@ export class CodexAppServerTranslator {
     attempt.early = [];
     // Native completion may overtake the RPC response. Match only after that
     // response identifies the attempt; an older completion cannot settle it.
-    for (const completion of early) this.onMcpOauthCompleted({ name, ...completion });
+    for (const completion of early) this.onMcpOauthCompleted({ name: attempt.serverName, ...completion }, name);
   }
 
   failMcpOauthLogin(name: string, attempt: McpOauthAttempt): void {
@@ -519,6 +528,10 @@ export class CodexAppServerTranslator {
     this.messagePhases.clear();
     this.emittedMessagePhases.clear();
     this.completedReview = undefined;
+    this.completedPlan = undefined;
+    this.terminalCodeReported = false;
+    this.awaitingDisplay.clear();
+    this.moderatedItems.clear();
     this.hasFinalAgentMessage = false;
     this.emittedToolOutput.clear();
     this.hasSeenTurnTerminal = false;
@@ -730,6 +743,14 @@ export class CodexAppServerTranslator {
       this.lastStopReason = cls.stopReason;
     } else {
       this.lastStopReason = "end_turn";
+    }
+    if (status === "failed" && this.turnNativeFailure && codexTerminalAdvice(this.turnNativeFailure.code) && !this.terminalCodeReported)
+      this.emitTerminalNotice(this.turnNativeFailure);
+    if (status === "completed" && this.completedPlan) {
+      const { id, text } = this.completedPlan;
+      this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: `${this.turnPrefix}-${id}`,
+        content: { type: "text", text }, phase: "commentary", textMode: "replace", codexPlanReady: true } });
+      this.completedPlan = undefined;
     }
     if (status === "completed" && this.completedReview && !this.hasFinalAgentMessage) {
       this.emitMessageDelta(`review-${this.completedReview.id}`, false, this.completedReview.review, "final_answer");
@@ -987,6 +1008,10 @@ export class CodexAppServerTranslator {
     const item = p?.item;
     if (!item || typeof item.type !== "string") return;
     if (this.completedItemIds.has(item.id)) return;
+    if (item.type === "agentMessage" && codexModerationHeld(item.moderation)) {
+      this.awaitingDisplay.set(item.id, codexModeration(item.moderation));
+      return;
+    }
 
     switch (item.type) {
       case "subAgentActivity":
@@ -1119,7 +1144,29 @@ export class CodexAppServerTranslator {
       if (typeof item.review === "string") this.completedReview = { id: item.id, review: item.review };
       return;
     }
+    let shown: CodexModeration | undefined;
+    if (item.type === "agentMessage") {
+      const started = this.awaitingDisplay.get(item.id);
+      const display = started && started.mode !== "show" ? started : codexModeration(item.moderation) ?? started;
+      if (display?.mode === "show") shown = display;
+      else if (display) {
+        const text = moderationNotice(display);
+        // A recovered moderation decision supersedes earlier delivery of this exact item.
+        const key = JSON.stringify([display, text]);
+        if (this.moderatedItems.get(item.id) === key) return;
+        this.moderatedItems.set(item.id, key);
+        this.completedItemIds.add(item.id);
+        this.completedPlan = undefined;
+        this.hasFinalAgentMessage = true;
+        this.emittedMessageText.set(item.id, text);
+        this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "agent_message_chunk", messageId: `${this.turnPrefix}-${item.id}`,
+          content: { type: "text", text }, textMode: "replace", phase: item.phase ?? this.messagePhases.get(item.id) ?? "final_answer", moderation: display } });
+        return;
+      }
+    }
     if (this.completedItemIds.has(item.id)) return;
+    if (item.type === "plan" && item.text.trim()) this.completedPlan = { id: item.id, text: item.text };
+    else if (item.type !== "userMessage") this.completedPlan = undefined;
     // Reconnect/replay may deliver only the authoritative completed item.
     // Materialize its row before settling it, using the same native identity.
     if (!this.toolCallIds.has(item.id)) this.onItemStarted(params);
@@ -1162,6 +1209,7 @@ export class CodexAppServerTranslator {
               : item.type === "plan"
                 ? "commentary"
                 : undefined,
+            shown,
           );
         }
         return;
@@ -1343,7 +1391,7 @@ export class CodexAppServerTranslator {
     const p = params as { itemId?: string; delta?: string };
     if (typeof p?.itemId !== "string" || typeof p?.delta !== "string") return;
     if (this.completedItemIds.has(p.itemId)) return;
-    if (this.asyncQuestionItems.has(p.itemId)) return;
+    if (this.awaitingDisplay.has(p.itemId) || this.asyncQuestionItems.has(p.itemId)) return;
     this.emitMessageDelta(
       p.itemId,
       false,
@@ -1637,24 +1685,26 @@ export class CodexAppServerTranslator {
       `Codex external agent configuration import ${completed ? "completed" : "started"}.`);
   }
 
-  private onMcpOauthCompleted(params: unknown): void {
+  private onMcpOauthCompleted(params: unknown, onlyKey?: string): void {
     const p = params as Partial<McpServerOauthLoginCompletedNotification>;
     if (typeof p.name !== "string" || typeof p.success !== "boolean") return;
-    const attempt = this.mcpOauthAttempts.get(p.name);
-    if (attempt) {
-      if (attempt.inventoryConfirmed || attempt.state !== "opening") return;
+    let matched = false;
+    let known = false;
+    for (const [key, attempt] of this.mcpOauthAttempts) {
+      if (attempt.serverName !== p.name || (onlyKey && key !== onlyKey)) continue;
+      known = true;
+      if (attempt.inventoryConfirmed || attempt.state !== "opening") continue;
+      // A scoped login requires an attempt id: completion only names the server.
+      if (key !== p.name && !p.loginId) continue;
       if (attempt.awaitingResponse) {
         if (attempt.early.length === 8) attempt.early.shift();
         attempt.early.push({ loginId: p.loginId, success: p.success });
-        return;
+      } else if ((p.loginId ?? undefined) === attempt.loginId) {
+        attempt.state = p.success ? "connected" : "error";
+        matched = true;
       }
-      // Missing ids remain compatible with older servers only when both
-      // sides omit them. An uncorrelated completion cannot settle a known id.
-      if ((p.loginId ?? undefined) !== attempt.loginId) return;
-      attempt.state = p.success ? "connected" : "error";
-    } else if (p.loginId != null) {
-      return;
     }
+    if (!matched && (known || p.loginId != null)) return;
     if (p.success) return;
     this.emit({
       sessionId: this.sessionId,
@@ -1806,7 +1856,8 @@ export class CodexAppServerTranslator {
     if (failure) this.emitTerminalNotice(failure);
   }
 
-  private emitTerminalNotice({ category, message }: ProviderError): void {
+  private emitTerminalNotice({ category, code, message }: ProviderError): void {
+    if (codexTerminalAdvice(code)) this.terminalCodeReported = true;
     this.onLog(message);
     this.emit({
       sessionId: this.sessionId,
@@ -1815,6 +1866,7 @@ export class CodexAppServerTranslator {
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
         failureKind: category,
+        ...(codexTerminalAdvice(code) ? { code } : {}),
         rawMessage: redactLogSecrets(message),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
@@ -1919,8 +1971,18 @@ export class CodexAppServerTranslator {
     isThought: boolean,
     fullText: string,
     phase?: MessagePhase,
+    moderation?: CodexModeration,
   ): void {
     if (!isThought && phase === "final_answer" && fullText.length > 0) this.hasFinalAgentMessage = true;
+    if (moderation) {
+      // The annotation travels with the authoritative text, which also
+      // corrects anything streamed before it.
+      this.emittedMessageText.set(itemId, fullText);
+      if (phase) this.emittedMessagePhases.set(itemId, phase);
+      this.emit({ sessionId: this.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: fullText } as ContentBlock,
+        messageId: `${this.turnPrefix}-${itemId}`, ...(phase ? { phase } : {}), textMode: "replace", moderation } });
+      return;
+    }
     const already = this.emittedMessageText.get(itemId) ?? "";
     if (fullText === already) {
       if (
@@ -1997,6 +2059,7 @@ type CompatibleThreadItem =
   | { type: "userMessage"; id: string; content?: unknown[] }
   | {
       type: "agentMessage";
+      moderation?: unknown;
       id: string;
       text: string;
       phase?: MessagePhase | null;

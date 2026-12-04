@@ -294,6 +294,7 @@ export const scenarioRegistry = [
   fresh("message-hover", "message-hover", "runMessageHoverSmoke", 1100, 900),
   fresh("agents-tab", "agents-tab", "runAgentsTabSmoke", 1300, 900),
   shared("customize", "customize", "runCustomizeSmoke"),
+  shared("custom-providers", "custom-providers", "runCustomProvidersSmoke"),
   shared("tools", "tools", "runToolsSmoke"),
   shared("native-tools", "native-tools", "runNativeToolsSmoke"),
   shared("codex-transcript", "codex-transcript", "runCodexTranscriptSmoke"),

@@ -894,6 +894,7 @@ export class LocalOrchestrationService {
       lastModeId: resolved.modeId,
       prePlanModeId: resolved.prePlanModeId,
       fast: resolved.fast,
+      ...(resolved.speed ? { speed: resolved.speed } : {}),
       additionalDirectories: resolved.additionalDirectories,
       title,
       createdAt: now,
@@ -932,6 +933,7 @@ export class LocalOrchestrationService {
       model: resolved.model,
       effort: resolved.effort,
       fast: resolved.fast,
+      ...(resolved.speed ? { speed: resolved.speed } : {}),
       mode: resolved.modeId,
       modeLevel: resolved.level,
       turnId,
@@ -1345,6 +1347,7 @@ export class LocalOrchestrationService {
         callerLevel: ctx.callerLevel,
         targetLevel,
         restoredLevel: restoredModeId ? localModeLevel(chat.agentId, restoredModeId) : kind === "plan_approval" ? "auto" : null,
+        requiresExplicitApproval: record.permission.requiresExplicitApproval === true,
       });
       const handled = this.ports.answerPermission(
         record,

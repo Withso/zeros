@@ -1,3 +1,7 @@
+import { addChildSession, canAddChildSession } from "./add-child-session";
+import { latestCodexPlan, dismissCodexPlan, implementCodexPlanHere, isCodexPlanDismissed } from "./codex-plan-review";
+import { subscribeProjectCatalogChanges } from "../../state/use-projects";
+import { localWorkspaceOrganizationId } from "../../state/workspace-store";
 import { LocalLinksProvider } from "./local-links/provider";
 import { LocalTranscriptPaintProbeMount } from "./local-transcript-paint-probe";
 import { localTranscriptPerformance } from "./local-transcript-performance";
@@ -971,6 +975,8 @@ function AgentChatBody({
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   // Mirrors scrollEl for imperative readers.
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const organizationLocal = useSyncExternalStore(subscribeProjectCatalogChanges,
+    () => !!localWorkspaceOrganizationId(chatThread?.folder ?? null));
   const agentsList = useWorkspaceAgents(chatThread?.folder, interactive);
   const agentSessions = useAgentSessions();
   const cloudComputerV2 = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(chatThread?.folder)?.organizationId);
@@ -1121,6 +1127,7 @@ function AgentChatBody({
           | "model"
           | "effort"
           | "fast"
+          | "speed"
           | "additionalDirectories"
           | "permissionMode"
           | "lastModeId"
@@ -1218,18 +1225,23 @@ function AgentChatBody({
   // Leave Plan for the exact mode used before it. Approving Claude's
   // ExitPlanMode must call this, or the toggle stays on Plan and the next turn
   // re-plans.
-  const exitPlanMode = useCallback(() => {
-    if (!chatThread || !isPlanMode) return;
+  // Resolves false when the chat cannot leave Plan (a cloud mode list without
+  // the return mode); a rejected switch rejects.
+  const exitPlanMode = useCallback(async (): Promise<boolean> => {
+    if (!chatThread) return false;
+    if (!isPlanMode) return true;
     const backId = chatThread.prePlanModeId && (!cloudModes || effectiveModes.some(mode => mode.id === chatThread.prePlanModeId))
       ? chatThread.prePlanModeId : autoAgentModeId;
-    if (cloudModes && !effectiveModes.some(mode => mode.id === backId)) return;
-    void session.setMode?.(backId);
+    if (cloudModes && !effectiveModes.some(mode => mode.id === backId)) return false;
+    const switching = session.setMode?.(backId);
     rememberPermissionMode(chatAgentId, backId);
     updateChatSettings({
       lastModeId: backId,
       permissionMode: permissionForAgentMode(backId, chatAgentId),
       prePlanModeId: undefined,
     });
+    await switching;
+    return true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     chatThread,
@@ -1352,9 +1364,9 @@ function AgentChatBody({
         toast.info("Chat is getting ready. Choose an agent or model again when it’s ready.");
         return false;
       }
-      const { effort, fast } = sel.configuration ?? resolveModelConfiguration(sel.agentId, sel.model, null);
+      const { effort, fast, speed } = sel.configuration ?? resolveModelConfiguration(sel.agentId, sel.model, null);
       if (!isHarnessChange(chatThread.agentId, sel.agentId)) {
-        updateChatSettings({ model: sel.model, effort, fast });
+        updateChatSettings({ model: sel.model, effort, fast, speed });
         return true;
       }
 
@@ -1374,7 +1386,7 @@ function AgentChatBody({
           agentName: sel.agentName || null,
           model: sel.model,
           effort,
-          fast,
+          fast, speed,
           permissionMode: born.permissionMode,
           lastModeId: born.lastModeId,
           prePlanModeId: undefined,
@@ -1499,7 +1511,7 @@ function AgentChatBody({
       meta: { title: sourceLabel, folder: chatThread.folder },
     });
     const born = newChatBornDefaults(pick.agentId);
-    const { effort, fast } = pick.configuration ?? resolveModelConfiguration(pick.agentId, pick.model, null);
+    const { effort, fast, speed } = pick.configuration ?? resolveModelConfiguration(pick.agentId, pick.model, null);
     const snapshot = await transcript.catch((error) => {
       console.error("[Zeros] agent switch transcript failed:", error);
       return null;
@@ -1526,7 +1538,7 @@ function AgentChatBody({
         cloud: cloudChat,
         switchCloudAgent: () => capabilitiesBridge
           ? switchCloudChatAgent(capabilitiesBridge, {
-            chatId, fromAgentId: from.agentId ?? "", agentId: pick.agentId, model: pick.model, effort, fast, message: row,
+            chatId, fromAgentId: from.agentId ?? "", agentId: pick.agentId, model: pick.model, effort, fast, speed, message: row,
           })
           : Promise.reject(new Error("Not connected to the cloud workspace yet.")),
         recordRow: () => recordSwitchRow(chatId, row, !cloudChat),
@@ -1539,7 +1551,7 @@ function AgentChatBody({
           agentName: pick.agentName || null,
           model: pick.model,
           effort,
-          fast,
+          fast, speed,
           permissionMode: born.permissionMode,
           lastModeId: born.lastModeId,
           prePlanModeId: undefined,
@@ -1597,6 +1609,7 @@ function AgentChatBody({
         <ModelPill
           onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
+          organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
           onRefreshModels={isCloudWorkspace(chatThread.folder) ? session.refreshModelCatalog : undefined}
@@ -1606,6 +1619,7 @@ function AgentChatBody({
           discoveryCwd={cloudChat ? undefined : chatThread.folder}
           active={interactive}
           effort={stagedConfiguration?.effort ?? chatThread.effort}
+          speed={stagedConfiguration ? stagedConfiguration.speed : chatThread.speed}
           fast={stagedConfiguration ? stagedConfiguration.fast : !!chatThread.fast}
           onSelectAgentModel={(sel) => {
             if (!conversationStarted) {
@@ -1629,14 +1643,14 @@ function AgentChatBody({
             }
             stagePick(sel);
           }}
-          onConfigure={({ effort, fast }) => {
+          onConfigure={({ effort, fast, speed }) => {
             // A staged pick's settings wait for it; the running harness keeps its own.
             if (stagedPick) {
-              stagePick({ ...stagedPick, configuration: { effort, fast } });
+              stagePick({ ...stagedPick, configuration: { effort, fast, speed } });
               return;
             }
             const effortChanged = effort !== chatThread.effort;
-            updateChatSettings({ effort, fast });
+            updateChatSettings({ effort, fast, speed });
             session.updateConfig?.();
             if (effortChanged) maybeShowCostBumpToast("effort");
           }}
@@ -1701,6 +1715,8 @@ function AgentChatBody({
     updateChatSettings,
     switchAgentModel,
     conversationStarted,
+    agentsList,
+    organizationLocal,
     cloudChat,
     agentSessions,
     stagePick,
@@ -1850,10 +1866,11 @@ function AgentChatBody({
         }
         case "fast": {
           const fast = !chatThread.fast;
+          const speed = fast ? "fast" : "off";
           rememberModelConfiguration(chatThread.agentId, chatThread.model, {
-            fast,
+            fast, speed,
           });
-          updateChatSettings({ fast });
+          updateChatSettings({ fast, speed });
           // Apply to the LIVE session too (Claude SDK), so the change takes
           // effect on the next turn instead of only on a rebuild.
           session.updateConfig?.();
@@ -1892,7 +1909,7 @@ function AgentChatBody({
             agentName: chatThread.agentName,
             model: chatThread.model,
             effort: chatThread.effort,
-            fast: chatThread.fast,
+            fast: chatThread.fast, speed: chatThread.speed,
             additionalDirectories: chatThread.additionalDirectories,
             permissionMode: chatThread.permissionMode,
             lastModeId: chatThread.lastModeId,
@@ -3335,6 +3352,15 @@ function AgentChatBody({
   const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
     capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
   const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
+  const planMessage = useMemo(() => agentFamily(chatThread?.agentId ?? session.agentId) === "codex" && session.status !== "streaming"
+    ? latestCodexPlan(session.messages) : null, [chatThread?.agentId, session.agentId, session.status, session.messages]);
+  const codexPlanKey = planMessage && chatThread ? JSON.stringify([chatThread.folder, chatThread.id, planMessage.messageId]) : null;
+  const codexPlan = codexPlanKey && dismissedPlanReview !== codexPlanKey && !isCodexPlanDismissed(codexPlanKey) ? planMessage : null;
+  const planAction = useRef<string | null>(null);
+  const dismissPlan = (key: string) => {
+    dismissCodexPlan(key);
+    setDismissedPlanReview(key);
+  };
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
@@ -5292,6 +5318,38 @@ function AgentChatBody({
             still-live composer. Approve allows the gate + exits
             Plan mode; typing a follow-up below refines the plan (see
             handleSend's plan-review branch). */}
+          {!childActive && interactive && !transcriptReadOnly && !composerStreaming && !nativePermissionCardActive && !pendingQuestion &&
+            codexPlan && codexPlanKey && chatThread && agentFamily(chatThread.agentId) === "codex" && (
+              <PlanReviewCard codex planText={codexPlan.text}
+                onReject={() => dismissPlan(codexPlanKey)}
+                onApprove={async () => {
+                  if (planAction.current === codexPlanKey) return;
+                  planAction.current = codexPlanKey;
+                  try {
+                    await implementCodexPlanHere({
+                      exitPlanMode,
+                      stillActive: () => useWorkspaceStore.getState().activeChatId === chatThread.id,
+                      send: () => handleSend("Implement the approved plan.", { keepDraft: true, onCommitted: () => dismissPlan(codexPlanKey) }),
+                      failed: message => toast.error(message),
+                    });
+                  } finally { planAction.current = null; }
+                }}
+                onImplementInChild={canAddChildSession(chatThread) ? () => {
+                  if (planAction.current === codexPlanKey) return;
+                  planAction.current = codexPlanKey;
+                  const mode = isPlanMode ? chatThread.prePlanModeId ?? autoAgentModeId : chatThread.lastModeId;
+                  const parent = { ...chatThread, ...(mode ? { lastModeId: mode, permissionMode: permissionForAgentMode(mode, chatThread.agentId) } : {}), prePlanModeId: undefined };
+                  const child = addChildSession(parent, {
+                    publishChat: chat => {
+                      dispatch({ type: "SET_CHAT_DRAFT", chatId: chat.id, draft: { text: "Implement the attached approved plan.", attachments: [] } });
+                      dispatch({ type: "ADD_CHAT", chat });
+                    },
+                    approvedPlan: { text: codexPlan.text, send: chatId => dispatch({ type: "REQUEST_AUTO_SEND", chatId }) },
+                  });
+                  if (child) dismissPlan(codexPlanKey);
+                  planAction.current = null;
+                } : undefined} />
+            )}
           {!childActive && (planReview || parkedPlanReview) && !nativePermissionCardActive && (
             <PlanReviewCard
               planText={parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput)}

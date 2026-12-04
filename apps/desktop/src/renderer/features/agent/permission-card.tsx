@@ -412,7 +412,7 @@ export const PermissionCard = memo(function PermissionCard({
           ))
         ) : allowOnce ? (
           <PermRow
-            label="Yes"
+            label={requiresExplicitApproval && (request.toolCall.rawInput as { approvalKind?: string } | null)?.approvalKind === "humanCommand" ? "Approve once" : "Yes"}
             hint={requiresExplicitApproval ? "" : "↵"}
             onClick={() => respondWith(allowOnce)}
           />
