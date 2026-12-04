@@ -28,6 +28,7 @@
   "scripts": {
     "postinstall": "node scripts/fix-node-pty-helper.cjs",
     "codegen:codex": "node scripts/codegen-codex.mjs",
+    "playground:build": "vite build -c scripts/playground/vite.config.ts",
     "build:engine": "node scripts/codegen-codex.mjs && tsup",
     "watch:engine": "node scripts/codegen-codex.mjs && tsup --watch",
     "build:sidecar": "node scripts/build-sidecar.mjs",

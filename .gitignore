@@ -179,3 +179,4 @@ snapshots/diff/
 !/Zeros\ -\ Design/meta/design.toml
 !/Zeros\ -\ Design/rules.md
 # End Zeros Design metadata
+dist-playground/
