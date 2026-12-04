@@ -98,7 +98,12 @@ database("begin-time actors through the real desktop and worker routes", () => {
       expect(reused).toMatchObject({ mode: "follow-up", contextId: first.begun.contextId, parentContextId: first.begun.contextId,
         actingUser: { userId: f.creator.id, generation: first.begun.actingUser.generation, userMessageId: input.userMessageId } });
       expect(reused).not.toHaveProperty("lease");
+      const begunAt = async () => (await pool.query("SELECT begun_at FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2",
+        [f.workspace.id, input.userMessageId])).rows[0].begun_at as Date | null;
+      const begun = await begunAt();
+      expect(begun).toBeInstanceOf(Date);
       expect(await (await f.worker("prompts/begin", begin, withReuse)).json()).toEqual(reused);
+      expect(await begunAt()).toEqual(begun);
       expect((await f.worker("turn-lease", { ...first.lease, userMessageId: begin.userMessageId, dispatchId: begin.dispatchId }, { features })).status).toBe(409);
       const state = placement === "failed" || placement === "cancelled" ? placement : "completed";
       expect((await f.worker("prompts/outcome", { userMessageId: input.userMessageId, dispatchId: begin.dispatchId, state }, { features })).status).toBe(200);

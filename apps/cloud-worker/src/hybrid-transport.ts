@@ -101,6 +101,13 @@ export class HybridTransport implements Transport {
     | { sequence: number; frames: Array<Extract<CloudV2WorkerFrame, { t: "history" }>>; events?: QueuedTurnEvent[] };
   /** turn-events-v1: outcomes and retirements waiting for the next history batch (Conductor's session notifications). */
   private turnEvents = false;
+  /** live-waiting-v1: the current set and its seq (this boot's count of changes), the seq last sent and the one the
+   * control plane last confirmed since the latest (re)connect. An unconfirmed set rides only on ordinary reports. */
+  private liveWaiting = false;
+  private waiting: readonly string[] = [];
+  private waitingSeq = 0;
+  private waitingSent: number | null = null;
+  private waitingConfirmed: number | null = null;
   private readonly queuedEvents: QueuedTurnEvent[] = [];
   private eventsTimer: ReturnType<typeof setTimeout> | undefined;
   /** A control plane refused a batch carrying events (an N-1 schema, a withdrawn offer): no more events this boot. */
@@ -229,7 +236,7 @@ export class HybridTransport implements Transport {
         this.busyTimer = undefined;
       }
       this.idle = frame.idle;
-      if (!frame.idle && Date.now() - this.lastBusy < this.busyRepeatMs) {
+      if (!frame.idle && Date.now() - this.lastBusy < this.busyRepeatMs && !this.waitingNew()) {
         this.busyTimer ??= setTimeout(() => { this.busyTimer = undefined; if (!this.idle) void this.activity(); }, this.busyRepeatMs - (Date.now() - this.lastBusy));
         this.busyTimer.unref?.(); return true;
       }
@@ -364,6 +371,23 @@ export class HybridTransport implements Transport {
   }
 
   /** turn-events-v1: on only with history batches; off for good once the control plane refused a batch or its events. */
+  setLiveWaiting(on: boolean): void {
+    if (on === this.liveWaiting) return;
+    this.liveWaiting = on; this.waitingSent = this.waitingConfirmed = null;
+    this.reportWaiting();
+  }
+  setWaiting(chats: readonly string[], report = true): void {
+    const next = [...new Set(chats)].sort().slice(0, 128);
+    if (next.length === this.waiting.length && next.every((chat, i) => chat === this.waiting[i])) return;
+    this.waiting = next; this.waitingSeq++;
+    if (report) this.reportWaiting();
+  }
+  private waitingDue(): boolean { return this.liveWaiting && this.waitingConfirmed !== this.waitingSeq; }
+  private waitingNew(): boolean { return this.waitingDue() && this.waitingSent !== this.waitingSeq; }
+  private reportWaiting(): void {
+    if (!this.waitingNew() || !this.registered || this.stopped) return;
+    if (this.activityFlight) this.activityRequested = true; else void this.activity();
+  }
   setTurnEvents(on: boolean): void {
     this.turnEvents = on;
     if (!on) this.detachEvents(this.queuedEvents.splice(0));
@@ -511,6 +535,8 @@ export class HybridTransport implements Transport {
   private recover(): void {
     if (this.stopped) return;
     if (this.recovering) { this.recoverRequested = true; return; }
+    // live-waiting-v1: the first report after every (re)connect carries the set again.
+    this.waitingSent = this.waitingConfirmed = null;
     this.recovering = (async () => {
       if (this.pendingEnvironment) await this.reportEnvironment(this.pendingEnvironment);
       if (this.environmentFailed) return;
@@ -560,7 +586,7 @@ export class HybridTransport implements Transport {
         this.mark("worker_applied_ready"); this.appliedReady = true;
         if (this.bootTimings) this.sendTimings(); else this.pendingTimings.length = 0;
       }
-      this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat();
+      this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat(); this.reportWaiting();
     })().catch(error => this.failed(error)).finally(() => {
       this.recovering = undefined;
       if (this.recoverRequested) { this.recoverRequested = false; this.recover(); }
@@ -675,8 +701,11 @@ export class HybridTransport implements Transport {
         const completedAt = this.pendingCompletionAt;
         const idle = this.idle && completedAt === undefined;
         if (!idle) this.lastBusy = Date.now();
-        const pushed = await this.listener.activity(idle);
-        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle)));
+        const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
+        if (waiting) this.waitingSent = waiting.seq;
+        const pushed = await this.listener.activity(idle, waiting);
+        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle, waiting)));
+        if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }

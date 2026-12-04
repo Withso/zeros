@@ -1,5 +1,29 @@
 import type { ChangedFile } from "./changes-parse";
 
+export function shouldSkipInitialLocalConflictNavigation({
+  selectedPath,
+  firstPath,
+  status,
+  requestedPath,
+  selectionRequest,
+  isLocal,
+}: {
+  selectedPath: string;
+  firstPath: string | undefined;
+  status: ChangedFile["status"] | undefined;
+  requestedPath: string | null | undefined;
+  selectionRequest: number;
+  isLocal: boolean;
+}): boolean {
+  return (
+    isLocal &&
+    status === "conflicted" &&
+    selectedPath === firstPath &&
+    requestedPath !== selectedPath &&
+    selectionRequest === 0
+  );
+}
+
 /** Reconcile the Changes viewer against a newly confirmed ordered file list.
  *
  * Keep a surviving selection. On first open, choose the first row. If an

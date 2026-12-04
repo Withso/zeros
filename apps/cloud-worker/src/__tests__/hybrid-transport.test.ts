@@ -18,7 +18,8 @@ import * as notifyProtocol from "@zeros/protocol/notify-user";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
-  eventResult?: (event: any) => unknown; batchStatus?: (body: any) => number | undefined } = {}) {
+  eventResult?: (event: any) => unknown; batchStatus?: (body: any) => number | undefined; activityStatus?: (body: any) => number | undefined;
+  waitingConfirmed?: (body: any) => boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hybrid-transport-")), tokenFile = join(directory, "token");
   let expected = "synthetic-worker-token", revision = "0", failHistory = false, lostReply = false;
   await writeFile(tokenFile, expected, { mode: 0o600 });
@@ -36,7 +37,9 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
     requests.push({ path, body, authorized: new Headers(init?.headers).get("authorization") === `Bearer ${expected}` });
     if (path === "hello") await options.hello;
     if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
-    if (path === "activity") return Response.json({ state: "running", loginRevision: revision });
+    if (path === "activity" && options.activityStatus?.(body)) return new Response(null, { status: options.activityStatus(body)! });
+    if (path === "activity") return Response.json({ state: "running", loginRevision: revision,
+      ...(body.waiting && (options.waitingConfirmed?.(body) ?? true) ? { waiting: body.waiting.seq } : {}) });
     if (path === "pull") return Response.json({ prompts: [], stops: [] });
     if (path === "history") {
       if (lostReply) { lostReply = false; throw new Error("Lost committed response"); }
@@ -488,7 +491,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -773,6 +776,94 @@ it("retains a history retry whose timer fires during an earlier configuration re
     await expect.poll(() => f.requests.filter(request => request.path === "history" && request.body.sequence === 2).length).toBe(2);
   } finally { release(); }
 });
+describe("live-waiting-v1", () => {
+  const reports = (f: Awaited<ReturnType<typeof fixture>>) => f.requests.filter(request => request.path === "activity").map(request => request.body);
+  it("sends the waiting set once per change, never on busy repeats or the pulse, and not unless offered", async () => {
+    const f = await fixture();
+    vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "Date"] });
+    // An older control plane offers nothing: the set never leaves the worker.
+    f.transport.setWaiting(["a"]);
+    await f.transport.send({ t: "idle", idle: false });
+    await expect.poll(() => reports(f)).toEqual([{ idle: false }]);
+    f.transport.setLiveWaiting(true);
+    await expect.poll(() => reports(f).length).toBe(2);
+    expect(reports(f)[1]).toEqual({ idle: false, waiting: { seq: 1, chats: ["a"] } });
+    for (let i = 0; i < 20; i++) await f.transport.send({ t: "idle", idle: false });
+    f.transport.setWaiting(["a"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect.poll(() => reports(f).length).toBeGreaterThan(2);
+    expect(reports(f).slice(2).every(body => !("waiting" in body))).toBe(true);
+    const before = reports(f).length;
+    // A change inside the busy-repeat window still goes at once, whole and sorted.
+    f.transport.setWaiting(["b", "a", "b"]);
+    await expect.poll(() => reports(f).length).toBe(before + 1);
+    expect(reports(f).at(-1)).toEqual({ idle: false, waiting: { seq: 2, chats: ["a", "b"] } });
+    f.transport.setWaiting([]);
+    await expect.poll(() => reports(f).at(-1)).toEqual({ idle: false, waiting: { seq: 3, chats: [] } });
+  });
+
+  it("folds a change into the idle report it accompanies", async () => {
+    const f = await fixture();
+    f.transport.setLiveWaiting(true);
+    await expect.poll(() => reports(f)).toEqual([{ idle: true, waiting: { seq: 0, chats: [] } }]);
+    f.transport.setWaiting(["a"], false);
+    await f.transport.send({ t: "idle", idle: true });
+    await expect.poll(() => reports(f).length).toBe(2);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(reports(f)).toEqual([{ idle: true, waiting: { seq: 0, chats: [] } }, { idle: true, waiting: { seq: 1, chats: ["a"] } }]);
+  });
+
+  it("resends after a refused report and once after reconnecting, until the control plane confirms it", async () => {
+    let refuse = 1;
+    const f = await fixture({ activityStatus: body => body.waiting && refuse-- > 0 ? 503 : undefined });
+    f.transport.setLiveWaiting(true);
+    await expect.poll(() => reports(f).filter(body => "waiting" in body).length).toBe(2);
+    expect(reports(f).filter(body => "waiting" in body)).toEqual([{ idle: true, waiting: { seq: 0, chats: [] } }, { idle: true, waiting: { seq: 0, chats: [] } }]);
+    expect(f.requests.filter(request => request.path === "config").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("keeps a set the control plane did not confirm pending, and resends it only with its next ordinary report", async () => {
+    let confirm = false;
+    const f = await fixture({ waitingConfirmed: () => confirm });
+    vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "Date"] });
+    f.transport.setWaiting(["a"]);
+    f.transport.setLiveWaiting(true);
+    await expect.poll(() => reports(f).filter(body => "waiting" in body).length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reports(f)).toEqual([{ idle: true, waiting: { seq: 1, chats: ["a"] } }]);
+    // An ordinary report carries it again; busy repeats inside the window do not hurry it.
+    await f.transport.send({ t: "idle", idle: false });
+    await expect.poll(() => reports(f).length).toBe(2);
+    for (let i = 0; i < 20; i++) await f.transport.send({ t: "idle", idle: false });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(reports(f)).toEqual([{ idle: true, waiting: { seq: 1, chats: ["a"] } }, { idle: false, waiting: { seq: 1, chats: ["a"] } }]);
+    // Once a report lands where it is offered, it is confirmed and not sent again.
+    confirm = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    const landed = reports(f).findIndex((body, i) => i >= 2 && "waiting" in body);
+    expect(landed).toBeGreaterThanOrEqual(2);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reports(f).slice(landed + 1).every(body => !("waiting" in body))).toBe(true);
+  });
+
+  it("carries the set over the relay's activity frame", async () => {
+    const f = await fixture(), socket = await connectRelay(f), frames: any[] = [];
+    socket.on("message", raw => {
+      const frame = JSON.parse(String(raw));
+      if (frame.t !== "activity") return;
+      frames.push(frame);
+      socket.send(JSON.stringify({ t: "activity-reply", id: frame.id, loginRevision: "0", state: "running", prompts: false, waiting: frame.waiting?.seq }));
+    });
+    socket.send(JSON.stringify({ t: "push", prompts: true })); await socketBoundary(socket);
+    f.transport.setLiveWaiting(true);
+    f.transport.setWaiting(["a"]);
+    await expect.poll(() => frames.map(frame => frame.waiting)).toContainEqual({ seq: 1, chats: ["a"] });
+    expect(f.requests.filter(request => request.path === "activity")).toEqual([]);
+  });
+});
+
 it("throttles busy activity and still heartbeats while idle", async () => {
   const f = await fixture();
   vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");

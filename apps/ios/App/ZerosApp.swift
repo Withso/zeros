@@ -3,11 +3,33 @@ import ZerosCore
 
 @main
 struct ZerosApp: App {
-    private let dependencies: AppDependencies
-    init() { dependencies = .configured() }
+    private enum Surface {
+        case account(AppDependencies)
+        #if DEBUG
+        case gallery
+        #endif
+    }
+    private let surface: Surface
+
+    init() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-design-gallery") {
+            surface = .gallery
+            return
+        }
+        #endif
+        surface = .account(.configured())
+    }
 
     var body: some Scene {
-        WindowGroup { SessionRoot(session: dependencies.session) }
+        WindowGroup {
+            switch surface {
+            case .account(let dependencies): SessionRoot(session: dependencies.session)
+            #if DEBUG
+            case .gallery: DesignGallery()
+            #endif
+            }
+        }
     }
 }
 

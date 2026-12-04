@@ -468,6 +468,7 @@ export class CloudExecutionContexts {
           // Persist the admitted mode for idempotent begin and active Steer routing. The receipt hash still describes the submitted payload.
           const normalizeSteer = !!reuse && row.payload?.mode === "steer";
           await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,execution_context_id=$4,execution_parent_context_id=$4,updated_at=clock_timestamp(),
+            begun_at=coalesce(begun_at,clock_timestamp()),
             payload=CASE WHEN $5::boolean THEN jsonb_set(payload,'{mode}','"prompt"') ELSE payload END,
             payload_bytes=payload_bytes+CASE WHEN $5 THEN 1 ELSE 0 END
             WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, row.user_message_id, input.dispatchId, active!.id, normalizeSteer]);
@@ -505,7 +506,8 @@ export class CloudExecutionContexts {
           })).rows[0]!;
         await tx.query("UPDATE cloud_v2_prompt_chats SET acting_user_id=$3,acting_generation=$4,active_context_id=$5 WHERE workspace_id=$1 AND chat_id=$2",
           [workspace.id, row.chat_id, row.creator_user_id, generation, contextId]);
-        await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,execution_context_id=$4,updated_at=clock_timestamp()
+        await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,execution_context_id=$4,updated_at=clock_timestamp(),
+          begun_at=coalesce(begun_at,clock_timestamp())
           WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, row.user_message_id, input.dispatchId, contextId]);
         await this.deps.logins.forWorkspace(workspace.id, row.creator_user_id, agent, selection, tx, workspace);
         await this.deps.authority.assert(proof, tx);

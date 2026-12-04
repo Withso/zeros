@@ -217,6 +217,10 @@ export class Agents {
     }
     return { ...initialized(agentId), _meta: meta };
   }
+  /** live-waiting-v1: chats whose running turn waits for a person (a permission, a blocking question, or input). */
+  waitingChats(): string[] {
+    return [...this.chats.values()].filter(route => !route.closed && !!route.active && this.waitingForInput(route)).map(route => route.chatId);
+  }
   get busy(): boolean {
     return [...this.routes.values()].some(route =>
       route.workflowRunning || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));

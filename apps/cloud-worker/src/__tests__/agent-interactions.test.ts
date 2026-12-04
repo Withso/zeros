@@ -78,6 +78,21 @@ it("bounds a blocking input to 15 minutes and interrupts the turn with a durable
   expect(f.relay.frames.filter(frame => frame.t === "idle" && !frame.idle)).toHaveLength(busyReports);
 });
 
+it("live-waiting-v1: names the chat while its turn waits for a person, and only when the control plane offers it", async () => {
+  const f = await fixture();
+  const offered = vi.fn(), waiting = vi.fn();
+  Object.assign(f.relay, { setLiveWaiting: offered, setWaiting: waiting });
+  await f.relay.receive({ ...config, agentInteractions: 1, liveWaiting: 1 });
+  expect(offered).toHaveBeenLastCalledWith(true);
+  const pending = f.driver.opened!.onQuestion!(f.request);
+  await until(() => waiting.mock.calls.at(-1)?.[0]).toEqual(["chat"]);
+  await f.answer(); await pending;
+  await until(() => waiting.mock.calls.at(-1)?.[0]).toEqual([]);
+  f.driver.complete();
+  await f.relay.receive({ ...config, agentInteractions: 1 });
+  expect(offered).toHaveBeenLastCalledWith(false);
+});
+
 it("keeps independent tools and child work busy while input is pending", async () => {
   const f = await fixture();
   expect(f.driver.opened?.onQuestion).toBeTypeOf("function");

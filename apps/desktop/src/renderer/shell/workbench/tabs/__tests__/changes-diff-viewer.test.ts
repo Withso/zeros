@@ -43,11 +43,14 @@ vi.mock("@pierre/diffs/react", async () => {
   return { CodeView };
 });
 
-vi.mock("../changes-diff-data", () => ({
+vi.mock("../changes-diff-data", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../changes-diff-data")>()),
   changesDiffDataKey: () => "diff-key",
   changesDiffDataWeight: () => 1,
   initialChangesDiff: (file: { patch: string }) =>
-    file.patch ? { patch: file.patch } : { message: "Loading diff…" },
+    file.patch
+      ? { patch: file.patch }
+      : { loading: true, message: "Loading diff…" },
   loadChangesDiffData: doubles.loadChangesDiffData,
   peekChangesDiffData: () => undefined,
   placeholderFileContents: (path: string, contents: string) => ({
@@ -129,6 +132,7 @@ vi.mock("../use-viewed-files", () => ({
 }));
 vi.mock("../changes-diff-options", () => ({
   changesDiffOptions: () => ({}),
+  setChangesDiffLoadingState: () => {},
 }));
 vi.mock("../changes-review-options", () => ({
   changesReviewOptions: () => ({}),

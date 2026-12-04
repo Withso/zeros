@@ -8,7 +8,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
 import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE } from "./contract.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
@@ -69,6 +69,8 @@ export type CloudV2WorkerRouteDeps = {
   runtimeUpdates?: RuntimeAdoption;
   runtimeHandoffs?: RuntimeHandoffStore;
   promptOutbox?: boolean;
+  /** live-waiting-v1: activity reports may name the chats waiting for a person (live flag and prompt outbox). */
+  liveWaiting?: boolean;
   localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals };
   notifications?: CloudNotifyUser;
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
@@ -241,6 +243,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
         ...(features.has(HISTORY_BATCH_FEATURE) && deps.store.writeWorkerHistoryBatch ? { historyBatch: 1 } : {}),
         ...(turnEventsOffered(deps, features) ? { turnEvents: 1 } : {}),
+        ...(liveWaitingOffered(deps, features) ? { liveWaiting: 1 } : {}),
         ...workerGitIdentity(config, features.has("git-identity-v1"), features.has("creator-commit-identity-v1")),
         ...(features.has("code-review-v1") && codeReview ? { codeReview } : {}),
         ...(features.has("github-user-token-v1") && githubUserTokens === 1 ? { githubUserTokens } : {}),
@@ -250,6 +253,10 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     }
   }
   throw new HttpError(503, "configuration_changing", "Worker configuration is changing");
+}
+
+export function liveWaitingOffered(deps: Pick<CloudV2WorkerRouteDeps, "promptOutbox" | "liveWaiting">, features: ReadonlySet<string>): boolean {
+  return features.has(LIVE_WAITING_FEATURE) && !!deps.promptOutbox && !!deps.liveWaiting;
 }
 
 /** turn-events-v1 rides on history batches; outcomes need the prompt outbox. */
@@ -628,11 +635,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     // Activity releases no source or credential. Its current worker/boot proof
     // still applies, but a GitHub outage must never turn a busy VM into idle.
     if (deps.store.workerActivity) {
-      const { token, bootId } = credentials(c), { idle } = await body(c, CloudV2WorkerActivitySchema);
-      const workspace = await deps.store.workerActivity(token, bootId, idle);
+      const { token, bootId } = credentials(c), report = await body(c, CloudV2WorkerActivitySchema);
+      // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
+      const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
+      const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting);
       if (!workspace) throw unauthorized();
       const loginRevision = workspace.executionMode === "active" ? await deps.execution?.deps.logins.refreshAvailability(workspace.id) : null;
-      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state });
+      return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);

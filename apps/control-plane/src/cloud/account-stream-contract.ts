@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { CloudPromptReceiptFrame } from "./prompt-contract.js";
 import type { CloudV2HistoryState } from "./contract.js";
+import type { CloudV2LiveState, CloudV2LiveTurn } from "./chat-live.js";
 
 /** account-stream-v1: one WebSocket per signed-in device carrying change notices, never content. */
 export const ACCOUNT_STREAM_FEATURE = "account-stream-v1";
@@ -46,6 +47,10 @@ export const ACCOUNT_STREAM_DELTA_LIMITS = {
   deltaReadTimeoutMs: 2_000,
 } as const;
 
+/** live-v1: each chat's turn state, advertised in `ready.features` while the server's flag is on. Released under the
+ * receipt grant; `turn.userId` only where the read names senders. Identifiers, agent and model only: never content. */
+export const ACCOUNT_STREAM_LIVE_FEATURE = "live-v1";
+
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
 const workspaces = z.array(uuid).min(1).max(ACCOUNT_STREAM_LIMITS.idsPerRequest);
@@ -54,7 +59,8 @@ const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 /** Strict, so a later field (per-chat content in C2) is refused by an older server rather than ignored. */
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("subscribe"), id: requestId, workspaces }).strict(),
+  /** `live` (live-v1): this socket wants live states, in this and later baselines and as `live` frames. */
+  z.object({ type: z.literal("subscribe"), id: requestId, workspaces, live: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("unsubscribe"), id: requestId, workspaces }).strict(),
   /** `revision`: the history revision the client stores for the chat. Watching a watched chat updates it. */
   z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),
@@ -62,8 +68,12 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
-/** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. */
-export type AccountStreamChatRevision = { chatId: string; revision: number; queueRevision: number | null };
+/** live-v1: the chat's own live revision (not the queue revision), its state, and the turn behind it. */
+export type AccountStreamLive = { revision: number; state: CloudV2LiveState; turn?: CloudV2LiveTurn };
+/** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. `live` (live-v1,
+ * receipts only) is named for a chat that is not idle; absent means idle. A live notice committed before the answer may
+ * still arrive after it, but then every later notice for that chat follows it in order, so the client ends current. */
+export type AccountStreamChatRevision = { chatId: string; revision: number; queueRevision: number | null; live?: AccountStreamLive };
 /** The `messages.since` reply, verbatim: the rows changed after `fromRevision`, through `revision`. */
 export type AccountStreamDelta = { resync: false; fromRevision: number; revision: number; messageCount: number;
   rows: Array<{ index: number; msgId: string; kind: string; payload: string; createdAt: number }>;
@@ -95,4 +105,7 @@ export type AccountStreamServerFrame =
    * watcher whose stored revision is not the delta's `fromRevision` gets the plain notice, reads `messages.since`
    * itself and watches again with what it then stores. `organizationId` is the workspace's organization this stream
    * was admitted under at send; a watch ends when the workspace's organization changes. */
-  | { type: "delta"; workspaceId: string; chatId: string; organizationId: string; delta: AccountStreamDelta };
+  | { type: "delta"; workspaceId: string; chatId: string; organizationId: string; delta: AccountStreamDelta }
+  /** live-v1: a chat's turn state changed. Released under the receipt notice's own grant, hold and order; a client
+   * keeps the highest `revision` it has applied per chat and drops anything older. */
+  | ({ type: "live"; workspaceId: string; chatId: string } & AccountStreamLive);

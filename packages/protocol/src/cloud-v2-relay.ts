@@ -197,6 +197,12 @@ export type CloudV2RepositorySetupStatus = z.infer<typeof CloudV2RepositorySetup
 export const CloudV2AgentCostSchema = z.object({ totalUsd: z.number().nonnegative().finite(), estimated: z.boolean() }).strict();
 export type CloudV2AgentCost = z.infer<typeof CloudV2AgentCostSchema>;
 
+/** live-waiting-v1: chats whose running turn waits for a person, sent whole. */
+export const CloudV2WaitingChatsSchema = z.array(z.string().min(1).max(256)).max(128);
+/** `seq` counts this boot's sets from 0; the control plane applies a set only when its seq is newer than the last it applied. */
+export const CloudV2WaitingSchema = z.object({ seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), chats: CloudV2WaitingChatsSchema }).strict();
+/** The reply's `waiting` echoes the seq the control plane accepted (applied or already superseded); without it the set stays pending. */
+const WaitingAcceptedSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   z.object({
     t: z.literal("hello"),
@@ -210,7 +216,7 @@ export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   /** Idle means no running agent turn or recent terminal activity. */
   z.object({ t: z.literal("idle"), idle: z.boolean() }).strict(),
   /** Negotiated worker-push-v1 only; the socket supplies workspace authority. */
-  z.object({ t: z.literal("activity"), id: z.uuid(), idle: z.boolean() }).strict(),
+  z.object({ t: z.literal("activity"), id: z.uuid(), idle: z.boolean(), waiting: CloudV2WaitingSchema.optional() }).strict(),
   z.object({ t: z.literal("request"), id: z.uuid(), kind: z.literal("github-token"), purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(),
     /** Team sharing slice B (activated acting-user-v1 only): the execution context whose person's credential is asked for. */
     contextId: z.uuid().optional(),
@@ -255,6 +261,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("activity-reply"), id: z.uuid(), prompts: z.boolean(),
     loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
     state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
+    waiting: WaitingAcceptedSchema.optional(),
   }).strict(),
   z.object({ t: z.literal("prompts") }).strict(),
   /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
@@ -281,6 +288,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
     pushSignals: z.literal(1).optional(),
+    /** live-waiting-v1: activity reports may name the chats whose turn waits for a person. */
+    liveWaiting: z.literal(1).optional(),
     agentInteractions: z.literal(1).optional(),
     codeReview: z.object({
       userId: z.uuid(),
@@ -406,6 +415,9 @@ export const CloudV2WorkerHistoryBatchSchema = z.object({ bootId: z.uuid(), sequ
   .refine(value => value.frames.length > 0 || (value.events?.length ?? 0) > 0, "A batch carries frames or events");
 /** turn-events-v1: what Conductor's worker sends as session notifications, here in the history batch. */
 export const TURN_EVENTS_FEATURE = "turn-events-v1";
+/** live-waiting-v1 (config.liveWaiting): an activity report may carry `waiting`, the complete set of chats whose running
+ * turn waits for a person. Absent means no information; an empty set clears. */
+export const LIVE_WAITING_FEATURE = "live-waiting-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
@@ -418,10 +430,11 @@ export const CloudV2TurnEventResultSchema = z.union([
 ]);
 export const CloudV2WorkerHistoryBatchReplySchema = z.object({ sequence: z.number().int().nonnegative(),
   events: z.array(CloudV2TurnEventResultSchema).max(CLOUD_V2_MAX_TURN_EVENTS).optional() }).strict();
-export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean() }).strict();
+export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting: CloudV2WaitingSchema.optional() }).strict();
 export const CloudV2WorkerActivityReplySchema = z.object({
   loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
   state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),
+  waiting: WaitingAcceptedSchema.optional(),
 }).strict();
 
 /** Optional diagnostics travel on their own HTTPS endpoint, never in a strict
