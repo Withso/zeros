@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pathToFileURL } from "node:url";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +15,8 @@ vi.mock("../renderers/diff-hover-preview", async (original) => ({
 
 const nativeId = "254302de-f62b-44ff-a3d0-f1d71012cb65";
 const planPath = `/fixture/home dir/.gemini/antigravity-cli/brain/${nativeId}/implementation_plan.md`;
-const planUri = `file://${planPath.replace(" ", "%20")}`;
+// The provider builds the resource URI with pathToFileURL (antigravity/updates.ts).
+const planUri = pathToFileURL(planPath).href;
 const bytes = "# Count seed lines\n\n1. Read seed.txt.\n2. Report the count.\n";
 
 let host: HTMLDivElement;
