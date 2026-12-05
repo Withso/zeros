@@ -3,10 +3,11 @@
 // The shipped Dark and Light palettes are the anchors. Each token's role
 // (styles/tokens/*.tokens.json) decides what may move: neutrals lean toward
 // the base hue in OKLab without changing lightness, accents rotate their hue,
-// and status, content and fixed colours never move. Contrast then stretches
-// lightness steps around bg1, and a solver nudges text lightness until every
-// pairing in styles/policy/contrast-contract.json passes. Whatever still
-// fails comes back in `problems` instead of being hidden.
+// status colours keep their hue, and content and fixed colours never move.
+// Contrast then stretches lightness steps around bg1, and a solver nudges the
+// lightness of text, border, status and accent colours until every pairing in
+// styles/policy/contrast-contract.json passes (listed in `adjusted`).
+// Whatever still fails comes back in `problems` instead of being hidden.
 //
 // Default inputs return no overrides at all, so today's palette is never
 // re-encoded: several tools compare token strings, not colours.
@@ -17,7 +18,6 @@ import {
   contrastRatio,
   hexToRgb,
   hslCss,
-  oklabToRgbUnclamped,
   oklchToRgb,
   quantize,
   relativeLuminance,
@@ -40,6 +40,9 @@ export interface GeneratedTheme {
   /** `--token` → CSS colour, only for tokens whose colour changed. */
   vars: Record<string, string>;
   problems: ThemeProblem[];
+  /** Tokens the solver had to move to stay readable (a chosen accent too
+   *  light for its marks, status text on a tinted fill), for the UI to say so. */
+  adjusted: string[];
 }
 
 /** Chroma a neutral reaches at full intensity for full-strength roles. Close
@@ -58,17 +61,36 @@ const TINT_STRENGTH: Partial<Record<ThemeRole, number>> = {
   inverse: 0.25,
 };
 
-/** Roles whose lightness the contrast slider stretches around bg1. */
+/** Intensity (0–1) at which an auto accent has fully turned to the base hue. */
+const AUTO_ACCENT_FULL = 0.25;
+
+/** Roles whose lightness the contrast slider stretches around bg1. At
+ *  contrast 0 steps keep 1 − STEP_STRETCH / 2 of their shipped size. */
 const STEP_ROLES = new Set<ThemeRole>(["chrome", "pane", "elevated", "border"]);
+const STEP_STRETCH = 0.6;
 /** Roles the solver may lighten or darken to meet the contract. */
 const SOLVABLE_ROLES = new Set<ThemeRole>(["text", "border", "status", "accent", "inverse"]);
 
-/** Surfaces listed from the ground outward; each must stay a visible step
- *  beyond the one before (palette-tokens.test.ts pins the shipped order). */
+/** Surfaces listed from the ground outward; each must keep at least half of
+ *  its shipped lightness step over the one before (palette-tokens.test.ts
+ *  pins the shipped order). */
 const ORDER: Record<ThemeAppearance, string[][]> = {
-  dark: [["bg1-raised", "bg3", "bg3-hover"], ["bg2", "bg2-hover", "selected-bg"]],
-  light: [["bg2", "bg2-hover", "selected-bg"]],
+  dark: [
+    ["bg1-raised", "bg3", "bg3-hover"],
+    ["bg2", "bg2-hover", "selected-bg"],
+    ["bg1", "bg1-hover"],
+    ["nav-bg", "nav-bg-hover"],
+  ],
+  light: [
+    ["bg1", "bg1-raised", "bg2", "bg2-hover", "selected-bg"],
+    ["bg1", "bg1-hover"],
+    ["nav-bg", "nav-bg-hover"],
+  ],
 };
+
+/** OKLab lightness Light surfaces give up at full tint so a tint can show on
+ *  white at all; one offset per strength keeps their steps intact. */
+const LIGHT_TINT_DROP = 0.015;
 
 interface Work {
   rgb: Rgb;
@@ -99,18 +121,17 @@ function withL(rgb: Rgb, l: number): Rgb {
   return oklchToRgb({ ...lch, l });
 }
 
-/** Lean toward `hue` at `strength` × MAX_TINT_CHROMA. White and near-white
- *  give up a little lightness so the tint can show at all. */
-function tint(rgb: Rgb, hue: number, strength: number): Rgb {
+/** Lean toward `hue` at `strength` × MAX_TINT_CHROMA. Light surfaces near
+ *  white also drop a strength-scaled lightness so the tint can show; gamut
+ *  mapping clips whatever chroma still does not fit. */
+function tint(rgb: Rgb, hue: number, strength: number, appearance: ThemeAppearance): Rgb {
   const [l, a, b] = rgbToOklab(rgb);
   const rad = (hue * Math.PI) / 180;
   const ta = MAX_TINT_CHROMA * Math.cos(rad);
   const tb = MAX_TINT_CHROMA * Math.sin(rad);
   const na = a + strength * (ta - a);
   const nb = b + strength * (tb - b);
-  const fits = (light: number) => oklabToRgbUnclamped(light, na, nb).every((c) => c >= -1e-6 && c <= 1 + 1e-6);
-  let light = l;
-  for (let step = 0; step < 3 && light > 0.9 && !fits(light); step += 1) light -= 0.005;
+  const light = appearance === "light" && l > 0.9 ? l - LIGHT_TINT_DROP * strength : l;
   const c = Math.hypot(na, nb);
   let h = (Math.atan2(nb, na) * 180) / Math.PI;
   if (h < 0) h += 360;
@@ -127,7 +148,7 @@ export function generateTheme(
   appearance: ThemeAppearance,
   palette: Palette = appPalettes()[appearance],
 ): GeneratedTheme {
-  if (isDefaultPalette(input)) return { vars: {}, problems: [] };
+  if (isDefaultPalette(input)) return { vars: {}, problems: [], adjusted: [] };
 
   const work = new Map<string, Work>();
   for (const [name, entry] of palette) {
@@ -150,19 +171,22 @@ export function generateTheme(
   if (intensity > 0) {
     for (const entry of work.values()) {
       const strength = TINT_STRENGTH[entry.role];
-      if (strength) entry.rgb = tint(entry.rgb, input.base.hue, intensity * strength);
+      if (strength) entry.rgb = tint(entry.rgb, input.base.hue, intensity * strength, appearance);
     }
   }
 
-  // 2. Accent: a chosen colour, or the base hue once there is a tint. Every
-  //    accent token turns by the same angle, so their lightness ladder holds.
+  // 2. Accent: a chosen colour, or the base hue as the tint grows (fully
+  //    turned from AUTO_ACCENT_FULL intensity, easing in, so a faint tint never swings
+  //    the accent). Every accent token turns by the same angle, the short
+  //    way round, so their lightness ladder holds.
   const accentName = literalName(palette, "accent");
   const accent = work.get(accentName);
   const explicit = input.accent === "auto" ? null : hexToRgb(input.accent);
   if (accent && (explicit || intensity > 0)) {
     const from = rgbToOklch(accent.rgb).h;
     const to = explicit ? rgbToOklch(explicit).h : input.base.hue;
-    const turn = to - from;
+    const shortest = ((to - from + 540) % 360) - 180;
+    const turn = explicit ? shortest : shortest * Math.min(1, intensity / AUTO_ACCENT_FULL) ** 2;
     for (const entry of work.values()) {
       if (entry.role !== "accent") continue;
       const lch = rgbToOklch(entry.rgb);
@@ -182,7 +206,7 @@ export function generateTheme(
     for (const [name, entry] of work) {
       if (STEP_ROLES.has(entry.role) && name !== literalName(palette, "bg1")) {
         const l = rgbToOklab(entry.rgb)[0];
-        entry.rgb = withL(entry.rgb, groundL + (l - groundL) * (1 + delta * 0.8));
+        entry.rgb = withL(entry.rgb, groundL + (l - groundL) * (1 + delta * STEP_STRETCH));
       } else if (entry.role === "text" && delta > 0) {
         const l = rgbToOklab(entry.rgb)[0];
         entry.rgb = withL(entry.rgb, l + (lighterText ? 1 : -1) * delta * 0.16);
@@ -190,21 +214,26 @@ export function generateTheme(
     }
   }
 
-  // Keep the surface order the palette relies on (hover between rest and
-  // selected, menus above raised cards): small steps can collide after a
-  // tint or a lower contrast, so push each later step one 8-bit level out.
+  // Keep the surface order the palette relies on (rest → hover → selected,
+  // raised → menus): steps can shrink or collide after a tint or a lower
+  // contrast, so each later step keeps at least half its shipped L step.
+  const outward = appearance === "dark" ? 1 : -1;
+  const shippedL = (name: string) => {
+    const entry = palette.get(literalName(palette, name));
+    return entry && "rgb" in entry ? rgbToOklab(entry.rgb)[0] : undefined;
+  };
   for (const chain of ORDER[appearance]) {
     for (let i = 1; i < chain.length; i += 1) {
-      const prev = rgbOf(chain[i - 1]);
+      const prev = resolve(chain[i - 1]);
       const name = literalName(palette, chain[i]);
       const entry = work.get(name);
-      if (!prev || !entry) continue;
-      const outward = appearance === "dark" ? 1 : -1;
-      const beyond = (rgb: Rgb) => outward * (relativeLuminance(quantize(rgb)) - relativeLuminance(prev)) > 0;
-      let l = rgbToOklab(entry.rgb)[0];
-      for (let step = 0; step < 40 && !beyond(entry.rgb); step += 1) {
-        l += outward * 0.002;
-        entry.rgb = withL(entry.rgb, l);
+      const before = shippedL(chain[i - 1]);
+      const after = shippedL(chain[i]);
+      if (!prev || !entry || before === undefined || after === undefined || name === literalName(palette, chain[i - 1])) continue;
+      const minStep = Math.max(0.004, (outward * (after - before)) / 2);
+      const prevL = rgbToOklab(prev.rgb)[0];
+      if (outward * (rgbToOklab(entry.rgb)[0] - prevL) < minStep) {
+        entry.rgb = withL(entry.rgb, prevL + outward * minStep);
       }
     }
   }
@@ -231,27 +260,40 @@ export function generateTheme(
       const bg = rgbOf(surface);
       return !bg || contrastRatio(quantize(rgb), bg) >= min;
     });
-  for (const [name, list] of needs) {
-    const entry = work.get(name)!;
-    if (meets(entry.rgb, list)) continue;
-    const surfaces = list.map(({ surface }) => rgbOf(surface)).filter((rgb): rgb is Rgb => !!rgb);
-    const meanSurface = surfaces.reduce((sum, rgb) => sum + relativeLuminance(rgb), 0) / Math.max(1, surfaces.length);
-    const up = relativeLuminance(entry.rgb) >= meanSurface;
-    const start = rgbToOklab(entry.rgb)[0];
-    // Away from the surfaces first; if even the extreme cannot meet the
-    // pairing (white marks on a light chosen accent), flip to the other side.
-    for (const end of up ? [1, 0] : [0, 1]) {
-      if (!meets(withL(entry.rgb, end), list)) continue;
-      let lo = 0;
-      let hi = 1;
-      for (let i = 0; i < 20; i += 1) {
-        const mid = (lo + hi) / 2;
-        if (meets(withL(entry.rgb, start + (end - start) * mid), list)) hi = mid;
-        else lo = mid;
+  const adjusted = new Set<string>();
+  // A fix for one token can change a surface another pairing reads (accent is
+  // both a mark colour and a fill), so solve until nothing moves.
+  for (let pass = 0; pass < 3; pass += 1) {
+    let moved = false;
+    for (const [name, list] of needs) {
+      const entry = work.get(name)!;
+      if (meets(entry.rgb, list)) continue;
+      const surfaces = list.map(({ surface }) => rgbOf(surface)).filter((rgb): rgb is Rgb => !!rgb);
+      const meanSurface = surfaces.reduce((sum, rgb) => sum + relativeLuminance(rgb), 0) / Math.max(1, surfaces.length);
+      const up = relativeLuminance(entry.rgb) >= meanSurface;
+      const start = rgbToOklab(entry.rgb)[0];
+      // Away from the surfaces by the smallest amount. If even the extreme
+      // cannot meet the pairing (white marks on a light chosen accent), flip
+      // to a decisive near-black or near-white instead of a muddy middle.
+      if (meets(withL(entry.rgb, up ? 1 : 0), list)) {
+        const end = up ? 1 : 0;
+        let lo = 0;
+        let hi = 1;
+        for (let i = 0; i < 20; i += 1) {
+          const mid = (lo + hi) / 2;
+          if (meets(withL(entry.rgb, start + (end - start) * mid), list)) hi = mid;
+          else lo = mid;
+        }
+        entry.rgb = withL(entry.rgb, start + (end - start) * hi);
+      } else {
+        const flip = [up ? 0.2 : 0.96, up ? 0 : 1].map((l) => withL(entry.rgb, l)).find((rgb) => meets(rgb, list));
+        if (!flip) continue;
+        entry.rgb = flip;
       }
-      entry.rgb = withL(entry.rgb, start + (end - start) * hi);
-      break;
+      adjusted.add(name);
+      moved = true;
     }
+    if (!moved) break;
   }
 
   // Ladders: walk up from the quietest tier and push each louder tier away
@@ -278,6 +320,7 @@ export function generateTheme(
         else lo = mid;
       }
       upper.rgb = withL(upper.rgb, start + (end - start) * hi);
+      adjusted.add(name);
     }
   }
 
@@ -318,5 +361,6 @@ export function generateTheme(
     if (original && "rgb" in original && sameRgb8(original.rgb, entry.rgb)) continue;
     vars[`--${name}`] = hslCss(quantize(entry.rgb), entry.alpha);
   }
-  return { vars, problems };
+  if (explicit && accent && !sameRgb8(accent.rgb, explicit)) adjusted.add(accentName);
+  return { vars, problems, adjusted: [...adjusted].sort() };
 }

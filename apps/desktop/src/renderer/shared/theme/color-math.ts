@@ -76,7 +76,7 @@ const EPSILON = 1e-6;
 const inGamut = (rgb: Rgb) => rgb.every((c) => c >= -EPSILON && c <= 1 + EPSILON);
 
 /** OKLCH to sRGB, keeping lightness and hue and lowering chroma until the
- *  colour fits sRGB (the CSS Color 4 approach without the deltaE shortcut). */
+ *  colour fits sRGB (a plain chroma clip by bisection). */
 export function oklchToRgb({ l, c, h }: Oklch): Rgb {
   const light = Math.min(1, Math.max(0, l));
   const rad = (h * Math.PI) / 180;

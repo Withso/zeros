@@ -559,6 +559,8 @@
   --border2: hsl(0 0% 18%); /* #2E2E2E — sidebar / bg2 / floating panels */
   --border3: hsl(0 0% 26.667%); /* #444444 — secondary btn / dropdown / input */
   --border4: hsl(0 0% 34.118%); /* #575757 — highlighted state of border3 */
+  --composer-border: hsl(0 0% 19.608%); /* #323232 — the composer family's edge (composer, Create, the edit composer, dock cards and docked pickers): a step past border2 in Dark */
+  --sidebar-idle-dot: hsl(0 0% 20%); /* #333333 — faint lead dot of an idle child or repository-grouped sidebar row: marks nothing to report and must not read as a status; decorative, so no contrast floor */
   /* @generated tokens:base-border1:end */
 
   /* ── SCROLLBARS ── one thumb for every scroller: 4px at rest inside its
@@ -838,6 +840,8 @@
   /* ── BORDERS ── */
   /* @generated tokens:light-border1:start */
   --border1: hsl(34.29 14.894% 90.784%); /* #EBE8E4 — default for bg1 surfaces */
+  --composer-border: var(--border2); /* #E4E0DC — the composer family's edge; Light keeps border2 */
+  --sidebar-idle-dot: hsl(0 0% 83.137%); /* #D4D4D4 — faint lead dot of an idle child or repository-grouped sidebar row: marks nothing to report and must not read as a status; decorative, so no contrast floor */
   --border2: hsl(30 12.903% 87.843%); /* #E4E0DC — sidebar / bg2 / floating panels */
   /* @generated tokens:light-border1:end */
   /* Subtle rest/hover outlines on control surfaces, below WCAG 1.4.11's

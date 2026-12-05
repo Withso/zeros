@@ -100,6 +100,7 @@ describe("theme generator", () => {
         expect(generateTheme({ base: { hue, intensity: 0 }, accent: "auto", contrast: 0.5 }, mode)).toEqual({
           vars: {},
           problems: [],
+          adjusted: [],
         });
       }
     }
@@ -118,7 +119,11 @@ describe("theme generator", () => {
     }
   });
 
-  it("uses a chosen accent exactly", () => {
+  it("uses a chosen accent exactly where it is readable, and says when it had to move it", () => {
+    // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
+    const light = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#ffb224", contrast: 0.5 }, "light");
+    expect(light.adjusted).toContain("accent");
+    expect(light.problems).toEqual([]);
     // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#30a46c", contrast: 0.5 }, "dark");
     // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
@@ -158,6 +163,15 @@ describe("theme generator", () => {
       }
       if (!(lum(light, "bg2") > lum(light, "bg2-hover") && lum(light, "bg2-hover") > lum(light, "selected-bg"))) {
         failures.push(`${label}: light hover must sit between bg2 and selected-bg`);
+      }
+      if (!(lum(light, "bg1") > lum(light, "bg1-raised") && lum(light, "bg1-raised") > lum(light, "bg2"))) {
+        failures.push(`${label}: light raised must sit between bg1 and bg2`);
+      }
+      for (const [map, mode] of [[dark, "dark"], [light, "light"]] as const) {
+        for (const [rest, hover] of [["bg1", "bg1-hover"], ["nav-bg", "nav-bg-hover"]]) {
+          const outward = mode === "dark" ? 1 : -1;
+          if (!(outward * (lum(map, hover) - lum(map, rest)) > 0)) failures.push(`${label}: ${mode} ${hover} must step beyond ${rest}`);
+        }
       }
     }
     expect(failures.slice(0, 20)).toEqual([]);
@@ -201,5 +215,69 @@ describe("theme data", () => {
     for (const input of [null, 7, "x", [], { base: "x", fonts: 3, backdrop: { glass: null } }]) {
       expect(() => parseTheme(input)).not.toThrow();
     }
+  });
+});
+
+const ROLES = new Map(
+  (["dark", "light"] as const).flatMap((mode) => [...appPalettes()[mode]].map(([name, entry]) => [`${mode}:${name}`, entry] as const)),
+);
+
+describe("theme generator guarantees across the sweep", () => {
+  it("writes only literal tokens, never moves content or fixed colours, and keeps status hues", () => {
+    const failures: string[] = [];
+    for (const mode of MODES) {
+      for (const input of SWEEP) {
+        for (const [name, value] of Object.entries(generateTheme(input, mode).vars)) {
+          const entry = ROLES.get(`${mode}:${name.slice(2)}`);
+          if (!entry) failures.push(`${mode} ${name} is not a colour token`);
+          else if (!("rgb" in entry)) failures.push(`${mode} ${name} is an alias`);
+          else if (entry.role === "content" || entry.role === "fixed") failures.push(`${mode} ${name} (${entry.role}) moved`);
+          else if (entry.role === "status" && rgbToOklch(entry.rgb).c > 0.03) {
+            const [h, sat, l] = value.match(/[\d.]+/g)!.map(Number);
+            const turned = Math.abs(((rgbToOklch(hslToRgb(h, sat, l)).h - rgbToOklch(entry.rgb).h + 540) % 360) - 180);
+            if (turned > 6) failures.push(`${mode} ${name} hue turned ${turned.toFixed(1)}°`);
+          }
+        }
+        if (failures.length > 20) break;
+      }
+    }
+    expect(failures.slice(0, 20)).toEqual([]);
+  });
+
+  it("changes nothing visibly between intensity 0 and 1", () => {
+    for (const mode of MODES) {
+      for (let hue = 0; hue < 360; hue += 30) {
+        const { vars } = generateTheme({ base: { hue, intensity: 1 }, accent: "auto", contrast: 0.5 }, mode);
+        const map = themed(mode, vars);
+        for (const name of Object.keys(vars)) {
+          const before = resolveRgb(shipped[mode], name.slice(2));
+          const after = resolveRgb(map, name.slice(2));
+          const levels = Math.max(...before.map((c, i) => Math.abs(c - after[i]) * 255));
+          expect(levels, `${mode} hue ${hue} ${name}`).toBeLessThanOrEqual(3);
+        }
+      }
+    }
+  });
+
+  it("keeps decorative separators and washes at least half as visible as today", () => {
+    const failures: string[] = [];
+    const watched: Array<[string, string]> = [
+      ["border1", "bg1"], ["border2", "bg1"], ["border2", "bg2"], ["bg1-hover", "bg1"],
+      ["scrollbar-thumb", "bg1"], ["nav-bg-hover", "nav-bg"], ["bg1-raised", "bg1"],
+    ];
+    for (const mode of MODES) {
+      for (const input of SWEEP) {
+        const map = themed(mode, generateTheme(input, mode).vars);
+        for (const [fg, bg] of watched) {
+          const today = paletteContrast(resolveRgb(shipped[mode], fg), resolveRgb(shipped[mode], bg));
+          const now = paletteContrast(resolveRgb(map, fg), resolveRgb(map, bg));
+          if (now < 1 + (today - 1) * 0.5) {
+            failures.push(`${mode} hue ${input.base.hue} intensity ${input.base.intensity} contrast ${input.contrast}: ${fg} on ${bg} ${now.toFixed(3)} vs ${today.toFixed(3)}`);
+          }
+        }
+        if (failures.length > 20) break;
+      }
+    }
+    expect(failures.slice(0, 20)).toEqual([]);
   });
 });
