@@ -21,7 +21,7 @@ import {
   type Rgb,
 } from "../color-math";
 import { DEFAULT_CODE_THEME_PALETTES } from "../default-code-theme";
-import { generateTheme, type ThemeColorInput } from "../theme-generator";
+import { generateTheme, tintStrength, type ThemeColorInput } from "../theme-generator";
 import { appPalettes } from "../theme-palette";
 import { DEFAULT_THEME, parseTheme, type ThemeAppearance } from "../theme-schema";
 
@@ -116,6 +116,20 @@ describe("theme generator", () => {
     expect(chroma("accent").h).toBeCloseTo(250, -1);
     for (const name of ["red-text", "green-text", "diff-addition", "scrim", "red-solid-fg", "blue-500"]) {
       expect(vars[`--${name}`], name).toBeUndefined();
+    }
+  });
+
+  it("eases the Light tint so 100 paints what 60 used to, and low settings barely change", () => {
+    expect(tintStrength(1, "light")).toBeCloseTo(0.6, 5);
+    expect(tintStrength(0.2, "light")).toBeGreaterThan(0.18);
+    for (const x of [0, 0.3, 1]) expect(tintStrength(x, "dark")).toBe(x);
+    const navChroma = (intensity: number) =>
+      rgbToOklch(resolveRgb(themed("light", generateTheme({ base: { hue: 220, intensity }, accent: "auto", contrast: 0.5 }, "light").vars), "nav-bg") as Rgb).c;
+    let last = 0;
+    for (const intensity of [10, 30, 50, 70, 90, 100]) {
+      const c = navChroma(intensity);
+      expect(c, String(intensity)).toBeGreaterThan(last);
+      last = c;
     }
   });
 

@@ -72,6 +72,15 @@ const AUTO_ACCENT_FULL = 0.25;
  *  closer; the base tint keeps the exact hue. */
 const OLIVE_BAND = { from: 75, to: 125, amber: 65, green: 140 };
 
+/** Light surfaces show a tint far more than dark ones, so Light eases the
+ *  slider: low settings stay as they are and 100 paints what 60 used to
+ *  (decided with Arun, 2026-12-05). Takes and returns 0–1. */
+const LIGHT_TINT_EASE = 0.4;
+
+export function tintStrength(intensity: number, appearance: ThemeAppearance): number {
+  return appearance === "light" ? intensity - LIGHT_TINT_EASE * intensity * intensity : intensity;
+}
+
 function autoAccentHue(hue: number): number {
   if (hue <= OLIVE_BAND.from || hue >= OLIVE_BAND.to) return hue;
   return hue - OLIVE_BAND.amber <= OLIVE_BAND.green - hue ? OLIVE_BAND.amber : OLIVE_BAND.green;
@@ -185,7 +194,7 @@ export function generateTheme(
   if (intensity > 0) {
     for (const entry of work.values()) {
       const strength = TINT_STRENGTH[entry.role];
-      if (strength) entry.rgb = tint(entry.rgb, input.base.hue, intensity * strength, appearance);
+      if (strength) entry.rgb = tint(entry.rgb, input.base.hue, tintStrength(intensity, appearance) * strength, appearance);
     }
   }
 
