@@ -7,11 +7,12 @@
 // Checking/downloading is main-process-owned and continues with no window.
 // useAnyAgentRunning reads a global zustand store, so no provider is needed:
 //
-//   • A persistent "New update available" toast (See changes · [Restart when
-//     idle] · Restart) only after the platform installer confirms staging.
+//   • A standing prompt (See changes · [Restart when idle] · Restart) only
+//     after the platform installer confirms staging: a row in a shown sidebar
+//     (sidebar-update-row.tsx), else the persistent "New update available" toast.
 //     Deferred restarts wait for agents and Local setup.
 //     The General preference can arm this automatically for staged updates.
-//   • Dismissing (×) suppresses the toast and re-surfaces it after
+//   • Dismissing (× or "Hide for now") suppresses it and re-surfaces it after
 //     RESHOW_INTERVAL_MS. An update installs only from Restart (or the
 //     automatic preference), never on an ordinary quit.
 //   • The macOS "Check for Updates" menu item (menu-check-for-updates event)
