@@ -48,6 +48,7 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
+import { setUpdatePrompt, useUpdatePromptHosted, type UpdatePrompt } from "./update-prompt";
 import { readLocalSetupRunning, useLocalSetupRunning } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
 
@@ -184,9 +185,27 @@ export function UpdateNotifications(): ReactElement | null {
     setSuppressedUntil(Date.now() + RESHOW_INTERVAL_MS);
   }, []);
 
-  // ── Show / update / hide the persistent toast ──
+  // ── Show / update / hide the standing prompt ──
+  // A shown sidebar hosts it as a row; the persistent toast is for screens without one, since it sits over the
+  // composer and the terminal.
+  const hosted = useUpdatePromptHosted();
   useEffect(() => {
     if (!showReadyToast) {
+      dismissUpdateToast();
+      setUpdatePrompt(null);
+      return;
+    }
+    const prompt: UpdatePrompt = {
+      version,
+      activity,
+      restartLabel: setupWaitExpired ? "Restart anyway" : "Restart",
+      onSeeChanges: openChangelog,
+      onRestart: handleRestart,
+      onRestartWhenIdle: activity && (!setupWaitExpired || anyAgentRunning) ? handleRestartWhenIdle : undefined,
+      onDismiss: handleDismiss,
+    };
+    setUpdatePrompt(prompt);
+    if (hosted) {
       dismissUpdateToast();
       return;
     }
@@ -195,15 +214,16 @@ export function UpdateNotifications(): ReactElement | null {
       description: version
         ? `Version ${version} is ready.`
         : "A new version is ready.",
-      onSeeChanges: openChangelog,
-      onRestart: handleRestart,
+      onSeeChanges: prompt.onSeeChanges,
+      onRestart: prompt.onRestart,
       activity,
       restartLabel: setupWaitExpired ? "Restart anyway" : undefined,
-      onRestartWhenIdle: activity && (!setupWaitExpired || anyAgentRunning) ? handleRestartWhenIdle : undefined,
-      onDismiss: handleDismiss,
+      onRestartWhenIdle: prompt.onRestartWhenIdle,
+      onDismiss: prompt.onDismiss,
     });
   }, [
     showReadyToast,
+    hosted,
     version,
     activity,
     anyAgentRunning,
@@ -212,6 +232,7 @@ export function UpdateNotifications(): ReactElement | null {
     handleRestartWhenIdle,
     handleDismiss,
   ]);
+  useEffect(() => () => setUpdatePrompt(null), []);
 
   // ── Surface persistent, actionable update failures (e.g. disk full) ──
   useEffect(() => {
