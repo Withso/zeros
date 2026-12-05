@@ -455,7 +455,7 @@ export class CloudPromptRuntime {
       if (this.stopped || !CONTROL_PLANE_URL || !accountId) return undefined;
       const channel = this.channels.get(promptOwnerKey({ backend: CONTROL_PLANE_URL, accountId, ...target }));
       return channel && this.coordinator.owns(channel) ? this.coordinator.provenQueueRevision(channel) : undefined;
-    }));
+    }, target => chatReceiptsPushed(target)));
     this.cleanups.push(subscribeAccountStream({ state: state => this.accountStreamChanged(state), notice: notice => this.accountStreamNotice(notice) }));
     if (typeof document !== "undefined") {
       const shown = () => this.shown();
