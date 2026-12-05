@@ -36,7 +36,7 @@ export class Agent {
       result?: Record<string, unknown>; billed?: unknown;
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
-      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream";
+      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -64,6 +64,9 @@ export class Agent {
     const rateLimited = () => Object.assign(new Error("Too many requests"), { name: "RateLimitError", status: 429,
       code: "resource_exhausted", isRetryable: true, retryAfterMs: 42_000, rateLimit: { limit: 50, remaining: 0, reset: 1_900_000_000 } });
     if (fixture.rateLimited === "send") throw rateLimited();
+    const servers = Object.keys(this.options.mcpServers ?? {});
+    if (fixture.blockMcp && servers.includes(fixture.blockMcp)) throw Object.assign(new Error("Inline mcpServers were rejected by team MCP policy"), {
+      name: "InlineMcpServersBlockedError", servers: [{ name: fixture.blockMcp, reason: "server_not_allowed", message: "Not allowed" }] });
     let release!: () => void, stopped = false;
     const done = new Promise<void>(resolve => { release = resolve; });
     return { id,
@@ -91,6 +94,7 @@ export class Agent {
             ownLogin: !!process.env.CURSOR_API_KEY && process.env.CURSOR_API_KEY === this.options.apiKey,
             forbidden: ["ZEROS_WORKER_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "NODE_OPTIONS", "GH_TOKEN"].some(key => !!process.env[key]),
           }) } : {}),
+          ...(fixture.mcpNames ? { result: JSON.stringify(servers) } : {}),
           ...(fixture.applicationEnvironment ? { result: JSON.stringify({ application: process.env.APP_SECRET === "synthetic-app-native",
             selected: process.env.CURSOR_API_KEY === this.options.apiKey, worker: "CLOUD_V2_WORKER_TOKEN" in process.env, foreignLogin: "ANTHROPIC_API_KEY" in process.env }) } : {}),
         };

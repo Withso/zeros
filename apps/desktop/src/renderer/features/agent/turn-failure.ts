@@ -1,4 +1,5 @@
 import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -27,7 +28,7 @@ export interface TurnFailure {
 }
 
 /** Cursor notice codes whose card is the neutral (grey) notice. */
-const NEUTRAL_CURSOR_CODES = new Set(["mcp_servers_blocked"]);
+const NEUTRAL_CURSOR_CODES = new Set<string>([CURSOR_MCP_SERVERS_BLOCKED]);
 
 function failureLine(message: string): string {
   return sanitizeProviderDisplayText(message).replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");

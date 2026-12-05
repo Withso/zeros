@@ -29,6 +29,12 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { cursorContextWindow } from "@zeros/protocol/model-context";
+import {
+  CURSOR_MCP_SERVERS_BLOCKED,
+  cursorBlockedMcpMessage,
+  cursorBlockedMcpReason,
+  cursorBlockedMcpServers,
+} from "@zeros/protocol/cursor-mcp-policy";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
 
@@ -1170,6 +1176,9 @@ interface Session {
    *  onMcpElicitation), keyed by server name. The Tools popover offers
    *  Authenticate; opening the link answers "accept" and Cursor retries. */
   mcpSignIns?: Map<string, { url: string; host: string; resolve: (action: CursorMcpElicitationAction) => void }>;
+  /** Inline MCP servers the Cursor team policy rejected in this chat, with
+   *  the reason. Later runs leave them out, so Retry sends without them. */
+  blockedMcpServers?: Map<string, string>;
   settingSources: CursorSettingSources;
   /** The autoReview value currently baked into `agent` (set at create/resume).
    *  A mode change flips the DESIRED value (autoReviewFor(modeId)); when it
@@ -1298,7 +1307,14 @@ export class CursorSdkAdapter implements AgentAdapter {
       detail:
         "Cursor does not report MCP connection status. Dashboard tools require Cursor-hosted agents.",
       entries: (session.mcpServers ?? this.ctx.mcpServers).map((server) =>
-        session.mcpSignIns?.has(server.name)
+        session.blockedMcpServers?.has(server.name)
+          ? {
+              id: server.name,
+              name: server.name,
+              status: "error",
+              detail: `Your Cursor team blocks this server (${session.blockedMcpServers.get(server.name)}).`,
+            }
+          : session.mcpSignIns?.has(server.name)
           ? {
               id: server.name,
               name: server.name,
@@ -1859,7 +1875,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         cwd: session.cwd,
         settingSources: session.settingSources,
         ...(session.env ? { env: session.env } : {}),
-        mcpServers: this.mcpCatalog(session.mcpServers).servers,
+        mcpServers: this.mcpCatalog(session.mcpServers, session.blockedMcpServers).servers,
       },
       want,
     );
@@ -2633,7 +2649,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     try {
       await Promise.race([this.ensureSessionConfiguration(session), stopped]);
     } catch (err) {
-      if (!preparation.signal.aborted && !session.disposing) throw this.classify(err, "prompt");
+      if (!preparation.signal.aborted && !session.disposing) throw this.classifyPrompt(session, err);
     } finally {
       preparation.signal.removeEventListener("abort", stopPreparing);
       if (session.preparingPrompt === preparation) session.preparingPrompt = undefined;
@@ -2890,7 +2906,7 @@ export class CursorSdkAdapter implements AgentAdapter {
             continue;
           }
         }
-        throw this.classify(err, "prompt");
+        throw this.classifyPrompt(session, err);
       }
       session.activeRun = run;
       translator.bindRunIdentity(session.agent.agentId, run.id);
@@ -3226,7 +3242,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       }
     } catch (error) {
       await run?.cancel().catch(() => {});
-      if (ownsSession() && !session.cancelRequested) throw this.classify(error, "prompt");
+      if (ownsSession() && !session.cancelRequested) throw this.classifyPrompt(session, error);
     } finally {
       try { await compaction.flush(); }
       finally {
@@ -3331,7 +3347,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (session.disposing || this.sessions.get(session.zerosSessionId) !== session) return;
       const want = autoReviewFor(session.modeId);
-      const catalog = this.mcpCatalog(session.mcpServers);
+      const catalog = this.mcpCatalog(session.mcpServers, session.blockedMcpServers);
       const catalogChanged = catalog.key !== session.appliedMcpCatalog;
       const credentialChanged = session.apiKey !== session.appliedApiKey;
       if (!catalogChanged && !credentialChanged && want === session.appliedAutoReview) return;
@@ -3374,7 +3390,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         // a replaced credential must instead fail before submitting the
         // prompt: the old handle would keep running under the previous key.
         if (catalogChanged || credentialChanged || session.apiKey !== session.appliedApiKey ||
-            this.mcpCatalog(session.mcpServers).key !== session.appliedMcpCatalog) throw err;
+            this.mcpCatalog(session.mcpServers, session.blockedMcpServers).key !== session.appliedMcpCatalog) throw err;
         this.ctx.emit.onAgentStderr(AGENT_ID,
           `[cursor-sdk] Auto-review rebuild (autoReview=${want}) failed; keeping current agent: ${err instanceof Error ? err.message : String(err)}`);
         return;
@@ -3384,7 +3400,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       // Re-read after the await: a second publication cannot be acknowledged by
       // a handle created with the first revision. Bound pathological churn.
     }
-    if (this.mcpCatalog(session.mcpServers).key !== session.appliedMcpCatalog ||
+    if (this.mcpCatalog(session.mcpServers, session.blockedMcpServers).key !== session.appliedMcpCatalog ||
         session.apiKey !== session.appliedApiKey ||
         autoReviewFor(session.modeId) !== session.appliedAutoReview) {
       throw new Error("Cursor MCP configuration kept changing. Please retry the message.");
@@ -3564,15 +3580,20 @@ export class CursorSdkAdapter implements AgentAdapter {
   /** Only an engine-owned, exact-endpoint revision may partition the SDK
    * cache. This header contains no credentials and is neither persisted nor
    * forwarded to backend MCP servers. Preserve the user's registry verbatim. */
-  private mcpCatalog(override?: McpServerRegistration[]): { key: string; servers: McpServerRegistration[] } {
+  private mcpCatalog(
+    override?: McpServerRegistration[],
+    blocked?: ReadonlyMap<string, string>,
+  ): { key: string; servers: McpServerRegistration[] } {
     const revisions: Array<[string, string, string]> = [];
-    const servers = (override ?? this.ctx.mcpServers).map((server) => {
+    const servers = (override ?? this.ctx.mcpServers).filter((server) => !blocked?.has(server.name)).map((server) => {
       const revision = this.ctx.mcpCatalogRevision?.(server);
       if (server.transport === "stdio" || revision === undefined) return server;
       revisions.push([server.name, server.url, revision]);
       return { ...server, headers: { ...server.headers, "X-Zeros-Mcp-Catalog": revision } };
     });
-    return { key: JSON.stringify(revisions), servers };
+    // Leaving a blocked server out changes the native configuration too.
+    const omitted = blocked?.size ? [...blocked.keys()].sort() : [];
+    return { key: JSON.stringify(omitted.length ? [revisions, omitted] : revisions), servers };
   }
 
   /** Render the MCP registry into @cursor/sdk's shape. `override` is the
@@ -3610,6 +3631,17 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (err instanceof AgentFailureError) return err;
     return classifyCursorSdkError(err, stage);
   }
+
+  /** A prompt failure; a team-blocked MCP server is remembered so the next
+   *  run (Retry) leaves it out and Tools names it. */
+  private classifyPrompt(session: Session, err: unknown): AgentFailureError {
+    const blocked = cursorBlockedMcpServers(err);
+    if (blocked) {
+      const known = (session.blockedMcpServers ??= new Map());
+      for (const server of blocked) known.set(server.name, cursorBlockedMcpReason(server));
+    }
+    return this.classify(err, "prompt");
+  }
 }
 
 /** Preserve host-specific recovery, then map the normalized native category
@@ -3619,6 +3651,16 @@ export function classifyCursorSdkError(
   stage: "newSession" | "loadSession" | "prompt",
 ): AgentFailureError {
   if (err instanceof AgentFailureError) return err;
+  const blocked = cursorBlockedMcpServers(err);
+  if (blocked) {
+    return new AgentFailureError({
+      kind: "protocol-error",
+      providerCode: CURSOR_MCP_SERVERS_BLOCKED,
+      message: cursorBlockedMcpMessage(blocked, stage === "prompt"),
+      stage,
+      agentId: AGENT_ID,
+    });
+  }
   const native = normalizeProviderError("cursor", err);
   const message = native.message;
   // 0. An UNEXPECTED Cursor host death (tagged by host-client.onExit). The

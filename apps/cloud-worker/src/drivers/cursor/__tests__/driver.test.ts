@@ -182,3 +182,18 @@ it("publishes the context gauge reading from the native model call", async () =>
   ] }));
   expect(events.map(event => event.update)).toContainEqual({ sessionUpdate: "usage_update", size: 256_000, used: 64_000 });
 });
+
+it("names a team-blocked MCP server and reopens without it for the Retry", async () => {
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: directory } }); drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  const server = (name: string) => ({ type: "http" as const, url: `https://${name}.example/mcp`, headers: {} });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", mcpServers: { linear: server("linear"), docs: server("docs") } });
+  const failure = await driver.prompt(prompt({ blockMcp: "linear" })).catch((error: Error) => error) as Error & { providerCode?: string };
+  expect(failure).toMatchObject({ providerCode: "mcp_servers_blocked",
+    message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." });
+  const { providerFailure } = await import("../../../provider-failure");
+  expect(providerFailure("cursor", failure, "prompt")).toMatchObject({ kind: "protocol-error", providerCode: "mcp_servers_blocked", message: failure.message });
+  await driver.prompt(prompt({ blockMcp: "linear", mcpNames: true }));
+  expect(JSON.parse(output)).toEqual(["docs"]);
+});

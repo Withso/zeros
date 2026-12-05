@@ -1,3 +1,4 @@
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
@@ -5385,7 +5386,8 @@ export class ZerosEngine {
                   recoverable: false,
                   message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
                   rawMessage,
-                  ...(startupCode ? { code: startupCode } : {}),
+                  ...(startupCode ? { code: startupCode }
+                    : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED ? { code: failure.providerCode } : {}),
                   turnFailure: {
                     turnId: activePrompt.turnId,
                     kind: failure?.kind ?? "protocol-error",

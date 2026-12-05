@@ -339,3 +339,14 @@ describe("Cursor rate-limit card", () => {
     expect(resetTimeLabel(new Date(2026, 0, 2, 0, 30).getTime(), now)).toMatch(/2026/);
   });
 });
+
+it("shows a team-blocked MCP failure on the grey notice with Retry", () => {
+  const failure = turnFailureForCard({ events: [{ ...notice, code: "mcp_servers_blocked",
+    message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." }],
+    turnId: "u1", provider: "cursor" })!;
+  expect(failure.tone).toBe("neutral");
+  const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }));
+  expect(html).toContain("bg-bg2");
+  expect(html).toContain("linear");
+  expect(html).toContain(">Retry");
+});

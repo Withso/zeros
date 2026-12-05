@@ -4,8 +4,10 @@ import { fileURLToPath } from "node:url";
 import type { SDKUserMessage } from "@cursor/sdk";
 import type { ContentBlock, PromptResponse, SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
 import { cursorContextWindow } from "@zeros/protocol/model-context";
+import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpServers } from "@zeros/protocol/cursor-mcp-policy";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import type { DriverMcpServers } from "../../mcp/gateway";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
@@ -46,6 +48,7 @@ export class CursorDriver implements Driver {
   private nativeSessionId?: string;
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
+  private readonly blockedMcp = new Set<string>();
   private effort?: string;
   private fast = false;
   private process?: CursorProcess;
@@ -181,7 +184,7 @@ export class CursorDriver implements Driver {
       try {
         const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
           cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast,
-          ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}) });
+          ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId)) throw new Error("Cursor returned a different or closed native session.");
         this.nativeSessionId = result.nativeSessionId;
@@ -299,6 +302,13 @@ export class CursorDriver implements Driver {
   private ready(): void { if (!this.input || this.disposed) throw new Error("Cursor driver is not ready."); }
   private error(error: unknown, terminalStatus = false): Error {
     if (error instanceof Error && "rawMessage" in error) return error;
+    const blocked = cursorBlockedMcpServers(error);
+    if (blocked) {
+      // The next host leaves these out, so Retry sends without them.
+      for (const server of blocked) this.blockedMcp.add(server.name);
+      return Object.assign(new Error(cursorBlockedMcpMessage(blocked, true)), {
+        providerCode: CURSOR_MCP_SERVERS_BLOCKED, rawMessage: this.redact(normalizeProviderError("cursor", error).message) });
+    }
     const native = normalizeProviderError("cursor", error);
     const detail = this.redact(native.message);
     if (terminalStatus) {
@@ -306,6 +316,13 @@ export class CursorDriver implements Driver {
         sanitizeProviderDisplayText(detail) || "Cursor stopped without reporting an error."), { rawMessage: detail });
     }
     return retainProviderFailure("cursor", error, detail);
+  }
+  /** The session's servers, less any a Cursor team policy rejected. */
+  private mcpServers(): DriverMcpServers | undefined {
+    const servers = this.input?.mcpServers;
+    if (!servers || !this.blockedMcp.size) return servers;
+    const kept = Object.fromEntries(Object.entries(servers).filter(([name]) => !this.blockedMcp.has(name)));
+    return Object.keys(kept).length ? kept : undefined;
   }
   private redact(message: string): string { return redactDriverMessage(message, this.input); }
   private emit(event: SessionNotification): void {

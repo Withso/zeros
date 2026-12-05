@@ -3,14 +3,15 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CursorSdkAdapter, type CursorSdkSendOptions } from "../adapter";
 import type { AgentAdapterContext, ContentBlock, SessionNotification } from "../../../types";
 
-const { createSpy, sendSpy, modelsListSpy } = vi.hoisted(() => ({
+const { createSpy, resumeSpy, sendSpy, modelsListSpy } = vi.hoisted(() => ({
   createSpy: vi.fn(),
+  resumeSpy: vi.fn(),
   sendSpy: vi.fn(),
   modelsListSpy: vi.fn(),
 }));
 
 vi.mock("@cursor/sdk", () => ({
-  Agent: { create: createSpy, resume: vi.fn(), list: vi.fn() },
+  Agent: { create: createSpy, resume: resumeSpy, list: vi.fn() },
   Cursor: { models: { list: modelsListSpy } },
   JsonlLocalAgentStore: class {
     runs = { get: async () => null };
@@ -61,6 +62,7 @@ beforeAll(() => { process.env.CURSOR_RIPGREP_PATH = "/usr/bin/rg"; });
 beforeEach(() => {
   delete process.env.CURSOR_API_KEY;
   createSpy.mockReset().mockResolvedValue(fakeAgent);
+  resumeSpy.mockReset().mockResolvedValue(fakeAgent);
   sendSpy.mockReset();
   modelsListSpy.mockReset().mockResolvedValue([]);
 });
@@ -163,6 +165,31 @@ describe("Cursor SDK 1.5 callbacks", () => {
     await adapter.cancel({ sessionId });
     await turn;
     await expect(answers[1]).resolves.toEqual({ action: "cancel" });
+    await adapter.dispose();
+  });
+
+  it("names team-blocked MCP servers and leaves them out of the Retry", async () => {
+    const blocked = Object.assign(new Error("Inline mcpServers were rejected by team MCP policy"), {
+      name: "InlineMcpServersBlockedError", servers: [{ name: "linear", reason: "server_not_allowed", message: "Not allowed" }],
+    });
+    const open = openRun();
+    open.finish();
+    sendSpy.mockRejectedValueOnce(blocked).mockResolvedValueOnce(open.run);
+    const adapter = new CursorSdkAdapter(makeCtx([], [
+      { name: "linear", url: "https://linear.example/mcp" }, { name: "docs", url: "https://docs.example/mcp" },
+    ]));
+    const sessionId = await session(adapter);
+    const failure = await adapter.prompt({ sessionId, prompt: TEXT }).catch((error: { failure?: unknown }) => error.failure);
+    expect(failure).toMatchObject({
+      kind: "protocol-error", providerCode: "mcp_servers_blocked",
+      message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations.",
+    });
+    expect((await adapter.capabilityPorts.sessionTools.list({ sessionId })).entries).toContainEqual(expect.objectContaining({
+      id: "linear", status: "error", detail: "Your Cursor team blocks this server (not on your team's allowlist).",
+    }));
+    await adapter.prompt({ sessionId, prompt: TEXT });
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(Object.keys(resumeSpy.mock.calls[0]![1].mcpServers)).toEqual(["docs"]);
     await adapter.dispose();
   });
 });
