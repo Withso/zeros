@@ -36,3 +36,19 @@ export function captureDeferredFocus(target: HTMLElement | null): () => boolean 
     );
   };
 }
+
+/** Run `attempt` now in a focused window; otherwise once when the window next
+ * gains focus. A transfer requested while the app is in the background (a link
+ * or Dock activation brings it forward afterwards) would else be refused by
+ * captureDeferredFocus and never retried. Returns a cancel for the owner. */
+export function whenWindowFocused(target: HTMLElement, attempt: () => void): () => void {
+  const doc = target.ownerDocument;
+  const view = doc.defaultView;
+  if (doc.hasFocus() || !view) {
+    attempt();
+    return () => {};
+  }
+  const onFocus = () => attempt();
+  view.addEventListener("focus", onFocus, { once: true });
+  return () => view.removeEventListener("focus", onFocus);
+}
