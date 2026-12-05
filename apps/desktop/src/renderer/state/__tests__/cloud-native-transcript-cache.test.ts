@@ -153,6 +153,22 @@ describe("cloud native disk and renderer memory tiers", () => {
     expect(f.invoke.mock.calls.find(([call]) => call.op === "refresh")?.[0]).toEqual({ op: "refresh", lease, target, limit: 200 });
   });
 
+  it("reads receipts after a live worker window only while that chat's receipts are not pushed", async () => {
+    const { provideCloudPromptQueueProof } = await import("../../platform/cloud-prompt-queue-proof");
+    for (const pushed of [false, true]) {
+      const stop = provideCloudPromptQueueProof(() => undefined, () => pushed);
+      try {
+        const f = fixture();
+        f.invoke.mockImplementation(async (input: CloudCacheRequest): Promise<unknown> =>
+          input.op === "bind" ? ok({ lease }) : input.op === "refresh" ? ok({ range: page, replaced: false }) : ok(null));
+        f.cache.remember(chatId, folder, { messages: [message], leadingPrompt: null, source: "worker" });
+        await vi.waitFor(() => expect(f.invoke.mock.calls.some(([call]) => call.op === "refresh")).toBe(true));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(f.invoke.mock.calls.some(([call]) => call.op === "refresh-pending")).toBe(!pushed);
+      } finally { stop(); }
+    }
+  });
+
   it("revalidates a worker settlement that arrives during an older cache refresh", async () => {
     const f = fixture();
     let finish!: (value: unknown) => void;

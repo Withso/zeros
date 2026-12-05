@@ -12,6 +12,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg1",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-bg1",
           "utilitySection": "utilities-bg1",
@@ -30,6 +31,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg1-hover",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-bg1-hover",
           "utilitySection": "utilities-bg1",
@@ -47,6 +49,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg1-raised",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-bg1-raised",
           "utilitySection": "utilities-bg1",
@@ -64,6 +67,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg1-raised-hover",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-bg1-raised-hover",
           "utilitySection": "utilities-bg1",
@@ -81,10 +85,26 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg2",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-bg2",
           "utilitySection": "utilities-bg1",
           "utilityOrder": 4
+        }
+      }
+    },
+    "design-canvas-bg": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [36.0, 20.0, 95.098]
+      },
+      "$description": "Design canvas backdrop when a workspace has no authored canvas colour; user content, so a theme tint never reaches it",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--design-canvas-bg",
+          "role": "content",
+          "section": "light-bg1"
         }
       }
     },
@@ -98,6 +118,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg2-hover",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-bg2-hover",
           "utilitySection": "utilities-bg1",
@@ -112,6 +133,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--selected-bg",
+          "role": "pane",
           "section": "light-bg1",
           "utility": "--color-selected-bg",
           "utilitySection": "utilities-bg1",
@@ -126,6 +148,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg3",
+          "role": "elevated",
           "section": "light-bg3",
           "utility": "--color-bg3",
           "utilitySection": "utilities-bg1",
@@ -140,6 +163,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg3-hover",
+          "role": "elevated",
           "section": "light-bg3",
           "utility": "--color-bg3-hover",
           "utilitySection": "utilities-bg1",
@@ -157,6 +181,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg4",
+          "role": "pane",
           "section": "light-bg3",
           "utility": "--color-bg4",
           "utilitySection": "utilities-bg1",
@@ -174,6 +199,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--bg5",
+          "role": "pane",
           "section": "light-bg3",
           "utility": "--color-bg5",
           "utilitySection": "utilities-bg1",
@@ -191,6 +217,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--fg1",
+          "role": "text",
           "section": "light-fg1",
           "utility": "--color-fg1",
           "utilitySection": "utilities-fg1",
@@ -208,6 +235,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--fg2",
+          "role": "text",
           "section": "light-fg2",
           "utility": "--color-fg2",
           "utilitySection": "utilities-fg1",
@@ -225,6 +253,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--fg3",
+          "role": "text",
           "section": "light-fg2",
           "utility": "--color-fg3",
           "utilitySection": "utilities-fg1",
@@ -242,6 +271,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--nav-bg",
+          "role": "chrome",
           "section": "light-nav-bg",
           "utility": "--color-nav-bg",
           "utilitySection": "utilities-nav-bg",
@@ -259,6 +289,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--nav-bg-hover",
+          "role": "chrome",
           "section": "light-nav-bg",
           "utility": "--color-nav-bg-hover",
           "utilitySection": "utilities-nav-bg",
@@ -276,10 +307,38 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--border1",
+          "role": "border",
           "section": "light-border1",
           "utility": "--color-border1",
           "utilitySection": "utilities-border1",
           "utilityOrder": 17
+        }
+      }
+    },
+    "composer-border": {
+      "$type": "color",
+      "$value": "{tokens.border2}",
+      "$description": "the composer family's edge; Light keeps border2",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--composer-border",
+          "role": "border",
+          "section": "light-border1"
+        }
+      }
+    },
+    "sidebar-idle-dot": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [0.0, 0.0, 83.137]
+      },
+      "$description": "faint lead dot of an idle child or repository-grouped sidebar row: marks nothing to report and must not read as a status; decorative, so no contrast floor",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--sidebar-idle-dot",
+          "role": "border",
+          "section": "light-border1"
         }
       }
     },
@@ -293,6 +352,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--border2",
+          "role": "border",
           "section": "light-border1",
           "utility": "--color-border2",
           "utilitySection": "utilities-border1",
@@ -310,6 +370,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--border3",
+          "role": "border",
           "section": "light-border3",
           "utility": "--color-border3",
           "utilitySection": "utilities-border1",
@@ -327,6 +388,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--border4",
+          "role": "border",
           "section": "light-border3",
           "utility": "--color-border4",
           "utilitySection": "utilities-border1",
@@ -344,6 +406,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--scrollbar-thumb",
+          "role": "pane",
           "section": "light-scrollbar-thumb"
         }
       }
@@ -377,6 +440,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--shadow-dropdown",
+          "role": "fixed",
           "section": "light-shadow-dropdown"
         }
       }
@@ -392,6 +456,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--scrim",
+          "role": "fixed",
           "section": "light-scrim",
           "utility": "--color-scrim",
           "utilitySection": "utilities-scrim",
@@ -409,6 +474,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--highlighted-bright",
+          "role": "text",
           "section": "light-highlighted-bright",
           "utility": "--color-highlighted-bright",
           "utilitySection": "utilities-highlighted-bright",
@@ -427,6 +493,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--inverted-bg",
+          "role": "inverse",
           "section": "light-inverted-bg",
           "utility": "--color-inverted-bg",
           "utilitySection": "utilities-inverted-bg",
@@ -444,6 +511,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--inverted-fg",
+          "role": "inverse",
           "section": "light-inverted-bg",
           "utility": "--color-inverted-fg",
           "utilitySection": "utilities-inverted-bg",
@@ -461,6 +529,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--primary-button-hover",
+          "role": "inverse",
           "section": "light-primary-button-hover",
           "utility": "--color-primary-button-hover",
           "utilitySection": "utilities-primary-button-bg",
@@ -478,6 +547,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--red-text",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-red-text",
           "utilitySection": "utilities-red-text",
@@ -495,6 +565,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--red-solid",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-red-solid",
           "utilitySection": "utilities-red-text",
@@ -513,6 +584,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--red-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-red-bg",
           "utilitySection": "utilities-red-text",
@@ -530,6 +602,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--red-on-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-red-on-bg",
           "utilitySection": "utilities-red-text",
@@ -547,6 +620,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--green-text",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-green-text",
           "utilitySection": "utilities-red-text",
@@ -564,6 +638,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--green-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-green-bg",
           "utilitySection": "utilities-red-text",
@@ -581,6 +656,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--green-on-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-green-on-bg",
           "utilitySection": "utilities-red-text",
@@ -598,6 +674,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--yellow-text",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-yellow-text",
           "utilitySection": "utilities-red-text",
@@ -616,6 +693,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--yellow-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-yellow-bg",
           "utilitySection": "utilities-red-text",
@@ -633,6 +711,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--yellow-on-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-yellow-on-bg",
           "utilitySection": "utilities-red-text",
@@ -650,6 +729,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--yellow-wash",
+          "role": "status",
           "section": "light-red-text"
         }
       }
@@ -664,6 +744,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent-text",
+          "role": "accent",
           "section": "light-red-text",
           "utility": "--color-accent-text",
           "utilitySection": "utilities-red-text",
@@ -681,6 +762,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent-bg",
+          "role": "accent",
           "section": "light-red-text",
           "utility": "--color-accent-bg",
           "utilitySection": "utilities-red-text",
@@ -698,6 +780,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent-on-bg",
+          "role": "accent",
           "section": "light-red-text",
           "utility": "--color-accent-on-bg",
           "utilitySection": "utilities-red-text",
@@ -715,6 +798,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent-bg-hover",
+          "role": "accent",
           "section": "light-red-text",
           "utility": "--color-accent-bg-hover",
           "utilitySection": "utilities-local-links",
@@ -729,6 +813,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--green-solid",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-green-solid",
           "utilitySection": "utilities-green-solid",
@@ -743,6 +828,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent-solid",
+          "role": "accent",
           "section": "light-red-text",
           "utility": "--color-accent-solid",
           "utilitySection": "utilities-green-solid",
@@ -757,6 +843,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--neutral-solid",
+          "role": "inverse",
           "section": "light-red-text",
           "utility": "--color-neutral-solid",
           "utilitySection": "utilities-green-solid",
@@ -775,6 +862,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-current",
+          "role": "status",
           "section": "light-red-text"
         }
       }
@@ -790,6 +878,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-current-band",
+          "role": "status",
           "section": "light-red-text"
         }
       }
@@ -805,6 +894,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-incoming",
+          "role": "accent",
           "section": "light-red-text"
         }
       }
@@ -820,6 +910,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-incoming-band",
+          "role": "accent",
           "section": "light-red-text"
         }
       }
@@ -835,6 +926,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-neutral",
+          "role": "text",
           "section": "light-red-text",
           "utility": "--color-conflict-neutral",
           "utilitySection": "utilities-green-solid",
@@ -852,6 +944,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--violet-text",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-violet-text",
           "utilitySection": "utilities-red-text",
@@ -869,6 +962,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--orange-text",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-orange-text",
           "utilitySection": "utilities-red-text",
@@ -886,6 +980,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--violet-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-violet-bg",
           "utilitySection": "utilities-red-text",
@@ -903,6 +998,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--violet-on-bg",
+          "role": "status",
           "section": "light-red-text",
           "utility": "--color-violet-on-bg",
           "utilitySection": "utilities-red-text",
@@ -920,6 +1016,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent",
+          "role": "accent",
           "section": "light-red-text",
           "utility": "--color-accent",
           "utilitySection": "utilities-red-text",
@@ -937,6 +1034,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--diff-addition",
+          "role": "status",
           "section": "light-diff-addition"
         }
       }
@@ -951,6 +1049,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--diff-deletion",
+          "role": "status",
           "section": "light-diff-addition"
         }
       }
@@ -965,6 +1064,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--diff-neutral",
+          "role": "text",
           "section": "light-diff-addition"
         }
       }

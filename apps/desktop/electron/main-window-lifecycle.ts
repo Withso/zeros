@@ -1,0 +1,59 @@
+/** Main-window cause lines for main.log. Only Electron's own event names, reasons and codes are written: never a URL,
+ * title or path, since a failed load may name a workspace file. */
+
+type Listener = (...args: never[]) => void;
+interface WindowContents {
+  isCrashed(): boolean;
+  isDestroyed(): boolean;
+  reload(): void;
+  on(event: string, listener: Listener): unknown;
+}
+interface LifecycleWindow {
+  isDestroyed(): boolean;
+  webContents: WindowContents;
+  on(event: string, listener: Listener): unknown;
+}
+export type MainWindowOrigin = "launch" | "reopen";
+type Log = { info(line: string): void; warn(line: string): void };
+
+let sequence = 0;
+
+/** Attach once per created main window. Each window gets a process-local number so a close and a later reopen can be
+ * told apart in one log. */
+export function logMainWindowLifecycle(win: LifecycleWindow, origin: MainWindowOrigin, log: Log = console): number {
+  const id = ++sequence;
+  const line = (text: string) => `[main-window] #${id} ${text}`;
+  log.info(line(`created (${origin})`));
+  win.on("close", () => log.info(line("close")));
+  win.on("closed", () => log.info(line("closed")));
+  win.on("unresponsive", () => log.warn(line("unresponsive")));
+  win.on("responsive", () => log.info(line("responsive")));
+  const contents = win.webContents;
+  contents.on("render-process-gone", ((_event: unknown, details: { reason?: unknown; exitCode?: unknown }) => {
+    const reason = typeof details?.reason === "string" && /^[a-z-]{1,32}$/.test(details.reason) ? details.reason : "unknown";
+    const exitCode = typeof details?.exitCode === "number" && Number.isSafeInteger(details.exitCode) ? details.exitCode : "unknown";
+    log.warn(line(`render-process-gone reason=${reason} exitCode=${exitCode}`));
+  }) as Listener);
+  contents.on("did-fail-load", ((_event: unknown, errorCode: unknown, errorDescription: unknown, _url: unknown,
+    isMainFrame: unknown) => {
+    // -3 is a navigation superseded by a newer one, not a failure; subframes are workbench browser tabs.
+    if (isMainFrame !== true || errorCode === -3) return;
+    const code = typeof errorCode === "number" && Number.isSafeInteger(errorCode) ? errorCode : "unknown";
+    const description = typeof errorDescription === "string" && /^[A-Z0-9_]{1,64}$/.test(errorDescription) ? errorDescription : "unknown";
+    log.warn(line(`did-fail-load code=${code} description=${description}`));
+  }) as Listener);
+  contents.on("preload-error", () => log.warn(line("preload-error")));
+  contents.on("destroyed", () => log.info(line("webContents destroyed")));
+  return id;
+}
+
+/** A window whose renderer is gone still exists, so a Dock click or link would return it blank. Reload it instead. */
+export function reviveMainWindow<W extends LifecycleWindow>(win: W, log: Log = console): W {
+  if (!win.isDestroyed() && !win.webContents.isDestroyed() && win.webContents.isCrashed()) {
+    log.warn("[main-window] reloading after its renderer was gone");
+    win.webContents.reload();
+  }
+  return win;
+}
+
+export function resetMainWindowLifecycleForTests(): void { sequence = 0; }

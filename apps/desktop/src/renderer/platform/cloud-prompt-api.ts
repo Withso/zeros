@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptReceiptSchema, CloudV2PromptStatusSchema,
+import { CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptReceiptSchema, CloudV2PromptStatusSchema,
   CloudV2PromptStopReplySchema, type CloudV2Prompt, type CloudV2PromptReceipt } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { sharingFor } from "./team-sharing-registry";
@@ -30,7 +30,8 @@ export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
     },
     async list(after: string, includePayload: boolean) {
       const query = new URLSearchParams({ chatId, after: CloudV2PromptCounterSchema.parse(after), includePayload: String(includePayload) });
-      const page = await cloudAccountRequest(`${path}?${query}`, CloudV2PromptPageReplySchema, undefined, { ...sharingFor(target.workspaceId), promptRecovery: true });
+      const page = await cloudAccountRequest(`${path}?${query}`, CloudV2PromptPageReplySchema, undefined, { ...sharingFor(target.workspaceId), promptRecovery: true,
+        clientFeatures: [CLOUD_PROMPT_START_FAILED_FEATURE] });
       for (const row of page.items) check(row.receipt);
       return page;
     },

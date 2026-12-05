@@ -62,7 +62,7 @@ import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
 import { TurnFailureCard } from "./turn-failure-card";
-import { turnFailureForCard, turnFailureRecovered, type TurnFailure } from "./turn-failure";
+import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
 import { useAgentSessions } from "./sessions-hooks";
@@ -165,6 +165,7 @@ export function settledTurnFailurePresentation(
 ): { card: TurnFailure | null; label: string | null } {
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
+  if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
     stage: "prompt",

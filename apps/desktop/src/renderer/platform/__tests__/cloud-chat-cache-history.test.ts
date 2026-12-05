@@ -103,4 +103,15 @@ describe("receipts follow-up with a proven queue revision", () => {
       expect(pending).toEqual([expect.objectContaining({ proven: 7 }), expect.not.objectContaining({ proven: expect.anything() })]);
     } finally { stop(); }
   });
+  it("reads no receipts after a history read while that chat's receipts are pushed: the live queue already carries them", async () => {
+    const { provideCloudPromptQueueProof } = await import("../cloud-prompt-queue-proof");
+    const stop = provideCloudPromptQueueProof(() => undefined, chat => chat.chatId === "chat" && chat.workspaceId === target.workspaceId);
+    try {
+      const { native, invoke } = fixture();
+      await readNativeCloudHistory(native, target, "messages.window", { chatId: "chat", limit: 200 });
+      await readNativeCloudHistory(native, target, "messages.window", { chatId: "other", limit: 200 });
+      const pending = invoke.mock.calls.map(([input]) => input).filter(input => input.op === "refresh-pending");
+      expect(pending).toEqual([expect.objectContaining({ target: expect.objectContaining({ chatId: "other" }) })]);
+    } finally { stop(); }
+  });
 });

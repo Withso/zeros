@@ -1,9 +1,10 @@
 import type { McpToolLike } from "./aggregate";
 
-// Antigravity compiles every JSON Schema `pattern` with Go's RE2 and refuses to
-// build its whole toolbox when one does not compile, so one backend tool can
-// fail every turn. This view only ever widens a pattern or removes it; the
-// owning MCP server still validates the arguments it receives.
+// Antigravity validates every tool schema at the start of every turn and fails
+// the whole turn when one does not load: Go RE2 compiles each `pattern`, every
+// `$ref` must resolve, and Gemini function declarations take only object
+// inputs. This view only widens a schema or leaves a tool out; the owning MCP
+// server still validates the arguments it receives.
 
 const MAX_RE2_REPEAT = 1000;
 const RE2_LETTER_ESCAPES = new Set("dDwWsSbBfnrtvpPx");
@@ -96,7 +97,24 @@ const SCHEMA_LISTS = ["allOf", "anyOf", "oneOf", "prefixItems"];
 const SCHEMA_VALUES = ["items", "additionalItems", "additionalProperties", "unevaluatedItems",
   "unevaluatedProperties", "contains", "propertyNames", "not", "if", "then", "else"];
 
-function re2Schema(schema: unknown): unknown {
+/** Whether a `$ref` resolves to a location inside `root`. */
+function resolves(root: unknown, ref: string): boolean {
+  if (!ref.startsWith("#")) return false;
+  const pointer = ref.slice(1);
+  if (pointer === "") return true;
+  if (!pointer.startsWith("/")) return false;
+  let node = root;
+  for (const raw of pointer.slice(1).split("/")) {
+    let segment: string;
+    try { segment = decodeURIComponent(raw).replaceAll("~1", "/").replaceAll("~0", "~"); } catch { return false; }
+    if (Array.isArray(node) ? !/^(0|[1-9][0-9]*)$/.test(segment) || Number(segment) >= node.length
+      : !isSchema(node) || !Object.hasOwn(node, segment)) return false;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return true;
+}
+
+function re2Schema(schema: unknown, root: unknown): unknown {
   if (!isSchema(schema)) return schema;
   let copy: Schema | undefined;
   const set = (key: string, value: unknown) => {
@@ -105,12 +123,13 @@ function re2Schema(schema: unknown): unknown {
     if (value === undefined) delete copy[key];
     else copy[key] = value;
   };
+  if (typeof schema.$ref === "string" && !resolves(root, schema.$ref)) set("$ref", undefined);
   if (typeof schema.pattern === "string") set("pattern", re2Pattern(schema.pattern));
   if (isSchema(schema.patternProperties)) {
     const entries = Object.entries(schema.patternProperties);
     const kept = entries.flatMap(([key, value]) => {
       const pattern = re2Pattern(key);
-      return pattern === undefined ? [] : [[pattern, re2Schema(value)] as const];
+      return pattern === undefined ? [] : [[pattern, re2Schema(value, root)] as const];
     });
     const changed = kept.length !== entries.length ||
       kept.some(([key, value], index) => key !== entries[index]![0] || value !== entries[index]![1]);
@@ -126,7 +145,7 @@ function re2Schema(schema: unknown): unknown {
     if (!isSchema(map)) continue;
     let next: Schema | undefined;
     for (const [name, value] of Object.entries(map)) {
-      const converted = re2Schema(value);
+      const converted = re2Schema(value, root);
       if (converted !== value) (next ??= { ...map })[name] = converted;
     }
     if (next) set(key, next);
@@ -134,21 +153,29 @@ function re2Schema(schema: unknown): unknown {
   for (const key of [...SCHEMA_LISTS, ...SCHEMA_VALUES]) {
     const value = schema[key];
     if (Array.isArray(value)) {
-      const converted = value.map(re2Schema);
+      const converted = value.map(item => re2Schema(item, root));
       if (converted.some((item, index) => item !== value[index])) set(key, converted);
     } else if (value !== undefined && (copy === undefined || key in copy)) {
-      set(key, re2Schema(value));
+      set(key, re2Schema(value, root));
     }
   }
   return copy ?? schema;
 }
 
-/** The tool list for clients that compile schema regexes with RE2. */
-export function re2CompatibleTools(tools: readonly McpToolLike[]): McpToolLike[] {
-  return tools.map(tool => {
-    const inputSchema = re2Schema(tool.inputSchema);
-    const outputSchema = re2Schema(tool.outputSchema);
-    if (inputSchema === tool.inputSchema && outputSchema === tool.outputSchema) return tool;
-    return { ...tool, inputSchema, ...(outputSchema === undefined ? {} : { outputSchema }) };
+/** The tool list for Antigravity's schema loader. A tool whose input is not an
+ *  object cannot be declared to Gemini; it is left out and reported. */
+export function re2CompatibleTools(tools: readonly McpToolLike[], onOmit?: (name: string) => void): McpToolLike[] {
+  return tools.flatMap(tool => {
+    const declared = tool.inputSchema;
+    const input = declared === undefined ? { type: "object" }
+      : isSchema(declared) && declared.type === undefined ? { ...declared, type: "object" } : declared;
+    if (!isSchema(input) || input.type !== "object") {
+      onOmit?.(tool.name);
+      return [];
+    }
+    const inputSchema = re2Schema(input, input);
+    const outputSchema = re2Schema(tool.outputSchema, tool.outputSchema);
+    if (inputSchema === declared && outputSchema === tool.outputSchema) return [tool];
+    return [{ ...tool, inputSchema, ...(outputSchema === undefined ? {} : { outputSchema }) }];
   });
 }

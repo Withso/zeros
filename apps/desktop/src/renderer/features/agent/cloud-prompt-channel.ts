@@ -29,6 +29,8 @@ export interface PromptJournalEntry {
    * whose (absent from an older control plane: the sender's own); workspace_creator_required means there is no Creator. */
   refusal?: { code: "agent_login_required"; agent: "claude" | "codex" | "cursor"; loginRequiredFrom?: "self" | "creator" } | { code: "workspace_creator_required" };
   cancelRequested?: boolean;
+  /** Cancelled because the workspace failed to start, not by a Stop. */
+  startFailed?: true;
   /** Client-only feedback; never used to admit, retry or retire delivery. */
   presentation?: CloudTurnPresentation;
   updatedAt: number;
@@ -312,9 +314,14 @@ export class CloudPromptChannel {
           // consume the private quota before a newer pending receipt is read.
           if (!previous && row.state === "completed") continue;
           const payload = previous?.payload ?? row.payload; if (!payload) continue;
+          // A pushed receipt carries no cause, so a read may still name the cause of a cancellation it already applied.
+          if (previous && row.startFailed && previous.state === "cancelled" && !previous.startFailed) {
+            entries[index] = { ...previous, startFailed: true, updatedAt: Date.now() }; continue;
+          }
           if (!promptStatusAdvances(previous, row.state, row.cancelRequested)) continue;
           const next: PromptJournalEntry = { ...previous, payload, order: previous?.order ?? nextOrder++, phase: "saved", receipt: row.receipt,
-            state: row.state, cancelRequested: row.cancelRequested, failure: undefined, updatedAt: Date.now() };
+            state: row.state, cancelRequested: row.cancelRequested, ...(row.startFailed ? { startFailed: true as const } : {}),
+            failure: undefined, updatedAt: Date.now() };
           if (index < 0) entries.push(next); else entries[index] = next;
         }
         return { ...record, epoch: page.epoch, cursor, entries, nextOrder };

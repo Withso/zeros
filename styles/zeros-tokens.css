@@ -513,6 +513,7 @@
   --bg1-raised: hsl(0 0% 10.196%); /* #1A1A1A — one raised step between bg1 and bg2: composer, cards, settings groups, review threads, docked surfaces */
   --bg1-raised-hover: hsl(0 0% 14.118%); /* #242424 — hover on bg1-raised rows and controls */
   --bg2: hsl(0 0% 13%); /* #212121 — composer surface */
+  --design-canvas-bg: hsl(0 0% 13%); /* #212121 — Design canvas backdrop when a workspace has no authored canvas colour; user content, so a theme tint never reaches it */
   --bg2-hover: hsl(0 0% 16.471%); /* #2A2A2A — hover on bg2; clears a visible step on bg2 and stays below selected-bg */
   --selected-bg: hsl(0 0% 16.86%); /* #2B2B2B — selected, pressed and active fill, one step above hover; never an edge */
   /* @generated tokens:base-pane-bg:end */
@@ -558,6 +559,8 @@
   --border2: hsl(0 0% 18%); /* #2E2E2E — sidebar / bg2 / floating panels */
   --border3: hsl(0 0% 26.667%); /* #444444 — secondary btn / dropdown / input */
   --border4: hsl(0 0% 34.118%); /* #575757 — highlighted state of border3 */
+  --composer-border: hsl(0 0% 19.608%); /* #323232 — the composer family's edge (composer, Create, the edit composer, dock cards and docked pickers): a step past border2 in Dark */
+  --sidebar-idle-dot: hsl(0 0% 20%); /* #333333 — faint lead dot of an idle child or repository-grouped sidebar row: marks nothing to report and must not read as a status; decorative, so no contrast floor */
   /* @generated tokens:base-border1:end */
 
   /* ── SCROLLBARS ── one thumb for every scroller: 4px at rest inside its
@@ -803,6 +806,7 @@
   --bg1-raised: hsl(40 23.077% 97.451%); /* #FAF9F7 — one raised step between bg1 and bg2: composer, cards, settings groups, review threads, docked surfaces */
   --bg1-raised-hover: hsl(36 13.514% 92.745%); /* #EFEDEA — hover on bg1-raised rows and controls */
   --bg2: hsl(36 20% 95.098%); /* #F5F3F0 — composer surface */
+  --design-canvas-bg: hsl(36 20% 95.098%); /* #F5F3F0 — Design canvas backdrop when a workspace has no authored canvas colour; user content, so a theme tint never reaches it */
   --bg2-hover: hsl(30 13.043% 90.98%); /* #EBE8E5 — hover on bg2; clears a visible step on bg2 and stays below selected-bg */
   --selected-bg: var(--bg5); /* #E2E0DD — selected, pressed and active fill; at hover level in Light so status text keeps AA; never an edge */
   /* @generated tokens:light-bg1:end */
@@ -836,6 +840,8 @@
   /* ── BORDERS ── */
   /* @generated tokens:light-border1:start */
   --border1: hsl(34.29 14.894% 90.784%); /* #EBE8E4 — default for bg1 surfaces */
+  --composer-border: var(--border2); /* #E4E0DC — the composer family's edge; Light keeps border2 */
+  --sidebar-idle-dot: hsl(0 0% 83.137%); /* #D4D4D4 — faint lead dot of an idle child or repository-grouped sidebar row: marks nothing to report and must not read as a status; decorative, so no contrast floor */
   --border2: hsl(30 12.903% 87.843%); /* #E4E0DC — sidebar / bg2 / floating panels */
   /* @generated tokens:light-border1:end */
   /* Subtle rest/hover outlines on control surfaces, below WCAG 1.4.11's

@@ -1,6 +1,8 @@
-import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION, parseAccountStreamServerFrame,
-  type AccountStreamChatRevision, type AccountStreamServerFrame } from "@zeros/protocol/cloud-v2-account-stream";
-import type { AccountStreamNotice, AccountStreamState, AccountStreamWorkspaceProof } from "../../shared/cloud-account-stream";
+import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION,
+  parseAccountStreamServerFrame, type AccountStreamChatRevision, type AccountStreamLive, type AccountStreamServerFrame,
+} from "@zeros/protocol/cloud-v2-account-stream";
+import type { AccountStreamLiveChat, AccountStreamLiveSnapshot, AccountStreamNotice, AccountStreamState,
+  AccountStreamWorkspaceProof } from "../../shared/cloud-account-stream";
 
 /** The part of a `ws` WebSocket the client uses. `refused` carries an HTTP status that refused the upgrade. */
 export interface AccountStreamSocket {
@@ -28,6 +30,8 @@ export interface AccountStreamClientDeps {
   stored(target: AccountStreamTarget & { chatId: string }): AccountStreamStored | null;
   state(state: AccountStreamState): void;
   notice(notice: AccountStreamNotice): void;
+  /** live-v1: every followed chat that is not idle, published whenever that set changes. */
+  live?(snapshot: AccountStreamLiveSnapshot): void;
   log(line: string): void;
   timers?: { set(run: () => void, ms: number): Timer; clear(timer: Timer): void };
   now?: () => number;
@@ -50,8 +54,8 @@ export const ACCOUNT_STREAM_REQUESTS_PER_MINUTE = 24;
 const RATE_WINDOW_MS = 60_000;
 const CENSUS_MS = 60_000;
 
-type Census = { connects: number; subscribes: number; baselineChats: number; notices: number; caused: number; avoided: number };
-const emptyCensus = (): Census => ({ connects: 0, subscribes: 0, baselineChats: 0, notices: 0, caused: 0, avoided: 0 });
+type Census = { connects: number; subscribes: number; baselineChats: number; notices: number; live: number; caused: number; avoided: number };
+const emptyCensus = (): Census => ({ connects: 0, subscribes: 0, baselineChats: 0, notices: 0, live: 0, caused: 0, avoided: 0 });
 
 /**
  * One account-stream socket per account per app instance, in main. It follows the renderer's workspace set, checks
@@ -63,7 +67,15 @@ export class AccountStreamClient {
   private socket: AccountStreamSocket | null = null;
   private generation = 0;
   private open = false;
+  /** This socket's ready frame arrived. An older server rejects an unknown subscribe key, so nothing is asked before
+   * ready says whether it offers live-v1. */
+  private ready = false;
   private live = false;
+  /** live-v1 was offered on this socket, so subscribes ask for live states. */
+  private liveOffered = false;
+  /** live-v1: each chat's highest applied live revision and state, idle included, by workspace then chat. */
+  private readonly liveChats = new Map<string, Map<string, { revision: number; state: AccountStreamLive["state"]; startedAt?: number }>>();
+  private liveSent = "{}";
   private token: string | null = null;
   private attempt = 0;
   /** 4001/4002 closes since the last stable connection: the first refreshes and reconnects at once, later ones
@@ -206,9 +218,9 @@ export class AccountStreamClient {
     this.clear(this.stableTimer);
     this.stableTimer = this.set(() => { this.attempt = 0; this.revoked = 0; }, STABLE_MS);
     this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.sentAt.length = 0;
+    this.ready = false; this.liveOffered = false; this.liveChats.clear();
     this.lastSent = -Infinity;
-    this.sendFollow();
-    this.publish();
+    this.publish(); this.publishLive();
   }
 
   private heard(): void {
@@ -234,9 +246,10 @@ export class AccountStreamClient {
     for (const entry of this.coalesced.values()) this.clear(entry.timer);
     this.coalesced.clear();
     const changed = this.open || this.live || this.baseline.size > 0;
-    this.open = false; this.live = false; this.proofGeneration++;
-    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear();
+    this.open = false; this.live = false; this.ready = false; this.liveOffered = false; this.proofGeneration++;
+    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.liveChats.clear();
     if (changed) this.publish();
+    this.publishLive();
   }
 
   private ended(code: number, refused: boolean, silent = false): void {
@@ -278,22 +291,27 @@ export class AccountStreamClient {
 
   private frame(frame: AccountStreamServerFrame): void {
     switch (frame.type) {
-      case "ready": this.live = frame.state === "live"; this.proofGeneration++; this.publish(); return;
+      case "ready":
+        this.live = frame.state === "live"; this.proofGeneration++;
+        this.liveOffered = frame.features?.includes(ACCOUNT_STREAM_LIVE_FEATURE) === true;
+        if (!this.ready) { this.ready = true; this.sendFollow(); }
+        this.publish(); this.publishLive(); return;
       case "state":
         this.proofGeneration++;
-        if (frame.state === "paused") { this.live = false; this.publish(); return; }
+        if (frame.state === "paused") { this.live = false; this.publish(); this.publishLive(); return; }
         this.live = true;
         if (frame.state === "resync") {
           // Complete again from here: read the whole baseline again; until it answers, nothing is proven.
-          this.baseline.clear(); this.revisions.clear(); this.asked.clear(); this.pages.clear();
+          this.baseline.clear(); this.revisions.clear(); this.asked.clear(); this.pages.clear(); this.liveChats.clear();
           this.lastSent = -Infinity; this.sendFollow();
         }
-        this.publish(); return;
+        this.publish(); this.publishLive(); return;
       case "subscribed": this.answered(frame); return;
       case "unsubscribed": return;
       case "removed": this.exclude(frame.workspaceId); this.publish(); return;
       case "messages": this.messages(frame); return;
       case "receipt": this.receipt(frame); return;
+      case "live": this.liveFrame(frame); return;
     }
   }
 
@@ -321,8 +339,48 @@ export class AccountStreamClient {
       this.baseline.set(workspaceId, { history, receipts, queues });
       if (history) this.revisions.set(workspaceId, new Map(chats.map(chat => [chat.chatId, chat.revision])));
       else this.revisions.delete(workspaceId);
+      if (this.liveOffered) {
+        // The answer is complete for this workspace: a chat it does not name is idle. A live frame that arrived while
+        // it was paged can be newer than the answer, so the higher revision wins.
+        const held = this.liveChats.get(workspaceId), next = new Map<string, { revision: number; state: AccountStreamLive["state"]; startedAt?: number }>();
+        for (const chat of chats) if (chat.live) next.set(chat.chatId, liveEntry(chat.live));
+        for (const [chatId, entry] of held ?? []) if (entry.revision > (next.get(chatId)?.revision ?? 0)) next.set(chatId, entry);
+        this.liveChats.set(workspaceId, next);
+      }
     }
-    this.publish();
+    this.publish(); this.publishLive();
+  }
+
+  private liveFrame(frame: Extract<AccountStreamServerFrame, { type: "live" }>): void {
+    const workspaceId = frame.workspaceId.toLowerCase();
+    if (!this.liveOffered || !this.wanted.has(workspaceId) || !this.asked.has(workspaceId) || this.excluded.has(workspaceId)) return;
+    this.census.live++;
+    let chats = this.liveChats.get(workspaceId);
+    if (!chats) this.liveChats.set(workspaceId, chats = new Map());
+    if ((chats.get(frame.chatId)?.revision ?? 0) >= frame.revision) return;
+    chats.set(frame.chatId, liveEntry(frame));
+    this.publishLive();
+  }
+
+  /** Non-idle chats of answered workspaces only: before its answer a workspace's live set is not complete. A paused
+   * stream may miss changes, so it shows none. */
+  liveSnapshot(): AccountStreamLiveSnapshot {
+    const snapshot: AccountStreamLiveSnapshot = {};
+    if (!this.open || !this.live) return snapshot;
+    for (const [workspaceId, chats] of this.liveChats) {
+      if (!this.baseline.has(workspaceId)) continue;
+      const active: Record<string, AccountStreamLiveChat> = {};
+      for (const [chatId, { revision, state, startedAt }] of chats)
+        if (state !== "idle") active[chatId] = { state, revision, ...(startedAt !== undefined ? { startedAt } : {}) };
+      if (Object.keys(active).length) snapshot[workspaceId] = active;
+    }
+    return snapshot;
+  }
+  private publishLive(): void {
+    if (!this.deps.live) return;
+    const snapshot = this.liveSnapshot(), text = JSON.stringify(snapshot);
+    if (text === this.liveSent) return;
+    this.liveSent = text; this.deps.live(snapshot);
   }
 
   /** A baseline names each chat's history revision: forward only what this Mac's cache holds older; a chat it never
@@ -368,11 +426,12 @@ export class AccountStreamClient {
 
   private forget(workspaceId: string): void {
     this.baseline.delete(workspaceId); this.revisions.delete(workspaceId);
+    if (this.liveChats.delete(workspaceId)) this.publishLive();
     for (const key of [...this.coalesced.keys()]) if (key.startsWith(`${workspaceId}\0`)) { this.clear(this.coalesced.get(key)!.timer); this.coalesced.delete(key); }
   }
 
   private scheduleFollow(): void {
-    if (!this.open || this.followTimer !== null) return;
+    if (!this.open || !this.ready || this.followTimer !== null) return;
     const wait = Math.max(0, this.lastSent + FOLLOW_SPACING_MS - this.now());
     this.followTimer = this.set(() => { this.followTimer = null; this.sendFollow(); }, wait);
   }
@@ -386,7 +445,7 @@ export class AccountStreamClient {
 
   private sendFollow(): void {
     const socket = this.socket;
-    if (!socket || !this.open || socket.readyState !== OPEN) return;
+    if (!socket || !this.open || !this.ready || socket.readyState !== OPEN) return;
     const add = [...this.wanted.keys()].filter(id => !this.asked.has(id) && !this.excluded.has(id));
     const remove = [...this.asked].filter(id => !this.wanted.has(id));
     let room = this.room(), sent = 0;
@@ -402,7 +461,7 @@ export class AccountStreamClient {
       this.pages.set(id, { workspaces, chats: new Map() });
       this.census.subscribes++;
       this.sentAt.push(this.now());
-      socket.send(JSON.stringify({ type: "subscribe", id, workspaces }));
+      socket.send(JSON.stringify({ type: "subscribe", id, workspaces, ...(this.liveOffered ? { live: true } : {}) }));
     }
     if (sent) this.lastSent = this.now();
     if (sent && remove.length) this.publish();
@@ -413,9 +472,13 @@ export class AccountStreamClient {
   }
 
   private report(): void {
-    const { connects, subscribes, baselineChats, notices, caused, avoided } = this.census;
-    if (connects || subscribes || baselineChats || notices || caused || avoided)
-      this.deps.log(`[account-stream-client] minute connects=${connects} subscribes=${subscribes} baseline_chats=${baselineChats} notices=${notices} reads_caused=${caused} reads_avoided=${avoided}`);
+    const { connects, subscribes, baselineChats, notices, live, caused, avoided } = this.census;
+    if (connects || subscribes || baselineChats || notices || live || caused || avoided)
+      this.deps.log(`[account-stream-client] minute connects=${connects} subscribes=${subscribes} baseline_chats=${baselineChats} notices=${notices} live=${live} reads_caused=${caused} reads_avoided=${avoided}`);
     Object.assign(this.census, emptyCensus());
   }
+}
+
+function liveEntry(live: AccountStreamLive): { revision: number; state: AccountStreamLive["state"]; startedAt?: number } {
+  return { revision: live.revision, state: live.state, ...(live.turn?.startedAt !== undefined ? { startedAt: live.turn.startedAt } : {}) };
 }

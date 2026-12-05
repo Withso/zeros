@@ -23,6 +23,25 @@ import { resolveTokenValue } from "./resolve-tokens";
 
 export interface ApplyThemeContext {
   systemPrefersDark: boolean;
+  /** Generated token values (`--name` → CSS colour) painted over the shipped
+   *  palette for the current variant. */
+  overrides?: Record<string, string>;
+}
+
+/** Overrides are inline custom properties on <html>: they beat both the
+ *  :root and [data-theme="light"] blocks, and the Design scenes already
+ *  repaint on the element's style mutations. */
+let appliedOverrides: string[] = [];
+let appliedOverridesKey = "{}";
+function applyOverrides(root: HTMLElement, overrides: Record<string, string>): void {
+  for (const name of appliedOverrides) {
+    if (!(name in overrides)) root.style.removeProperty(name);
+  }
+  for (const [name, value] of Object.entries(overrides)) {
+    if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+  }
+  appliedOverrides = Object.keys(overrides);
+  appliedOverridesKey = JSON.stringify(overrides);
 }
 
 /** When the concrete theme changes we suppress transitions for one frame so
@@ -37,7 +56,10 @@ export function applyTheme(
   const themeId = resolveThemeId(prefs.mode, ctx.systemPrefersDark);
   const variant = themeVariantForId(themeId);
 
-  const themeChanged = lastThemeId !== null && lastThemeId !== themeId;
+  const overrides = ctx.overrides ?? {};
+  const themeChanged =
+    (lastThemeId !== null && lastThemeId !== themeId) ||
+    JSON.stringify(overrides) !== appliedOverridesKey;
   if (themeChanged) {
     root.classList.add("zeros-no-transitions");
   }
@@ -45,6 +67,7 @@ export function applyTheme(
   root.setAttribute("data-theme", variant);
   // styles/semantic-tokens.css sizes the chat's column from this.
   root.setAttribute("data-chat-width", prefs.chatWidth);
+  applyOverrides(root, overrides);
 
   if (themeChanged && typeof window !== "undefined") {
     window.requestAnimationFrame(() => {
@@ -55,7 +78,10 @@ export function applyTheme(
   }
   lastThemeId = themeId;
 
-  syncNativeWindowBackground();
+  // The native background follows every paint so resize edges match. The main
+  // process also saves it for the next launch's first frame, but a generated
+  // theme is session-only, so only the shipped palette is saved.
+  syncNativeWindowBackground(Object.keys(overrides).length === 0);
   syncNativeThemeMode(prefs.mode);
 }
 
@@ -81,7 +107,7 @@ function syncNativeThemeMode(mode: AppearancePrefs["mode"]): void {
  *  and uses it when creating the next window). Best-effort: no-ops in
  *  the browser dev harness, before the tokens stylesheet loads, or if
  *  the IPC bridge is missing. */
-function syncNativeWindowBackground(): void {
+function syncNativeWindowBackground(persist: boolean): void {
   if (!isElectron()) return;
   const bg1 = resolveTokenValue("--bg1");
   if (!bg1) return;
@@ -93,7 +119,7 @@ function syncNativeWindowBackground(): void {
   ctx.fillStyle = bg1;
   const hex = ctx.fillStyle;
   if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
-  void nativeInvoke("window_set_background", { color: hex }).catch(() => {
+  void nativeInvoke("window_set_background", persist ? { color: hex } : { color: hex, persist: false }).catch(() => {
     /* bridge missing / command not registered — cosmetic, ignore */
   });
 }

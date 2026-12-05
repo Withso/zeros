@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import type { ErrorNoticeUpdate } from "@zeros/protocol/agent-events";
 import { antigravityApiKeyDir } from "./launch";
 
 const planInput = z.object({
@@ -82,4 +84,32 @@ export function enrichAntigravityUpdate(
       },
     },
   ];
+}
+
+// agy reports a turn it could not start as an ordinary agent message, e.g.
+// "\n⚠ agent executor error: building toolbox: …" or "\n⚠ INVALID_ARGUMENT (code 400): …".
+const NATIVE_FAILURE = /^\n?⚠ (agent executor error|failed to construct executor|([A-Z][A-Z_]+) \(code \d{3}\)):/;
+
+function mcpToolLabel(native: string): string {
+  const gateway = /^mcp_zeros-gateway_(.+?)__(.+)$/.exec(native);
+  return gateway ? `"${gateway[2]}" from ${gateway[1]!.replaceAll("_", " ")}` : `"${native.replace(/^mcp_/, "")}"`;
+}
+
+/** The error notice for a native message that reports a turn agy could not start. */
+export function antigravityFailureNotice(update: Record<string, unknown>): ErrorNoticeUpdate | undefined {
+  if (update.sessionUpdate !== "agent_message_chunk") return undefined;
+  const content = update.content as { type?: unknown; text?: unknown } | undefined;
+  if (content?.type !== "text" || typeof content.text !== "string") return undefined;
+  const match = NATIVE_FAILURE.exec(content.text);
+  if (!match) return undefined;
+  const tool = /tool "([^"]+)"/.exec(content.text)?.[1];
+  const conflict = /tool name conflict: [^"]*"([^"]+)"/.exec(content.text)?.[1];
+  const message = conflict
+    ? `Antigravity found two MCP tools named ${mcpToolLabel(conflict)}, so it stopped before replying. Turn one of them off in Settings → MCP.`
+    : /building toolbox/.test(content.text) && tool
+      ? `Antigravity couldn't load the MCP tool ${mcpToolLabel(tool)}, so it stopped before replying. Turn that tool or its server off in Settings → MCP.`
+      : /function_declarations/.test(content.text)
+        ? "Gemini rejected an MCP tool's description, so Antigravity stopped before replying. Turn recently added MCP tools off in Settings → MCP to find it."
+        : `Antigravity stopped before replying (${match[2] ?? match[1]}).`;
+  return { sessionUpdate: "error_notice", noticeId: randomUUID(), severity: "error", message, rawMessage: content.text.trim() };
 }

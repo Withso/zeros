@@ -27,7 +27,7 @@ const inputs = rowAttributes.properties.flatMap((attribute) =>
   ts.isJsxAttribute(attribute) && inputNames.has(attribute.name.getText(sidebar))
     ? [attribute.getText(sidebar).replace(/=\{([\s\S]*)\}$/, ": ($1)")]
     : []);
-const signalNames = new Set(["activity", "working", "awaitingKind", "unread", "rowStatus"]);
+const signalNames = new Set(["liveTurn", "activity", "working", "awaitingKind", "unread", "rowStatus"]);
 const statements = rowFunction.body!.statements.filter((statement) =>
   ts.isVariableStatement(statement) &&
   statement.declarationList.declarations.some((declaration) => signalNames.has(declaration.name.getText(row))));
@@ -76,7 +76,7 @@ it.each([
     chatIdsByWorkspace, activityIdsByWorkspace, item: { workspace }, EMPTY_WORKSPACE_CHAT_IDS: [],
     useAnyChatWorkingActivity: (ids: readonly string[]) => signal(ids).working ? "running" : null,
     useAnyChatAwaitingKind: (ids: readonly string[]) => signal(ids).awaiting,
-    useAnyChatUnread: unread, sidebarRowStatus, archiving: false, workspace,
+    useAnyChatUnread: unread, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => null,
     setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null,
   };
   const harness = runInNewContext(code + "; ({ read, props });", context) as {
@@ -96,4 +96,24 @@ it.each([
   useSessionsStore.getState().setSession("closed-side", { ...BLANK, status: "ready" });
   expect(read()).toEqual({ rowStatus: null, unread: false });
   expect(harness.read({ workspace, chatIds: ["closed-side"] }).unread).toBe(true);
+});
+
+it("shows another Mac's cloud turn on the row when this Mac knows none of its chats", () => {
+  const workspace = { id: "work", path: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" } as Workspace;
+  let liveTurn: "working" | "waiting" | null = "working";
+  const context = {
+    chatIdsByWorkspace: new Map([[workspace.id, []]]), activityIdsByWorkspace: new Map([[workspace.id, []]]), item: { workspace },
+    EMPTY_WORKSPACE_CHAT_IDS: [], useAnyChatWorkingActivity: () => null, useAnyChatAwaitingKind: () => null,
+    useAnyChatUnread: () => false, sidebarRowStatus, archiving: false, workspace, useCloudLiveTurn: () => liveTurn,
+    setupAcknowledged: false, setupFailureShown: () => false, cloudStatus: null,
+  };
+  const harness = runInNewContext(code + "; ({ read, props });", context) as {
+    read: (props: object) => { rowStatus: { label: string } | null }; props: object;
+  };
+  const read = () => harness.read({ workspace, ...harness.props }).rowStatus;
+  expect(read()).toMatchObject({ label: "Working" });
+  liveTurn = "waiting";
+  expect(read()).toMatchObject({ label: "Needs input" });
+  liveTurn = null;
+  expect(read()).toBeNull();
 });

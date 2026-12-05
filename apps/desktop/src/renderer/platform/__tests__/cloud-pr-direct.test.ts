@@ -8,6 +8,7 @@ vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
 import { discoverCloudPr, readCloudPr, readCloudPrDirect, readCloudPrReviewDiff, resetCloudPrDirect } from "../cloud-pr-direct";
+import { cloudRequestCensus } from "../cloud-request-census";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
 import { CloudPrDiscoverRequestSchema, CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
 
@@ -299,9 +300,43 @@ describe("a cloud PR's Review diff read on this Mac", () => {
     expect(server).not.toHaveBeenCalled();
   });
 
-  it("answers null without a catalog pin, so the caller's own route applies", () => {
+  it("reads through the control plane without a catalog pin, and answers null only where that route has none", async () => {
     f.pin.mockReturnValue(null);
-    expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve(diff))).toBeNull();
+    await expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve(diff))).resolves.toEqual(diff);
+    expect(readCloudPrReviewDiff(id, 7, () => null)).toBeNull();
     expect(f.invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("the census of PR reads that still reach the control plane", () => {
+  const counted = () => vi.mocked(cloudRequestCensus.prRead).mock.calls.map(([part, reason]) => `${part}.${reason}`);
+  beforeEach(() => { vi.spyOn(cloudRequestCensus, "prRead").mockImplementation(() => {}).mockClear(); });
+
+  it("names the part and why: main declined, declined within the minute, or not readable on this Mac", async () => {
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(readCloudPr(id, "pr", 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    await expect(readCloudPr(id, "checks", 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    f.invoke.mockResolvedValueOnce({ declined: ["inline"] });
+    await expect(readCloudPr(id, "inline", 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    f.pin.mockReturnValue(null);
+    await expect(readCloudPr(id, "commits", 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    expect(counted()).toEqual(["status.declined", "status.declined_recently", "inline.declined", "commits.not_readable"]);
+  });
+
+  it("counts nothing a Mac read answers, nor a fallback that sends no request", async () => {
+    f.invoke.mockResolvedValue({ pr, checks });
+    await readCloudPr(id, "pr", 7, () => Promise.resolve("server"));
+    f.route.mockReturnValue(null);
+    expect(readCloudPr("/Users/me/repo", "pr", 7, () => null)).toBeNull();
+    expect(counted()).toEqual([]);
+  });
+
+  it("counts a Review diff read through Zeros after main declines it", async () => {
+    f.invoke.mockResolvedValueOnce({ declined: true });
+    await expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    await expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    f.pin.mockReturnValue(null);
+    await expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    expect(counted()).toEqual(["diff.declined", "diff.declined_recently", "diff.not_readable"]);
   });
 });

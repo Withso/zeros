@@ -2,6 +2,7 @@ import { cloudScopedId, cloudWorkspaceKey, parseCloudScopedId } from "../platfor
 import type { CloudCacheKnown, CloudCacheTarget } from "../../../shared/cloud-chat-cache";
 import { acceptHistorySenders } from "../platform/chat-senders";
 import type { NativeCloudChatCacheClient, NativeCloudCacheSnapshot } from "../platform/cloud-chat-cache-client";
+import { cloudPromptReceiptsPushed } from "../platform/cloud-prompt-queue-proof";
 import type { LocalTranscriptCache, LocalTranscriptWindow } from "./local-transcript-cache";
 
 function target(chatId: string): CloudCacheTarget | null {
@@ -43,7 +44,7 @@ export function createNativeCloudTranscriptCache(
         return native.refresh(key, 200, revision);
       }).then(refreshed => {
         if (!refreshed || refreshed.cached) return;
-        if (epoch === native.epoch && this.warming.get(chatId) === flight) return native.refreshPending(key);
+        if (epoch === native.epoch && this.warming.get(chatId) === flight && !cloudPromptReceiptsPushed(key)) return native.refreshPending(key);
       }).catch(() => {}).finally(() => {
         if (this.warming.get(chatId) !== flight) return;
         this.warming.delete(chatId);

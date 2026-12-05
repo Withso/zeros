@@ -91,6 +91,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_account_stream_follow",
   "cloud_account_stream_state",
   "cloud_account_stream_behind",
+  "cloud_account_stream_live",
   "cloud_workspace_capability",
   "cloud_chat_cache",
   "detect_open_apps",

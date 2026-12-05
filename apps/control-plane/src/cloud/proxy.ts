@@ -2,9 +2,9 @@
 // cloud v2 VM calls these routes with a short-lived workspace proxy token; the
 // proxy swaps in the creator's login from the vault, so a ChatGPT refresh token
 // never reaches the VM. The upstream host is fixed; a caller picks only the path.
-import { proxyExecution } from "./execution/proxy.js";
+import { bufferedProxyBody, loginExpired, logProxyReply, proxyExecution, PROXY_MAX_REQUEST_BYTES, zerosProxyFailure } from "./execution/proxy.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import type { CloudV2AgentLogins } from "./agent-logins.js";
 import type { CloudV2Store, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token } from "./tokens.js";
@@ -12,7 +12,6 @@ import { OpenAiModelAvailability } from "./model-availability.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 
 export const CLOUD_V2_PROXY_PREFIX = "/v2/cloud/proxy";
-const MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 /** Renew a ChatGPT login this long before it expires. */
 const RENEW_BEFORE_MS = 5 * 60_000;
 /** Hop-by-hop and identity headers that must not cross the proxy. */
@@ -31,11 +30,11 @@ export type CloudV2ProxyDeps = {
   refreshCodex?: (ownerUserId: string, organizationId: string) => Promise<void>;
   fetch?: typeof fetch;
   now?: () => number;
+  /** One line per non-2xx reply (logProxyReply). Defaults to the console. */
+  logger?: Pick<Console, "warn">;
 };
 
-function failure(status: 400 | 401 | 404 | 413 | 503, code: string, message: string): Response {
-  return Response.json({ error: { type: "zeros_proxy_error", code, message } }, { status });
-}
+const failure = zerosProxyFailure;
 
 function forwardHeaders(source: Headers): Headers {
   const headers = new Headers();
@@ -55,22 +54,30 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
   const app = new Hono();
   const upstreamFetch = deps.fetch ?? fetch;
   const models = new OpenAiModelAvailability(upstreamFetch, deps.now);
+  const logger = deps.logger ?? console;
 
   app.all(`${CLOUD_V2_PROXY_PREFIX}/:provider/*`, async c => {
+    let workspaceId: string | undefined;
+    const response = await reply(c, id => { workspaceId = id; });
+    return logProxyReply(logger, workspaceId, response);
+  });
+
+  async function reply(c: Context, identify: (workspaceId: string) => void): Promise<Response> {
     const provider = c.req.param("provider");
     if (provider !== "openai") return failure(404, "not_found", "Unknown proxy");
     const token = bearer(c.req.raw);
     if (deps.execution && /^zw2q_[A-Za-z0-9_-]{43}$/.test(token)) {
-      if (Number(c.req.header("content-length") ?? 0) > MAX_REQUEST_BYTES) return failure(413, "payload_too_large", "Request is too large");
+      if (Number(c.req.header("content-length") ?? 0) > PROXY_MAX_REQUEST_BYTES) return failure(413, "payload_too_large", "Request is too large");
       const rest = new URL(c.req.url).pathname.slice(`${CLOUD_V2_PROXY_PREFIX}/${provider}`.length) || "/";
       if (rest.split("/").some(part => part === ".." || part === ".")) return failure(400, "invalid_path", "Invalid proxy path");
-      return proxyExecution({ execution: deps.execution, token, request: c.req.raw, rest, headers: forwardHeaders(c.req.raw.headers), fetch: upstreamFetch, models });
+      return proxyExecution({ execution: deps.execution, token, request: c.req.raw, rest, headers: forwardHeaders(c.req.raw.headers), fetch: upstreamFetch, models, identify });
     }
     if (!isCloudV2Token(token, "proxy")) return failure(401, "proxy_token_invalid", "Invalid workspace proxy token");
     const workspace = await deps.store.verifyProxyToken(token);
     if (!workspace?.creatorUserId) return failure(401, "proxy_token_invalid", "The workspace proxy token expired or was revoked");
+    identify(workspace.id);
     const length = Number(c.req.header("content-length") ?? 0);
-    if (length > MAX_REQUEST_BYTES) return failure(413, "payload_too_large", "Request is too large");
+    if (length > PROXY_MAX_REQUEST_BYTES) return failure(413, "payload_too_large", "Request is too large");
 
     const url = new URL(c.req.url);
     const rest = url.pathname.slice(`${CLOUD_V2_PROXY_PREFIX}/${provider}`.length) || "/";
@@ -109,23 +116,42 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
       headers.set("authorization", `Bearer ${login.apiKey}`);
     } else return failure(401, "agent_login_required", "Connect Codex in Settings → Agents for this organization");
 
-    const method = c.req.method;
-    // A vault read or refresh may outlive activation's credential revocation.
-    if (!await current()) return revoked();
-    const upstream = await upstreamFetch(target + url.search, {
+    const method = c.req.method, bodied = method !== "GET" && method !== "HEAD";
+    const replayable = login.kind === "codex-chatgpt" && bodied ? await bufferedProxyBody(c.req.raw) : undefined;
+    if (replayable === null) return failure(413, "payload_too_large", "Request is too large");
+    const send = () => upstreamFetch(target + url.search, {
       method,
-      headers,
-      ...(method === "GET" || method === "HEAD" ? {} : { body: c.req.raw.body, duplex: "half" }),
+      headers: new Headers(headers),
+      ...(!bodied ? {} : replayable ? { body: replayable } : { body: c.req.raw.body, duplex: "half" }),
       redirect: "manual",
       signal: c.req.raw.signal,
     } as RequestInit);
+    // A vault read or refresh may outlive activation's credential revocation.
+    if (!await current()) return revoked();
+    let upstream = await send();
+    // The provider can reject a stored ChatGPT login before its expiry; Codex on the VM cannot renew it.
+    if (upstream.status === 401 && login.kind === "codex-chatgpt") {
+      const previous = login.accessToken;
+      await upstream.body?.cancel().catch(() => {});
+      let renewed: Awaited<ReturnType<CloudV2AgentLogins>> = null;
+      try {
+        await deps.refreshCodex?.(workspace.creatorUserId, workspace.organizationId);
+        renewed = await deps.logins(workspace.creatorUserId, workspace.organizationId, "codex");
+      } catch { /* answered below as an expired login */ }
+      if (!await current()) return revoked();
+      if (renewed?.kind !== "codex-chatgpt" || renewed.accessToken === previous ||
+        renewed.expiresAt * 1000 <= (deps.now?.() ?? Date.now()) + 30_000) return loginExpired();
+      headers.set("authorization", `Bearer ${renewed.accessToken}`);
+      headers.set("chatgpt-account-id", renewed.accountId);
+      upstream = await send();
+    }
     const response = new Headers();
     upstream.headers.forEach((value, name) => {
       const key = name.toLowerCase();
       if (!["connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length", "set-cookie"].includes(key)) response.set(name, value);
     });
     return new Response(upstream.body, { status: upstream.status, headers: response });
-  });
+  }
 
   return app;
 }
