@@ -173,6 +173,7 @@ export class CursorDriver implements Driver {
     const host = new CursorProcess({ path: this.options.hostPath ?? fileURLToPath(new URL("./cursor-host.mjs", import.meta.url)),
       cwd: input.cwd, env: { ...env, ...shells?.environment },
       timeoutMs: this.options.requestTimeoutMs ?? 30_000, redact: message => this.redact(message),
+      onStderr: line => { if (this.process === host) logProviderDiagnostic("cursor", input, `host: ${line}`); },
       onEvent: event => { if (this.process === host) this.event(event); },
       onClose: error => {
         if (this.process !== host) return;

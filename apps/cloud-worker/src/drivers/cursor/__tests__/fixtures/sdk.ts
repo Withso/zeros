@@ -36,7 +36,7 @@ export class Agent {
       result?: Record<string, unknown>; billed?: unknown;
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
-      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean;
+      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -61,6 +61,8 @@ export class Agent {
     if (fixture.sendDelay) await delay(fixture.sendDelay);
     if (fixture.sendHang) await new Promise(() => {});
     if (fixture.authError) throw new Error(`401 invalid api key: ${process.env.CURSOR_API_KEY}`);
+    if (fixture.stderr) process.stderr.write(Array.from({ length: fixture.stderr },
+      (_, line) => `[cursor-sdk] request req-${line} failed for ${process.env.CURSOR_API_KEY}\n`).join(""));
     const rateLimited = () => Object.assign(new Error("Too many requests"), { name: "RateLimitError", status: 429,
       code: "resource_exhausted", isRetryable: true, retryAfterMs: 42_000, rateLimit: { limit: 50, remaining: 0, reset: 1_900_000_000 } });
     if (fixture.rateLimited === "send") throw rateLimited();

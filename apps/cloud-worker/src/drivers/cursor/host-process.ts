@@ -5,9 +5,15 @@ interface Options {
   path: string; cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number;
   onEvent(event: HostEvent): void; onClose(error: Error): void;
   redact(message: string): string;
+  /** SDK diagnostics the host writes to stderr, one line at a time. */
+  onStderr?(line: string): void;
 }
 interface Pending { resolve(value: unknown): void; reject(error: Error): void; clean(): void }
 const kinds = new Set(["started", "delta", "step", "message", "result", "error"]);
+/** Diagnostics are bounded: long lines are cut and a chatty host is muted
+ *  for the rest of the minute. */
+const STDERR_LINE_CHARS = 2_000;
+const STDERR_LINES_PER_MINUTE = 120;
 
 /** SDK logs cannot become protocol frames. A dedicated IPC channel is bounded
  * in both directions; the complete native process group dies with its host. */
@@ -22,7 +28,8 @@ export class CursorProcess {
 
   constructor(private readonly options: Options) {
     this.child = spawn(process.execPath, [options.path], { cwd: options.cwd, env: options.env,
-      stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true, windowsHide: true });
+      stdio: ["ignore", "ignore", options.onStderr ? "pipe" : "ignore", "ipc"], detached: true, windowsHide: true });
+    if (options.onStderr) this.forwardStderr(options.onStderr);
     this.exited = new Promise(resolve => this.child.once("close", () => {
       this.fail(new Error("Cursor host exited before the session closed.")); resolve();
     }));
@@ -71,6 +78,34 @@ export class CursorProcess {
       await this.exited;
     });
     return this.disposing;
+  }
+
+  private forwardStderr(onLine: (line: string) => void): void {
+    let buffer = "", windowStart = Date.now(), lines = 0, muted = false;
+    const emit = (line: string) => {
+      const now = Date.now();
+      if (now - windowStart >= 60_000) { windowStart = now; lines = 0; muted = false; }
+      if (!line.trim() || muted) return;
+      if (++lines > STDERR_LINES_PER_MINUTE) {
+        muted = true;
+        onLine("Cursor host diagnostics muted for the rest of this minute.");
+        return;
+      }
+      onLine(this.options.redact(line.slice(0, STDERR_LINE_CHARS)));
+    };
+    this.child.stderr?.setEncoding("utf8");
+    this.child.stderr?.on("data", (chunk: string) => {
+      buffer += chunk;
+      let newline = buffer.indexOf("\n");
+      while (newline !== -1) {
+        emit(buffer.slice(0, newline));
+        buffer = buffer.slice(newline + 1);
+        newline = buffer.indexOf("\n");
+      }
+      // A line with no newline yet cannot grow without bound.
+      if (buffer.length > STDERR_LINE_CHARS) { emit(buffer); buffer = ""; }
+    });
+    this.child.stderr?.on("end", () => { if (buffer) emit(buffer); buffer = ""; });
   }
 
   private signal(signal: NodeJS.Signals): void {

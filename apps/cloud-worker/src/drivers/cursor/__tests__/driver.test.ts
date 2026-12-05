@@ -197,3 +197,15 @@ it("names a team-blocked MCP server and reopens without it for the Retry", async
   await driver.prompt(prompt({ blockMcp: "linear", mcpNames: true }));
   expect(JSON.parse(output)).toEqual(["docs"]);
 });
+
+it("forwards the host's SDK diagnostics to the worker log, redacted and bounded", async () => {
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: directory } }); drivers.push(driver);
+  const lines: string[] = [];
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", onLog: line => { lines.push(line); } });
+  await driver.prompt(prompt({ stderr: 200 }));
+  await expect.poll(() => lines.some(line => line.includes("muted"))).toBe(true);
+  const diagnostics = lines.filter(line => line.includes("req-"));
+  expect(diagnostics[0]).toMatch(/^\[cursor\] host: \[cursor-sdk\] request req-0 failed for \[redacted\]/);
+  expect(diagnostics).toHaveLength(120);
+  expect(lines.join("\n")).not.toContain("fixture-cursor");
+});
