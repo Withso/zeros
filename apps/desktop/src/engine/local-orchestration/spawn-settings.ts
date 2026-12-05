@@ -233,7 +233,8 @@ function defaultEffortForModel(agentId: string | null, model: string | null, ini
 export function effectiveEffort(agentId: string | null, model: string | null, effort: string, initialize: InitializeResponse | null): string {
   const levels = effortLevelsFor(agentId, model, initialize);
   if (levels.length === 0 || levels.includes(effort)) return effort;
-  const rank = EFFORT_RANK[effort];
+  // Ultracode is xhigh plus dynamic workflows, not a tier above max.
+  const rank = effort === "ultracode" ? EFFORT_RANK.xhigh : EFFORT_RANK[effort];
   // Claude's organization effort cap removes the top of the advertised ladder.
   const allowed = rank === undefined || familyOf(agentId) !== "claude" ? [] : levels.filter(level => EFFORT_RANK[level]! <= rank);
   return allowed.length

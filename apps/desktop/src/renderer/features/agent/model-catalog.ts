@@ -565,7 +565,8 @@ export function effectiveEffort(
 /** Claude's organization effort cap removes the top of the advertised ladder;
  *  a stored tier above it runs at the highest tier still allowed. */
 export function highestEffortAtOrBelow(levels: readonly ChatEffort[], effort: ChatEffort): ChatEffort | null {
-  const rank = EFFORT_RANK[effort];
+  // Ultracode is xhigh plus dynamic workflows, not a tier above max.
+  const rank = effort === "ultracode" ? EFFORT_RANK.xhigh : EFFORT_RANK[effort];
   if (rank === undefined) return null;
   return levels.reduce<ChatEffort | null>(
     (best, level) =>

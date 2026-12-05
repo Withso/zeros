@@ -952,6 +952,10 @@ describe("effectiveEffort (the one stale-tier clamp)", () => {
     expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "max", initialize)).toBe("high");
     expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "ultracode", initialize)).toBe("high");
     expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "medium", initialize)).toBe("medium");
+    const noUltracode = { protocolVersion: 1, _meta: { models: [
+      { value: "claude-fable-5-2[1m]", label: "Fable 5.2", effortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFast: true },
+    ] } } as unknown as Parameters<typeof effectiveEffort>[3];
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "ultracode", noUltracode)).toBe("xhigh");
   });
 
   it("leaves a knob-less model's inert value alone", () => {
