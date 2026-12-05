@@ -47,6 +47,12 @@ const EnvSchema = z.object({
   /** Graceful drain window on SIGTERM; 0 keeps the immediate close. */
   CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).default(0),
   SLOW_REQUEST_LOG_MS: z.coerce.number().int().min(50).max(60_000).default(DEFAULT_SLOW_REQUEST_LOG_MS),
+  /** In-memory sign-in verdicts per access token (sign-in-verdicts.ts). shadow keeps every check live and counts
+   * refusals a kept verdict would have hidden. */
+  AUTH_SIGN_IN_CACHE: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "shadow", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -212,6 +218,7 @@ export type Config = {
   workerPollIntervalsMs?: WorkerPollIntervals;
   /** Requests at least this slow are logged once by route template. */
   slowRequestLogMs?: number;
+  signInCache?: "off" | "shadow" | "on";
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1190,6 +1197,7 @@ export function loadConfig(
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
+    signInCache: e.AUTH_SIGN_IN_CACHE,
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

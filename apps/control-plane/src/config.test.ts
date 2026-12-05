@@ -83,6 +83,13 @@ describe("database authority configuration", () => {
 
 
 
+  it("keeps in-memory sign-in verdicts off unless AUTH_SIGN_IN_CACHE is off, shadow or on", () => {
+    expect(loadConfig(baseEnv()).signInCache).toBe("off");
+    expect(loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: " Shadow " }).signInCache).toBe("shadow");
+    expect(loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: "on" }).signInCache).toBe("on");
+    expect(() => loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: "true" })).toThrow();
+  });
+
   it.each(["49", "60001", "2.5", "bad"])("rejects an unbounded slow-request threshold %s", (value) => {
     expect(() => loadConfig({ ...baseEnv(), SLOW_REQUEST_LOG_MS: value })).toThrow();
   });
