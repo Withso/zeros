@@ -531,6 +531,13 @@ describe("modelsForAgent — provider renames never reach the UI", () => {
     expect(list.map((m) => m.label)).not.toContain("Opus (1M context)");
   });
 
+  it("shows `best` as the model Claude Code runs for it", () => {
+    // Zeros passes `best` through verbatim; Claude Code 2.1.337 resolves it to
+    // its `opus` alias, the newest Opus.
+    expect(displayNameForModelValue("claude", "best")).toBe("Opus 5.5");
+    expect(resolveModelOption("claude", "best", null)?.value).toBe("claude-opus-5-5[1m]");
+  });
+
   it("survives a blank or missing provider label without blanking the row", () => {
     const list = modelsForAgent(
       "claude",
