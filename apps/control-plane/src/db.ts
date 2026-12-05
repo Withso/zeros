@@ -12,6 +12,7 @@
 // or request identity leaks across pooled requests.
 // ──────────────────────────────────────────────────────────
 
+import { createHash } from "node:crypto";
 import pg from "pg";
 import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
@@ -81,6 +82,47 @@ export function isDatabaseUnavailable(error: unknown): boolean {
   ].includes(error.code);
 }
 
+// Every pool's connections are long-lived (a warm API connection, worker
+// ticks, ten-minute lifetimes), and the RLS-heavy access checks cost about
+// ten times more to plan than to run (Run 6: plan 1.0-1.7 ms, execute
+// 0.1-0.2 ms). A parameterized statement is therefore named by its text so
+// the server parses and plans it once per connection, then reuses the plan.
+// Batches, configured queries and statements without parameters stay on the
+// unnamed path. The bound keeps a connection's plan cache small; statements
+// past it stay unnamed until the connection rotates.
+export const PREPARED_STATEMENTS_PER_CONNECTION = 128;
+// A cached plan's result columns are fixed. A wildcard whose table a later
+// migration widens would make the server refuse the plan, so those never
+// get one. count(*) and whole-row function arguments keep a fixed shape.
+const WILDCARD_RESULT = /(?:\bSELECT(?:\s+DISTINCT)?|\bRETURNING|,)\s*(?:[A-Za-z_][\w$]*\.)?\*/i;
+
+class PreparedStatementClient extends pg.Client {
+  readonly #names = new Map<string, string>();
+
+  override query(...args: any[]): any {
+    const [text, values, callback] = args;
+    const plain = args.length === 2 || (args.length === 3 && typeof callback === "function");
+    const name = plain && typeof text === "string" && Array.isArray(values) ? this.#nameFor(text) : undefined;
+    if (!name) return Reflect.apply(super.query, this, args);
+    return Reflect.apply(super.query, this, [{ name, text, values }, ...args.slice(2)]);
+  }
+
+  #nameFor(text: string): string | undefined {
+    const known = this.#names.get(text);
+    if (known || this.#names.size >= PREPARED_STATEMENTS_PER_CONNECTION || WILDCARD_RESULT.test(text)) return known;
+    const name = `zeros_${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
+    this.#names.set(text, name);
+    return name;
+  }
+}
+
+/** A migration changed a prepared statement's result type. The plan lives on
+ * that connection, so the transaction helpers discard it rather than reuse it. */
+export function isCachedPlanResultChange(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === "0A000" &&
+    error.message === "cached plan must not change result type";
+}
+
 type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
 class DeadlinePool extends pg.Pool {
   override connect(): Promise<pg.PoolClient>;
@@ -137,6 +179,7 @@ export function createPool(
   const interactive = options.workload === "api";
   const Pool = interactive ? DeadlinePool : pg.Pool;
   const pool = new Pool({
+    Client: PreparedStatementClient,
     connectionString: parseDatabaseTarget(databaseUrl).toString(),
     // pg treats an empty string as absent and falls back to PGOPTIONS.
     // Explicit NONE retains the login's authority without ambient role choice.
@@ -228,6 +271,7 @@ export async function withUserTx<T>(
     connection.assert();
     return result;
   } catch (err) {
+    if (isCachedPlanResultChange(err)) discard = true;
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
         discard = true;
@@ -281,6 +325,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
     if (!Array.isArray(results) || results.length !== length) throw new Error("system_statement_batch_invalid");
     return results[length - 2]!;
   } catch (err) {
+    if (isCachedPlanResultChange(err)) discard = true;
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
         discard = true;
@@ -329,6 +374,7 @@ export async function withSystemTx<T>(
     connection.assert();
     return result;
   } catch (err) {
+    if (isCachedPlanResultChange(err)) discard = true;
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
         discard = true;

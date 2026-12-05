@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const pools = vi.hoisted(() => ({ options: [] as Record<string, unknown>[] }));
 vi.mock("pg", () => ({
   default: {
+    Client: class extends EventEmitter {},
     Pool: class extends EventEmitter {
       constructor(options: Record<string, unknown>) {
         super();
