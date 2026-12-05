@@ -48,6 +48,13 @@ import {
 import { ModelMetadata } from "./model-metadata";
 import { StepSlider } from "../../shared/ui/primitives/step-slider";
 import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/renderer/shared/ui/primitives/dropdown-menu";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   Popover,
@@ -1558,53 +1565,32 @@ function ContextSizeRow({
   value: string | undefined;
   onChange: (value: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const current = options.find((option) => option.value === value);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`Context size for ${model}`}
-          data-model-context-trigger
-          className={cn(
-            "hover:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs",
-            MENU_ITEM_RADIUS,
-            MODEL_ROW_HEIGHT,
-          )}
-        >
-          <span className="min-w-0 flex-1">Context</span>
-          {current && <span className="text-fg3 tabular-nums">{current.label}</span>}
-          <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent side="right" align="start" className="w-32">
-        <div role="radiogroup" aria-label="Context size" className={MODEL_ITEM_STACK}>
-          {options.map((option) => {
-            const selected = option.value === value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                className={cn(
-                  "hover:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs",
-                  MENU_ITEM_RADIUS,
-                  MODEL_ROW_HEIGHT,
-                )}
-                onClick={() => {
-                  onChange(option.value);
-                  setOpen(false);
-                }}
-              >
-                <span className="min-w-0 flex-1 tabular-nums">{option.label}</span>
-                {selected && <Check className="size-3.5 shrink-0" />}
-              </button>
-            );
-          })}
-        </div>
-      </PopoverContent>
-    </Popover>
+    // Not modal: it opens inside the model menu's own popover.
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger
+        aria-label={`Context size for ${model}`}
+        data-model-context-trigger
+        className={cn(
+          "hover:bg-bg3-hover data-[state=open]:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs outline-none focus-visible:inset-ring focus-visible:inset-ring-accent",
+          MENU_ITEM_RADIUS,
+          MODEL_ROW_HEIGHT,
+        )}
+      >
+        <span className="min-w-0 flex-1">Context</span>
+        {current && <span className="text-fg3 tabular-nums">{current.label}</span>}
+        <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="right" align="start" className="w-32">
+        <DropdownMenuRadioGroup aria-label="Context size" value={value ?? ""} onValueChange={onChange}>
+          {options.map((option) => (
+            <DropdownMenuRadioItem key={option.value} value={option.value} className="tabular-nums">
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

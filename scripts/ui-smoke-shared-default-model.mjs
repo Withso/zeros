@@ -153,10 +153,10 @@ async function runModelContextSmoke({ page, harness, check }) {
     await expect(trigger).toHaveText(/Context\s*1M/);
     check(`${theme} Context shows the model's default size before any choice`, await page.evaluate(() => globalThis.contextFixture.env()) === null);
     await trigger.click();
-    const sizes = page.getByRole("radiogroup", { name: "Context size" });
-    await expect(sizes.getByRole("radio")).toHaveCount(2);
-    await expect(sizes.getByRole("radio", { name: "1M" })).toHaveAttribute("aria-checked", "true");
-    await sizes.getByRole("radio", { name: "200K" }).click();
+    const sizes = page.getByRole("group", { name: "Context size" });
+    await expect(sizes.getByRole("menuitemradio")).toHaveCount(2);
+    await expect(sizes.getByRole("menuitemradio", { name: "1M" })).toHaveAttribute("aria-checked", "true");
+    await sizes.getByRole("menuitemradio", { name: "200K" }).click();
     await expect(sizes).toHaveCount(0);
     await expect(trigger).toHaveText(/Context\s*200K/);
     check(`${theme} choosing a Context size is remembered and sent`, await page.evaluate(() => globalThis.contextFixture.env()) === "medium");

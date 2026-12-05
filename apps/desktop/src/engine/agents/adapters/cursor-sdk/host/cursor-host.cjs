@@ -1616,7 +1616,8 @@ function resumeTurn(agent, sendOptions) {
     error.code = "resume_unsupported";
     throw error;
   }
-  const { mode: _mode, ...options } = sendOptions;
+  const options = { ...sendOptions };
+  delete options.mode;
   return agent.resumeTurn(options);
 }
 
