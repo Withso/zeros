@@ -122,6 +122,46 @@ describe("a cloud terminal's transport", () => {
   });
 });
 
+describe("resuming a kept view", () => {
+  const resumeFrom = { outputStream: "stream-1", outputOffset: 42 };
+  it("sends the last applied position on the direct create and reports a resumed reply", async () => {
+    const client = bridge();
+    await create(client, "t1");
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "cloud_terminal_open") return { direct: true };
+      const frame = args.frame as Record<string, unknown> | undefined;
+      if (frame?.type === "PTY_CREATE") queueMicrotask(() => emit({ workspaceId: WS, frame: { type: "PTY_CREATED", requestId: frame.id,
+        sessionId: "t1", pid: 7, cwd: scope.root, cols: 80, rows: 24, reattached: true, replay: "missed", resumed: true,
+        outputStream: "stream-1", outputOffset: 48 } }));
+      return true;
+    });
+    const info = await create(client, "t1", { resumeFrom });
+    expect((calls("cloud_terminal_send").at(-1)!.frame as Record<string, unknown>)).toMatchObject({ type: "PTY_CREATE", outputStream: "stream-1", outputOffset: 42 });
+    expect(info).toMatchObject({ resumed: true, replay: "missed", outputStream: "stream-1", outputOffset: 48 });
+  });
+
+  it("never treats a reply as resumed unless the create asked, and never sends a position on the relay", async () => {
+    const client = bridge();
+    openReply = { direct: false, reason: "route_missing" };
+    client.request.mockResolvedValueOnce({ type: "PTY_CREATED", requestId: "r", sessionId: session("t1"), pid: 9, cwd: folder, cols: 80, rows: 24,
+      resumed: true, replay: "x" } as never);
+    const info = await create(client, "t1", { resumeFrom });
+    expect(client.request.mock.calls[0]![0]).not.toHaveProperty("outputStream");
+    expect(info).not.toHaveProperty("resumed");
+  });
+
+  it("carries each output frame's offset to the subscribers", async () => {
+    const client = bridge();
+    const data: unknown[] = [];
+    const off = await onPtyData(event => data.push(event));
+    await create(client, "t1");
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "a", outputOffset: 1 } });
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "b", outputOffset: -1 } });
+    expect(data).toEqual([{ sessionId: session("t1"), data: "a", outputOffset: 1 }, { sessionId: session("t1"), data: "b" }]);
+    off();
+  });
+});
+
 describe("a direct terminal's output", () => {
   it("reaches the shared data and exit subscribers, and its exit detaches it", async () => {
     const client = bridge();

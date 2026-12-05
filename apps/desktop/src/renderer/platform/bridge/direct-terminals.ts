@@ -120,6 +120,7 @@ function sendDirect(session: DirectSession, message: WireRecord): Promise<boolea
 export interface DirectPtyCreateArgs {
   sessionId: string; cwd: string; cols: number; rows: number;
   ephemeral?: boolean; loginProvider?: "claude" | "codex"; restore?: boolean;
+  resumeFrom?: { outputStream: string; outputOffset: number };
 }
 
 /** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when refused or unanswered), or
@@ -134,7 +135,8 @@ export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCrea
     timer = setTimeout(() => resolve(null), timeoutMs);
   });
   const sent = await sendDirect(session, { type: "PTY_CREATE", id, sessionId: args.sessionId, cwd: args.cwd, cols: args.cols, rows: args.rows,
-    ...(args.restore ? { restore: true } : {}) });
+    ...(args.restore ? { restore: true } : {}),
+    ...(args.resumeFrom ? { outputStream: args.resumeFrom.outputStream, outputOffset: args.resumeFrom.outputOffset } : {}) });
   if (!sent) creates.get(id)?.settle(null);
   try { return await reply; }
   finally { clearTimeout(timer); creates.delete(id); }
