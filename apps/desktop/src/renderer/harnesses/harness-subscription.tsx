@@ -15,6 +15,7 @@ import { cloudOrganizationConnectionsCache } from "../features/settings/cloud-pr
 import { settingsOwnerKey } from "../features/settings/settings-scope";
 import type { ProviderInventory } from "@zeros/protocol/codex-providers";
 import { ProvidersPanel } from "../features/settings/providers-panel";
+import { CursorTeamSelect } from "../features/settings/cursor-team-select";
 import {
   requestProviderSettings,
   subscribeProviderSettingsTab,
@@ -830,6 +831,7 @@ function Harness() {
         {...(!settings || !active ? { inert: "" } : {})}
       >
         <ProvidersPanel surfaceActive={settings && active} />
+        {teamFixture && <div data-cursor-team-fixture><CursorTeamSelect active={settings && active} /></div>}
       </section>
       {!settings && active && (
         <section data-chat>

@@ -7,12 +7,13 @@ import { Button } from "../../shared/ui/primitives/button";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Switch } from "../../shared/ui/primitives/switch";
 import { readCursorCommitCredit, writeCursorCommitCredit } from "./cursor-commit-credit";
+import { CursorTeamSelect } from "./cursor-team-select";
 import { SettingsRow } from "./settings-ui";
 
 const KEY = "cursor";
 
-/** Cursor's own CLI config on this Mac, so the choice also applies outside
- *  Zeros. A team admin's off still wins inside Cursor. */
+/** The credit lives in Cursor's own CLI config on this Mac, so it also
+ *  applies outside Zeros. A team admin's off still wins inside Cursor. */
 export function CursorProviderSettings({ active, onChange }: { active: boolean; onChange: () => void }) {
   const bridge = useBridge();
   const status = useBridgeStatus();
@@ -49,7 +50,7 @@ export function CursorProviderSettings({ active, onChange }: { active: boolean; 
           <Button variant="ghost" onClick={read.refresh}>Retry</Button>
         </SettingsRow>
       )}
-      <SettingsRow label="Made with Cursor" hint="Credit Cursor in commits and pull requests" htmlFor="cursor-commit-credit">
+      <SettingsRow label="Made with Cursor" hint="Commits and PRs, also outside Zeros" htmlFor="cursor-commit-credit">
         <Switch
           id="cursor-commit-credit"
           checked={credit?.enabled ?? false}
@@ -58,6 +59,7 @@ export function CursorProviderSettings({ active, onChange }: { active: boolean; 
           aria-label="Credit Cursor in commits and pull requests"
         />
       </SettingsRow>
+      <CursorTeamSelect active={active} />
     </>
   );
 }

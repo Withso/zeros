@@ -518,14 +518,18 @@ export async function runCursorTeamSmoke({ page, check }) {
   await page.goto(`${fixture}?usage=cursor`);
   await expect(page.getByRole("region", { name: "Cursor account information" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Cursor team" })).toHaveCount(0);
+  await expect(page.locator("[data-cursor-team-fixture]")).toHaveCount(0);
   check("A Cursor login without a Team plan shows no team choice", true);
   for (const theme of ["dark", "light"]) {
     await page.goto(`${fixture}?usage=cursor&teams&theme=${theme}`);
-    const team = page.getByRole("combobox", { name: "Cursor team" });
+    const team = page.locator("[data-cursor-team-fixture]").getByRole("combobox", { name: "Cursor team" });
     await expect(team).toHaveText("Design");
+    // The provider card names the chosen team as its organization.
+    await expect(page.getByRole("region", { name: "Cursor account information" })).toContainText("Design");
     await team.click();
     await page.getByRole("option", { name: "Platform" }).click();
     await expect(team).toHaveText("Platform");
+    await expect(page.getByRole("region", { name: "Cursor account information" })).toContainText("Platform");
     const selections = await page.evaluate(() => globalThis.teamFixture.selections);
     check(`${theme} Team plan chooses a team for the selected login`, selections.length === 1 && selections[0].teamId === 9 && typeof selections[0].accountId === "string");
   }

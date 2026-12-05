@@ -1790,9 +1790,6 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
             </SettingsList>
           </TabsContent>
           <TabsContent value="cursor" className="mt-0">
-            <p className="text-fg3 mt-0 mb-2 text-3xxs leading-4">
-              These also change Cursor outside Zeros.
-            </p>
             <SettingsList className={MODELS_SECTION_CLS}>
               <CursorProviderSettings
                 active={surfaceActive && providerSettingsTab === "cursor"}

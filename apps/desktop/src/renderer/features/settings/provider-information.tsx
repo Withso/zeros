@@ -8,15 +8,7 @@ import type {
 import { ZerosSpinner } from "../../shared/ui/loading/zeros-spinner";
 import { ProgressBar } from "../../shared/ui/primitives/progress-bar";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
-import { nativeInvoke, useNativeRuntime } from "../../platform/runtime";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../shared/ui/primitives/select";
+import { useNativeRuntime } from "../../platform/runtime";
 import {
   providerAuthRevision,
   subscribeProviderAuth,
@@ -145,22 +137,6 @@ export function ProviderInformation({
   const refreshing = active && read.refreshing;
   const subscription = connected && method !== "apiKey" ? status : undefined;
   const organization = data?.organization ?? subscription?.organization;
-  // Shown only on a Cursor Team plan: the login's teams, from its usage read.
-  const teams = provider === "cursor" && method === "account" && data?.teams?.length ? data.teams : undefined;
-  const [teamBusy, setTeamBusy] = useState(false);
-  const chooseTeam = async (teamId: number) => {
-    const accountId = status?.activeAccountId;
-    if (!accountId || !key || teamBusy || teamId === data?.teamId) return;
-    setTeamBusy(true);
-    try {
-      await nativeInvoke("provider_subscription", { provider: "cursor", action: "select-team", accountId, teamId });
-      await providerUsageCache.load(key, () => readProviderUsage(key, true), { force: true });
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : "Couldn't change the Cursor team.");
-    } finally {
-      setTeamBusy(false);
-    }
-  };
   const fields = [
     ["Provider", vendors[provider]],
     [
@@ -170,7 +146,7 @@ export function ProviderInformation({
         : (data?.plan ?? subscription?.plan ?? "—"),
     ],
     ["Account", subscription?.email ?? "—"],
-    ...(provider === "claude" || (organization && !teams)
+    ...(provider === "claude" || organization
       ? [["Org", organization ?? "—"]]
       : []),
   ];
@@ -190,25 +166,6 @@ export function ProviderInformation({
             <dd className="text-fg1 min-w-0 break-words">{value}</dd>
           </React.Fragment>
         ))}
-        {teams && (
-          <>
-            <dt className="text-fg2 self-center">Team</dt>
-            <dd className="min-w-0">
-              <Select
-                value={data?.teamId ? String(data.teamId) : undefined}
-                disabled={!active || teamBusy}
-                onValueChange={(value) => void chooseTeam(Number(value))}
-              >
-                <SelectTrigger width="fixed" aria-label="Cursor team"><SelectValue placeholder="Choose a team" /></SelectTrigger>
-                <SelectContent>
-                  {teams.map((team) => (
-                    <SelectItem key={team.id} value={String(team.id)}>{team.name}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </dd>
-          </>
-        )}
       </dl>
       <div className="border-border1 flex flex-col gap-4 border-t p-4">
         <div className="flex items-center justify-between gap-3">
