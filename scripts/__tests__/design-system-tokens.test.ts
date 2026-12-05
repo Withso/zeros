@@ -68,6 +68,7 @@ const token = (type: string, value: unknown, name: string, section = "base", uti
   $extensions: { "org.zeros": {
     cssName: `--${name}`,
     section,
+    ...(type === "color" || type === "shadow" ? { role: "pane" } : {}),
     ...(utility ? { utility: `--color-${name}`, utilitySection: "utilities", utilityOrder: 0 } : {}),
   } },
 });
@@ -235,6 +236,26 @@ describe("DTCG token generation", () => {
       missing: token("color", { colorSpace: "hsl", components: [0, 0, 100] }, "missing", "light"),
     } });
     expect(() => renderTokenCss(root)).toThrow(/Light.*unknown token/);
+  });
+
+  it("requires a known theme role on every color and shadow, kept by Light", () => {
+    const { root, base, light, save } = fixture();
+    const ext = (entry: { $extensions: { "org.zeros": Record<string, unknown> } }) => entry.$extensions["org.zeros"];
+    delete ext(base.tokens.scrim).role;
+    save("base.tokens.json", base);
+    expect(() => renderTokenCss(root)).toThrow(/tokens\.scrim requires a theme role/);
+    ext(base.tokens.scrim).role = "tinted";
+    save("base.tokens.json", base);
+    expect(() => renderTokenCss(root)).toThrow(/tokens\.scrim requires a theme role/);
+    ext(base.tokens.scrim).role = "fixed";
+    ext(base.tokens.weight).role = "fixed";
+    save("base.tokens.json", base);
+    expect(() => renderTokenCss(root)).toThrow(/tokens\.weight requires a theme role/);
+    delete ext(base.tokens.weight).role;
+    save("base.tokens.json", base);
+    ext(light.tokens.bg).role = "chrome";
+    save("light.tokens.json", light);
+    expect(() => renderTokenCss(root)).toThrow(/Light must preserve the theme role for tokens\.bg/);
   });
 
   it("rejects unsupported resolver inputs instead of silently changing the cascade", () => {

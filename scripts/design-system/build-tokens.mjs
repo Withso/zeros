@@ -18,6 +18,10 @@ export const MARKETING_TOKENS_FILE = "apps/marketing/src/index.css";
 const EXTENSION = "org.zeros";
 const ALIAS = /^\{([a-z0-9-]+(?:\.[a-z0-9-]+)*)\}$/;
 const SECTION = /^[a-z0-9-]+$/;
+/** How the theme generator (renderer/shared/theme/theme-generator.ts) may move a
+ *  colour: chrome/pane/elevated/text/border/inverse follow the base tint, accent
+ *  follows the accent, and status/content/fixed never move. */
+export const COLOR_ROLES = Object.freeze(["chrome", "pane", "elevated", "text", "border", "inverse", "accent", "status", "content", "fixed"]);
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const number = (value) => typeof value === "number" && Number.isFinite(value);
 
@@ -53,6 +57,10 @@ function flatten(document, file, path = [], inheritedType, tokens = new Map()) {
     if (document.$description.includes("*/")) fail(`Unsafe description at ${name}`, file);
     if (!object(metadata) || !/^--[a-z][a-z0-9-]*$/.test(metadata.cssName) || !SECTION.test(metadata.section ?? "")) {
       fail(`${name} requires org.zeros cssName and section metadata`, file);
+    }
+    if ((type === "color" || type === "shadow") !== (metadata.role !== undefined) ||
+      (metadata.role !== undefined && !COLOR_ROLES.includes(metadata.role))) {
+      fail(`${name} requires a theme role (${COLOR_ROLES.join(", ")}) exactly when it is a color or shadow`, file);
     }
     if (metadata.cssFormat !== undefined && metadata.cssFormat !== "multiline") {
       fail(`Unsupported cssFormat at ${name}`, file);
@@ -216,6 +224,7 @@ export function readTokenSources(root = process.cwd()) {
     for (const key of ["utility", "utilitySection", "utilityOrder"]) {
       if (entry.metadata[key] !== original.metadata[key]) fail(`Light must preserve utility wiring for ${path}`, entry.file);
     }
+    if (entry.metadata.role !== original.metadata.role) fail(`Light must preserve the theme role for ${path}`, entry.file);
   }
   const themes = { dark: base, light: new Map([...base, ...lightOverrides]) };
   for (const tokens of Object.values(themes)) validate(tokens);
