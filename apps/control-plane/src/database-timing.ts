@@ -58,20 +58,33 @@ type Series = {
  * Quantiles derived from buckets are upper bounds, not exact latency samples. */
 export function createDatabaseTimingReporter(options: {
   log?: (line: string) => void; intervalMs?: number; maxSeries?: number;
+  /** Railway truncates a log line at 8,000 bytes, which cut busy-minute reports; each line stays under this. */
+  maxLineBytes?: number;
 } = {}) {
   const log = options.log ?? ((line: string) => console.info(line));
-  const intervalMs = options.intervalMs ?? 60_000, maxSeries = options.maxSeries ?? 128;
-  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || !Number.isSafeInteger(maxSeries) || maxSeries < 1 || maxSeries > 128)
+  const intervalMs = options.intervalMs ?? 60_000, maxSeries = options.maxSeries ?? 128, maxLineBytes = options.maxLineBytes ?? 7_500;
+  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || !Number.isSafeInteger(maxSeries) || maxSeries < 1 || maxSeries > 128 ||
+      !Number.isSafeInteger(maxLineBytes) || maxLineBytes < 1_000)
     throw new RangeError("Invalid database timing bounds");
   const series = new Map<string, Series>();
   let timer: ReturnType<typeof setTimeout> | undefined, started = 0, droppedSpans = 0;
   const flush = () => {
     clearTimeout(timer); timer = undefined;
     if (!series.size && !droppedSpans) return;
-    const report = { version: 1, scope: "transaction-helpers-and-provider-locks", windowMs: Math.max(0, performance.now() - started),
-      bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS, series: [...series.values()], droppedSpans };
+    const windowMs = Math.max(0, performance.now() - started), all = [...series.values()], dropped = droppedSpans;
     series.clear(); droppedSpans = 0;
-    try { log(`[database] timing ${JSON.stringify(report)}`); } catch { /* Telemetry cannot break a request or timer. */ }
+    const line = (part: number, parts: number, chunk: Series[]) => `[database] timing ${JSON.stringify({ version: 1,
+      scope: "transaction-helpers-and-provider-locks", windowMs, part, parts, bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS,
+      series: chunk, droppedSpans: part === 1 ? dropped : 0 })}`;
+    // Pack whole series greedily; the part numbers are placeholders of the widest final width while measuring.
+    const chunks: Series[][] = [[]];
+    for (const entry of all) {
+      const current = chunks[chunks.length - 1]!;
+      if (current.length && Buffer.byteLength(line(all.length, all.length, [...current, entry])) > maxLineBytes) chunks.push([entry]);
+      else current.push(entry);
+    }
+    try { chunks.forEach((chunk, index) => log(line(index + 1, chunks.length, chunk))); }
+    catch { /* Telemetry cannot break a request or timer. */ }
   };
   const observe = (request: RequestDatabaseTiming) => {
     if (!request.spans.length && !request.droppedSpans) return;
