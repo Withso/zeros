@@ -6,7 +6,7 @@ import type {
 } from "./github-connections-store.js";
 import type { GithubBackendConfig } from "../config.js";
 import { HttpError } from "../authz.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const scope = {
   organizationId: "00000000-0000-4000-8000-000000000001",
@@ -394,5 +394,104 @@ describe("selected cloud GitHub credentials", () => {
     const status = await service.status(scope);
     expect(status.methods.pat).toMatchObject({ githubUserId: "12", health: "connected" });
     expect(status.methods["github-app"]).not.toHaveProperty("githubUserId");
+  });
+});
+
+describe("cloud source lists through the selected cloud connection", () => {
+  // Distinct people keep the module's conditional-response cache from carrying one test's reads into another.
+  const person = () => ({ organizationId: scope.organizationId, userId: randomUUID() });
+  const branch = (name: string) => ({ name, commit: { sha: "a".repeat(40) }, protected: false });
+  const pull = (number: number, extra: Record<string, unknown> = {}) => ({
+    number, title: `Change ${number}`, html_url: `https://github.com/owner/project/pull/${number}`, draft: false,
+    head: { ref: `feature-${number}`, repo: { full_name: "fork/project" } }, base: { ref: "main" }, body: "private body", ...extra });
+  function serve(fetcher: ReturnType<typeof fixture>["fetcher"], routes: Record<string, () => Response>) {
+    fetcher.mockImplementation(async (url: string | URL | Request) => {
+      const { pathname, search } = new URL(String(url));
+      const route = routes[pathname + search] ?? routes[pathname];
+      return route ? route() : Response.json({ message: "Not Found" }, { status: 404 });
+    });
+  }
+  const paths = (fetcher: ReturnType<typeof fixture>["fetcher"]) => fetcher.mock.calls.map(([url]) => {
+    const value = new URL(String(url)); return value.pathname + value.search; });
+
+  it("lists the first 100 branches with the default marked, as the selected token, without a /user read or a write", async () => {
+    const { service, store, fetcher } = fixture("github-app");
+    serve(fetcher, {
+      "/repos/owner/project": () => Response.json(repository),
+      "/repositories/42/branches?per_page=100": () => Response.json([branch("feature"), branch("main")]),
+    });
+    const who = person();
+    expect(await service.sources(who, "owner/project", "branches")).toEqual({
+      branches: [{ name: "feature", isDefault: false }, { name: "main", isDefault: true }] });
+    expect(paths(fetcher)).toEqual(["/repos/owner/project", "/repositories/42/branches?per_page=100"]);
+    expect(fetcher.mock.calls.every(([, init]) => new Headers(init?.headers).get("authorization") === "Bearer synthetic-app-token")).toBe(true);
+    expect(store.credential).toHaveBeenCalledExactlyOnceWith(who, expect.any(Function), undefined);
+    expect(store.save).not.toHaveBeenCalled();
+  });
+
+  it("lists the 50 newest open pull requests in the Mac read's shape", async () => {
+    const { service, fetcher } = fixture("pat");
+    serve(fetcher, {
+      "/repos/owner/project": () => Response.json(repository),
+      "/repositories/42/pulls?state=open&sort=created&direction=desc&per_page=50": () => Response.json([
+        pull(9, { draft: true, title: "x".repeat(1_200) }), pull(8, { head: { ref: "gone", repo: null } }),
+        pull(7, { html_url: "javascript:alert(1)" })]),
+    });
+    const { pullRequests } = await service.sources(person(), "owner/project", "pulls");
+    expect(pullRequests).toEqual([
+      { number: 9, title: "x".repeat(1_000), url: "https://github.com/owner/project/pull/9", isDraft: true,
+        headBranch: "feature-9", baseBranch: "main", headRepository: "fork/project" },
+      { number: 8, title: "Change 8", url: "https://github.com/owner/project/pull/8", isDraft: false,
+        headBranch: "gone", baseBranch: "main", headRepository: null },
+    ]);
+    expect(JSON.stringify(pullRequests)).not.toContain("private body");
+  });
+
+  it("answers a repository the connection cannot read as unavailable, before any list", async () => {
+    const { service, fetcher } = fixture("github-app");
+    serve(fetcher, {});
+    await expect(service.sources(person(), "owner/secret", "branches")).rejects.toMatchObject({ code: "github_repository_unavailable" });
+    expect(paths(fetcher)).toEqual(["/repos/owner/secret"]);
+  });
+
+  it("renews a rejected App token once through the credential lease and reads again", async () => {
+    const { service, store, fetcher, snapshot } = fixture("github-app");
+    let rejected = true;
+    serve(fetcher, {
+      "/repos/owner/project": () => rejected ? (rejected = false, new Response(null, { status: 401 })) : Response.json(repository),
+      "/repositories/42/branches?per_page=100": () => Response.json([branch("main")]),
+    });
+    expect((await service.sources(person(), "owner/project", "branches")).branches).toEqual([{ name: "main", isDefault: true }]);
+    expect(store.credential).toHaveBeenCalledTimes(2);
+    expect(store.credential.mock.calls[1]![2]).toBe(createHash("sha256").update(snapshot.material.accessToken).digest("hex"));
+  });
+
+  it("asks GitHub conditionally, so an unchanged list is answered from its 304", async () => {
+    const { service, fetcher } = fixture("pat");
+    const etags: (string | null)[] = [];
+    fetcher.mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
+      const { pathname } = new URL(String(url)), match = new Headers(init?.headers).get("if-none-match");
+      if (pathname.endsWith("/branches")) etags.push(match);
+      if (match) return new Response(null, { status: 304 });
+      return Response.json(pathname.endsWith("/branches") ? [branch("main")] : repository, { headers: { etag: `"${pathname}"` } });
+    });
+    const who = person();
+    const first = await service.sources(who, "owner/project", "branches");
+    expect(await service.sources(who, "owner/project", "branches")).toEqual(first);
+    expect(etags).toEqual([null, '"/repositories/42/branches"']);
+  });
+
+  it("backs a rate-limited person off until GitHub's reset without asking it again, and only that person", async () => {
+    const { service, fetcher } = fixture("pat");
+    serve(fetcher, { "/repos/owner/project": () => new Response(null, { status: 403,
+      headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 120) } }) });
+    const who = person();
+    await expect(service.sources(who, "owner/project", "branches")).rejects.toMatchObject({ code: "github_rate_limited" });
+    const again = await service.sources(who, "owner/project", "pulls").catch((error: unknown) => error);
+    expect(again).toMatchObject({ code: "github_rate_limited", retryAfterMs: expect.any(Number) });
+    expect((again as { retryAfterMs: number }).retryAfterMs).toBeGreaterThan(60_000);
+    expect(fetcher).toHaveBeenCalledOnce();
+    await expect(service.sources(person(), "owner/project", "branches")).rejects.toMatchObject({ code: "github_rate_limited" });
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
