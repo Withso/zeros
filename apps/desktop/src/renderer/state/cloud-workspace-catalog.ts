@@ -241,7 +241,9 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
       nextFilterOwners.set(project.id, sidebarRepositoryFilterOwner(doc.createdBy, doc.organizationId));
       nextOwners.set(key, project);
       const engine = engineRows.get(key);
-      const branch = engine?.branch || doc.github?.branch || doc.name;
+      // The worker row is read once when this Mac connects; the GitHub pin (branch and base) moves with each acknowledged
+      // checkout report.
+      const branch = doc.github?.branch || engine?.branch || doc.name;
       const github = doc.github?.branch === branch ? doc.github : undefined;
       const row: Workspace = {
         ...engine,
@@ -256,7 +258,7 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         title: doc.title,
         kind: engine?.kind ?? "code",
         branch,
-        baseBranch: engine?.baseBranch || github?.baseBranch || doc.repository.revision,
+        baseBranch: github?.baseBranch || engine?.baseBranch || doc.repository.revision,
         status: engine?.status ?? "in-progress",
         createdAt: Date.parse(doc.createdAt),
         archivedAt:
@@ -269,8 +271,8 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
         lastActiveAt: engine?.lastActiveAt ?? null,
         present: true,
         ...(doc.project ? { project: doc.project } : {}),
-        ...(several ? { repositories: several.map((entry, index) => index === 0 ? { ...entry, branch: engine?.branch || doc.github?.branch || entry.branch,
-          baseBranch: engine?.baseBranch || github?.baseBranch || entry.baseBranch,
+        ...(several ? { repositories: several.map((entry, index) => index === 0 ? { ...entry, branch: doc.github?.branch || engine?.branch || entry.branch,
+          baseBranch: github?.baseBranch || engine?.baseBranch || entry.baseBranch,
           prNumber: github ? github.prNumber : engine?.prNumber ?? null, prState: github ? github.prState : engine?.prState ?? null,
           prUrl: github ? github.prUrl : engine?.prUrl ?? null } : entry) } : {}),
         setupState:

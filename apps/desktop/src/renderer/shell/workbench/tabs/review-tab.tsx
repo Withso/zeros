@@ -41,6 +41,7 @@ import {
   type ReviewMergeMethod,
   type ReviewProvider,
 } from "../../pr/review-provider";
+import { reviewFilesStillFresh } from "./review-files-freshness";
 import {
   humanGitError,
   reviewReadFailure,
@@ -109,7 +110,6 @@ const MAX_REVIEW_FILE_SNAPSHOTS = 32;
  *  an unchanged generation can skip re-pulling a base diff it just parsed.
  *  The explicit Retry path deletes the entry to force a pull. */
 const reviewFilesMeta = new Map<string, { refreshKey: number; at: number }>();
-const REVIEW_FILES_FRESH_MS = 60_000;
 const reviewFileRequests = new LatestGenerationFlight<ReviewFilesSnapshot>();
 type ReviewFilesRevision = readonly [
   refreshKey: number,
@@ -357,20 +357,10 @@ export function ReviewView({
       loading: retainedFiles === undefined,
       error: null,
     });
-    // A remount on an unchanged refresh generation (workspace hop, tab
-    // switch) with a fresh cached diff renders it as-is — re-pulling the
-    // (potentially large) base diff is only warranted when the generation
-    // or confirmed comparison moved, the cache aged out, or Retry invalidated it.
-    const meta = reviewFilesMeta.get(filesKey);
-    if (
-      retainedFiles !== undefined &&
-      meta &&
-      meta.refreshKey === diffGeneration &&
-      (!snap.pr?.headSha || retainedFiles.headSha === snap.pr.headSha) &&
-      (!reviewHeadSha || retainedFiles.headSha === reviewHeadSha) &&
-      (!reviewBaseSha || retainedFiles.baseSha === reviewBaseSha) &&
-      Date.now() - meta.at < REVIEW_FILES_FRESH_MS
-    ) {
+    if (reviewFilesStillFresh({
+      retained: retainedFiles, meta: reviewFilesMeta.get(filesKey), diffGeneration, publishedDiff: !!provider.getDiff,
+      prHeadSha: snap.pr?.headSha, reviewHeadSha, reviewBaseSha, now: Date.now(),
+    })) {
       return;
     }
     const revision: ReviewFilesRevision = [
