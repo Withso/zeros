@@ -19,7 +19,7 @@ function fakeClients() {
   return { opened, FakeClient };
 }
 
-function pool(workload: "worker") {
+function pool(workload: "worker" | "api") {
   const clients = fakeClients();
   const created = createPool("postgres://runtime@database.test/zeros", { workload });
   (created as unknown as { Client: unknown }).Client = clients.FakeClient;
@@ -70,10 +70,44 @@ describe("pool connections across scheduler ticks", () => {
     await subject.end();
   });
 
-  it("leaves the request-only API pool and the LISTEN and lock pools at pg-pool's 10 s idle timeout", () => {
+  it("an idle Mac's requests every 20 s on the API pool reuse one warm connection instead of opening one per request", async () => {
+    const { pool: subject, opened } = pool("api");
+    for (let request = 0; request < 27; request++) {
+      const client = await subject.connect();
+      client.release();
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    // Nine minutes: one connection, below its ten-minute lifetime.
+    expect(opened).toHaveLength(1);
+    await subject.end();
+  });
+
+  it("drains an API burst to one warm connection one idle timeout after it, so the burst never holds the ceiling", async () => {
+    const { pool: subject, opened } = pool("api");
+    const burst = await Promise.all(Array.from({ length: 6 }, () => subject.connect()));
+    for (const client of burst) client.release();
+    expect(opened).toHaveLength(6);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(subject.totalCount).toBe(1);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(subject.totalCount).toBe(1);
+    const client = await subject.connect();
+    client.release();
+    expect(opened).toHaveLength(6);
+    await subject.end();
+  });
+
+  it("keeps the warm API connection's socket observed, as the LISTEN session's is", () => {
+    const options = (createPool("postgres://runtime@database.test/zeros", { workload: "api" }) as unknown as
+      { options: { keepAlive?: boolean; min?: number; max?: number } }).options;
+    expect(options).toMatchObject({ keepAlive: true, min: 1, max: 6 });
+  });
+
+  it("leaves the LISTEN and lock pools at pg-pool's 10 s idle timeout with no warm floor", () => {
     for (const workload of ["api", "listener", "advisory-lock", "retirement-lock"] as const) {
-      const options = (createPool("postgres://runtime@database.test/zeros", { workload }) as unknown as { options: { idleTimeoutMillis?: number } }).options;
+      const options = (createPool("postgres://runtime@database.test/zeros", { workload }) as unknown as { options: { idleTimeoutMillis?: number; min?: number } }).options;
       expect(options.idleTimeoutMillis, workload).toBe(10_000);
+      if (workload !== "api") expect(options.min, workload).toBe(0);
     }
   });
 });
