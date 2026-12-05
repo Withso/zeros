@@ -8,7 +8,7 @@ import { postgresNotificationSubscription } from "./postgres-notifications.js";
 // on, the database half of a request's sign-in check runs once per token per process instead of once per request:
 // a successful check is kept in memory, keyed by the token's hash, until the token expires or SIGN_IN_VERDICT_MAX_AGE_MS
 // passes, and only while this process's LISTEN session is healthy. Every write that could change the verdict notifies
-// `zeros_sign_in` in its own transaction (migration 0292), which drops that person's verdicts; a disconnect or an
+// `zeros_sign_in` in its own transaction (migration 0293), which drops that person's verdicts; a disconnect or an
 // unrecognized payload drops all of them. Refusals are never kept. The signature, expiry and claims are still verified
 // on every request.
 
@@ -16,7 +16,7 @@ export const SIGN_IN_HINT_CHANNEL = "zeros_sign_in";
 export const SIGN_IN_VERDICT_MAX_AGE_MS = 300_000;
 
 /** Every table the cached (exact-identity) sign-in check reads. A guard test (sign-in-verdicts.integration.test.ts)
- * measures the tables it reads and fails on any not listed here; each one carries a 0292 trigger. */
+ * measures the tables it reads and fails on any not listed here; each one carries a 0293 trigger. */
 export const SIGN_IN_VERDICT_INPUTS = ["users", "user_identities", "auth_sessions", "workos_browser_sessions"] as const;
 
 export type SignInVerdicts = ExecutionAuthorizationCache<AuthedUser>;
