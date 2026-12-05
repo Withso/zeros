@@ -90,3 +90,13 @@ export function githubAppSlotsForOwner(values: Record<string, string | null>, ow
     [GITHUB_APP_PARKED_ACCOUNT]: serializeParked(parked),
   };
 }
+
+/** One closed-value description of the slots for main.log: never a token, login or account ID. */
+export function describeGithubAppSlots(values: Record<string, string | null>, owner: string | null): string {
+  const raw = values[GITHUB_APP_ACCOUNT];
+  const inUse = parseSlot(raw ?? null);
+  const app = !raw ? "absent" : !inUse ? "unreadable" : !inUse.ownerSub ? "no_owner"
+    : inUse.ownerSub === owner ? "this_account" : "other_account";
+  const parked = parseParked(values[GITHUB_APP_PARKED_ACCOUNT] ?? null);
+  return `app=${app} parked=${parked.size} parked_this_account=${owner && parked.has(owner) ? "yes" : "no"}`;
+}
