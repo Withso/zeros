@@ -63,7 +63,6 @@ function publish(version: string) {
 function stage() {
   fixture.updateHandlers.get("update-available")?.({ version: "1.2.3" });
   fixture.updateHandlers.get("update-downloaded")?.({ version: "1.2.3" });
-  fixture.nativeHandlers.get("update-downloaded")?.();
 }
 
 describe("automatic update check cadence", () => {

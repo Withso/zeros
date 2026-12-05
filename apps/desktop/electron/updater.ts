@@ -1,12 +1,7 @@
 import { resumeAfterAbortedQuit, runQuitSteps } from "./quit-barrier";
 // electron-updater consumes ZIPs and channel metadata; DMGs are for initial installs.
 
-import {
-  app,
-  autoUpdater as nativeAutoUpdater,
-  net,
-  powerMonitor,
-} from "electron";
+import { app, net, powerMonitor } from "electron";
 import { autoUpdater } from "electron-updater";
 import { emitEvent } from "./ipc/events";
 import type { CommandHandler } from "./ipc/router";
@@ -123,16 +118,16 @@ let replacementHeldSince: number | null = null;
 /** Set when the user clicks Install before the background download finishes —
  *  we then quitAndInstall the moment `update-downloaded` fires. */
 let installWhenReady = false;
+/** Set from the chosen install's quitAndInstall until the app quits: on macOS the
+ *  installer only ingests the update then, so its failure arrives as an error event. */
+let installing: { ownsGuard: boolean } | null = null;
 
 /** Version of the update currently being downloaded (download-progress events
  *  don't carry it, so capture it from update-available). */
 let pendingVersion = "";
 
-/** On macOS electron-updater's public event means the zip is available to its
- * local proxy; Electron/Squirrel emits its own event only after ingest/staging. */
-let macStagingVersion = "";
-/** Known-good staged version retained until a replacement zip reaches the
- * native Squirrel handoff. A provider/download failure before then restores it. */
+/** The staged version while a newer one is looked up. Restored only when no
+ * replacement download started: starting one clears the previous zip. */
 let stagedReplacementFallback = "";
 
 type CheckResult = Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>;
@@ -350,8 +345,8 @@ function checkForNewerThanStaged(reason: string, force = false): void {
     if (!stagedReplacementDue(previousVersion)) return;
     // A failed replacement keeps the staged build and waits a full hold again.
     replacementHeldSince = Date.now();
-    // The old ready toast is no longer actionable once Squirrel starts staging
-    // its replacement. Hide it until the native event confirms the new build.
+    // The old ready toast is no longer actionable once the replacement
+    // download starts (it clears the previous zip). Hide it until that lands.
     updateDownloaded = false;
     stagedReplacementFallback = previousVersion;
     console.log(
@@ -471,6 +466,10 @@ export function isTransientNetworkError(err: unknown): boolean {
  *  space. electron-updater surfaces Squirrel's ditto failure as a plain Error
  *  whose message ends in macOS's "No space left on device"; Node-level ENOSPC
  *  carries the code instead. Exported for tests. */
+const DISK_FULL_MESSAGE =
+  "There isn't enough free disk space to install it. " +
+  "Free up some space and the update will retry automatically.";
+
 export function isDiskFullError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const { code, message } = err as { code?: unknown; message?: unknown };
@@ -512,22 +511,27 @@ function applyAndRelaunch(): void {
   function install(): void {
     const armedEarlier = relaunchGuard !== null;
     const guard = armRelaunchGuard();
+    installing = { ownsGuard: !!guard && !armedEarlier };
     try {
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
-      if (guard && !armedEarlier) {
-        guard.kill();
-        if (relaunchGuard === guard) relaunchGuard = null;
-      }
-      console.warn("[updater] quitAndInstall failed:", err);
-      // The app keeps running: what paused for this quit (a sign-in refresh) resumes.
-      resumeAfterAbortedQuit();
-      publish({
-        kind: "error",
-        message: err instanceof Error ? err.message : String(err),
-      });
+      abortInstall(err instanceof Error ? err.message : String(err));
     }
   }
+}
+
+/** The chosen install could not finish: the app keeps running and says why. */
+function abortInstall(message: string): void {
+  const aborted = installing;
+  installing = null;
+  if (aborted?.ownsGuard && relaunchGuard) {
+    relaunchGuard.kill();
+    relaunchGuard = null;
+  }
+  console.warn("[updater] install failed:", message);
+  // What paused for this quit (a sign-in refresh) resumes.
+  resumeAfterAbortedQuit();
+  publish({ kind: "error", message });
 }
 
 export function setupUpdater(): void {
@@ -568,14 +572,16 @@ export function setupUpdater(): void {
     debug: (m) => console.log("[updater:debug]", m),
   };
 
-  // Download in the background as soon as a newer version is found, and stage it
-  // to apply on the next natural quit — an update never forces a restart out
-  // from under a running agent.
+  // Download in the background as soon as a newer version is found; it installs
+  // only when the person chooses Restart (or the restart preference they set).
   autoUpdater.autoDownload = true;
   // The release CDN rejects the multi-range requests a differential download
   // makes (HTTP 501), so every update already ended in a full download.
   autoUpdater.disableDifferentialDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  // Squirrel.Mac installs whatever it has staged when the app quits, so an
+  // ordinary Cmd-Q must find nothing staged: with this off, electron-updater
+  // hands the verified zip to Squirrel only from quitAndInstall.
+  autoUpdater.autoInstallOnAppQuit = false;
 
   // Point the updater at THIS build's channel feed. Dev never reaches here (the
   // !IS_PACKAGED guard above returns first). The channel is seeded into
@@ -631,56 +637,37 @@ export function setupUpdater(): void {
     });
   });
 
+  // The zip is downloaded and its checksum verified. On macOS, Squirrel ingests
+  // it from electron-updater's loopback proxy only once Restart is chosen.
   autoUpdater.on("update-downloaded", (info) => {
-    const version = info?.version ?? pendingVersion;
-    if (process.platform === "darwin") {
-      // MacUpdater dispatches this before native Squirrel finishes fetching
-      // from its loopback proxy. Wait for Electron's native event below so a
-      // "ready" toast always means Restart can quit immediately.
-      macStagingVersion = version;
-      // The replacement zip is now being handed to native Squirrel; from this
-      // point the prior staged directory can no longer be promised as usable.
-      stagedReplacementFallback = "";
-      console.log(
-        `[updater] ${version} downloaded; waiting for native macOS staging`,
-      );
-      return;
-    }
-    markUpdateStaged(version);
+    markUpdateStaged(info?.version ?? pendingVersion);
   });
-
-  if (process.platform === "darwin") {
-    nativeAutoUpdater.on("update-downloaded", () => {
-      markUpdateStaged(macStagingVersion || pendingVersion);
-      macStagingVersion = "";
-    });
-  }
 
   autoUpdater.on("error", (err) => {
     // Background check/download failures are noisy but non-fatal — log and stay
     // idle rather than flashing a red Retry pill the user can't act on. Common
     // causes: 404 before first release, offline, rate-limited.
     console.warn("[updater] error:", err?.message ?? err);
+    if (installing) {
+      // The person chose Restart and the installer failed: the next check
+      // downloads (or re-verifies) the update so Restart can be tried again.
+      updateDownloaded = false;
+      abortInstall(isDiskFullError(err) ? DISK_FULL_MESSAGE : "The update couldn't be installed. Try again in a moment.");
+      return;
+    }
     if (!updateDownloaded) {
       installWhenReady = false;
-      if (stagedReplacementFallback) {
-        stagedVersion = stagedReplacementFallback;
-        stagedReplacementFallback = "";
-        updateDownloaded = true;
-        publish({ kind: "ready", version: stagedVersion });
-      } else if (isDiskFullError(err)) {
+      // A replacement download that started has already cleared the previous
+      // zip, so nothing is ready until the next check downloads again.
+      stagedReplacementFallback = "";
+      if (isDiskFullError(err)) {
         // The one background failure that is NOT transient noise: Squirrel's
         // staging extraction hit ENOSPC. It recurs on every retry until the
         // user frees disk space, and swallowing it as `idle` left installs
         // stranded on old builds for days with zero signal (field incident,
         // 2026-08-06). Publish an actionable error so the renderer can say
         // "free up disk space" once; the scheduler keeps retrying regardless.
-        publish({
-          kind: "error",
-          message:
-            "There isn't enough free disk space to install it. " +
-            "Free up some space and the update will retry automatically.",
-        });
+        publish({ kind: "error", message: DISK_FULL_MESSAGE });
       } else {
         publish({ kind: "idle" });
       }
@@ -798,9 +785,9 @@ export const processRelaunch: CommandHandler = () => {
     return;
   }
   app.relaunch();
-  // app.exit bypasses before-quit, orphaning the engine and skipping the
-  // updater's install-on-quit path. A clean quit is still immediate here: the
-  // sidecar shutdown only signals its process tree and does not await it.
+  // app.exit bypasses before-quit, orphaning the engine. A clean quit is still
+  // immediate here: the sidecar shutdown only signals its process tree and does
+  // not await it.
   app.quit();
 };
 

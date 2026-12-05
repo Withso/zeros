@@ -50,7 +50,6 @@ describe("update restart relaunch guard", () => {
     updater.setupUpdater();
     mocks.handlers.get("update-available")!({ version: "1.2.4" });
     mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
-    mocks.nativeHandlers.get("update-downloaded")?.();
     expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready" });
     return updater;
   }

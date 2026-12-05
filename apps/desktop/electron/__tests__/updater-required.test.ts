@@ -57,8 +57,6 @@ describe("main-process required update latch", () => {
     });
     mocks.handlers.get("update-available")!({ version: "1.2.4" });
     mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
-    expect(updater.getUpdaterStatus().kind).not.toBe("ready");
-    mocks.nativeHandlers.get("update-downloaded")!();
     return updater;
   }
   it("retains the required upgrade in the monotonic snapshot across window recreation", async () => {
@@ -88,7 +86,7 @@ describe("main-process required update latch", () => {
     ).toThrow("Invalid required update");
     expect(updater.getUpdaterStatus().revision).toBe(0);
   });
-  it("never arms install-on-download for a forced upgrade before native staging", async () => {
+  it("never arms install-on-download for a forced upgrade before it is staged", async () => {
     const updater = await import("../updater");
     updater.requireClientUpgrade({
       minimumVersion: "1.2.3",
@@ -100,7 +98,7 @@ describe("main-process required update latch", () => {
     expect(mocks.updater.downloadUpdate).not.toHaveBeenCalled();
     expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
   });
-  it("keeps the requirement through downloading and native staging without restarting on completion", async () => {
+  it("keeps the requirement through downloading and staging without restarting on completion", async () => {
     const updater = await stageUpdate();
     expect(updater.getUpdaterStatus()).toMatchObject({
       kind: "ready",
