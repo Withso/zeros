@@ -191,6 +191,12 @@ describe("theme generator", () => {
     const mossAccent = (mode: ThemeAppearance) =>
       rgbToOklch(resolveRgb(themed(mode, generateTheme({ base: { hue: 150, intensity: 45 }, accent: "auto", contrast: 0.5 }, mode).vars), "accent") as Rgb).h;
     expect(hueGap(mossAccent("dark"), mossAccent("light"))).toBeLessThan(10);
+    // A yellow accent moves toward amber, never toward olive.
+    for (const mode of MODES) {
+      // check:ui ignore-next -- test input: a chosen accent equal to status yellow, not UI colour.
+      const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#ffc53d", contrast: 0.5 }, mode);
+      expect(rgbToOklch(resolveRgb(themed(mode, vars), "accent") as Rgb).h, mode).toBeLessThan(75);
+    }
     // check:ui ignore-next -- test input: a chosen accent equal to status red, not UI colour.
     expect(generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#e5484d", contrast: 0.5 }, "dark").adjusted).toContain("accent");
   });

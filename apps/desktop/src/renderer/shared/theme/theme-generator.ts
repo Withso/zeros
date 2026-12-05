@@ -86,10 +86,11 @@ export function tintStrength(intensity: number, appearance: ThemeAppearance): nu
  *  degrees of a status hue it moves to the near edge of the gap. */
 const STATUS_HUE_GAP = 20;
 /** `side` is a hue between the Dark and Light status hues: which way an
- *  accent moves is decided against it, so both modes move it the same way. */
+ *  accent moves is decided against it, so both modes move it the same way.
+ *  Yellow always moves toward amber, because the other way is olive. */
 const STATUS_HUES = [
   { token: "red-text", side: 24 },
-  { token: "yellow-text", side: 81 },
+  { token: "yellow-text", side: 180 },
   { token: "green-text", side: 150 },
 ];
 
