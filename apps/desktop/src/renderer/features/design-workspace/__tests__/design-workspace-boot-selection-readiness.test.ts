@@ -48,7 +48,7 @@ vi.mock("../../../shared/ui/primitives", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../shared/ui/primitives")>()),
   toast: { info: vi.fn(), error: vi.fn() },
 }));
-vi.mock("../../../shared/theme/use-theme-variant", () => ({ useThemeId: () => null }));
+vi.mock("../../../shared/theme/use-theme-variant", () => ({ useAppThemeRevision: () => 0 }));
 vi.mock("../../../state/pending-workspaces", () => ({ clearWorkspaceSettling: vi.fn() }));
 vi.mock("../../../state/use-document-active", () => ({ useDocumentActive: (active: boolean) => active }));
 vi.mock("../../../state/design-sync-intent", () => ({ takeDesignSyncAgentRequest: () => false }));

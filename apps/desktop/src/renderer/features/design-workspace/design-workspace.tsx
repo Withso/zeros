@@ -26,7 +26,7 @@ import {
 import "./design-workspace-ui.css";
 
 import { designSelectPage, type DesignCanvasFrameWire } from "../../platform/git";
-import { useThemeId } from "../../shared/theme/use-theme-variant";
+import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { toast } from "../../shared/ui/primitives";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { useDocumentActive } from "../../state/use-document-active";
@@ -298,13 +298,13 @@ export function DesignWorkspaceColumn({
   const setCanvasBackground = useDesignWorkspaceUiStore(
     (state) => state.setCanvasBackground,
   );
-  const themeId = useThemeId();
+  const themeRevision = useAppThemeRevision();
   const canvasBackground = useMemo(() => {
-    // Reading the theme id invalidates the computed-token snapshot whenever
-    // the active theme changes, while authored workspace colors remain exact.
-    void themeId;
+    // Reading the theme revision invalidates the computed-token snapshot
+    // whenever painted token values change, while authored workspace colors remain exact.
+    void themeRevision;
     return storedCanvasBackground ?? resolveDesignCanvasDefaultBackground();
-  }, [storedCanvasBackground, themeId]);
+  }, [storedCanvasBackground, themeRevision]);
   const commitCanvasBackground = useCallback(
     (value: string) => {
       if (!workspaceId) return;

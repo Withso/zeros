@@ -1,7 +1,8 @@
 import { formatDesignColor, parseDesignColor } from "./design-color-values";
 
 // Runtime fallback for the canvas boundary only. The normal path resolves the
-// active theme's --bg2 token, so Dark and Light each begin with
+// active theme's --design-canvas-bg token (bg2's value, but never tinted by a
+// generated theme), so Dark and Light each begin with
 // the exact surface color defined by the design system.
 const DESIGN_CANVAS_FALLBACK_BACKGROUND = "#212121"; // check:ui ignore-line -- fallback for a runtime canvas color boundary.
 
@@ -24,7 +25,7 @@ export function designCanvasBackgroundPresentation(value: string): {
   };
 }
 
-/** Resolve --bg2 only when a workspace has no authored canvas background.
+/** Resolve --design-canvas-bg only when a workspace has no authored canvas background.
  * Persisted workspaces keep their exact custom color across theme changes;
  * untouched workspaces continue to follow the active application theme. */
 export function resolveDesignCanvasDefaultBackground(
@@ -34,7 +35,7 @@ export function resolveDesignCanvasDefaultBackground(
     }
     return window
       .getComputedStyle(document.documentElement)
-      .getPropertyValue("--bg2");
+      .getPropertyValue("--design-canvas-bg");
   },
 ): string {
   return (

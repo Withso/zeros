@@ -31,7 +31,7 @@ import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import { useAppearance } from "../../shared/theme/provider";
-import { useThemeId } from "../../shared/theme/use-theme-variant";
+import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { resolveCodeTheme } from "../../shared/theme/code-themes";
 import {
   ensureThemeColors,
@@ -244,7 +244,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // Concrete visual theme — flips on OS appearance changes in System and on
   // an explicit Dark ↔ Light switch. Drives the token re-resolve below so the
   // xterm's concrete bg/fg values never go stale.
-  const themeId = useThemeId();
+  const themeRevision = useAppThemeRevision();
 
   // Mount xterm once and defer the PTY spawn until the host reports a real size
   // (see the header).
@@ -931,9 +931,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     });
   }, [sessionId, markExited, cwd]);
 
-  // Re-resolve when the concrete theme flips or the code theme or surface
+  // Re-resolve when painted token values change or the code theme or surface
   // changes: bg/fg are app tokens and ANSI comes from the code theme. Keyed on
-  // `themeId`, not `prefs.mode`, which an OS flip in System leaves unchanged. A
+  // the app theme revision, not `prefs.mode`, which an OS flip in System or a
+  // generated colour theme leaves unchanged. A
   // layout effect, because applyTheme re-themes <html> synchronously and a
   // passive effect would show the old background for a frame.
   useLayoutEffect(() => {
@@ -961,7 +962,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     return () => {
       cancelled = true;
     };
-  }, [themeId, prefs.codeTheme, surfaceToken]);
+  }, [themeRevision, prefs.codeTheme, surfaceToken]);
 
   // Live resize observer (post-spawn). xterm's own API recommends debouncing
   // resize calls: each fit can reflow the complete scrollback buffer and then

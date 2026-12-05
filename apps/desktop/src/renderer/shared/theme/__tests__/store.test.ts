@@ -19,6 +19,7 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
   const systemListeners: Array<() => void> = [];
   const storage = new Map<string, string>();
   const attributes = new Map<string, string>();
+  const style = new Map<string, string>();
   if (opts.stored !== undefined) storage.set(KEY, JSON.stringify(opts.stored));
   const mql = {
     matches: opts.prefersDark ?? true,
@@ -45,10 +46,16 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
         void attributes.set(name, value),
       removeAttribute: (name: string) => void attributes.delete(name),
       classList: { add: () => {}, remove: () => {} },
+      style: {
+        getPropertyValue: (name: string) => style.get(name) ?? "",
+        setProperty: (name: string, value: string) => void style.set(name, value),
+        removeProperty: (name: string) => void style.delete(name),
+      },
     },
   });
   return {
     attributes,
+    style,
     storage,
     /** Simulate a macOS appearance flip (prefers-color-scheme change). */
     flipSystem(dark: boolean) {
@@ -250,5 +257,39 @@ describe("legacy storage migration", () => {
       expect(store.getPrefs().mode, legacy).toBe("dark");
       expect(store.getThemeId(), legacy).toBe("dark");
     }
+  });
+});
+
+describe("generated colour themes", () => {
+  it("paints overrides on <html>, regenerates on a mode flip and clears on reset", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const start = store.getAppThemeRevision();
+    expect(dom.style.size).toBe(0);
+
+    const problems = await store.setColorTheme({ base: { hue: 250, intensity: 80 }, accent: "auto", contrast: 0.5 });
+    expect(problems).toEqual([]);
+    const dark = dom.style.get("--nav-bg");
+    expect(dark).toMatch(/^hsl\(/);
+    expect(store.getAppThemeRevision()).toBeGreaterThan(start);
+
+    store.setPrefs({ mode: "light" });
+    expect(dom.style.get("--nav-bg")).toMatch(/^hsl\(/);
+    expect(dom.style.get("--nav-bg")).not.toBe(dark);
+
+    const before = store.getAppThemeRevision();
+    await store.setColorTheme(null);
+    expect(dom.style.size).toBe(0);
+    expect(store.getAppThemeRevision()).toBeGreaterThan(before);
+  });
+
+  it("does not bump the revision when nothing painted changed", async () => {
+    installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const start = store.getAppThemeRevision();
+    store.setPrefs({ chatWidth: "wide" });
+    expect(store.getAppThemeRevision()).toBe(start);
+    await store.setColorTheme({ base: { hue: 40, intensity: 0 }, accent: "auto", contrast: 0.5 });
+    expect(store.getAppThemeRevision()).toBe(start);
   });
 });

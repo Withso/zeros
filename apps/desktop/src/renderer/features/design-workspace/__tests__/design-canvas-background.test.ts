@@ -25,8 +25,8 @@ describe("design canvas background", () => {
     });
   });
 
-  it("resolves the default from the current --bg2 token", () => {
-    // check:ui ignore-next -- simulated computed value of the --bg2 token.
+  it("resolves the default from the current --design-canvas-bg token", () => {
+    // check:ui ignore-next -- simulated computed value of the --design-canvas-bg token.
     expect(resolveDesignCanvasDefaultBackground(() => "hsl(0 0% 13%)")).toBe(
       // check:ui ignore-next -- exact token-resolution assertion.
       "#212121",
