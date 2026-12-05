@@ -7,6 +7,7 @@ import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./s
 import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
+import { changesHistorySchema } from "@zeros/protocol/changes-history";
 import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
@@ -354,7 +355,16 @@ export class GitService {
       case "git.changeLineCounts": return this.counts(true);
       case "git.hasChanges": return { hasChanges: (await this.counts() as { all: number }).all > 0 };
       case "git.diff": {
-        if (params.history !== undefined) return this.options.historyDiff?.(params) ?? unsupported();
+        if (params.history !== undefined) {
+          // Commit scopes are plain Git comparisons, as in Local (engine/git/history-diff.ts); turn scopes use turn history.
+          const history = changesHistorySchema.safeParse(params.history), { history: _history, ...rest } = params;
+          if (history.success && history.data.kind === "commits") return this.read("git.diff", { ...rest, mode: "base" });
+          if (history.success && history.data.kind === "commit-range") {
+            const [, parent] = (await this.git(["rev-list", "--parents", "--max-count=1", safeRef(history.data.from), "--"], { readOnly: true })).trim().split(/\s+/);
+            return this.read("git.diff", { ...rest, mode: "range", base: parent ?? await this.emptyTree(), head: safeRef(history.data.to) });
+          }
+          return this.options.historyDiff?.(params) ?? unsupported();
+        }
         const range = await this.comparison(params);
         const paths = [params.filePath, params.oldFilePath].filter(value => value !== undefined).map(value => this.scope.relative(value));
         if (params.fullContext === true && !paths.length) throw new WorkspaceError("VALIDATION_FAILED", "Full context requires a file.");
