@@ -1,3 +1,4 @@
+import { loadIosApnsConfig, type IosApnsConfig } from "./ios-push/alerts/config.js";
 import type { CodexFingerprintKeys } from "./agent-credentials/codex-fingerprint-keys.js";
 import { CloudAgentCredentialEnvSchema, loadCloudAgentCredentialConfig, type CloudAgentCredentialConfig } from "./agent-credentials/agent-credential-config.js";
 // Authentication is WorkOS. Deployments supply the exact issuer/JWKS contract
@@ -235,6 +236,7 @@ export type Config = {
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
   iosMinimumVersion?: ClientVersion | null;
+  iosApns?: IosApnsConfig | null;
   /** Null when no GitHub App is registered for this environment. */
   github: GithubBackendConfig | null;
   /** Null when neither feedback destination is configured. */
@@ -1192,6 +1194,7 @@ export function loadConfig(
     ...(routerProof ? { previewRouterProof: routerProof } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
+    iosApns: loadIosApnsConfig(env, !!auth.iosScheme),
     iosMinimumVersion: auth.iosScheme ? validateIosMinimumVersion(e.IOS_MINIMUM_VERSION) : null,
     deploymentChannel,
     github,

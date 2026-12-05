@@ -18,6 +18,9 @@ import { startWorkOSSyncRuntime } from "./workos-sync-runtime.js";
 import { configureControlPlaneTracing, createOtlpTraceExporter, shutdownControlPlaneTracing } from "./tracing.js";
 
 const config = loadConfig();
+console.info(config.iosApns ? "APNs delivery enabled" : config.auth.iosScheme
+  ? "APNs delivery off (IOS_APNS_KEY_ID, IOS_APNS_TEAM_ID, IOS_APNS_PRIVATE_KEY unset)"
+  : "APNs delivery off (AUTH_IOS_CLIENT_ID disabled)");
 const processRole = config.processRole ?? "combined";
 if (config.tracesUrl) {
   configureControlPlaneTracing({ exporter: createOtlpTraceExporter(config.tracesUrl), sampleRatio: config.traceSampleRatio ?? 0,
