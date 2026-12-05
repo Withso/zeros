@@ -20,6 +20,7 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy } from "./app-document-security";
 import { rendererProcessOwners } from "./renderer-process-owners";
+import { logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -818,7 +819,7 @@ function markTranscriptBenchmarkWindowShown(): void {
   });
 }
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // Restore native polarity before first paint and pass it to preload when
   // cache-backed localStorage is gone. Preserve "system" so OS changes still flow.
   const persistedMode = readPersistedAppearanceMode();
@@ -890,6 +891,7 @@ function createMainWindow(): BrowserWindow {
 
   markTranscriptBenchmarkWindowShown();
 
+  logMainWindowLifecycle(win, origin);
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
   // explicit: Design owns its camera and can acknowledge wheel input without
@@ -1902,7 +1904,7 @@ app.whenReady().then(async () => {
   // running engine; watchdog respawns it with the fresh code.
   startEngineCodeWatcher();
 
-  const win = createMainWindow();
+  const win = createMainWindow("launch");
   keepAwake.attachWindow(win);
   browserRendererEpoch += 1;
   setMainWindow(win);
@@ -1971,8 +1973,8 @@ app.whenReady().then(async () => {
   // lifecycle. Other windows (e.g. detached DevTools) are not the app window.
   const ensureMainWindow = () => {
     const existing = getMainWindow();
-    if (existing) return existing;
-    const next = createMainWindow();
+    if (existing) return reviveMainWindow(existing);
+    const next = createMainWindow("reopen");
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
     setMainWindow(next);
