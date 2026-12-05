@@ -101,6 +101,11 @@ describe("persistent turn failure card", () => {
     expect(html).not.toContain("Retry in new chat");
   });
 
+  it("drops Claude Code's leading notice mark from the failure line", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message: "\u2237 Claude Code error: The workspace folder is gone." }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(failure.message).toBe("The workspace folder is gone.");
+  });
+
   it("keeps Consumer Terms actions out of read-only transcripts and other providers", () => {
     const failure = turnFailureForCard({ events: [{ ...notice, code: "consumer_terms_accept_on_web" }], turnId: "u1", status: "failed", provider: "claude" })!;
     expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, readOnly: true }))).not.toContain("claude.ai");

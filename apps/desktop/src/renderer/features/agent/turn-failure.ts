@@ -24,8 +24,9 @@ export interface TurnFailure {
   terms?: "web" | "terminal";
 }
 
+// Claude Code 2.1.337 may open its conversation notices with a ∷ mark.
 function failureLine(message: string): string {
-  return sanitizeProviderDisplayText(message).replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");
+  return sanitizeProviderDisplayText(message).replace(/^\u2237\s*/, "").replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");
 }
 
 /** Older providers could save their synthetic error as both assistant prose and a terminal notice. */
