@@ -37,6 +37,7 @@ export class Agent {
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
       backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number; cliConfig?: boolean;
+      reconnect?: number;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -59,6 +60,11 @@ export class Agent {
     };
     for (const frame of fixture.before ?? []) await callbacks(frame);
     if (fixture.sendDelay) await delay(fixture.sendDelay);
+    if (fixture.reconnect) {
+      const report = options.local.onConnectionStateChange;
+      report?.({ state: "reconnecting", attempt: 1 }); report?.({ state: "reconnecting", attempt: 2 });
+      await delay(fixture.reconnect); report?.({ state: "connected" });
+    }
     if (fixture.sendHang) await new Promise(() => {});
     if (fixture.authError) throw new Error(`401 invalid api key: ${process.env.CURSOR_API_KEY}`);
     if (fixture.stderr) process.stderr.write(Array.from({ length: fixture.stderr },

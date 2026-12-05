@@ -79,7 +79,13 @@ export class CursorHost {
     };
     try {
       const model = this.models!.selection(params.model, params.effort, params.fast === true, params.context), record = this.models!.nativeRecord(model);
-      turn.run = await this.agent.send(params.content, { mode: cursorSdkMode(params.modeId ?? "agent"), model, local: { force: true },
+      // The SDK retries a dropped connection inside send and the run. The
+      // worker shows it and holds its request timeout until `connected`.
+      const onConnectionStateChange = (state: { state: string }) => {
+        if (this.turn !== turn || this.disposed) return;
+        void this.publish({ t: "event", turnId: turn.id, kind: "connection", value: { state: state.state === "reconnecting" ? "reconnecting" : "connected" } }).catch(() => {});
+      };
+      turn.run = await this.agent.send(params.content, { mode: cursorSdkMode(params.modeId ?? "agent"), model, local: { force: true, onConnectionStateChange },
         idempotencyKey: `zeros-${turn.id}`, onDelta: ({ update }) => emit("delta", update), onStep: ({ step }) => emit("step", step) },
       record ? { localModelCatalog: [record] } : undefined);
       if (this.disposed || this.turn !== turn) { await this.cancel(turn); throw new Error("Cursor turn was closed during send."); }

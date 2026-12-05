@@ -13,7 +13,8 @@ export interface NativeRun {
   steer?(text: string): Promise<SteerAckOutcome>;
 }
 export interface NativeSend {
-  model: CursorModelSelection; mode: "agent" | "plan"; local: { force: true }; idempotencyKey: string;
+  model: CursorModelSelection; mode: "agent" | "plan"; idempotencyKey: string;
+  local: { force: true; onConnectionStateChange?(state: { state: "connected" } | { state: "reconnecting"; attempt?: number }): void };
   onStep(args: { step: unknown }): Promise<void>;
   onDelta(args: { update: unknown }): Promise<void>;
 }
@@ -32,7 +33,7 @@ export interface NativeSDK {
 }
 export interface OpenParams { cwd: string; nativeSessionId?: string; model: string; effort?: string; fast?: boolean; context?: string; mcpServers?: DriverMcpServers; modeId?: "agent" | "plan" }
 export interface PromptParams { turnId: string; content: SDKUserMessage; model: string; effort?: string; fast?: boolean; context?: string; modeId?: "agent" | "plan" }
-export type HostEvent = { t: "event"; turnId: string; kind: "started" | "delta" | "step" | "message" | "result" | "error"; value: unknown };
+export type HostEvent = { t: "event"; turnId: string; kind: "started" | "delta" | "step" | "message" | "connection" | "result" | "error"; value: unknown };
 export type HostRequest = { id: number; method: string; params: unknown };
 export type HostResponse = { t: "reply"; id: number; value?: unknown; error?: string; errorDetail?: HostErrorDetail };
 /** Typed SDK error fields that classify a failure. Never credentials. */

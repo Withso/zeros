@@ -31,6 +31,22 @@ it("pins native cwd, full permissions and a model at create, resume and every se
   expect(f.events.at(-1)).toMatchObject({ kind: "result", turnId: "one", value: { result: { status: "finished" } } }); await f.host.dispose();
 });
 
+it("forwards Cursor's reconnect state only for the active turn", async () => {
+  const f = fixture();
+  await f.host.open({ cwd: "/fixture", model: "composer-2.5" });
+  await f.host.prompt({ turnId: "one", content: { text: "hello" }, model: "composer-2.5" });
+  const report = (f.calls[1]!.options as NativeSend).local.onConnectionStateChange!;
+  report({ state: "reconnecting", attempt: 1 }); report({ state: "connected" }); await tick();
+  expect(f.events.filter(event => event.kind === "connection")).toEqual([
+    { t: "event", turnId: "one", kind: "connection", value: { state: "reconnecting" } },
+    { t: "event", turnId: "one", kind: "connection", value: { state: "connected" } },
+  ]);
+  f.end.resolve(); f.result.resolve({ id: "run-one", status: "finished" }); await tick();
+  report({ state: "reconnecting", attempt: 2 }); await tick();
+  expect(f.events.filter(event => event.kind === "connection")).toHaveLength(2);
+  await f.host.dispose();
+});
+
 it("never reports a server-queued steer as delivered or as queued for a second send", async () => {
   const f = fixture();
   await f.host.open({ cwd: "/fixture", model: "composer-2.5" });

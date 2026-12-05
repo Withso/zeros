@@ -78,6 +78,16 @@ it("cancels a run whose send is pending and can explicitly send again", async ()
   await expect(f.driver.prompt(prompt({ inspect: true }))).resolves.toMatchObject({ stopReason: "end_turn" });
 });
 
+it("shows one Reconnecting agent notice and waits out the request timeout while Cursor reconnects", async () => {
+  const f = await setup({ requestTimeoutMs: 150 });
+  const events: SessionNotification[] = [];
+  f.driver.onEvent(event => events.push(event));
+  await expect(f.driver.prompt(prompt({ reconnect: 400, result: { result: "Done" } }))).resolves.toMatchObject({ stopReason: "end_turn" });
+  const notices = events.filter(event => event.update.sessionUpdate === "error_notice");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]!.update).toMatchObject({ code: "api_retry", severity: "warning", recoverable: true });
+});
+
 it("preserves text steering, native receipts and uncertainty without affecting the next turn", async () => {
   const f = await setup({ requestTimeoutMs: 2000 });
   const running = f.driver.prompt(prompt({ hang: true })); await expect.poll(f.last).toBe("Ready");

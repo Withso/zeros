@@ -9,7 +9,7 @@ interface Options {
   onStderr?(line: string): void;
 }
 interface Pending { resolve(value: unknown): void; reject(error: Error): void; clean(): void }
-const kinds = new Set(["started", "delta", "step", "message", "result", "error"]);
+const kinds = new Set(["started", "delta", "step", "message", "connection", "result", "error"]);
 /** Diagnostics are bounded: long lines are cut and a chatty host is muted
  *  for the rest of the minute. */
 const STDERR_LINE_CHARS = 2_000;
@@ -24,6 +24,8 @@ export class CursorProcess {
   private nextId = 0;
   private pendingBytes = 0;
   private closed = false;
+  /** While Cursor reconnects, a pending request is not timed out. */
+  private reconnecting = false;
   private disposing?: Promise<void>;
 
   constructor(private readonly options: Options) {
@@ -47,13 +49,16 @@ export class CursorProcess {
       return Promise.reject(new Error("Cursor host input exceeded its limit."));
     return new Promise<T>((resolve, reject) => {
       const abort = () => { this.take(id)?.reject(new Error("Cursor host request was interrupted.")); };
-      const timer = setTimeout(() => {
+      let timer: ReturnType<typeof setTimeout>;
+      const arm = () => { timer = setTimeout(() => {
+        if (this.reconnecting) { arm(); return; }
         const error = new Error(`Cursor ${method} timed out.`);
         this.take(id)?.reject(error);
         // A timed-out send may already have reached the model. Retire it;
         // steering uncertainty is a receipt outcome, never an automatic retry.
         if (method !== "steer") this.fail(error);
-      }, this.options.timeoutMs);
+      }, this.options.timeoutMs); };
+      arm();
       this.pending.set(id, { resolve: value => resolve(value as T), reject,
         clean: () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); } });
       signal?.addEventListener("abort", abort, { once: true });
@@ -135,6 +140,8 @@ export class CursorProcess {
         }
         else pending.resolve(frame.value);
       } else if (frame.t === "event" && typeof frame.turnId === "string" && kinds.has(frame.kind as string)) {
+        if (frame.kind === "connection") this.reconnecting = (frame.value as { state?: unknown } | null)?.state === "reconnecting";
+        else if (frame.kind === "result" || frame.kind === "error") this.reconnecting = false;
         this.options.onEvent(frame as unknown as HostEvent);
       } else throw new Error();
     } catch { this.fail(new Error("Invalid Cursor host frame.")); }

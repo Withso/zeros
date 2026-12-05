@@ -30,6 +30,8 @@ interface Options {
 }
 interface Turn {
   observed?: boolean;
+  /** One "Reconnecting agent" notice per reconnect, cleared on `connected`. */
+  reconnecting?: boolean;
   modeId: "agent" | "plan";
   id: string; runId?: string; model: string; effort?: string; fast: boolean; context?: string; stopped: boolean; closing: boolean;
   mapper: CursorSdkTranslator; transcripts: CursorSubagentTranscriptReader;
@@ -243,6 +245,14 @@ export class CursorDriver implements Driver {
     const turn = this.active;
     if (!turn || turn.id !== event.turnId || turn.closing || this.disposed) return;
     const value = record(event.value);
+    if (event.kind === "connection") {
+      const reconnecting = value.state === "reconnecting";
+      if (reconnecting && !turn.reconnecting && !turn.stopped)
+        this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "error_notice", noticeId: `cursor-reconnect-${randomUUID()}`,
+          severity: "warning", recoverable: true, code: "api_retry", message: "Cursor lost its connection and is reconnecting." } });
+      turn.reconnecting = reconnecting;
+      return;
+    }
     if (event.kind === "started") {
       if (value.agentId !== this.nativeSessionId || typeof value.runId !== "string" || !value.runId || turn.runId)
         throw new Error("Invalid Cursor run identity.");
