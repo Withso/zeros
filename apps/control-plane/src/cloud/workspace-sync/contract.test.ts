@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "vitest";
-import { SYNC_FEATURE, SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncGrantReplySchema, SyncWantedFlagSchema,
+import { DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncGrantReplySchema, SyncWantedFlagSchema,
   DeviceSyncConnectionSchema, DeviceSyncConnectionsReplySchema } from "./contract.js";
 
 let protocol: Record<string, any>;
@@ -71,4 +71,11 @@ it("mirrors the device discovery bounds, optional self-report and forward-compat
     expect(local.success).toBe(valid); expect(shared.success).toBe(valid);
     if (valid) expect(local.data).toEqual(shared.data);
   }
+});
+
+it("mirrors the direct-terminals feature and keeps the terminal grant reply the sync reply's shape", async () => {
+  const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../../packages/protocol/src/", import.meta.url);
+  const terminal = await import(new URL("cloud-v2-terminal.ts", root).href);
+  expect(DIRECT_TERMINALS_FEATURE).toBe(terminal.DIRECT_TERMINALS_FEATURE);
+  expect(terminal.TerminalGrantReplySchema).toBe(protocol.SyncGrantReplySchema);
 });
