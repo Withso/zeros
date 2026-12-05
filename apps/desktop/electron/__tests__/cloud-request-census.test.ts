@@ -29,3 +29,15 @@ it("counts the Mac PR lookups handed to the control plane, by reason, only in wi
   expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, prLookups: { declined: 1, declined_recently: 2, not_readable: 1 } }]);
   expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- pr=declined:1,declined_recently:2,not_readable:1");
 });
+
+it("counts cloud GitHub operations sent through the control plane, by closed operation name, only in windows that have them", () => {
+  const now = 0, windows: CloudRequestWindow[] = [];
+  const census = new CloudRequestCensus(window => windows.push(window), () => now);
+  census.github("gh.prReviewDiff"); census.github("gh.prReviewDiff"); census.github("gh.prGet");
+  census.github("gh.prGet 22222222-2222-4222-8222-222222222222");
+  census.flush();
+  expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, github: { "gh.prReviewDiff": 2, "gh.prGet": 1, other: 1 } }]);
+  expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- github=gh.prReviewDiff:2,gh.prGet:1,other:1");
+  census.detail("wake"); census.flush();
+  expect(windows[1]).toEqual({ windowMs: 0, details: { wake: 1 }, history: {} });
+});

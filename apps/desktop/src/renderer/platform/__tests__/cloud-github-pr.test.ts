@@ -286,6 +286,13 @@ describe("cloud PR transport", () => {
     );
     expect(f.request).toHaveBeenCalledTimes(2);
   });
+  it("counts each operation sent through the control plane once, not each caller that joins it", async () => {
+    const { cloudRequestCensus } = await import("../cloud-request-census");
+    const counted = vi.spyOn(cloudRequestCensus, "github");
+    await Promise.all([requestCloudGithubPr(target, "gh.prReviewDiff", { prNumber: 7 }), requestCloudGithubPr(target, "gh.prReviewDiff", { prNumber: 7 })]);
+    expect(counted.mock.calls).toEqual([["gh.prReviewDiff"]]);
+    counted.mockRestore();
+  });
   it("preserves a confirmed mutation when the following catalog refresh fails", async () => {
     await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
     f.refresh.mockRejectedValue(new Error("Temporarily offline"));
