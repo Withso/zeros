@@ -277,6 +277,58 @@ describe("same-PR orchestration", () => {
       f.pr.merge_commit_sha,
     );
   });
+  it("accepts the recorded merged proposal after a body edit dropped its marker (#725)", async () => {
+    const f = fixture();
+    f.pr.state = "closed";
+    f.pr.merged_at = next;
+    f.pr.merge_commit_sha = "f".repeat(40);
+    f.pr.body = "## Why\n\nRewritten during review.";
+    const result = await f.run({
+      pins: { ...pins, codex: "1.1.0" },
+      main: f.pr.merge_commit_sha,
+    });
+    expect(result.state.proposals.codex.status).not.toBe(
+      "reconciliation-blocked",
+    );
+    expect(result.state.proposals.codex.mergedCommit).toBe(
+      f.pr.merge_commit_sha,
+    );
+    expect(result.tasks[0]).toMatchObject({
+      pr: null,
+      from: "1.1.0",
+      version: "1.2.0",
+    });
+  });
+  it("still refuses an unmarked closed proposal that did not merge or is not the recorded branch", async () => {
+    for (const change of [
+      (pr: any) => {
+        pr.merged_at = null;
+      },
+      (pr: any) => {
+        pr.merged_at = next;
+        pr.merge_commit_sha = "f".repeat(40);
+        pr.head = {
+          ...pr.head,
+          ref: "automation/agent-runtime/codex/ffffffffffff",
+        };
+      },
+      (pr: any) => {
+        pr.merged_at = next;
+        pr.merge_commit_sha = "f".repeat(40);
+        pr.user = { type: "User", login: "maintainer" };
+      },
+    ]) {
+      const f = fixture();
+      f.pr.state = "closed";
+      f.pr.body = "## Why\n\nRewritten during review.";
+      change(f.pr);
+      const result = await f.run();
+      expect(result.tasks).toHaveLength(0);
+      expect(result.state.proposals.codex.status).toBe(
+        "reconciliation-blocked",
+      );
+    }
+  });
   it("reads an unpolled maintainer pin at the immutable closed PR head before declining", async () => {
     const f = fixture();
     f.pr.state = "closed";

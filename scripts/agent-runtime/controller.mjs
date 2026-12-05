@@ -12,6 +12,7 @@ import {
   appCommit,
   labelsOf,
   ownedProposal,
+  recordedMergedProposal,
   planProposal,
   recordWritten,
 } from "./proposals.mjs";
@@ -133,8 +134,14 @@ export async function reconcileProposals({
       if (previous.pr && !openPr) {
         closedPr = await github.get(`/pulls/${previous.pr}`);
         invariant(
-          ownedProposal(closedPr, provider, appSlug) &&
-            closedPr.state === "closed",
+          (ownedProposal(closedPr, provider, appSlug) &&
+            closedPr.state === "closed") ||
+            recordedMergedProposal(
+              closedPr,
+              provider,
+              appSlug,
+              previous.branch,
+            ),
           "The recorded proposal is no longer a recognized closed PR.",
         );
         if (closedPr.merged_at && sha(closedPr.merge_commit_sha))

@@ -28,6 +28,10 @@ session itself.
    footer. Add lane labels the paths need, for example `ci:ui-smoke`. Check
    that all six sections are present before arming (`enforcement.md`). Mark
    a draft ready before waiting on CI: a draft runs only the merge gate.
+   When you rewrite the body of a runtime-radar PR
+   (`automation/agent-runtime/<provider>/…`), keep its first line, the
+   `zeros-agent-runtime-proposal:v1` marker: the radar uses it to recognise
+   the PR as its own.
 6. **Pin pending eval cases.** The PR number exists only once the PR is open.
    Replace any `"fixedBy": "pending"` in `agents/zstack/evals/cases/*.json` (or
    the legacy `cases.json`) with `pr:<n>`, validate, amend and push with
