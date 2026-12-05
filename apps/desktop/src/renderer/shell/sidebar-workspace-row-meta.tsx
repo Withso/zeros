@@ -29,8 +29,14 @@ import {
 } from "./sidebar-view-model";
 import "./sidebar-workspace-status.css";
 
+/** Grey row text (time, muted status words, draft PR counts, project name):
+ * fg3 meets AA only at rest, so a hovered, focused or open row lifts it to
+ * fg2 on the hover fill. */
+export const SIDEBAR_ROW_META_TEXT_CLS =
+  "text-fg3 group-hover/workspace:text-fg2 group-focus-within/workspace:text-fg2 group-data-[active=true]/workspace:text-fg2";
+
 const PR_TONE_CLS: Record<PrMarkTone, string> = {
-  draft: "text-fg3",
+  draft: SIDEBAR_ROW_META_TEXT_CLS,
   open: "text-green-text",
   conflicts: "text-yellow-text",
   merged: "text-violet-text",
@@ -56,12 +62,8 @@ export const STATUS_TONE_CLS: Record<SidebarRowStatusTone, string> = {
   done: "text-violet-text",
   failed: "text-red-text",
   working: "zeros-working-shimmer",
-  muted: "text-fg3",
+  muted: SIDEBAR_ROW_META_TEXT_CLS,
 };
-/** Row metadata such as the time: fg3 meets AA only at rest, so a hovered,
- * focused or open row lifts it to fg2 on the hover fill. */
-export const SIDEBAR_ROW_META_TEXT_CLS =
-  "text-fg3 group-hover/workspace:text-fg2 group-focus-within/workspace:text-fg2 group-data-[active=true]/workspace:text-fg2";
 
 /** The status dots take the same colours as the words they stand for. */
 export const STATUS_DOT_CLS: Record<Exclude<SidebarRowStatusTone, "muted" | "working">, string> = {
