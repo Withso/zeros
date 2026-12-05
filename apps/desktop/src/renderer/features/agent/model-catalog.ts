@@ -796,6 +796,11 @@ const PERMISSION_MODE_LABELS: Record<string, Record<string, string>> = {
   },
 };
 
+/** The mode menu's label for a native mode id, or null for an unknown one. */
+export function permissionModeLabel(agentId: string | null, modeId: string): string | null {
+  return PERMISSION_MODE_LABELS[agentFamily(agentId)]?.[modeId] ?? null;
+}
+
 /** family → the native mode ids to show, in product display order. */
 const PERMISSION_MODE_ORDER: Record<string, string[]> = {
   claude: ["default", "accept-edits", "plan", "auto", "bypass"],

@@ -957,6 +957,15 @@ type ContextUsage = {
 };
 type ContextUsageOptions = { detail?: "summary" | "full" };
 
+/** Modes named by the "Switched to" rows Claude's own mode changes record. */
+function appliedModeRows(emitted: SessionNotification[]): string[] {
+  return emitted.flatMap(({ update }) => {
+    if (update.sessionUpdate !== "tool_call" || update.kind !== "harness_switch") return [];
+    expect(update).toMatchObject({ status: "completed", title: expect.stringMatching(/^Switched to /) });
+    return [(update.rawInput as { toModeId: string }).toModeId];
+  });
+}
+
 /** Build a mock `query` that yields a scripted batch of SDKMessages per
  *  call. Captures the options each call received + control invocations.
  *  A batch with NO terminal `result` keeps the query OPEN (like a real
@@ -5233,10 +5242,10 @@ describe("ClaudeSdkAdapter", () => {
   });
 
   it.each([
-    { name: "a managed setting changed it", requested: "auto", applied: { auto: "default" }, shown: "default" },
-    { name: "it matches the request", requested: "plan", applied: { plan: "plan" }, shown: "plan" },
-    { name: "an older CLI sends none", requested: "auto", applied: {}, shown: "auto" },
-  ])("shows the mode Claude says it applied when $name", async ({ requested, applied, shown }) => {
+    { name: "a managed setting changed it", requested: "auto", applied: { auto: "default" }, shown: "default", rows: ["default"] },
+    { name: "it matches the request", requested: "plan", applied: { plan: "plan" }, shown: "plan", rows: [] },
+    { name: "an older CLI sends none", requested: "auto", applied: {}, shown: "auto", rows: [] },
+  ])("shows the mode Claude says it applied when $name", async ({ requested, applied, shown, rows }) => {
     const emitted: SessionNotification[] = [];
     const { queryFn } = makeScriptedQuery([[initMsg("sdk-applied-mode")]], { appliedModes: applied as Record<string, string> });
     const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
@@ -5247,6 +5256,7 @@ describe("ClaudeSdkAdapter", () => {
       await adapter.setMode({ sessionId: session.sessionId, modeId: requested });
       const update = emitted.filter((n) => n.update.sessionUpdate === "current_mode_update").pop();
       expect((update?.update as { currentModeId?: string }).currentModeId).toBe(shown);
+      expect(appliedModeRows(emitted)).toEqual(rows);
     } finally { await adapter.dispose(); }
   });
 
@@ -5275,6 +5285,7 @@ describe("ClaudeSdkAdapter", () => {
     expect((upd?.update as { currentModeId?: string }).currentModeId).toBe(
       "accept-edits",
     );
+    expect(appliedModeRows(emitted)).toEqual(["accept-edits"]);
     await adapter.dispose();
   });
 
@@ -5303,6 +5314,7 @@ describe("ClaudeSdkAdapter", () => {
     expect((upd?.update as { currentModeId?: string }).currentModeId).toBe(
       "accept-edits",
     );
+    expect(appliedModeRows(emitted)).toEqual(["accept-edits"]);
     await adapter.dispose();
   });
 
@@ -5326,6 +5338,7 @@ describe("ClaudeSdkAdapter", () => {
       (n) => n.update.sessionUpdate === "current_mode_update",
     ).length;
     expect(after).toBe(before); // advertised === requested → reconcile no-ops
+    expect(appliedModeRows(emitted)).toEqual([]);
     await adapter.dispose();
   });
 
@@ -5349,6 +5362,7 @@ describe("ClaudeSdkAdapter", () => {
       expect(emitted.filter((n) => n.update.sessionUpdate === "current_mode_update").at(-1)?.update)
         .toMatchObject({ currentModeId: "default" });
       expect(live.control.modes).not.toContain("acceptEdits");
+      expect(appliedModeRows(emitted)).toEqual([]);
     } finally { await adapter.cancel({ sessionId: session.sessionId }); await turn; await adapter.dispose(); }
   });
 

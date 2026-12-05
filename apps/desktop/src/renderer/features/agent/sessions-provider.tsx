@@ -107,6 +107,7 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../platform/cloud-request-retry";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { HARNESS_SWITCH_TOOL_KIND } from "./harness-switch";
 import {
   classifyRpcError,
   isRecoverable,
@@ -1023,7 +1024,10 @@ export function AgentSessionsProvider({
       // Time-to-first-token: measured at receive time, before the frame buffer, so
       // batching does not skew it. trackAgentFirstResponse emits once per turn.
       const activeTurnId = chatId ? state.pendingLocalTurns?.[chatId] ?? state.sessions[chatId]?.foregroundTurnId : undefined;
-      if (chatId && (!msg.notification.turnId || msg.notification.turnId === activeTurnId) && !isQuietProviderUpdate(msg.notification.update)) {
+      // A switch row records state, not the turn's work; Claude's applied mode
+      // can arrive when the query starts, before any reply.
+      const switchRow = (msg.notification.update as { kind?: unknown }).kind === HARNESS_SWITCH_TOOL_KIND;
+      if (chatId && (!msg.notification.turnId || msg.notification.turnId === activeTurnId) && !isQuietProviderUpdate(msg.notification.update) && !switchRow) {
         promptActivityRef.current.get(chatId)?.();
         const su = (msg.notification.update as { sessionUpdate?: string })
           .sessionUpdate;

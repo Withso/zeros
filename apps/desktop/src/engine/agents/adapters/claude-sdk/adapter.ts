@@ -2964,6 +2964,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // but a model-gated "auto" degrades to accept-edits (see catch below).
     let appliedId =
       requestedMode && mode !== requestedMode ? mode : opts.modeId;
+    let claudeApplied: ClaudeMode | undefined;
     if (mode) {
       const revision = (this.permissionModeRevisions.get(state) ?? 0) + 1;
       this.permissionModeRevisions.set(state, revision);
@@ -2981,6 +2982,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         if (applied && applied !== mode && stillCurrent()) {
           state.permissionMode = applied;
           appliedId = applied;
+          claudeApplied = applied;
         }
       } catch {
         if (!stillCurrent()) return;
@@ -3001,6 +3003,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             const applied = (response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined) ?? "accept-edits";
             state.permissionMode = applied;
             appliedId = applied;
+            if (applied !== mode) claudeApplied = applied;
           } catch {
             /* between turns / dead query — reconciled at next creation */
           }
@@ -3026,6 +3029,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           } as RequestPermissionResponse);
         }
       }
+      if (claudeApplied) this.emitClaudeAppliedMode(opts.sessionId, mode, claudeApplied);
     }
     this.ctx.emit.onSessionUpdate(this.agentId, {
       sessionId: opts.sessionId,
@@ -3033,6 +3037,24 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         sessionUpdate: "current_mode_update",
         currentModeId: appliedId,
       } as never,
+    });
+  }
+
+  /** Claude ran another mode than the one chosen: a managed setting changed it,
+   * or Auto is unavailable for the model. The person's own mode changes show
+   * only in the pill; this one also leaves a "Switched to" row explaining why
+   * the next action asks or doesn't. */
+  private emitClaudeAppliedMode(sessionId: string, requested: ClaudeMode, applied: ClaudeMode): void {
+    this.ctx.emit.onSessionUpdate(this.agentId, {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: `claude-applied-mode-${randomUUID()}`,
+        title: `Switched to ${MODES.find((entry) => entry.id === applied)?.name ?? applied}`,
+        kind: "harness_switch",
+        status: "completed",
+        rawInput: { provider: "claude", fromModeId: requested, toModeId: applied },
+      },
     });
   }
 
@@ -3074,6 +3096,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       this.permissionModeRevisions.get(state) !== revision
     ) return;
     if (!applied || applied === state.permissionMode) return;
+    // Only the mode the query started with; native plan entry and exit have
+    // their own transcript rows.
+    if (allowAutoFallback) this.emitClaudeAppliedMode(state.zerosSessionId, state.permissionMode, applied);
     state.permissionMode = applied;
     this.ctx.emit.onSessionUpdate(this.agentId, {
       sessionId: state.zerosSessionId,

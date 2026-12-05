@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
 import { BLANK, canBatchLocalTranscriptUpdate, useSessionsStore } from "../sessions-store";
 import { permissionPolicyOption } from "../policies";
 import {
@@ -96,7 +97,7 @@ function harness() {
   const toast = { info: vi.fn(), error: vi.fn() };
   const context: Record<string, unknown> = {
     cloudPrompts: { observe: vi.fn() },
-    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate,
+    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
     markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided: vi.fn(), trackAgentPromptFinished: vi.fn(),
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
@@ -446,6 +447,25 @@ describe("agent notifications in a visible window", () => {
     h.emit("AGENT_SESSION_UPDATE", chunk(placement, "Visible result"));
     expect(markActivity).toHaveBeenCalledOnce();
     expect(h.producedOutput.get(placement.chat)).toBe(true);
+  });
+
+  it.each(placements)("$owner stores Claude's applied-mode row without counting it as the turn's output", placement => {
+    open(placement);
+    const h = start();
+    const markActivity = vi.fn();
+    h.activity.set(placement.chat, markActivity);
+    h.emit("AGENT_SESSION_UPDATE", { chatId: placement.chat, agentId: "claude",
+      notification: { sessionId: placement.route, update: {
+        sessionUpdate: "tool_call", toolCallId: "claude-applied-mode-1", status: "completed",
+        kind: "harness_switch", title: "Switched to Default",
+        rawInput: { provider: "claude", fromModeId: "auto", toModeId: "default" },
+      } } });
+    h.frame();
+    expect(slot(placement.chat).messages).toContainEqual(expect.objectContaining({
+      kind: "tool", toolCallId: "claude-applied-mode-1", toolKind: "harness_switch",
+    }));
+    expect(markActivity).not.toHaveBeenCalled();
+    expect(h.producedOutput.has(placement.chat)).toBe(false);
   });
 
   it("drains a turn boundary synchronously and leaves nothing armed", () => {

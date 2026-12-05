@@ -6729,7 +6729,7 @@
       "provider": "claude",
       "fingerprint": "ee4977903034b61ad665275e4ffd985ab8ab5f34ef2f11a6764dbf27136b174e",
       "disposition": "implemented",
-      "rationale": "SDKControlSetPermissionModeResponse reports the mode the CLI applied. Local now shows that mode when it differs from the request, for example when a managed setting turns Auto off, and keeps the requested mode when an older CLI sends none. Cloud runs only Plan and bypass and still reconciles from the init frame.",
+      "rationale": "SDKControlSetPermissionModeResponse reports the mode the CLI applied. Local now shows that mode when it differs from the request, for example when a managed setting turns Auto off, records one \"Switched to\" row for that change, and keeps the requested mode when an older CLI sends none. Cloud runs only Plan and bypass and still reconciles from the init frame.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
         "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
