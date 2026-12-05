@@ -61,15 +61,17 @@ function harness(options: { journalRoot?: string; alwaysAllow?: boolean; run?: L
   };
   return { deps, calls, results, published, notified, running, push, alwaysAllowed: () => always };
 }
+// Each journal write syncs its file and directory, which can take over a second on a busy CI disk.
+const wait = <T>(check: () => T) => vi.waitFor(check, { timeout: 10_000 });
 async function setup(options: Parameters<typeof harness>[0] = {}) {
   const root = options.journalRoot ?? await mkdtemp(join(tmpdir(), "local-command-service-")); if (!options.journalRoot) directories.push(root);
   const h = harness({ ...options, journalRoot: root });
   const service = new LocalCommandService(h.deps);
   await service.start();
-  await vi.waitFor(() => expect(h.calls).toContain("register"));
+  await wait(() => expect(h.calls).toContain("register"));
   return { ...h, service, root };
 }
-const until = (read: () => unknown) => vi.waitFor(() => expect(read()).toBeTruthy());
+const until = (read: () => unknown) => wait(() => expect(read()).toBeTruthy());
 
 it("registers with this Mac's machine id for the signed-in account", async () => {
   const s = await setup();
@@ -102,12 +104,12 @@ describe("local command service", () => {
     const s = await setup();
     await s.service.decide(R2, "yes");
     s.push({ event: "request", data: notice(R1) });
-    await vi.waitFor(() => expect(s.published.at(-1)).toEqual([R1]));
+    await wait(() => expect(s.published.at(-1)).toEqual([R1]));
     await s.service.decide(R1, "deny");
     await s.service.decide(R1, "yes");
     expect(s.calls.filter(call => call.startsWith("claim"))).toEqual([`claim ${R1} deny`]);
     s.push({ event: "request", data: notice(R2) });
-    await vi.waitFor(() => expect(s.published.at(-1)).toEqual([R2]));
+    await wait(() => expect(s.published.at(-1)).toEqual([R2]));
     await vi.advanceTimersByTimeAsync(121_000);
     expect(s.published.at(-1)).toEqual([]);
     await s.service.decide(R2, "yes");
@@ -119,7 +121,7 @@ describe("local command service", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const s = await setup();
     s.push({ event: "request", data: notice(R1) });
-    await vi.waitFor(() => expect(s.published.at(-1)).toEqual([R1]));
+    await wait(() => expect(s.published.at(-1)).toEqual([R1]));
     // The clock passes the deadline without the withdrawal timer running (a Mac waking from sleep).
     vi.setSystemTime(Date.now() + 121_000);
     await s.service.decide(R1, "yes");
@@ -174,7 +176,7 @@ describe("local command service", () => {
     h.deps.journal = async id => LocalCommandJournal.open(root, id);
     const service = new LocalCommandService(h.deps);
     await service.start();
-    await vi.waitFor(() => expect(h.calls).toContain("register"));
+    await wait(() => expect(h.calls).toContain("register"));
     h.push({ event: "request", data: notice(R1) });
     await until(() => h.published.at(-1)?.includes(R1));
     await service.decide(R1, "always");
@@ -183,7 +185,7 @@ describe("local command service", () => {
     await service.beforeSignOut();
     signedIn = b;
     await service.start();
-    await vi.waitFor(() => expect(h.calls.filter(call => call === "register")).toHaveLength(2));
+    await wait(() => expect(h.calls.filter(call => call === "register")).toHaveLength(2));
     h.push(null); // The scripted channel's waiter from A's aborted stream takes one event.
     h.push({ event: "request", data: notice(R2) });
     await until(() => h.published.at(-1)?.includes(R2));
@@ -268,11 +270,11 @@ describe("local command service", () => {
     const s = harness({ journalRoot: root });
     const service = new LocalCommandService({ ...s.deps, notifyUser: event => { notified.push(event); } });
     await service.start();
-    await vi.waitFor(() => expect(s.calls).toContain("register"));
+    await wait(() => expect(s.calls).toContain("register"));
     const event = { notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", workspace: { id: "11111111-1111-4111-8111-111111111111", name: "w-7", title: "Fix login" },
       chat: { id: "chat-1", title: "Simulator" }, kind: "review" as const, title: "Ready for review", message: "Done.", createdAt: new Date().toISOString() };
     s.push({ event: "notify", data: event });
-    await vi.waitFor(() => expect(notified).toEqual([event]));
+    await wait(() => expect(notified).toEqual([event]));
     expect(s.calls).toEqual(["register"]);
     expect(service.approvals()).toEqual([]);
     await service.stop();
@@ -301,7 +303,7 @@ describe("R1 device-liveness-v1", () => {
       return { device, presence: { presenceRequired: false, reachableUntil: null }, heartbeatIntervalMs: 25_000 as const };
     });
     const service = new LocalCommandService(h.deps); await service.start();
-    await vi.waitFor(() => expect(offered).toHaveLength(3));
+    await wait(() => expect(offered).toHaveLength(3));
     expect(offered).toEqual([["local-commands-v1", "local-commands-reason-v1", "device-liveness-v1"], ["local-commands-v1", "local-commands-reason-v1"], ["local-commands-v1"]]);
     await service.stop();
   });
@@ -311,7 +313,7 @@ describe("R1 device-liveness-v1", () => {
     const s = await setup();
     const beats = () => s.calls.filter(call => call === "heartbeat").length;
     s.push(ready(300_000));
-    await vi.waitFor(() => expect(beats()).toBeGreaterThan(0));
+    await wait(() => expect(beats()).toBeGreaterThan(0));
     await vi.advanceTimersByTimeAsync(1);
     const initial = beats();
     // The server's own stream heartbeats keep the channel alive; the Mac's presence beat is what changes.
@@ -337,13 +339,13 @@ describe("idle is quiet: the device stream hints sync only when something it rea
     let hints = 0;
     const service = new LocalCommandService({ ...h.deps, syncHint: () => { hints++; } });
     await service.start();
-    await vi.waitFor(() => expect(h.calls).toContain("register"));
+    await wait(() => expect(h.calls).toContain("register"));
     const presence = (presenceRequired: boolean, at: number) => ({ event: "presence" as const, data: { presenceRequired, reachableUntil: new Date(at).toISOString() } });
     h.push({ event: "ready", data: { deviceId, registrationId: device.registrationId, instanceId: device.instanceId, presence: { presenceRequired: false, reachableUntil: null }, heartbeatIntervalMs: 25_000 } });
-    await vi.waitFor(() => expect(hints).toBe(1));
+    await wait(() => expect(hints).toBe(1));
     for (let i = 1; i <= 5; i++) h.push(presence(false, 1_000 * i));
     h.push(presence(true, 10_000));
-    await vi.waitFor(() => expect(hints).toBe(2));
+    await wait(() => expect(hints).toBe(2));
     for (let i = 11; i <= 15; i++) h.push(presence(true, 1_000 * i));
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(hints).toBe(2);
@@ -358,10 +360,10 @@ describe("device ready diagnostics", () => {
     const lines: string[] = [];
     const service = new LocalCommandService({ ...h.deps, log: line => { lines.push(line); } });
     await service.start();
-    await vi.waitFor(() => expect(h.calls).toContain("register"));
+    await wait(() => expect(h.calls).toContain("register"));
     h.push({ event: "ready", data: { deviceId, registrationId: device.registrationId, instanceId: device.instanceId, presence: { presenceRequired: false, reachableUntil: null },
       heartbeatIntervalMs: 300_000, features: ["device-liveness-v1"] } });
-    await vi.waitFor(() => expect(lines).toContain("ready heartbeat_interval_ms=300000 features=device-liveness-v1"));
+    await wait(() => expect(lines).toContain("ready heartbeat_interval_ms=300000 features=device-liveness-v1"));
     expect(lines.some(line => line.startsWith("registered capabilities=3"))).toBe(true);
     expect(lines.join("\n")).not.toContain(device.registrationId);
     await service.stop();
@@ -377,7 +379,7 @@ describe("idle is quiet: a token-rollover reopen", () => {
     const s = await setup();
     const beats = () => s.calls.filter(call => call === "heartbeat").length;
     s.push(readyFrame(25_000));
-    await vi.waitFor(() => expect(beats()).toBe(1));
+    await wait(() => expect(beats()).toBe(1));
     await vi.advanceTimersByTimeAsync(10_000);
     s.push(null);                                   // the server ends the stream at token expiry
     await vi.advanceTimersByTimeAsync(1);
@@ -402,13 +404,13 @@ describe("idle is quiet: a token-rollover reopen", () => {
     });
     const lines: string[] = [];
     const service = new LocalCommandService({ ...h.deps, log: line => { lines.push(line); } }); await service.start();
-    await vi.waitFor(() => expect(offered).toEqual([3, 2]));
+    await wait(() => expect(offered).toEqual([3, 2]));
     const reopen = async () => { h.push(readyFrame(25_000)); await vi.advanceTimersByTimeAsync(6_000); h.push(null); await vi.advanceTimersByTimeAsync(1); };
     await reopen();
     expect(offered).toEqual([3, 2]);               // a reopen inside 30 min keeps the registration
     await vi.advanceTimersByTimeAsync(31 * 60_000);
     await reopen(); await vi.advanceTimersByTimeAsync(200_000);
-    await vi.waitFor(() => expect(offered).toEqual([3, 2, 3]));
+    await wait(() => expect(offered).toEqual([3, 2, 3]));
     await service.stop();
   });
 });
