@@ -69,3 +69,30 @@ describe("Cursor SDK 1.5 interaction deltas", () => {
     expect((live[0] as { rawOutput: string }).rawOutput).toHaveLength(20_001);
   });
 });
+
+describe("Grep results on the pinned 1.5.5 schema", () => {
+  it("renders content, files and count results the SDK's own schema accepts", async () => {
+    const { cursorSearchOutput } = await import("../../../../../renderer/features/agent/renderers/search-output");
+    const completed = InteractionUpdateSchema.parse({
+      type: "tool-call-completed", callId: "grep-1", modelCallId: "m1",
+      toolCall: { type: "grep", args: { pattern: "id:", path: "src", outputMode: "content" }, result: { status: "success", value: {
+        workspaceResults: {
+          "/workspace": { type: "content", output: { matches: [
+            { file: "src/a.ts", lineNumber: 8, line: "id: value", beforeContext: ["// before"] },
+          ], totalMatches: 3 } },
+          "/other": { type: "files", output: { files: ["src/b.ts"], count: 2 } },
+        },
+        activeEditorResult: { type: "count", output: { counts: [{ file: "src/c.ts", count: 4 }], total: 4 } },
+      } } },
+    });
+    const { mapper, updates } = translator();
+    mapper.feedDelta(completed);
+    const tool = updates().find(update => update.sessionUpdate === "tool_call") as { rawOutput?: unknown; kind?: string };
+    expect(tool.kind).toBe("search");
+    expect(cursorSearchOutput(tool.rawOutput)).toBe([
+      "/workspace", "  // before", "src/a.ts:8: id: value", "2 more matches not included.",
+      "/other", "src/b.ts", "1 more files not included.",
+      "Active editor", "src/c.ts: 4 matches",
+    ].join("\n"));
+  });
+});

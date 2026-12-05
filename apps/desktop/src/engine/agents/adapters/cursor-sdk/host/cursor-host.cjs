@@ -1311,13 +1311,14 @@ async function prewarmWorkspace(opts) {
 }
 
 // Agent.create, Agent.resume and every send validate `model` against the
-// account's catalog. @cursor/sdk 1.2.0 builds a new platform, with an empty
-// model-list cache, for every create/resume, and a send validates on its
-// agent's platform, so each would wait on its own GET /v1/models inside the
-// engine's 30s control budget, after the engine already read the same catalog.
-// The SDK reads CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON instead of that request, so
-// the engine sends the confirmed record for the selected model and the host
-// exposes it for that call only. Calls take turns so no call validates against
+// account's catalog with GET /v1/models, after the engine already read the
+// same catalog. Re-read in @cursor/sdk 1.5.5: listModelsForLocalValidation
+// still reads CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON (including variants'
+// isMaxMode) before that request; create/resume now give up on the request
+// after 10s and leave the check to the first send. Keeping the variable saves
+// that wait and request on every create, resume and send, so the engine sends
+// the confirmed record for the selected model and the host exposes it for
+// that call only. Not yet timed against a live account. Calls take turns so no call validates against
 // a record meant for another; children spawned meanwhile inherit only this
 // bounded, credential-free JSON.
 //
