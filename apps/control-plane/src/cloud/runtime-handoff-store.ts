@@ -238,7 +238,7 @@ export class RuntimeHandoffStore {
       }
       await tx.query("UPDATE cloud_worker_runtime_handoffs SET state=$2,updated_at=clock_timestamp() WHERE id=$1", [id, rollback ? "rolled_back" : "succeeded"]);
       await tx.query(`UPDATE cloud_v2_workspaces SET worker_boot_id=$2,worker_runtime_boot_id=$2,worker_runtime_sha256=$3,
-        worker_runtime_handoff_id=$4,worker_history_sequence=0,worker_history_digest=NULL WHERE id=$1`,
+        worker_runtime_handoff_id=$4,worker_history_sequence=0,worker_history_digest=NULL,worker_waiting_sequence=0 WHERE id=$1`,
         [handoff.workspace_id, boot, rollback ? handoff.previous_sha256 : handoff.target_sha256, id]);
       return true;
     });

@@ -262,8 +262,8 @@ const SECRETS_FILE_ENV = "ZEROS_SECRETS_FILE";
 /** Exists-only check that the secret store holds a non-empty entry under
  *  `account`. Reads the JSON map written by Electron safeStorage but NEVER
  *  decrypts or returns the value — only key-presence escapes, so this
- *  honours the token-handling policy more strictly than `file-with-field`
- *  (which reads a field value to test non-empty). The stored value is an
+ *  honours the token-handling policy more strictly than `file-with-expiry`
+ *  (which reads an expiry field). The stored value is an
  *  opaque base64 blob we never even look at. Returns false when the env var
  *  is unset (engine outside Electron) or on any read/parse error. */
 async function secretAccountExists(account: string): Promise<boolean> {
@@ -309,10 +309,14 @@ export async function secretAccountFingerprint(
 /** macOS keychain probe. `security find-generic-password` returns 0 if
  *  the entry exists, non-zero otherwise. We don't pass `-w` (which
  *  would print the secret); we only care about the exit code. */
-async function keychainEntryExists(service: string): Promise<boolean> {
+function keychainMetadataArgs(probe: Extract<AuthProbe, { kind: "keychain" }>) {
+  return ["find-generic-password", "-s", probe.service, ...(probe.account === undefined ? [] : ["-a", probe.account])];
+}
+
+async function keychainEntryExists(probe: Extract<AuthProbe, { kind: "keychain" }>): Promise<boolean> {
   if (process.platform !== "darwin") return false;
   try {
-    await execFileP("security", ["find-generic-password", "-s", service], {
+    await execFileP("security", keychainMetadataArgs(probe), {
       timeout: 1500,
       // SIGKILL (not the default SIGTERM) so a wedged `security` child is
       // actually reaped on timeout instead of lingering past the budget.
@@ -386,29 +390,6 @@ async function fileHasUnexpiredCredential(
   }
 }
 
-/** Reads a JSON credentials file, walks `fieldPath`, and returns true
- *  iff the leaf is a non-empty string. False on every other failure
- *  mode (missing file, bad JSON, missing/empty field). Used for OAuth
- *  credential files where the presence of a long-lived refresh token is
- *  the real "signed in" signal — the short-lived access-token
- *  `expiry_date` is not, because the CLI silently refreshes it. The
- *  field value is read but never escapes this function — only the
- *  boolean does. */
-async function fileHasNonEmptyField(
-  rawPath: string,
-  fieldPath: string[],
-): Promise<boolean> {
-  const full = expandHome(rawPath);
-  try {
-    const text = await fsp.readFile(full, "utf8");
-    const parsed: unknown = JSON.parse(text);
-    const raw = getByPath(parsed, fieldPath);
-    return typeof raw === "string" && raw.length > 0;
-  } catch {
-    return false;
-  }
-}
-
 /** Only keychain modification metadata is read; `security` is never given -w
  * or -g, so credential bytes are not requested. */
 export function keychainAuthModifiedAtMs(metadata: string): number {
@@ -429,6 +410,7 @@ export function keychainAuthModifiedAtMs(metadata: string): number {
  *  command probes may declare credential files solely as a change signal. */
 export async function latestAuthFileMtimeMs(probe: AuthProbe): Promise<number> {
   switch (probe.kind) {
+    case "none": return 0;
     case "file": {
       let max = 0;
       for (const raw of probe.paths) {
@@ -441,8 +423,7 @@ export async function latestAuthFileMtimeMs(probe: AuthProbe): Promise<number> {
       }
       return max;
     }
-    case "file-with-expiry":
-    case "file-with-field": {
+    case "file-with-expiry": {
       try {
         const stat = await fsp.stat(expandHome(probe.path));
         return stat.mtimeMs;
@@ -463,7 +444,7 @@ export async function latestAuthFileMtimeMs(probe: AuthProbe): Promise<number> {
       try {
         const { stdout } = await execFileP(
           "security",
-          ["find-generic-password", "-s", probe.service],
+          keychainMetadataArgs(probe),
           {
             timeout: 1500,
             killSignal: "SIGKILL",
@@ -494,6 +475,7 @@ export async function evaluateAuthProbe(
   runner?: ProbeCommandRunner,
 ): Promise<boolean> {
   switch (probe.kind) {
+    case "none": return true;
     case "file": {
       for (const raw of probe.paths) {
         if (await exists(expandHome(raw))) return true;
@@ -506,12 +488,10 @@ export async function evaluateAuthProbe(
         probe.expiryFieldPath,
         probe.expiryUnit ?? "ms",
       );
-    case "file-with-field":
-      return fileHasNonEmptyField(probe.path, probe.fieldPath);
     case "secret-account":
       return secretAccountExists(probe.account);
     case "keychain":
-      return keychainEntryExists(probe.service);
+      return keychainEntryExists(probe);
     case "command":
       return commandExitsZero(probe.binary, probe.args, runner);
     case "any-of": {

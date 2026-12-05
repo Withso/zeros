@@ -48,7 +48,7 @@ describe("agent control confirmations", () => {
     for (const broken of [
       { ...request, kind: "desktop" },
       { ...request, kind: "app" },
-      { ...request, agent: "gemini" },
+      { ...request, agent: "unknown-agent" },
       { ...request, subject: " " },
       { ...request, subjectId: "1A2B3C4D; rm" },
       { ...request, conversationId: "a/b" },

@@ -1,3 +1,4 @@
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import { CloudMcpFailureSchema, type CloudMcpFailure } from "@zeros/protocol/cloud-v2-relay";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { subscribeActiveTeam } from "../team/active-team";
@@ -29,7 +30,7 @@ export function captureCloudFailureOwner(folder: string | null | undefined): str
 }
 
 export function requestCloudProviderRecovery(folder: string, provider: string, owner: string | null): boolean {
-  if (!owner || owner !== captureCloudFailureOwner(folder) || !["claude", "codex", "cursor"].includes(provider)) return false;
+  if (!owner || owner !== captureCloudFailureOwner(folder) || !agentProviderHas(provider, "cloud")) return false;
   requestProviderSettings(provider);
   return true;
 }

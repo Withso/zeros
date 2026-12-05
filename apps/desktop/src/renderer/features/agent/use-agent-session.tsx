@@ -5,6 +5,7 @@
 import type {
   AvailableCommand,
   AgentGoal,
+  AgentSessionConfigOption,
   BackgroundTask,
   ContentBlock,
   ContextUsageCategory,
@@ -203,6 +204,11 @@ export interface AgentSessionState {
   actingUserId?: string | null;
   /** Modes advertised by the agent at session creation, if any. */
   availableModes: SessionMode[];
+  configOptions?: AgentSessionConfigOption[];
+  configRevision?: number;
+  pendingConfigOption?: string;
+  rejectedConfigOption?: string;
+  followUpPolicy?: "queue" | "steer";
   /** Currently active mode id (echoed back by session/set_mode and
    *  current_mode_update notifications). */
   currentModeId: string | null;
@@ -316,6 +322,7 @@ export interface AgentSessionControls {
    *  allow-deny / maxTurns) to the live session without rebuilding it
    *  (fire-and-forget; carries the full composer env). */
   updateConfig?(): void;
+  setConfigOption?(configId: string, value: string | boolean): Promise<void>;
   setGoal?(update: {
     objective?: string;
     status?: AgentGoal["status"];

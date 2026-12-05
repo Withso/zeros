@@ -40,7 +40,6 @@ import {
 import {
   ensureEnvSecretsInVault,
   ensureSettingsTomlMigrated,
-  pruneRetiredProviders,
 } from "./features/settings/migrate-legacy";
 import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
@@ -565,9 +564,6 @@ function ReloadOnProjectChange() {
     // sentinel rows) into the Keychain env vault — without it those variables
     // silently stopped reaching agents when the old courier was removed.
     void ensureEnvSecretsInVault(bridge);
-    // Also drop any dead [providers.<retired-agent>] entries left in the file
-    // (e.g. factory-droid after it was removed) — ungated + idempotent.
-    void pruneRetiredProviders(bridge);
   }, [bridge]);
 
   // Normalize the pre-redesign default-agent + per-family favorite pair into

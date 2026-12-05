@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CloudV2PromptDeliverySchema, CloudV2PromptPullReplySchema } from "../cloud-v2-prompts";
-import { CloudEnvironmentMaterialSchema, CloudV2ControlFrameSchema, CloudV2WorkerFrameSchema, CloudV2WorkerHistorySchema, CloudWorkspaceResourcesSchema, isCloudReservedEnvironmentName } from "../cloud-v2-relay";
+import { CloudEnvironmentMaterialSchema, CloudEnvironmentPatchSchema, CloudV2ControlFrameSchema, CloudV2WorkerFrameSchema, CloudV2WorkerHistorySchema, CloudWorkspaceResourcesSchema, isCloudReservedEnvironmentName } from "../cloud-v2-relay";
 
 const id = "7f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const config = { t: "config", loginRevision: "0", agents: {}, workspace: {
@@ -25,6 +25,50 @@ describe("workspace API delivery", () => {
 });
 
 describe("workspace environment names", () => {
+  it.each([
+    "AGY_ADC_AUTH",
+    "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "AGY_LLM_GATEWAY_URL",
+    "agy_CLI_DISABLE_AUTO_UPDATE",
+    "ANTIGRAVITY_GEMINI_DIR",
+    "JETSKI_APP_DATA_DIR",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GOOGLE_VERTEX_BASE_URL",
+    "HTTPS_PROXY",
+    "no_proxy",
+    "XDG_CONFIG_HOME",
+    "XDG_RUNTIME_DIR",
+  ])("rejects provider-controlled %s at cloud environment admission", name => {
+    const variables = { [name]: "fixture" };
+    for (const result of [
+      CloudEnvironmentMaterialSchema.safeParse({ variables, files: [] }),
+      CloudEnvironmentPatchSchema.safeParse({ expectedRevision: 0, variables }),
+    ]) {
+      expect(result.success).toBe(false);
+      expect(result.error?.issues[0]?.message).toBe("cloud_environment_reserved");
+    }
+  });
+
+  it("accepts app variables and app secrets alongside provider protections", () => {
+    const variables = {
+      GOOGLE_CLOUD_PROJECT: "fixture-project",
+      GOOGLE_CLOUD_LOCATION: "fixture-location",
+      GOOGLE_CLOUD_REGION: "fixture-region",
+      CLOUDSDK_CORE_PROJECT: "fixture-project",
+      GOOGLE_APPLICATION_CREDENTIALS: "/app/fixture/credentials.json",
+      GOOGLE_GENAI_USE_VERTEXAI: "true",
+      GEMINI_API_KEY: "fixture",
+      GOOGLE_API_KEY: "fixture",
+      APP_AGY_LABEL: "fixture",
+      JETSKI_INVENTORY_ID: "fixture",
+      ANTIGRAVITY_GAME_LEVEL: "fixture",
+      GOOGLE_MAPS_REGION: "fixture-region",
+      APP_API_SECRET: "fixture",
+    };
+    expect(CloudEnvironmentMaterialSchema.parse({ variables, files: [] })).toEqual({ variables, files: [] });
+    expect(CloudEnvironmentPatchSchema.parse({ expectedRevision: 0, variables })).toEqual({ expectedRevision: 0, variables });
+  });
+
   it("reserves every ZEROS_ name except exactly ZEROS_API_KEY", () => {
     for (const name of ["ZEROS_API_URL", "ZEROS_API_TOKEN", "ZEROS_WORKSPACE_ID", "ZEROS_SESSION_ID", "ZEROS_API_KEYS", "zeros_api_token"])
       expect(isCloudReservedEnvironmentName(name), name).toBe(true);

@@ -2,11 +2,6 @@
 // Agent registry — local manifest
 // ──────────────────────────────────────────────────────────
 //
-// Replaces the former remote agent registry. The old registry fetched
-// CDN JSON describing how to spawn npx/uvx adapters. We don't do that
-// anymore — users bring their own CLI installs, and we know exactly
-// which CLIs we support.
-//
 // This file is the single source of truth for:
 //   - which agents Zeros knows about
 //   - what CLI binary to probe on PATH
@@ -18,6 +13,8 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
+import type { AcpProviderDescriptor } from "./adapters/acp/descriptor";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { AgentAdapter, AgentAdapterContext } from "./types";
@@ -29,7 +26,10 @@ import {
   claudeCliMissingMessage,
   resolveClaudeCli,
 } from "./adapters/claude-sdk/binary-resolver";
+import { acpManifestEntry } from "./adapters/acp";
+import { openCodeDescriptor } from "./adapters/opencode/descriptor";
 import { createCodexAdapter } from "./adapters/codex";
+import { antigravityProvider } from "./adapters/antigravity/provider";
 import { createCursorSdkAdapter } from "./adapters/cursor-sdk";
 
 // ── Auth-probe spec ──────────────────────────────────────
@@ -43,8 +43,9 @@ import { createCursorSdkAdapter } from "./adapters/cursor-sdk";
 //   don't pin down the answer.
 
 export type AuthProbe =
+  | { kind: "none" }
   | { kind: "file"; paths: string[] }
-  | { kind: "keychain"; service: string }
+  | { kind: "keychain"; service: string; account?: string }
   | {
       kind: "command";
       binary: string;
@@ -72,20 +73,6 @@ export type AuthProbe =
        *  epoch seconds (some OAuth libs). Defaults to "ms". */
       expiryUnit?: "ms" | "s";
     }
-  /** "File" + content-aware field-presence check. Reads a JSON file and
-   *  walks `fieldPath`; authenticated iff the leaf is a non-empty
-   *  string. Returns false on missing file, parse error, or
-   *  missing/empty field. This is the right probe for OAuth credential
-   *  files where a long-lived `refresh_token` — NOT the short-lived
-   *  access-token `expiry_date` — is the real "signed in" signal: the
-   *  CLI silently mints a fresh access token from the refresh token, so
-   *  an expired `expiry_date` does not mean signed-out. The field VALUE
-   *  is read but never escapes the probe — only the boolean does. */
-  | {
-      kind: "file-with-field";
-      path: string;
-      fieldPath: string[];
-    }
   /** Exists-only check for a key in the app's encrypted secret store
    *  (`<userData>/secrets.json`, written by Electron safeStorage). The
    *  engine runs as a separate process and can't call safeStorage, so the
@@ -93,7 +80,7 @@ export type AuthProbe =
    *  var at spawn (apps/desktop/electron/sidecar.ts). Authenticated iff the file holds a
    *  non-empty entry under `account`. The stored value is encrypted and is
    *  NEVER read or decrypted — only key-presence escapes, making this
-   *  strictly more conservative than `file-with-field`. Backs API-key
+   *  strictly more conservative than `file-with-expiry`. Backs API-key
    *  agents whose credential never lands in a CLI dotfile (Cursor's
    *  @cursor/sdk reads CURSOR_API_KEY). Returns false when the env var is
    *  unset (engine run outside Electron), so it's a safe no-op there. */
@@ -145,6 +132,7 @@ export interface AgentManifestEntry {
    *  true (the PATH probe is skipped) and auth is the provider API key,
    *  not a CLI sign-in. Cursor (via @cursor/sdk) is the first such agent. */
   bundledRuntime?: boolean;
+  managedAcp?: AcpProviderDescriptor;
   /** For agents whose runtime ships WITH the app: can that runtime actually be
    *  found and executed right now? Returns null when it can, or a
    *  user-actionable reason when it cannot.
@@ -315,6 +303,8 @@ export const AGENT_MANIFEST: AgentManifestEntry[] = [
     bundledRuntime: true,
     createAdapter: (ctx) => createCursorSdkAdapter(ctx),
   },
+  acpManifestEntry(openCodeDescriptor),
+  acpManifestEntry(antigravityProvider),
 ];
 
 // ── Public API ───────────────────────────────────────────
@@ -443,11 +433,10 @@ export function bundledRuntimeVersion(agentId: string): string | null {
 /** Public cloud inventory performs no authentication probes, provider calls or
  * account discovery. Credential availability comes from actor-scoped grants. */
 export function cloudAgentManifest():EnrichedRegistryAgent[] {
-  return AGENT_MANIFEST.map(agent=>({id:agent.id,name:agent.name,version:"",description:agent.description,
+  return AGENT_MANIFEST.filter(agent => agentProviderHas(agent.id, "cloud")).map(agent=>({id:agent.id,name:agent.name,version:"",description:agent.description,
     // Package metadata is public and process-local; no provider/auth probe.
     ...(bundledRuntimeVersion(agent.id) ? { installedVersion: bundledRuntimeVersion(agent.id)! } : {}),
-    ...(agent.icon?{icon:agent.icon}:{}),distribution:{},installed:agent.bundledRuntime===true,
-    launchKind:agent.bundledRuntime===true?"binary":"unavailable"}));
+    ...(agent.icon?{icon:agent.icon}:{}),installed:agent.bundledRuntime===true}));
 }
 
 export function toBridgeAgents(
@@ -484,7 +473,7 @@ export function toBridgeAgents(
     // rather than paper over.
     const installed = runtimeUnavailableReason
       ? false
-      : m.bundledRuntime === true || installedBinaries.has(selectedBinary);
+      : m.bundledRuntime === true || Boolean(m.managedAcp && (runtimeOverrides?.has(m.id) || m.managedAcp.runtime.targets[process.platform + "-" + process.arch])) || installedBinaries.has(selectedBinary);
     const vinfo = versionInfoByAgentId?.get(m.id);
     const authenticationUnavailableReason =
       runtimeUnavailableReason || !installed
@@ -499,10 +488,10 @@ export function toBridgeAgents(
       version: vinfo?.installedVersion ?? "",
       description: m.description,
       icon: m.icon,
-      distribution: {}, // no npx/uvx/binary registry — user-installed
       installed,
-      launchKind: installed ? "binary" : "unavailable",
       authBinary: m.cliBinary,
+      ...(m.managedAcp ? { managedAcp: true } : {}),
+      ...(m.managedAcp?.credentialOptional ? { credentialOptional: true } : {}),
       // The Login-in-Terminal flow needs the per-agent args (e.g.
       // `codex login`). Surface them so the IPC handler doesn't have
       // to duplicate the manifest.

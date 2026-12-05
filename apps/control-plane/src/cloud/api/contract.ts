@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CloudV2AgentSchema } from "../agent-providers.js";
 import { parseWorkspaceDisplayName, WORKSPACE_NAME_LIMIT } from "../workspace-display-name.js";
 import { HttpError } from "../../authz.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
@@ -18,7 +19,7 @@ export const ApiWorkspaceListSchema = ApiPageSchema.extend({
 }).strict();
 export const ApiSessionListSchema = ApiPageSchema.extend({ includeArchived }).strict();
 export const ApiMessageListSchema = ApiPageSchema.extend({ after: CloudV2PromptIdSchema.optional() }).strict();
-const selection = { agent: z.enum(["codex", "claude", "cursor"]), model: z.string().min(1).max(256).optional(),
+const selection = { agent: CloudV2AgentSchema, model: z.string().min(1).max(256).optional(),
   effort: z.string().min(1).max(64).optional() };
 const message = z.string().min(1).max(CLOUD_V2_MAX_PROMPT_BYTES);
 const name = z.string().meta({ minLength: 1, maxLength: WORKSPACE_NAME_LIMIT }).transform((value, ctx) => {

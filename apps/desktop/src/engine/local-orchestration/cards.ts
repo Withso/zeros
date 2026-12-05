@@ -14,7 +14,9 @@
 // The approval guard (user decision): any visible agent may answer questions
 // and deny anything; it may APPROVE a permission, approval or plan only when
 // its own current mode is Auto or Full and at least the asking chat's level,
-// counting the mode a plan approval would restore.
+// counting the mode a plan approval would restore. A permission that requires
+// explicit approval (organization or provider policy) is never approvable by
+// an agent, whatever its mode; it may still be denied.
 // ──────────────────────────────────────────────────────────
 
 import type { QuestionRequest, RequestPermissionRequest } from "@zeros/protocol/agent-events";
@@ -78,7 +80,9 @@ export function projectCard(record: LocalPendingCardRecord, chatLink: string): L
         locations: tc?.locations ?? null,
         ...(p.contextItems ? { context: p.contextItems } : {}),
       },
-      options: p.options.map((o) => ({ id: o.optionId, label: o.name, effect: permissionEffect(o.kind) })),
+      options: p.options
+        .map((o) => ({ id: o.optionId, label: o.name, effect: permissionEffect(o.kind) }))
+        .filter((o) => !p.requiresExplicitApproval || o.effect === "deny"),
       blocking: true,
       expiresAt: null,
       answerCommand: `zeros local card answer ${cardId} --option <id>`,
@@ -136,11 +140,19 @@ export function assertAnswerAllowed(input: {
   callerLevel: LocalModeLevel | null;
   targetLevel: LocalModeLevel | null;
   restoredLevel?: LocalModeLevel | null;
+  /** The provider or organization demands the user's own once-only decision. */
+  requiresExplicitApproval?: boolean;
 }): void {
   if (input.kind === "external") {
     throw new LocalOrchestrationError("UNAVAILABLE", "This card needs the user to finish a sign-in in the Zeros app.");
   }
   if (!input.approving) return;
+  if (input.requiresExplicitApproval) {
+    throw new LocalOrchestrationError(
+      "APPROVAL_GUARD",
+      "This request needs the user's own approval in that chat. Deny it or ask the user to approve it.",
+    );
+  }
   if (input.kind === "question") return;
   const caller = input.callerLevel;
   if (!caller || (caller !== "auto" && caller !== "full")) {

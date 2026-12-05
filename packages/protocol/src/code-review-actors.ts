@@ -1,3 +1,4 @@
+import { AGENT_PROVIDERS, isAgentProviderId } from "./agent-providers";
 import { codeReviewActorSchema, type CodeReviewActor } from "./code-review-contract";
 import { parseCodeReviewInput } from "./code-review-errors";
 
@@ -29,10 +30,10 @@ export function codeReviewHumanActorCore(userId: string, hash: (value: string) =
  * data. Agents cannot choose a human identity or override their provider. */
 export function codeReviewAgentActor(input: { agentId?: string; executionId: string; conversationId?: string }): CodeReviewActor | null {
   const provider = input.agentId;
-  if (provider !== "claude" && provider !== "codex" && provider !== "cursor") return null;
+  if (!isAgentProviderId(provider)) return null;
   return parseCodeReviewInput(codeReviewActorSchema, {
     id: `agent:${provider}:${input.conversationId ?? input.executionId}`,
-    name: { claude: "Claude", codex: "Codex", cursor: "Cursor" }[provider],
+    name: AGENT_PROVIDERS[provider].name,
     kind: "agent", provider,
   });
 }

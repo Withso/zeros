@@ -40,7 +40,7 @@ const workspace: Workspace = {
 };
 notifyProjectsChanged();
 setWorkspaceRowsForTesting(project.repoSlug, [workspace]);
-const agents = [{ id: "claude", name: "Claude Code", description: "", version: "2.1.293", distribution: {}, installed: true, authenticated: true }];
+const agents = [{ id: "claude", name: "Claude Code", description: "", version: "2.1.293", installed: true, authenticated: true }];
 const updates: Array<{ chatId: string; env: Record<string, string> }> = [];
 const calls: Array<{ op: string }> = [];
 Object.assign(window, { __ZEROS_NATIVE__: { invoke: async () => null, on: () => () => {} } });

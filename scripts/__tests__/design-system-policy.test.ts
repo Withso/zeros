@@ -21,7 +21,7 @@ function write(rel: string, source: string): string {
   return file;
 }
 
-type Finding = { rule: string; file: string; key: string; line: number };
+type Finding = { rule: string; file: string; key: string; line: number; message: string };
 
 function findingsFor(rel: string, source: string): Finding[] {
   return collectFindings({ root, files: [write(rel, source)] });
@@ -59,6 +59,8 @@ describe("class context extraction", () => {
     const { groups } = extractClassContexts({ files: [file], root });
     const group = [...groups.values()].find(({ tokens }) => tokens.has("bg-gradient-to-r"));
     expect([...group?.conditionalTokens ?? []]).toContain("absolute");
+    expect([...group?.unconditionalTokens ?? []]).toContain("bg-gradient-to-r");
+    expect([...group?.unconditionalTokens ?? []]).not.toContain("absolute");
   });
 });
 
@@ -214,7 +216,29 @@ describe("class rules", () => {
     expect(keys(feature)).toEqual([]);
   });
 
-  it("leaves responsive gradient combinations out of static inference", () => {
+  it("flags a base gradient despite a variant stop", () => {
+    const findings = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-variant-stop.tsx",
+      `export const A = () => <div className="bg-linear-to-r from-accent to-fg1 dark:to-fg2" />;`,
+    );
+
+    expect(keys(findings)).toContain("dark-variant:dark:to-fg2");
+    expect(keys(findings)).toContain("decorative-gradient:bg-linear-to-r");
+    expect(findings.find(({ rule }) => rule === "decorative-gradient")?.message).toBe(
+      '"bg-linear-to-r" is a decorative gradient; use a flat token surface (static pane-edge fades are exempt).',
+    );
+  });
+
+  it("flags a base gradient despite a conditional stop", () => {
+    const findings = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-conditional-stop.tsx",
+      `export const A = ({ active }) => <div className={cn("bg-linear-to-r from-accent to-fg1", active && "to-transparent")} />;`,
+    );
+
+    expect(keys(findings)).toContain("decorative-gradient:bg-linear-to-r");
+  });
+
+  it("flags base gradients when pane-edge utilities exist only in variants", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/anti-slop-branches.tsx",
       `export const A = ({ mode }) => (
@@ -224,10 +248,10 @@ describe("class rules", () => {
         </>
       );`,
     );
-    expect(keys(feature)).toEqual([]);
+    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
-  it("leaves mixed responsive gradient geometry for review", () => {
+  it("flags base gradients but leaves variant-only gradients for review", () => {
     const feature = findingsFor(
       "apps/desktop/src/renderer/features/gradient-breakpoints.tsx",
       `export const A = () => (
@@ -237,7 +261,7 @@ describe("class rules", () => {
         </>
       );`,
     );
-    expect(keys(feature)).toEqual([]);
+    expect(keys(feature)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
   it("does not infer responsive gradient override combinations", () => {
@@ -253,7 +277,7 @@ describe("class rules", () => {
     expect(keys(overriddenStop)).toEqual([]);
   });
 
-  it("leaves mixed-variant gradient and cascade cases for review", () => {
+  it("leaves variant-only gradients for review and preserves static pane-edge fades", () => {
     const cases = [
       `pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent group-hover:bg-gradient-to-r`,
       `pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent peer-checked:bg-gradient-to-r`,
@@ -272,14 +296,14 @@ describe("class rules", () => {
     expect(findings).toEqual(cases.map(() => []));
     const conditionalGeometry = findingsFor(
       "apps/desktop/src/renderer/features/gradient-conditional-geometry.tsx",
-      `export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", visible && "absolute")} />;`,
+      `export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", visible && "pointer-events-none absolute inset-y-0 right-0 w-6 to-transparent")} />;`,
     );
-    expect(keys(conditionalGeometry)).toEqual([]);
+    expect(keys(conditionalGeometry)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
     const conditionalPath = findingsFor(
       "apps/desktop/src/renderer/features/gradient-conditional-path.tsx",
       `const classes = { position: visible ? "absolute" : "" }; export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", classes.position)} />;`,
     );
-    expect(keys(conditionalPath)).toEqual([]);
+    expect(keys(conditionalPath)).toEqual(["decorative-gradient:bg-gradient-to-r"]);
   });
 
   it("leaves gradient variants outside the static pane-edge subset", () => {

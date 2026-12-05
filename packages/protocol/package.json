@@ -20,8 +20,12 @@
     "./context-usage": "./src/context-usage.ts",
     "./model-rejection": "./src/model-rejection.ts",
     "./agent-extensions": "./src/agent-extensions.ts",
+    "./opencode-providers": "./src/opencode-providers.ts",
     "./provider-auth": "./src/provider-auth.ts",
     "./personal-preferences": "./src/personal-preferences.ts",
+    "./codex-mcp-inventory": "./src/codex-mcp-inventory.ts",
+    "./codex-providers": "./src/codex-providers.ts",
+    "./codex-chat": "./src/codex-chat.ts",
     "./agent-events": "./src/agent-events.ts",
     "./builtin-commands": "./src/builtin-commands.ts",
     "./agent-messages": "./src/agent-messages.ts",
@@ -57,6 +61,7 @@
     "./local-orchestration": "./src/local-orchestration.ts",
     "./containment": "./src/containment.ts",
     "./external-url": "./src/external-url.ts",
+    "./agent-providers": "./src/agent-providers.ts",
     "./browser-tools": "./src/browser-tools.ts",
     "./computer-use-tools": "./src/computer-use-tools.ts",
     "./device-tools": "./src/device-tools.ts",
@@ -78,6 +83,7 @@
     "./cloud-v2-prompts": "./src/cloud-v2-prompts.ts",
     "./local-commands": "./src/local-commands.ts",
     "./notify-user": "./src/notify-user.ts",
+    "./ios-push": "./src/ios-push.ts",
     "./workspace-sync": "./src/workspace-sync.ts"
   },
   "scripts": {

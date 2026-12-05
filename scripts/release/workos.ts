@@ -15,7 +15,13 @@ export function workosVerificationConfig(env: NodeJS.ProcessEnv) {
     requireCheck([issuer, jwks].every(url => url.protocol === "https:" && !url.username && !url.password && !url.hash), "WorkOS verification requires qualified HTTPS issuer and JWKS URLs");
     requireCheck(/^client_[A-Za-z0-9]+$/.test(env.AUTH_WEB_CLIENT_ID ?? "") && /^client_[A-Za-z0-9]+$/.test(env.AUTH_DESKTOP_CLIENT_ID ?? "") &&
       env.AUTH_WEB_CLIENT_ID !== env.AUTH_DESKTOP_CLIENT_ID, "WorkOS verification requires distinct channel Web and Desktop client IDs");
-    return { issuerOrigin: issuer.origin, jwksUrl: jwks.href, webClientId: env.AUTH_WEB_CLIENT_ID!, desktopClientId: env.AUTH_DESKTOP_CLIENT_ID! };
+    const iosClientId = env.AUTH_IOS_CLIENT_ID?.trim();
+    if (iosClientId) {
+      requireCheck(/^client_[A-Za-z0-9_-]{1,240}$/.test(iosClientId) && iosClientId !== env.AUTH_WEB_CLIENT_ID && iosClientId !== env.AUTH_DESKTOP_CLIENT_ID,
+        "WorkOS verification requires a distinct iOS public client ID");
+    }
+    return { issuerOrigin: issuer.origin, jwksUrl: jwks.href, webClientId: env.AUTH_WEB_CLIENT_ID!, desktopClientId: env.AUTH_DESKTOP_CLIENT_ID!,
+      ...(iosClientId ? { iosClientId } : {}) };
   } catch (error) {
     throw error instanceof PromotionError ? error : new PromotionError("WorkOS verification public configuration is missing or invalid");
   }
@@ -80,19 +86,21 @@ export async function verifyWorkOS(config: Pick<PromotionConfig, "channel" | "ap
       "WorkOS sign-in flow cookie lacks its host-only security contract");
       await verifyProviderHandshake(authorization, send);
     }
-    // Exercise the same branded entrypoint as the installed app. Browser-only
-    // proof misses a broken Desktop client, PKCE forwarding or callback allowlist.
-    const scheme = config.channel === "production" ? "zeros" : `zeros-${config.channel}`;
-    const state = `${scheme}.${randomBytes(32).toString("base64url")}`;
-    const codeChallenge = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
-    const start = new URL("/auth/desktop", config.app);
-    start.searchParams.set("state", state); start.searchParams.set("code_challenge", codeChallenge);
-    const desktop = await send(start, "manual");
-    const authorization = authorizationRedirect(desktop, expected.issuerOrigin, {
-      clientId: expected.desktopClientId, redirectUri: `${config.app}/auth/desktop/callback`, state, codeChallenge,
-    });
-    requireCheck(desktop.headers.get("referrer-policy") === "no-referrer", "WorkOS desktop sign-in can disclose its handoff through the referrer");
-    await verifyProviderHandshake(authorization, send);
+    const publicClients = [{ platform: "desktop", scheme: "zeros", id: expected.desktopClientId }];
+    if (expected.iosClientId) publicClients.push({ platform: "ios", scheme: "zeros-ios", id: expected.iosClientId });
+    for (const { platform, scheme, id } of publicClients) {
+      const channelScheme = config.channel === "production" ? scheme : `${scheme}-${config.channel}`;
+      const state = `${channelScheme}.${randomBytes(32).toString("base64url")}`;
+      const codeChallenge = createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url");
+      const start = new URL(`/auth/${platform}`, config.app);
+      start.searchParams.set("state", state); start.searchParams.set("code_challenge", codeChallenge);
+      const response = await send(start, "manual");
+      const authorization = authorizationRedirect(response, expected.issuerOrigin, {
+        clientId: id, redirectUri: `${config.app}/auth/${platform}/callback`, state, codeChallenge,
+      });
+      requireCheck(response.headers.get("referrer-policy") === "no-referrer", `WorkOS ${platform} sign-in can disclose its handoff through the referrer`);
+      await verifyProviderHandshake(authorization, send);
+    }
     // A redirect is a response, judged here as unavailable keys; "error" would throw it as if no response arrived.
     const response = await send(expected.jwksUrl, "manual");
     requireCheck(response.ok, "WorkOS public signing keys are unavailable");

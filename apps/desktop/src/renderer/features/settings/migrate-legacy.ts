@@ -2,7 +2,6 @@
 import { getSetting, setSetting } from "../../platform/settings";
 import { getSecret } from "../../platform/secrets";
 import { isNativeRuntime } from "../../platform/runtime";
-import { isTransportShaped } from "../../platform/bridge/failure";
 import { loadProjects } from "../../state/projects-store";
 import { getRepoSettings } from "../repositories/repo-settings";
 import { getProviderPrefs } from "./provider-prefs";
@@ -17,7 +16,6 @@ import {
   bridgeSettingsRead,
   bridgeSettingsWrite,
 } from "../../platform/bridge/workspace-bridge";
-import { isRemovedAgent } from "../agent/agent-runnable";
 import type { RuntimeClient } from "../../platform/bridge/ws-client";
 import { toast } from "../../shared/ui/primitives/elements";
 
@@ -138,39 +136,6 @@ export async function ensureEnvSecretsInVault(
     // Leave the flag unset — retried on the next boot.
     console.warn(
       "[zeros] env-secret vault migration failed (will retry):",
-      err,
-    );
-  }
-}
-
-// Run ungated at boot so later retirements self-clean; prune only explicit retirements without needing the registry.
-export async function pruneRetiredProviders(
-  bridge: RuntimeClient | null,
-): Promise<void> {
-  if (!bridge) return;
-  try {
-    const read = await bridgeSettingsRead(bridge, "user");
-    const providers = (read.doc as { providers?: Record<string, unknown> })
-      .providers;
-    if (!providers || typeof providers !== "object") return;
-    const stale = Object.keys(providers).filter((id) =>
-      isRemovedAgent(id, null),
-    );
-    if (stale.length === 0) return;
-    // Null deletes a leaf; the Local engine applies the patch before sanitizing.
-    const patch: Record<string, null> = {};
-    for (const id of stale) patch[id] = null;
-    await bridgeSettingsWrite(bridge, "user", { providers: patch });
-    console.info(
-      "[zeros] pruned retired provider entries from settings.toml:",
-      stale,
-    );
-  } catch (err) {
-    // Engine swaps can abort pruning; the next boot retries without a warning.
-    const message = err instanceof Error ? err.message : String(err);
-    if (isTransportShaped(message)) return;
-    console.warn(
-      "[zeros] prune-retired-providers failed (will retry next boot):",
       err,
     );
   }

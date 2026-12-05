@@ -3,13 +3,12 @@
 // ──────────────────────────────────────────────────────────
 //
 // Framing: one JSON object per line on stdin/stdout. No length-prefix
-// (LSP-style) — that's what the Codex app-server (the sole consumer
-// today) speaks. Originally hand-tested against the gemini-cli 0.39.1
-// reference implementation when the protocol module was first written.
+// (LSP-style) — that's what the Codex app-server speaks.
 //
 // Bidirectional: we send requests + notifications; the agent sends
 // responses to our requests, agent-initiated requests (e.g.
-// session/request_permission), and notifications (session/update).
+// item/commandExecution/requestApproval), and notifications
+// (e.g. turn/completed).
 //
 // Request lifecycle:
 //   1. send({ jsonrpc:"2.0", id, method, params })
@@ -42,7 +41,7 @@ const MAX_JSONRPC_LINE_BYTES = 8 * 1024 * 1024;
 interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
-  timer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
   method: string;
 }
 
@@ -137,7 +136,8 @@ export class JsonRpcStdioClient {
     method: string,
     params: unknown,
     opts: {
-      timeoutMs?: number;
+      /** A null deadline delegates liveness and cancellation to the adapter. */
+      timeoutMs?: number | null;
       /** Submission only, after stdin.write returns (including backpressure).
        * Native acknowledgement is owned by the matching response. */
       onWritten?: () => void;
@@ -150,9 +150,9 @@ export class JsonRpcStdioClient {
     }
     const id = this.nextId++;
     const frame = { jsonrpc: "2.0", id, method, params };
-    const timeoutMs = opts.timeoutMs ?? this.defaultTimeoutMs;
+    const timeoutMs = opts.timeoutMs === undefined ? this.defaultTimeoutMs : opts.timeoutMs;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? undefined : setTimeout(() => {
         this.pending.delete(String(id));
         reject(
           new Error(
@@ -209,7 +209,7 @@ export class JsonRpcStdioClient {
     const line = JSON.stringify(frame) + "\n";
     this.onOutbound?.(line.trimEnd());
     const stdin = this.child.stdin;
-    if (!stdin) return;
+    if (this.closed || !stdin?.writable) return;
     stdin.write(line);
     try { onWritten?.(); } catch { /* observation cannot change the request */ }
   }
@@ -247,6 +247,7 @@ export class JsonRpcStdioClient {
       return;
     }
 
+    if (!frame || typeof frame !== "object") return;
     const id = frame.id as number | string | null | undefined;
     const method = frame.method as string | undefined;
     const result = "result" in frame ? frame.result : undefined;

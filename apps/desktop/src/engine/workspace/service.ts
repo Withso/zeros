@@ -1,3 +1,4 @@
+import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
@@ -56,6 +57,8 @@ import {
 
 import {
   sessionToolQuerySchema,
+  SCOPED_SESSION_INVENTORY_OP,
+  legacySessionToolInventory,
   sessionToolAuthSchema,
   type SessionToolsSnapshot,
   type SessionToolsInventorySnapshot,
@@ -267,6 +270,7 @@ import {
   opSettingsResolveWithOverride,
   opSettingsWrite,
   opSettingsWriteRaw,
+  projectResolvedSettingsForClient,
   READABLE_LAYERS,
   redactDocForRemote,
   redactResolvedForRemote,
@@ -1230,6 +1234,7 @@ const REMOTE_READABLE = new Set<string>([
   "mcp.validateWorkingDirectory",
   "tools.session.list",
   "tools.session.inventory",
+  SCOPED_SESSION_INVENTORY_OP,
 ]);
 
 /** Chat/transcript LIST mutations a remote client may issue without host
@@ -1340,7 +1345,7 @@ function preserveHostOnlyFields(c: ChatRow): ChatRow {
   return {
     ...preserveProviderIdentity(c, existing),
     additionalDirectories: existing?.additionalDirectories ?? [],
-    fast: existing?.fast ?? false,
+    fast: existing?.fast ?? false, speed: existing?.speed,
   };
 }
 
@@ -1473,6 +1478,10 @@ export class WorkspaceService {
     reader: (query: ExtensionQuery) => Promise<ExtensionInventory | null>,
   ): void {
     this.nativeExtensionReader = reader;
+  }
+  private codexProviders?: (command: CodexProviderCommand) => Promise<ProviderResult>;
+  setCodexProviderManagement(manage: (command: CodexProviderCommand) => Promise<ProviderResult>) {
+    this.codexProviders = manage;
   }
   private sessionToolAccess: {
     inventory?(
@@ -3326,10 +3335,10 @@ export class WorkspaceService {
         // The Local renderer may name the organization a user-level view is
         // for; a paired remote device never selects the organization layer.
         const ownerOrganizationId = remote ? undefined : optStr(params, "ownerOrganizationId");
-        const resolved = this.settingsOp(() =>
+        const resolved = projectResolvedSettingsForClient(this.settingsOp(() =>
           opSettingsResolve(repoRoot, mainRepoRoot,
             ownerOrganizationId ? { organizationId: ownerOrganizationId } : undefined),
-        );
+        ));
         return remote ? redactResolvedForRemote(resolved) : resolved;
       }
       // Files to copy — everything the settings pane renders in one read:
@@ -3814,23 +3823,31 @@ export class WorkspaceService {
         }));
         return { servers: [...direct, ...gateway], warnings: r.warnings };
       }
+      case "providers.codex.manage": {
+        if (remote || !hostLocalResources || !this.codexProviders) throw new Error("Provider settings are available on this device only.");
+        const command = codexProviderCommand.safeParse(params);
+        if (!command.success) throw new Error("Invalid provider settings.");
+        return this.codexProviders(command.data);
+      }
       // Gateway status is credential-free and shared with qualified cloud UI.
       case "tools.session.list":
-      case "tools.session.inventory": {
+      case "tools.session.inventory":
+      case SCOPED_SESSION_INVENTORY_OP: {
         const query = sessionToolQuerySchema.parse(params);
         const cwd = this.resolveSessionToolCwd(query.workspaceId, remote);
         if (!this.sessionToolAccess)
           throw new Error("Session tools are unavailable.");
         const read =
-          op === "tools.session.inventory"
-            ? (this.sessionToolAccess.inventory ?? this.sessionToolAccess.list)
-            : this.sessionToolAccess.list;
-        const result: SessionToolsInventorySnapshot = await read.call(
+          op === "tools.session.list"
+            ? this.sessionToolAccess.list
+            : (this.sessionToolAccess.inventory ?? this.sessionToolAccess.list);
+        const snapshot: SessionToolsInventorySnapshot = await read.call(
           this.sessionToolAccess,
           query.agentId,
           query.sessionId,
           cwd,
         );
+        const result = op === "tools.session.inventory" ? legacySessionToolInventory(snapshot) : snapshot;
         return remote || !hostLocalResources
           ? {
               ...result,

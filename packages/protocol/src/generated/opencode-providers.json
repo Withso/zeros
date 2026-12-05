@@ -1,0 +1,1184 @@
+{
+  "source": "OpenCode 2.4.4",
+  "providers": [
+    {
+      "id": "OPENCODE_API_KEY",
+      "label": "OpenCode Go / OpenCode Zen",
+      "popular": true
+    },
+    {
+      "id": "OPENAI_API_KEY",
+      "label": "OpenAI",
+      "popular": true
+    },
+    {
+      "id": "COPILOT_GITHUB_TOKEN",
+      "label": "GitHub Copilot",
+      "popular": true
+    },
+    {
+      "id": "ANTHROPIC_API_KEY",
+      "label": "Anthropic",
+      "popular": true
+    },
+    {
+      "id": "GOOGLE_API_KEY",
+      "label": "Google",
+      "popular": true
+    },
+    {
+      "id": "AI_GATEWAY_API_KEY",
+      "label": "Vercel AI Gateway",
+      "popular": true
+    },
+    {
+      "id": "OPENROUTER_API_KEY",
+      "label": "OpenRouter",
+      "popular": true
+    },
+    {
+      "id": "302AI_API_KEY",
+      "label": "302.AI"
+    },
+    {
+      "id": "FIFTYX_API_KEY",
+      "label": "50X"
+    },
+    {
+      "id": "ABACUS_API_KEY",
+      "label": "Abacus"
+    },
+    {
+      "id": "ABLITERATEDLLM_API_KEY",
+      "label": "AbliteratedLLM"
+    },
+    {
+      "id": "ABLIT_KEY",
+      "label": "abliteration.ai"
+    },
+    {
+      "id": "ABOVE_API_KEY",
+      "label": "above.dev"
+    },
+    {
+      "id": "ADAPTION_API_KEY",
+      "label": "Adaption"
+    },
+    {
+      "id": "ADZUKI_API_KEY",
+      "label": "Adzuki AI"
+    },
+    {
+      "id": "AGENTROUTER_API_KEY",
+      "label": "AgentRouter"
+    },
+    {
+      "id": "AGNES_API_KEY",
+      "label": "Agnes AI"
+    },
+    {
+      "id": "AIPG_API_KEY",
+      "label": "AI Power Grid"
+    },
+    {
+      "id": "AISTUPIDLEVEL_API_KEY",
+      "label": "AI Stupid Level"
+    },
+    {
+      "id": "AI_ROUTER_API_KEY",
+      "label": "AI-ROUTER"
+    },
+    {
+      "id": "AIMLAPI_API_KEY",
+      "label": "AI/ML API"
+    },
+    {
+      "id": "AIAND_API_KEY",
+      "label": "ai&"
+    },
+    {
+      "id": "AI21_API_KEY",
+      "label": "AI21 Labs"
+    },
+    {
+      "id": "AIGROW_API_KEY",
+      "label": "AIGROW"
+    },
+    {
+      "id": "AIHUBMIX_API_KEY",
+      "label": "AIHubMix"
+    },
+    {
+      "id": "AINETCAFE_API_KEY",
+      "label": "ainetcafe"
+    },
+    {
+      "id": "AIXY_API_KEY",
+      "label": "Aixy"
+    },
+    {
+      "id": "AKI_IO_API_KEY",
+      "label": "AKI.IO"
+    },
+    {
+      "id": "DASHSCOPE_API_KEY",
+      "label": "Alibaba / Alibaba (China)"
+    },
+    {
+      "id": "ALIBABA_CODING_PLAN_API_KEY",
+      "label": "Alibaba Coding Plan / Alibaba Coding Plan (China)"
+    },
+    {
+      "id": "ALIBABA_TOKEN_PLAN_API_KEY",
+      "label": "Alibaba Token Plan / Alibaba Token Plan (China)"
+    },
+    {
+      "id": "AMBIENT_API_KEY",
+      "label": "Ambient"
+    },
+    {
+      "id": "AMD_API_KEY",
+      "label": "AMD"
+    },
+    {
+      "id": "ANONROUTER_API_KEY",
+      "label": "AnonRouter"
+    },
+    {
+      "id": "ANYAPI_API_KEY",
+      "label": "AnyAPI"
+    },
+    {
+      "id": "APIKO_API_KEY",
+      "label": "APIKO"
+    },
+    {
+      "id": "ARCEE_API_KEY",
+      "label": "Arcee"
+    },
+    {
+      "id": "ATOMIC_CHAT_API_KEY",
+      "label": "Atomic Chat"
+    },
+    {
+      "id": "AUGURE_API_KEY",
+      "label": "Augure"
+    },
+    {
+      "id": "AURIKO_API_KEY",
+      "label": "Auriko"
+    },
+    {
+      "id": "AUTARCHO_API_KEY",
+      "label": "Autarcho"
+    },
+    {
+      "id": "BAILING_API_TOKEN",
+      "label": "Bailing"
+    },
+    {
+      "id": "BASETEN_API_KEY",
+      "label": "Baseten"
+    },
+    {
+      "id": "BEE_API_KEY",
+      "label": "Bee by HEOSSI"
+    },
+    {
+      "id": "BERGET_API_KEY",
+      "label": "Berget.AI"
+    },
+    {
+      "id": "BLUECLAW_API_KEY",
+      "label": "Blue Claw"
+    },
+    {
+      "id": "BOTHUB_API_KEY",
+      "label": "Bothub"
+    },
+    {
+      "id": "BOUNDLESS_API_KEY",
+      "label": "Boundless"
+    },
+    {
+      "id": "BUMO_API_KEY",
+      "label": "Bumo Router"
+    },
+    {
+      "id": "BYTEPLUS_API_KEY",
+      "label": "BytePlus ModelArk"
+    },
+    {
+      "id": "CEDARLLM_API_KEY",
+      "label": "CedarLLM"
+    },
+    {
+      "id": "CEREBRAS_API_KEY",
+      "label": "Cerebras"
+    },
+    {
+      "id": "HYPER_API_KEY",
+      "label": "Charm Hyper"
+    },
+    {
+      "id": "CHEAPAIMODEL_API_KEY",
+      "label": "cheapaimodel"
+    },
+    {
+      "id": "CHEAPEST_TOKEN_API_KEY",
+      "label": "CheapestToken"
+    },
+    {
+      "id": "CHEAPLLM_API_KEY",
+      "label": "cheapllm.shop"
+    },
+    {
+      "id": "CHUTES_API_KEY",
+      "label": "Chutes"
+    },
+    {
+      "id": "CLARIFAI_PAT",
+      "label": "Clarifai"
+    },
+    {
+      "id": "CLAUDINIO_API_KEY",
+      "label": "Claudinio"
+    },
+    {
+      "id": "CLINE_API_KEY",
+      "label": "ClinePass"
+    },
+    {
+      "id": "CLOUDCODE_API_KEY",
+      "label": "CloudCode.ONE"
+    },
+    {
+      "id": "CLOUDFERRO_SHERLOCK_API_KEY",
+      "label": "CloudFerro Sherlock"
+    },
+    {
+      "id": "COHERE_API_KEY",
+      "label": "Cohere"
+    },
+    {
+      "id": "CMD_API_KEY",
+      "label": "CommandCode"
+    },
+    {
+      "id": "CONCENTRATE_API_KEY",
+      "label": "Concentrate"
+    },
+    {
+      "id": "CONFIDENTIAL_API_KEY",
+      "label": "Confidential AI"
+    },
+    {
+      "id": "CORAL_API_KEY",
+      "label": "CoralBricks"
+    },
+    {
+      "id": "WANDB_API_KEY",
+      "label": "CoreWeave"
+    },
+    {
+      "id": "CORTECS_API_KEY",
+      "label": "Cortecs"
+    },
+    {
+      "id": "CROSSMODEL_API_KEY",
+      "label": "CrossModel"
+    },
+    {
+      "id": "CRUSOE_API_KEY",
+      "label": "Crusoe"
+    },
+    {
+      "id": "DRUN_API_KEY",
+      "label": "D.Run (China)"
+    },
+    {
+      "id": "DAOXE_API_KEY",
+      "label": "DaoXE"
+    },
+    {
+      "id": "DEEPINFRA_API_KEY",
+      "label": "Deep Infra"
+    },
+    {
+      "id": "DEEPSEEK_API_KEY",
+      "label": "DeepSeek"
+    },
+    {
+      "id": "LLMGATEWAY_API_KEY",
+      "label": "DevPass (LLM Gateway) / LLM Gateway"
+    },
+    {
+      "id": "DIGITALOCEAN_ACCESS_TOKEN",
+      "label": "DigitalOcean"
+    },
+    {
+      "id": "DINFERENCE_API_KEY",
+      "label": "DInference"
+    },
+    {
+      "id": "DOTHOOSH_API_KEY",
+      "label": "DotHoosh"
+    },
+    {
+      "id": "DOUBLEWORD_API_KEY",
+      "label": "Doubleword"
+    },
+    {
+      "id": "EBCLOUD_API_KEY",
+      "label": "EBCloud"
+    },
+    {
+      "id": "ECHO_API_KEY",
+      "label": "Echo"
+    },
+    {
+      "id": "EDENAI_API_KEY",
+      "label": "Eden AI"
+    },
+    {
+      "id": "EMPIRIOLABS_API_KEY",
+      "label": "EmpirioLabs AI"
+    },
+    {
+      "id": "ENGY_API_KEY",
+      "label": "engy"
+    },
+    {
+      "id": "ENTRIM_API_KEY",
+      "label": "Entrim"
+    },
+    {
+      "id": "EVROC_API_KEY",
+      "label": "evroc"
+    },
+    {
+      "id": "EZKIELYNA_API_KEY",
+      "label": "Ezkielyna"
+    },
+    {
+      "id": "FASTROUTER_API_KEY",
+      "label": "FastRouter"
+    },
+    {
+      "id": "FIREWORKS_API_KEY",
+      "label": "Fireworks AI"
+    },
+    {
+      "id": "FORTYTWO_API_KEY",
+      "label": "Fortytwo"
+    },
+    {
+      "id": "FREEMODEL_API_KEY",
+      "label": "FreeModel"
+    },
+    {
+      "id": "FREQUENCY_API_KEY",
+      "label": "Frequency"
+    },
+    {
+      "id": "FRIENDLI_TOKEN",
+      "label": "Friendli"
+    },
+    {
+      "id": "FROGBOT_API_KEY",
+      "label": "FrogBot"
+    },
+    {
+      "id": "GISOO_API_KEY",
+      "label": "Gisoo"
+    },
+    {
+      "id": "GITLAB_TOKEN",
+      "label": "GitLab Duo"
+    },
+    {
+      "id": "GMICLOUD_API_KEY",
+      "label": "GMI Cloud"
+    },
+    {
+      "id": "GOOGLE_VERTEX_API_KEY",
+      "label": "Google Vertex (Express Mode)"
+    },
+    {
+      "id": "GRAPHN_API_KEY",
+      "label": "GraphN"
+    },
+    {
+      "id": "GREENPT_API_KEY",
+      "label": "GreenPT"
+    },
+    {
+      "id": "GROQ_API_KEY",
+      "label": "Groq"
+    },
+    {
+      "id": "HELICONE_API_KEY",
+      "label": "Helicone"
+    },
+    {
+      "id": "HETZNER_API_KEY",
+      "label": "Hetzner"
+    },
+    {
+      "id": "HOPPER_API_KEY",
+      "label": "Hopper"
+    },
+    {
+      "id": "HOSTINGER_ROUTER_API_KEY",
+      "label": "Hostinger Router"
+    },
+    {
+      "id": "HPC_AI_API_KEY",
+      "label": "HPC-AI"
+    },
+    {
+      "id": "MAAS_API_KEY",
+      "label": "Huawei Cloud MAAS"
+    },
+    {
+      "id": "HUBRIS_API_KEY",
+      "label": "Hubris"
+    },
+    {
+      "id": "HF_TOKEN",
+      "label": "Hugging Face"
+    },
+    {
+      "id": "HUMAIN_API_KEY",
+      "label": "HUMAIN"
+    },
+    {
+      "id": "IMPOSSIBL_API_KEY",
+      "label": "Impossibl"
+    },
+    {
+      "id": "INCEPTION_API_KEY",
+      "label": "Inception"
+    },
+    {
+      "id": "INCEPTRON_API_KEY",
+      "label": "Inceptron"
+    },
+    {
+      "id": "INCO_API_KEY",
+      "label": "Inco"
+    },
+    {
+      "id": "INFER_API_KEY",
+      "label": "Infer by Flow7"
+    },
+    {
+      "id": "INFERALL_API_KEY",
+      "label": "InferAll"
+    },
+    {
+      "id": "INFERENCE_API_KEY",
+      "label": "Inference"
+    },
+    {
+      "id": "INFERENCEAPIS_API_KEY",
+      "label": "Inference APIs"
+    },
+    {
+      "id": "INFERENCE_COOP_API_KEY",
+      "label": "Inference Cooperative"
+    },
+    {
+      "id": "INFERRIS_API_KEY",
+      "label": "Inferris"
+    },
+    {
+      "id": "INFERSIA_API_KEY",
+      "label": "Infersia"
+    },
+    {
+      "id": "INFERX_API_KEY",
+      "label": "InferX"
+    },
+    {
+      "id": "IOINTELLIGENCE_API_KEY",
+      "label": "IO.NET"
+    },
+    {
+      "id": "ISOQUANT_API_KEY",
+      "label": "Isoquant"
+    },
+    {
+      "id": "ITERACOMPUTE_API_KEY",
+      "label": "IteraCompute"
+    },
+    {
+      "id": "JAD_API_KEY",
+      "label": "Jad AI"
+    },
+    {
+      "id": "JALAPENO_API_KEY",
+      "label": "Jalapeno Cloud"
+    },
+    {
+      "id": "JIEKOU_API_KEY",
+      "label": "Jiekou.AI"
+    },
+    {
+      "id": "JOINGONKA_API_KEY",
+      "label": "JoinGonka"
+    },
+    {
+      "id": "JZSTOKEN_API_KEY",
+      "label": "JZSTOKEN"
+    },
+    {
+      "id": "KELN_API_KEY",
+      "label": "Keln"
+    },
+    {
+      "id": "KENARI_API_KEY",
+      "label": "Kenari"
+    },
+    {
+      "id": "KILO_API_KEY",
+      "label": "Kilo Gateway"
+    },
+    {
+      "id": "KIMI_API_KEY",
+      "label": "Kimi For Coding (kimi.ai) / Kimi For Coding (kimi.com)"
+    },
+    {
+      "id": "KITANI_API_KEY",
+      "label": "Kitani"
+    },
+    {
+      "id": "KLAVO_API_KEY",
+      "label": "Klavo AI"
+    },
+    {
+      "id": "KLOKINTEGRATION_API_KEY",
+      "label": "klokintegration.se"
+    },
+    {
+      "id": "KOROUTER_API_KEY",
+      "label": "KoRouter"
+    },
+    {
+      "id": "KOSMIK_API_KEY",
+      "label": "Kosmik Compute"
+    },
+    {
+      "id": "KUAE_API_KEY",
+      "label": "KUAE Cloud Coding Plan"
+    },
+    {
+      "id": "KUNAVO_API_KEY",
+      "label": "Kunavo"
+    },
+    {
+      "id": "LIQUID_API_KEY",
+      "label": "Liquid Inference"
+    },
+    {
+      "id": "LITHOSAI_API_KEY",
+      "label": "LithosAI"
+    },
+    {
+      "id": "LLMTECH_API_KEY",
+      "label": "LLM Tech"
+    },
+    {
+      "id": "LLMTR_API_KEY",
+      "label": "LLMTR"
+    },
+    {
+      "id": "LMSTUDIO_API_KEY",
+      "label": "LMStudio"
+    },
+    {
+      "id": "LOGITS_API_KEY",
+      "label": "Logits"
+    },
+    {
+      "id": "LONGCAT_API_KEY",
+      "label": "LongCat"
+    },
+    {
+      "id": "LOWROUTER_API_KEY",
+      "label": "LowRouter"
+    },
+    {
+      "id": "LUCIDQUERY_API_KEY",
+      "label": "LucidQuery"
+    },
+    {
+      "id": "LYCEUM_API_KEY",
+      "label": "Lyceum"
+    },
+    {
+      "id": "LYNKR_API_KEY",
+      "label": "Lynkr"
+    },
+    {
+      "id": "MALLARD_API_KEY",
+      "label": "Mallard AI"
+    },
+    {
+      "id": "MEGANOVA_API_KEY",
+      "label": "Meganova"
+    },
+    {
+      "id": "MELIOUS_API_KEY",
+      "label": "Melious"
+    },
+    {
+      "id": "MERAGPT_API_KEY",
+      "label": "meraGPT"
+    },
+    {
+      "id": "MERGE_GATEWAY_API_KEY",
+      "label": "Merge Gateway"
+    },
+    {
+      "id": "META_MODEL_API_KEY",
+      "label": "Meta"
+    },
+    {
+      "id": "MINIMAX_API_KEY",
+      "label": "MiniMax (minimax.cn) / MiniMax (minimax.io) / MiniMax Token Plan (minimax.cn) / MiniMax Token Plan (minimax.io)"
+    },
+    {
+      "id": "MISTRAL_API_KEY",
+      "label": "Mistral"
+    },
+    {
+      "id": "MIXLAYER_API_KEY",
+      "label": "Mixlayer"
+    },
+    {
+      "id": "MOARK_API_KEY",
+      "label": "Moark"
+    },
+    {
+      "id": "MODAL_PROXY_TOKEN",
+      "label": "Modal"
+    },
+    {
+      "id": "MODEL_ORACLE_API_KEY",
+      "label": "Model Oracle AI"
+    },
+    {
+      "id": "MODELIS_API_KEY",
+      "label": "Modelis"
+    },
+    {
+      "id": "MODELSCOPE_API_KEY",
+      "label": "ModelScope"
+    },
+    {
+      "id": "MODULAR_API_KEY",
+      "label": "Modular"
+    },
+    {
+      "id": "MONEO_API_KEY",
+      "label": "Moneo"
+    },
+    {
+      "id": "MOONSHOT_API_KEY",
+      "label": "Moonshot AI / Moonshot AI (China)"
+    },
+    {
+      "id": "MORPH_API_KEY",
+      "label": "Morph"
+    },
+    {
+      "id": "MUNITO_API_KEY",
+      "label": "Munito AI / Munito AI (EU)"
+    },
+    {
+      "id": "NAN_API_KEY",
+      "label": "NaN"
+    },
+    {
+      "id": "NANO_GPT_API_KEY",
+      "label": "NanoGPT"
+    },
+    {
+      "id": "NEARAI_API_KEY",
+      "label": "NEAR AI Cloud"
+    },
+    {
+      "id": "NEBIUS_API_KEY",
+      "label": "Nebius Token Factory"
+    },
+    {
+      "id": "NEOSMITH_API_KEY",
+      "label": "NeoSmith"
+    },
+    {
+      "id": "NEURALWATT_API_KEY",
+      "label": "Neuralwatt"
+    },
+    {
+      "id": "NODECODE_API_KEY",
+      "label": "Nodecode"
+    },
+    {
+      "id": "NOKEEP_API_KEY",
+      "label": "nokeep"
+    },
+    {
+      "id": "NOVA_API_KEY",
+      "label": "Nova"
+    },
+    {
+      "id": "NOVITA_API_KEY",
+      "label": "Novita AI"
+    },
+    {
+      "id": "NVIDIA_API_KEY",
+      "label": "Nvidia"
+    },
+    {
+      "id": "OATHBREAKER_API_KEY",
+      "label": "Oathbreaker AI"
+    },
+    {
+      "id": "OBSCURIFY_API_KEY",
+      "label": "Obscurify.ai"
+    },
+    {
+      "id": "OCI_GENAI_API_KEY",
+      "label": "OCI Generative AI"
+    },
+    {
+      "id": "OFOX_API_KEY",
+      "label": "Ofox"
+    },
+    {
+      "id": "OLLAMA_API_KEY",
+      "label": "Ollama Cloud"
+    },
+    {
+      "id": "OPENREASON_API_KEY",
+      "label": "OpenReason"
+    },
+    {
+      "id": "OPPER_API_KEY",
+      "label": "Opper"
+    },
+    {
+      "id": "ORCAROUTER_API_KEY",
+      "label": "OrcaRouter"
+    },
+    {
+      "id": "OUTERLABS_API_KEY",
+      "label": "Outer Labs"
+    },
+    {
+      "id": "OVHCLOUD_API_KEY",
+      "label": "OVHcloud AI Endpoints"
+    },
+    {
+      "id": "PARALONCLOUD_API_KEY",
+      "label": "ParalonCloud"
+    },
+    {
+      "id": "UNBIASED_API_KEY",
+      "label": "Pareto by Unbiased"
+    },
+    {
+      "id": "PARETO_API_KEY",
+      "label": "Pareto Inference"
+    },
+    {
+      "id": "PENDRA_API_KEY",
+      "label": "Pendra"
+    },
+    {
+      "id": "PERPLEXITY_API_KEY",
+      "label": "Perplexity Agent"
+    },
+    {
+      "id": "PHALA_AI_API_KEY",
+      "label": "Phala"
+    },
+    {
+      "id": "PHASE_API_KEY",
+      "label": "Phase Router"
+    },
+    {
+      "id": "PIONEER_API_KEY",
+      "label": "Pioneer"
+    },
+    {
+      "id": "POE_API_KEY",
+      "label": "Poe"
+    },
+    {
+      "id": "POOLSIDE_API_KEY",
+      "label": "Poolside"
+    },
+    {
+      "id": "POWERSPRING_API_KEY",
+      "label": "Powerspring"
+    },
+    {
+      "id": "PRIMALABS_API_KEY",
+      "label": "PrimaLabs"
+    },
+    {
+      "id": "PRIME_API_KEY",
+      "label": "Prime Inference"
+    },
+    {
+      "id": "PRIVATEMODE_API_KEY",
+      "label": "Privatemode AI"
+    },
+    {
+      "id": "RELAY_API_KEY",
+      "label": "ProxyStacks Relay"
+    },
+    {
+      "id": "QIHANG_API_KEY",
+      "label": "QiHang"
+    },
+    {
+      "id": "QINIU_API_KEY",
+      "label": "Qiniu"
+    },
+    {
+      "id": "QVAC_API_KEY",
+      "label": "QVAC"
+    },
+    {
+      "id": "RAYLINE_API_KEY",
+      "label": "Rayline"
+    },
+    {
+      "id": "REFLECTION_API_KEY",
+      "label": "Reflection"
+    },
+    {
+      "id": "REFUSELESS_API_KEY",
+      "label": "Refuseless"
+    },
+    {
+      "id": "REGOLO_API_KEY",
+      "label": "Regolo AI"
+    },
+    {
+      "id": "REQUESTY_API_KEY",
+      "label": "Requesty"
+    },
+    {
+      "id": "ROUTING_RUN_API_KEY",
+      "label": "routing.run"
+    },
+    {
+      "id": "RUAPI_API_KEY",
+      "label": "RuAPI"
+    },
+    {
+      "id": "RUNCRATE_API_KEY",
+      "label": "Runcrate"
+    },
+    {
+      "id": "RUNINFRA_GATEWAY_KEY",
+      "label": "RunInfra"
+    },
+    {
+      "id": "SAGG_API_KEY",
+      "label": "SAGG"
+    },
+    {
+      "id": "SAKANA_API_KEY",
+      "label": "Sakana AI"
+    },
+    {
+      "id": "SALAD_CLOUD_API_KEY",
+      "label": "SaladCloud AI Gateway"
+    },
+    {
+      "id": "SAMBANOVA_API_KEY",
+      "label": "SambaNova"
+    },
+    {
+      "id": "SANDBASE_API_KEY",
+      "label": "SandBase"
+    },
+    {
+      "id": "SARVAM_API_KEY",
+      "label": "Sarvam AI"
+    },
+    {
+      "id": "SCALEWAY_API_KEY",
+      "label": "Scaleway"
+    },
+    {
+      "id": "SCNET_API_KEY",
+      "label": "SCNet Token Plan"
+    },
+    {
+      "id": "SCX_API_KEY",
+      "label": "SCX.ai"
+    },
+    {
+      "id": "SENSENOVA_API_KEY",
+      "label": "SenseNova (China)"
+    },
+    {
+      "id": "SILICONFLOW_API_KEY",
+      "label": "SiliconFlow"
+    },
+    {
+      "id": "SILICONFLOW_CN_API_KEY",
+      "label": "SiliconFlow (China)"
+    },
+    {
+      "id": "SOKKAN_API_KEY",
+      "label": "SOKKAN Router"
+    },
+    {
+      "id": "SPARROWCODES_API_KEY",
+      "label": "SparrowCodes"
+    },
+    {
+      "id": "STACKIT_API_KEY",
+      "label": "STACKIT"
+    },
+    {
+      "id": "STANDARDCOMPUTE_API_KEY",
+      "label": "Standard Compute"
+    },
+    {
+      "id": "STEADYROUTER_API_KEY",
+      "label": "SteadyRouter"
+    },
+    {
+      "id": "STEPFUN_API_KEY",
+      "label": "StepFun (China) / StepFun (Global) / StepFun Step Plan (China) / StepFun Step Plan (Global)"
+    },
+    {
+      "id": "STONEY_API_KEY",
+      "label": "stepping stone AG"
+    },
+    {
+      "id": "SUBCONSCIOUS_API_KEY",
+      "label": "Subconscious"
+    },
+    {
+      "id": "SUBMODEL_INSTAGEN_ACCESS_KEY",
+      "label": "submodel"
+    },
+    {
+      "id": "SUPERBOT_API_KEY",
+      "label": "superbot"
+    },
+    {
+      "id": "SYNTHETIC_API_KEY",
+      "label": "Synthetic"
+    },
+    {
+      "id": "SYNTHORAI_API_KEY",
+      "label": "Synthorai"
+    },
+    {
+      "id": "TEAMOROUTER_API_KEY",
+      "label": "TeamoRouter"
+    },
+    {
+      "id": "TEAPOT_ROUTER_API_KEY",
+      "label": "Teapot Router"
+    },
+    {
+      "id": "TENCENT_CODING_PLAN_API_KEY",
+      "label": "Tencent Coding Plan (China)"
+    },
+    {
+      "id": "TENCENT_TOKEN_PLAN_API_KEY",
+      "label": "Tencent Token Plan"
+    },
+    {
+      "id": "TENCENT_TOKENHUB_API_KEY",
+      "label": "Tencent TokenHub"
+    },
+    {
+      "id": "TENSORX_API_KEY",
+      "label": "TensorX"
+    },
+    {
+      "id": "TENSTORRENT_API_KEY",
+      "label": "Tenstorrent"
+    },
+    {
+      "id": "THEGRID_API_KEY",
+      "label": "The Grid AI"
+    },
+    {
+      "id": "THEROUTER_API_KEY",
+      "label": "TheRouter"
+    },
+    {
+      "id": "TINKER_API_KEY",
+      "label": "Thinking Machines"
+    },
+    {
+      "id": "TINFOIL_API_KEY",
+      "label": "Tinfoil"
+    },
+    {
+      "id": "TOAPIS_API_KEY",
+      "label": "ToAPIs"
+    },
+    {
+      "id": "TOGETHER_API_KEY",
+      "label": "Together AI"
+    },
+    {
+      "id": "TOKENGO_API_KEY",
+      "label": "TokenGo"
+    },
+    {
+      "id": "TOKENIFY_API_KEY",
+      "label": "Tokenify"
+    },
+    {
+      "id": "TOKENLAB_API_KEY",
+      "label": "TokenLab"
+    },
+    {
+      "id": "TOKENROUTER_API_KEY",
+      "label": "TokenRouter"
+    },
+    {
+      "id": "TOKENWATT_API_KEY",
+      "label": "TokenWatt"
+    },
+    {
+      "id": "TRUSTEDROUTER_API_KEY",
+      "label": "TrustedRouter"
+    },
+    {
+      "id": "TRUSTEDTOKENS_API_KEY",
+      "label": "TrustedTokens"
+    },
+    {
+      "id": "UMANS_AI_API_KEY",
+      "label": "Umans AI"
+    },
+    {
+      "id": "UMANS_AI_CODING_PLAN_API_KEY",
+      "label": "Umans AI Coding Plan"
+    },
+    {
+      "id": "UNCENSURED_API_KEY",
+      "label": "UncensuredAI"
+    },
+    {
+      "id": "UNOROUTER_API_KEY",
+      "label": "UnoRouter"
+    },
+    {
+      "id": "UNRESTRICTED_API_KEY",
+      "label": "Unrestricted"
+    },
+    {
+      "id": "UPLINKSWITCH_API_KEY",
+      "label": "UplinkSwitch"
+    },
+    {
+      "id": "UPSTAGE_API_KEY",
+      "label": "Upstage"
+    },
+    {
+      "id": "VANCINE_API_KEY",
+      "label": "Vancine"
+    },
+    {
+      "id": "VENICE_API_KEY",
+      "label": "Venice AI"
+    },
+    {
+      "id": "VERDA_INFERENCE_API_KEY",
+      "label": "Verda"
+    },
+    {
+      "id": "VISPARK_LAB_API_KEY",
+      "label": "Vispark"
+    },
+    {
+      "id": "VIVGRID_API_KEY",
+      "label": "Vivgrid"
+    },
+    {
+      "id": "ARK_API_KEY",
+      "label": "Volcengine Ark"
+    },
+    {
+      "id": "ARK_CODING_PLAN_API_KEY",
+      "label": "Volcengine Ark Coding Plan"
+    },
+    {
+      "id": "VULTR_API_KEY",
+      "label": "Vultr"
+    },
+    {
+      "id": "WAFER_API_KEY",
+      "label": "Wafer"
+    },
+    {
+      "id": "WALLABY_API_KEY",
+      "label": "Wallaby"
+    },
+    {
+      "id": "WALLY_API_KEY",
+      "label": "Wally"
+    },
+    {
+      "id": "WATT_API_KEY",
+      "label": "Watt Cloud"
+    },
+    {
+      "id": "XAI_API_KEY",
+      "label": "xAI"
+    },
+    {
+      "id": "XIAOMI_API_KEY",
+      "label": "Xiaomi / Xiaomi Token Plan (China) / Xiaomi Token Plan (Europe) / Xiaomi Token Plan (Singapore)"
+    },
+    {
+      "id": "XPERSONA_API_KEY",
+      "label": "Xpersona"
+    },
+    {
+      "id": "XXAPI_API_KEY",
+      "label": "xxapi"
+    },
+    {
+      "id": "ZHIPU_API_KEY",
+      "label": "Z.AI / Z.AI Coding Plan / Zhipu AI / Zhipu AI Coding Plan"
+    },
+    {
+      "id": "ZELDOC_API_KEY",
+      "label": "Zeldoc"
+    },
+    {
+      "id": "ZENIFRA_AI_API_KEY",
+      "label": "Zenifra"
+    },
+    {
+      "id": "ZENMUX_API_KEY",
+      "label": "ZenMux"
+    },
+    {
+      "id": "ZEROGPU_API_KEY",
+      "label": "ZeroGPU"
+    },
+    {
+      "id": "ZRO_API_KEY",
+      "label": "Zro"
+    }
+  ]
+}

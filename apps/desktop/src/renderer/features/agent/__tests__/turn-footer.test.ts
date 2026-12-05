@@ -2,6 +2,9 @@ import { BLANK, useSessionsStore } from "../sessions-store";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeStoredAgentMessage, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { groupMessagesIntoTurns } from "../turn-grouping";
+import { partitionTurn } from "../turn-partition";
 
 const useWorkspaceFileDiffSnapshot = vi.hoisted(() =>
   vi.fn(() => ({
@@ -489,6 +492,35 @@ describe("turn footer first paint after a reopen", () => {
     );
 
   beforeEach(() => { turnRowCache.clear(); useSessionsStore.setState({ sessions: {} }); useWorkspaceFileDiffSnapshot.mockClear(); });
+
+  it("renders a persisted OpenCode command completion only on its owning turn", () => {
+    const message = "OpenCode ran /fixture. This version does not stream its output.";
+    const status = { stopReason: "end_turn", status: "completed", agentId: "opencode" } as const;
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row(status));
+    const receipt = {
+      kind: "error_notice", id: "notice-opencode-command-completed-user-1", turnId: "user-1",
+      code: "opencode-command-completed", message, severity: "warning",
+      display: "quiet", recoverable: true, createdAt: 2_000,
+    } as const;
+    const saved = decodeStoredAgentMessage({ msgId: receipt.id, kind: receipt.kind, payload: JSON.stringify(receipt), createdAt: receipt.createdAt }, "local")!;
+    const prompts: AgentMessage[] = [
+      { kind: "text", role: "user", id: "user-1", text: "/fixture", createdAt: 1_000 },
+      { kind: "text", role: "user", id: "user-2", text: "Next", createdAt: 3_000 },
+    ];
+    const [completed, next] = groupMessagesIntoTurns([...prompts, saved]);
+    expect(partitionTurn(completed.events)).toEqual({ working: [], finalOutput: [] });
+    expect(renderFooter({ provider: "codex", events: completed.providerEvents })).toContain(message);
+    expect(renderFooter({ turnId: "user-2", events: next.providerEvents })).not.toContain(message);
+    expect(renderFooter({ events: completed.providerEvents, live: true })).not.toContain(message);
+    expect(renderFooter({ events: completed.providerEvents, fallbackStopReason: "cancelled" })).not.toContain(message);
+
+    const late: AgentMessage = { kind: "text", role: "agent", id: "late", turnId: "user-1", text: "Late output", createdAt: 4_000 };
+    const [streamed] = groupMessagesIntoTurns([...prompts, saved, late]);
+    expect(renderFooter({ events: streamed.providerEvents })).not.toContain(message);
+
+    turnRowCache.setData(turnRowKey("chat-1", "user-1"), row({ status: "failed", stopReason: null }));
+    expect(renderFooter({ events: completed.providerEvents })).not.toContain(message);
+  });
 
   it.each([
     ["claude", "Claude Code"],

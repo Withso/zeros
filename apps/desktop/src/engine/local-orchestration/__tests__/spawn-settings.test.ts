@@ -121,7 +121,7 @@ describe("new chat settings", () => {
     expect(() => resolve({ agent: "codex", model: "gpt-9" })).toThrow(/not offered/);
     expect(() => resolve({ agent: "codex", model: "gpt-6-luna", effort: "ultracode" })).toThrow(/Valid: low, medium, high, xhigh, max/);
     expect(() => resolve({ model: "claude-haiku-5-5", fast: true })).toThrow(/no Fast mode/);
-    expect(() => resolve({ agent: "gemini" })).toThrow(/not available/);
+    expect(() => resolve({ agent: "unknown-agent" })).toThrow(/not available/);
     // An alias the picker understands resolves to its catalog row.
     expect(resolve({ model: "haiku-5.5" }).model).toBe("claude-haiku-5-5");
   });

@@ -55,15 +55,25 @@ describe("@ menu accessibility", () => {
     await act(async () => root.render(createElement(TooltipProvider, null,
       createElement(ComposerSuggestionPopup, { store, agentId: null }))));
     const commands = [
-      { name: "review", description: "Review", kind: "command" },
-      { name: "deploy", description: "Deploy", kind: "skill" },
-    ];
-    await act(async () => store.open("/", { query: "", items: commands as never, status: "ready", command: () => {},
+      { name: "fixture", description: "Run a command", kind: "command" },
+      { name: "compact", description: "Compact the session", kind: "command" },
+      { name: "report", description: "Collect diagnostics", kind: "skill" },
+      { name: "legacy", description: "Unclassified command" },
+    ] as const;
+    await act(async () => store.open("/", { query: "", items: [...commands], status: "ready", command: () => {},
       anchor: { element: editor, getBoundingClientRect: () => new DOMRect(), dismiss: () => {} } }));
     const active = () => document.getElementById(editor.getAttribute("aria-activedescendant") ?? "");
-    expect(document.querySelector("[role='listbox']")?.id).toBe(editor.getAttribute("aria-controls"));
-    expect(active()?.textContent).toContain("review");
+    const listbox = () => document.querySelector("[role='listbox']");
+    expect(listbox()?.id).toBe(editor.getAttribute("aria-controls"));
+    expect(active()?.textContent).toContain("fixture");
+    await act(async () => store.setSlashTab("skills"));
+    expect(listbox()?.querySelectorAll("[role='option']")).toHaveLength(1);
+    expect(active()?.textContent).toContain("report");
+    await act(async () => store.setSlashTab("commands"));
+    expect(listbox()?.querySelectorAll("[role='option']")).toHaveLength(3);
     await act(async () => store.move(1));
-    expect(active()?.textContent).toContain("deploy");
+    expect(active()?.textContent).toContain("compact");
+    await act(async () => store.move(1));
+    expect(active()?.textContent).toContain("legacy");
   });
 });

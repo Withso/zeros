@@ -1,3 +1,4 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // The picker shows the curated list in catalogs/models-v1.json. Live discovery
 // (Claude supportedModels, Codex model/list, Cursor's SDK list) overlays
 // capabilities and, when account-scoped and complete, eligibility, but never
@@ -10,12 +11,15 @@ import type {
   InitializeResponse,
   SessionMode,
 } from "../../platform/bridge/agent-events";
+import { isAgentProviderId } from "@zeros/protocol/agent-providers";
 import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
+import { OPEN_CODE_SELECTED_MODELS_ENV } from "@zeros/protocol/opencode-providers";
 import type {
   ChatThread,
   ChatEffort,
   ChatPermissionMode,
 } from "../../state/store";
+import { getOpenCodeModelSelection, getOpenCodeSelectedModels, type OpenCodeModel } from "./opencode-model-selection";
 import { getSetting } from "../../platform/settings";
 import {
   getClaudeAutoMemoryEnabled,
@@ -53,10 +57,10 @@ export type ModelOption = {
   effortLevels?: ChatEffort[];
   /** Initial effort only when the user has no remembered configuration. */
   defaultEffort?: ChatEffort;
-  /** Whether this model supports Fast mode (drives the FastPill). */
   supportsFast?: boolean;
-  /** Minimum agent CLI version this model needs, verified at build time by
-   *  models:verify; runtime capability comes from live discovery. */
+  supportsUltrafast?: boolean;
+  runtimeAdvertised?: boolean;
+  /** Minimum provider CLI version recorded by the catalog. */
   minCliVersion?: string;
 };
 
@@ -168,7 +172,10 @@ function coerceModelOption(x: unknown): ModelOption | null {
         (VALID_EFFORTS as readonly string[]).includes(e),
     );
   }
+  if (o.runtimeAdvertised === true) out.runtimeAdvertised = true;
+  if (typeof o.supportsUltrafast === "boolean") out.supportsUltrafast = o.supportsUltrafast;
   if (typeof o.supportsFast === "boolean") out.supportsFast = o.supportsFast;
+  else if (typeof o.supportsUltrafast === "boolean") out.supportsFast = false;
   if (typeof o.defaultEffort === "string" && (VALID_EFFORTS as readonly string[]).includes(o.defaultEffort))
     out.defaultEffort = o.defaultEffort as ChatEffort;
   if (typeof o.minCliVersion === "string") out.minCliVersion = o.minCliVersion;
@@ -212,6 +219,7 @@ const DEFAULT_FAVORITES: Record<string, string> =
  *  curated `defaultFavorites` entry when it names a real curated model, else
  *  the family's first curated model, else null (unknown family). */
 export function defaultFavoriteModelFor(family: string): string | null {
+  if (family === "opencode") return getOpenCodeSelectedModels()[0]?.value ?? null;
   const list = CURATED_FAMILIES[family] ?? [];
   const pinned = DEFAULT_FAVORITES[family];
   if (pinned && list.some((m) => m.value === pinned)) return pinned;
@@ -328,18 +336,17 @@ export function effectiveFavoriteModel(
   const family = agentFamily(agentId ?? null);
   if (!family) return null;
   const selected = getFavoriteModel(agentId);
-  // An account-qualified (liveRequired) row is hidden from the cold picker, but an
-  // exact saved value or alias still names a curated model. Keep it, so
-  // discovery cannot silently rewrite the user's favorite.
-  if (selected && curatedModelForValue(family, selected)) return selected;
+  // A global favorite applies in Personal workspaces too. Organization-only Codex models cannot be global defaults.
+  const option = selected ? curatedModelForValue(family, selected) : null;
+  if (selected && option && !(family === "codex" && option.liveRequired)) return selected;
   return defaultFavoriteModelFor(family);
 }
 
-/** Prefix-match agent id → family. Wrapper variants (claude,
- *  claude-code, @anthropic-ai/claude-code, etc.) all resolve here. */
+/** Built-in ids own their model family. Older wrapper ids remain readable. */
 export function agentFamily(agentId: string | null): string {
   if (!agentId) return "";
   const id = agentId.toLowerCase();
+  if (isAgentProviderId(id)) return id;
   if (id.includes("claude")) return "claude";
   if (id.includes("codex") || id.includes("openai")) return "codex";
   if (id.includes("cursor")) return "cursor";
@@ -357,6 +364,7 @@ export function familyForModelValue(
   for (const fam of Object.keys(CURATED_FAMILIES)) {
     if (CURATED_FAMILIES[fam].some((m) => m.value === modelValue)) return fam;
   }
+  if (getOpenCodeSelectedModels().some(model => model.value === modelValue)) return "opencode";
   return "";
 }
 
@@ -364,6 +372,7 @@ export function familyForModelValue(
  *  suffix ([1m]) and a dated snapshot (-YYYYMMDD), then resolve aliases (opus →
  *  claude-opus-4-8). */
 export function normalizeModelSlug(family: string, id: string): string {
+  if (family === "opencode") return id;
   let s = id.trim().toLowerCase();
   s = s.replace(/\[[^\]]*\]\s*$/, "");
   s = s.replace(/-\d{8}$/, "");
@@ -375,6 +384,7 @@ export function normalizeModelSlug(family: string, id: string): string {
 /** Match a persisted/provider value against every curated entry, including an
  * account-qualified row that is currently hidden from the picker. */
 function curatedModelForValue(family: string, id: string): ModelOption | null {
+  if (family === "opencode") return getOpenCodeSelectedModels().find(model => model.value === id) ?? null;
   const curated = CURATED_FAMILIES[family] ?? [];
   const exact = curated.find((model) => model.value === id);
   if (exact) return exact;
@@ -552,7 +562,7 @@ export function effectiveEffort(
 }
 
 /** Whether the model supports Fast mode: the resolved option's supportsFast
- *  when present, else the family heuristic (Claude Opus, Codex GPT-5.x). */
+ *  when present, else the family heuristic (Claude Opus). */
 export function agentSupportsFast(
   agentId: string | null,
   model: string | null,
@@ -563,7 +573,6 @@ export function agentSupportsFast(
   const fam = agentFamily(agentId);
   const m = (model ?? "").toLowerCase();
   if (fam === "claude") return m === "" || m.includes("opus");
-  if (fam === "codex") return m === "" || m.startsWith("gpt-5");
   return false;
 }
 
@@ -583,6 +592,28 @@ export function displayModelLabel(
   return out.trim();
 }
 
+export function effectiveModelSpeed(
+  agentId: string | null,
+  model: string | null,
+  initialize: InitializeResponse | null,
+  speed?: ChatSpeed,
+  fast?: boolean,
+): ChatSpeed {
+  const requested = chatSpeed(speed, fast);
+  if (requested === "off") return requested;
+  if (agentFamily(agentId) === "codex") {
+    const option = resolveModelOption(agentId, model, initialize);
+    if (!option || option.selectable === false) return "off";
+    if (requested === "ultrafast" && option.supportsUltrafast) return requested;
+    // Curated rows cannot say whether Ultrafast exists, so before discovery a
+    // request is kept; the driver falls back ultrafast -> fast -> off by the
+    // tiers the runtime advertises.
+    if (requested === "ultrafast" && option.supportsFast && !extractMetaModels(initialize)) return requested;
+    return option.supportsFast ? "fast" : "off";
+  }
+  return agentSupportsFast(agentId, model, initialize) ? "fast" : "off";
+}
+
 export interface ConfiguredModelLabelParts {
   model: string;
   metadata: string[];
@@ -598,6 +629,7 @@ export function configuredModelLabelParts(
   effort: ChatEffort,
   fast: boolean,
   initialize: InitializeResponse | null = null,
+  speed?: ChatSpeed,
 ): ConfiguredModelLabelParts {
   const metadata: string[] = [];
   if (agentSupportsEffort(agentId, model, initialize)) {
@@ -605,9 +637,8 @@ export function configuredModelLabelParts(
       effortLabel(agentId, effectiveEffort(agentId, model, effort, initialize)),
     );
   }
-  if (fast && agentSupportsFast(agentId, model, initialize)) {
-    metadata.push("Fast");
-  }
+  const effective = effectiveModelSpeed(agentId, model, initialize, speed, fast);
+  if (effective !== "off") metadata.push(effective === "fast" ? "Fast" : "Ultrafast");
   return { model: displayModelLabel(agentId, label), metadata };
 }
 
@@ -619,6 +650,7 @@ export function configuredModelLabel(
   effort: ChatEffort,
   fast: boolean,
   initialize: InitializeResponse | null = null,
+  speed?: ChatSpeed,
 ): string {
   const parts = configuredModelLabelParts(
     agentId,
@@ -626,7 +658,7 @@ export function configuredModelLabel(
     label,
     effort,
     fast,
-    initialize,
+    initialize, speed,
   );
   return [parts.model, ...parts.metadata].join(" ");
 }
@@ -652,6 +684,7 @@ const NATIVE_MODE_BY_POSTURE: Record<
     "tool-approval": "ask",
     danger: "full-access",
   },
+  opencode: { plan: "plan", auto: "build" },
   cursor: {
     plan: "plan",
     auto: "auto",
@@ -677,6 +710,7 @@ const POSTURE_BY_NATIVE: Record<string, Record<string, ChatPermissionMode>> = {
     "auto-edit": "auto",
     "full-access": "danger",
   },
+  opencode: { build: "auto", plan: "plan" },
   cursor: { plan: "plan", auto: "auto", agent: "danger" },
 };
 
@@ -740,6 +774,7 @@ const PERMISSION_MODE_LABELS: Record<string, Record<string, string>> = {
     "auto-edit": "Approve for me",
     "full-access": "Full access",
   },
+  opencode: { build: "Build", plan: "Plan" },
   cursor: {
     plan: "Ask",
     auto: "Auto",
@@ -751,6 +786,7 @@ const PERMISSION_MODE_LABELS: Record<string, Record<string, string>> = {
 const PERMISSION_MODE_ORDER: Record<string, string[]> = {
   claude: ["default", "accept-edits", "plan", "auto", "bypass"],
   codex: ["ask", "auto-edit", "full-access"],
+  opencode: ["build", "plan"],
   cursor: ["plan", "auto", "agent"],
 };
 
@@ -839,6 +875,7 @@ export function agentHasPermissionMenu(
 const GUARDED_PERMISSION_MODES: Record<string, string[]> = {
   claude: ["plan"],
   codex: ["ask", "read-only"],
+  opencode: ["plan"],
   cursor: ["plan"],
 };
 
@@ -938,6 +975,8 @@ const CURSOR_MODES: SessionMode[] = [
  *  [] on purpose: its modes reconcile by posture at bind. */
 export function staticModesForAgent(agentId: string | null): SessionMode[] {
   switch (agentFamily(agentId)) {
+    case "opencode":
+      return [{ id: "build", name: "Build" }, { id: "plan", name: "Plan" }];
     case "claude":
       return CLAUDE_MODES;
     case "cursor":
@@ -989,9 +1028,10 @@ export function resolveModelOption(
   agentId: string | null,
   model: string | null,
   initialize: InitializeResponse | null,
+  openCodeModels?: readonly OpenCodeModel[],
 ): ModelOption | null {
   const family = agentFamily(agentId);
-  const list = modelsForAgent(agentId, initialize);
+  const list = modelsForAgent(agentId, initialize, undefined, false, openCodeModels);
   // Resolve null through the same favorite-first chain the pill displays, so the
   // Effort and Fast gates match what is on screen.
   if (!model) {
@@ -1013,6 +1053,10 @@ export function resolveModelOption(
   }
   const exact = list.find((m) => m.value === model);
   if (exact) return exact;
+  if (family === "opencode") {
+    const live = extractMetaModels(initialize)?.find(option => option.value === model);
+    return live ? { ...live, selectable: false } : null;
+  }
   const norm = normalizeModelSlug(family, model);
   return (
     list.find((m) => normalizeModelSlug(family, m.value) === norm) ??
@@ -1030,6 +1074,8 @@ export const LIVE_OVERLAYABLE_FIELDS = [
   "selectable",
   "effortLevels",
   "supportsFast",
+  "supportsUltrafast",
+  "runtimeAdvertised",
 ] as const satisfies readonly (keyof ModelOption)[];
 
 /** Merge a curated row with the same model's live record. Names are never
@@ -1062,16 +1108,31 @@ export function modelsForAgent(
   agentId: string | null,
   initialize: InitializeResponse | null,
   agent?: Pick<BridgeRegistryAgent, "bedrockRegion">,
+  organizationLocal = false,
+  openCodeModels?: readonly OpenCodeModel[],
 ): ModelOption[] {
-  const models = catalogModels(agentId, initialize);
+  const models = catalogModels(agentId, initialize, organizationLocal, openCodeModels);
   return agent?.bedrockRegion ? models.filter(model => bedrockSupportsModel(model.value)) : models;
 }
 
-function catalogModels(agentId: string | null, initialize: InitializeResponse | null): ModelOption[] {
+function catalogModels(
+  agentId: string | null,
+  initialize: InitializeResponse | null,
+  organizationLocal: boolean,
+  openCodeModels?: readonly OpenCodeModel[],
+): ModelOption[] {
   const family = agentFamily(agentId);
   const curated = CURATED_FAMILIES[family] ?? [];
   const advertised = extractMetaModels(initialize);
 
+  if (family === "opencode") {
+    const available = new Map(advertised?.map(model => [model.value, model]));
+    return (openCodeModels ?? getOpenCodeSelectedModels()).map(model => {
+      const live = available.get(model.value);
+      if (live) return overlayLiveCapabilities(model.label === model.value ? { ...model, label: live.label } : model, live);
+      return advertised && initialize?._meta?.modelsAccountScoped ? { ...model, selectable: false } : model;
+    });
+  }
   if (curated.length === 0) return advertised ?? [];
   if (!advertised) return curated.filter((model) => !model.liveRequired);
 
@@ -1080,7 +1141,14 @@ function catalogModels(agentId: string | null, initialize: InitializeResponse | 
     liveBySlug.set(normalizeModelSlug(family, m.value), m);
   return curated.flatMap((c) => {
     const live = liveBySlug.get(normalizeModelSlug(family, c.value));
-    if (c.liveRequired && (!live || live.selectable !== true)) return [];
+    if (c.liveRequired) {
+      if (family === "codex") {
+        const organization = initialize?._meta?.cloudModelScope?.startsWith("cloud/") ? live?.runtimeAdvertised : organizationLocal;
+        if (!organization || live?.value !== c.value || live.selectable === false) return [];
+        const option = overlayLiveCapabilities(c, live);
+        return [{ ...option, effortLevels: option.effortLevels?.filter(level => c.effortLevels?.includes(level)), supportsFast: false, supportsUltrafast: false }];
+      } else if (live?.selectable !== true) return [];
+    }
     if (initialize?._meta?.modelsAccountScoped === true) {
       // Keep saved identities and curated labels visible. A complete account
       // list is authoritative about eligibility, including an empty list.
@@ -1101,6 +1169,7 @@ export function displayNameForModelValue(
   if (!id) return id;
   const owner = agentId ?? id;
   const family = agentFamily(owner);
+  if (family === "opencode") return getOpenCodeSelectedModels().find(model => model.value === id)?.label ?? id;
   const norm = normalizeModelSlug(family, id);
   // Labels are compatibility data too: a liveRequired row may be absent from
   // today's picker while old transcripts/settings still carry its id or alias.
@@ -1121,6 +1190,7 @@ export function modelEnvVarForAgent(
 ): string | undefined {
   const meta = initialize?._meta;
   if (typeof meta?.modelEnvVar === "string") return meta.modelEnvVar;
+  if (agentFamily(agentId) === "opencode") return "ZEROS_OPENCODE_MODEL";
   return MODEL_ENV_VARS[agentFamily(agentId)];
 }
 
@@ -1146,7 +1216,7 @@ export function chatEnvDriftKey(
   env: Record<string, string> | undefined,
 ): string {
   if (!env) return JSON.stringify({});
-  const { [PERMISSION_MODE_ENV_VAR]: _mode, ...rest } = env;
+  const { [PERMISSION_MODE_ENV_VAR]: _mode, [OPEN_CODE_SELECTED_MODELS_ENV]: _modelSelection, ...rest } = env;
   return JSON.stringify(rest);
 }
 
@@ -1192,6 +1262,7 @@ export function envForChatSettings(args: {
   model: string | null;
   effort: string;
   fast?: boolean;
+  speed?: ChatSpeed;
   additionalDirectories?: string[];
   permissionMode?: string;
   lastModeId?: string | null;
@@ -1205,11 +1276,12 @@ export function envForChatSettings(args: {
     resolveModelOption(args.agentId, null, args.initialize)?.value ??
     null;
   if (model && modelEnv) env[modelEnv] = model;
+  if (args.agentId === "opencode") env[OPEN_CODE_SELECTED_MODELS_ENV] = JSON.stringify(getOpenCodeModelSelection());
   // Send the tier this model can run, the same clamp the label and editor apply.
   // Unknown strings pass through: extension agents own their vocabulary.
   const family = agentFamily(args.agentId);
   const nativeFamily =
-    family === "claude" || family === "codex" || family === "cursor";
+    family === "claude" || family === "codex" || family === "cursor" || family === "opencode";
   if (
     !nativeFamily ||
     agentSupportsEffort(args.agentId, model, args.initialize)
@@ -1228,8 +1300,10 @@ export function envForChatSettings(args: {
   }
   // Only emit the fast flag when ON, so an off→off toggle never perturbs the
   // env tuple (the respawn key) for agents that don't support it.
-  if (args.fast && agentSupportsFast(args.agentId, model, args.initialize)) {
+  const speed = effectiveModelSpeed(args.agentId, model, args.initialize, args.speed, args.fast);
+  if (speed !== "off") {
     env[FAST_MODE_ENV_VAR] = "1";
+    if (speed === "ultrafast") env.ZEROS_SPEED = speed;
   }
   // Same: only carry extra dirs when there's at least one, so the empty case
   // never changes the env tuple. JSON encodes any path safely (spaces/commas).
@@ -1261,7 +1335,7 @@ export function envForChat(
     initialize,
     model: chat.model,
     effort: chat.effort,
-    fast: chat.fast,
+    fast: chat.fast, speed: chat.speed,
     additionalDirectories: chat.additionalDirectories,
     permissionMode: chat.permissionMode,
     lastModeId: chat.lastModeId,

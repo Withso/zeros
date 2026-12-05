@@ -235,7 +235,8 @@ NOTICE also records code derived from Ratatui under MIT.
   [Lobe Icons](https://github.com/lobehub/lobe-icons). The desktop and
   marketing `codex.svg` use upstream `codex.svg`, and the desktop
   `codex-color.svg` fills that same upstream path with the Codex app mark's
-  gradient; marketing uses upstream `claude-color.svg` for Claude.
+  gradient; marketing uses upstream `claude-color.svg` for Claude. The desktop
+  Antigravity mark uses upstream `antigravity.svg`.
 - **Lobe Icons license:** MIT. The exact license is preserved at
   [`third_party/lobe-icons/LICENSE`](third_party/lobe-icons/LICENSE).
 - **Cursor marketing source:** `apps/marketing/public/agents/cursor.svg` is
@@ -372,3 +373,7 @@ authentication-only managed-cache renewal. It is Apache-2.0 licensed by OpenAI;
 its platform artifact and bundled notices remain in the installed package.
 This is separate from the desktop protocol/type-generation and packaging paths
 documented above.
+
+## OpenCode provider directory
+
+Zeros derives provider display names and API key environment names from the models.dev snapshot shipped in OpenCode 2.4.4. Regenerate it with `node scripts/generate-opencode-providers.mjs`. The MIT license texts are under [third_party/opencode](third_party/opencode/). The OpenCode executable is downloaded separately on demand.

@@ -1,6 +1,6 @@
 // Standalone deployment mirror of protocol/cloud-workspace-environment; acceptance is tested.
 import { z } from "zod";
-import { isCredentialRedirectEnvName, isDangerousEnvName } from "./environment-names.js";
+import { isCredentialRedirectEnvName, isDangerousEnvName, isNewlyReservedProviderEnvName } from "./environment-names.js";
 
 export const ENVIRONMENT_RELOAD_FEATURE = "workspace-environment-reload-v1";
 export const ENVIRONMENT_RELOAD_WAIT_MS = 60_000;
@@ -42,26 +42,26 @@ export function isCloudEnvironmentPath(value: string): boolean {
     value.split("/").length <= 16 && !value.split("/").some(part => [".", "..", ".git", ".zeros", ".context", ".context-graph", ".local", "node_modules"].includes(part));
 }
 
-function valuesIssue(value: unknown, nullable: boolean): CloudEnvironmentValidationCode | undefined {
+function valuesIssue(value: unknown, nullable: boolean, stored: boolean): CloudEnvironmentValidationCode | undefined {
   if (!record(value)) return "cloud_environment_invalid";
   if (Object.keys(value).length > CLOUD_ENVIRONMENT_LIMITS.variables) return "cloud_environment_variable_limit";
   for (const [name, content] of Object.entries(value)) {
     if (!matches(/^[A-Za-z_][A-Za-z0-9_]*$/, name) || bytes(name) > CLOUD_ENVIRONMENT_LIMITS.nameBytes) return "cloud_environment_invalid";
-    if (isCloudReservedEnvironmentName(name)) return "cloud_environment_reserved";
+    if (isCloudReservedEnvironmentName(name) && !(stored && isNewlyReservedProviderEnvName(name))) return "cloud_environment_reserved";
     if (nullable && content === null) continue;
     if (typeof content !== "string" || content.includes("\0")) return "cloud_environment_invalid";
     if (bytes(content) > CLOUD_ENVIRONMENT_LIMITS.valueBytes) return "cloud_environment_value_limit";
   }
 }
 
-function materialIssue(value: unknown, patch: boolean): CloudEnvironmentValidationCode | undefined {
+function materialIssue(value: unknown, patch: boolean, stored = false): CloudEnvironmentValidationCode | undefined {
   if (!record(value)) return "cloud_environment_invalid";
   const allowed = patch ? ["expectedRevision", "variables", "files", "clear"] : ["variables", "files"];
   if (Object.keys(value).some(key => !allowed.includes(key))) return "cloud_environment_invalid";
   if (patch && (!Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0 ||
     (value.clear !== undefined && typeof value.clear !== "boolean") || (value.clear === true && (value.variables !== undefined || value.files !== undefined)))) return "cloud_environment_invalid";
   const variables = patch && value.variables === undefined ? {} : value.variables;
-  const issue = valuesIssue(variables, patch);
+  const issue = valuesIssue(variables, patch, stored);
   if (issue) return issue;
   const files = patch && value.files === undefined ? [] : value.files;
   if (!Array.isArray(files)) return "cloud_environment_invalid";
@@ -81,10 +81,16 @@ function materialIssue(value: unknown, patch: boolean): CloudEnvironmentValidati
   if (total > CLOUD_ENVIRONMENT_LIMITS.totalBytes) return "cloud_environment_total_limit";
 }
 
-export const CloudEnvironmentMaterialSchema = z.unknown().superRefine((value, ctx) => {
-  const issue = materialIssue(value, false);
-  if (issue) ctx.addIssue({ code: "custom", message: issue });
-}).transform(value => value as CloudEnvironmentMaterial);
+function materialSchema(stored: boolean) {
+  return z.unknown().superRefine((value, ctx) => {
+    const issue = materialIssue(value, false, stored);
+    if (issue) ctx.addIssue({ code: "custom", message: issue });
+  }).transform(value => value as CloudEnvironmentMaterial);
+}
+
+export const CloudEnvironmentMaterialSchema = materialSchema(false);
+/** For authenticated storage reads only. Removed fields still count toward every original size limit. */
+export const StoredCloudEnvironmentMaterialSchema = materialSchema(true);
 export const CloudEnvironmentPatchSchema = z.unknown().superRefine((value, ctx) => {
   const issue = materialIssue(value, true);
   if (issue) ctx.addIssue({ code: "custom", message: issue });

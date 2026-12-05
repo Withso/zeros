@@ -62,6 +62,25 @@ describe("envVaultNameError", () => {
     expect(envVaultNameError("HTTP_PROXY")).toBeNull();
     expect(envVaultNameError("ANTHROPIC_BASE_URL")).toBeNull();
   });
+
+  it.each([
+    "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CLI_CONFIG_CONTENT",
+    "OPENCODE_DB", "OPENCODE_TEST_HOME", "OPENCODE_DISABLE_CHANNEL_DB", "OPENCODE_BUN", "OPENCODE_TS_BIN",
+    "OPENCODE_TSC", "OPENCODE_PLUGIN_JS", "OPENCODE_PLUGIN_SCRIPT", "OPENCODE_PLUGIN_LIMITS", "OPENCODE_FLAGS",
+    "OPENCODE_MODELS_URL", "OPENCODE_EXPERIMENTAL_PUSH_RELAYS",
+  ])(
+    "rejects %s on write and omits an existing value on read",
+    (name) => {
+      expect(envVaultNameError(name)).not.toBeNull();
+      expect(parseEnvVault(serializeEnvVault({ [name]: "fixture", APP_CONFIG: "value" }))).toEqual({ APP_CONFIG: "value" });
+    },
+  );
+
+  it("keeps OpenCode inventory switches and application variables available", () => {
+    expect(envVaultNameError("OPENCODE_DISABLE_FREE_MODELS")).toBeNull();
+    expect(envVaultNameError("OPENCODE_DISABLE_MODELS_FETCH")).toBeNull();
+    expect(envVaultNameError("APP_CONFIG_DIR")).toBeNull();
+  });
 });
 
 describe("serialize/parseEnvVault", () => {
@@ -114,19 +133,21 @@ describe("readEnvVaultForEdit", () => {
   const importWithSecrets = async (mock: {
     getSecret: (account: string) => Promise<string | null>;
     hasSecret: (account: string) => Promise<boolean>;
+    setSecret?: ReturnType<typeof vi.fn>;
+    deleteSecret?: ReturnType<typeof vi.fn>;
   }) => {
     vi.resetModules();
     vi.doMock("../../../platform/secrets", () => ({
       getSecret: mock.getSecret,
       hasSecret: mock.hasSecret,
-      setSecret: vi.fn(),
-      deleteSecret: vi.fn(),
+      setSecret: mock.setSecret ?? vi.fn(),
+      deleteSecret: mock.deleteSecret ?? vi.fn(),
     }));
     return import("../env-vault");
   };
 
   afterEach(() => {
-    vi.doUnmock("../../../native/secrets");
+    vi.doUnmock("../../../platform/secrets");
     vi.resetModules();
   });
 
@@ -168,6 +189,24 @@ describe("readEnvVaultForEdit", () => {
     await expect(mod.readEnvVaultForEdit({ kind: "user" })).resolves.toEqual({
       FOO: "bar",
     });
+  });
+
+  it("reads only safe stored values and can clear a legacy vault without a read-time write", async () => {
+    const setSecret = vi.fn();
+    const deleteSecret = vi.fn();
+    const mod = await importWithSecrets({
+      getSecret: async () => serializeEnvVault({ OPENCODE_CONFIG_CONTENT: "fixture-hidden-config", APP_VAR: "ok" }),
+      hasSecret: async () => true,
+      setSecret,
+      deleteSecret,
+    });
+    const scope = { kind: "user" } as const;
+    await expect(mod.readEnvVaultForEdit(scope)).resolves.toEqual({ APP_VAR: "ok" });
+    await expect(mod.writeEnvVault(scope, { OPENCODE_CONFIG_DIR: "fixture-dir" })).rejects.toThrow(/OPENCODE_CONFIG_DIR/);
+    expect(setSecret).not.toHaveBeenCalled();
+    expect(deleteSecret).not.toHaveBeenCalled();
+    await mod.writeEnvVault(scope, {});
+    expect(deleteSecret).toHaveBeenCalledWith("envvault::user");
   });
 });
 

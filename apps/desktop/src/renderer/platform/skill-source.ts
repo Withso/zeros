@@ -1,8 +1,9 @@
+import { agentProviderHas, type AgentProviderWith } from "@zeros/protocol/agent-providers";
 import { loadSkillCatalog } from "./skill-catalog";
 import type { ReadFileResult } from "./files";
 
 export interface SkillSource {
-  agentId: "claude" | "codex" | "cursor";
+  agentId: AgentProviderWith<"nativeExtensions">;
   path: string;
   name: string;
 }
@@ -10,7 +11,7 @@ export interface SkillSource {
 export function validSkillSource(value: unknown): value is SkillSource {
   if (!value || typeof value !== "object") return false;
   const source = value as SkillSource;
-  return ["claude", "codex", "cursor"].includes(source.agentId) &&
+  return agentProviderHas(source.agentId, "nativeExtensions") &&
     typeof source.path === "string" && source.path.length > 0 && source.path.length <= 4096 && !source.path.includes("\0") &&
     typeof source.name === "string" && source.name.length > 0 && source.name.length <= 512;
 }

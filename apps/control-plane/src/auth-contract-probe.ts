@@ -16,7 +16,7 @@ function requiredEnv(name: string): string {
 
 function expectedClientKind(): AuthClientKind {
   const value = requiredEnv("AUTH_PROBE_CLIENT_KIND");
-  if (value === "web" || value === "desktop") return value;
+  if (value === "web" || value === "desktop" || value === "ios") return value;
   throw new AuthTokenContractError(
     "AUTH_PROBE_CONFIG_INVALID",
     "AUTH_PROBE_CLIENT_KIND",
@@ -45,6 +45,7 @@ async function main(): Promise<void> {
     audience: requiredEnv("AUTH_AUDIENCE"),
     webClientId: requiredEnv("AUTH_WEB_CLIENT_ID"),
     desktopClientId: requiredEnv("AUTH_DESKTOP_CLIENT_ID"),
+    ...(process.env.AUTH_IOS_CLIENT_ID ? { iosClientId: process.env.AUTH_IOS_CLIENT_ID } : {}),
   };
   const expectedKind = expectedClientKind();
   const jwksUrl = new URL(requiredEnv("AUTH_JWKS_URL"));

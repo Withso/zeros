@@ -15,7 +15,7 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   const reasoning = page.getByRole("radiogroup", { name: "Reasoning effort" });
   await expect(reasoning.getByRole("radio")).toHaveText(["Low", "Medium", "High", "Extra High", "Max"]);
   await expect(reasoning.getByRole("radio", { name: "Medium", exact: true })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByRole("switch", { name: /Fast mode/ })).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
   await page.getByTestId("selected-model-browser").hover();
   const catalog = page.getByTestId("model-catalog-sidecar");
   await expect(catalog).toBeVisible();

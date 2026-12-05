@@ -119,9 +119,9 @@ export function ChatView({
     return bindingActive ? <AutoBindAgent chat={active} /> : null;
   }
 
-  // The bound agent was removed from the product (first case: `gemini`). Show a
-  // dead-end card whose "Switch agent" clears the binding so AutoBindAgent
-  // rebinds. Gated on a loaded registry so a cold start can't flash it.
+  // The bound agent was removed from the product. Show a dead-end card whose
+  // "Switch agent" clears the binding so AutoBindAgent rebinds. Gated on a
+  // loaded registry so a cold start can't flash it.
   if (!readOnly && active.agentId && isRemovedAgent(active.agentId, agents)) {
     return (
       <AgentRemovedPanel
@@ -172,7 +172,7 @@ function priorIdentityOf(chat: ChatThread): PriorChatIdentity {
     providerMetadata: chat.providerMetadata,
     model: chat.model,
     effort: chat.effort,
-    fast: chat.fast,
+    fast: chat.fast, speed: chat.speed,
     permissionMode: chat.permissionMode,
     lastModeId: chat.lastModeId,
   };
@@ -352,7 +352,7 @@ function ChatBody({
   // (Claude /add-dir) so adding/removing one respawns the session (which
   // resumes, so the conversation survives) to apply additionalDirectories.
   const envKey = chat
-    ? `${chat.model ?? ""}|${chat.effort}|${chat.fast ? "1" : "0"}|${JSON.stringify(chat.additionalDirectories ?? [])}`
+    ? `${chat.model ?? ""}|${chat.effort}|${chat.speed ?? (chat.fast ? "fast" : "off")}|${JSON.stringify(chat.additionalDirectories ?? [])}`
     : "";
   const envKeyRef = useRef(envKey);
   // Which agent this view has actually bound, and whether a pristine agent

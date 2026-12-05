@@ -3,6 +3,7 @@
 // even while no client is connected) run this same reducer, so they cannot
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
+import { moderationNotice } from "./codex-chat";
 import type {
   AgentMessagePhase,
   ModeSwitchUpdate,
@@ -20,6 +21,9 @@ import type { TurnSummary } from "./turns";
 export type AgentMessageRole = "user" | "agent" | "thought" | "system";
 
 export interface AgentTextMessage {
+  moderation?: import("./codex-chat").CodexModeration;
+  codexPlanReady?: true;
+  turnId?: string;
   id: string;
   kind: "text";
   role: AgentMessageRole;
@@ -50,7 +54,7 @@ export interface AgentTextMessage {
   /** Failure before engine admission, or while the renderer lost its request
    * transport. Engine-confirmed failures also have a terminal error notice. */
   /** cloud/ownAccount: team sharing's refusal of a person without their own agent login (their own sign-in fixes it). */
-  recoveryFailure?: { kind: string; message: string; cloud?: { source: "provider"; provider: "claude" | "codex" | "cursor"; reason: "auth-required";
+  recoveryFailure?: { kind: string; message: string; providerCode?: string; cloud?: { source: "provider"; provider: "claude" | "codex" | "cursor"; reason: "auth-required";
     /** Creator pays: whose agent login is missing. */
     loginRequiredFrom?: "self" | "creator" }; ownAccount?: true };
   /** Engine-side message id from the SessionNotification chunk. Used
@@ -226,6 +230,7 @@ export type MessageContentSegment =
     };
 
 export interface AgentToolMessage {
+  childSessionId?: string;
   /** A withdrawn result remains unresolved until a new native result arrives. */
   resultRetracted?: boolean;
   resultRevision?: number;
@@ -396,7 +401,7 @@ export interface AgentErrorNoticeMessage {
   createdAt: number;
 }
 
-export type AgentMessage =
+export type AgentMessage = { turnId?: string } & (
   | AgentTextMessage
   | AgentToolMessage
   | AgentThinkingMessage
@@ -404,7 +409,7 @@ export type AgentMessage =
   | AgentModeSwitchMessage
   | AgentSubagentMessage
   | AgentErrorNoticeMessage
-  | AgentUnknownMessage;
+  | AgentUnknownMessage);
 
 export interface AgentUnknownMessage {
   id: string;
@@ -447,7 +452,7 @@ function isAttachment(value: unknown): boolean {
     (value.group == null || isRecord(value.group) && isString(value.group.id) && isString(value.group.name));
 }
 
-function isContent(value: unknown): boolean {
+export function isContent(value: unknown): value is import("./agent-events").ContentBlock {
   if (!isRecord(value)) return false;
   switch (value.type) {
     case "text": return isString(value.text);
@@ -459,7 +464,7 @@ function isContent(value: unknown): boolean {
   }
 }
 
-function isToolContent(value: unknown): boolean {
+export function isToolContent(value: unknown): value is import("./agent-events").ToolCallContent {
   if (!isRecord(value)) return false;
   switch (value.type) {
     case "content": return isContent(value.content);
@@ -538,7 +543,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
     case "tool": return isString(message.title) &&
       (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :
         isString(message.toolCallId) && isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status)) &&
-      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
+      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey", "childSessionId"]) && optionalArray(message.content, isToolContent) &&
       (message.display === undefined || message.display === "quiet") &&
       optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
       optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link)) &&
@@ -708,6 +713,14 @@ export function applyUpdate(
   messages: AgentMessage[],
   notification: SessionNotification,
 ): AgentMessage[] {
+  const next = foldUpdate(messages, notification);
+  if (notification.turnId && next.length > messages.length) {
+    for (let index = messages.length; index < next.length; index++) next[index] = { ...next[index], turnId: notification.turnId };
+  }
+  return next;
+}
+
+function foldUpdate(messages: AgentMessage[], notification: SessionNotification): AgentMessage[] {
   const upd = notification.update;
   const retiredParent = "parentToolId" in upd && upd.parentToolId
     ? messages.some((m) => m.kind === "text" && m.retractedToolCallId === upd.parentToolId)
@@ -731,11 +744,12 @@ export function applyUpdate(
       return next;
     }
     case "wakeup_notice": {
-      if (!upd.noticeId || (upd.source !== "loop_wakeup" && upd.source !== "schedule_wakeup")) return messages;
+      if (!upd.noticeId || (upd.source !== "loop_wakeup" && upd.source !== "schedule_wakeup" && upd.source !== "provider_activity")) return messages;
       const messageId = `wakeup-${upd.noticeId}`;
       if (messages.some(message => message.id === messageId || (message.kind === "text" && message.messageId === messageId))) return messages;
       const info: WakeupNoticeInfo = {
         source: upd.source,
+        ...(upd.turnId ? { turnId: upd.turnId } : {}),
         ...(typeof upd.reason === "string" && upd.reason.trim() ? { reason: upd.reason.trim() } : {}),
         ...(typeof upd.scheduledFor === "number" && Number.isFinite(upd.scheduledFor) && upd.scheduledFor > 0 && upd.scheduledFor <= 8.64e15 ? { scheduledFor: upd.scheduledFor } : {}),
       };
@@ -786,21 +800,24 @@ export function applyUpdate(
       }
       return appendText(messages, "user", upd.content, incomingId);
     }
-    case "agent_message_chunk":
-      // `messageId` is `string | null | undefined`.
-      // Treat null the same as undefined — both mean "no engine id yet",
-      // which falls through to role-only coalescing in appendText.
-      return appendText(
-        messages,
-        "agent",
-        upd.content,
-        upd.messageId ?? undefined,
-        undefined,
-        upd.parentToolId ?? undefined,
-        undefined,
-        upd.phase ?? undefined,
-        upd.textMode,
-      );
+    case "agent_message_chunk": {
+      // `messageId` is `string | null | undefined`; null means no engine id yet.
+      const id = upd.messageId ?? undefined;
+      const display = upd.moderation;
+      const content = display && display.mode !== "show" ? { type: "text" as const, text: moderationNotice(display) } : upd.content;
+      const parentToolId = upd.parentToolId ?? undefined;
+      const result = appendText(messages, "agent", content, id, undefined, parentToolId,
+        undefined, upd.phase ?? undefined, display ? "replace" : upd.textMode, notification.turnId);
+      if (!id || (!display && !upd.codexPlanReady)) return result;
+      const index = result.findIndex(m => m.kind === "text" && m.role === "agent" && m.messageId === id &&
+        m.parentToolId === parentToolId && (m.turnId === undefined || m.turnId === notification.turnId));
+      if (index < 0) return result;
+      const target = result[index] as AgentTextMessage;
+      if (target.retracted || (target.moderation && target.moderation.mode !== "show")) return result;
+      const next = [...result];
+      next[index] = { ...target, ...(display ? { moderation: display } : {}), ...(upd.codexPlanReady ? { codexPlanReady: true as const } : {}) };
+      return next;
+    }
     case "agent_thought_chunk":
       return appendText(
         messages,
@@ -812,6 +829,7 @@ export function applyUpdate(
         upd.durationMs ?? undefined,
         undefined,
         upd.textMode,
+        notification.turnId,
       );
     case "tool_call": {
       const tc = upd as unknown as ToolCall & { sessionUpdate: "tool_call" };
@@ -823,6 +841,7 @@ export function applyUpdate(
         kind: "tool",
         toolCallId: tc.toolCallId,
         ...(tc.display === "quiet" ? { display: tc.display } : {}),
+        ...(tc.childSessionId ? { childSessionId: tc.childSessionId } : {}),
         nativeToolCallId: tc.nativeToolCallId ?? undefined,
         title: tc.title ?? tc.toolCallId,
         toolKind: tc.kind ?? undefined,
@@ -858,6 +877,7 @@ export function applyUpdate(
           status,
           ...(upd2.display === "quiet" ? { display: upd2.display } : {}),
           resultRetracted: upd2.status === "completed" || upd2.status === "failed" ? false : m.resultRetracted,
+          ...(upd2.childSessionId ? { childSessionId: upd2.childSessionId } : {}),
           nativeToolCallId: upd2.nativeToolCallId ?? m.nativeToolCallId,
           title: upd2.title ?? m.title,
           toolKind: upd2.kind ?? m.toolKind,
@@ -892,9 +912,10 @@ export function applyUpdate(
     }
     case "message_retraction": {
       const ids = new Set(upd.messageIds);
+      const inTurn = (message: AgentMessage) => !notification.turnId || message.turnId === notification.turnId;
       const children = new Map<string, AgentMessage[]>();
       for (const m of messages) {
-        if (!("parentToolId" in m) || !m.parentToolId) continue;
+        if (!inTurn(m) || !("parentToolId" in m) || !m.parentToolId) continue;
         const siblings = children.get(m.parentToolId) ?? [];
         siblings.push(m);
         children.set(m.parentToolId, siblings);
@@ -916,11 +937,13 @@ export function applyUpdate(
       }
       let changed = false;
       const next = messages.map((m): AgentMessage => {
-        if (m.kind === "unknown") return m;
+        if (m.kind === "unknown" || !inTurn(m)) return m;
         const key = m.kind === "tool" ? m.toolCallId : m.kind === "text" ? m.messageId : undefined;
         if ((!retiredIds.has(m.id) && (!key || !ids.has(key))) || (m.kind === "text" && (m.retracted || m.role === "user"))) return m;
         changed = true;
-        return { id: m.id, kind: "text", role: "agent", text: "", retracted: true,
+        return { id: m.id, kind: "text", role: m.kind === "text" ? m.role : "agent", text: "", retracted: true,
+          ...(m.turnId ? { turnId: m.turnId } : {}),
+          ...("parentToolId" in m && m.parentToolId ? { parentToolId: m.parentToolId } : {}),
           messageId: m.kind === "text" ? m.messageId : undefined,
           ...(m.kind === "tool" ? { retractedToolCallId: m.toolCallId } : {}),
           createdAt: m.createdAt, updatedAt: Date.now(),
@@ -942,6 +965,7 @@ export function applyUpdate(
     // Mode / commands updates are handled at the provider level
     // (they change session slots other than `messages`), so skip here.
     case "current_mode_update":
+    case "session_config_options_update":
     case "available_commands_update":
     case "turn_state":
       return messages;
@@ -1016,6 +1040,7 @@ export function modelSettingsText(
 
 /** Readable fallback for persisted status; only the renderer formats due time. */
 export function wakeupNoticeText(info: WakeupNoticeInfo, formatTime?: (timestamp: number) => string): string {
+  if (info.source === "provider_activity") return "Agent resumed work";
   const loop = info.source === "loop_wakeup";
   if (!info.reason) return loop ? "Woke up on schedule" : "Scheduled task started";
   // A known task keeps its name even when its next due time is unknown.
@@ -1054,12 +1079,17 @@ function appendText(
   durationMs?: number,
   phase?: AgentMessagePhase,
   textMode?: "replace",
+  turnId?: string,
 ): AgentMessage[] {
   if (!content || content.type !== "text" || typeof content.text !== "string") {
     return messages;
   }
   const chunkText = content.text;
-  if (messageId && messages.some((m) => m.kind === "text" && m.messageId === messageId && m.retracted)) return messages;
+  const hasTextOwner = (m: AgentMessage): m is AgentTextMessage =>
+    m.kind === "text" && m.role === role && m.turnId === turnId &&
+    m.parentToolId === parentToolId && sameMessageId(m.messageId, messageId);
+  // A restricted answer keeps its notice; later deltas or replays never restore the text.
+  if (messageId && messages.some(m => hasTextOwner(m) && (m.retracted || (m.moderation && m.moderation.mode !== "show")))) return messages;
 
   // A provider's completed item can correct or shorten earlier deltas. Match
   // the exact owner/id, even when a concurrent tool split it into fragments.
@@ -1067,9 +1097,8 @@ function appendText(
   if (textMode === "replace" && messageId) {
     let found = false;
     let changed = false;
-    const next = messages.flatMap((message) => {
-      if (message.kind !== "text" || message.role !== role ||
-          message.messageId !== messageId || message.parentToolId !== parentToolId) return [message];
+    const next = messages.flatMap<AgentMessage>((message) => {
+      if (!hasTextOwner(message)) return [message];
       // Persistence upserts changed rows. Blank an obsolete legacy fragment
       // under its original id so reopening cannot resurrect the stale text.
       if (found) {
@@ -1101,12 +1130,7 @@ function appendText(
     let targetIndex = -1;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]!;
-      if (
-        message.kind === "text" &&
-        message.role === role &&
-        message.parentToolId === parentToolId &&
-        sameMessageId(message.messageId, messageId)
-      ) {
+      if (hasTextOwner(message)) {
         targetIndex = index;
         break;
       }
@@ -1129,16 +1153,10 @@ function appendText(
   // tools. A fresh id starts a new row. Legacy unkeyed deltas coalesce only
   // with another unkeyed trailing row of the same role and parent.
   const targetIndex = messageId
-    ? messages.findIndex((message) => message.kind === "text" && message.role === role && message.messageId === messageId && message.parentToolId === parentToolId)
+    ? messages.findIndex(hasTextOwner)
     : messages.length - 1;
   const last = messages[targetIndex];
-  if (
-    last &&
-    last.kind === "text" &&
-    last.role === role &&
-    last.parentToolId === parentToolId &&
-    sameMessageId(last.messageId, messageId)
-  ) {
+  if (last && hasTextOwner(last)) {
     return [
       ...messages.slice(0, targetIndex),
       {

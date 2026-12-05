@@ -1,4 +1,6 @@
+import { sessionToolQuerySchema, legacySessionToolInventory, SCOPED_SESSION_INVENTORY_OP } from "@zeros/protocol/agent-extensions";
 import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
+import { CLOUD_AGENT_PROVIDER_IDS } from "@zeros/protocol/agent-providers";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
@@ -126,7 +128,7 @@ const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.
 function configurationSections(config: WorkerConfig): Map<string, string> {
   // Transport flags applied directly (messageAuthority is one-way; historyBatch only picks the history route): a
   // configuration differing only in them, as the relay's and HTTP's may, is not a change that reconfigures agents.
-  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, ...rest } = config;
+  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, ...rest } = config;
   const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
   const sections = new Map<string, string>();
   for (const [key, value] of Object.entries(rest)) sections.set(key, digest(value));
@@ -449,7 +451,7 @@ export class CloudWorker {
         for (const { tokens } of this.contextGithub.values()) tokens.connect();
         for (const { tokens } of this.repositoryGithub.values()) tokens.connect();
         await this.send({ t: "hello", protocol: CLOUD_V2_RELAY_PROTOCOL, workerVersion: "0.0.0",
-          capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex", "claude", "cursor"], mcp: 1 } });
+          capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: [...CLOUD_AGENT_PROVIDER_IDS], mcp: 1 } });
         // setup-status-v1: once after each hello; a first hello has no workspace yet and configuration reports it.
         void this.setup?.reportCurrent();
         for (const entry of this.repositories.values()) void entry.setup?.reportCurrent();
@@ -676,6 +678,10 @@ export class CloudWorker {
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
+          if (frame.op === SCOPED_SESSION_INVENTORY_OP || frame.op === "tools.session.inventory") {
+            const snapshot = await this.agents!.toolsInventory(sessionToolQuerySchema.parse(frame.params));
+            return frame.op === SCOPED_SESSION_INVENTORY_OP ? snapshot : legacySessionToolInventory(snapshot);
+          }
           if (frame.op === "workspace.get" && frame.params?.archiveCheck === true)
             return { archiveCheck: await this.archiveRead(frame.params) };
           if (frame.op === "workspace.runInfo") {
@@ -746,6 +752,8 @@ export class CloudWorker {
     const sections = configurationSections(config), disconnects = this.disconnects;
     // Only a configuration applied in full on this connection is a baseline.
     const changed = this.scope && !this.stopping && this.appliedSections ? changedSections(this.appliedSections, sections) : undefined;
+    // A transport flag, applied even when nothing else changed (the flag may turn on under a running worker).
+    this.options.transport.setLiveWaiting?.(config.liveWaiting === 1);
     // Repeating checkout, MCP and review setup would hold every waiting open.
     if (changed?.length === 0) { this.agents!.configure(config); return; }
     if (changed) this.options.onReconfigure?.(changed);
@@ -1549,8 +1557,9 @@ export class CloudWorker {
         // New work may have arrived while persistence was draining.
         if (!this.online || this.busy) return;
       }
+      this.options.transport.setWaiting?.(this.agents.waitingChats(), false);
       this.idle = idle; await this.send({ t: "idle", idle });
-    }
+    } else this.options.transport.setWaiting?.(this.agents.waitingChats());
   }
 }
 

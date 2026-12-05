@@ -1,4 +1,5 @@
 import { ToolResourceLink } from "./tool-resource-link";
+import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-resource";
 import { localCommandCall, localCommandReason, workspaceToolMeta } from "./workspace-tool-presentation";
 import { useLocalCommandApprovals } from "../../../platform/local-commands";
 import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
@@ -538,13 +539,20 @@ function ToolDetail({ tool, ctx }: { tool: AgentToolMessage; ctx: RendererContex
 
 function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.ReactNode {
   const resources = new Map<string, { label: string; description?: string }>();
+  const markdown = new Map<string, string>();
   const path = generatedImagePath(tool);
   const sources = generatedImageInputPaths(tool);
   for (const block of tool.content ?? []) {
     if (block.type !== "content") continue;
     const content = block.content;
     if (content.type === "resource_link") resources.set(content.uri, { label: content.title ?? content.name, description: content.description });
-    else if (content.type === "resource") resources.set(content.resource.uri, { label: content.resource.uri });
+    else if (content.type === "resource") {
+      const embedded = embeddedMarkdownResource(content);
+      if (embedded) markdown.set(embedded.uri, embedded.text);
+      if (!resources.has(content.resource.uri)) {
+        resources.set(content.resource.uri, { label: embedded ? embedded.uri.split("/").at(-1) || "Plan" : content.resource.uri });
+      }
+    }
   }
   for (const link of tool.resourceLinks ?? []) resources.set(link.uri, { label: link.title ?? link.name, description: link.description });
   if (path && ![...resources.keys()].some(uri => fileRefPath(uri, true) === path)) resources.set(path, { label: path.split("/").pop() ?? path });
@@ -557,11 +565,13 @@ function renderToolOutput(tool: AgentToolMessage, ctx: RendererContext): React.R
     const emptyFailure = isCodexImageGenerationTool(tool) && Object.keys(record).length === 1 && record.failure == null;
     if (!emptyFailure) structured = asDisplayString(output);
   }
-  const body = renderToolBody(tool, ctx, !!structured);
+  const body = renderToolBody(tool, ctx, !!structured || markdown.size > 0);
   if (!resources.size && !structured && !sources.length) return body;
   return <div className="min-w-0">
     {resources.size > 0 && <div className="zeros-agent-md space-y-1 px-3 py-2">{[...resources].map(([uri, resource]) => (
-      <div key={uri}><ToolResourceLink uri={uri} label={resource.label} ctx={ctx} />
+      <div key={uri}>{markdown.has(uri)
+        ? <ToolMarkdownResource label={resource.label} text={markdown.get(uri)!} active={ctx.attachmentImagesActive !== false} />
+        : <ToolResourceLink uri={uri} label={resource.label} ctx={ctx} />}
         {resource.description && <p>{resource.description}</p>}
       </div>
     ))}</div>}
@@ -654,7 +664,7 @@ function renderToolBody(
           c.mimeType.startsWith("audio/")
         ) {
           audio.push(`data:${c.mimeType};base64,${c.data}`);
-        } else if (c?.type === "resource" && c.resource) {
+        } else if (c?.type === "resource" && c.resource && !embeddedMarkdownResource(c)) {
           if (typeof c.resource.text === "string") texts.push(c.resource.text);
         }
       } else if (b.type === "text" && typeof b.text === "string") {

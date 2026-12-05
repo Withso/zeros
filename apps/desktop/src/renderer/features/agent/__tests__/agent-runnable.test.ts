@@ -13,13 +13,21 @@ function agent(
     name: id,
     version: "",
     description: "",
-    distribution: {},
     authBinary: id,
     ...overrides,
   };
 }
 
 describe("isRunnableAgent", () => {
+  it("offers an available managed OpenCode runtime without a credential", () => {
+    const openCode = agent("opencode", { installed: true, credentialOptional: true, authenticated: false });
+    expect(isRunnableAgent(openCode)).toBe(true);
+    expect(isSelectableAgent(openCode)).toBe(true);
+    const unavailable = { ...openCode, installed: false };
+    expect(isRunnableAgent(unavailable)).toBe(false);
+    expect(isSelectableAgent(unavailable)).toBe(false);
+  });
+
   it("allows an existing Bedrock chat to retry while AWS credentials need attention", () => {
     const bedrock = agent("claude", { installed: true, authenticated: false, bedrockRegion: "eu-west-1" });
     expect(isRunnableAgent(bedrock)).toBe(true);
@@ -70,6 +78,11 @@ describe("isRunnableAgent", () => {
     expect(isRunnableAgent(agent("cursor", unavailable))).toBe(true);
   });
 
+  it("offers Antigravity for a new Local chat after confirmed sign-in", () => {
+    expect(isSelectableAgent(agent("antigravity", { installed: true }))).toBe(false);
+    expect(isSelectableAgent(agent("antigravity", { installed: true, authenticated: true }))).toBe(true);
+  });
+
   it("still blocks a confirmed signed-out CLI", () => {
     expect(
       isRunnableAgent(
@@ -85,20 +98,12 @@ const agents = (...ids: string[]) =>
 const FULL = agents("claude", "codex", "cursor");
 
 describe("isRemovedAgent", () => {
-  it("flags retired adapters and their persisted identifier variants", () => {
-    expect(isRemovedAgent("gemini", FULL)).toBe(true);
-    expect(isRemovedAgent("gemini-cli", FULL)).toBe(true);
-    expect(isRemovedAgent("copilot", FULL)).toBe(true);
-    expect(isRemovedAgent("github-copilot", FULL)).toBe(true);
-    expect(isRemovedAgent("opencode", FULL)).toBe(true);
-    expect(isRemovedAgent("factory-droid", FULL)).toBe(true);
-    expect(isRemovedAgent("antigravity", FULL)).toBe(true);
-  });
-
   it("never flags a current agent when a transient snapshot omits it", () => {
     expect(isRemovedAgent("claude", [])).toBe(false);
     expect(isRemovedAgent("claude", agents("codex"))).toBe(false);
     expect(isRemovedAgent("codex", [])).toBe(false);
+    expect(isRemovedAgent("opencode", FULL)).toBe(false);
+    expect(isRemovedAgent("antigravity", FULL)).toBe(false);
   });
 
   it("resolves legacy current-agent identifiers by family", () => {

@@ -92,6 +92,10 @@ const MAX_RENDERED_PROCESS_ROWS = 500;
 
 // --- TYPES ---
 
+export type ResourceMonitorProps = {
+  displayOnly?: boolean;
+};
+
 interface TerminalOwnership {
   /** Last confirmed live PTY shell roots. */
   pids: number[];
@@ -445,12 +449,16 @@ const ResourceTrendChart = memo(function ResourceTrendChart({
 
 // --- ROOT COMPONENT ---
 
-export const ResourceMonitor = memo(function ResourceMonitor() {
+export const ResourceMonitor = memo(function ResourceMonitor({
+  displayOnly = false,
+}: ResourceMonitorProps) {
   const { ready } = useNativeRuntime();
   const resourceSummary = useInternalFeatureActive("resourceSummary");
   const enabled = ready && resourceSummary;
+  const visible = enabled || displayOnly;
   // The foreground summary samples slowly; the open inspector samples faster.
   const [open, setOpen] = useState(false);
+  const inspectorOpen = enabled && open;
   useEffect(() => {
     if (!enabled) setOpen(false);
   }, [enabled]);
@@ -684,10 +692,11 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
     };
   }, [open, enabled, refreshTerminalOwnership]);
 
+  const activeSnapshot = enabled ? snapshot : null;
   const selectedSnapshot = selectResourceSnapshot(
     includeTerminal,
-    snapshot,
-    lastTerminalSnapshot.current,
+    activeSnapshot,
+    enabled ? lastTerminalSnapshot.current : null,
   );
   const displaySnapshot = selectedSnapshot.snapshot;
   const resolvedScope = displaySnapshot
@@ -696,7 +705,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
   const totals: ProcessResourceTotals | null = resolvedScope?.totals ?? null;
   const includesTerminal = resolvedScope?.includesTerminal ?? true;
   const currentTerminalFilterAvailable =
-    snapshot?.totals.excludingTerminals != null;
+    activeSnapshot?.totals.excludingTerminals != null;
 
   const view = useMemo(
     () =>
@@ -896,7 +905,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
     }
   }, [copying, displaySnapshot, includesTerminal, otherAppNodes, totals, view]);
 
-  if (!enabled) return null;
+  if (!visible) return null;
 
   const terminalControlLabel = !currentTerminalFilterAvailable
     ? includeTerminal
@@ -907,25 +916,32 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
       : "Include terminal processes";
   // The summary always shows the whole app, independently of the inspector's
   // terminal filter and its retained exact-key snapshot.
-  const summaryMemory = snapshot
-    ? formatResourceMemory(snapshot.totals.all.memoryBytes)
+  const summaryMemory = activeSnapshot
+    ? formatResourceMemory(activeSnapshot.totals.all.memoryBytes)
     : "—";
-  const triggerLabel = snapshot
-    ? `${summaryMemory} ${snapshot.memorySource === "footprint" ? "memory" : "resident memory"}, including terminal processes`
+  const triggerLabel = activeSnapshot
+    ? `${summaryMemory} ${activeSnapshot.memorySource === "footprint" ? "memory" : "resident memory"}, including terminal processes`
     : "App resource usage";
 
   return (
     <div className="flex h-full shrink-0 items-center">
-      <Popover open={open} onOpenChange={setOpen}>
-        <Tooltip label={triggerLabel} side="bottom" disabled={open}>
+      <Popover
+        open={inspectorOpen}
+        onOpenChange={(next) => {
+          if (enabled) setOpen(next);
+        }}
+      >
+        <Tooltip label={triggerLabel} side="bottom" disabled={inspectorOpen}>
           <PopoverTrigger asChild>
             <Button
               type="button"
               variant="ghost"
               className="h-6 shrink-0 gap-1 rounded-md border-border2 px-1.5 text-3xxs text-fg2 hover:bg-(--surface-hover) hover:text-fg1 data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 [&_svg]:size-3"
-              data-active={open}
+              data-active={inspectorOpen}
               aria-label="App resources"
-              aria-expanded={open}
+              aria-expanded={inspectorOpen}
+              aria-disabled={displayOnly || undefined}
+              disabled={displayOnly}
             >
               <Cpu className="size-3" strokeWidth={1.5} aria-hidden="true" />
               <span className="tabular-nums">{summaryMemory}</span>
@@ -1261,7 +1277,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
                 Sampled {formatSampleAge(displaySnapshot.sampledAt)} · scan{" "}
                 {Math.round(displaySnapshot.scanDurationMs)} ms
                 {sampleError ? " · refresh delayed" : ""}
-                {!currentTerminalFilterAvailable && snapshot
+                {!currentTerminalFilterAvailable && displaySnapshot
                   ? " · terminal filter pending"
                   : ""}
               </span>

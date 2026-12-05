@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLOUD_V2_RECOVERABLE_FAILURES, cloudV2RecoverableFailure } from "./failure-retry.js";
+import { CLOUD_V2_RECOVERABLE_FAILURE_W, CLOUD_V2_RECOVERABLE_FAILURES, cloudV2RecoverableFailure, cloudV2RecoverableFailureSql } from "./failure-retry.js";
 
 const woke = { state: "failed", error_code: "worker_boot_timeout", running_at: new Date("2026-11-24T16:13:31Z"), boat_sandbox_id: "bx_abc12345",
   checkpoint_object: null } as const;
@@ -39,5 +39,11 @@ describe("a failed cloud workspace that recovery may start again", () => {
       "provider_budget_exhausted", "provider_credential_rejected", "checkpoint_corrupt", "execution_first_boot_failed", null])
       expect(cloudV2RecoverableFailure({ ...woke, error_code: code })).toBe(false);
     for (const state of ["stopped", "running", "starting", "stopping", "deleting"]) expect(cloudV2RecoverableFailure({ ...woke, state })).toBe(false);
+  });
+});
+
+describe("the heal scan's recoverable-failure condition", () => {
+  it("is the same text for the sweep probe's term as for the scan", () => {
+    expect(CLOUD_V2_RECOVERABLE_FAILURE_W.text).toBe(cloudV2RecoverableFailureSql("w"));
   });
 });

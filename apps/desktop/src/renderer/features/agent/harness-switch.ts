@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // In-place agent/model switch: the chat keeps its id while the composer's
 // staged pick replaces the active agent or model.
 
@@ -13,7 +14,7 @@ export interface AgentModelPick {
   agentName?: string | null;
   model: string | null;
   /** Set when the user configures a staged pick; applied with it on send. */
-  configuration?: { effort: ChatEffort; fast: boolean };
+  configuration?: { effort: ChatEffort; fast: boolean; speed?: ChatSpeed };
 }
 
 /** The transcript the next harness is seeded with: the conversation and

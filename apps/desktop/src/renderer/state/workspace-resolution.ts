@@ -204,7 +204,17 @@ export function findWorkspaceForFolder<T extends { path: string }>(
   workspaces: readonly T[],
 ): T | null {
   if (!folder) return null;
-  return workspaces.find((w) => folderIsWithinRoot(folder, w.path)) ?? null;
+  let match: T | null = null;
+  let matchRootLength = -1;
+  for (const workspace of workspaces) {
+    if (!folderIsWithinRoot(folder, workspace.path)) continue;
+    const rootLength = normalizePath(workspace.path).length;
+    if (rootLength > matchRootLength) {
+      match = workspace;
+      matchRootLength = rootLength;
+    }
+  }
+  return match;
 }
 
 /** Resolve the exact folder allowed to own Conversation pane's first paint.

@@ -1,5 +1,7 @@
 import { PermissionModeChanges } from "./permission-mode-change";
 import { awaitComposerMode } from "./composer-mode";
+import { changeSessionConfigOption, PendingSessionConfigSnapshots, sessionComposerOptions, sessionOptionsBlockSend } from "./session-config-options";
+import { providerFollowUpPolicy } from "./composer-submit-action";
 import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPrompt } from "./local-prompt-recovery";
 // Bridge-connected session actions (ensureSession, sendPrompt, …). Data lives
 // in sessions-store.ts, whose selectors keep one chat's stream from
@@ -35,6 +37,7 @@ import type {
   AgentAgentInitializedMessage,
   AgentErrorMessage,
   AgentGoalChangedMessage,
+  AgentSessionUpdateMessage,
   AgentConfigurationProvenanceMessage,
   AgentModeChangedMessage,
   AgentMemoryResetCompleteMessage,
@@ -479,6 +482,7 @@ export function AgentSessionsProvider({
   const prebindDirtySessionsRef = useRef(new Map<string, string>());
   const permissionModeChangesRef = useRef(new PermissionModeChanges());
   const prebindBackgroundTasksRef = useRef(new BackgroundTaskSnapshots());
+  const prebindConfigRef = useRef(new PendingSessionConfigSnapshots());
   const prebindGoalSnapshotsRef = useRef(
     new Map<string, PrebindGoalSnapshot>(),
   );
@@ -876,11 +880,7 @@ export function AgentSessionsProvider({
 
     const unsubUpdate = bridge.on("AGENT_SESSION_UPDATE", (raw) => {
       cloudPrompts.observe(raw);
-      const msg = raw as {
-        agentId: string;
-        notification: SessionNotification;
-        chatId?: string;
-      };
+      const msg = raw as AgentSessionUpdateMessage;
       const state = useSessionsStore.getState();
       const sessionUpdate = msg.notification.update as {
         sessionUpdate?: string;
@@ -936,6 +936,18 @@ export function AgentSessionsProvider({
         ];
       const sourceExecution =
         msg.notification.executionId ?? msg.notification.sessionId;
+      if (msg.notification.update.sessionUpdate === "session_config_options_update") {
+        const slot = chatId ? state.sessions[chatId] : undefined;
+        if (!msg.requestId && chatId && slot?.agentId === msg.agentId && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId)) {
+          if ((slot.executionId ?? slot.sessionId) === sourceExecution) {
+            state.applyBridgeUpdate({ ...msg.notification, ...{ chatId } });
+          } else if (slot.status === "warming" || slot.status === "streaming") {
+            // A provider push can overtake the new/load reply that binds this route.
+            prebindConfigRef.current.remember(chatId, sourceExecution, msg.agentId, msg.notification.update);
+          }
+        }
+        return;
+      }
       if (msg.notification.update.sessionUpdate === "current_model_update") {
         // Control state cannot wait for the transcript's animation frame:
         // the prompt RPC may settle and drain the next queued send first.
@@ -1001,7 +1013,8 @@ export function AgentSessionsProvider({
       }
       // Time-to-first-token: measured at receive time, before the frame buffer, so
       // batching does not skew it. trackAgentFirstResponse emits once per turn.
-      if (chatId && !isQuietProviderUpdate(msg.notification.update)) {
+      const activeTurnId = chatId ? state.pendingLocalTurns?.[chatId] ?? state.sessions[chatId]?.foregroundTurnId : undefined;
+      if (chatId && (!msg.notification.turnId || msg.notification.turnId === activeTurnId) && !isQuietProviderUpdate(msg.notification.update)) {
         promptActivityRef.current.get(chatId)?.();
         const su = (msg.notification.update as { sessionUpdate?: string })
           .sessionUpdate;
@@ -1243,9 +1256,8 @@ export function AgentSessionsProvider({
   const initAgent = useCallback<SessionsActions["initAgent"]>(
     async (agentId) => {
       if (!bridge) throw new Error("Engine not connected");
-      // 5 min ceiling on the bridge request covers first-time npx/uvx
-      // cold starts. The engine's always-warm pool keeps subsequent
-      // calls sub-second.
+      // 5 min ceiling covers a provider runtime's cold first initialize;
+      // the engine's warm pool keeps later calls fast.
       const resp = await bridge.request<
         AgentAgentInitializedMessage | AgentErrorMessage
       >({ type: "AGENT_INIT_AGENT", agentId }, 5 * 60_000);
@@ -1739,6 +1751,7 @@ export function AgentSessionsProvider({
           !status ||
           status === "warming" ||
           status === "streaming" ||
+          sessionOptionsBlockSend(slot) ||
           !allowBackgroundWork && backgroundBlocksPrompt(slot)
         )
           return false;
@@ -1793,7 +1806,7 @@ export function AgentSessionsProvider({
       if (!sendQueueRef.current.canDrain(chatId)) return;
       if (sendingChatsRef.current.has(chatId)) return;
       const slot = getStore().sessions[chatId];
-      if (backgroundBlocksPrompt(slot)) return;
+      if (sessionOptionsBlockSend(slot) || backgroundBlocksPrompt(slot)) return;
       const q = sendQueueRef.current.get(chatId);
       if (!q || q.length === 0) return;
       if (q[0]?.backgroundRestartExecution &&
@@ -1897,6 +1910,7 @@ export function AgentSessionsProvider({
                 ...(settled.failure
                   ? { recoveryFailure: {
                       kind: settled.failure.kind,
+                      ...(settled.failure.providerCode ? { providerCode: settled.failure.providerCode } : {}),
                       message: redactLogSecrets(settled.failure.message).slice(0, 8000),
                     } }
                   : {}),
@@ -2272,6 +2286,9 @@ export function AgentSessionsProvider({
               session: resp.session,
               needsConversationReplay: !!existing?.messages.length,
               initialize: resp.initialize,
+              ...(!isCloudWorkspace(resolvedCwd) && resp.session.configOptions
+                ? prebindConfigRef.current.bind(chatId, executionId, agentId, resp.session) : {}),
+              followUpPolicy: isCloudWorkspace(resolvedCwd) ? undefined : resp.session.followUpPolicy,
               availableModes: resp.session.modes?.availableModes ?? [],
               currentModeId: resp.session.modes?.currentModeId ?? null,
               // usage deliberately NOT reset here: the warming setSession
@@ -2304,6 +2321,19 @@ export function AgentSessionsProvider({
                 currentModeId: resp.session.modes?.currentModeId ?? null,
                 bindCancelled,
               });
+            }
+            const bound = getStore().sessions[chatId];
+            const modelOption = !existing?.hasTranscript && bound?.configOptions && sessionComposerOptions(bound.configOptions).modelOption;
+            const desiredModel = modelOption && useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.model;
+            if (bound && modelOption && desiredModel && desiredModel !== modelOption.currentValue && !bindCancelled() &&
+                (bound.executionId ?? bound.sessionId) === executionId) {
+              try {
+                await changeSessionConfigOption(bridge, getStore, chatId, modelOption.id, desiredModel, true);
+              } catch {
+                if (!bindCancelled() && (getStore().sessions[chatId]?.executionId ?? getStore().sessions[chatId]?.sessionId) === executionId) {
+                  getStore().patchSession(chatId, { rejectedConfigOption: modelOption.id });
+                }
+              }
             }
             const cancelled = bindCancelled();
             const boundSlot = getStore().sessions[chatId];
@@ -2449,13 +2479,15 @@ export function AgentSessionsProvider({
       onAccepted,
       cloudQueue,
       wakeIntent,
-      followUpBehavior = "queue",
+      preferredFollowUp = "queue",
       onCommitted,
     ) => {
       const dispatch = takeQueuedPromptDispatch(flushBubbleRef.current, chatId);
       const flushBubbleId = dispatch?.bubbleId;
       const localBackgroundOverride = dispatch?.localBackgroundOverride === true;
       const original = getStore().sessions[chatId];
+      if (sessionOptionsBlockSend(original)) throw new Error("Confirm the session options before sending.");
+      const followUpBehavior = providerFollowUpPolicy(original) ?? preferredFollowUp;
       const steerSubmission = (messageId: string) => {
         const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
         void steerQueuedRef.current?.(chatId, messageId).then(delivered => {
@@ -3144,6 +3176,10 @@ export function AgentSessionsProvider({
             requestExecutionId = sessionId;
             const pendingIds = new Set(pendingAuth.map((message) => message.id));
             const replayAtDispatch = getStore().sessions[chatId];
+            if (sessionOptionsBlockSend(replayAtDispatch)) {
+              reject(new Error("Confirm the session options before sending."));
+              return;
+            }
             // New Local engines own canonical replay. Older engines and cloud
             // keep their existing renderer path until they advertise support.
             const rendererReplays = isCloudWorkspace(current.cwd) ||
@@ -3370,6 +3406,9 @@ export function AgentSessionsProvider({
               ...recovered,
               foregroundTurnId: userMessage.id,
               ...loadedBackgroundTaskState(prebindBackgroundTasksRef.current.take(chatId, recovered.executionId) ?? loaded.response.backgroundTasks),
+              ...(!cloud && loaded.response.configOptions
+                ? prebindConfigRef.current.bind(chatId, recovered.executionId, current.agentId!, loaded.response) : {}),
+              followUpPolicy: cloud ? undefined : loaded.response.followUpPolicy,
               needsConversationReplay: loaded.response.resumedFresh === true,
               ...(prebindGoal !== undefined ? { goal: prebindGoal } : {}),
             });
@@ -3969,6 +4008,7 @@ export function AgentSessionsProvider({
             ...terminalPrompt,
             recoveryFailure: {
               kind: terminalSlot.failure.kind,
+              ...(terminalSlot.failure.providerCode ? { providerCode: terminalSlot.failure.providerCode } : {}),
               message: redactLogSecrets(terminalSlot.failure.message).slice(0, 8000),
             },
           };
@@ -5010,6 +5050,17 @@ export function AgentSessionsProvider({
     [bridge, getStore],
   );
 
+  const setConfigOption = useCallback<SessionsActions["setConfigOption"]>(
+    async (chatId, configId, value) => {
+      try {
+        await changeSessionConfigOption(bridge, getStore, chatId, configId, value);
+      } finally {
+        drainNextQueued(chatId);
+      }
+    },
+    [bridge, getStore, drainNextQueued],
+  );
+
   const setGoal = useCallback<SessionsActions["setGoal"]>(
     async (chatId, update) => {
       if (!bridge) throw new Error("Engine not connected");
@@ -5252,7 +5303,8 @@ export function AgentSessionsProvider({
         }
         return true;
       }
-      if (!slot?.agentId) return false;
+      if (!slot?.agentId || sessionOptionsBlockSend(slot) ||
+          (slot.status === "streaming" && providerFollowUpPolicy(slot) === "queue")) return false;
 
       if (sendQueueRef.current.isSending(chatId, messageId)) return true;
       if (!entry.cloud && !entry.steerRequest && prepareAttachments) {
@@ -5332,7 +5384,9 @@ export function AgentSessionsProvider({
           if (sendQueueRef.current.get(chatId)?.includes(entry)) markQueuedDelivery(chatId, messageId, undefined);
         }
       }
-      if (!slot.agentId) return false;
+      const currentSlot = getStore().sessions[chatId];
+      if (!slot.agentId || sessionOptionsBlockSend(currentSlot) ||
+          (currentSlot?.status === "streaming" && providerFollowUpPolicy(currentSlot) === "queue")) return false;
       const sendNowAction = queuedSendNowAction({
         status: slot.status,
         hasLocalSend: sendingChatsRef.current.has(chatId),
@@ -6347,6 +6401,9 @@ export function AgentSessionsProvider({
             null,
           boundary: resp.response.boundary ?? null,
           boundaryPorts: resp.response.boundaryPorts ?? null,
+          ...(!cloud && resp.response.configOptions
+            ? prebindConfigRef.current.bind(chatId, executionId, agentId, resp.response) : {}),
+          followUpPolicy: cloud ? undefined : resp.response.followUpPolicy,
           availableModes: resp.response.modes?.availableModes ?? [],
           currentModeId: resp.response.modes?.currentModeId ?? null,
           error: null,
@@ -6902,6 +6959,7 @@ export function AgentSessionsProvider({
       setModel,
       compactContext,
       updateConfig,
+      setConfigOption,
       setGoal,
       clearGoal,
       retrySafetyReview,
@@ -6947,6 +7005,7 @@ export function AgentSessionsProvider({
       setModel,
       compactContext,
       updateConfig,
+      setConfigOption,
       setGoal,
       clearGoal,
       retrySafetyReview,

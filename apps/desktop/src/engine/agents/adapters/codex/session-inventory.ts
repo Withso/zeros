@@ -1,8 +1,8 @@
+import { legacyCodexConnections } from "@zeros/protocol/codex-mcp-inventory";
 import { createHash } from "node:crypto";
 import type {
   SessionToolGroup,
   SessionToolsInventorySnapshot,
-  SessionToolsSnapshot,
 } from "@zeros/protocol/agent-extensions";
 import type { CodexAppServerHandle } from "./app-server";
 import type { AppsInstalledResponse } from "./generated/v2/AppsInstalledResponse";
@@ -201,7 +201,7 @@ export async function readCodexSessionInventory(
       ? readPlugins(bounded, cwd)
       : Promise.resolve(notExposed("plugins")),
   ]);
-  const snapshot: SessionToolsSnapshot =
+  const snapshot: Awaited<ReturnType<typeof readCodexSessionTools>> =
     connections.status === "fulfilled"
       ? connections.value
       : {
@@ -210,7 +210,7 @@ export async function readCodexSessionInventory(
           detail: "Could not refresh MCP connections. Refresh to retry.",
         };
   const entries = snapshot.entries.filter(
-    (entry) => !excludedMcpServers.has(entry.id),
+    (entry) => !excludedMcpServers.has(entry.name),
   );
   const groups: SessionToolGroup[] = [
     plugins.status === "fulfilled" ? plugins.value : unavailable("plugins"),
@@ -246,20 +246,22 @@ export async function readCodexSessionInventory(
             ...entry,
             status: !accountAppBridgeEnabled
               ? "unavailable"
-              : bridge?.status === "connecting"
-                ? "connecting"
+              : bridge?.status === "connecting" || bridge?.status === "deferred"
+                ? bridge.status
                 : bridge
                   ? "unavailable"
                   : "unverified",
             detail: !accountAppBridgeEnabled
               ? "The Codex account app connection was not admitted to this chat. A local MCP with the same name does not provide it."
-              : "Codex has not confirmed a working shared app connection for this chat. Check codex_apps in MCPs.",
+              : bridge?.status === "deferred"
+                ? "The shared Codex app connection starts on first use."
+                : "Codex has not confirmed a working shared app connection for this chat. Check codex_apps in MCPs.",
           }
         : entry,
     );
   }
   return {
-    entries,
+    entries: legacyCodexConnections(entries),
     groups,
     state: groups.some((group) => group.state === "partial")
       ? "partial"

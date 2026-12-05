@@ -67,6 +67,7 @@ import { registerBrowserFrameDevToolsCommand } from "./browser-frame-devtools";
 import { registerBrowserPreviewWindowCommands } from "./browser-preview-window";
 import { installIframeHeaderStripping } from "./iframe-headers";
 import { registerAllCommands } from "./ipc/commands";
+import { stopAntigravitySignIn } from "./ipc/commands/antigravity";
 import { stopProviderSubscriptions } from "./ipc/commands/provider-subscription";
 import { stopCloudProviderAuth } from "./ipc/commands/cloud-provider-auth";
 import { startProcessMetricsLogging } from "./ipc/commands/process-metrics";
@@ -1939,7 +1940,7 @@ app.whenReady().then(async () => {
   // apps/desktop/src/renderer/features/auth/auth-context.tsx (auth-store-changed).
   if (process.env.ZEROS_SHARED_SECRETS_DIR) {
     const disposeSecretsWatch = watchSecrets((changedAccounts) => {
-      if (changedAccounts.some(account => account.startsWith("provider-accounts-") || ["anthropic-api-key", "openai-api-key", "cursor-api-key", "cursor-subscription"].includes(account))) {
+      if (changedAccounts.some(account => account.startsWith("provider-accounts-") || account.startsWith("acp-provider-connections:") || ["anthropic-api-key", "openai-api-key", "cursor-api-key", "cursor-subscription", "acp-provider-connections"].includes(account))) {
         void pushProviderCredentialsToEngine().catch(() => {});
       }
       if (changedAccounts.includes("auth-session:tokens")) {
@@ -2018,7 +2019,7 @@ app.on("before-quit", (event) => {
     const devices = simulatorRuntime;
     simulatorRuntime = null;
     // runQuitSteps: a sign-in refresh in flight stores its rotated refresh token before the app exits.
-    subscriptionShutdown ??= Promise.allSettled([runQuitSteps(), stopProviderSubscriptions(), stopCloudProviderAuth(), prepareAttachmentsForQuit(), devices?.dispose()]).then(() => {
+    subscriptionShutdown ??= Promise.allSettled([runQuitSteps(), stopProviderSubscriptions(), stopAntigravitySignIn(), stopCloudProviderAuth(), prepareAttachmentsForQuit(), devices?.dispose()]).then(() => {
       subscriptionsStopped = true;
       app.quit();
     });

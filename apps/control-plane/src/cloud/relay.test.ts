@@ -461,6 +461,26 @@ describe("cloud v2 relay", () => {
       expect(appFrames).toEqual([]);
     });
 
+    it.each([{ features: "", served: true }, { features: "live-waiting-v1", served: false }, { features: "live-waiting-v1", served: true }])(
+      "passes and confirms the waiting set only once offered, and otherwise ignores it without closing: $features, served=$served", async ({ features, served }) => {
+        const frames = enable(features); deps.liveWaiting = served;
+        const w = await worker();
+        await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+        const offered = features === "live-waiting-v1" && served;
+        expect(frames.find(frame => frame.t === "config").liveWaiting).toBe(offered ? 1 : undefined);
+        w.send(JSON.stringify({ t: "activity", id: workspaceId, idle: false, waiting: { seq: 4, chats: ["chat"] } }));
+        await vi.waitFor(() => expect(frames).toContainEqual(expect.objectContaining({ t: "activity-reply", id: workspaceId })));
+        const reply = frames.find(frame => frame.t === "activity-reply");
+        expect(w.readyState).toBe(WebSocket.OPEN);
+        if (offered) {
+          expect(reply.waiting).toBe(4);
+          expect(deps.workerActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: workspaceId }), false, { seq: 4, chats: ["chat"] });
+        } else {
+          expect(reply).not.toHaveProperty("waiting");
+          expect(deps.workerActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bootId: workspaceId }), false);
+        }
+      });
+
     it("withdraws prompt push during a LISTEN gap and reconciles on reconnect", async () => {
       const frames = enable(); relay.promptNotifications(true); await worker();
       await vi.waitFor(() => expect(frames).toContainEqual({ t: "push", prompts: true }));

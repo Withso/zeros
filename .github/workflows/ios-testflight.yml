@@ -69,10 +69,8 @@ jobs:
             -authenticationKeyIssuerID "${APP_STORE_CONNECT_ISSUER_ID:?}" SUPPORTED_PLATFORMS=iphoneos \
             CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="${APPLE_TEAM_ID:?}" \
             CURRENT_PROJECT_VERSION="$((1000 + GITHUB_RUN_NUMBER))"
-      - name: Verify archived app is Alpha
-        run: |
-          info="$RUNNER_TEMP/ZerosAlpha.xcarchive/Info.plist"
-          [[ "$(plutil -extract ApplicationProperties.CFBundleIdentifier raw -o - "$info")" == build.zeros.ios.alpha ]]
+      - name: Verify Alpha archive metadata before export
+        run: python3 check-alpha-archive.py "$RUNNER_TEMP/ZerosAlpha.xcarchive"
       - name: Upload Alpha to TestFlight
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}

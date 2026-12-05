@@ -1,16 +1,30 @@
-import { hydratePartialDiff } from "@pierre/diffs";
+import {
+  DEFAULT_TOKENIZE_MAX_LENGTH,
+  getSharedHighlighter,
+  hydratePartialDiff,
+  renderDiffWithHighlighter,
+  renderFileWithHighlighter,
+} from "@pierre/diffs";
 import { createTwoFilesPatch } from "diff";
+import { createRequire } from "node:module";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
+import { conflictAnnotations } from "@/renderer/features/code-review/merge-conflict-pierre";
 import { gitDiff } from "@/renderer/platform/git";
 import { readWorkspaceFile } from "@/renderer/platform/files";
 import { resetWorkspaceFileDataCacheForTests } from "../../../workspace-file-data-cache";
 
 import {
   changesDiffDataWeight,
+  changesDiffLoadingState,
+  changesLoadingCacheKey,
   changesDiffDataKey,
   completeChangesDiff,
+  conflictViewportReservationLines,
+  renderedDiffLineHeight,
   initialChangesDiff,
+  loadingDiffContents,
   loadChangesDiffData,
   peekChangesDiffData,
   placeholderFileContents,
@@ -18,9 +32,21 @@ import {
   withChangesDiffCopyText,
 } from "../changes-diff-data";
 import type { ChangedFile } from "../changes-parse";
+import {
+  CHANGES_FILE_CARD_CSS,
+  CHANGES_LOADING_BAR_WIDTHS,
+  CHANGES_LOADING_LINE_SELECTOR,
+  setChangesDiffLoadingState,
+} from "../changes-diff-options";
 
 vi.mock("@/renderer/platform/git", () => ({ gitDiff: vi.fn() }));
 vi.mock("@/renderer/platform/files", () => ({ readWorkspaceFile: vi.fn() }));
+
+const JSDOM = (
+  createRequire(import.meta.url)("jsdom") as {
+    JSDOM: new () => { window: { document: Document; close(): void } };
+  }
+).JSDOM;
 
 beforeEach(() => {
   resetChangesDiffDataForTests();
@@ -44,6 +70,272 @@ function completePatch(before: string, after: string): string {
 }
 
 describe("Changes complete diff data", () => {
+  it("reserves the known +/- geometry without a loading sentence", () => {
+    const file: ChangedFile = {
+      path: "new.txt",
+      status: "untracked",
+      additions: 4,
+      deletions: 1,
+      patch: "",
+      binary: false,
+    };
+
+    expect(initialChangesDiff(file)).toEqual({ loading: true });
+    expect(loadingDiffContents(file).split("\n")).toHaveLength(4);
+    expect(
+      loadingDiffContents({ ...file, additions: Number.MAX_SAFE_INTEGER }).split("\n"),
+    ).toHaveLength(1024);
+    const loadingContents = loadingDiffContents(file);
+    const firstKey = changesLoadingCacheKey(file.path, loadingContents);
+    const secondKey = changesLoadingCacheKey("other.txt", loadingContents);
+    expect(firstKey).toMatch(/^changes-diff-loading:/);
+    expect(firstKey).not.toBe(secondKey);
+    expect(placeholderFileContents("new.txt", loadingContents, firstKey).cacheKey)
+      .toBe(firstKey);
+    expect(placeholderFileContents("new.txt", "").cacheKey).toBeUndefined();
+  });
+
+  it("reserves the exact row count Pierre renders for untracked files", async () => {
+    const highlighter = await getSharedHighlighter({
+      themes: ["github-dark"],
+      langs: ["text"],
+    });
+    const options = {
+      theme: "github-dark",
+      tokenizeMaxLineLength: DEFAULT_TOKENIZE_MAX_LENGTH,
+      useTokenTransformer: false,
+    };
+    const diffOptions = {
+      ...options,
+      lineDiffType: "none" as const,
+      maxLineDiffLength: DEFAULT_TOKENIZE_MAX_LENGTH,
+    };
+    const cases = [
+      { lineCount: 1, terminalNewline: false },
+      { lineCount: 1, terminalNewline: true },
+      { lineCount: 12, terminalNewline: false },
+      { lineCount: 12, terminalNewline: true },
+      { lineCount: 400, terminalNewline: false },
+      { lineCount: 400, terminalNewline: true },
+    ];
+    const mismatches: string[] = [];
+    for (const { lineCount, terminalNewline } of cases) {
+      const lines = Array.from({ length: lineCount }, (_, index) => `line ${index + 1}`);
+      const contents = `${lines.join("\n")}${terminalNewline ? "\n" : ""}`;
+      const file: ChangedFile = {
+        path: "long.txt",
+        status: "untracked",
+        additions: lineCount,
+        deletions: 0,
+        patch: "",
+        binary: false,
+      };
+      const final = completeChangesDiff(completePatch("", contents), file.path, true);
+      expect(final.fileDiff?.additionLines).toHaveLength(lineCount);
+      if (!final.fileDiff) throw new Error("Missing final untracked diff");
+      const renderRows = (fileContents: string) =>
+        renderFileWithHighlighter(
+          { name: file.path, contents: fileContents, lang: "text" },
+          highlighter,
+          options,
+          { forcePlainText: true },
+        ).code.length;
+      const placeholderRows = renderRows(loadingDiffContents(file));
+      const finalRows = renderDiffWithHighlighter(
+        final.fileDiff,
+        highlighter,
+        diffOptions,
+        { forcePlainText: true },
+      ).code.additionLines.length;
+      if (placeholderRows !== finalRows) {
+        mismatches.push(
+          `${lineCount} lines, terminal newline ${terminalNewline}: placeholder ${placeholderRows}, final ${finalRows}`,
+        );
+      }
+    }
+    expect(mismatches).toEqual([]);
+  });
+
+  it("reserves the Local conflict loading viewport without padding confirmed contents", async () => {
+    const conflict: ChangedFile = {
+      path: "conflict.txt",
+      status: "conflicted",
+      additions: 0,
+      deletions: 0,
+      patch: "",
+      binary: false,
+    };
+    const dom = new JSDOM();
+    const host = dom.window.document.createElement("diffs-container");
+    const shadowRoot = host.attachShadow({ mode: "open" });
+    const line = dom.window.document.createElement("span");
+    line.setAttribute("data-line", "1");
+    line.style.lineHeight = "16px";
+    vi.spyOn(line, "getBoundingClientRect").mockReturnValue({
+      height: 48,
+    } as DOMRect);
+    shadowRoot.appendChild(line);
+    const scroller = dom.window.document.createElement("div");
+    Object.defineProperty(scroller, "clientHeight", { value: 640 });
+    scroller.appendChild(host);
+    const smallContent = [
+      "before",
+      "<<<<<<< ours",
+      "ours long line that wraps at the measured Changes viewport width",
+      "ours second line",
+      "=======",
+      "theirs long line that wraps at the measured Changes viewport width",
+      "theirs second line",
+      "theirs third line",
+      ">>>>>>> theirs",
+      "after one",
+      "after two",
+      "after three",
+      "after four",
+      "after five",
+    ].join("\n");
+    const highlighter = await getSharedHighlighter({
+      themes: ["github-dark"],
+      langs: ["text"],
+    });
+    const options = {
+      theme: "github-dark",
+      tokenizeMaxLineLength: DEFAULT_TOKENIZE_MAX_LENGTH,
+      useTokenTransformer: false,
+    };
+    const renderRows = (contents: string) =>
+      renderFileWithHighlighter(
+        { name: conflict.path, contents, lang: "text" },
+        highlighter,
+        options,
+        { forcePlainText: true },
+      ).code.length;
+    const viewportHeight = scroller.clientHeight;
+    const lineHeight = renderedDiffLineHeight(scroller);
+    expect(lineHeight).toBe(16);
+    const viewportLines = conflictViewportReservationLines(
+      viewportHeight,
+      lineHeight,
+    );
+    const reservedRows = renderRows(loadingDiffContents(conflict, viewportLines));
+    const smallRows = renderRows(smallContent);
+    expect(renderRows(smallContent)).toBe(smallRows);
+    const largeContent = [
+      "<<<<<<< ours",
+      ...Array.from({ length: 40 }, (_, index) => `ours ${index}`),
+      "=======",
+      ...Array.from({ length: 40 }, (_, index) => `theirs ${index}`),
+      ">>>>>>> theirs",
+    ].join("\n");
+    const largeRows = renderRows(largeContent);
+    const parsed = parseMergeConflicts(smallContent);
+    const annotations = conflictAnnotations(parsed, {
+      canAccept: true,
+      payload: (annotation, key) => ({ annotation, key }),
+    });
+
+    expect(viewportLines * lineHeight).toBe(viewportHeight);
+    expect(reservedRows).toBe(viewportLines);
+    expect(annotations).toHaveLength(1);
+    expect(annotations[0]?.metadata.annotation.kind).toBe("actions");
+    expect(reservedRows - smallRows).toBeGreaterThan(0);
+    expect(largeRows).toBeGreaterThan(reservedRows);
+    expect(loadingDiffContents(conflict, 1).split("\n")).toHaveLength(1);
+    expect(conflictViewportReservationLines(50_000, 1)).toBe(1024);
+    expect(conflictViewportReservationLines(0, 16)).toBe(1);
+    dom.window.close();
+  });
+
+  it("paints only six varied bars on Pierre's empty rendered line", async () => {
+    const highlighter = await getSharedHighlighter({
+      themes: ["github-dark"],
+      langs: ["text"],
+    });
+    const hast = highlighter.codeToHast("", { lang: "text", theme: "github-dark" });
+    const pre = hast.children[0];
+    if (!pre || pre.type !== "element" || pre.tagName !== "pre")
+      throw new Error("Missing rendered pre element");
+    const code = pre.children[0];
+    if (!code || code.type !== "element" || code.tagName !== "code")
+      throw new Error("Missing rendered code element");
+    const line = code.children[0];
+    if (!line || line.type !== "element")
+      throw new Error("Missing rendered empty line");
+    line.properties["data-line"] = "1";
+    const dom = new JSDOM();
+    const host = dom.window.document.createElement("diffs-container");
+    const shadowRoot = host.attachShadow({ mode: "open" });
+    const fileNode = dom.window.document.createElement("div");
+    fileNode.setAttribute("data-file", "");
+    const appendHast = (parent: Element, node: (typeof hast.children)[number] | (typeof line.children)[number]) => {
+      if (node.type === "text") {
+        if (node.value) parent.appendChild(dom.window.document.createTextNode(node.value));
+        return;
+      }
+      if (node.type !== "element") return;
+      const element = dom.window.document.createElement(node.tagName);
+      for (const [key, value] of Object.entries(node.properties)) {
+        if (typeof value === "string") element.setAttribute(key, value);
+      }
+      for (const child of node.children) appendHast(element, child as typeof line.children[number]);
+      parent.appendChild(element);
+    };
+    appendHast(fileNode, line as typeof line);
+    shadowRoot.appendChild(fileNode);
+
+    expect(shadowRoot.querySelector(CHANGES_LOADING_LINE_SELECTOR)).not.toBeNull();
+    expect(shadowRoot.querySelector("[data-file] [data-line]:has(> br:only-child)")).toBeNull();
+    expect(CHANGES_LOADING_BAR_WIDTHS).toEqual([72, 54, 88, 40, 66, 30]);
+    for (const width of CHANGES_LOADING_BAR_WIDTHS)
+      expect(CHANGES_FILE_CARD_CSS).toContain(`width: ${width}%;`);
+    expect(CHANGES_FILE_CARD_CSS).toContain(":nth-child(-n+6)::before");
+    expect(shadowRoot.querySelectorAll(CHANGES_LOADING_LINE_SELECTOR)).toHaveLength(1);
+    dom.window.close();
+  });
+
+  it("keeps completed empty and explanatory results out of loading state", () => {
+    expect(completeChangesDiff("", "empty.txt")).toEqual({
+      message: "No textual changes",
+    });
+    expect(completeChangesDiff("not a patch", "empty.txt")).toEqual({
+      message: "No textual diff available for this file",
+    });
+  });
+
+  it("resolves retained loading state only when no confirmed value exists", () => {
+    const seed = { loading: true };
+    expect(changesDiffLoadingState(undefined, seed)).toBe(true);
+    expect(changesDiffLoadingState({ message: "No textual changes" }, seed)).toBe(false);
+    expect(changesDiffLoadingState({ loading: true }, seed)).toBe(true);
+  });
+
+  it("gates skeleton painting to the loading card marker", () => {
+    expect(CHANGES_FILE_CARD_CSS).toContain(
+      ":host([data-changes-loading]) [data-file]",
+    );
+  });
+
+  it("marks only mounted cold file cards busy, not the whole virtualized pane", () => {
+    const dom = new JSDOM();
+    const document = dom.window.document;
+    const pane = document.createElement("div");
+    const mountedColdCard = document.createElement("diffs-container");
+    const offscreenCard = document.createElement("diffs-container");
+    pane.append(mountedColdCard, offscreenCard);
+
+    setChangesDiffLoadingState(mountedColdCard, true);
+
+    expect(mountedColdCard.getAttribute("aria-busy")).toBe("true");
+    expect(mountedColdCard.hasAttribute("data-changes-loading")).toBe(true);
+    expect(pane.hasAttribute("aria-busy")).toBe(false);
+    expect(offscreenCard.hasAttribute("aria-busy")).toBe(false);
+
+    setChangesDiffLoadingState(mountedColdCard, false);
+    expect(mountedColdCard.hasAttribute("aria-busy")).toBe(false);
+    expect(mountedColdCard.hasAttribute("data-changes-loading")).toBe(false);
+    dom.window.close();
+  });
+
   it("keeps a warm lazy diff when rendering other uncached summary rows", async () => {
     const file: ChangedFile = {
       path: "long.txt",

@@ -4,7 +4,7 @@
 // row-level restore cannot reproduce (every reset would silently rebuild).
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, onTestFinished, vi } from "vitest";
 import { seedCredentialOwner } from "./agent-credentials/test-fixtures.js";
 import {
   rebuildMigratedTestDatabase,
@@ -93,6 +93,8 @@ d("reusable migrated test database", () => {
   }, 30_000);
 
   it("replays the ladder after any schema, privilege or trigger change", async () => {
+    const info = vi.spyOn(console, "info");
+    onTestFinished(() => { info.mockRestore(); });
     const changes = [
       "CREATE TABLE public.test_database_probe (id integer)",
       "GRANT SELECT ON users TO PUBLIC",
@@ -108,6 +110,9 @@ d("reusable migrated test database", () => {
         "rebuilt",
       );
     }
+    expect(info.mock.calls).toEqual(
+      changes.map(() => [expect.stringMatching(/^\[test-database\] mode=rebuild elapsed_ms=\d+$/)]),
+    );
     const probe = await pool.query<{ table: string | null }>(
       "SELECT to_regclass('public.test_database_probe')::text AS table",
     );

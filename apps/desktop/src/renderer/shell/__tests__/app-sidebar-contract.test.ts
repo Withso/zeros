@@ -100,7 +100,9 @@ describe("app shell navigation", () => {
     }
     // Hidden on Settings: inert, and its polling resource monitor unmounted.
     expect(SIDEBAR).toContain('{...(hidden ? { inert: "" } : {})}');
-    expect(SIDEBAR).toContain("{!hidden && <ResourceMonitor />}");
+    expect(SIDEBAR).toContain(
+      "{!hidden && (\n              <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
+    );
   });
 
   it("follows resources with Go back and Go forward in the title band", () => {
@@ -109,7 +111,9 @@ describe("app shell navigation", () => {
       "data-tauri-drag-region",
       "<OrganizationSwitcher",
     );
-    const resources = band.indexOf("{!hidden && <ResourceMonitor />}");
+    const resources = band.indexOf(
+      "<ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
+    );
     expect(resources).toBeGreaterThan(0);
     expect(band.indexOf("<SidebarHistoryButtons")).toBeGreaterThan(resources);
     expect(band).toMatch(/\{!hidden && \(\s*<SidebarHistoryButtons/);
@@ -313,7 +317,11 @@ describe("sidebar collapse and geometry", () => {
 
   it("floors the sidebar at the width its title band controls need", () => {
     expect(SIDEBAR).toContain(
-      `resourceSummary ? "min-w-[280px]" : "min-w-[${HOME_SIDEBAR_MIN_PX}px]"`,
+      `showResourceSlot ? "min-w-[280px]" : "min-w-[${HOME_SIDEBAR_MIN_PX}px]"`,
+    );
+    expect(SIDEBAR).toContain("const cachedResourceSlot =");
+    expect(SIDEBAR).toContain(
+      "<ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
     );
   });
 

@@ -1,3 +1,4 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // Chats — the sidebar chat list in the unified Zeros DB
 // ──────────────────────────────────────────────────────────
@@ -91,6 +92,7 @@ export interface ChatRow {
   /** The mode to return to when the Plan toggle is switched off. null ≡ unset. */
   prePlanModeId: string | null;
   fast: boolean;
+  speed?: ChatSpeed;
   /** Extra dirs Claude can access beyond `folder` (the `/add-dir` command).
    *  Absolute paths; persisted as a JSON-array TEXT column. */
   additionalDirectories: string[];
@@ -136,6 +138,7 @@ interface ChatDbRow {
   last_mode_id: string | null;
   pre_plan_mode_id: string | null;
   fast: number | null;
+  speed: string | null;
   additional_directories: string | null;
   title: string | null;
   created_at: number | null;
@@ -200,6 +203,7 @@ function toChatRow(r: ChatDbRow): ChatRow {
     lastModeId: r.last_mode_id ?? null,
     prePlanModeId: r.pre_plan_mode_id ?? null,
     fast: r.fast === 1,
+    ...(r.fast === 1 && r.speed === "ultrafast" ? { speed: "ultrafast" as const } : {}),
     additionalDirectories: parseDirs(r.additional_directories),
     title: r.title ?? "",
     createdAt: r.created_at ?? 0,
@@ -241,7 +245,9 @@ function toDbParams(c: ChatRow): Record<string, string | number | null> {
     permission_mode: c.permissionMode ?? "",
     last_mode_id: c.lastModeId ?? null,
     pre_plan_mode_id: c.prePlanModeId ?? null,
-    fast: c.fast ? 1 : 0,
+    // SQLite values 0 and 1 retain the legacy Fast boolean encoding.
+    fast: Number(chatSpeed(c.speed, c.fast) !== "off"),
+    speed: c.speed === "ultrafast" ? c.speed : null,
     additional_directories: JSON.stringify(
       Array.isArray(c.additionalDirectories) ? c.additionalDirectories : [],
     ),
@@ -266,13 +272,13 @@ function toDbParams(c: ChatRow): Record<string, string | number | null> {
 
 const UPSERT_SQL = `
 INSERT INTO chats (id, folder, agent_id, agent_name, model, effort, permission_mode,
-                   last_mode_id, pre_plan_mode_id, fast,
+                   last_mode_id, pre_plan_mode_id, fast, speed,
                    additional_directories, title,
                    created_at, updated_at, session_id, provider_binding, provider_metadata,
                    pinned, archived, source_chat_id, kind,
                    workspace_id, rev)
 VALUES (@id, @folder, @agent_id, @agent_name, @model, @effort, @permission_mode,
-        @last_mode_id, @pre_plan_mode_id, @fast,
+        @last_mode_id, @pre_plan_mode_id, @fast, @speed,
         @additional_directories, @title,
         @created_at, @updated_at, @session_id, @provider_binding, @provider_metadata,
         @pinned, @archived, @source_chat_id, @kind,
@@ -281,7 +287,7 @@ ON CONFLICT(id) DO UPDATE SET
   folder=excluded.folder, agent_id=excluded.agent_id, agent_name=excluded.agent_name,
   model=excluded.model, effort=excluded.effort, permission_mode=excluded.permission_mode,
   last_mode_id=excluded.last_mode_id, pre_plan_mode_id=excluded.pre_plan_mode_id,
-  fast=excluded.fast, additional_directories=excluded.additional_directories,
+  fast=excluded.fast, speed=excluded.speed, additional_directories=excluded.additional_directories,
   title=excluded.title, updated_at=excluded.updated_at,
   session_id=excluded.session_id, provider_binding=excluded.provider_binding,
   provider_metadata=excluded.provider_metadata,
@@ -319,7 +325,8 @@ export function coerceChatRow(o: unknown): ChatRow | null {
     permissionMode: str(r.permissionMode),
     lastModeId: strOrNull(r.lastModeId),
     prePlanModeId: strOrNull(r.prePlanModeId),
-    fast: r.fast === true,
+    fast: chatSpeed(r.speed, r.fast === true) !== "off",
+    ...(r.speed === "ultrafast" ? { speed: r.speed } : {}),
     // Wire form is already a string[] (renderer threadToRow), but a remote
     // client is untrusted — keep only the string entries, drop the rest.
     additionalDirectories: Array.isArray(r.additionalDirectories)
@@ -354,7 +361,7 @@ export function listChats(): ChatRow[] {
   const rows = db
     .prepare(
       `SELECT id, composer_mode, composer_mode_revision, folder, agent_id, agent_name, model, effort, permission_mode,
-              last_mode_id, pre_plan_mode_id, fast,
+              last_mode_id, pre_plan_mode_id, fast, speed,
               additional_directories, title,
               created_at, updated_at, session_id, provider_binding, provider_metadata,
               pinned, archived, source_chat_id, kind
@@ -373,7 +380,7 @@ export function getChat(id: string): ChatRow | null {
   const row = db
     .prepare(
       `SELECT id, composer_mode, composer_mode_revision, folder, agent_id, agent_name, model, effort, permission_mode,
-              last_mode_id, pre_plan_mode_id, fast,
+              last_mode_id, pre_plan_mode_id, fast, speed,
               additional_directories, title,
               created_at, updated_at, session_id, provider_binding, provider_metadata,
               pinned, archived, source_chat_id, kind
@@ -1038,7 +1045,7 @@ export function listChatsSince(since: number): ChatRow[] {
   const rows = openZerosDb()
     .prepare(
       `SELECT id, composer_mode, composer_mode_revision, folder, agent_id, agent_name, model, effort, permission_mode,
-              last_mode_id, pre_plan_mode_id, fast,
+              last_mode_id, pre_plan_mode_id, fast, speed,
               additional_directories, title,
               created_at, updated_at, session_id, provider_binding, provider_metadata,
               pinned, archived, source_chat_id, kind

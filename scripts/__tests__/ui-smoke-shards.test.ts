@@ -88,6 +88,7 @@ const originalOrder = [
   "message-hover",
   "agents-tab",
   "customize",
+  "custom-providers",
   "tools",
   "native-tools",
   "codex-transcript",

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import type {
   AgentAgentsListMessage,
@@ -93,9 +94,7 @@ async function readCloudAgentRegistry(
   const response = await bridge.request<AgentAgentsListMessage>(registryRequest, 30_000);
   if (response.type !== "AGENT_AGENTS_LIST" || !Array.isArray(response.agents))
     throw new Error("Cloud agent registry is unavailable");
-  // The worker reports each agent's credential state on its own VM, exactly as
-  // the Local engine does for this Mac.
-  return response.agents;
+  return response.agents.filter(agent => agentProviderHas(agent?.id, "cloud"));
 }
 export function warmCloudAgentRegistry(
   folder: string,

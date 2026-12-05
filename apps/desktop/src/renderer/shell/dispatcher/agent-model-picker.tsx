@@ -1,3 +1,5 @@
+import { type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
+import { ModelMetadata } from "../../features/agent/model-metadata";
 // ──────────────────────────────────────────────────────────
 // AgentModelPicker — the dispatcher's agent+model pill
 // ──────────────────────────────────────────────────────────
@@ -40,17 +42,20 @@ interface AgentModelPickerProps {
   value: AgentModelSelection | null;
   effort: ChatEffort;
   fast: boolean;
+  speed?: ChatSpeed;
   onConfigure: (configuration: ModelConfiguration) => void;
   onChange: (next: AgentModelSelection) => void;
+  discoveryCwd?: string | null;
 }
 
 export function AgentModelPicker({
   agents,
   value,
   effort,
-  fast,
+  fast, speed,
   onConfigure,
   onChange,
+  discoveryCwd,
 }: AgentModelPickerProps) {
   const [open, setOpen] = useState(false);
 
@@ -69,19 +74,21 @@ export function AgentModelPicker({
         value.agentId,
         activeModel,
         models.find((m) => m.value === activeModel)?.label ??
+          value.modelLabel ??
           activeModel ??
           "Model",
         effort,
-        fast,
+        fast, null, speed,
       )
     : { model: displayModelLabel(null, "Model"), metadata: [] };
 
   return (
     <AgentModelMenu
       agents={agents}
+      discoveryCwd={discoveryCwd}
       value={
         value
-          ? { agentId: value.agentId, model: activeModel, effort, fast }
+          ? { agentId: value.agentId, model: activeModel, effort, fast, speed }
           : null
       }
       open={open}
@@ -105,7 +112,7 @@ export function AgentModelPicker({
             <span
               data-model-pill-metadata
               className="text-fg2 opacity-80"
-            >{` ${triggerLabel.metadata.join(" ")}`}</span>
+            > <ModelMetadata parts={triggerLabel.metadata} /></span>
           )}
         </span>
       </button>

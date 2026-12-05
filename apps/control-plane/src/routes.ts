@@ -51,6 +51,7 @@ import type {
   WorkOSInvitationRecord,
   WorkOSManagementProvider,
 } from "./workos-provider.js";
+import { isNewlyReservedProviderEnvName } from "./cloud/environment-names.js";
 
 const DEFAULT_INVITE_LINK_BASE = "https://app.zeros.build/invite";
 
@@ -79,6 +80,17 @@ const ScopeSchema = z
   .default("*");
 const SettingsDocSchema = z.record(z.string(), z.unknown());
 const InvitationCapabilitySchema = z.string().regex(/^[A-Za-z0-9_-]{20,200}$/);
+
+function isSettingsObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function projectOrganizationSettings(doc: unknown): unknown {
+  if (!isSettingsObject(doc) || !isSettingsObject(doc.env)) return doc;
+  const entries = Object.entries(doc.env);
+  const env = entries.filter(([name]) => !isNewlyReservedProviderEnvName(name));
+  return env.length === entries.length ? doc : { ...doc, env: Object.fromEntries(env) };
+}
 
 type WorkOSInvitationResolver = Pick<
   WorkOSManagementProvider,
@@ -1568,7 +1580,8 @@ function createOrganizationRouter(
          WHERE org_id = $1 AND scope = $2`,
         [orgId, scope],
       );
-      return result.rows[0] ?? { doc: {}, updated_at: null };
+      const row = result.rows[0];
+      return row ? { ...row, doc: projectOrganizationSettings(row.doc) } : { doc: {}, updated_at: null };
     });
     return c.json({ scope, ...document });
   });
@@ -1585,6 +1598,8 @@ function createOrganizationRouter(
     await withSystemTx(pool, async (tx) => {
       await assertCollaborativeOrganization(tx, orgId, user.id);
       await requireOrganizationRole(tx, orgId, user.id, "admin");
+      const reserved = isSettingsObject(doc.env) ? Object.keys(doc.env).find(isNewlyReservedProviderEnvName) : undefined;
+      if (reserved) throw new HttpError(422, "invalid_input", `${reserved} is reserved for provider startup.`);
       await tx.query(
         `INSERT INTO organization_settings (org_id, scope, doc, updated_by)
          VALUES ($1, $2, $3, $4)

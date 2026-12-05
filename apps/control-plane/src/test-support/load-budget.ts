@@ -73,7 +73,16 @@ export type SqlCost = { queries: number; statements: number; transactions: numbe
 export type LoadRequest = SqlCost & { method: string; route: string; status: number; simulatedAtMs: number; elapsedMs: number;
   open: boolean; streaming: boolean; observer?: RequestDatabaseCost };
 export type LoadScenario = { name: string; requests: LoadRequest[]; background: SqlCost; backgroundOperations: BackgroundOperation[];
-  elapsedMs: number; writesObserved: boolean; locksObserved: boolean };
+  elapsedMs: number; writesObserved: boolean; locksObserved: boolean;
+  /** Each background statement no request or named operation owns: its shape and the first application frame. */
+  unattributed?: string[] };
+const UNATTRIBUTED_DETAIL = 50;
+/** The first frame in this package outside the probe itself and its dependencies. */
+function applicationFrame(stack = ""): string {
+  const frame = stack.split("\n").slice(1).map(line => line.trim())
+    .find(line => line.includes("/apps/control-plane/src/") && !line.includes("/test-support/load-budget.ts") && !line.includes("node_modules"));
+  return frame?.replace(/^at (async )?/, "").replace(/\(?\/.*\/apps\/control-plane\/src\//, "").replace(/\)$/, "") ?? "unknown";
+}
 const emptySql = (): SqlCost => ({ queries: 0, statements: 0, transactions: 0, commits: 0, rollbacks: 0, failures: 0, inFlight: 0, injectedDelayMs: 0,
   writeTransactions: 0, writeStatements: 0, rowMutations: 0, maxWriteStatementsPerTransaction: 0, censusQueries: 0, writeTransactionTimes: [],
   githubCalls: 0, workspaceUpdateLocks: 0 });
@@ -282,6 +291,8 @@ export async function holdLoadStream(body: ReadableStream<Uint8Array>, abort: Ab
 export class LoadBudgetProbe {
   private readonly scope = new AsyncLocalStorage<LoadRequest | undefined>();
   private readonly backgroundScope = new AsyncLocalStorage<BackgroundOperation | undefined>();
+  /** pg-pool's checkout callback starts a new stack: the application frame that asked for the connection. */
+  private readonly origin = new AsyncLocalStorage<string | undefined>();
   private active: LoadScenario | undefined;
   private simulatedAtMs = 0;
   private readonly restore: Array<() => void> = [];
@@ -295,13 +306,14 @@ export class LoadBudgetProbe {
     this.attach = client => this.wrapClient(client);
     pool.on("connect", this.attach);
     const original = pool.connect;
-    const scopes = this.scope, backgrounds = this.backgroundScope;
+    const scopes = this.scope, backgrounds = this.backgroundScope, origins = this.origin;
     pool.connect = function (this: unknown, ...args: unknown[]) {
       const owner = scopes.getStore(), operation = backgrounds.getStore(), callback = args.at(-1);
+      const from = typeof callback === "function" ? applicationFrame(new Error().stack) : undefined;
       // pg-pool can invoke a checkout callback on a socket born in an older
       // request. Re-enter the submitting scope before pool.query calls query.
       if (typeof callback === "function") args[args.length - 1] = function (this: unknown, ...values: unknown[]) {
-        return backgrounds.run(operation, () => scopes.run(owner, () => Reflect.apply(callback, this, values)));
+        return origins.run(from, () => backgrounds.run(operation, () => scopes.run(owner, () => Reflect.apply(callback, this, values))));
       };
       return Reflect.apply(original, this, args);
     } as typeof pool.connect;
@@ -355,10 +367,16 @@ export class LoadBudgetProbe {
       return { owner, cost: owner?.open ? owner : operation?.open ? operation.cost : this.active?.background, statementDelayMs: this.statementDelayMs,
         writes: this.active?.writesObserved, locks: this.active?.locksObserved };
     };
-    const scopes = this.scope;
+    const scopes = this.scope, probe = this;
     client.query = function (this: unknown, ...args: unknown[]): unknown {
       const { owner, cost, statementDelayMs, writes, locks } = capture();
       if (!cost) return Reflect.apply(original, this, args);
+      const scenario = probe.active;
+      if (scenario && cost === scenario.background && (scenario.unattributed ??= []).length < UNATTRIBUTED_DETAIL) {
+        const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: unknown } | undefined)?.text;
+        const frame = applicationFrame(new Error().stack);
+        scenario.unattributed.push(`${String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 120)} @ ${frame === "unknown" ? probe.origin.getStore() ?? frame : frame}`);
+      }
       cost.queries++; cost.inFlight++;
       const parts = writes && typeof args[0] === "string" ? args[0].split(";").map(part => part.trim()) : [];
       const accountWrites = (commands: unknown[], mutations: number, current: WriteTransaction) => {
@@ -573,9 +591,10 @@ export function budgetTable(scenarios: ReadonlyMap<string, LoadScenario>) {
 }
 
 export function backgroundBudgetTable(scenarios: ReadonlyMap<string, LoadScenario>, limits: readonly BackgroundDefinition[] = LOAD_BACKGROUND_BUDGETS) {
-  const rows: Array<{ scenario: string; operation: string; metric: string; observed: number; baseline: number; ratchet: "PASS" | "FAIL" }> = [];
-  const add = (scenario: string, operation: string, metric: string, observed: number, baseline: number) =>
-    rows.push({ scenario, operation, metric, observed, baseline, ratchet: observed <= baseline ? "PASS" : "FAIL" });
+  const rows: Array<{ scenario: string; operation: string; metric: string; observed: number; baseline: number; ratchet: "PASS" | "FAIL";
+    detail?: string[] }> = [];
+  const add = (scenario: string, operation: string, metric: string, observed: number, baseline: number, detail?: string[]) =>
+    rows.push({ scenario, operation, metric, observed, baseline, ratchet: observed <= baseline ? "PASS" : "FAIL", ...(detail ? { detail } : {}) });
   for (const [name, cost] of scenarios) {
     if (!idleScenario(name)) continue;
     if (!Number.isFinite(cost.elapsedMs) || cost.elapsedMs < 0 || cost.backgroundOperations.some(operation => operation.open))
@@ -592,7 +611,8 @@ export function backgroundBudgetTable(scenarios: ReadonlyMap<string, LoadScenari
       const known = cost.backgroundOperations.filter(operation => limits.some(limit => limit.operation === operation.name))
         .reduce((sum, operation) => sum + operation.cost[metric], 0);
       if (known > cost.background[metric]) throw new Error(`Overcounted background observation: ${name}`);
-      add(name, "unattributed", metric, cost.background[metric] - known, 0);
+      const observed = cost.background[metric] - known;
+      add(name, "unattributed", metric, observed, 0, observed > 0 && cost.unattributed?.length ? cost.unattributed : undefined);
     }
   }
   return rows;

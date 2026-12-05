@@ -11,7 +11,7 @@ export const ADVISORY_LOCK_PURPOSES = [
   "capability-key", "actor-session-capacity", "cloud-v2-computer-build", "cloud-v2-workspace-create", "cloud-v2-fixture-create",
   "mcp-configuration", "mcp-authorization-start", "mcp-repository-admission", "cloud-github-connection", "cloud-environment-write", "cloud-api-session",
   "cloud-team-presence-cap", "cloud-v2-ready-copy-claim", "cloud-v2-maintenance-claim",
-  "cloud-v2-shared-base-claim",
+  "cloud-v2-shared-base-claim", "ios-push-registration",
 ] as const;
 export type AdvisoryLockPurpose = typeof ADVISORY_LOCK_PURPOSES[number];
 const purposes = new Set<string>(ADVISORY_LOCK_PURPOSES);
@@ -36,9 +36,11 @@ export type DatabaseTimingSpan = Readonly<{
   /** A transaction's existing timing hook does not distinguish commit from rollback. */
   failed: boolean | null;
 }>;
+/** A request's coarse client: the verified session's kind, else the `X-Zeros-Client` family, else other. */
+export type RequestClient = "ios" | "desktop" | "web" | "other";
 export type RequestDatabaseTiming = Readonly<{
   version: 1; scope: "transaction-helpers-and-provider-locks";
-  method: string; route: string; status: number | "error";
+  method: string; route: string; status: number | "error"; client: RequestClient;
   /** A multiplexed route's fixed operation (allowlisted by its route), when it named one. */
   operation?: string;
   spans: readonly DatabaseTimingSpan[]; droppedSpans: number;
@@ -47,7 +49,7 @@ export type RequestDatabaseTiming = Readonly<{
 // Disjoint histogram buckets. The final null means >60s, never a finite p99.
 export const DATABASE_TIMING_BUCKETS_MS = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000, null] as const;
 type Series = {
-  method: string; route: string; operation?: string; kind: DatabaseTimingSpan["kind"]; purpose: AdvisoryLockPurpose | null;
+  method: string; route: string; operation?: string; client: RequestClient; kind: DatabaseTimingSpan["kind"]; purpose: AdvisoryLockPurpose | null;
   count: number; failed: number; unknownOutcome: number; sumMs: number; maxMs: number; buckets: number[];
 };
 
@@ -56,32 +58,45 @@ type Series = {
  * Quantiles derived from buckets are upper bounds, not exact latency samples. */
 export function createDatabaseTimingReporter(options: {
   log?: (line: string) => void; intervalMs?: number; maxSeries?: number;
+  /** Railway truncates a log line at 8,000 bytes, which cut busy-minute reports; each line stays under this. */
+  maxLineBytes?: number;
 } = {}) {
   const log = options.log ?? ((line: string) => console.info(line));
-  const intervalMs = options.intervalMs ?? 60_000, maxSeries = options.maxSeries ?? 128;
-  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || !Number.isSafeInteger(maxSeries) || maxSeries < 1 || maxSeries > 128)
+  const intervalMs = options.intervalMs ?? 60_000, maxSeries = options.maxSeries ?? 128, maxLineBytes = options.maxLineBytes ?? 7_500;
+  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || !Number.isSafeInteger(maxSeries) || maxSeries < 1 || maxSeries > 128 ||
+      !Number.isSafeInteger(maxLineBytes) || maxLineBytes < 1_000)
     throw new RangeError("Invalid database timing bounds");
   const series = new Map<string, Series>();
   let timer: ReturnType<typeof setTimeout> | undefined, started = 0, droppedSpans = 0;
   const flush = () => {
     clearTimeout(timer); timer = undefined;
     if (!series.size && !droppedSpans) return;
-    const report = { version: 1, scope: "transaction-helpers-and-provider-locks", windowMs: Math.max(0, performance.now() - started),
-      bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS, series: [...series.values()], droppedSpans };
+    const windowMs = Math.max(0, performance.now() - started), all = [...series.values()], dropped = droppedSpans;
     series.clear(); droppedSpans = 0;
-    try { log(`[database] timing ${JSON.stringify(report)}`); } catch { /* Telemetry cannot break a request or timer. */ }
+    const line = (part: number, parts: number, chunk: Series[]) => `[database] timing ${JSON.stringify({ version: 1,
+      scope: "transaction-helpers-and-provider-locks", windowMs, part, parts, bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS,
+      series: chunk, droppedSpans: part === 1 ? dropped : 0 })}`;
+    // Pack whole series greedily; the part numbers are placeholders of the widest final width while measuring.
+    const chunks: Series[][] = [[]];
+    for (const entry of all) {
+      const current = chunks[chunks.length - 1]!;
+      if (current.length && Buffer.byteLength(line(all.length, all.length, [...current, entry])) > maxLineBytes) chunks.push([entry]);
+      else current.push(entry);
+    }
+    try { chunks.forEach((chunk, index) => log(line(index + 1, chunks.length, chunk))); }
+    catch { /* Telemetry cannot break a request or timer. */ }
   };
   const observe = (request: RequestDatabaseTiming) => {
     if (!request.spans.length && !request.droppedSpans) return;
     if (!timer) { started = performance.now(); timer = setTimeout(flush, intervalMs); timer.unref(); }
     droppedSpans += request.droppedSpans;
     for (const span of request.spans) {
-      const key = JSON.stringify([request.method, request.route, request.operation ?? null, span.kind, span.purpose]);
+      const key = JSON.stringify([request.method, request.route, request.operation ?? null, request.client, span.kind, span.purpose]);
       let value = series.get(key);
       if (!value) {
         if (series.size >= maxSeries) { droppedSpans++; continue; }
         value = { method: request.method, route: request.route, ...(request.operation ? { operation: request.operation } : {}),
-          kind: span.kind, purpose: span.purpose,
+          client: request.client, kind: span.kind, purpose: span.purpose,
           count: 0, failed: 0, unknownOutcome: 0, sumMs: 0, maxMs: 0, buckets: DATABASE_TIMING_BUCKETS_MS.map(() => 0) };
         series.set(key, value);
       }

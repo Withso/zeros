@@ -71,7 +71,6 @@ const agents = [
     authenticated: true,
     version: "1",
     description: "",
-    distribution: {},
   },
 ];
 window.__ZEROS_NATIVE__ = { on: subscribe, invoke: async <T,>() => null as T };

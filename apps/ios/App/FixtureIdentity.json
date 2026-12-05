@@ -47,6 +47,12 @@
         "canCreate": false
       },
       "seat": "pro"
+    },
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "slug": "personal", "name": "Personal", "role": "owner", "isPersonal": true,
+      "workspaceCapabilities": { "local": true, "cloud": true },
+      "teamCapabilities": { "multiple": false, "canCreate": false }
     }
   ],
   "teams": []

@@ -35,6 +35,16 @@ describe("permission-mode UI routing", () => {
     expect(source).toContain("rememberPermissionMode(chatAgentId, modeId);");
   });
 
+  it("implements a Codex plan here only through the checked Plan exit", () => {
+    const source = agentChatSource();
+    const start = source.indexOf("<PlanReviewCard codex");
+    const end = source.indexOf("onImplementInChild", start);
+    const card = source.slice(start, end);
+    expect(card).toContain("implementCodexPlanHere({");
+    expect(card).toContain("exitPlanMode,");
+    expect(card).not.toContain("await exitPlanMode()");
+  });
+
   it("keeps exact permission ids across /clear chat creation", () => {
     const source = agentChatSource();
     expect(source).toContain("lastModeId: chatThread.lastModeId,");

@@ -1,3 +1,4 @@
+import { chatSpeed, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Wire fields and window behavior follow apps/desktop/src/engine/db/{chats,messages}.ts
 // at 4baf69ec. Storage is worker-owned; no Local runtime is imported.
 import { coerceProviderBinding, coerceProviderMetadata, type ProviderBinding, type ProviderMetadata } from "@zeros/protocol/identities";
@@ -16,6 +17,7 @@ export interface ChatRow {
   lastModeId: string | null;
   prePlanModeId: string | null;
   fast: boolean;
+  speed?: ChatSpeed;
   additionalDirectories: string[];
   title: string;
   createdAt: number;
@@ -43,7 +45,8 @@ export function coerceChat(value: unknown): ChatRow | null {
     id: row.id, folder: str(row.folder), composerMode: "code", composerModeRevision: 0,
     agentId, agentName: nullable(row.agentName), model: nullable(row.model),
     effort: str(row.effort), permissionMode: str(row.permissionMode),
-    lastModeId: nullable(row.lastModeId), prePlanModeId: nullable(row.prePlanModeId), fast: row.fast === true,
+    lastModeId: nullable(row.lastModeId), prePlanModeId: nullable(row.prePlanModeId), fast: chatSpeed(row.speed, row.fast === true) !== "off",
+    ...(row.speed === "ultrafast" || row.speed === "fast" || row.speed === "off" ? { speed: row.speed } : {}),
     additionalDirectories: Array.isArray(row.additionalDirectories) ? row.additionalDirectories.filter((dir): dir is string => typeof dir === "string") : [],
     title: str(row.title), createdAt: num(row.createdAt), updatedAt: num(row.updatedAt),
     sessionId: nullable(row.sessionId), providerBinding,

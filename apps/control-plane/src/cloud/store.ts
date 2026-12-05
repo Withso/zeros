@@ -42,7 +42,7 @@ import { RUNTIME_HANDOFF_SESSION } from "./runtime-handoff-store.js";
 import { notifyCloudV2WorkerBoot, notifyCloudV2WorkerReady } from "./worker-ready.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import { insertWorkspaceSubmodules, type WorkspaceSubmoduleRow } from "./workspace-submodules.js";
-import { cloudV2RecoverableFailure, cloudV2RecoverableFailureSql } from "./failure-retry.js";
+import { CLOUD_V2_RECOVERABLE_FAILURE_W, cloudV2RecoverableFailure, cloudV2RecoverableFailureSql } from "./failure-retry.js";
 
 export type CloudV2WorkspaceState =
   | "creating" | "running" | "stopping" | "stopped" | "starting" | "deleting" | "deleted" | "failed";
@@ -116,6 +116,17 @@ const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
 /** The idle-stop candidates (CloudV2Store.idleSince); the sweep probe (sweep-probe.ts) asks whether any exists. */
 export const cloudV2IdleWorkspaces = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${idleRunning(before)}`;
+/** Running machines whose lease was last renewed before `before` (CloudV2Store.leasesDue). */
+export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
+       AND (lease_renewed_at IS NULL OR lease_renewed_at<${before})`;
+/** Recoverable failed workspaces that failed before `before` and nothing else holds (CloudV2Store.healCandidates). */
+export const cloudV2HealCandidates = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_RECOVERABLE_FAILURE_W} AND updated_at < ${before}
+         AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL`;
+/** Milliseconds until the next lifecycle step or activation is due, as a scalar subquery (CloudV2Store.nextLifecycleDue
+ * and the sweep probe's statement). */
+export const CLOUD_V2_LIFECYCLE_NEXT_DUE_MS = sql`(SELECT (extract(epoch FROM min(due) - clock_timestamp()) * 1000)::float8 FROM (
+  SELECT coalesce(next_attempt_at,clock_timestamp()) AS due FROM cloud_v2_workspaces WHERE state IN ('creating','starting','stopping','deleting')
+  UNION ALL SELECT next_attempt_at FROM cloud_v2_execution_activations WHERE phase IN ('draining','authorizing','booting')) pending)`;
 /** Lifecycle rows a claim may lease now (CloudV2Store.claimPending). */
 export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlFragment) => sql`FROM cloud_v2_workspaces
   WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY(${states})
@@ -674,6 +685,32 @@ export const PROVIDER_STOP_BRAKE_PER_10_MINUTES = 20;
 /** Our own activity this long after Boat's stop time contradicts it. */
 export const PROVIDER_STOP_ACTIVITY_MARGIN_MS = 10_000;
 
+export type CloudV2WaitingReport = { seq: number; chats: readonly string[] };
+/** live-waiting-v1: `chats` is the boot's complete set, so each running turn of that boot in this workspace takes its
+ * membership; only rows whose value changes are written. Two CTEs for one statement. The workspace row is taken first,
+ * in the outcome writer's order (workspace, then its turns), and only for a seq newer than the boot's last applied one,
+ * so a late report is acknowledged without a write. `proof` is the caller's worker proof over `w`. A boot's first set
+ * (seq 0, empty) is acknowledged but never applied, as the stored seq starts at 0: correct only because a new boot owns
+ * no running turn yet. */
+function waitingCtes(waiting: CloudV2WaitingReport, workspaceId: string, bootId: string, proof: SqlFragment): SqlFragment {
+  const chats = waiting.chats.length ? sql`ARRAY[${SqlFragment.list(waiting.chats.map(chatId =>
+    sql`convert_from(decode(${SqlFragment.text(Buffer.from(chatId, "utf8").toString("hex"), /^[0-9a-f]+$/)},'hex'),'UTF8') COLLATE "default"`))}]::text[]`
+    : sql`ARRAY[]::text[]`;
+  const seq = sql`${SqlFragment.text(String(waiting.seq), /^(0|[1-9][0-9]{0,15})$/)}::bigint`;
+  return sql`waiting_gate AS (UPDATE cloud_v2_workspaces w SET worker_waiting_sequence=${seq}
+      WHERE w.id=${SqlFragment.uuid(workspaceId)} AND w.worker_boot_id=${SqlFragment.uuid(bootId)} AND ${proof}
+        AND w.worker_waiting_sequence<${seq} RETURNING 1),
+    waiting_marked AS (UPDATE cloud_v2_prompt_outbox p SET awaiting_input=(p.chat_id=ANY(${chats}))
+      WHERE EXISTS (SELECT 1 FROM waiting_gate) AND p.workspace_id=${SqlFragment.uuid(workspaceId)} AND p.worker_boot_id=${SqlFragment.uuid(bootId)}
+        AND p.state IN ('dispatching','accepted') AND p.awaiting_input IS DISTINCT FROM (p.chat_id=ANY(${chats})) RETURNING 1)`;
+}
+function relayProof(binding: CloudV2WorkerBinding): SqlFragment {
+  return sql`w.worker_boot_id=${SqlFragment.uuid(binding.bootId)}
+    AND w.access_epoch=${SqlFragment.text(binding.accessEpoch, /^(0|[1-9][0-9]{0,18})$/)}::bigint
+    AND w.worker_token_hash=decode(${SqlFragment.text(binding.workerTokenHash, /^[0-9a-f]{64}$/)},'hex')
+    AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`;
+}
+
 export class CloudV2Store {
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
@@ -1174,8 +1211,7 @@ export class CloudV2Store {
          running_at IS NOT NULL AND (stopped_at IS NULL OR running_at > stopped_at) AS ran,
          EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND e.state<>'retired'
            AND e.stop_generation<w.stop_generation) AS interrupted_stop
-       FROM cloud_v2_workspaces w WHERE ${cloudV2RecoverableFailureSql("w")} AND updated_at < $1
-         AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL
+       ${cloudV2HealCandidates(sql`$1`).text}
        ORDER BY updated_at, id LIMIT $2`, [before, limit]));
     return rows.filter(row => cloudV2RecoverableFailure(row)).map(row => ({ id: row.id, stopGeneration: row.stop_generation,
       fence: row.fence.toISOString(), ran: row.ran, boatSandboxId: row.boat_sandbox_id, restorePending: row.restore_pending,
@@ -1391,6 +1427,7 @@ export class CloudV2Store {
        UPDATE cloud_v2_workspaces w SET
          worker_history_sequence=CASE WHEN worker_boot_id=$2 THEN worker_history_sequence ELSE 0 END,
          worker_history_digest=CASE WHEN worker_boot_id=$2 THEN worker_history_digest ELSE NULL END,
+         worker_waiting_sequence=CASE WHEN worker_boot_id=$2 THEN worker_waiting_sequence ELSE 0 END,
          state=CASE WHEN state='running' AND worker_boot_id IS DISTINCT FROM $2 THEN 'starting' ELSE state END,
          updated_at=CASE WHEN state='running' AND worker_boot_id IS DISTINCT FROM $2 THEN clock_timestamp() ELSE updated_at END,
          worker_boot_id=$2, acting_user_boot_ids=CASE WHEN $3 THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END,
@@ -1441,6 +1478,7 @@ export class CloudV2Store {
        UPDATE cloud_v2_workspaces w SET
          worker_history_sequence=CASE WHEN worker_boot_id=$2 THEN worker_history_sequence ELSE 0 END,
          worker_history_digest=CASE WHEN worker_boot_id=$2 THEN worker_history_digest ELSE NULL END,
+         worker_waiting_sequence=CASE WHEN worker_boot_id=$2 THEN worker_waiting_sequence ELSE 0 END,
          worker_boot_id=$2, state=CASE WHEN prior.environment_ready THEN 'running' ELSE 'starting' END, attempts=0, next_attempt_at=NULL,
          -- A boot that reaches running supersedes an earlier boot's failure; a running boot keeps its own condition.
          error_code=CASE WHEN prior.environment_ready AND prior.prior_state<>'running' THEN NULL ELSE error_code END,
@@ -1497,25 +1535,25 @@ export class CloudV2Store {
     });
   }
 
-  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
+  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean, waiting?: CloudV2WaitingReport): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
     type ActivityRow = Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prompts_pending: boolean };
-    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`
+    const proof = relayProof(binding);
+    // live-waiting-v1: on the idle path the set rides in the same statement, under the same boot proof.
+    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`${waiting ? sql`WITH ${waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)} ` : sql``}
       SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending
-      FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)}
-        AND worker_boot_id=${SqlFragment.uuid(binding.bootId)}
-        AND access_epoch=${SqlFragment.text(binding.accessEpoch, /^(0|[1-9][0-9]{0,18})$/)}::bigint
-        AND worker_token_hash=decode(${SqlFragment.text(binding.workerTokenHash, /^[0-9a-f]{64}$/)},'hex')
-        AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`)
+      FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)} AND ${proof}`)
       : await withSystemTx(this.pool, async tx => {
         // Membership and boot are read in a fresh statement after the row lock.
         await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [binding.workspaceId]);
-        return tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
+        const updated = await tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
           WHEN state='running'
           THEN clock_timestamp() ELSE active_at END
           WHERE id=$1 AND worker_boot_id=$2 AND access_epoch=$3::bigint AND worker_token_hash=decode($4,'hex')
             AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
           RETURNING ${COLUMNS}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL.text} AS prompts_pending`,
         [binding.workspaceId, binding.bootId, binding.accessEpoch, binding.workerTokenHash]);
+        if (updated.rows[0] && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, binding.workspaceId, binding.bootId, proof)} SELECT 1`.text);
+        return updated;
       });
     const row = rows[0];
     return row ? { ...workspace(row), executionMode: row.execution_mode, accessEpoch: row.access_epoch, loginRevision: row.login_revision, promptsPending: row.prompts_pending } : null;
@@ -1645,10 +1683,12 @@ export class CloudV2Store {
 
   /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
    * separate serializable transaction after this one commits (an outage must never undo the active mark). */
-  async workerActivity(token: string, bootId: string, idle: boolean): Promise<CloudV2WorkerSession | null> {
+  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: CloudV2WaitingReport): Promise<CloudV2WorkerSession | null> {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId);
       if (session && !idle) await markActiveIn(tx, session.id);
+      if (session && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, session.id, bootId, sql`w.worker_token_hash=decode(${
+        SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)},'hex') AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`)} SELECT 1`.text);
       return session;
     });
   }
@@ -1736,9 +1776,7 @@ export class CloudV2Store {
    * database clock that claims use; null when no row is in a lifecycle state. */
   async nextLifecycleDue(): Promise<number | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ due_in_ms: number | null }>(
-      `SELECT (extract(epoch FROM min(due) - clock_timestamp()) * 1000)::float8 AS due_in_ms FROM (
-        SELECT coalesce(next_attempt_at,clock_timestamp()) AS due FROM cloud_v2_workspaces WHERE state IN ('creating','starting','stopping','deleting')
-        UNION ALL SELECT next_attempt_at FROM cloud_v2_execution_activations WHERE phase IN ('draining','authorizing','booting')) pending`));
+      `SELECT ${CLOUD_V2_LIFECYCLE_NEXT_DUE_MS.text} AS due_in_ms`));
     const due = rows[0]?.due_in_ms ?? null;
     return due === null ? null : Math.max(0, due);
   }
@@ -1762,8 +1800,7 @@ export class CloudV2Store {
 
   async leasesDue(before: Date, limit = 4): Promise<CloudV2Workspace[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<Row>(
-      `SELECT ${COLUMNS} FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
-       AND (lease_renewed_at IS NULL OR lease_renewed_at<$1)
+      `SELECT ${COLUMNS} ${cloudV2LeasesDue(sql`$1`).text}
        ORDER BY lease_renewed_at NULLS FIRST LIMIT $2`, [before, limit]));
     return rows.map(workspace);
   }

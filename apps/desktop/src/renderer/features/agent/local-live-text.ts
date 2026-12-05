@@ -171,6 +171,7 @@ export function isLocalLiveTextAppend(
     !left.retracted &&
     !left.modelFallback &&
     !left.wakeupNotice &&
+    (right.turnId === undefined || right.turnId === next.foregroundTurnId) &&
     !!left.text.trim() &&
     right.text.startsWith(left.text) &&
     sameFieldsExcept(left, right, TEXT_FIELDS)
@@ -188,6 +189,7 @@ function isLocalLiveToolOutput(previous: AgentSessionState, next: AgentSessionSt
     const left = previous.messages[index], right = next.messages[index];
     if (left === right) continue;
     if (left.kind !== "tool" || right.kind !== "tool" || left.toolKind !== "execute" ||
+        (right.turnId !== undefined && right.turnId !== next.foregroundTurnId) ||
         left.status !== "in_progress" || typeof left.rawOutput !== "string" ||
         typeof right.rawOutput !== "string" || !right.rawOutput.startsWith(left.rawOutput) ||
         !sameFieldsExcept(left, right, TOOL_OUTPUT_FIELDS)) return false;

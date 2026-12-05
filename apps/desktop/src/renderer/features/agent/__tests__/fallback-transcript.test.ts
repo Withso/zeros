@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 import { reconcileHistoryMessages } from "../history-message-identity";
 import { formatTranscript } from "../transcript-format";
+import { synthesizeReplayPrompt } from "../replay";
 import { partitionTurn } from "../turn-partition";
 
 describe("fallback transcript persistence", () => {
@@ -57,11 +58,11 @@ describe("fallback transcript persistence", () => {
         scope: "session",
         reason: "cybersecurity",
         fromModel: "gpt-6-astra",
-        toModel: "gpt-5.6-sol",
+        toModel: "gpt-6.2-sol",
       },
     });
     expect(formatTranscript(messages, "full").text).toContain(
-      "Model fallback to Sol 5.6 because of a cybersecurity-related safety check",
+      "Model fallback to Sol 6.2 because of a cybersecurity-related safety check",
     );
   });
   it("says why a Cursor account fallback ran, with curated names", () => {
@@ -191,4 +192,40 @@ describe("fallback transcript persistence", () => {
       expect(formatTranscript(messages, "handoff").text).not.toContain("Opus 5");
     }
   });
+});
+
+it("keeps a moderated replacement across overlapping history, export, and stale deltas", () => {
+  const raw = applyUpdate([], { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "a", content: { type: "text", text: "private draft" } } });
+  const safe = applyUpdate(raw, { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "a", textMode: "replace",
+    moderation: { mode: "block", reason: "cyber", trustedAccess: false }, content: { type: "text", text: "private answer" } } });
+  const newer = { ...raw[0], updatedAt: Date.now() + 1000 };
+  for (const rows of [[...safe, newer], [newer, ...safe]]) {
+    const merged = reconcileHistoryMessages(rows);
+    const replay = applyUpdate(merged, { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "a", content: { type: "text", text: "late private delta" } } });
+    expect(JSON.stringify(replay)).not.toContain("private");
+    expect(formatTranscript(replay, "full").text).toContain("Response blocked");
+  }
+});
+
+it.each([
+  [{ mode: "hide" } as const, "This response isn't shown"],
+  [{ mode: "block", reason: "cyber", trustedAccess: false } as const, "Response blocked"],
+])("leaves nothing of a streamed answer that completion moderates (%o)", (moderation, notice) => {
+  const send = (messages: AgentMessage[], update: import("@zeros/protocol/agent-events").SessionUpdate) =>
+    applyUpdate(messages, { sessionId: "s", update });
+  let messages = send([], { sessionUpdate: "user_message_chunk", content: { type: "text", text: "question" } });
+  messages = send(messages, { sessionUpdate: "agent_message_chunk", messageId: "a", phase: "final_answer", content: { type: "text", text: "private one " } });
+  messages = send(messages, { sessionUpdate: "tool_call", toolCallId: "t", title: "Read", status: "completed" });
+  messages = send(messages, { sessionUpdate: "agent_message_chunk", messageId: "a", content: { type: "text", text: "private two" } });
+  const streamed = messages.find((message) => message.kind === "text" && message.messageId === "a")!;
+  messages = send(messages, { sessionUpdate: "agent_message_chunk", messageId: "a", textMode: "replace", phase: "final_answer",
+    moderation, content: { type: "text", text: "notice" } });
+  messages = send(messages, { sessionUpdate: "agent_message_chunk", messageId: "a", content: { type: "text", text: "private late" } });
+  expect(JSON.stringify(messages)).not.toContain("private");
+  const copied = partitionTurn(messages).finalOutput.map((message) => (message.kind === "text" ? message.text : "")).join("\n\n");
+  expect(copied).toContain(notice);
+  for (const style of ["full", "concise", "handoff"] as const) expect(formatTranscript(messages, style).text).not.toContain("private");
+  expect(synthesizeReplayPrompt(messages).text).not.toContain("private");
+  const stale = { ...streamed, updatedAt: Date.now() + 1000 };
+  for (const rows of [[...messages, stale], [stale, ...messages]]) expect(JSON.stringify(reconcileHistoryMessages(rows))).not.toContain("private");
 });

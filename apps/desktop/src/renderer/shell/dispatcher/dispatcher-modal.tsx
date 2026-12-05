@@ -952,6 +952,7 @@ function ActiveDispatcherPage({
               onAttachmentsChange={attachmentsChanged}
               agents={placement === "cloud" ? cloudAgents : agents}
               cwd={cloud.computerMode ? null : selectedProject?.repoRoot ?? null}
+              localModelDiscovery={placement === "local"}
               originUrl={cloud.computerRepository ? `https://github.com/${cloud.computerRepository.owner}/${cloud.computerRepository.name}.git` : selectedProject?.originUrl ?? null}
               onCreate={handleCreate}
               busy={busy}

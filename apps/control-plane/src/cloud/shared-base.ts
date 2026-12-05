@@ -11,6 +11,8 @@ import type { CloudV2Compute } from "./boat.js";
 import { installBase } from "./computer.js";
 import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
+import { sql, SqlFragment } from "../sql-fragment.js";
+import { anyRow } from "./sweep-probe.js";
 
 /** The worker runtime a base installs. */
 export type SharedBaseRuntime = { sha256: string; url(sha256?: string): Promise<string> };
@@ -40,6 +42,26 @@ export function sharedBaseRetryDelay(failures: number): number {
 }
 /** A build whose process stopped beating (a deploy, a crash) is failed after this, as Computer builds are. */
 const INTERRUPTED_AFTER = "5 minutes";
+
+// Predicates shared by the sweeper's statements and its sweep probe term (CloudV2SharedBaseSweeper.due), over rows of
+// cloud_v2_shared_bases (unqualified) or, for the re-point, cloud_v2_computers c.
+/** A build whose process stopped beating (failInterrupted). */
+const interruptedWhere = (prefix: SqlFragment) => sql`starts_with(name, ${prefix}) AND state = 'building'
+  AND coalesce(heartbeat_at, created_at) < clock_timestamp() - interval ${SqlFragment.text(INTERRUPTED_AFTER, /^\d+ minutes$/)}`;
+/** A row whose builder or failed save is left over (leftovers). */
+const leftoverWhere = (prefix: SqlFragment, channel: SqlFragment) => sql`starts_with(name, ${prefix}) AND channel = ${channel} AND state <> 'building'
+  AND ((builder_sandbox_id IS NOT NULL AND builder_deleted_at IS NULL) OR builder_create_pending
+    OR (state = 'failed' AND save_requested_at IS NOT NULL AND deleted_at IS NULL))`;
+/** The current base as state() reads it: the newest ready base of this runtime, else of any runtime. */
+const currentReady = (prefix: SqlFragment, channel: SqlFragment, runtime: SqlFragment) => sql`(SELECT name FROM cloud_v2_shared_bases
+  WHERE starts_with(name, ${prefix}) AND channel = ${channel} AND state = 'ready' ORDER BY runtime_sha256 = ${runtime} DESC, ready_at DESC, name DESC LIMIT 1)`;
+/** Organizations whose live build is a shared base other than `current` (repointOrganizations), with nothing queued. */
+const repointFrom = (current: SqlFragment) => sql`FROM cloud_v2_computers c
+     JOIN cloud_v2_computer_builds b ON b.id = c.active_build_id AND b.org_id = c.org_id AND b.state = 'succeeded' AND b.base_shared
+     JOIN organizations o ON o.id = c.org_id AND o.deleted_at IS NULL AND o.lifecycle_status = 'active'
+     WHERE position('@' in c.snapshot_name) > 0 AND split_part(c.snapshot_name, '@', 1) <> ${current}
+       AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = c.org_id AND q.state IN ('queued', 'building'))`;
+const PREFIX = /^[a-z0-9-]+$/, CHANNEL = /^[a-z0-9-]+$/, RUNTIME = /^[0-9a-f]{64}$/, NAME = /^[A-Za-z0-9._:@-]+$/;
 const HEARTBEAT_MS = 60_000;
 /** How long the resolver keeps an answer. */
 export const SHARED_BASE_CACHE_MS = 60_000;
@@ -133,7 +155,7 @@ export class CloudV2SharedBases {
         failures = CASE WHEN interruptions + 1 > ${SHARED_BASE_INTERRUPTION_RETRIES} THEN failures + 1 ELSE failures END,
         next_attempt_at = CASE WHEN interruptions + 1 > ${SHARED_BASE_INTERRUPTION_RETRIES}
           THEN clock_timestamp() + least(interval '15 minutes' * power(2, least(failures, 16)), interval '6 hours') ELSE NULL END
-      WHERE starts_with(name, $1) AND state = 'building' AND coalesce(heartbeat_at, created_at) < clock_timestamp() - interval '${INTERRUPTED_AFTER}'`, [prefix]);
+      WHERE ${interruptedWhere(sql`$1`).text}`, [prefix]);
   }
 
   async heartbeat(name: string): Promise<void> {
@@ -223,9 +245,7 @@ export class CloudV2SharedBases {
   /** Rows whose builder or failed save is left over: an interrupted build, a lost reply, a failed delete. */
   async leftovers(scope: SharedBaseScope, limit = 20): Promise<SharedBaseRow[]> {
     return (await withSystemTx(this.pool, tx => tx.query<SharedBaseRow>(
-      `SELECT * FROM cloud_v2_shared_bases WHERE starts_with(name, $1) AND channel = $2 AND state <> 'building'
-         AND ((builder_sandbox_id IS NOT NULL AND builder_deleted_at IS NULL) OR builder_create_pending
-           OR (state = 'failed' AND save_requested_at IS NOT NULL AND deleted_at IS NULL))
+      `SELECT * FROM cloud_v2_shared_bases WHERE ${leftoverWhere(sql`$1`, sql`$2`).text}
        ORDER BY created_at LIMIT $3`, [sharedBasePrefix(scope), scope.channel, limit]))).rows;
   }
 
@@ -251,8 +271,8 @@ export class CloudV2SharedBases {
       // The newest ready base of this runtime, else of any runtime: the worker installs the pinned runtime at boot when
       // the image's differs, so an older base serves while this runtime's builds, and the re-point moves it on later.
       const ready = (await tx.query<{ name: string; runtime_sha256: string }>(
-        `SELECT name, runtime_sha256 FROM cloud_v2_shared_bases WHERE starts_with(name, $1) AND channel = $2 AND state = 'ready'
-         ORDER BY runtime_sha256 = $3 DESC, ready_at DESC, name DESC LIMIT 1`, [prefix, scope.channel, runtimeSha256])).rows[0];
+        `SELECT name, runtime_sha256 FROM cloud_v2_shared_bases WHERE name = ${currentReady(sql`$1`, sql`$2`, sql`$3`).text}`,
+        [prefix, scope.channel, runtimeSha256])).rows[0];
       if (ready) return { state: "ready", name: ready.name, source: "database", runtimeSha256: ready.runtime_sha256 };
       const decided = await this.decide(tx, scope, runtimeSha256, now);
       if (decided.kind === "backoff") return { state: "failed", nextAttemptAt: decided.nextAttemptAt.toISOString() };
@@ -510,12 +530,8 @@ export async function repointOrganizations(pool: pg.Pool, compute: CloudV2Comput
 }): Promise<{ repointed: string[] }> {
   const { current } = input;
   const candidates = (await withSystemTx(pool, tx => tx.query<{ org_id: string; snapshot_name: string; active_build_id: string }>(
-    `SELECT c.org_id, c.snapshot_name, c.active_build_id FROM cloud_v2_computers c
-     JOIN cloud_v2_computer_builds b ON b.id = c.active_build_id AND b.org_id = c.org_id AND b.state = 'succeeded' AND b.base_shared
-     JOIN organizations o ON o.id = c.org_id AND o.deleted_at IS NULL AND o.lifecycle_status = 'active'
-     WHERE position('@' in c.snapshot_name) > 0 AND split_part(c.snapshot_name, '@', 1) <> $1
+    `SELECT c.org_id, c.snapshot_name, c.active_build_id ${repointFrom(sql`$1`).text}
        AND ($3::text IS NULL OR split_part(c.snapshot_name, '@', 1) = $3)
-       AND NOT EXISTS (SELECT 1 FROM cloud_v2_computer_builds q WHERE q.org_id = c.org_id AND q.state IN ('queued', 'building'))
      ORDER BY c.updated_at, c.org_id LIMIT $2`,
     [current.name, Math.max(1, Math.min(input.limit ?? SHARED_BASE_REPOINT_LIMIT, 1000)), input.from ?? null]))).rows;
   if (!candidates.length || !await exists(compute, current.name)) return { repointed: [] };
@@ -708,24 +724,56 @@ export class CloudV2SharedBaseSweeper {
 
   constructor(private readonly deps: SharedBaseSweepDeps & { onRepointed?(organizationId: string): Promise<void>; now?: () => number }) {}
 
-  async tick(): Promise<void> {
-    const deps = this.deps, now = deps.now?.() ?? Date.now();
+  /** Whether the claim (interrupted builds, leftovers, this runtime's build, supersession) or the re-point has anything
+   * to do: the sweep probe's term, from the predicates their statements use. The slower hooks keep their own cadence. */
+  due(now = new Date()): SqlFragment {
+    const deps = this.deps;
+    if (deps.override?.kind === "off") return sql`false`;
+    const prefix = SqlFragment.text(sharedBasePrefix(deps.scope), PREFIX), channel = SqlFragment.text(deps.scope.channel, CHANNEL);
+    const runtime = SqlFragment.text(deps.runtime.sha256, RUNTIME), current = currentReady(prefix, channel, runtime);
+    // The re-point moves organizations onto a pinned name, else onto the current ready base (none: nothing moves).
+    const repoint = repointFrom(deps.override?.kind === "name" ? SqlFragment.text(deps.override.name, NAME) : current);
+    if (!sharedBaseBuilds(deps.scope, deps.override)) return anyRow([repoint]);
+    const rows = sql`FROM cloud_v2_shared_bases WHERE starts_with(name, ${prefix}) AND channel = ${channel}`;
+    const runtimeRows = sql`${rows} AND runtime_sha256 = ${runtime}`;
+    return anyRow([sql`FROM cloud_v2_shared_bases WHERE ${interruptedWhere(prefix)}`, sql`FROM cloud_v2_shared_bases WHERE ${leftoverWhere(prefix, channel)}`,
+      // A claim (CloudV2SharedBases.decide): no ready or building base of this runtime, not in a failed build's backoff,
+      // and rebuilds left. The backoff is read on the claimant's clock, to the millisecond its Date holds.
+      sql`FROM (SELECT 1) one WHERE NOT EXISTS (SELECT 1 ${runtimeRows} AND state IN ('ready', 'building'))
+        AND NOT EXISTS (SELECT 1 FROM (SELECT state, next_attempt_at, rebuild ${runtimeRows} ORDER BY rebuild DESC LIMIT 1) last
+          WHERE (last.state = 'failed' AND date_trunc('milliseconds', last.next_attempt_at) > ${SqlFragment.timestamp(now)})
+            OR last.rebuild >= 999)`,
+      // A supersession (supersede): another ready base not superseded, or the current one still superseded.
+      sql`${rows} AND state = 'ready' AND CASE WHEN name = ${current} THEN superseded_at IS NOT NULL ELSE superseded_at IS NULL END`,
+      repoint]);
+  }
+
+  /** `due: false` (the sweep probe found nothing for the claim or the re-point) skips both, and the Local row check
+   * unless a slower hook is due. `observedAt` is when the probe was read; its negative answer counts from then. */
+  async tick(options: { due?: boolean; observedAt?: number } = {}): Promise<void> {
+    const deps = this.deps, now = deps.now?.() ?? Date.now(), probed = options.due ?? true, observedAt = options.observedAt ?? now;
     // Off (CLOUD_V2_SHARED_BASE_SNAPSHOT=off): none of the shared base's hooks run, its inventory included.
     if (deps.override?.kind === "off") return;
+    const elapsed = (key: keyof typeof this.last, every: number) => now - this.last[key] >= every;
+    // The probe found no claim or re-point due: that is this minute's turn, as a run that found nothing would be.
+    if (!probed) for (const [key, every] of [["claim", SHARED_BASE_CLAIM_MS], ["repoint", SHARED_BASE_REPOINT_MS]] as const)
+      if (observedAt - this.last[key] >= every) this.last[key] = observedAt;
+    if (!probed && !elapsed("missing", SHARED_BASE_MISSING_SCAN_MS) && !elapsed("deletion", SHARED_BASE_DELETION_MS)
+      && !elapsed("inventory", SHARED_BASE_INVENTORY_MS)) return;
     // A Local control plane (a developer's own) builds no shared base unless asked (a name or auto): every runtime sha a
     // developer builds would otherwise leave a zeros-local-… snapshot on the shared Boat account. Its other hooks run only
     // once it has rows of its own (the CLI's --execute still builds one on purpose).
     const local = !sharedBaseBuilds(deps.scope, deps.override);
     if (local && !await deps.bases.hasRows(deps.scope).catch(() => false)) return;
     const due = (key: keyof typeof this.last, every: number) => {
-      if (now - this.last[key] < every) return false;
+      if (!elapsed(key, every)) return false;
       this.last[key] = now;
       return true;
     };
     const warn = (what: string) => () => deps.logger?.warn(`[cloud-v2] shared base ${what} will retry`);
-    if (!local && !this.building && due("claim", SHARED_BASE_CLAIM_MS))
+    if (probed && !local && !this.building && due("claim", SHARED_BASE_CLAIM_MS))
       this.building = claimSharedBaseBuild(deps).catch(warn("build")).finally(() => { this.building = null; });
-    if (due("repoint", SHARED_BASE_REPOINT_MS)) {
+    if (probed && due("repoint", SHARED_BASE_REPOINT_MS)) {
       const current = await sharedBaseState(deps.bases, { ...deps.scope, runtimeSha256: deps.runtime.sha256, override: deps.override ?? null }).catch(() => null);
       if (current?.state === "ready")
         await repointOrganizations(deps.pool, deps.compute, { current: { name: current.name, runtimeSha256: current.runtimeSha256 ?? null },

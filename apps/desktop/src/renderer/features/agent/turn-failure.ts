@@ -1,3 +1,4 @@
+import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
 import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -13,7 +14,7 @@ export interface TurnFailure {
   kind: string;
   newChatAllowed: boolean;
   title?: string;
-  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock";
+  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock" | "codex-policy";
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
@@ -145,6 +146,9 @@ export function turnFailureForCard(input: {
   // Authentication has its own Sign in action. The caller also gates ownership
   // and Design scope before supplying any retry callbacks.
   const provider = cloud?.source === "provider" ? cloud.provider : input.provider ?? input.fallback?.agentId;
+  const policyAdvice = codexTerminalAdvice(notice?.code ?? fallback?.providerCode);
+  if (policyAdvice && (!provider || provider === "codex")) return { kind, provider: "codex", remedy: "codex-policy",
+    newChatAllowed: false, message: policyAdvice, ...(cloud ? { cloud } : {}) };
   const raw = [notice?.rawMessage, notice?.message, fallback?.message].filter(Boolean).join("\n");
   if (!cloud && provider === "claude") {
     const bedrock = /\bAmazon Bedrock\b/i.test(raw);
@@ -193,9 +197,14 @@ export function turnFailureForCard(input: {
 const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
 /** What the failure card shows and offers. Creator pays: the Creator's missing login names the Creator (from the workspace
  * document and roster) and offers no connect action, only Retry; no Creator offers Retry only. */
-export function turnFailureDisplay(failure: TurnFailure, creatorName: string | null, canReassign = false, providerName?: string): {
+export function turnFailureDisplay(failure: TurnFailure, creatorName: string | null, canReassign = false, providerName?: string, cloudPlacement = false): {
   message: string; retry: boolean; reconnect: boolean; reconnectLabel: string | undefined; reassign: boolean } {
   const cloud = failure.cloud?.source === "provider" ? failure.cloud : undefined, reason = cloud?.reason;
+  if (failure.remedy === "codex-policy") {
+    const inCloud = cloudPlacement || !!failure.cloud;
+    return { message: failure.message + (inCloud ? " Ask your organization admin." : ""), retry: false,
+      reconnect: !inCloud, reconnectLabel: "Open Codex settings", reassign: false };
+  }
   if (failure.kind === "creator-required" || reason === "creator-required")
     // 3B: someone who may reassign this workspace gets the action; everyone else is told an admin can.
     return { message: "This workspace has no Creator. An admin can reassign it.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: canReassign };

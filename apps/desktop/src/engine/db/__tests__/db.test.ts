@@ -54,6 +54,9 @@ import {
   truncateChatMessagesFrom,
 } from "../messages";
 import { finishTurn, startTurn } from "../turns";
+import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { CodexAppServerTranslator } from "../../agents/adapters/codex/app-server-translator";
+import type { SessionNotification } from "../../agents/types";
 
 function makeChat(id: string, over: Partial<ChatRow> = {}): ChatRow {
   return {
@@ -401,6 +404,23 @@ describe("Zeros DB (unified engine store)", () => {
       if (prevWsDir === undefined) delete process.env.ZEROS_WORKSPACES_DIR;
       else process.env.ZEROS_WORKSPACES_DIR = prevWsDir;
     }
+  });
+
+  it("round-trips Ultrafast and still decodes existing boolean speed rows", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    upsertChat(makeChat("ultra", { agentId: "codex", fast: true, speed: "ultrafast" }));
+    upsertChat(makeChat("legacy", { fast: true }));
+    expect(openZerosDb().prepare("SELECT fast FROM chats WHERE id = 'ultra'").pluck().get()).toBe(1);
+    expect(listChats().find(chat => chat.id === "ultra")).toMatchObject({ fast: true, speed: "ultrafast" });
+    expect(listChats().find(chat => chat.id === "legacy")?.fast).toBe(true);
+    // Older builds only update the boolean. Toggling Fast off and back on
+    // in such a build must not revive an old Ultrafast selection.
+    const legacyToggle = openZerosDb().prepare("UPDATE chats SET fast = ? WHERE id = 'ultra'");
+    legacyToggle.run(0);
+    legacyToggle.run(1);
+    expect(listChats().find(chat => chat.id === "ultra")?.speed).toBeUndefined();
+    upsertChat(makeChat("ultra", { fast: false }));
+    expect(listChats().find(chat => chat.id === "ultra")?.speed).toBeUndefined();
   });
 
   it("chats: upsert + list (newest-first), bulkUpsert merges, delete", () => {
@@ -1096,6 +1116,31 @@ describe("Zeros DB (unified engine store)", () => {
       } finally {
         flushStreamingChatMessages();
       }
+    });
+
+    it.each(["hide", "block"])("replaces a streamed Codex answer that completion says to %s, in rows and search", (mode) => {
+      setZerosDbPathForTesting(tmpDbFile());
+      const translator = new CodexAppServerTranslator({ sessionId: "s", emit: (event: SessionNotification) => {
+        // Mirrors ZerosEngine.persistSessionUpdate: fold, then queue changed rows.
+        const next = applyUpdate(messages, event);
+        const previous = new Set(messages);
+        messages = next;
+        queueStreamingChatMessages("c1", next.filter((m) => !previous.has(m)).map((m) => ({
+          msgId: m.id, kind: m.kind, payload: JSON.stringify(m), createdAt: m.createdAt,
+        })));
+        flushStreamingChatMessages("c1");
+      } });
+      let messages: AgentMessage[] = [];
+      translator.startTurn();
+      const item = { type: "agentMessage", id: "a", text: "", phase: "final_answer", moderation: null };
+      translator.handle("item/started", { item });
+      translator.handle("item/agentMessage/delta", { itemId: "a", delta: "PRIVATE streamed answer" });
+      expect(searchMessages("PRIVATE")).toHaveLength(1);
+      translator.handle("item/completed", { item: { ...item, text: "PRIVATE streamed answer",
+        moderation: { moderated: true, display: { version: 1, mode, reason: { kind: "cyber", trustedAccess: false } } } } });
+      expect(rawRows("c1")).toHaveLength(1);
+      expect(rawRows("c1")[0]!.payload).not.toContain("PRIVATE");
+      expect(searchMessages("PRIVATE")).toHaveLength(0);
     });
 
     it("keeps first-insert order when an immediate write follows buffered rows", () => {

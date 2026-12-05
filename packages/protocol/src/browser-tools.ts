@@ -7,6 +7,12 @@
 // Codex otherwise keeps OpenAI's Browser plugin/IAB contract, and Claude keeps
 // its official Chrome integration when the user chooses it.
 
+import {
+  AGENT_PROVIDERS,
+  agentProviderHas,
+  agentProvidersWith,
+  type AgentProviderWith,
+} from "./agent-providers";
 import type { ConversationId, WorkspaceId } from "./identities";
 
 export const BROWSER_SERVICE_VERSION = 1 as const;
@@ -405,27 +411,18 @@ export interface BrowserSessionState {
 }
 
 /** Agents that drive Zeros-owned browser, computer, and simulator control. */
-export const AGENT_CONTROL_FAMILIES = ["claude", "codex", "cursor"] as const;
-export type AgentControlFamily = (typeof AGENT_CONTROL_FAMILIES)[number];
-
-const AGENT_CONTROL_NAMES: Record<AgentControlFamily, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  cursor: "Cursor",
-};
+export const AGENT_CONTROL_FAMILIES = agentProvidersWith("agentControl");
+export type AgentControlFamily = AgentProviderWith<"agentControl">;
 
 export function isAgentControlFamily(
   value: unknown,
 ): value is AgentControlFamily {
-  return (
-    typeof value === "string" &&
-    (AGENT_CONTROL_FAMILIES as readonly string[]).includes(value)
-  );
+  return agentProviderHas(value, "agentControl");
 }
 
 /** The name trusted control chrome and approval cards show for an agent. */
 export function agentControlName(family: AgentControlFamily): string {
-  return AGENT_CONTROL_NAMES[family];
+  return AGENT_PROVIDERS[family].productName;
 }
 
 /** What trusted control chrome says the agent is doing with its page. A

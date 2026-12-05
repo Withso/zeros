@@ -1888,7 +1888,8 @@ export class DeletionLifecycleProcessor {
         [request.target_user_id],
       );
       await tx.query(
-        `DELETE FROM auth_sessions
+        `WITH removed_push AS (DELETE FROM ios_push_installations WHERE user_id=$1)
+         DELETE FROM auth_sessions
          WHERE user_id = $1
             OR ($2::text[] <> '{}'::text[] AND provider_sub = ANY($2::text[]))`,
         [request.target_user_id, subjects],
@@ -1993,7 +1994,7 @@ export class DeletionLifecycleProcessor {
       await event(tx, request.id, null, "purge.completed", {
         target: "account",
       });
-    });
+    }, { iosPushRegistrationOwner: request.target_user_id });
   }
 
   private async finalizeOrganization(request: ClaimedDeletion): Promise<void> {

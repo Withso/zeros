@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { isAgentProviderId } from "@zeros/protocol/agent-providers";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   ArrowUpRight,
@@ -69,8 +70,6 @@ function actorKind(
       : null;
 }
 
-const AGENT_MARKS = new Set(["claude", "codex", "cursor"]);
-
 /** A check's severity icon fills the avatar slot in its colour. */
 function SeverityIcon({ severity }: { severity: CodeReviewThreadItem["severity"] }) {
   const Icon =
@@ -110,7 +109,7 @@ function AuthorAvatar({
   provider?: string;
   avatarUrl?: string | null;
 }) {
-  if (kind === "agent" && provider && AGENT_MARKS.has(provider))
+  if (kind === "agent" && provider && isAgentProviderId(provider))
     return (
       <span
         aria-hidden

@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // AgentModelMenu — the unified agent + model dropdown
 // ──────────────────────────────────────────────────────────
@@ -25,7 +26,9 @@
 // join only when the live provider marks them selectable.
 // ──────────────────────────────────────────────────────────
 
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -33,6 +36,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { Check, ChevronRight, Star } from "lucide-react";
 
@@ -41,7 +45,10 @@ import {
   MENU_ITEM_RADIUS,
   MENU_SURFACE_INSET,
 } from "../../shared/ui/menu-surface";
-import { Switch, Tooltip } from "@/renderer/shared/ui/primitives";
+import { ModelMetadata } from "./model-metadata";
+import { StepSlider } from "../../shared/ui/primitives/step-slider";
+import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   Popover,
   PopoverContent,
@@ -60,6 +67,7 @@ import {
   agentSupportsFast,
   displayModelLabel,
   effectiveEffort,
+  effectiveModelSpeed,
   effortLabel,
   effortLevelsFor,
   modelsForAgent,
@@ -79,6 +87,7 @@ import {
   type ModelConfiguration,
 } from "./model-preferences";
 import { claimShortcutPriority } from "./shortcut-priority";
+import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
@@ -88,6 +97,14 @@ import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import type { InitializeResponse } from "../../platform/bridge/agent-events";
+import { acpInventoryChoices, advertisedSessionModels, type SelectSessionOption } from "./session-config-options";
+import { useAcpModelInventory } from "./use-acp-model-inventory";
+import { loadAcpModelInventory } from "./acp-model-inventory-client";
+import { useActiveOrganization } from "../team/team-store";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
+import { requestProviderSettings } from "../settings/settings-navigation";
+import { useWorkspaceStore } from "../../state/workspace-store";
 
 /** A resolved agent + model choice. `model` is always concrete here — a row
  *  IS a model. */
@@ -95,15 +112,12 @@ export interface AgentModelSelection {
   agentId: string;
   agentName: string;
   model: string | null;
+  modelLabel?: string;
 }
 
-/** Stable catalog group order: Claude · Codex · Cursor. Unknowns follow. */
-const FAMILY_ORDER: Record<string, number> = { claude: 0, codex: 1, cursor: 2 };
-const FAMILY_TITLES: Record<string, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  cursor: "Cursor",
-};
+/** Catalog groups follow the provider display order. Unknowns follow. */
+const familyOrder = (family: string) => isAgentProviderId(family) ? AGENT_PROVIDER_IDS.indexOf(family) : 9;
+const familyTitle = (family: string) => isAgentProviderId(family) ? AGENT_PROVIDERS[family].productName : "";
 /** Section labels ("Reasoning", "Options", "Model", each agent group) are the
  *  menu label (12px medium fg3); 28px tall so they keep the row rhythm. Every
  *  label and row text starts 12px in: a 4px inset plus 8px row padding. */
@@ -150,7 +164,7 @@ function rowSupportsFast(row: Row): boolean {
 }
 
 function agentTitle(agent: BridgeRegistryAgent, family: string): string {
-  return agent.name?.trim() || FAMILY_TITLES[family] || family || agent.id;
+  return agent.name?.trim() || familyTitle(family) || family || agent.id;
 }
 
 /** What the picker CALLS an agent. Rows are grouped by curated family, so the
@@ -158,11 +172,12 @@ function agentTitle(agent: BridgeRegistryAgent, family: string): string {
  *  Agent"); a family without one falls back to the registry name. Selection
  *  still reports `agentTitle` — the host persists the registry's name. */
 function groupTitle(agent: BridgeRegistryAgent, family: string): string {
-  return FAMILY_TITLES[family] || agentTitle(agent, family);
+  return familyTitle(family) || agentTitle(agent, family);
 }
 
 export function AgentModelMenu({
   agents: agentsProp,
+  organizationLocal = false,
   initialize = null,
   value,
   onSelect,
@@ -171,6 +186,9 @@ export function AgentModelMenu({
   onOpenChange,
   triggerTooltip = "Model",
   redirectCrossAgent = false,
+  liveModel,
+  discoveryCwd,
+  selectedModelsByAgent: otherSelectedModels,
   onCloseFocus,
   footer,
   children,
@@ -178,6 +196,7 @@ export function AgentModelMenu({
   /** Registry snapshot override (the dispatcher passes its own). When
    *  omitted, the shared agents cache is used (the chat composer). */
   agents?: BridgeRegistryAgent[] | null;
+  organizationLocal?: boolean;
   /** Live capability snapshot for the active chat's agent. Other agent groups
    *  have no active session here and intentionally use the curated fallback. */
   initialize?: InitializeResponse | null;
@@ -188,6 +207,7 @@ export function AgentModelMenu({
     model: string | null;
     effort: ModelConfiguration["effort"];
     fast: boolean;
+    speed?: ChatSpeed;
   } | null;
   onSelect: (next: AgentModelSelection) => void;
   /** Applies an inline configuration change to the selected chat/dispatcher. */
@@ -199,6 +219,11 @@ export function AgentModelMenu({
   /** When true (a started cloud chat), picking a model under a DIFFERENT
    *  agent opens a new chat tab instead of switching in place. */
   redirectCrossAgent?: boolean;
+  liveModel?: SelectSessionOption;
+  /** Local selection target. Undefined when discovery is unavailable. */
+  discoveryCwd?: string | null;
+  /** Confirmed Settings selections for this owner, keyed by provider. */
+  selectedModelsByAgent?: ReadonlyMap<string, readonly string[]>;
   /** Called when the menu closes by a pick or Escape, so the host can put the
    *  caret back in its composer. A click elsewhere keeps that click's focus. */
   onCloseFocus?: () => void;
@@ -208,12 +233,39 @@ export function AgentModelMenu({
 }) {
   const snapshot = useAgentsSnapshot();
   const { isEnabled } = useEnabledAgents();
+  const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
+  const hasOpenCode = registry?.some(agent => agent.id === "opencode") ?? false;
+  const selectedOpenCodeModels = useSelectedOpenCodeModels(hasOpenCode);
+  const selectedModelsByAgent = useMemo(() => hasOpenCode
+    ? new Map(otherSelectedModels).set("opencode", selectedOpenCodeModels.map(model => model.value))
+    : otherSelectedModels, [hasOpenCode, otherSelectedModels, selectedOpenCodeModels]);
   // Re-render on any ★ change (this menu reads favorites across families,
   // which a per-family hook can't cover).
   useFavoritesVersion();
-  useModelPreferencesVersion();
+  const modelPreferencesVersion = useModelPreferencesVersion();
 
-  const registry: BridgeRegistryAgent[] | null = agentsProp !== undefined ? agentsProp : snapshot;
+  const organization = useActiveOrganization();
+  const authRevision = useSyncExternalStore(subscribeProviderAuth, providerAuthRevision, providerAuthRevision);
+  const discoveryAvailable = discoveryCwd !== undefined && !isCloudWorkspace(discoveryCwd);
+  const discoveryAgents = useMemo(() => discoveryAvailable ? (registry ?? []).filter(agent =>
+    agent.managedAcp && isEnabled(agent.id, agent.beta)) : [], [registry, isEnabled, discoveryAvailable]);
+  const owner = organization && !organization.isPersonal ? organization.id : "personal";
+  const discoveryScope = JSON.stringify([owner, discoveryCwd]);
+  const [discoveryTarget, setDiscoveryTarget] = useState<{ scope: string; agentId: string } | null>(null);
+  const inventoryAgent = discoveryAgents.find(agent => agent.id === (discoveryTarget?.scope === discoveryScope
+    ? discoveryTarget.agentId : value?.agentId));
+  const inventoryAgentId = inventoryAgent?.id ?? null;
+  const selectedInventoryIds = inventoryAgentId ? selectedModelsByAgent?.get(inventoryAgentId) : undefined;
+  const { models: inventoryModels, selectedModelIds, error: inventoryError, loading: inventoryLoading, retry: retryInventory } = useAcpModelInventory({
+    active: open && !!inventoryAgent,
+    agentId: inventoryAgentId,
+    owner,
+    workspaceId: discoveryCwd,
+    placement: discoveryAvailable ? "local" : "cloud",
+    selectionRevision: JSON.stringify([authRevision, modelPreferencesVersion, selectedInventoryIds,
+      inventoryAgent?.installedVersion, inventoryAgent?.version]),
+    load: loadAcpModelInventory,
+  });
 
   // Resolve the star from the complete workspace registry, just like New Chat.
   // A saved default retains its identity even while its provider needs sign-in.
@@ -237,17 +289,27 @@ export function AgentModelMenu({
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
         const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
-        const models = modelsForAgent(agent.id, catalog, agent);
+        const ownedModels = agent.id === inventoryAgentId ? inventoryModels : undefined;
+        const managedHere = discoveryAvailable && agent.managedAcp;
+        const confirmedIds = (managedHere ? selectedModelsByAgent?.get(agent.id) : undefined) ??
+          (ownedModels ? selectedModelIds : catalog?._meta?.selectedModelIds);
+        const models = liveModel && agent.id === value?.agentId
+          ? advertisedSessionModels(liveModel, confirmedIds)
+          : managedHere
+            ? acpInventoryChoices(ownedModels, confirmedIds, agent.id === value?.agentId ? value?.model ?? null : null)
+            : modelsForAgent(agent.id, catalog, agent, organizationLocal, selectedOpenCodeModels);
         // A cloud workspace lists only what its paying login shares; Local
         // keeps a plan's ineligible models visible but disabled.
         const sharedOnly = catalog?._meta?.cloudModelScope?.startsWith("cloud/") === true;
-        return { agent, family: agentFamily(agent.id), models: sharedOnly ? models.filter(model => model.selectable !== false) : models };
+        const family = agentFamily(agent.id) || (managedHere || liveModel && agent.id === value?.agentId ? agent.id : "");
+        return { agent, family, models: sharedOnly ? models.filter(model => model.selectable !== false) : models };
       })
       .filter((g) => g.family !== "" && g.models.length > 0);
     // Retain only the effective default when it cannot currently be selected.
     // Its disabled row explains the star without expanding cloud consent or
     // turning a disconnected provider's catalog into selectable choices.
-    if (hasSavedDefault && defaultAgent && defaultOption) {
+    if (hasSavedDefault && defaultAgent && defaultOption && !defaultAgent.managedAcp && !(liveModel && defaultAgent.id === value?.agentId) &&
+      !(defaultFamily === "codex" && defaultOption.liveRequired)) {
       const group = fromRegistry.find(group => group.agent.id === defaultAgent.id);
       if (group && !group.models.some(model => model.value === defaultOption.value)) {
         group.models = [...group.models, { ...defaultOption, selectable: false }];
@@ -256,11 +318,17 @@ export function AgentModelMenu({
       }
     }
     return fromRegistry.sort(
-        (a, b) => (FAMILY_ORDER[a.family] ?? 9) - (FAMILY_ORDER[b.family] ?? 9),
+        (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
-  }, [registry, isEnabled, value?.agentId, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption]);
+  }, [organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
+    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
 
-  const currentFamily = agentFamily(value?.agentId ?? null);
+  const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
+  const displayedSelection = selectedInventoryIds ?? selectedModelIds;
+  const missingSelectedModels = !!inventoryModels && !!displayedSelection && !inventoryModels.some(model =>
+    model.selectable !== false && displayedSelection.includes(model.value));
+  const inventoryUnavailable = inventoryError || inventoryModels?.length === 0 || missingSelectedModels;
+  const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
 
   // Search resets on every outer open. The unfiltered catalog is a nested,
   // hover/focus-open sidecar; it resets closed so the main surface always
@@ -356,10 +424,12 @@ export function AgentModelMenu({
       groups.find((candidate) => candidate.family === currentFamily);
     if (!group) return null;
     const model = group.models.find((option) => option.value === activeModel) ??
-      resolveModelOption(value.agentId, activeModel, initialize) ?? {
+      resolveModelOption(value.agentId, activeModel, initialize, selectedOpenCodeModels) ?? {
         value: activeModel,
         label: activeModel,
+        ...(currentFamily === "opencode" ? { selectable: false } : {}),
       };
+    if (model.liveRequired && group.family === "codex" && !group.models.includes(model)) return null;
     return {
       agent: group.agent,
       family: currentFamily,
@@ -372,6 +442,9 @@ export function AgentModelMenu({
   // is the same clamp the composer pill's label and the spawn env apply, so a
   // stored tier the current ladder no longer advertises reads identically in
   // all three places instead of "Ultracode" on the pill and "Max" in here.
+  const activeSpeed = value?.agentId
+    ? effectiveModelSpeed(value.agentId, activeModel, initialize, value.speed, value.fast)
+    : "off";
   const activeConfiguration: ModelConfiguration | null =
     value?.agentId && activeModel
       ? {
@@ -381,21 +454,23 @@ export function AgentModelMenu({
             value.effort,
             initialize,
           ),
-          fast:
-            value.fast &&
-            agentSupportsFast(value.agentId, activeModel, initialize),
+          speed: activeSpeed,
+          fast: activeSpeed !== "off",
         }
       : null;
   const canConfigureActive =
+    !liveModel &&
+    !currentManaged &&
     !!value?.agentId &&
     !!activeModel &&
     !activeRow?.unavailable &&
     (agentSupportsEffort(value.agentId, activeModel, initialize) ||
-      agentSupportsFast(value.agentId, activeModel, initialize));
+      agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast);
 
   const configureActive = (next: Partial<ModelConfiguration>) => {
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
-    const configuration = { ...activeConfiguration, ...next };
+    const speed = next.speed ?? activeSpeed;
+    const configuration = { ...activeConfiguration, ...next, speed, fast: speed !== "off" };
     rememberModelConfiguration(value.agentId, activeModel, next);
     onConfigure(configuration);
   };
@@ -409,6 +484,7 @@ export function AgentModelMenu({
       agentId: row.agent.id,
       agentName: agentTitle(row.agent, row.family),
       model: row.model.value,
+      ...(row.agent.managedAcp ? { modelLabel: row.model.label } : {}),
     });
     returnFocusOnCloseRef.current = true;
     onOpenChange(false);
@@ -550,7 +626,6 @@ export function AgentModelMenu({
             onValueChange={setSearch}
             placeholder="Search models…"
           />
-
           {searching ? (
             <CommandList
               className={cn("max-h-[220px] py-1", MODEL_COMMAND_ITEM_STACK)}
@@ -723,7 +798,7 @@ export function AgentModelMenu({
                         </span>
                       </div>
                       <div className={MODEL_ITEM_STACK}>
-                        {group.models.map((model) => {
+                        {group.models.map((model, index) => {
                           const row = {
                             agent: group.agent,
                             family: group.family,
@@ -746,25 +821,29 @@ export function AgentModelMenu({
                                 );
                           const key = `${row.agent.id}:${row.model.value}`;
                           return (
-                            <CatalogModelRow
-                              key={key}
-                              row={row}
-                              configuration={configuration}
-                              isActive={isActive}
-                              isFavorite={isFavorite}
-                              editorOpen={editingModelKey === key}
-                              redirects={
-                                redirectCrossAgent &&
-                                row.family !== currentFamily
-                              }
-                              onPick={() => pick(row)}
-                              onEditorOpenChange={(nextOpen) =>
-                                setEditingModelKey(nextOpen ? key : null)
-                              }
-                              onEditorPointerEnter={cancelCatalogClose}
-                              onEditorPointerLeave={scheduleCatalogClose}
-                              onFavorite={() => favorite(row)}
-                            />
+                            <Fragment key={key}>
+                              {group.family === "codex" && model.liveRequired && !group.models[index - 1]?.liveRequired && (
+                                <div className={cn(MODEL_SECTION_HEADING, "px-2")}>Cyber</div>
+                              )}
+                              <CatalogModelRow
+                                row={row}
+                                configuration={configuration}
+                                isActive={isActive}
+                                isFavorite={isFavorite}
+                                editorOpen={editingModelKey === key}
+                                redirects={
+                                  redirectCrossAgent &&
+                                  row.family !== currentFamily
+                                }
+                                onPick={() => pick(row)}
+                                onEditorOpenChange={(nextOpen) =>
+                                  setEditingModelKey(nextOpen ? key : null)
+                                }
+                                onEditorPointerEnter={cancelCatalogClose}
+                                onEditorPointerLeave={scheduleCatalogClose}
+                                onFavorite={() => favorite(row)}
+                              />
+                            </Fragment>
                           );
                         })}
                       </div>
@@ -777,16 +856,45 @@ export function AgentModelMenu({
                 )}
               </PopoverContent>
             </Popover>
-          ) : (
+          ) : discoveryAgents.length === 0 ? (
             <div className="text-fg2 px-3 pb-3 text-xs">
               No connected agents.
             </div>
-          )}
+          ) : null}
         </Command>
+        {discoveryAgents.length > 0 && (
+          <div role="group" aria-label="Provider models" className="flex flex-wrap items-center gap-1 px-2 py-1">
+            {discoveryAgents.map(agent => (
+              <Button key={agent.id} type="button" variant="ghost" size="compact" aria-pressed={agent.id === inventoryAgentId}
+                onClick={() => { setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id }); setCatalogOpen(false); }}>
+                {agent.name}
+              </Button>
+            ))}
+          </div>
+        )}
+        {inventoryAgent && (inventoryUnavailable || inventoryLoading && !inventoryModels) && (
+          <div className="flex min-h-7 flex-wrap items-center gap-1 px-3 text-xs text-fg2" aria-busy={inventoryLoading && !inventoryModels || undefined}>
+            {inventoryUnavailable ? <>
+              <span role="status">{missingSelectedModels ? "No selected models" : "Models unavailable"}</span>
+              {inventoryError && <Button type="button" size="compact" variant="ghost" onClick={() => void retryInventory()}>Retry</Button>}
+              <Button type="button" size="compact" variant="ghost" onClick={() => {
+                requestProviderSettings(inventoryAgent.id);
+                useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+                onOpenChange(false);
+              }}>Settings</Button>
+            </> : <SkeletonLine className="h-3 w-24" />}
+          </div>
+        )}
         {footer}
       </PopoverContent>
     </Popover>
   );
+}
+
+function rowSpeedLabel(row: Row, configuration: ModelConfiguration): string {
+  if (configuration.speed === "ultrafast" && row.model.supportsUltrafast) return " Ultrafast";
+  const fast = rowSupportsFast(row);
+  return configuration.fast && fast ? " Fast" : "";
 }
 
 function ModelRowDetails({
@@ -803,7 +911,7 @@ function ModelRowDetails({
   const showsEffort = rowSupportsEffort(row);
   const metadata = [
     showsEffort ? effortLabel(row.agent.id, configuration.effort) : null,
-    configuration.fast && rowSupportsFast(row) ? "Fast" : null,
+    rowSpeedLabel(row, configuration).trim() || null,
   ].filter((part): part is string => part !== null);
   return (
     <span
@@ -815,12 +923,13 @@ function ModelRowDetails({
       <span data-model-name className="max-w-full shrink-0 truncate text-xs">
         {displayModelLabel(row.agent.id, row.model.label)}
       </span>
+      {row.model.badge && <span className="text-fg3 text-2xxs">{row.model.badge}</span>}
       {metadata.length > 0 && (
         <span
           data-model-metadata
           className="text-fg2 min-w-0 truncate text-xs opacity-80"
         >
-          {metadata.join(" ")}
+          <ModelMetadata parts={metadata} />
         </span>
       )}
       {isFavorite && (
@@ -889,7 +998,7 @@ function FavoriteModelButton({
 }
 
 function modelCanBeConfigured(row: Row): boolean {
-  return rowSupportsEffort(row) || rowSupportsFast(row);
+  return rowSupportsEffort(row) || rowSupportsFast(row) || !!row.model.supportsUltrafast;
 }
 
 function SelectedModelTick() {
@@ -1011,7 +1120,7 @@ function ModelRowActions({
             : "group-focus-within/mi:bg-inherit group-hover/mi:bg-inherit"),
       )}
     >
-      {favoritePlacement === "overlay" && (
+      {favoritePlacement === "overlay" && !(row.family === "codex" && row.model.liveRequired) && (
         <FavoriteModelButton
           row={row}
           isFavorite={isFavorite}
@@ -1159,7 +1268,7 @@ function SearchModelRow({
       aria-label={
         redirects
           ? `Open ${displayModelLabel(row.agent.id, row.model.label)} in a new chat with ${groupTitle(row.agent, row.family)}`
-          : `Select ${displayModelLabel(row.agent.id, row.model.label)}`
+          : `Select ${displayModelLabel(row.agent.id, row.model.label)}${rowSpeedLabel(row, configuration)}`
       }
       className={cn(
         "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover mx-1 gap-0",
@@ -1180,7 +1289,7 @@ function SearchModelRow({
           isActive && placement === "overlay" && "pr-7",
         )}
       />
-      {!row.unavailable && placement === "inline" && (
+      {!row.unavailable && placement === "inline" && !(row.family === "codex" && row.model.liveRequired) && (
         <FavoriteModelButton
           row={row}
           isFavorite={isFavorite}
@@ -1255,7 +1364,7 @@ function CatalogModelRow({
         aria-label={
           redirects
             ? `Open ${displayModelLabel(row.agent.id, row.model.label)} in a new chat with ${groupTitle(row.agent, row.family)}`
-            : `Select ${displayModelLabel(row.agent.id, row.model.label)}`
+            : `Select ${displayModelLabel(row.agent.id, row.model.label)}${rowSpeedLabel(row, configuration)}`
         }
         className="absolute inset-0 z-0 rounded-sm text-left outline-none"
         onClick={onPick}
@@ -1270,7 +1379,7 @@ function CatalogModelRow({
           isActive && placement === "overlay" && "pr-7",
         )}
       />
-      {!row.unavailable && placement === "inline" && (
+      {!row.unavailable && placement === "inline" && !(row.family === "codex" && row.model.liveRequired) && (
         <FavoriteModelButton
           row={row}
           isFavorite={isFavorite}
@@ -1310,7 +1419,11 @@ function ModelConfigurationEditor({
   onChange: (next: Partial<ModelConfiguration>) => void;
 }) {
   const levels = effortLevelsForRow(row);
-  const supportsFast = rowSupportsFast(row);
+  const stops: ChatSpeed[] = ["off"];
+  if (rowSupportsFast(row)) stops.push("fast");
+  if (row.family === "codex" && row.model.supportsUltrafast) stops.push("ultrafast");
+  const speed = configuration.speed ?? (configuration.fast ? "fast" : "off");
+  const sliderId = useId();
   const agentId = row.agent.id;
   const model = row.model.value;
   const reasoningHeadingId = useId();
@@ -1359,7 +1472,7 @@ function ModelConfigurationEditor({
           </div>
         </section>
       )}
-      {supportsFast && (
+      {stops.length > 1 && (
         <section
           aria-labelledby={optionsHeadingId}
           className={cn(
@@ -1381,11 +1494,12 @@ function ModelConfigurationEditor({
               MODEL_ROW_HEIGHT,
             )}
           >
-            <span className="min-w-0 flex-1">Fast</span>
-            <Switch
-              checked={configuration.fast}
-              onCheckedChange={(fast) => onChange({ fast })}
-              aria-label={`Fast mode for ${model}`}
+            <label htmlFor={sliderId} className="min-w-0 flex-1 cursor-pointer">{speed === "ultrafast" ? "Ultrafast" : "Fast"}</label>
+            <StepSlider
+              id={sliderId} label={`Fast mode for ${model}`}
+              value={Math.max(0, stops.indexOf(speed))}
+              stops={stops.map(stop => stop === "off" ? "Off" : stop === "fast" ? "Fast" : "Ultrafast")}
+              onChange={index => onChange({ fast: index > 0, speed: stops[index] })}
             />
           </div>
         </section>

@@ -1,25 +1,3 @@
-// ──────────────────────────────────────────────────────────
-// PlanReviewCard — plan-review actions, a standalone card above the composer
-// ──────────────────────────────────────────────────────────
-//
-// Claude's ExitPlanMode is plan REVIEW, not a permission gate. A permission
-// card is a blocking Yes/No that REPLACES the composer; plan review keeps the
-// composer live. So while a plan is pending we show this as its OWN card
-// stacked above the (still-usable) composer on the shared dock card.
-//
-//   • Copy    — copy the plan markdown
-//   • Reject  — deny the ExitPlanMode gate; the agent STAYS in Plan mode
-//     (mirrors Claude Code's "No, keep planning") and the wait state ends
-//     immediately — the explicit exit that doesn't require typing (user
-//     2026-07-04: "how can I exit from this state?")
-//   • Approve — allow the ExitPlanMode gate + leave Plan mode (⌘⇧↵)
-//   • …and the composer below stays live: typing a follow-up refines the plan
-//     (the host denies the gate + rides the follow-up as the next prompt).
-//
-// A third "hand off to another agent" action is intentionally omitted — Zeros
-// retired the agent hand-off flow, so it would be new work; deferred.
-// ──────────────────────────────────────────────────────────
-
 import { cn } from "../../shared/ui/cn";
 import { DOCK_CARD_CLS } from "./composer-shell";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -31,6 +9,8 @@ import { isInFocusedPane } from "./pane-focus";
 interface PlanReviewCardProps {
   /** The plan markdown, for Copy. Null when ExitPlanMode had no body. */
   planText: string | null;
+  codex?: boolean;
+  onImplementInChild?: () => void;
   /** Approve the plan → allow the ExitPlanMode gate + exit Plan mode. */
   onApprove: () => void;
   /** Reject the plan → deny the gate; the agent stays in Plan mode. */
@@ -41,6 +21,8 @@ export function PlanReviewCard({
   planText,
   onApprove,
   onReject,
+  codex = false,
+  onImplementInChild,
 }: PlanReviewCardProps) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -61,7 +43,7 @@ export function PlanReviewCard({
   );
 
   function handleApprovalKey(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.defaultPrevented || event.nativeEvent.isComposing ||
+    if (codex || event.defaultPrevented || event.nativeEvent.isComposing ||
         event.metaKey === event.ctrlKey || event.altKey || !event.shiftKey || event.key !== "Enter") return;
     const card = event.currentTarget;
     const focused = card.ownerDocument.activeElement;
@@ -78,9 +60,9 @@ export function PlanReviewCard({
     >
       <ClipboardList className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
       <span className="text-fg2 min-w-0 flex-1 truncate text-xs leading-4.5">
-        Plan ready for review
+        {codex ? "Plan ready" : "Plan ready for review"}
       </span>
-      <Button
+      {!codex && <Button
         type="button"
         variant="ghost"
         onClick={copy}
@@ -89,24 +71,25 @@ export function PlanReviewCard({
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
         {copied ? "Copied" : "Copy"}
-      </Button>
+      </Button>}
       <Button
         type="button"
         variant="ghost"
         onClick={onReject}
         className="shrink-0"
       >
-        Reject
+        {codex ? "Keep planning" : "Reject"}
       </Button>
       <Button
         type="button"
-        variant="primary"
+        variant={onImplementInChild ? "ghost" : "primary"}
         onClick={onApprove}
-        aria-keyshortcuts="Meta+Shift+Enter Control+Shift+Enter"
+        aria-keyshortcuts={codex ? undefined : "Meta+Shift+Enter Control+Shift+Enter"}
         className="shrink-0"
       >
-        Approve
+        {codex ? "Implement here" : "Approve"}
       </Button>
+      {onImplementInChild && <Button type="button" variant="primary" onClick={onImplementInChild}>Implement in child session</Button>}
     </div>
   );
 }

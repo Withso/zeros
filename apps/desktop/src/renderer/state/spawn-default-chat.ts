@@ -57,6 +57,7 @@ export function bornChatThread(
     permissionMode: born.permissionMode,
     ...(born.lastModeId ? { lastModeId: born.lastModeId } : {}),
     ...(born.fast ? { fast: true } : {}),
+    ...(born.speed ? { speed: born.speed } : {}),
     title: "Untitled",
     createdAt: Date.now(),
     updatedAt: Date.now(),

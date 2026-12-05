@@ -16,13 +16,13 @@ import { mcpWorkingDirectory } from "../../mcp-working-directory";
 // Protocol summary (verified against the codex version pinned in
 // `package.json#codexProtocolVersion`; generated bindings at
 // `./generated/v2/`):
-//   - Client → Server requests: 156 generated methods. This harness wraps the
+//   - Client → Server requests: 190 generated methods. This harness wraps the
 //     interactive lifecycle directly and keeps the rest available only to
 //     typed, Codex-only engine integrations.
 //   - Client → Server notifications: only `initialized` (post-init).
-//   - Server → Client requests: all 11 methods are deliberately handled or
+//   - Server → Client requests: all 10 methods are deliberately handled or
 //     provider-conditional; none can silently strand the app-server.
-//   - Server → Client notifications: 83 generated events including thread/started,
+//   - Server → Client notifications: 89 generated events including thread/started,
 //     turn/{started,completed}, item/{started,completed}, item/agentMessage/
 //     delta, item/reasoning/textDelta, item/commandExecution/outputDelta,
 //     item/fileChange/patchUpdated, error, account/{updated,rateLimits/
@@ -109,7 +109,6 @@ import type { ChatgptAuthTokensRefreshParams as GenChatgptAuthTokensRefreshParam
 import type { LoginAccountParams as GenLoginAccountParams } from "./generated/v2/LoginAccountParams";
 import type { LoginAccountResponse as GenLoginAccountResponse } from "./generated/v2/LoginAccountResponse";
 import type { ChatgptAuthTokensRefreshResponse as GenChatgptAuthTokensRefreshResponse } from "./generated/v2/ChatgptAuthTokensRefreshResponse";
-import type { CurrentTimeReadResponse as GenCurrentTimeReadResponse } from "./generated/v2/CurrentTimeReadResponse";
 import type { DynamicToolCallParams as GenDynamicToolCallParams } from "./generated/v2/DynamicToolCallParams";
 import type { DynamicToolCallResponse as GenDynamicToolCallResponse } from "./generated/v2/DynamicToolCallResponse";
 import type { ClientRequest as GenClientRequest } from "./generated/ClientRequest";
@@ -155,7 +154,6 @@ export type CodexServerNotificationParams<
 type CodexHostRequestResponses = {
   "account/chatgptAuthTokens/refresh": GenChatgptAuthTokensRefreshResponse;
   "attestation/generate": GenAttestationGenerateResponse;
-  "currentTime/read": GenCurrentTimeReadResponse;
   "item/tool/call": GenDynamicToolCallResponse;
 };
 
@@ -208,7 +206,7 @@ export function buildInitializeCapabilities({
   requestAttestation: boolean;
 }): GenInitializeCapabilities {
   return {
-    experimentalApi: true,
+    experimentalApi: true, requiredHumanApproval: true,
     requestAttestation,
     mcpServerOpenaiFormElicitation: true,
   };
@@ -221,8 +219,11 @@ export function registerCodexHostRequestHandlers(
   client: CodexHostRequestRegistrar,
   options: CodexHostRequestOptions = {},
 ): void {
+  // Codex 0.172 removed currentTime/read from the generated protocol, but a
+  // Settings override or PATH fallback may still be an older CLI (down to
+  // MIN_CLI_VERSION) that sends it and fails on method-not-found.
   const now = options.now ?? Date.now;
-  registerTypedCodexHostRequest(client, "currentTime/read", () => ({
+  client.onRequest("currentTime/read", async () => ({
     currentTimeAt: Math.floor(now() / 1_000),
   }));
   registerTypedCodexHostRequest(client, "item/tool/call", async (params) => {
@@ -308,6 +309,7 @@ export interface CodexApprovalRequest {
   /** Stable id Zeros mints; survives across method-specific decision
    *  shapes (used as the lookup key in respondToPermission). */
   permissionId: string;
+  nativeRequestId?: string;
   /** Server method name — tells the adapter which response shape to send. */
   method: CodexApprovalMethod;
   params: Record<string, unknown>;
@@ -377,6 +379,8 @@ export interface CodexAppServerBootOptions {
   refreshChatgptAuthTokens?: CodexHostRequestOptions["refreshChatgptAuthTokens"];
   /** Presence opts into upstream attestation during initialize. */
   generateAttestation?: CodexHostRequestOptions["generateAttestation"];
+  /** Provider settings and device prompts must stay out of diagnostic wire logs. */
+  privateSettings?: boolean;
   /** Called with each line the server writes to stderr. */
   onStderr?: (line: string) => void;
   /** Called when the server exits (gracefully or otherwise). */
@@ -665,7 +669,7 @@ export async function bootCodexAppServerRuntime(
   // (and image metadata), so unconditional console.log would violate
   // the prompts-stay-out-of-production-logs rule. Set DEBUG_CODEX_RPC=1
   // to enable; even then we redact `params.input` before printing.
-  const rpcTraceEnabled = process.env.DEBUG_CODEX_RPC === "1";
+  const rpcTraceEnabled = !opts.privateSettings && process.env.DEBUG_CODEX_RPC === "1";
   // Turn inactivity listeners are registered by runTurn() after the
   // `turn/start` ack. Any inbound JSON-RPC frame from this per-session
   // app-server counts as activity: streamed output, progress, warnings,
@@ -731,7 +735,7 @@ export async function bootCodexAppServerRuntime(
     throw wrapBootError(
       "initialize",
       err,
-      (proc as unknown as { _stderrTail?: string })._stderrTail,
+      opts.privateSettings ? undefined : (proc as unknown as { _stderrTail?: string })._stderrTail,
     );
   }
 
@@ -821,7 +825,7 @@ export async function bootCodexAppServerRuntime(
         // so the inactivity watchdog cannot beat the auto-cancel timer.
         touchActiveTurnActivity();
         opts.onApprovalRequest({
-          permissionId,
+          permissionId, nativeRequestId: rpcRequestId,
           method,
           params: (params ?? {}) as Record<string, unknown>,
         });

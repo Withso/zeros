@@ -6,7 +6,8 @@ import { useTurnSequence } from "../use-turn-sequence";
 import { useTurnDisclosure } from "../turn-disclosures";
 import { MessageView } from "./message-view";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
-import type { Renderer } from "./types";
+import type { RendererContext } from "./types";
+import { Button } from "@/renderer/shared/ui/primitives/button";
 import { agentReportText, matchSubagent } from "./subagent";
 import { EventStripe } from "./event-stripe";
 import { renderDetail } from "./event-row-renderer";
@@ -28,8 +29,12 @@ import { LIST_ROW_IN_GROUP, ListRow, ListRowGroup } from "@/renderer/shared/ui/p
 
 const NO_CHILDREN: AgentMessage[] = [];
 
-export const SubagentCard: Renderer<AgentToolMessage> = memo(
-  function SubagentCard({ message: tool, ctx }) {
+export const SubagentCard = memo(
+  function SubagentCard({ message: tool, ctx, inTab = false }: {
+    message: AgentToolMessage;
+    ctx: RendererContext;
+    inTab?: boolean;
+  }) {
     const links = useLocalLinks();
     const input = toolRecord(tool.rawInput);
     const output = toolRecord(tool.rawOutput);
@@ -158,16 +163,25 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
           </span>}
         </ListRow>
     );
+    const headerWithLinks = linkedHeader ? (
+      <ListRowGroup className="group/subagent-row flex-wrap" onToggle={toggleOpen}>
+        {header}
+        {headerLinks.map((href) => <LocalLinkPill key={href} href={href} />)}
+        <span data-tool-preview="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
+      </ListRowGroup>
+    ) : header;
+    const binding = tool.childSessionId;
     return (
       <div className="flex min-w-0 flex-col" data-agent-group="">
-        {linkedHeader ? (
-          <ListRowGroup className="group/subagent-row flex-wrap" onToggle={toggleOpen}>
-            {header}
-            {headerLinks.map((href) => <LocalLinkPill key={href} href={href} />)}
-            <span data-tool-preview="" className={cn("truncate text-xs", TOOL_DESCRIPTION_FIT, failed ? "text-red-text" : "text-fg2")}>{headerText}</span>
-          </ListRowGroup>
-        ) : header}
-        {open && (
+        {!inTab && (binding && tool.toolKind === "subagent" && ctx.openChild ? (
+          <div className="flex min-w-0 items-center gap-1">
+            <div className="min-w-0 flex-1">{headerWithLinks}</div>
+            <Button type="button" variant="ghost" onClick={() => ctx.openChild?.(tool.toolCallId, binding)}>
+              Open child
+            </Button>
+          </div>
+        ) : headerWithLinks)}
+        {(open || inTab) && (
           <div
             id={bodyId}
             data-agent-children=""

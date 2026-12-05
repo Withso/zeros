@@ -1,7 +1,7 @@
 {
   "$schema": "./models-v1.schema.json",
-  "version": 14,
-  "updatedAt": "2026-10-29",
+  "version": 15,
+  "updatedAt": "2026-12-03",
   "notes": "Curated model-picker source of truth. See catalogs/README.md for capability precedence, compatibility contracts, runtime context handling, verification, and update requirements.",
   "families": {
     "claude": [
@@ -71,6 +71,20 @@
     ],
     "codex": [
       {
+        "value": "gpt-6.2-sol",
+        "label": "GPT-6.2 Sol",
+        "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
+        "supportsFast": true,
+        "minCliVersion": "0.166.0"
+      },
+      {
+        "value": "gpt-6.2-astra",
+        "label": "GPT-6.2 Astra",
+        "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
+        "supportsFast": true,
+        "minCliVersion": "0.166.0"
+      },
+      {
         "value": "gpt-6-astra",
         "label": "GPT-6 Astra",
         "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
@@ -103,28 +117,20 @@
         "supportsFast": true
       },
       {
-        "value": "gpt-5.6-sol",
-        "label": "GPT-5.6 Sol",
-        "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
-        "supportsFast": true
-      },
-      {
-        "value": "gpt-5.6-terra",
-        "label": "GPT-5.6 Terra",
-        "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
-        "supportsFast": true
-      },
-      {
-        "value": "gpt-5.6-luna",
-        "label": "GPT-5.6 Luna",
+        "value": "gpt-daybreak-blue-latest",
+        "label": "Daybreak Blue",
         "effortLevels": ["low", "medium", "high", "xhigh"],
-        "supportsFast": true
+        "supportsFast": false,
+        "liveRequired": true,
+        "badge": "Defensive"
       },
       {
-        "value": "gpt-5.5",
-        "label": "GPT-5.5",
+        "value": "gpt-daybreak-red-latest",
+        "label": "Daybreak Red",
         "effortLevels": ["low", "medium", "high", "xhigh"],
-        "supportsFast": true
+        "supportsFast": false,
+        "liveRequired": true,
+        "badge": "Red team"
       }
     ],
     "cursor": [

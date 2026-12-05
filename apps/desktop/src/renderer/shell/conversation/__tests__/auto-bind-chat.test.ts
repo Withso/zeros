@@ -44,9 +44,9 @@ describe("cold chat default binding", () => {
   });
 
   it("keeps an explicit provider and model during a cold or empty registry", () => {
-    setFavoriteModel("codex", "gpt-5.6-sol");
+    setFavoriteModel("codex", "gpt-6.2-sol");
     for (const agents of [null, []]) {
-      expect(resolveAutoBindChatSettings(agents)).toMatchObject({ agentId: "codex", model: "gpt-5.6-sol" });
+      expect(resolveAutoBindChatSettings(agents)).toMatchObject({ agentId: "codex", model: "gpt-6.2-sol" });
       expect(resolveAutoBindChatSettings(agents, "cursor")).toMatchObject({ agentId: "cursor", model: "grok-4.7" });
     }
   });
@@ -119,8 +119,8 @@ describe("cold chat default binding", () => {
 
   it("keeps a resumed chat's own model", () => {
     expect(resolveAutoBindChatSettings([agent("codex")], null, undefined, {
-      agentName: "Codex", sessionId: "existing-session", model: "gpt-5.6-sol",
-    })).toMatchObject({ model: "gpt-5.6-sol", sessionId: "existing-session" });
+      agentName: "Codex", sessionId: "existing-session", model: "gpt-6.2-sol",
+    })).toMatchObject({ model: "gpt-6.2-sol", sessionId: "existing-session" });
   });
 
   it("restores the selected default model's remembered configuration", () => {
@@ -188,11 +188,11 @@ describe("cold chat default binding", () => {
     expect(
       resolveAutoBindChatSettings([agent("codex")], null, undefined, {
         agentName: "Codex",
-        model: "gpt-5.6-luna",
+        model: "gpt-6-luna",
         effort: "ultracode",
         fast: true,
       }),
-    ).toMatchObject({ model: "gpt-5.6-luna", effort: "high", fast: true });
+    ).toMatchObject({ model: "gpt-6-luna", effort: "high", fast: true });
     // Sonnet 5 has no Fast mode — the stored flag cannot claim otherwise.
     expect(
       resolveAutoBindChatSettings([agent("claude")], null, undefined, {
@@ -211,7 +211,7 @@ describe("cold chat default binding", () => {
     expect(
       resolveAutoBindChatSettings([agent("claude")], null, undefined, {
         agentName: "Claude",
-        model: "gpt-5.6-sol",
+        model: "gpt-6.2-sol",
         effort: "max",
       }),
     ).toMatchObject({ model: "claude-opus-5-5[1m]" });

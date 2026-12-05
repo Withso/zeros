@@ -2,6 +2,7 @@
 // standalone with Zod 3; contract-parity tests keep the wire schemas aligned.
 import { z } from "zod";
 import { CloudRecoveryHintSchema } from "./recovery-quiesce-contract.js";
+import { CloudV2AgentSchema } from "./agent-providers.js";
 
 export const CLOUD_V2_MAX_PROMPT_BYTES = 8 * 1024 * 1024;
 export const CLOUD_V2_PROMPT_POLL_MS = 25_000;
@@ -32,7 +33,7 @@ const attachment = z.object({ name: z.string().max(1024), mimeType: z.string().m
 const attachmentGroup = z.object({ id: z.string().min(1).max(160), name: z.string().min(1).max(512) }).strict().optional();
 export const CloudV2PromptSchema = z.object({
   chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema,
-  agentId: z.enum(["codex", "claude", "cursor"]), model: z.string().max(256).optional(), effort: z.string().max(64).optional(),
+  agentId: CloudV2AgentSchema, model: z.string().max(256).optional(), effort: z.string().max(64).optional(),
   mode: z.enum(["prompt", "steer"]).optional(),
   permissionMode: z.enum(["plan", "bypass"]).optional(),
   planReview: z.object({ id: z.string().uuid(), decision: z.enum(["approve", "reject"]) }).strict().optional(),

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import pg from "pg";
 
+import { resetMigratedTestDatabase } from "./test-database.js";
 import { workosTestEnv } from "./test-workos-env.js";
 
 const PACKAGE_ROOT = path.resolve(
@@ -69,8 +70,13 @@ databaseDescribe("compiled production migration entrypoint", () => {
     pool = new pg.Pool({ connectionString: databaseUrl, max: 2 });
   });
   afterAll(async () => {
-    await pool.end();
-  });
+    try {
+      await resetMigratedTestDatabase(pool);
+      await expect(resetMigratedTestDatabase(pool)).resolves.toBe("restored");
+    } finally {
+      await pool.end();
+    }
+  }, 30_000);
   beforeEach(async () => {
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
     await pool.query(`

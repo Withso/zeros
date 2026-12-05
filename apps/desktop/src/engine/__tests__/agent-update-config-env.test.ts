@@ -18,6 +18,19 @@ describe("remote agent spawn env authority clamp", () => {
   const scrub = (ZerosEngine.prototype as unknown as RelayScrubber)
     .scrubRemoteAgentSpawnEnv;
 
+  it("drops OpenCode startup selectors from remote spawn and live config", () => {
+    const receiver = { pty: { isWithinAllowed: () => false } };
+    const config = {
+      OPENCODE_CONFIG_CONTENT: "fixture-inline-config",
+      OPENCODE_CONFIG: "fixture-file",
+      OPENCODE_CONFIG_DIR: "fixture-dir",
+      OPENAI_MODEL: "gpt-5.6-sol",
+    };
+    const expected = { OPENAI_MODEL: "gpt-5.6-sol" };
+    expect(scrub.call(receiver, config)).toEqual(expected);
+    expect((ZerosEngine.prototype as unknown as RelayScrubber).scrubRelayUpdateConfigEnv.call(receiver, config)).toEqual(expected);
+  });
+
   it("carries validated Claude preferences through remote spawn and live config without widening authority", () => {
     const receiver = { pty: { isWithinAllowed: () => false } };
     const env = { ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1", NODE_OPTIONS: "untrusted" };
@@ -54,6 +67,7 @@ describe("remote agent spawn env authority clamp", () => {
         ANTHROPIC_MODEL: "claude-opus-4-8",
         ZEROS_THINKING_EFFORT: "max",
         ZEROS_FAST_MODE: "1",
+        ZEROS_SPEED: "ultrafast",
         ZEROS_PERMISSION_MODE: "auto",
         ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES: "60",
         CLAUDE_FALLBACK_MODEL: "claude-sonnet-4-6",
@@ -71,6 +85,7 @@ describe("remote agent spawn env authority clamp", () => {
       ANTHROPIC_MODEL: "claude-opus-4-8",
       ZEROS_THINKING_EFFORT: "max",
       ZEROS_FAST_MODE: "1",
+      ZEROS_SPEED: "ultrafast",
       ZEROS_PERMISSION_MODE: "auto",
       ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES: "60",
       CLAUDE_FALLBACK_MODEL: "claude-sonnet-4-6",
@@ -198,6 +213,7 @@ describe("remote agent config env allowlist", () => {
         CURSOR_MODEL: "composer-2.5",
         ZEROS_THINKING_EFFORT: "max",
         ZEROS_FAST_MODE: "1",
+        ZEROS_SPEED: "ultrafast",
         CLAUDE_FALLBACK_MODEL: "claude-sonnet-4-6",
         CLAUDE_MAX_BUDGET_USD: "10",
         ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES: "120",
@@ -213,6 +229,7 @@ describe("remote agent config env allowlist", () => {
       CURSOR_MODEL: "composer-2.5",
       ZEROS_THINKING_EFFORT: "max",
       ZEROS_FAST_MODE: "1",
+      ZEROS_SPEED: "ultrafast",
       ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES: "120",
       ZEROS_ADDITIONAL_DIRS: '["/managed/repo"]',
     });

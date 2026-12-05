@@ -83,6 +83,20 @@ async function setup() {
 }
 
 describe("Codex active-turn settings", () => {
+  it.each([
+    [[{ id: "priority" }, { id: "express", name: "Ultrafast" }], "express"],
+    [[{ id: "priority" }], "priority"], [[], "default"],
+  ] as const)("selects the advertised wire tier for Ultrafast (%j)", async (serviceTiers, expected) => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "gpt-6.1-sol", serviceTiers }] }
+      : method === "config/read" ? { config: {} } : {});
+    const f = await setup();
+    await f.update({ ...env(), ZEROS_FAST_MODE: "1", ZEROS_SPEED: "ultrafast" });
+    const turn = await f.start();
+    expect(native.runTurn.mock.calls.at(-1)?.[0]).toHaveProperty("serviceTierForTurn", expected);
+    await turn.finish();
+  });
+
   it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
     native.request.mockImplementation(async (method: string) => {
       if (method === "model/list") throw new Error("Fixture catalog unavailable");

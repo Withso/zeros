@@ -117,3 +117,23 @@ describe("Add child session", () => {
     expect(add).toHaveBeenCalledTimes(1);
   });
 });
+
+it("delivers the parent handoff before plan.md and only then sends to the linked child", async () => {
+  const d = deps();
+  const send = vi.fn();
+  const child = addChildSession(parent, { ...d, approvedPlan: { text: "Plan text", send } })!;
+  expect(send).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledWith(child.id));
+  expect(vi.mocked(d.deliver).mock.calls.map(call => call[1].text)).toEqual(["# handoff\n", "Plan text"]);
+  expect(vi.mocked(d.deliver).mock.calls[1]).toEqual([child.id, expect.objectContaining({ name: "plan.md" })]);
+});
+
+it("does not send a plan after the parent handoff fails or into a cloud child", async () => {
+  const send = vi.fn();
+  const d = deps({ loadTranscript: vi.fn().mockRejectedValue(new Error("read failed")) });
+  const args = { ...d, approvedPlan: { text: "Plan text", send } };
+  addChildSession(parent, args);
+  await vi.waitFor(() => expect(d.onError).toHaveBeenCalled());
+  expect(addChildSession({ ...parent, folder: "cloud://org/ws" }, args)).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});

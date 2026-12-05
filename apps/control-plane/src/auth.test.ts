@@ -13,8 +13,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { Hono } from "hono";
 import type pg from "pg";
+import { randomUUID } from "node:crypto";
+import { createApp } from "./app.js";
+import { RailwayWorkOSProvider } from "./workos-provider.js";
+import { workosTestEnv } from "./test-workos-env.js";
 import { createAuthMiddleware } from "./auth.js";
-import type { Config } from "./config.js";
+import { loadConfig, type Config } from "./config.js";
 
 const AUDIENCE = "https://api.zeros.build";
 const ISSUER = "https://identity.test/user_management/client_web";
@@ -96,36 +100,10 @@ beforeAll(async () => {
   const address = jwksServer.address();
   const port = typeof address === "object" && address ? address.port : 0;
 
-  config = {
-    databaseUrl: "postgres://unused",
-    auth: {
-      provider: "workos",
-      issuer: ISSUER,
-      jwksUrl: `http://127.0.0.1:${port}/jwks.json`,
-      audience: AUDIENCE,
-      webClientId: WEB_CLIENT_ID,
-      desktopClientId: DESKTOP_CLIENT_ID,
-    },
-    workos: null,
-    port: 0,
-    isProduction: false,
-    feedback: null,
-    github: {
-      appId: 123,
-      clientId: "Iv1.test",
-      clientSecret: "test-client-secret",
-      appSlug: "zeros-test",
-      oauthCallbackUrl: "http://127.0.0.1/github/callback",
-      webBaseUrl: "https://github.test",
-      apiBaseUrl: "https://api.github.test",
-      variantKey: "github.com",
-      desktopSchemes: [
-        "zeros",
-        "zeros-alpha",
-        "zeros-dev",
-      ],
-    },
-  };
+  config = loadConfig({
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "alpha",
+    AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: `http://127.0.0.1:${port}/jwks.json`, AUTH_IOS_CLIENT_ID: "client_phone",
+  });
 
   app = new Hono();
   app.use("/v1/*", createAuthMiddleware(config, poolStub));
@@ -156,15 +134,16 @@ it("authenticates a preview fixture through Internal before resolving its produc
     expect(init?.method ?? "GET").toBe("GET");
     expect(init?.redirect).toBe("error");
     expect(init?.body).toBeUndefined();
-    expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
-      authorization: `Bearer ${desktop}`,
-      "x-zeros-preview-id": previewWorkOS.id,
-      "x-zeros-preview-workos-proof": previewWorkOS.proof,
-    });
+    const headers = new Headers(init?.headers);
+    expect(headers.get("authorization") === `Bearer ${desktop}`).toBe(true);
+    expect(headers.get("x-zeros-preview-workos-proof") === previewWorkOS.proof).toBe(true);
+    expect(headers.get("x-zeros-preview-id")).toBe(previewWorkOS.id);
+    expect([...headers.keys()]).toEqual(["authorization", "x-zeros-preview-id", "x-zeros-preview-workos-proof"]);
     return ownership();
   });
   try {
     expect((await requestPreview(await sign(validClaims()))).status).toBe(403);
+    expect((await requestPreview(await sign({ ...validClaims(), client_id: "client_phone", [`${NS}email`]: "zd-test-101@zeros.build" }))).status).toBe(403);
     expect((await requestPreview("invalid-token")).status).toBe(401);
     expect(ownership).not.toHaveBeenCalled();
     ownership.mockResolvedValueOnce(new Response(null, { status: 403 }));
@@ -176,6 +155,80 @@ it("authenticates a preview fixture through Internal before resolving its produc
     expect(ownership).toHaveBeenCalledTimes(3);
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it("closes bearer admission, both phone routes and discovery on a Development WorkOS service with an iOS ID", async () => {
+  const warn = vi.fn();
+  const development = loadConfig({
+    ...workosTestEnv(), DATABASE_URL: "postgresql://fixture@localhost/unused", NODE_ENV: "test", RAILWAY_ENVIRONMENT_NAME: "development",
+    AUTH_AUDIENCE: AUDIENCE, AUTH_ISSUER: ISSUER, AUTH_JWKS_URL: config.auth.jwksUrl, AUTH_IOS_CLIENT_ID: "client_phone",
+    IOS_MINIMUM_VERSION: "2.0.0",
+  }, { warn, error: vi.fn() });
+  const server = createApp(development, poolStub, { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never);
+  const bearer = await sign({ ...validClaims(), client_id: "client_phone" });
+  const me = await server.request("/v1/me", { headers: { authorization: `Bearer ${bearer}`, "X-Zeros-Client": "ios/alpha/1.0.0" } });
+  const query = new URLSearchParams({ state: "zeros-ios-alpha." + "n".repeat(43), code_challenge: "c".repeat(43) });
+  const start = await server.request("/auth/ios/start?" + query);
+  const revoke = await server.request("/auth/ios-revoke", { method: "POST", headers: {
+    authorization: `Bearer ${bearer}`, "content-type": "application/json",
+  }, body: JSON.stringify({ scope: "current" }) });
+  const discovery = await server.request("/auth/desktop/dev-config");
+  expect([me.status, start.status, revoke.status, discovery.status]).toEqual([401, 404, 404, 404]);
+  expect(await me.json()).toEqual({ error: { code: "unauthorized", message: "Invalid access token contract [AUTH_CLIENT_ID_REJECTED]" } });
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(String(warn.mock.calls[0]![0])).toContain("AUTH_IOS_CLIENT_ID");
+  expect(String(warn.mock.calls[0]![0]).includes("client_phone")).toBe(false);
+});
+
+it("admits a verified iOS token through ordinary bearer middleware", async () => {
+  const result = await request(await sign({ ...validClaims(), client_id: "client_phone" }));
+  expect((await result.json()).error.message).toBe(REACHED_DB);
+});
+
+it("binds each native revoke route to its own signed client and keeps global revocation account-wide", async () => {
+  const provider = new RailwayWorkOSProvider(config.auth, config.workos!);
+  const ids = [randomUUID(), randomUUID(), randomUUID()];
+  const list = vi.spyOn(provider, "listSessions").mockResolvedValue({
+    data: ids.map(id => ({ id, status: "active" })), listMetadata: { after: null },
+  });
+  const revoke = vi.spyOn(provider, "revokeSession").mockResolvedValue();
+  const server = createApp(config, poolStub,
+    { from: null, token: null, apiUrl: "", inviteLinkBase: "" } as never, { workosProvider: provider });
+  const bearers = await Promise.all([WEB_CLIENT_ID, DESKTOP_CLIENT_ID, "client_phone"].map((client_id, i) =>
+    sign({ ...validClaims(), client_id, sid: ids[i] })));
+  const logout = (kind: string, token: string, scope: string) => server.request(`/auth/${kind}-revoke`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ scope }),
+  });
+  for (const [kind, i] of [["ios", 0], ["ios", 1], ["desktop", 2]] as const) {
+    const denied = await logout(kind, bearers[i]!, "all");
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: "unauthorized" });
+  }
+  expect(list.mock.calls.length + revoke.mock.calls.length).toBe(0);
+  const currentId = randomUUID();
+  const currentBearer = await sign({ ...validClaims(), client_id: "client_phone", sid: currentId });
+  const current = await logout("ios", currentBearer, "current");
+  expect(current.status).toBe(200);
+  expect(await current.json()).toEqual({ revoked: 1 });
+  expect(revoke.mock.calls.length === 1 && revoke.mock.calls[0]![0] === currentId).toBe(true);
+  revoke.mockClear();
+  const all = await logout("ios", bearers[2]!, "all");
+  expect(all.status).toBe(200);
+  expect(await all.json()).toEqual({ revoked: 3 });
+  expect(revoke.mock.calls.length).toBe(ids.length);
+  expect(ids.every(id => revoke.mock.calls.some(([revoked]) => revoked === id))).toBe(true);
+  const invalid = await logout("ios", bearers[2]!, "others");
+  expect([invalid.status, (await invalid.json()).error]).toEqual([400, "bad_request"]);
+  list.mockResolvedValueOnce({ data: [], listMetadata: { after: null } });
+  const inactive = await logout("ios", bearers[2]!, "all");
+  expect([inactive.status, (await inactive.json()).error]).toEqual([401, "unauthorized"]);
+  revoke.mockRejectedValueOnce(new Error("offline"));
+  const unavailable = await logout("ios", bearers[2]!, "current");
+  expect([unavailable.status, (await unavailable.json()).error]).toEqual([503, "unavailable"]);
+  for (const response of [all, current, invalid, inactive, unavailable]) {
+    expect(response.headers.get("cache-control")).toBe("no-store");
   }
 });
 

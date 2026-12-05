@@ -28,6 +28,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   if (spec.afterAck) ack();
   pending.set("native-request", result => {
     if (spec.ackOnResponse) ack();
+    notify("item/started", { threadId: "thread", turnId: current, item: { type: "agentMessage", id: "answer", text: "" } });
     notify("item/agentMessage/delta", { threadId: "thread", turnId: current, itemId: "answer", delta: JSON.stringify(result) });
     complete(current);
   });

@@ -1,3 +1,4 @@
+import { chatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 // Synchronous chat boot cache
 // ──────────────────────────────────────────────────────────
@@ -89,7 +90,8 @@ export function sanitizeCachedChat(value: unknown): ChatThread | null {
         ? raw.model
         : null,
     effort,
-    fast: raw.fast === true,
+    fast: chatSpeed(raw.speed, raw.fast === true) !== "off",
+    ...(raw.speed === "ultrafast" ? { speed: raw.speed } : {}),
     additionalDirectories: sanitizeChatDirectories(raw.additionalDirectories),
     permissionMode: normalizeChatPermissionMode(raw.permissionMode),
     composerMode: raw.composerMode === "design" ? "design" : "code",

@@ -21,6 +21,7 @@ import { getSettingMigrated, setSetting } from "../../platform/settings";
 import { getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { registerAccessAccountScope } from "../../platform/team-sharing-registry";
 import { loadOrganizationPresentation, persistOrganizationPresentation } from "./organization-presentation-cache";
+import { pruneOpenCodeModelSelections } from "../agent/opencode-model-selection-storage";
 import { pruneScopedSettingsSelections } from "../settings/settings-scope";
 import { pruneSidebarOwnerPreferences } from "../../state/sidebar-list-preferences";
 import { pruneOrganizationDestinations } from "../../state/organization-destination-cache";
@@ -55,6 +56,7 @@ import {
   PERSONAL_ORGANIZATION_ID,
   type OrganizationList,
 } from "./personal-organization";
+import { setCurrentSidebarResourceSummaryHint } from "../../shell/sidebar-resource-summary-eligibility";
 
 export type TeamStoreStatus = "idle" | "loading" | "ready" | "error";
 
@@ -219,6 +221,7 @@ export function acceptOrganizationSnapshot(
   if (personal) {
     const organizationIds = organizations.filter(org => !org.isPersonal).map(org => org.id);
     pruneScopedSettingsSelections(me.user.id, organizationIds);
+    pruneOpenCodeModelSelections(me.user.id, organizationIds);
     pruneSidebarOwnerPreferences(me.user.id, organizationIds);
     pruneOrganizationDestinations((_, id) => id !== PERSONAL_ORGANIZATION_ID && !organizationIds.includes(id));
     pruneCreateComposerOwners(CONTROL_PLANE_URL, me.user.id, organizationIds);
@@ -249,6 +252,9 @@ export function acceptOrganizationSnapshot(
     recordOrganizationHierarchySeen(me.user.id);
   }
   setSetting(HAS_TEAMS_KEY, organizations.length > 0);
+  setCurrentSidebarResourceSummaryHint(
+    me.user.staffRole === "developer" || me.user.staffRole === "platform_owner",
+  );
   presentationOwner = getAccountPresentationOwner();
   emit({ me, presentation: null, status: "ready", error: null });
   persistPresentation();

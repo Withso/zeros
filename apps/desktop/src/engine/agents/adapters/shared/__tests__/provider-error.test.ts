@@ -3,6 +3,19 @@ import { normalizeProviderError, providerErrorFailure } from "../provider-error"
 
 describe("normalizeProviderError", () => {
   it.each([
+    "apiKeySpendLimitExceeded",
+    "projectSpendLimitExceeded",
+    "organizationSpendLimitExceeded",
+    "bioPolicy",
+    "inferenceHookDenied",
+  ])("keeps the Codex 0.172 terminal %s ahead of HTTP 429 rate-limit recovery", (code) => {
+    const message = "Request blocked by account policy.";
+    expect(normalizeProviderError("codex", { message, codexErrorInfo: code, httpStatusCode: 429 })).toEqual({
+      category: "protocol-error", code, message, status: 429,
+    });
+  });
+
+  it.each([
     { data: { type: "modelProviderMismatch", modelProvider: "old-provider", currentModelProvider: "openai" },
       message: "This chat uses old-provider, but your current provider is openai. Switch to old-provider to continue." },
     { data: { type: "modelProviderNotConfigured", modelProvider: "unavailable" },

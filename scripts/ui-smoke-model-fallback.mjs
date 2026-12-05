@@ -37,11 +37,11 @@ export async function runModelFallbackSmoke({ page, check }) {
     .click();
   await expect(
     fixture.getByText(
-      "Model fallback to Sol 5.6 because of a cybersecurity-related safety check",
+      "Model fallback to Sol 6.2 because of a cybersecurity-related safety check",
       { exact: true },
     ),
   ).toBeVisible();
-  await expect(selected).toContainText("GPT-5.6 Sol");
+  await expect(selected).toContainText("GPT-6.2 Sol");
   await fixture.getByRole("button", { name: /^Model:/ }).click();
   await expect(page.locator("[cmdk-root]")).toBeVisible();
   await page.keyboard.press("Escape");

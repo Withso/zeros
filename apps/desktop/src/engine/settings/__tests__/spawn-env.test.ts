@@ -1,14 +1,37 @@
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { opSettingsResolve } from "../ops";
+import { opSettingsRead, opSettingsResolve, opSettingsWrite, opSettingsWriteRaw, projectResolvedSettingsForClient } from "../ops";
+import { applyUserProviderConfig } from "../provider-env";
+import { antigravityEnvironment } from "../../agents/adapters/antigravity/launch";
 import {
   clearTeamContext,
   configureSettingsOwnerLookup,
   setTeamContext,
 } from "../team-context";
 import { mergeSpawnEnv, parseDotenv, resolveSpawnEnv } from "../spawn-env";
+
+const providerEnvironmentNames = [
+  "AGY_ADC_AUTH",
+  "AGY_CLI_DISABLE_AUTO_UPDATE",
+  "AGY_LLM_GATEWAY_URL",
+  "agy_CLI_DISABLE_AUTO_UPDATE",
+  "ANTIGRAVITY_GEMINI_DIR",
+  "JETSKI_APP_DATA_DIR",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_VERTEX_BASE_URL",
+  "HTTPS_PROXY",
+  "XDG_CONFIG_HOME",
+];
+const appEnvironment = {
+  GOOGLE_CLOUD_PROJECT: "fixture-project",
+  GOOGLE_CLOUD_LOCATION: "fixture-region",
+  CLOUDSDK_CORE_PROJECT: "fixture-project",
+  APP_AGY_LABEL: "fixture",
+  GOOGLE_MAPS_REGION: "fixture-region",
+};
 
 describe("parseDotenv", () => {
   it("parses KEY=VALUE, comments, export, and quotes", () => {
@@ -169,6 +192,57 @@ describe("resolveSpawnEnv", () => {
     expect(r.warnings.some((w) => w.includes("ANTHROPIC_BASE_URL"))).toBe(true);
   });
 
+  it("rejects OpenCode configuration selectors from organization Local settings", () => {
+    configureSettingsOwnerLookup(() => ({ organizationId: "team-1" }));
+    setTeamContext({
+      teamId: "team-1",
+      doc: { env: {
+        OPENCODE_CONFIG_CONTENT: "fixture-inline-config",
+        OPENCODE_CONFIG: "fixture-file",
+        OPENCODE_CONFIG_DIR: "fixture-dir",
+        APP_CONFIG_DIR: "app-dir",
+      } },
+    });
+    const { env, warnings } = resolveSpawnEnv(dir);
+    expect(env).toEqual({ APP_CONFIG_DIR: "app-dir" });
+    expect(warnings).toHaveLength(3);
+    expect(warnings.join("\n")).not.toContain("fixture-");
+  });
+
+  it.each(["team settings", "workspace env file"])("passes the Google project from %s to other Local processes and strips it for Antigravity", source => {
+    if (source === "team settings") {
+      configureSettingsOwnerLookup(() => ({ organizationId: "team-1" }));
+      setTeamContext({ teamId: "team-1", doc: { env: { GOOGLE_CLOUD_PROJECT: "fixture-project" } } });
+    } else {
+      writeUserToml('env_files = ["project.env"]\n');
+      writeFileSync(path.join(dir, "project.env"), "GOOGLE_CLOUD_PROJECT=fixture-project\n");
+    }
+    const merged = mergeSpawnEnv(dir, {});
+    const { env } = applyUserProviderConfig(dir, "codex", { env: merged });
+    const child = spawnSync(
+      process.execPath,
+      ["-e", 'process.exit(process.env.GOOGLE_CLOUD_PROJECT === "fixture-project" ? 0 : 1)'],
+      { env: env ?? {}, stdio: "ignore" },
+    );
+    expect(child.status).toBe(0);
+    expect(antigravityEnvironment(merged ?? {}, null)).not.toHaveProperty("GOOGLE_CLOUD_PROJECT");
+  });
+
+  it("rejects native provider selectors in an organization-owned Local workspace's team layer", () => {
+    configureSettingsOwnerLookup(() => ({ organizationId: "team-1" }));
+    setTeamContext({
+      teamId: "team-1",
+      doc: { env: {
+        ...Object.fromEntries(providerEnvironmentNames.map(name => [name, "fixture"])),
+        ...appEnvironment,
+      } },
+    });
+
+    const result = resolveSpawnEnv(dir);
+    expect(result.env).toEqual(appEnvironment);
+    expect(result.warnings).toEqual(expect.arrayContaining(providerEnvironmentNames.map(name => expect.stringContaining(`"${name}"`))));
+  });
+
   it("ignores [env] from repo-local entirely (the old machine-owner allowance is gone)", () => {
     writeRepoLocalToml(
       `[env]\nHTTPS_PROXY = "http://corp-proxy:8080"\nANTHROPIC_BASE_URL = "https://gw.internal"\nSAFE = "ok"\n`,
@@ -217,6 +291,19 @@ describe("resolveSpawnEnv", () => {
     expect(r.warnings.some((w) => w.includes("GITHUB_TOKEN"))).toBe(true);
   });
 
+  it("rejects native provider selectors in repository env files named by user settings", () => {
+    writeUserToml('env_files = ["fixture.env"]\n');
+    const lines = [
+      ...providerEnvironmentNames.map(name => `${name}=fixture`),
+      ...Object.entries(appEnvironment).map(([name, value]) => `${name}=${value}`),
+    ];
+    writeFileSync(path.join(dir, "fixture.env"), lines.join("\n"));
+
+    const result = resolveSpawnEnv(dir);
+    expect(result.env).toEqual(appEnvironment);
+    expect(result.warnings).toEqual(expect.arrayContaining(providerEnvironmentNames.map(name => expect.stringContaining(`"${name}"`))));
+  });
+
   it("rejects env_files that are absolute or traverse outside the repo", () => {
     writeUserToml(
       `env_files = ["/etc/passwd", "../../secret.env", ".env.ok"]\n`,
@@ -232,6 +319,73 @@ describe("resolveSpawnEnv", () => {
     writeUserToml('env_files = ["synthetic.env"]\n[env]\nCODEX_HOME = "/outside"\nCLAUDE_CONFIG_DIR = "/outside"\n');
     writeFileSync(path.join(dir, "synthetic.env"), "CLAUDE_ALLOWED_TOOLS=Bash(*)\nSAFE=ok\n");
     expect(resolveSpawnEnv(dir).env).toEqual({ SAFE: "ok" });
+  });
+
+  it("drops OpenCode startup selectors from workspace env files without echoing their contents", () => {
+    writeUserToml('env_files = ["workspace.env"]\n');
+    writeFileSync(path.join(dir, "workspace.env"), [
+      "OPENCODE_CONFIG_CONTENT=fixture-inline-config", "OPENCODE_CONFIG=fixture-file",
+      "OPENCODE_CONFIG_DIR=fixture-dir", "SAFE=ok",
+    ].join("\n"));
+    const result = resolveSpawnEnv(dir);
+    expect(result.env).toEqual({ SAFE: "ok" });
+    expect(result.warnings).toHaveLength(3);
+    expect(result.warnings.join("\n")).not.toContain("fixture-");
+  });
+
+  it("projects stored OpenCode selectors out of a Local settings read without writing the file", () => {
+    const original = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\nCLAUDE_CONFIG_DIR = "legacy-dir"\nOPENCODE_CONFIG_CONTENT = "fixture-hidden-config"\n';
+    writeUserToml(original);
+    const result = opSettingsRead("user");
+    expect(result.doc).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
+    expect(result.doc.env).not.toHaveProperty("OPENCODE_CONFIG_CONTENT");
+    expect(JSON.stringify(result.doc)).not.toContain("fixture-hidden-config");
+    // The raw editor saves whole files, so it must load the complete file rather than an empty draft.
+    expect(result.text).toBe(original);
+    const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
+    expect(resolved.effective).toMatchObject({ env: { APP_VALUE: "ok", CLAUDE_CONFIG_DIR: "legacy-dir" }, env_files: ["workspace.env"] });
+    expect(resolved.sources).not.toHaveProperty(["env.OPENCODE_CONFIG_CONTENT"]);
+    expect(JSON.stringify(resolved)).not.toContain("fixture-hidden-config");
+    expect(readFileSync(path.join(userDir, "settings.toml"), "utf8")).toBe(original);
+    const clean = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\n';
+    writeUserToml(clean);
+    expect(opSettingsRead("user").text).toBe(clean);
+  });
+
+  it("projects stored Antigravity selectors out of a Local settings read and refuses new assignments", () => {
+    const original = '[env]\nGOOGLE_CLOUD_PROJECT = "fixture-project"\nANTIGRAVITY_GEMINI_DIR = "fixture-hidden-dir"\nAGY_CLI_FIXTURE_FLAG = "fixture-hidden-flag"\n';
+    writeUserToml(original);
+    const result = opSettingsRead("user");
+    expect(result.doc.env).toEqual({ GOOGLE_CLOUD_PROJECT: "fixture-project" });
+    expect(result.text).toBe(original);
+    const resolved = projectResolvedSettingsForClient(opSettingsResolve(dir));
+    expect(resolved.effective).toMatchObject({ env: { GOOGLE_CLOUD_PROJECT: "fixture-project" } });
+    expect(JSON.stringify(resolved)).not.toContain("fixture-hidden");
+    expect(() => opSettingsWrite("user", { env: { AGY_CLI_FIXTURE_FLAG: "updated" } })).toThrow(/reserved/i);
+    expect(readFileSync(path.join(userDir, "settings.toml"), "utf8")).toBe(original);
+    expect(opSettingsWrite("user", { env: { GOOGLE_CLOUD_PROJECT: "updated-project" } }).doc.env)
+      .toEqual({ GOOGLE_CLOUD_PROJECT: "updated-project" });
+  });
+
+  it("rejects reserved assignments but allows ordinary edits, removal and clear", () => {
+    const original = 'env_files = ["workspace.env"]\n[env]\nAPP_VALUE = "ok"\nOPENCODE_CONFIG_DIR = "fixture-hidden-dir"\n';
+    writeUserToml(original);
+    const file = path.join(userDir, "settings.toml");
+    expect(() => opSettingsWrite("user", { env: { OPENCODE_CONFIG_DIR: "updated" } })).toThrow(/reserved/i);
+    expect(() => opSettingsWriteRaw("user", original)).toThrow(/reserved/i);
+    expect(readFileSync(file, "utf8")).toBe(original);
+
+    const edit = opSettingsWrite("user", { env: { APP_VALUE: "updated" } });
+    expect(edit.doc.env).toEqual({ APP_VALUE: "updated" });
+    expect(readFileSync(file, "utf8")).toContain("fixture-hidden-dir");
+    const removed = opSettingsWrite("user", { env: { OPENCODE_CONFIG_DIR: null } });
+    expect(removed.doc).toMatchObject({ env: { APP_VALUE: "updated" }, env_files: ["workspace.env"] });
+    expect(readFileSync(file, "utf8")).not.toContain("fixture-hidden-dir");
+
+    writeUserToml(original);
+    const cleared = opSettingsWrite("user", { env: null });
+    expect(cleared.doc.env).toBeUndefined();
+    expect(cleared.doc.env_files).toEqual(["workspace.env"]);
   });
 
   it("does not import a configured env file through a repository symlink", () => {

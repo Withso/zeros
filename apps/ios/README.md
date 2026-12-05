@@ -1,11 +1,50 @@
 # Zeros for iOS
 
 The iOS team owns this native SwiftUI app, its ZerosCore Swift package, versions,
-signing and distribution. Both channels open the same offline fixture account.
-Switch organizations, open a workspace and session, or inspect its status. New
-Workspace and the transcript are destinations only; there is no sign-in,
-network transport or mutation. ZerosCore models the cloud API; the app target
-owns shared observable stores and a separate navigation path for each window.
+signing and distribution. The offline workspace graph is available in Debug
+with the launch argument `-fixture-account`, and in previews and UI tests.
+Home sorts loaded workspaces by recent activity (or creation) without changing
+the server’s cursor. Personal filters its single mixed 200-row snapshot locally.
+New Workspace supports an editable draft and searchable repository selection;
+sending is not enabled. ZerosCore models the
+cloud API; the app owns shared observable stores and a navigation path per window.
+
+To try the transcript, install the unzipped **Debug Alpha Simulator** app with
+your iPhone simulator booted:
+
+~~~sh
+xcrun simctl install booted Zeros.app
+xcrun simctl launch booted build.zeros.ios.alpha -fixture-account
+~~~
+
+Open Example workspace → Planning session, expand the tools, then use the
+title to switch to Long session or Empty session. Copy is labeled “Copy loaded
+transcript” until all indexed rows are present. This is an offline read-only
+preview; it does not fetch live history, send prompts or edit sessions.
+Release builds do not enable the fixture account.
+
+### Native design foundations
+
+Launch a Debug build with `-design-gallery` for offline type, symbols, adaptive
+colors, activity leads, contextual glass controls and a 500-row stress list.
+The gallery bypasses account initialization; no Release route opens it.
+The gallery menu switches specimens. Both the Workspaces and Search controls
+and the compose action are interactive fixtures, not live mutations.
+
+Generate the native catalog with `python3 apps/ios/Tools/design-colors.py`
+from the repository root. Append `--check` to verify the assets and AA text
+pairs. Use green/red text for small diff counts, not the graphical diff accents.
+Geist Mono comes from the desktop’s pinned Fontsource package: the Latin
+variable font converted to TrueType, plus its light instance for branch labels.
+Both fonts ship with the SIL OFL notice. Provider names are text. To regenerate the original symbol masters, run
+`swift Tools/design-symbols.swift` from the iOS directory.
+
+The desktop puzzle model is the oracle for the Swift starting cells and timed
+moves. Regenerate the synthetic fixture from the root with
+`pnpm exec tsx scripts/__tests__/fixtures/ios-puzzle-vectors.ts`. Nothing in
+the app build imports the generator. Row owners supply a confirmed state and
+a visibility flag for retained tabs, and include the lead's state in the
+row's accessible label. Pull-request state never colors a workspace lead.
 
 The core tests use synthetic JSON fixtures built from the server schemas, not
 captures from Alpha or Production. The initial envelopes were exercised with
@@ -14,6 +53,91 @@ values, are hand-built. Check fixtures against the handler **and** its store
 serializer when a wire shape changes. Never use live account data or headers.
 Proposed catalog and favorites types are not endpoints.
 
+The fixture repository picker mirrors `GET /v1/cloud-v2/organizations/:org/computer/repositories`
+(`apps/control-plane/src/cloud/routes.ts:470–517`). A missing Computer, an empty
+list, and a project-backed row with no default branch are distinct. Project ID,
+level and ready-copy state stay with the selected row. Only local text attachments
+are offered; no upload, model catalog or create/send endpoint is invoked.
+
+A fixture link uses the installed bundle ID as its scheme:
+`<bundle-id>://workspace/<organization-uuid>/<workspace-uuid>`. Opening one
+requires organization membership and a scoped detail read, not a list match.
+A team-owned document or a 409 `team_ownership_required` shows a read-only
+destination; a separately authorized session list remains readable.
+
+### Native sign-in
+
+Native credentials and fixture workspaces never mix. With native sign-in enabled,
+the app uses the account confirmed by `GET /v1/me` to open live workspace,
+repository, session, prompt and transcript reads. Only Release-Alpha, the
+TestFlight archive configuration, sets `ZEROS_AUTH_CONDITION=ZEROS_NATIVE_SIGN_IN`.
+Production and both Debug configurations leave native sign-in off.
+The `ZerosWorkOSClientID` Info.plist key expands the per-channel **public**
+WorkOS application ID. Alpha has its own ID; Production is empty. An
+unconfigured build shows “Sign-in isn't available in this build”.
+
+The start URL is `https://app[-alpha].zeros.build/auth/ios`. Register the hosted
+`/auth/ios/callback` redirect in WorkOS, **not** the custom scheme. A
+non-ephemeral ASWebAuthenticationSession captures `zeros-ios-alpha` or
+`zeros-ios`; neither belongs in CFBundleURLTypes. State and the S256 verifier
+exist only in memory, are consumed once, and expire in ten minutes. Code
+exchange and refresh go directly to WorkOS. Decoded JWT claims are scheduling
+and consistency hints, not proof of access. The Zeros account UUID comes from
+the authenticated control-plane response, not the WorkOS subject.
+
+A state-matched provider denial ends sign-in without an exchange or retry.
+The app cannot see the start page’s HTTP status. Dismissing the browser is
+silent; reaching the browser deadline without a callback shows “Sign-in isn't
+available yet” without making another request.
+If the API rejects the iOS client ID at account binding, the app shows the
+same message and discards the credentials without a refresh, snapshot or revoke.
+
+Every authenticated API request carries the client channel and marketing version.
+A 426 stops reads, refresh retries and the events stream. The update screen opens
+TestFlight on Alpha or App Store updates on Production; sign-out still works.
+An update does not clear Keychain. If the initial account check was gated, the
+replacement build must bind the retained session via `/v1/me` before opening data.
+In Debug, the organization menu’s **Request counts** shows cumulative counts
+by screen; logs contain only the route template, status, duration and byte count.
+
+Revocation hints on the foreground auth stream and the 4001/4002 hook for the future account socket
+request a fresh grant before checking the snapshot. A close or an event is
+not proof of revocation. Only one fresh account-deleted response or two
+session-revoked responses to that same bearer clear the account. Backgrounding
+allows a short grace period before closing the events stream; transient failures
+retain cached data. Resume uses the last complete event ID. Clean reconnects
+do not refresh the catalog or snapshot, and the app does not poll either one.
+
+| Channel | Keychain access group | Reserved future App Group |
+| --- | --- | --- |
+| Alpha | `$(AppIdentifierPrefix)build.zeros.ios.alpha.shared` | `group.build.zeros.ios.alpha` |
+| Production | `$(AppIdentifierPrefix)build.zeros.ios.shared` | `group.build.zeros.ios` |
+
+Use one generic password (service `build.zeros.ios.auth`, account `session.v1`)
+in that channel's Keychain group. Its record stores the bound Zeros account
+and environment, provider subject/session ID and current refresh credential.
+Current/all sign-out refreshes once if the bearer is near expiry or the
+server returns 401. On network failure, HTTP 408/429/5xx, or a transient refresh
+failure, it atomically moves the credential to the pending-revoke slot with
+the requested scope; it cannot restore a login. A refused refresh
+(`invalid_grant`) clears the dead session without scheduling a retry.
+The next launch claims one revoke attempt, refreshes to get a bearer for that
+same session, and discards the pending credential regardless of the outcome.
+The access token is memory-only. Items are add-or-update, non-synchronizable
+and `AfterFirstUnlockThisDeviceOnly`. Do not put credentials in an App Group.
+
+Future notification and Live Activity extensions share the same Keychain
+group. Reserve the App Group for an account-scoped, app-written title index
+they can read; **no App Group entitlement yet**. Push payloads contain IDs,
+state, event kind, timestamps and counts, not titles. Once push ships, delete
+registrations before revoking; fence writers and purge the title index along
+with ChatCache on sign-out.
+
+All tests use scripted requests. No real sign-in in development or CI. Arun
+runs the first Alpha sign-in on TestFlight: sign in separately in Safari and
+the app and verify both sessions keep working with distinct IDs. Builds sent
+beyond Arun’s devices must include live transport and minimum-version enforcement.
+
 ### Mobile cloud wire contracts
 
 The following sources are relative to `apps/control-plane/src/cloud/`. The app
@@ -21,7 +145,7 @@ does not import them; the Swift fixtures exercise these boundaries offline.
 
 | Read or action | What the mobile client can rely on | Server source |
 | --- | --- | --- |
-| Transcript history | Open or reset with one tail range using the advertised count (at most 500 rows). Page earlier on demand. Keep the separate unindexed turn opening. Merge only at the held revision and count; reconcile a newer page with one `messages.since` first. If since overtakes the page, discard it and plan missing rows from the updated snapshot. | `history.ts:110-116,146-150`, `history-cache.ts:7-11,33-62` |
+| Transcript history | Open or reset with one tail range using the advertised count (at most 500 rows). If a legacy list omits the count, learn it from `messages.since(0)`; revision zero can still have mirrored rows. Page earlier on demand. Keep the separate unindexed turn opening. Merge only at the held revision and count; reconcile a newer page with one `messages.since` first. If since overtakes the page, discard it and plan missing rows from the updated snapshot. | `history.ts:144-154`, `history-cache.ts:20-62` |
 | Workspace list | Request team sharing and code-point titles. Home uses `archived=exclude`; Archived starts its own `only` query. Follow each opaque cursor with the original filters. Personal organizations return an unpaged creator list, so filter their returned rows by archive state. | `team-sharing/contract.ts:13-19`, `team-sharing/store.ts:35-44,120-159`, `store.ts:903-912`, `routes.ts:158-163` |
 | Shared workspace | Keep shared rows and use the returned execution and management permissions. Do not opt into team ownership. A 409 `team_ownership_required` hides actions without retry; authorized history can still omit `workspace`. | `team-sharing/store.ts:59-76`, `team-sharing/routes.ts:97-111`, `routes.ts:416-425` |
 | Prompts GET | Without the chat-cache header, rows are everyone's prompts in the chat. Compare reply revisions before appending; never send the revision as a query parameter. | `prompt-status-query.ts:5-17`, `team-sharing/routes.ts:105-111` |
@@ -35,7 +159,7 @@ part of this release.
 
 ## Build on macOS
 
-The app requires iOS 26.0. CI uses Xcode 26.6, XcodeGen 2.49.0, Swift 6 language mode, and an iPhone 17
+The app targets iPhone only and requires iOS 26.0. CI uses Xcode 26.6, XcodeGen 2.49.0, Swift 6 language mode, and an iPhone 17
 Simulator running iOS 26.5. We version the
 small XcodeGen spec rather than an Xcode project so the targets, identities and
 settings can be reviewed together. From this directory:
@@ -76,6 +200,18 @@ approves the **ios-testflight** environment for that run. Only the upload job
 enables device signing: it archives **Release-Alpha** and uploads to **Zeros Alpha**
 (`build.zeros.ios.alpha`) using an App Store Connect API key and automatic signing.
 It never submits an app for review or uploads the Production bundle.
+
+To check the archived app's metadata and compiled sign-in path without credentials, run from this directory:
+
+```sh
+archive="$(mktemp -d)/ZerosAlpha.xcarchive"
+xcodegen generate --spec project-testflight.yml &&
+xcodebuild archive -scheme "Zeros Alpha" -configuration Release-Alpha \
+  -destination 'generic/platform=iOS' -archivePath "$archive" CODE_SIGNING_ALLOWED=NO &&
+python3 check-alpha-archive.py "$archive"
+```
+
+Run `xcodegen generate` afterward to restore the simulator project.
 
 The build number is 1000 plus the workflow run number. Dispatch a **new run**
 to retry; re-running an existing run cannot upload the same number again.

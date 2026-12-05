@@ -46,7 +46,7 @@ import { createDevGithubChooser } from "./dev-github-chooser.js";
 import { executeDevFixturePr } from "./dev-github-pr.js";
 import { assertCloudGithubPrContext } from "./github-pr-service.js";
 import { HISTORY_OPS, readCloudV2History, type HistoryStore } from "./history.js";
-import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2LifecycleDue, type CloudV2TimingRecord } from "./lifecycle.js";
+import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2HealDueTerm, cloudV2LeasesDueTerm, cloudV2LifecycleDue, type CloudV2TimingRecord } from "./lifecycle.js";
 import { CloudV2SweepProbe } from "./sweep-probe.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
 import { runtimeStorageClient } from "./runtime-source.js";
@@ -55,6 +55,7 @@ import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { CloudV2Relay } from "./relay.js";
 import { ACCOUNT_STREAM_CHANNELS } from "./account-stream.js";
+import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
 import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
@@ -65,7 +66,7 @@ import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
 import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
-import { CloudV2Store, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
+import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
 import { workerReroute } from "./worker-reroute.js";
@@ -589,6 +590,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
+    liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true,
     promptReceipts: v2.promptOutbox === true && !!roles.relay,
     retireLocalSender: (id, userId, epoch, sessionId) => store.prompts.retireLocalSender(id, userId, epoch, sessionId),
     store, timing, authorizeSource, continueSource, ...(securityEvents ? { securityEvents } : {}),
@@ -601,8 +603,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace, repository: string) => {
       await readyCopies.markStale(workspace.organizationId, { repository });
     } } : {}),
-    workerActivity: async (binding, idle) => {
-      const current = await store.relayActivity(binding, idle);
+    workerActivity: async (binding, idle, waiting) => {
+      const current = await store.relayActivity(binding, idle, waiting);
       if (!current) return null;
       const loginRevision = current.executionMode === "active" ? await execution.deps.logins.refreshAvailability(current.id) : null;
       return { state: current.state, loginRevision: loginRevision ?? current.loginRevision, prompts: current.promptsPending };
@@ -652,7 +654,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
         await github.identities.primary(workspace));
     } } : {}),
-    promptOutbox: v2.promptOutbox === true, waitForPrompts: promptSignals.wait.bind(promptSignals) };
+    promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true,
+    waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
     channels: ["zeros_cloud_v2_prompts"],
     onReady: () => { promptSignals.wakeAll(); connections?.promptNotifications(true); },
@@ -664,9 +667,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void promptChanges?.start().catch(() => {});
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
-  const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority, { receipts: v2.promptOutbox === true }) : null;
+  const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
+    { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true }) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
-    channels: ACCOUNT_STREAM_CHANNELS,
+    channels: v2.accountStreamLive && v2.promptOutbox ? [...ACCOUNT_STREAM_CHANNELS, CLOUD_V2_LIVE_CHANNEL] : ACCOUNT_STREAM_CHANNELS,
     onReady: () => accountStream.notifications(true),
     onDisconnect: () => accountStream.notifications(false),
     onNotification: notice => accountStream.notice(notice.channel, notice.payload),
@@ -915,8 +919,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
-    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue,
-      ...(builder ? { computers: () => builder.due() } : {}), ...(readyCopyBuilder ? { readyCopies: () => readyCopyBuilder.due() } : {}) }),
+    sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+      ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),
+      ...(readyCopyBuilder ? { readyCopies: () => readyCopyBuilder.due() } : {}) }, CLOUD_V2_LIFECYCLE_NEXT_DUE_MS),
     store,
     timing,
     compute,

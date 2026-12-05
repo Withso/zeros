@@ -454,6 +454,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_AUTO_MEMORY",
   "ZEROS_CLAUDE_IDLE_COMPACTION",
   "ZEROS_FAST_MODE",
+  "ZEROS_SPEED",
   "ZEROS_PERMISSION_MODE",
   "ZEROS_THINKING_EFFORT",
 ]);
@@ -1220,6 +1221,7 @@ export class ZerosEngine {
       try { return await probeMcpServer(server, secrets, this.ensureMcpVault(), root, abort.signal); }
       finally { if (this.mcpProbes.get(id) === abort) this.mcpProbes.delete(id); }
     });
+    this.workspace.setCodexProviderManagement(command => this.agents.manageCodexProviders(command));
     this.workspace.setSessionToolAccess({
       inventory: (agentId, sessionId, cwd) =>
         this.agents.readSessionToolInventory(agentId, sessionId, cwd),
@@ -1884,6 +1886,9 @@ export class ZerosEngine {
               console.warn("[agents] could not persist turn usage", error);
               return;
             }
+          }
+          if (notification.update.sessionUpdate === "session_config_options_update") {
+            this.sessionLoadResponses.set(executionId, { ...this.sessionLoadResponses.get(executionId), configOptions: notification.update.configOptions, configRevision: notification.update.configRevision });
           }
           if (notification.update.sessionUpdate === "current_model_update") {
             const update = notification.update;
@@ -4778,6 +4783,7 @@ export class ZerosEngine {
               // A reload before the first prompt still needs the chat's prior
               // context. The first completed provider prompt retires this flag.
               resumedFresh: true,
+              ...(session.configOptions ? { configOptions: session.configOptions } : {}),
               ...(session.modes ? { modes: session.modes } : {}),
               ...(session.models ? { models: session.models } : {}),
               ...(session.providerBinding
@@ -5957,6 +5963,14 @@ export class ZerosEngine {
             this.refuseSessionAccess(msg.id, msg.agentId, client);
             return;
           }
+          if (msg.option !== undefined) {
+            if (client.kind !== "local") throw new Error("Session options are available only on the Local desktop.");
+            const confirmed = await this.agents.setConfigOption(msg.agentId, msg.sessionId, msg.option.configId, msg.option.value, msg.option.revision);
+            client.send(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", requestId: msg.id,
+              agentId: msg.agentId, executionId: msg.sessionId, notification: { executionId: msg.sessionId, sessionId: msg.sessionId,
+                update: { sessionUpdate: "session_config_options_update", ...confirmed } } }));
+            return;
+          }
           // The env map flows into the agent subprocess environment
           // (Options.env). A relay (untrusted) client must NOT inject hazardous
           // names (NODE_OPTIONS/DYLD_*/PATH code-injection, *_BASE_URL/proxy
@@ -7099,6 +7113,7 @@ export class ZerosEngine {
     const RELAY_SAFE_KEYS = new Set([
       "ZEROS_THINKING_EFFORT",
       "ZEROS_FAST_MODE",
+      "ZEROS_SPEED",
       "ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES",
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",
@@ -7981,6 +7996,22 @@ export class ZerosEngine {
       // stays readable during a Design territory transition.
       const startedAt = Date.now();
       const dispatch = async () => {
+        if (op === "acp.runtime" || op === "acp.discoverModels") {
+          if (client.kind !== "local" || typeof params.agentId !== "string") throw new Error("ACP Settings require the Local desktop");
+          const workspaceId = params.workspaceId;
+          if (workspaceId !== undefined && typeof workspaceId !== "string") throw new Error("Invalid workspace");
+          const workspace = workspaceId ? getWorkspaceById(workspaceId) : null;
+          if (workspace?.placement === "cloud" || workspace?.archivedAt) throw new Error("Choose a Local workspace");
+          const cwd = workspaceId ? this.workspace.resolveReadCwd(workspaceId, false) : undefined;
+          const owner = workspace?.organizationId ?? (typeof params.owner === "string" ? params.owner : "personal");
+          if (workspace && params.owner !== undefined && params.owner !== (workspace.organizationId ?? "personal")) throw new Error("Workspace owner changed");
+          const action = op === "acp.discoverModels" ? "models" : params.action;
+          if (action !== "models" && action !== "inspect" && action !== "refresh") throw new Error("Unknown ACP runtime action");
+          const result = await this.agents.acpSettingsOperation(params.agentId, action, owner, cwd, params.force === true);
+          if (workspace && (getWorkspaceById(workspace.id)?.organizationId !== workspace.organizationId ||
+              getWorkspaceById(workspace.id)?.placement !== workspace.placement)) throw new Error("Workspace ownership changed during discovery");
+          return result;
+        }
         if ((op.startsWith("messages.") || op.startsWith("chats."))) this.sessionUpdateBatcher?.flush();
         const reviewUserId = op.startsWith("codeReview.")
           ? client.accountUserId ?? this.clientAccount.get(client.id) ?? (client.kind === "local" ? this.ownerAccountSub ?? undefined : undefined)

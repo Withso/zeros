@@ -1,3 +1,6 @@
+import type { ProviderResult } from "@zeros/protocol/codex-providers";
+import type { ManageProvider } from "./custom-provider-form";
+import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import React, {
   useCallback,
   useEffect,
@@ -5,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { AGENT_PROVIDER_IDS, AGENT_PROVIDERS, agentProviderHas, isAgentProviderId } from "@zeros/protocol/agent-providers";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { isFeatureEnabled } from "../../config/release-channel";
 import {
@@ -58,12 +62,14 @@ import { readScopedSettingsSelection, writeScopedSettingsSelection } from "./set
 import { TerminalAgentsSection } from "./terminal-agents-section";
 import { useExperimentalFeature } from "./experimental-features";
 import { ProviderInformation } from "./provider-information";
+import { OpenCodeProviderSettings } from "./opencode-provider-settings";
 import { SubscriptionConnectionPanel } from "./subscription-connection-panel";
 import {
   cancelSubscription,
   changeSubscriptionAccount,
   isSubscriptionProvider,
 } from "./subscription-connection";
+import { AntigravitySettings } from "./antigravity-settings";
 import { useSubscriptionStatus, warmSubscriptionStatus } from "./use-subscription-status";
 import { nativeInvoke, useNativeRuntime } from "../../platform/runtime";
 import { getSetting, setSetting } from "../../platform/settings";
@@ -127,8 +133,6 @@ const PROVIDER_VENDOR_CONFIG: Record<string, ProviderVendorConfig> = {
 };
 
 const API_KEY_PROVIDERS = new Set(Object.keys(PROVIDER_VENDOR_CONFIG));
-
-const PROVIDER_ORDER = ["claude", "codex", "cursor"] as const;
 
 // Match bundled executable selection in claude-sdk/adapter.ts and codex/binary-resolver.ts.
 function ExecutablePathHint({
@@ -206,10 +210,11 @@ function AgentConfigCard({ agentId }: { agentId: string }) {
 }
 
 const PROVIDERS_ACTIVE_TAB_KEY = "providers:active-tab";
+type ProviderTab = Pick<BridgeRegistryAgent, "id" | "name" | "beta">;
 
 function loadInitialProviderTab(): string {
   const saved = getSetting<string>(PROVIDERS_ACTIVE_TAB_KEY, "claude");
-  return (PROVIDER_ORDER as readonly string[]).includes(saved)
+  return isAgentProviderId(saved)
     ? saved
     : "claude";
 }
@@ -231,12 +236,6 @@ export function ProvidersPanel({
     ? <CloudProviderConnections key={`${me?.user.id ?? "pending"}:${organization.id}`} organizationId={organization.id} surfaceActive={surfaceActive} />
     : <LocalProvidersPanel surfaceActive={surfaceActive} />;
 }
-
-const CLOUD_AGENT_NAMES: Record<(typeof PROVIDER_ORDER)[number], string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-  cursor: "Cursor",
-};
 
 /** One tab per agent with its This Mac part and, in a cloud organization, its Cloud part; Terminal Agents follows. */
 function AgentsPanel({ surfaceActive }: { surfaceActive: boolean }) {
@@ -384,19 +383,21 @@ function LocalProvidersPanel({
     });
   }, [bridge, visible]);
 
-  const ordered = useMemo(() => {
-    if (!agents) return [];
-    return PROVIDER_ORDER.map((id) => agents.find((a) => a.id === id)).filter(
-      (a): a is BridgeRegistryAgent => !!a,
-    );
-  }, [agents]);
+  const cloudRuntime = bridge?.executionIdentity?.kind === "cloud";
+  const ordered = useMemo(() => AGENT_PROVIDER_IDS.flatMap((id) => {
+    const agent = agents?.find((row) => row.id === id);
+    return agent && (!cloudRuntime || agentProviderHas(id, "cloud")) ? [agent] : [];
+  }), [agents, cloudRuntime]);
 
   useEffect(() => subscribeProviderSettingsTab(setActiveIdState, owner), [owner]);
 
   const active = ordered.find((a) => a.id === activeId) ?? ordered[0];
-  // A cloud organization lists every agent so its cloud part shows before this Mac's registry loads.
-  const tabs: Pick<BridgeRegistryAgent, "id" | "name" | "beta">[] = cloud
-    ? PROVIDER_ORDER.map((id) => ordered.find((a) => a.id === id) ?? { id, name: CLOUD_AGENT_NAMES[id] })
+  // Cloud connections render before this Mac's registry loads.
+  const tabs = cloud
+    ? AGENT_PROVIDER_IDS.flatMap<ProviderTab>((id) => {
+        const local = ordered.find(agent => agent.id === id);
+        return local ? [local] : agentProviderHas(id, "cloud") ? [{ id, name: AGENT_PROVIDERS[id].productName }] : [];
+      })
     : ordered;
   const activeTab = tabs.find((a) => a.id === activeId) ?? tabs[0];
   const activeAgent = activeTab ? ordered.find((a) => a.id === activeTab.id) : undefined;
@@ -422,17 +423,18 @@ function LocalProvidersPanel({
               <TabsContent value={activeTab.id} className="mt-0 flex flex-col gap-8">
                 <SettingsSection title={<PlaceLabel place="mac" />}>
                   {activeAgent ? (
-                    <ProviderCard
+                    <LocalProviderCard
                       key={activeAgent.id}
                       agent={activeAgent}
                       surfaceActive={surfaceActive}
                       onRefresh={handleRefresh}
+                      owner={owner}
                     />
                   ) : (
                     <div className="min-h-24" aria-busy="true" />
                   )}
                 </SettingsSection>
-                {cloud?.(activeTab.id)}
+                {agentProviderHas(activeTab.id, "cloud") && cloud?.(activeTab.id)}
               </TabsContent>
             )}
           </Tabs>
@@ -455,11 +457,12 @@ function LocalProvidersPanel({
           <ProviderTabs providers={ordered} />
           {active && (
             <TabsContent value={active.id} className="mt-0">
-              <ProviderCard
+              <LocalProviderCard
                 key={active.id}
                 agent={active}
                 surfaceActive={surfaceActive}
                 onRefresh={handleRefresh}
+                owner={activeSettingsOwner()}
               />
             </TabsContent>
           )}
@@ -472,7 +475,7 @@ function LocalProvidersPanel({
 function ProviderTabs({
   providers,
 }: {
-  providers: Pick<BridgeRegistryAgent, "id" | "name" | "beta">[];
+  providers: ProviderTab[];
 }) {
   return (
     <TabsList aria-label="Agents" className="max-w-full self-start overflow-x-auto [scrollbar-width:none]">
@@ -488,16 +491,33 @@ function ProviderTabs({
   );
 }
 
-function ProviderCard({
-  agent,
-  surfaceActive,
-  onRefresh,
-}: {
+interface LocalProviderCardProps {
   agent: BridgeRegistryAgent;
   surfaceActive: boolean;
   onRefresh: () => Promise<unknown>;
-}) {
+}
+
+function LocalProviderCard({ owner, ...props }: LocalProviderCardProps & { owner: string }) {
+  return props.agent.id === "opencode"
+    ? <OpenCodeProviderSettings owner={owner} surfaceActive={props.surfaceActive} />
+    : <ProviderCard {...props} />;
+}
+
+function ProviderCard(props: LocalProviderCardProps) {
+  if (props.agent.id === "antigravity") {
+    return <AntigravitySettings surfaceActive={props.surfaceActive} />;
+  }
+  return <NativeProviderCard {...props} />;
+}
+
+function NativeProviderCard({
+  agent,
+  surfaceActive,
+  onRefresh,
+}: LocalProviderCardProps) {
   const bridge = useBridge();
+  const codexProviders = useMemo<ManageProvider | undefined>(() => bridge && agent.id === "codex" ? async command =>
+    await workspaceOp(bridge, "providers.codex.manage", command, 45_000) as ProviderResult : undefined, [agent.id, bridge]);
   const vendor = PROVIDER_VENDOR_CONFIG[agent.id];
   const supportsApiKey = API_KEY_PROVIDERS.has(agent.id);
   // Cursor runs in the bundled SDK, so a custom CLI path has no effect.
@@ -657,7 +677,7 @@ function ProviderCard({
     [agent.id],
   );
 
-  const handleAuthMethod = async (nextMethod: ConnectionMethod, bedrock = false) => {
+  const changeConnectionMethod = async (nextMethod: ConnectionMethod, bedrock = false, aws?: Pick<ProviderPrefs, "awsRegion" | "awsProfile">) => {
     if (methodInFlight.current || (nextMethod === method && bedrock === bedrockSelected)) return;
     methodInFlight.current = true;
     setChangingMethod(true);
@@ -673,13 +693,15 @@ function ProviderCard({
       rememberConnectionMethod(agent.id, nextMethod);
       writePrefs({
         authMethod: nextMethod === "apiKey" ? "apiKey" : "cli",
-        ...(agent.id === "claude" ? { bedrock } : {}),
+        ...(agent.id === "claude" ? { bedrock, ...aws } : {}),
       });
       setMethod(nextMethod);
       await flushAgentPreferences();
       await onRefresh();
+      return true;
     } catch {
       toast.error("Could not change the connection method. Try again.");
+      return false;
     } finally {
       methodInFlight.current = false;
       setChangingMethod(false);
@@ -894,16 +916,22 @@ function ProviderCard({
               if (!open) setCliOpen(false);
             }}
             method={method}
-            onMethodChange={(next) => void handleAuthMethod(next)}
+            onMethodChange={(next) => void changeConnectionMethod(next)}
             connected={connected}
             connectedIdentity={method !== "apiKey" ? subscription.data?.email : undefined}
             busy={changingMethod || savingApiKey}
+            codexProviders={codexProviders}
+            scopeKey={JSON.stringify([agent.id, method, subscription.data?.activeAccountId, subscription.data?.email, prefs.binaryPath, agent.version])}
             bedrock={agent.id === "claude" ? {
               selected: bedrockSelected,
-              onSelect: () => void handleAuthMethod("cli", true),
-              fields: <BedrockConnectionFields key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
-                needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
+              region: prefs.awsRegion,
+              fields: onSaved => <BedrockConnectionFields onSaved={onSaved} key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
+                adding={!bedrockSelected} needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
                 region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
+                  if (!bedrockSelected) {
+                    if (!await changeConnectionMethod("cli", true, { awsRegion, awsProfile })) throw new Error("Could not select Bedrock.");
+                    return;
+                  }
                   writePrefs({ awsRegion, awsProfile });
                   await flushAgentPreferences();
                   await onRefresh();

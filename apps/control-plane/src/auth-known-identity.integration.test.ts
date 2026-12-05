@@ -41,6 +41,21 @@ database("known WorkOS identity admission", () => {
     expect((await resolveAuthenticatedUser(pool, { ...input, email: other.email })).id).toBe(user.id);
   });
 
+  it("binds web and iOS separately for one person, including an initially unknown phone", async () => {
+    const input = identity();
+    const web = { ...input, session: { ...input.session, clientKind: "web" as const } };
+    const phone = { ...input, session: { ...input.session, id: randomUUID(), clientKind: "ios" as const } };
+    const user = await ensureUser(pool, web);
+    await resolveAuthenticatedUser(pool, web);
+    await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status)
+      VALUES('workos',$1,$2,$3,'unknown','active')`, [phone.session.id, input.providerSubject, user.id]);
+    expect((await resolveAuthenticatedUser(pool, phone)).id).toBe(user.id);
+    const kinds = await pool.query("SELECT client_kind FROM auth_sessions WHERE user_id=$1 ORDER BY client_kind::text", [user.id]);
+    expect(kinds.rows.map(row => row.client_kind)).toEqual(["ios", "web"]);
+    await expect(resolveAuthenticatedUser(pool, { ...phone, session: { ...phone.session, id: web.session.id } }))
+      .rejects.toMatchObject({ status: 401, code: "session_identity_mismatch" });
+  });
+
   it("still rejects a session already bound to another subject", async () => {
     const input = identity(), other = identity();
     await ensureUser(pool, input);

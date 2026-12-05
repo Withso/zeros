@@ -1,3 +1,5 @@
+import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
@@ -8,6 +10,8 @@ import type { ApplicationEnvironment } from "../credentials/application-environm
 export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
 export const BACKGROUND_WORK_POLL_MS = 5_000;
 
+export type CodexCatalog = ReadonlyMap<string, { supportsFast?: boolean; supportsUltrafast?: boolean }>;
+
 interface DriverSession {
   sessionId: string;
   cwd: string;
@@ -16,12 +20,14 @@ interface DriverSession {
   /** Persisted chat selection. Each driver maps only its supported native values. */
   effort?: string;
   fast?: boolean;
+  speed?: ChatSpeed;
   nativeSessionId?: string;
   application?: ApplicationEnvironment;
   /** Worker-owned ZEROS_* identity and API variables for this chat's process. */
   zerosEnvironment?: Readonly<Record<string, string>>;
   /** Team sharing: this turn's person as Git author and committer, over the worker's shared Git environment. */
   gitEnvironment?: Readonly<Record<string, string>>;
+  onCodexCatalog?: (models: CodexCatalog) => void;
   onTiming?: (stage: DriverTimingStage) => void;
   onBackgroundWorkChange?: () => void;
   onLog?: (message: string) => void;
@@ -63,6 +69,7 @@ export function redactDriverValue<T>(value: T, input?: DriverOpen): T {
 
 /** One driver owns one native conversation. Relay/inbox/history are worker-owned. */
 export interface Driver {
+  toolsInventory?(): Promise<SessionToolsInventorySnapshot>;
   /** A reserved native UUID is not yet evidence that a resumable conversation
    * exists. Provisional drivers confirm it via provider_binding_update. */
   open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean;
@@ -79,7 +86,7 @@ export interface Driver {
    *  null when policy allows neither. */
   effectiveMode?(modeId: string): string | null;
   /** Optional native live settings; credentials never enter this courier. */
-  updateConfig?(config: { model?: string; effort?: string; fast: boolean }): Promise<void>;
+  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
   readonly promptRequiresRestart?: boolean;
   readonly closed?: boolean;

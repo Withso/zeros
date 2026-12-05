@@ -1,3 +1,4 @@
+import { cloudRequestCensus } from "./cloud-request-census";
 import {
   CLOUD_GITHUB_PR_OPERATIONS,
   CLOUD_GITHUB_PR_WRITES,
@@ -335,6 +336,8 @@ export function requestCloudGithubPr(
   if (existing) return existing;
   if (flights.size >= 256)
     return Promise.reject(new Error("GitHub is busy. Try again shortly."));
+  // Counted when sent, not when joined: the census line names which operations reach the control plane from this Mac.
+  cloudRequestCensus.github(op);
   const pending = transport()
     .then(async ({ cloudAccountRequest }) => {
       if (!current()) throw changed();

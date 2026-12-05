@@ -4,7 +4,8 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
-import { composerSubmitState } from "../composer-submit-action";
+import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
+import { sessionOptionsBlockSend } from "../session-config-options";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
@@ -127,6 +128,8 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
   const dispatches: QueuedPromptDispatch[] = [];
   const context: any = {
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
+    providerFollowUpPolicy,
+    sessionOptionsBlockSend,
     localQueueJournal: () => journal,
     localQueuedPrompt,
     restoredLocalQueue,
@@ -273,6 +276,26 @@ it.each([true, false])("overrides an exact-execution restart deferral on Send no
   await h.actions.steerQueued("chat", "B", true);
   expect(h.sent).toHaveLength(1);
   expect(h.dispatches).toEqual([{ bubbleId: "B", localBackgroundOverride: true }]);
+});
+
+describe("ACP follow-up policy", () => {
+  it("queues every follow-up for a queue-only session even when the preference requests steer", async () => {
+    const h = setup("fixture");
+    h.store.sessions.chat.followUpPolicy = "queue";
+    await h.actions.sendPrompt("chat", "Queue this", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "steer");
+    expect(h.queue.get("chat")?.at(-1)?.args[1]).toBe("Queue this");
+    expect(await h.actions.steerQueued("chat", "B", true)).toBe(false);
+    expect(h.requests).toEqual([]);
+  });
+
+  it("steers immediately for a steering session even when the preference requests queue", async () => {
+    const h = setup("fixture");
+    h.store.sessions.chat.followUpPolicy = "steer";
+    await h.actions.sendPrompt("chat", "Steer this", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "queue");
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+    expect(h.requests[0].message).toMatchObject({ type: "AGENT_STEER", prompt: [{ type: "text", text: "Steer this" }] });
+    h.requests[0].resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
+  });
 });
 
 describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId => {

@@ -96,6 +96,7 @@ export type AgentFailureStage =
   | "setMode";
 
 export interface AgentFailure {
+  providerCode?: string;
   kind: AgentFailureKind;
   message: string;
   stage?: AgentFailureStage;
@@ -376,7 +377,7 @@ export interface AgentBackgroundWorkCapabilityPort {
 }
 
 export interface AgentTurnControlCapabilityPort {
-  steer?(opts: { sessionId: string; prompt: ContentBlock[] }): Promise<SteerOutcome | void>;
+  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number }): Promise<SteerOutcome | void>;
   setMode?(opts: { sessionId: string; modeId: string }): Promise<void>;
   compactContext?(opts: { sessionId: string }): Promise<void>;
 }
@@ -394,6 +395,7 @@ export interface ProviderCredentialUpdate {
 }
 
 export interface AgentRuntimeConfigurationCapabilityPort {
+  setConfigOption?(opts: { sessionId: string; configId: string; value: string | boolean; revision?: number }): Promise<{ configOptions: import("@zeros/protocol/agent-events").AgentSessionConfigOption[]; configRevision: number }>;
   setModel?(opts: { sessionId: string; model: string }): Promise<void>;
   updateConfig?(opts: {
     sessionId: string;
@@ -441,6 +443,9 @@ export interface AgentAccountCapabilityPort {
 }
 
 export interface AgentConfigurationCapabilityPort {
+  manageProviders?(opts: { cwd: string; env?: Record<string, string>; cliBinary?: string; executionBoundary?: PreparedBoundary },
+    command: import("@zeros/protocol/codex-providers").CodexProviderCommand,
+    handoff?: import("./adapters/codex/provider-device").DeviceHandoff): Promise<import("@zeros/protocol/codex-providers").ProviderResult>;
   readProvenance(opts: {
     cwd: string;
     env?: Record<string, string>;
@@ -551,6 +556,10 @@ export interface AgentAdapter {
    * take precedence over same-named legacy methods during migration. */
   readonly capabilityPorts?: AgentCapabilityPorts;
 
+  /** Receives the count of engine-authored leading blocks so advertised slash
+   * commands can use the native command channel without treating user text as instructions. */
+  readonly acceptsGatewayPrefixLength?: boolean;
+
   /** Declares that this adapter delivers Zeros' first-turn system instruction
    *  over the agent's NATIVE instruction channel (e.g. Codex
    *  `thread/start.developerInstructions`) when the gateway passes
@@ -565,6 +574,7 @@ export interface AgentAdapter {
 
   /** Read metadata for an existing execution without starting a native process.
    * Cloud account catalogs must not populate provider-wide Local metadata. */
+  discoverProviderModels?(launch: Parameters<AgentAdapter["newSession"]>[0]): Promise<import("@zeros/protocol/agent-events").AdvertisedModel[]>;
   initializeSession?(sessionId: string): Promise<InitializeResponse>;
 
   /** Start a new session. Returns the session metadata the UI needs.
@@ -600,6 +610,7 @@ export interface AgentAdapter {
    *  instructions, and covers the degraded resume-→-fresh-thread fallback,
    *  whose new thread would otherwise have no orientation at all). */
   loadSession(opts: {
+    hasLocalTranscript?: boolean;
     /** Private authentication fingerprint captured before admission awaits. */
     authenticationContext?: string;
     executionId?: ExecutionId;
@@ -651,6 +662,8 @@ export interface AgentAdapter {
      * session identity. Older/internal callers may omit it. */
     turnId?: string;
     prompt: ContentBlock[];
+    /** Set only by the gateway, after it has assembled the outgoing prompt. */
+    gatewayPrefixLength?: number;
     /** Trusted nonblocking observer. Adapters may ignore it. Carries no native
      * identity, payload, credentials or clock values. */
     onNativePromptStage?: (stage: NativePromptStage) => void;
@@ -684,7 +697,7 @@ export interface AgentAdapter {
    * acknowledgement. Idle or rejected-before-submission input returns queued.
    * Only adapters advertising agentCapabilities.steering implement this.
    * Legacy adapters returning void retain their delivered-ack behavior. */
-  steer?(opts: { sessionId: string; prompt: ContentBlock[] }): Promise<SteerOutcome | void>;
+  steer?(opts: { sessionId: string; prompt: ContentBlock[]; gatewayPrefixLength?: number }): Promise<SteerOutcome | void>;
 
   /** Switch session mode (e.g. plan/default/accept-edits). */
   setMode?(opts: { sessionId: string; modeId: string }): Promise<void>;

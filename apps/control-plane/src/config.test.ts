@@ -246,6 +246,29 @@ describe("WorkOS authentication configuration", () => {
     ).toThrow(/must be different/);
   });
 
+  it.each([["alpha", "zeros-ios-alpha"], ["production", "zeros-ios"]] as const)(
+    "enables the optional %s iOS application and its scheme together", (channel, scheme) => {
+      const env = { ...baseEnv(), RAILWAY_ENVIRONMENT_NAME: channel };
+      const enabled = loadConfig({ ...env, AUTH_IOS_CLIENT_ID: "client_phone" });
+      expect([enabled.auth.iosClientId, enabled.auth.iosScheme]).toEqual(["client_phone", scheme]);
+      const disabled = loadConfig({ ...env, AUTH_IOS_CLIENT_ID: " " });
+      expect([disabled.auth.iosClientId, disabled.auth.iosScheme]).toEqual([undefined, undefined]);
+      for (const value of ["client_web", "client_desktop", "invalid"]) {
+        expect(() => loadConfig({ ...env, AUTH_IOS_CLIENT_ID: value })).toThrow(/AUTH_IOS_CLIENT_ID/);
+      }
+    },
+  );
+
+  it("ignores even a malformed iOS ID in Development without logging its value, and stays quiet when blank", () => {
+    const warn = vi.fn(), diagnostics = { warn, error: vi.fn() };
+    const ignored = loadConfig({ ...baseEnv(), AUTH_IOS_CLIENT_ID: "invalid-value" }, diagnostics);
+    expect([ignored.auth.iosClientId, ignored.auth.iosScheme]).toEqual([undefined, undefined]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0]).includes("invalid-value")).toBe(false);
+    loadConfig({ ...baseEnv(), AUTH_IOS_CLIENT_ID: "  " }, diagnostics);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("requires Railway-owned browser credentials", () => {
     for (const name of [
       "APP_ORIGIN",

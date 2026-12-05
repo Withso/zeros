@@ -7,6 +7,24 @@ import {
 const DISCOVERY_FAILED = "Codex could not load this server's tools.";
 
 describe("Codex session tool connections", () => {
+  it("keeps a deferred MCP idle until first use", async () => {
+    const runtime = { requestTyped: vi.fn().mockResolvedValue({ data: [{ name: "lazy", runtimeStatus: "notStarted" }] }) };
+    const result = await readCodexSessionTools(runtime as never, "thread");
+    expect(result.entries[0].status).toBe("deferred");
+  });
+
+  it("retains same-name registrations and authenticates the exact environment", async () => {
+    const requestTyped = vi.fn(async (method: string) => method === "mcpServerStatus/list" ? { data:
+      ["local", "staging"].map(environmentId => ({ name: "notes", environmentId, runtimeStatus: "authenticationRequired", authStatus: "notLoggedIn" })) }
+      : { authorizationUrl: "https://auth.example/test" });
+    const runtime = { requestTyped } as never;
+    const { entries } = await readCodexSessionTools(runtime, "thread");
+    expect(new Set(entries.map(entry => entry.id)).size).toBe(2);
+    await authenticateCodexSessionTool(runtime, "thread", entries[1].id);
+    expect(requestTyped).toHaveBeenLastCalledWith("mcpServer/oauth/login", { threadId: "thread", name: "notes", environmentId: "staging" }, expect.anything());
+    await expect(authenticateCodexSessionTool(runtime, "thread", "notes")).rejects.toThrow();
+  });
+
   it("distinguishes discovery failure from a valid empty or cached catalog", async () => {
     const requestTyped = vi.fn().mockResolvedValue({
       data: [

@@ -36,7 +36,6 @@ describe("local provider preferences", () => {
     expect(prefs.getProviderPrefs("cursor").authMethod).toBe("apiKey");
     prefs.hydrateProviderPreferences({ cursor: { auth: "subscription" } });
     expect(prefs.getProviderPrefs("cursor").authMethod).toBe("cli");
-    expect(prefs.isApiKeyOnly("cursor")).toBe(false);
   });
 
   it("reads acknowledged auth before accessing credentials and leaves native launch configuration to TOML", async () => {

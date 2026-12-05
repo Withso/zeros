@@ -1,7 +1,8 @@
 import { hkdfSync } from "node:crypto";
 import { z } from "zod";
 import { openCredentialBytes, sealCredentialBytes, type CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
-import { CLOUD_ENVIRONMENT_LIMITS, CloudEnvironmentMaterialSchema, CloudEnvironmentRepositoryIdSchema, type CloudEnvironmentMaterial } from "./environment-contract.js";
+import { CLOUD_ENVIRONMENT_LIMITS, CloudEnvironmentMaterialSchema, CloudEnvironmentRepositoryIdSchema, StoredCloudEnvironmentMaterialSchema, type CloudEnvironmentMaterial } from "./environment-contract.js";
+import { isNewlyReservedProviderEnvName } from "./environment-names.js";
 
 const purpose = "zeros-cloud-workspace-environment-v1";
 const Envelope = z.object({ version: z.literal(1), keyVersion: z.number().int().positive(), nonce: z.string().max(32),
@@ -37,6 +38,17 @@ export function openCloudEnvironment(value: unknown, binding: CloudEnvironmentBi
   try {
     const bytes = openCredentialBytes({ nonce: Buffer.from(envelope.nonce, "base64url"), ciphertext: Buffer.from(envelope.ciphertext, "base64url"),
       authTag: Buffer.from(envelope.authTag, "base64url") }, associated(binding, envelope.keyVersion), key);
-    try { return CloudEnvironmentMaterialSchema.parse(JSON.parse(bytes.toString("utf8"))); } finally { bytes.fill(0); }
+    try {
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(bytes.toString("utf8"));
+      } catch {
+        throw new Error("cloud_environment_invalid");
+      }
+      const material = StoredCloudEnvironmentMaterialSchema.parse(decoded);
+      const variables = Object.fromEntries(Object.entries(material.variables)
+        .filter(([name]) => !isNewlyReservedProviderEnvName(name)));
+      return { variables, files: material.files };
+    } finally { bytes.fill(0); }
   } finally { key.fill(0); }
 }

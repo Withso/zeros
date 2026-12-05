@@ -73,6 +73,9 @@ export class CloudPromptCoordinator {
   wake(channel: CloudPromptChannel, recover = false, cause?: CloudPromptReadCause): void {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
     if (!job || job.channel !== channel || !job.current()) return;
+    // A chat whose queue the live stream already proves needs no read to be shown: its receipts arrive pushed, and an
+    // unknown, gapped or resynced one owes a read of its own.
+    if (cause === "focus" && this.provenQueueRevision(channel) !== undefined) { cause = undefined; recover = false; }
     job.requested = true; job.recover ||= recover; job.cause ??= cause;
     job.due = this.followUp(job);
     this.schedule(Math.max(0, job.due - Date.now()));

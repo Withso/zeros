@@ -523,7 +523,38 @@ export function projectCloudPrInlineReview(data: unknown): PrInlineReview {
 /** One GraphQL read: its query and variables (beside the repository's owner and name), its reply size limit, and the
  * projection that checks and shapes GitHub's reply. */
 type Lookup<T> = { query: string; variables: Record<string, unknown>; maxBytes: number;
+  /** A REST path under the pinned repository read as a diff, in place of the GraphQL query; `project` gets its text. */
+  diffPath?: string;
   project(data: unknown, errors: Array<Record<string, unknown> | null>, held: CloudPrReaderCredential): T };
+
+/** The body as text, or null once it passes `maxBytes` (the rest is not read). */
+async function boundedText(response: Response, maxBytes: number): Promise<string | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let text = "", bytes = 0;
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) return text + decoder.decode();
+    bytes += chunk.value.byteLength;
+    if (bytes > maxBytes) { await reader.cancel().catch(() => {}); return null; }
+    text += decoder.decode(chunk.value, { stream: true });
+  }
+}
+
+/** The PR's identity and revision, checked before and after its diff is read. */
+const REVISION_QUERY = `query($owner:String!,$name:String!,$number:Int!){
+  rateLimit{cost remaining resetAt}
+  viewer{login databaseId}
+  repository(owner:$owner,name:$name){
+    databaseId
+    pullRequest(number:$number){number headRefName headRefOid baseRefOid baseRepository{databaseId} headRepository{databaseId}}
+  }
+}`;
+/** The control plane's limit on a GitHub reply (`github-http.ts`): a larger diff is read through Zeros, which refuses it
+ * with the same message. */
+const MAX_DIFF_BYTES = 2 * 1024 * 1024;
+export type CloudPrReviewDiff = { headSha: string; baseSha: string; patch: string };
 
 const DISCOVER_QUERY = `query($owner:String!,$name:String!,$branch:String!){
   rateLimit{cost remaining resetAt}
@@ -690,8 +721,14 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   };
   const query = async (credential: CloudPrReaderCredential, request: ReadTarget, lookup: Lookup<unknown>) => {
     const [owner, name] = request.repository.split("/") as [string, string];
+    const api = (deps.githubApiUrl ?? "https://api.github.com").replace(/\/+$/, "");
     try {
-      return await deps.githubFetch(`${(deps.githubApiUrl ?? "https://api.github.com").replace(/\/+$/, "")}/graphql`, {
+      // The pinned slug is validated (`slug`) and the path is fixed by the caller, so neither can leave the repository.
+      if (lookup.diffPath) return await deps.githubFetch(`${api}/repos/${owner}/${name}${lookup.diffPath}`, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { authorization: `Bearer ${credential.accessToken}`, accept: "application/vnd.github.diff", "user-agent": "zeros-desktop" },
+      });
+      return await deps.githubFetch(`${api}/graphql`, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${credential.accessToken}`, "content-type": "application/json", "user-agent": "zeros-desktop" },
         body: JSON.stringify({ query: lookup.query, variables: { owner, name, ...lookup.variables } }),
@@ -759,9 +796,11 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       throw failure.limited();
     }
     if (!response.ok) { await response.body?.cancel(); throw failure.unavailable(); }
-    const text = await response.text().catch(() => "");
+    // A diff is read only up to its limit, as the control plane reads it.
+    const text = lookup.diffPath ? await boundedText(response, lookup.maxBytes).catch(() => "") : await response.text().catch(() => "");
     current();
-    if (text.length > lookup.maxBytes) throw failure.fallback();
+    if (text === null || text.length > lookup.maxBytes) throw failure.fallback();
+    if (lookup.diffPath) return lookup.project(text, [], held);
     let body: { data?: unknown; errors?: unknown };
     try { body = JSON.parse(text); } catch { throw failure.unavailable(); }
     const errors = Array.isArray(body.errors) ? body.errors.map(record) : [];
@@ -811,6 +850,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       catch (error) { if (error instanceof Declined) throw failure.fallback(); throw error; }
     },
   });
+  /** The PR's head and base, only when it is the pinned branch's PR in the pinned repository, as the cloud account sees it. */
+  const revisionLookup = (request: ReadTarget, prNumber: number): Lookup<{ headSha: string; baseSha: string }> => ({
+    query: REVISION_QUERY, variables: { number: prNumber }, maxBytes: 64 * 1024,
+    project: (data, errors, held) => {
+      if (errors.length || !data || !sameIdentity(data, { ...request, prNumber }, held)) throw failure.fallback();
+      const pr = record(record(record(data)?.repository)?.pullRequest);
+      const headSha = shaSchema.safeParse(pr?.headRefOid), baseSha = shaSchema.safeParse(pr?.baseRefOid);
+      if (!headSha.success || !baseSha.success) throw failure.fallback();
+      return { headSha: headSha.data, baseSha: baseSha.data };
+    },
+  });
+  const diffLookup = (prNumber: number): Lookup<string> => ({
+    query: "", variables: {}, diffPath: `/pulls/${prNumber}`, maxBytes: MAX_DIFF_BYTES, project: text => String(text),
+  });
   return {
     async read(value: unknown): Promise<CloudPrRead> {
       const parsed = CloudPrStatusRequestSchema.safeParse(value);
@@ -845,6 +898,21 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       if (epoch !== started || !(await resolved.current())) throw failure.fallback();
       if (!answered) throw failure.fallback();
       return answered;
+    },
+    /** The PR's published diff, as the control plane's `gh.prReviewDiff` reads it: the head and base must not move
+     * while the patch is read. */
+    async diff(value: unknown): Promise<CloudPrReviewDiff> {
+      const parsed = CloudPrStatusRequestSchema.safeParse(value);
+      if (!parsed.success) throw failure.fallback();
+      const started = epoch, prNumber = parsed.data.prNumber;
+      const resolved = await target(parsed.data);
+      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
+      const before = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
+      const patch = await run(resolved.read, diffLookup(prNumber), started);
+      const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
+      if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback();
+      return { ...before, patch };
     },
     /** The PR the control plane's lookup (`gh.prSync`) would find for this repository's branch, or null for none. */
     async discover(value: unknown): Promise<CloudPrFound | null> {

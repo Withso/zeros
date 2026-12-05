@@ -68,28 +68,9 @@ export interface BridgeRegistryAgent {
   name: string;
   version: string;
   description: string;
-  repository?: string;
-  website?: string;
-  authors?: string[];
-  license?: string;
   icon?: string;
-  distribution: {
-    npx?: { package: string; args?: string[]; env?: Record<string, string> };
-    uvx?: { package: string; args?: string[]; env?: Record<string, string> };
-    binary?: Record<
-      string,
-      {
-        archive: string;
-        cmd: string;
-        args?: string[];
-        env?: Record<string, string>;
-      }
-    >;
-  };
-  /** True when the vendor's CLI is on PATH on this machine (user brought their own). */
+  /** True when the agent's runtime (bundled, or a CLI on PATH) can start here. */
   installed?: boolean;
-  /** Platform-resolved launch strategy; `"unavailable"` means no runnable dist here. */
-  launchKind?: "npx" | "uvx" | "binary" | "unavailable";
   /** CLI binary used by the Login-in-Terminal flow and the auth-state probe. */
   authBinary?: string;
   /** Arguments passed to `authBinary` by the Login-in-Terminal flow.
@@ -111,6 +92,8 @@ export interface BridgeRegistryAgent {
    *  build missing its bundled Claude Code binary once showed "Connected" while
    *  every send failed. */
   authenticated?: boolean;
+  credentialOptional?: boolean;
+  managedAcp?: boolean;
   /** Confirmed cloud credential/runtime failure; absent on Local registries. */
   cloud?: CloudProviderFailure;
   apiKeySource?: ProviderApiKeySource;
@@ -145,7 +128,7 @@ export interface BridgeRegistryAgent {
   account?: AccountDetails;
 }
 
-// Engine-side registry shapes, with `installed`/`launchKind` always populated.
+// Engine-side registry shapes, with `installed` always populated.
 // They live here so the engine imports them too; EnrichedRegistryAgent is
 // assignable to BridgeRegistryAgent.
 
@@ -154,29 +137,11 @@ export interface RegistryAgent {
   name: string;
   version: string;
   description: string;
-  repository?: string;
-  website?: string;
-  authors?: string[];
-  license?: string;
   icon?: string;
-  distribution: {
-    npx?: { package: string; args?: string[]; env?: Record<string, string> };
-    uvx?: { package: string; args?: string[]; env?: Record<string, string> };
-    binary?: Record<
-      string,
-      {
-        archive: string;
-        cmd: string;
-        args?: string[];
-        env?: Record<string, string>;
-      }
-    >;
-  };
 }
 
 export interface EnrichedRegistryAgent extends RegistryAgent {
   installed: boolean;
-  launchKind: "npx" | "uvx" | "binary" | "unavailable";
   authBinary?: string;
   loginArgs?: string[];
   installHint?: {
@@ -184,6 +149,8 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
     docsUrl?: string;
   };
   authenticated?: boolean;
+  credentialOptional?: boolean;
+  managedAcp?: boolean;
   apiKeySource?: ProviderApiKeySource;
   /** Active Local Claude route. AWS credentials stay with the CLI. */
   bedrockRegion?: string;
@@ -708,6 +675,7 @@ export interface AgentSetModelMessage extends BaseMessage {
  *  session-creation uses). */
 export interface AgentUpdateConfigMessage extends BaseMessage {
   type: "AGENT_UPDATE_CONFIG";
+  option?: { configId: string; value: string | boolean; revision?: number };
   agentId: string;
   sessionId: string;
   executionId?: ExecutionId;
@@ -968,6 +936,7 @@ export interface AgentAgentInitializedMessage extends BaseMessage {
 
 export interface AgentSessionUpdateMessage extends BaseMessage {
   type: "AGENT_SESSION_UPDATE";
+  requestId?: string;
   agentId: string;
   notification: SessionNotification;
   executionId?: ExecutionId;
@@ -1127,6 +1096,7 @@ export interface AgentAgentExitedMessage extends BaseMessage {
  *  `message`. The string `message` field stays populated as a
  *  fallback / log-friendly description. */
 export interface BridgeAgentFailure {
+  providerCode?: string;
   cloud?: CloudFailure;
   kind:
     | "timeout"

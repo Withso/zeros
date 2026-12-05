@@ -60,8 +60,10 @@ import {
 import { useCachedRead } from "@/renderer/state/use-cached-read";
 import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
+import { AgentNoticeText } from "./agent-notice";
 import { TurnFailureCard } from "./turn-failure-card";
 import { turnFailureForCard, turnFailureRecovered, type TurnFailure } from "./turn-failure";
+import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
 import { useAgentSessions } from "./sessions-hooks";
 import type { AgentFailure } from "../../platform/bridge/failure";
@@ -737,6 +739,12 @@ export const TurnFooter = memo(function TurnFooter({
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
   const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  const commandCompletionLabel = !retrying && !turn?.usage &&
+    (!turn?.agentId || turn.agentId === "opencode") &&
+    (!footerTurn || footerTurn.status === "completed" && (!footerTurn.stopReason || footerTurn.stopReason === "end_turn")) &&
+    (!fallbackStopReason || fallbackStopReason === "end_turn")
+    ? openCodeCommandCompletionLabel(events, turnId)
+    : undefined;
   // The worker can cancel the provider call during sleep while preserving the review.
   const parkedCancellation = isInterruptedTurn(footerTurn, fallbackStopReason) &&
     presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events);
@@ -771,6 +779,11 @@ export const TurnFooter = memo(function TurnFooter({
         {statusLabel && !settledFailure.card && (
           <div className="basis-full">
             <Badge variant="outline">{statusLabel}</Badge>
+          </div>
+        )}
+        {commandCompletionLabel && !statusLabel && !settledFailure.card && (
+          <div className="text-fg2 min-w-0 basis-full" role="status">
+            <AgentNoticeText message={commandCompletionLabel} />
           </div>
         )}
         <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}

@@ -11,7 +11,7 @@ import { CloudWorker } from "../worker";
 import { CLIENT_A, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
 
 // Test the existing menu consumer without adding a Local runtime dependency.
-const { modelsForAgent, modelCatalogInitialize } = await import(fileURLToPath(new URL("../../../desktop/src/renderer/features/agent/model-catalog.ts", import.meta.url)));
+const { modelsForAgent, modelCatalogInitialize, envForChatSettings } = await import(fileURLToPath(new URL("../../../desktop/src/renderer/features/agent/model-catalog.ts", import.meta.url)));
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 const reply = (...models: string[]) => Response.json({ models });
@@ -64,6 +64,37 @@ describe("cloud Codex model metadata", () => {
     await env.relay.request(CLIENT_A, open);
     expect(env.relay.response(open.id)).toMatchObject({ type: "AGENT_SESSION_CREATED", initialize });
     expect(env.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps Fast through an effort edit and reopen before native tier discovery", async () => {
+    const model = "gpt-6.2-sol";
+    const worker = await setup(vi.fn<typeof globalThis.fetch>(async () => reply(model)));
+    const initialize = await worker.initialize();
+    const chat = { agentId: "codex", chatId: "fast-after-wake", cwd: config.workspace.checkoutPath };
+    const open = browserFrame("AGENT_NEW_SESSION", { ...chat, env: { OPENAI_MODEL: model, ZEROS_FAST_MODE: "1" } });
+    await worker.relay.request(CLIENT_A, open);
+    const sessionId = worker.drivers[0].opened!.sessionId;
+    await worker.relay.request(CLIENT_A, browserFrame("AGENT_UPDATE_CONFIG", { agentId: "codex", sessionId,
+      env: envForChatSettings({ agentId: "codex", model, effort: "max", fast: true, initialize }) }));
+    await worker.relay.request(CLIENT_A, browserFrame("AGENT_CLOSE_SESSION", { ...chat, sessionId, userStop: true }));
+    await worker.relay.request(CLIENT_A, browserFrame("AGENT_NEW_SESSION", chat));
+    expect(worker.drivers[1].opened).toMatchObject({ model, effort: "max", fast: true });
+  });
+
+  it("intersects native advertisements with the grant and fences the old driver on login changes", async () => {
+    const id = "gpt-daybreak-blue-latest";
+    const env = await setup(vi.fn<typeof globalThis.fetch>(async () => reply(id)));
+    const offered = async () => modelsForAgent("codex", await env.initialize()).some((model: { value: string }) => model.value === id);
+    expect(await offered()).toBe(false);
+    const open = browserFrame("AGENT_NEW_SESSION", { agentId: "codex", chatId: "catalog", cwd: config.workspace.checkoutPath });
+    await env.relay.request(CLIENT_A, open);
+    const advertise = env.drivers[0].opened!.onCodexCatalog!;
+    const native = new Map([[id, { supportsFast: false, supportsUltrafast: false }]]);
+    advertise(native);
+    expect(await offered()).toBe(true);
+    await env.relay.receive({ ...config, loginRevision: "2" });
+    advertise(native);
+    expect(await offered()).toBe(false);
   });
 
   it("opens and sends a turn while model discovery is still pending", async () => {
@@ -150,6 +181,15 @@ describe("§ activated workspace: the current Creator's selected models (creator
     agentModels: { claude: ["claude-opus-5-5[1m]", "claude-haiku-5-5"], cursor: ["grok-4.7"] } };
   const values = (menu: Array<{ value: string; selectable?: boolean }>) => menu.filter(model => model.selectable !== false).map(model => model.value);
 
+  it("keeps the Fast request for a shared Codex grant with undiscovered tiers", () => {
+    const model = "gpt-6.2-sol";
+    const meta = creatorModelMetadata("codex", { ...acting, agentLogins: { codex: true }, agentModels: { codex: [model] } } as never)!;
+    const env = envForChatSettings({ agentId: "codex", model, effort: "high", speed: "ultrafast",
+      initialize: { protocolVersion: 1, agentCapabilities: {}, _meta: meta } });
+    expect(env.ZEROS_FAST_MODE).toBe("1");
+    expect(env.ZEROS_SPEED).toBeUndefined();
+  });
+
   it("lists exactly the Creator's models for every member, scoped by loginRevision; a logged-in agent with none lists none", () => {
     const claude = creatorModelMetadata("claude", acting as never)!;
     expect(claude).toMatchObject({ modelsDynamic: true, modelsAccountScoped: true, cloudModelScope: `cloud/${config.workspace.id}/7/creator` });
@@ -169,7 +209,7 @@ describe("§ activated workspace: the current Creator's selected models (creator
 
   it("parses agentModels like the control plane: unique, ≤ 128, valid ids, known agents only", () => {
     expect(CloudV2ControlFrameSchema.safeParse(acting).success).toBe(true);
-    for (const bad of [{ claude: ["a", "a"] }, { claude: ["not a model"] }, { gemini: ["x"] }, { claude: Array.from({ length: 129 }, (_, i) => `m${i}`) }])
+    for (const bad of [{ claude: ["a", "a"] }, { claude: ["not a model"] }, { "unknown-agent": ["x"] }, { claude: Array.from({ length: 129 }, (_, i) => `m${i}`) }])
       expect(CloudV2ControlFrameSchema.safeParse({ ...acting, agentModels: bad }).success).toBe(false);
     expect(CLOUD_WORKER_FEATURES.split(",")).toContain(CREATOR_AGENT_MODELS_FEATURE);
   });

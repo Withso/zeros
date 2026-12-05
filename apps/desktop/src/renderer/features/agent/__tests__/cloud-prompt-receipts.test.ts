@@ -82,6 +82,20 @@ it("reads nothing for worker turn events or a send's commit while receipts are p
   expect(f.api.enqueue).toHaveBeenCalledTimes(2); expect(listCalls()).toBe(0);
 });
 
+it("reads nothing when a chat comes back into view while this stream already proves its receipts", async () => {
+  const runtime = await sent();
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(0);
+  // A new stream proves nothing yet: the chat reads once, then is proven on it.
+  f.stream = 2; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(1);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(1);
+  // Without push, focus reads as before.
+  f.push = false; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(2);
+});
+
 it("keeps today's event-woken reads when the relay does not push receipts", async () => {
   f.push = false;
   const runtime = await sent();
@@ -103,6 +117,8 @@ it("applies a pushed status and moves only forward", async () => {
 
 it("ignores a frame at or below the last read's revision, and one from an older epoch", async () => {
   const runtime = await sent(), at = revision;
+  // The last read: a new stream proves nothing yet, so the chat in view reads once.
+  f.stream = 2; runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000); f.api.list.mockClear();
   push(runtime, status("one", "completed", at)); await vi.advanceTimersByTimeAsync(0);
   expect(states().one).toBe("queued");
   epoch = "1"; push(runtime, frame({ revision: at + 1 })); await vi.advanceTimersByTimeAsync(0);

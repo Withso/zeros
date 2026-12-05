@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { CloudPromptReceiptFrame } from "./prompt-contract.js";
+import type { CloudV2HistoryState } from "./contract.js";
+import type { CloudV2LiveState, CloudV2LiveTurn } from "./chat-live.js";
 
 /** account-stream-v1: one WebSocket per signed-in device carrying change notices, never content. */
 export const ACCOUNT_STREAM_FEATURE = "account-stream-v1";
@@ -27,22 +29,58 @@ export const ACCOUNT_STREAM_LIMITS = {
   ackPageChats: 1_000,
 } as const;
 
+/** delta-v1: transcript content for the chats a client watches, advertised in `ready.features` while the server's
+ * flag is on. A client sends `watch` and `unwatch` only after it is advertised. */
+export const ACCOUNT_STREAM_DELTA_FEATURE = "delta-v1";
+export const ACCOUNT_STREAM_DELTA_LIMITS = {
+  /** Chats one stream watches; a further watch is refused. */
+  watchesPerConnection: 2,
+  /** A serialized `delta` frame above this is not sent: its watchers get the plain notice. */
+  deltaBytes: 64 * 1024,
+  /** Unsent bytes above which a stream gets plain notices instead of deltas. */
+  deltaBufferedBytes: 256 * 1024,
+  /** Delta bytes one stream may be sent in a rolling minute; beyond it, plain notices. */
+  deltaBytesPerMinute: 2 * 1024 * 1024,
+  /** A chat's next delta read starts at least this long after the previous one started. */
+  deltaSpacingMs: 250,
+  /** A read not answered by then sends its watchers the plain notice; the statement itself is cancelled sooner. */
+  deltaReadTimeoutMs: 2_000,
+} as const;
+
+/** live-v1: each chat's turn state, advertised in `ready.features` while the server's flag is on. Released under the
+ * receipt grant; `turn.userId` only where the read names senders. Identifiers, agent and model only: never content. */
+export const ACCOUNT_STREAM_LIVE_FEATURE = "live-v1";
+
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
 const workspaces = z.array(uuid).min(1).max(ACCOUNT_STREAM_LIMITS.idsPerRequest);
+const chatId = z.string().min(1).max(256);
+const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 /** Strict, so a later field (per-chat content in C2) is refused by an older server rather than ignored. */
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("subscribe"), id: requestId, workspaces }).strict(),
+  /** `live` (live-v1): this socket wants live states, in this and later baselines and as `live` frames. */
+  z.object({ type: z.literal("subscribe"), id: requestId, workspaces, live: z.literal(true).optional() }).strict(),
   z.object({ type: z.literal("unsubscribe"), id: requestId, workspaces }).strict(),
+  /** `revision`: the history revision the client stores for the chat. Watching a watched chat updates it. */
+  z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),
+  z.object({ type: z.literal("unwatch"), id: requestId, workspaceId: uuid, chatId }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
-/** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. */
-export type AccountStreamChatRevision = { chatId: string; revision: number; queueRevision: number | null };
+/** live-v1: the chat's own live revision (not the queue revision), its state, and the turn behind it. */
+export type AccountStreamLive = { revision: number; state: CloudV2LiveState; turn?: CloudV2LiveTurn };
+/** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. `live` (live-v1,
+ * receipts only) is named for a chat that is not idle; absent means idle. A live notice committed before the answer may
+ * still arrive after it, but then every later notice for that chat follows it in order, so the client ends current. */
+export type AccountStreamChatRevision = { chatId: string; revision: number; queueRevision: number | null; live?: AccountStreamLive };
+/** The `messages.since` reply, verbatim: the rows changed after `fromRevision`, through `revision`. */
+export type AccountStreamDelta = { resync: false; fromRevision: number; revision: number; messageCount: number;
+  rows: Array<{ index: number; msgId: string; kind: string; payload: string; createdAt: number }>;
+  historyState?: CloudV2HistoryState; senders?: Record<string, { userId: string } | null> };
 /** Clients ignore frame types they do not know; later workspace-level frames are added that way. */
 export type AccountStreamServerFrame =
-  | { type: "ready"; state: "live" | "paused"; limits: typeof ACCOUNT_STREAM_LIMITS }
+  | { type: "ready"; state: "live" | "paused"; limits: typeof ACCOUNT_STREAM_LIMITS; features?: string[] }
   /** One page of an answer; `more: false` ends it. A workspace's chats may continue on the next page.
    * `refused` (last page only): not admitted now, or beyond the stream's limit. `chats: null`: more than the answer can name.
    * `history` and `receipts` are the grants the answer read; with `chats` not null, a chat it does not name has revision
@@ -56,4 +94,18 @@ export type AccountStreamServerFrame =
   /** The relay's receipt frame, unchanged in meaning, for the workspace it belongs to. */
   | { type: "receipt"; workspaceId: string; frame: CloudPromptReceiptFrame }
   /** Access to this workspace ended; nothing more is sent for it. */
-  | { type: "removed"; workspaceId: string };
+  | { type: "removed"; workspaceId: string }
+  /** `refused`: the workspace is not followed on this stream, its standing has no `history`, the stream watches its
+   * limit, or the feature is off. A watch ends with unwatch, the workspace's unfollow or removal, a move to another
+   * organization, and resync. It ends silently: the client then gets plain notices. */
+  | { type: "watched"; id: string; workspaceId: string; chatId: string; state: "on" | "refused" }
+  | { type: "unwatched"; id: string }
+  /** Sent in place of the `messages` notice for a watched chat, never both: each change reaches a watcher as exactly
+   * one frame, a delta covering it or its plain notice, under the notice's own hold, re-check and drop rules. A
+   * watcher whose stored revision is not the delta's `fromRevision` gets the plain notice, reads `messages.since`
+   * itself and watches again with what it then stores. `organizationId` is the workspace's organization this stream
+   * was admitted under at send; a watch ends when the workspace's organization changes. */
+  | { type: "delta"; workspaceId: string; chatId: string; organizationId: string; delta: AccountStreamDelta }
+  /** live-v1: a chat's turn state changed. Released under the receipt notice's own grant, hold and order; a client
+   * keeps the highest `revision` it has applied per chat and drops anything older. */
+  | ({ type: "live"; workspaceId: string; chatId: string } & AccountStreamLive);

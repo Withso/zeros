@@ -109,15 +109,15 @@ export interface WorkOSDesktopProvider {
   revokeSession(sessionId: string): Promise<void>;
 }
 
+export type NativeAuthorizationOptions = {
+  state: string;
+  codeChallenge: string;
+  redirectUri: string;
+  fresh?: boolean;
+};
+
 export interface WorkOSDesktopAuthorizationProvider {
-  /** Build the Hosted AuthKit URL for the public desktop Application. `fresh`
-   * requires an active sign-in instead of the browser's existing session. */
-  desktopAuthorizationUrl(options: {
-    state: string;
-    codeChallenge: string;
-    redirectUri: string;
-    fresh?: boolean;
-  }): string;
+  desktopAuthorizationUrl(options: NativeAuthorizationOptions): string;
 }
 
 export type WorkOSOrganizationRecord = {
@@ -231,7 +231,7 @@ export class RailwayWorkOSProvider
     WorkOSManagementProvider
 {
   private readonly client: WorkOS;
-  private readonly desktopJwks: ReturnType<typeof createRemoteJWKSet>;
+  private readonly nativeJwks: ReturnType<typeof createRemoteJWKSet>;
 
   constructor(
     private readonly auth: WorkOSAuthConfig,
@@ -254,7 +254,7 @@ export class RailwayWorkOSProvider
         maxRetries: 2,
         fetchFn: fetchWithWorkOSRequestSignal,
       });
-    this.desktopJwks = createRemoteJWKSet(new URL(auth.jwksUrl), {
+    this.nativeJwks = createRemoteJWKSet(new URL(auth.jwksUrl), {
       cooldownDuration: 5 * 60_000,
     });
   }
@@ -278,14 +278,22 @@ export class RailwayWorkOSProvider
     });
   }
 
-  desktopAuthorizationUrl(options: {
-    state: string;
-    codeChallenge: string;
-    redirectUri: string;
-    fresh?: boolean;
-  }): string {
+  desktopAuthorizationUrl(options: NativeAuthorizationOptions): string {
+    return this.nativeAuthorizationUrl(this.auth.desktopClientId, options);
+  }
+
+  iosAuthorizationUrl(options: NativeAuthorizationOptions): string {
+    return this.nativeAuthorizationUrl(this.iosClientId(), options);
+  }
+
+  private iosClientId(): string {
+    if (!this.auth.iosClientId) throw new Error("iOS public application is disabled");
+    return this.auth.iosClientId;
+  }
+
+  private nativeAuthorizationUrl(clientId: string, options: NativeAuthorizationOptions): string {
     return this.client.userManagement.getAuthorizationUrl({
-      clientId: this.auth.desktopClientId,
+      clientId,
       provider: "authkit",
       state: options.state,
       codeChallenge: options.codeChallenge,
@@ -423,11 +431,19 @@ export class RailwayWorkOSProvider
     return this.client.userManagement.getLogoutUrl(options);
   }
 
-  async verifyDesktopBearer(accessToken: string): Promise<{
+  verifyDesktopBearer(accessToken: string) {
+    return this.verifyNativeBearer(accessToken, this.auth.desktopClientId, "Desktop");
+  }
+
+  verifyIosBearer(accessToken: string) {
+    return this.verifyNativeBearer(accessToken, this.iosClientId(), "iOS");
+  }
+
+  private async verifyNativeBearer(accessToken: string, clientId: string, application: string): Promise<{
     subject: string;
     sessionId: string;
   }> {
-    const { payload } = await jwtVerify(accessToken, this.desktopJwks, {
+    const { payload } = await jwtVerify(accessToken, this.nativeJwks, {
       issuer: this.auth.issuer,
       audience: this.auth.audience,
       algorithms: ["RS256"],
@@ -438,12 +454,12 @@ export class RailwayWorkOSProvider
     if (
       !subject ||
       !sessionId ||
-      payload.client_id !== this.auth.desktopClientId ||
+      payload.client_id !== clientId ||
       payload[`${AUTH_CLAIM_NAMESPACE}email_verified`] !== true ||
       typeof payload[`${AUTH_CLAIM_NAMESPACE}email`] !== "string" ||
       !(payload[`${AUTH_CLAIM_NAMESPACE}email`] as string).trim()
     ) {
-      throw new Error("Desktop access-token contract rejected");
+      throw new Error(`${application} access-token contract rejected`);
     }
     return { subject, sessionId };
   }

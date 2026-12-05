@@ -66,6 +66,16 @@ database("local command devices through the router and PostgreSQL", () => {
     return { ...result, headers, input };
   }
 
+  it("refuses to register a Mac receiver with an active iOS session", async () => {
+    owner.authentication = { ...owner.authentication, clientKind: "ios" };
+    await pool.query("UPDATE auth_sessions SET client_kind='ios' WHERE provider_session_id=$1", [owner.authentication.sessionId]);
+    const response = await call(`/v1/cloud-v2/devices/${randomUUID()}`, "PUT", {
+      requestId: randomUUID(), name: "Mac", capabilities: ["local-commands-v1"],
+    }, { "x-test-actor": owner.id });
+    expect(response.status).toBe(401);
+    expect((await response.json()).error.code).toBe("unauthorized");
+  });
+
   it("registers server-issued session-bound IDs and replays registration without rotating them", async () => {
     const first = await register();
     expect(first.device).toMatchObject({ name: "Fixture Mac", capabilities: ["local-commands-v1"] });

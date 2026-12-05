@@ -1,9 +1,9 @@
 import { z } from "zod";
+import { CloudV2AgentSchema as CloudAgentProviderSchema } from "../cloud/agent-providers.js";
 import { createHash } from "node:crypto";
 import { HttpError } from "../authz.js";
 import type { Tx } from "../db.js";
 
-const CloudAgentProviderSchema = z.enum(["codex", "claude", "cursor"]);
 const revision = z.number().int().positive().safe();
 const uuid = z.string().uuid();
 // Keep the credential service independent of Dev's schema/authority graph.

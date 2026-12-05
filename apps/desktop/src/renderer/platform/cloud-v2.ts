@@ -3,6 +3,7 @@ import { cloudRequestCensus } from "./cloud-request-census";
 import type { CloudWorkspaceDetailReason } from "../../../shared/cloud-request-census";
 import { CloudGithubUnavailableReasonSchema } from "@zeros/protocol/cloud-github-connection";
 import { parseWorkspaceDisplayName, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
+import { CloudAgentProviderSchema } from "@zeros/protocol/agent-providers";
 import { CloudV2AgentCostSchema, CloudV2SetupStatusSchema, RepositorySetupPathSchema, WORKSPACE_REPOSITORIES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 
 /** Declared on connect: the control plane refuses a workspace of several repositories to a desktop without it. */
@@ -25,7 +26,7 @@ const uuid = z.string().uuid();
 export const CloudV2CapabilitiesSchema = z.object({
   design: z.literal(false), browser: z.literal(false), simulators: z.literal(false),
   terminal: z.boolean(), files: z.boolean(), git: z.boolean(),
-  agents: z.array(z.enum(["codex", "claude", "cursor"])),
+  agents: z.array(CloudAgentProviderSchema),
   promptOutbox: z.literal(1).optional(),
   githubPullRequests: z.literal(1).optional(),
 });

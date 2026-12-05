@@ -1,5 +1,6 @@
 // Durable sends use HTTPS even without the live bridge; keep the Zod 3 mirror in cloud/prompt-contract.ts in sync.
 import { z } from "zod";
+import { CloudAgentProviderSchema } from "./agent-providers";
 import { CloudRecoveryHintSchema } from "./cloud-recovery-quiesce";
 
 export const CLOUD_V2_MAX_PROMPT_BYTES = 8 * 1024 * 1024;
@@ -41,7 +42,7 @@ export const CLOUD_PLAN_REVIEW_FEATURE = "plan-review-v1";
 export const CLOUD_ANSWER_RECEIPTS_FEATURE = "answer-receipts-v1";
 export const CloudV2PromptSchema = z.object({
   chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema,
-  agentId: z.enum(["codex", "claude", "cursor"]), model: z.string().max(256).optional(), effort: z.string().max(64).optional(),
+  agentId: CloudAgentProviderSchema, model: z.string().max(256).optional(), effort: z.string().max(64).optional(),
   mode: z.enum(["prompt", "steer"]).optional(),
   permissionMode: z.enum(["plan", "bypass"]).optional(),
   planReview: z.object({ id: z.string().uuid(), decision: z.enum(["approve", "reject"]) }).strict().optional(),

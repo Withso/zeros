@@ -11,7 +11,7 @@ function render(local: boolean) {
     "apps/desktop/src/renderer/features/settings/settings-page.tsx",
     "utf8",
   );
-  const start = source.indexOf("function AccountPanel()");
+  const start = source.indexOf("function AccountPanel(");
   const end = source.indexOf("function PrivacyGroup(");
   // Assert both boundaries so an unrecognized layout cannot evaluate unrelated module code.
   expect(start).toBeGreaterThan(0);
@@ -51,6 +51,7 @@ describe("Local Account settings", () => {
       "Zeros Local runs without a Zeros account. Use Zeros Dev to test sign-in.",
     );
     expect(html).not.toContain("not signed in");
+    expect(html).not.toContain("Sessions and devices");
   });
   it("preserves the signed-out copy for every other runtime", () => {
     const html = render(false);

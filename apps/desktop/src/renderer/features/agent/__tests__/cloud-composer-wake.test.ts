@@ -25,6 +25,8 @@ import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-pr
 import { getFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { hasDesignFrameAttachmentSelection } from "../design-frame-selection";
+import { providerFollowUpPolicy } from "../composer-submit-action";
+import { sessionOptionsBlockSend } from "../session-config-options";
 
 const encoding = vi.hoisted(() => ({ run: vi.fn() }));
 const mocks = vi.hoisted(() => ({ failureToast: vi.fn() }));
@@ -106,6 +108,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   const connection = (status: string) => { connectionStatus = status; for (const changed of connectionListeners) changed(); };
 
   const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
+    providerFollowUpPolicy, sessionOptionsBlockSend,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
     listAgents: vi.fn(),
     hasCloudWorkspaceAccountAccess: (organizationId: string) => cloudWorkspaceAccountAccess(account.me, organizationId),

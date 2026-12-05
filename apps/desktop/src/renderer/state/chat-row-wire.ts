@@ -16,7 +16,7 @@ export function threadToRow(c: ChatThread): ChatRowWire {
     permissionMode: c.permissionMode,
     lastModeId: c.lastModeId ?? null,
     prePlanModeId: c.prePlanModeId ?? null,
-    fast: !!c.fast,
+    fast: !!c.fast, ...(c.speed ? { speed: c.speed } : {}),
     additionalDirectories: sanitizeChatDirectories(c.additionalDirectories),
     title: c.title ?? "",
     createdAt: c.createdAt,
@@ -68,7 +68,7 @@ export function rowToThread(r: ChatRowWire): ChatThread {
     // the live agent's advertised modes at reconcile time, not here.
     ...(r.lastModeId ? { lastModeId: r.lastModeId } : {}),
     ...(r.prePlanModeId ? { prePlanModeId: r.prePlanModeId } : {}),
-    fast: !!r.fast,
+    fast: !!r.fast, ...(r.speed ? { speed: r.speed } : {}),
     additionalDirectories: sanitizeChatDirectories(r.additionalDirectories),
     title: r.title,
     createdAt: r.createdAt,

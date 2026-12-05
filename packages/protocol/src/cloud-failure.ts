@@ -1,8 +1,10 @@
 import { z } from "zod";
 
+import { CloudAgentProviderSchema } from "./agent-providers";
+
 export const CloudProviderFailureSchema = z.object({
   source: z.literal("provider"),
-  provider: z.enum(["claude", "codex", "cursor"]),
+  provider: CloudAgentProviderSchema,
   reason: z.enum(["auth-required", "verification-required", "credentials-unavailable", "rate-limited", "session-expired", "model-unavailable", "provider-unavailable",
     /** Creator pays: an organization cloud workspace with no (eligible) Creator runs no turns until an admin reassigns it. */
     "creator-required"]),

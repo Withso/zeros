@@ -6,6 +6,7 @@ import { CONVERSATION_REPLAY_CAPABILITY, synthesizeReplayPrompt } from "@zeros/p
 import { sameProviderBinding } from "@zeros/protocol/identities";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
+import { sessionOptionsBlockSend } from "../session-config-options";
 
 // Exercise the real dispatch callback at the transport boundary, including the
 // capability fallback, rather than duplicating its ownership predicate here.
@@ -41,7 +42,8 @@ it.each([
       { type: "text", text: "/review", editorSkill: { name: "review", path: "/repo/skills/review/SKILL.md" } },
       { type: "text", text: " draft" },
     ] },
-    getStore: () => store, synthesizeReplayPrompt, sameProviderBinding, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY, withoutQueueSkillMetadata,
+    getStore: () => store, synthesizeReplayPrompt, sameProviderBinding, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY,
+    withoutQueueSkillMetadata, sessionOptionsBlockSend,
     localBackgroundOverride: true,
     promptAbortRef: { current: new Map() }, promptActivityRef: { current: new Map() },
     promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException,

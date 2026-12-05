@@ -51,13 +51,14 @@ const sanitizedLocalLinks = new WeakMap<Node, string>();
 const sanitizedWorkspaceImages = new WeakMap<Node, string>();
 const chatFileOptions = { allowHome: true };
 type ProseConfig = Config & { WORKSPACE_IMAGES: boolean };
-DOMPurify.addHook("uponSanitizeElement", (node, _data, config) => {
+// Unmounted transcript formatters can import this module in Node, where DOMPurify has no document.
+DOMPurify.addHook?.("uponSanitizeElement", (node, _data, config) => {
   if (config.ALLOW_DATA_ATTR !== false || node.nodeName !== "INPUT") return;
   const input = node as HTMLInputElement;
   // GFM task lists are passive checkboxes. Prose cannot add active controls.
   if (input.type !== "checkbox" || !input.disabled) input.remove();
 });
-DOMPurify.addHook("uponSanitizeAttribute", (node, data, config) => {
+DOMPurify.addHook?.("uponSanitizeAttribute", (node, data, config) => {
   if (config.ALLOW_DATA_ATTR !== false) return;
   if (node.nodeName === "A" && data.attrName === "href" && parseLocalLink(data.attrValue))
     sanitizedLocalLinks.set(node, data.attrValue);
@@ -72,7 +73,7 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data, config) => {
     }
   }
 });
-DOMPurify.addHook("afterSanitizeAttributes", (node, _data, config) => {
+DOMPurify.addHook?.("afterSanitizeAttributes", (node, _data, config) => {
   if (config.ALLOW_DATA_ATTR !== false) return;
   if (node.nodeName === "A") {
     const a = node as HTMLAnchorElement;
@@ -103,7 +104,7 @@ const MARKDOWN_MAX_INPUT_BYTES = 1_000_000;
 /** Prose has no authority over application styling or named controls. Apply
  * this before adding our own table wrappers/file chips; authored Design HTML
  * uses its separate preview policy. */
-function sanitizeProse(html: string, workspaceImages = false): string {
+function sanitizeProse(html: string, workspaceImages = false, images = true): string {
   // Bytes alone do not bound DOM construction: deeply nested raw HTML can
   // make the browser parser quadratic. Charge structural work before parsing.
   let tags = 0;
@@ -127,6 +128,7 @@ function sanitizeProse(html: string, workspaceImages = false): string {
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     ADD_ATTR: ["target"],
+    FORBID_TAGS: images ? [] : ["img"],
     WORKSPACE_IMAGES: workspaceImages,
   };
   return DOMPurify.sanitize(html, config) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
@@ -135,7 +137,7 @@ function sanitizeProse(html: string, workspaceImages = false): string {
 /** Render markdown text to sanitised HTML. Returns a string suitable
  *  for `dangerouslySetInnerHTML`. The empty / undefined text shortcut
  *  avoids paying the parse cost on placeholder renders. */
-export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean }): string {
+export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean; images?: boolean }): string {
   if (!text) return "";
   // Truncate pathologically long inputs before they hit marked. We
   // measure character length rather than UTF-8 bytes since the
@@ -152,7 +154,7 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean;
   // explicit and avoids accidental misuse.
   const safe = options?.githubVideos
     ? renderGithubVideoMarkdown(input)
-    : sanitizeProse(marked.parse(input, { async: false }), options?.workspaceImages);
+    : sanitizeProse(marked.parse(input, { async: false }), options?.workspaceImages, options?.images);
   return wrapTablesInScroller(safe);
 }
 

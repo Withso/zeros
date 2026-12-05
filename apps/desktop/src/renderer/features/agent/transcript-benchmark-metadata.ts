@@ -1,3 +1,6 @@
+export const transcriptPaintBenchmarkEnabled =
+  typeof window !== "undefined" && window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true;
+
 export function transcriptBenchmarkRootMetadata(
   enabled: boolean,
   windowVersion: number | undefined,

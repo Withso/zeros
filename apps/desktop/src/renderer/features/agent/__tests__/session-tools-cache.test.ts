@@ -268,9 +268,9 @@ describe("session inventory compatibility", () => {
     async (code) => {
       let identity = "engine-a";
       const read = vi.fn(async (op: string) => {
-        if (op === "tools.session.inventory")
+        if (op !== "tools.session.list")
           throw Object.assign(
-            new Error("unknown workspace op: tools.session.inventory"),
+            new Error(`unknown workspace op: ${op}`),
             { code },
           );
         return connected;
@@ -279,6 +279,7 @@ describe("session inventory compatibility", () => {
       expect(await inventory(query)).toBe(connected);
       expect(await inventory(query)).toBe(connected);
       expect(read.mock.calls.map(([op]) => op)).toEqual([
+        "tools.session.scopedInventory",
         "tools.session.inventory",
         "tools.session.list",
         "tools.session.list",
@@ -289,7 +290,33 @@ describe("session inventory compatibility", () => {
     },
   );
 
-  it.each(["AUTH_REQUIRED", "TIMEOUT", "VALIDATION_FAILED"])(
+  it.each(["VALIDATION_FAILED", "REMOTE_OP_NOT_ALLOWED", "CLOUD_V2_UNSUPPORTED"])(
+    "retains grouped inventory on an older host (%s)",
+    async (code) => {
+      const read = vi.fn(async (op: string) => {
+        if (op === "tools.session.scopedInventory")
+          throw Object.assign(
+            new Error(
+              code === "CLOUD_V2_UNSUPPORTED"
+                ? "This operation is not available in cloud workspaces yet."
+                : `unknown workspace op: ${op}`,
+            ),
+            { code },
+          );
+        return connected;
+      });
+      const inventory = createSessionInventoryReader(read, () => "engine");
+      await inventory(query);
+      await inventory(query);
+      expect(read.mock.calls.map(([op]) => op)).toEqual([
+        "tools.session.scopedInventory",
+        "tools.session.inventory",
+        "tools.session.inventory",
+      ]);
+    },
+  );
+
+  it.each(["AUTH_REQUIRED", "TIMEOUT", "VALIDATION_FAILED", "CLOUD_V2_UNSUPPORTED"])(
     "does not hide genuine inventory errors (%s) with a legacy fallback",
     async (code) => {
       const error = Object.assign(new Error("Could not read this chat"), {

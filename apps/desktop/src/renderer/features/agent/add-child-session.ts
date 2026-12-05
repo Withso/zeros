@@ -35,6 +35,7 @@ export function hasParentContext(chat: ChatThread | null | undefined): boolean {
 export interface AddChildSessionDeps {
   /** Publish route and destination in one synchronous store transition. */
   publishChat(chat: ChatThread): void;
+  approvedPlan?: { text: string; send(childId: string): void };
   createChild?: typeof dbCreateChildChat;
   loadTranscript?: typeof loadTranscriptSnapshot;
   deliver?: typeof deliverTextAttachmentToChat;
@@ -57,8 +58,9 @@ export function addChildSession(parent: ChatThread, deps: AddChildSessionDeps): 
   const child = createChildChat(parent);
   deps.publishChat(child);
 
-  void createChild(threadToRow(child), parent.id).catch((error: unknown) => {
+  const linked = createChild(threadToRow(child), parent.id).then(() => true).catch((error: unknown) => {
     if (chatExists(child.id)) onError("Couldn't link the child session to its parent.", error);
+    return false;
   });
 
   const sourceLabel = transcriptPillLabel({ title: parent.title, summary: "" });
@@ -70,8 +72,12 @@ export function addChildSession(parent: ChatThread, deps: AddChildSessionDeps): 
     lastMessageAt: Date.now(),
     meta: { title: sourceLabel, folder: parent.folder },
   })
-    .then((snapshot) => {
-      if (!chatExists(child.id) || snapshot.count === 0) return;
+    .then(async (snapshot) => {
+      if (!chatExists(child.id)) return;
+      if (snapshot.count === 0) {
+        if (deps.approvedPlan) throw new Error("The parent transcript is empty.");
+        return;
+      }
       deliver(
         child.id,
         buildForkTranscriptAttachment({
@@ -82,6 +88,10 @@ export function addChildSession(parent: ChatThread, deps: AddChildSessionDeps): 
           mode: "handoff",
         }),
       );
+      if (deps.approvedPlan && await linked && chatExists(child.id)) {
+        deliver(child.id, { sourceKey: `approved-plan:${child.id}`, name: "plan.md", text: deps.approvedPlan.text });
+        deps.approvedPlan.send(child.id);
+      }
     })
     .catch((error: unknown) => {
       if (chatExists(child.id)) onError("Couldn't add the parent's context. Attach its transcript from the + menu.", error);

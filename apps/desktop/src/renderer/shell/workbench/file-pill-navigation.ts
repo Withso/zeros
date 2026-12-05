@@ -53,12 +53,9 @@ function changesQuery(
   cwd: string,
   path: string,
 ): { workspaceId: string; path: string; baseBranch: string } {
-  // The live union spans repositories. A separately registered nested owner
-  // wins over its parent, independent of catalog order.
-  const workspace = findWorkspaceForFolder(
-    cwd,
-    [...peekLiveWorkspaceUnion()].sort((a, b) => b.path.length - a.path.length),
-  );
+  // The live union spans repositories; a separately registered nested owner
+  // wins over its parent.
+  const workspace = findWorkspaceForFolder(cwd, peekLiveWorkspaceUnion());
   const baseBranch = workspace?.baseBranch ?? "main";
   const cloud = parseCloudWorkspaceKey(cwd);
   if (cloud)

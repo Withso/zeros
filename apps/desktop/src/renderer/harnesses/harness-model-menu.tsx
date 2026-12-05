@@ -22,7 +22,6 @@ const agents = [
     name: "Claude Code",
     version: "1.0.0",
     description: "",
-    distribution: {},
     installed: true,
     authenticated: true,
   },
@@ -31,7 +30,6 @@ const agents = [
     name: "Codex",
     version: "1.0.0",
     description: "",
-    distribution: {},
     installed: true,
     authenticated: true,
   },
@@ -40,7 +38,6 @@ const agents = [
     name: "Cursor",
     version: "1.0.0",
     description: "",
-    distribution: {},
     installed: true,
     authenticated: true,
   },
@@ -138,7 +135,10 @@ async function main() {
     }
   }
   const liveEfforts = query.get("haikuEfforts");
-  const initialize = query.has("unavailableModel") ? { protocolVersion: 1, _meta: { modelsAccountScoped: true, models: [
+  const initialize = query.has("speed") ? { protocolVersion: 1, _meta: { models: [
+    { value: "gpt-6.2-sol", label: "Sol", runtimeAdvertised: true, supportsFast: true, supportsUltrafast: true },
+    ...["blue", "red"].map(color => ({ value: `gpt-daybreak-${color}-latest`, label: color })),
+  ] } } : query.has("unavailableModel") ? { protocolVersion: 1, _meta: { modelsAccountScoped: true, models: [
     { value: "grok-4.7", label: "Grok", selectable: false },
     { value: "composer-2.5", label: "Composer", selectable: true, effortLevels: [] },
   ] } } : liveEfforts === null ? null : { protocolVersion: 1, _meta: { models: [{
@@ -146,9 +146,9 @@ async function main() {
   }] } };
   const { pickAgentForNewChat } = await import("../features/settings/default-agent");
   const initialAgent = (policyCase ? pickAgentForNewChat<BridgeRegistryAgent>(registryOverride ?? agents) : agents[0]) as BridgeRegistryAgent | null;
-  const initialAgentId = initialAgent?.id ?? "claude";
+  const initialAgentId = query.has("speed") ? "codex" : initialAgent?.id ?? "claude";
   const born = newChatBornDefaults(initialAgentId);
-  const initialModel = query.has("haiku") ? "claude-haiku-5-5" : born.model;
+  const initialModel = query.has("speed") ? "gpt-6.2-sol" : query.has("haiku") ? "claude-haiku-5-5" : born.model;
   let SettingsPage: ComponentType | null = null;
   if (policyCase) {
     const { useWorkspaceStore } = await import("../state/workspace-store");
@@ -183,7 +183,7 @@ async function main() {
     const [agentId, setAgentId] = React.useState(initialAgentId);
     const [value, setValue] = React.useState<string | null>(initialModel);
     const [configuration, setConfiguration] = React.useState(() =>
-      policyCase ? { effort: born.effort, fast: born.fast } : resolveModelConfiguration("claude", initialModel, initialize),
+      policyCase ? { effort: born.effort, fast: born.fast } : resolveModelConfiguration(initialAgentId, initialModel, initialize),
     );
     const [permissionMode, setPermissionMode] = React.useState("default");
     const editorRef = React.useRef<HTMLDivElement | null>(null);
@@ -271,6 +271,8 @@ async function main() {
                   initialize={initialize}
                   value={value}
                   effort={configuration.effort}
+                  organizationLocal={query.get("owner") === "organization" && !cloudFolder}
+                  speed={configuration.speed}
                   fast={configuration.fast}
                   onConfigure={setConfiguration}
                   onChange={(next) => {

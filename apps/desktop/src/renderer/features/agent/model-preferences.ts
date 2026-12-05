@@ -1,3 +1,4 @@
+import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // Per-model composer configuration memory.
 //
 // Effort and Fast belong to an exact (agent family, model id) pair. They must
@@ -13,7 +14,7 @@ import { getSetting, setSetting } from "../../platform/settings";
 import type { ChatEffort } from "../../state/store";
 import {
   agentFamily,
-  agentSupportsFast,
+  effectiveModelSpeed,
   defaultEffortForLevels,
   defaultEffortForModel,
   effortLevelsFor,
@@ -31,6 +32,7 @@ export const MAX_MODEL_PREFERENCES = 128;
 export interface ModelConfiguration {
   effort: ChatEffort;
   fast: boolean;
+  speed?: ChatSpeed;
 }
 
 export interface PersistedModelPreference {
@@ -40,6 +42,7 @@ export interface PersistedModelPreference {
   model: string;
   effort?: ChatEffort;
   fast?: boolean;
+  speed?: ChatSpeed;
 }
 
 const VALID_EFFORTS = new Set<ChatEffort>([
@@ -84,10 +87,11 @@ function sanitizeRecord(value: unknown): PersistedModelPreference | null {
   ) {
     record.effort = raw.effort as ChatEffort;
   }
+  if (raw.speed === "ultrafast" || raw.speed === "fast" || raw.speed === "off") record.speed = raw.speed;
   if (typeof raw.fast === "boolean") record.fast = raw.fast;
   if (
     !record.agent ||
-    (record.effort === undefined && record.fast === undefined)
+    (record.effort === undefined && record.fast === undefined && record.speed === undefined)
   ) {
     return null;
   }
@@ -130,7 +134,7 @@ export function getModelPreference(
   agentId: string | null | undefined,
   model: string | null | undefined,
   initialize: InitializeResponse | null = null,
-): Pick<PersistedModelPreference, "effort" | "fast"> | null {
+): Pick<PersistedModelPreference, "effort" | "fast" | "speed"> | null {
   const agent = preferenceOwner(agentId);
   const exactModel = concreteModel(agentId, model, initialize);
   if (!agent || !exactModel) return null;
@@ -138,7 +142,8 @@ export function getModelPreference(
     (record) => record.agent === agent && record.model === exactModel,
   );
   if (!hit) return null;
-  const result: Pick<PersistedModelPreference, "effort" | "fast"> = {};
+  const result: Pick<PersistedModelPreference, "effort" | "fast" | "speed"> = {};
+  if (hit.speed) result.speed = hit.speed;
   if (hit.effort) result.effort = hit.effort;
   if (typeof hit.fast === "boolean") result.fast = hit.fast;
   return result;
@@ -161,10 +166,8 @@ export function resolveModelConfiguration(
     saved?.effort && levels.includes(saved.effort)
       ? saved.effort
       : defaultEffortForModel(agentId ?? null, exactModel || null, initialize);
-  const fast =
-    saved?.fast === true &&
-    agentSupportsFast(agentId ?? null, exactModel || null, initialize);
-  return { effort, fast };
+  const speed = effectiveModelSpeed(agentId ?? null, exactModel, initialize, saved?.speed, saved?.fast);
+  return { effort, fast: speed !== "off", ...(saved?.speed ? { speed } : {}) };
 }
 
 /** Merge one user's choice and move it to the MRU end of the bounded store. */
@@ -185,12 +188,17 @@ export function setModelPreference(
   const merged: PersistedModelPreference = {
     agent,
     model: exactModel,
+    ...(existing?.speed ? { speed: existing.speed } : {}),
     ...(existing?.effort ? { effort: existing.effort } : {}),
     ...(typeof existing?.fast === "boolean" ? { fast: existing.fast } : {}),
   };
   if (next.effort && VALID_EFFORTS.has(next.effort))
     merged.effort = next.effort;
-  if (typeof next.fast === "boolean") merged.fast = next.fast;
+  if (typeof next.fast === "boolean") {
+    merged.fast = next.fast;
+    delete merged.speed;
+  }
+  if (next.speed) merged.speed = next.speed;
 
   writeRecords([
     ...records.filter(

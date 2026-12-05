@@ -1,3 +1,5 @@
+import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
+import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, type McpGatewayEndpoint } from "./gateway/capability";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
@@ -59,10 +61,12 @@ import {
 } from "../git/state";
 import { workspacePushEnvironment } from "../git/workspace-push-default";
 import { listKnownRepoRoots } from "../db/projects";
+import { maxChatMessageOrd } from "../db/messages";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
 import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
 import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
+import { agentProviderHas } from "@zeros/protocol/agent-providers";
 import {
   applyUserProviderConfig,
   providerAuthMode,
@@ -178,12 +182,14 @@ import {
 } from "./containment/types";
 import { HostExecutionBoundary } from "./containment/host-boundary";
 import { RoutingExecutionBoundary } from "./containment/routing-boundary";
-import { UtilityBoundaryPool } from "./containment/utility-boundary-pool";
+import { UtilityBoundaryPool, type UtilityLeasePurpose } from "./containment/utility-boundary-pool";
 import {
   WarmSessionBoundaryPool,
   warmSessionBoundariesEnabled,
 } from "./containment/warm-session-boundary-pool";
-import { providerAccountProfile } from "./provider-credentials";
+import { AcpModelInventory } from "./adapters/acp/inventory";
+import { inspectAcpRuntime, resolveAcpRuntime } from "./adapters/acp/runtime";
+import { acpCredentialSnapshot, acpCredentialUnavailable, providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
 import { designSkillPackage } from "../design/design-skill";
@@ -1371,22 +1377,6 @@ const LIST_AGENTS_FRESHNESS_MS = 5_000;
 // panel's Refresh clears this cache (refreshRegistry) to force a re-fetch.
 const ACCOUNT_INFO_TTL_MS = 10 * 60_000;
 
-/** Agents that natively tell their own model the working directory, so the
- *  gateway must NOT prepend a cwd hint (it would be redundant noise):
- *   - "claude" injects `<env> Working directory: …` via the `claude_code`
- *     system-prompt preset (claude-sdk/adapter.ts).
- *   - "codex" injects `<cwd>` from the `thread/start.cwd` it's handed.
- *   - "cursor" surfaces the workspace root to its model via the local SDK's
- *     `agent.v1.RequestContextEnv` block (workspace_paths / project_folder /
- *     process_working_directory), populated from the `local: { cwd }` we hand
- *     it — cursor-sdk/adapter.ts buildLocalOpts. NOT the proto's
- *     `workspace_root_path` field, which the local executor never sets.
- *  All three active agents self-report, so the hint below is currently
- *  dormant — kept as a safety net for any FUTURE backend that only receives
- *  cwd as its process working directory and never surfaces it (such a model
- *  guesses a path on its first write, fails, and recovers via `pwd`). */
-const CWD_SELF_AWARE_AGENTS = new Set(["claude", "codex", "cursor"]);
-
 /** Stamp the resolved worktree path into the spawn env as `ZEROS_WORKTREE_PATH`
  *  — the same idiomatic signal Zeros already sets for terminals and git hooks
  *  (pty/shell-setup.ts, git/setup-hooks.ts). It is the AUTHORITATIVE cwd, so it
@@ -1649,7 +1639,7 @@ export class AgentGateway {
   /** Configured MCP servers this execution started without. The provider
    * never saw them, so the chat's tool list adds them from here. */
   private readonly executionUnavailableMcp = new Map<string, readonly UnavailableMcpServer[]>();
-  /** Sessions already given the one-shot cwd hint (see CWD_SELF_AWARE_AGENTS).
+  /** Sessions already given the one-shot cwd hint (see the `selfReportsCwd` trait).
    *  First prompt per session only — the agent's server keeps it in history. */
   private readonly sessionsCwdHinted = new Set<string>();
   // System-instruction one-shot tracking + captured per-session context. Like
@@ -3156,8 +3146,8 @@ export class AgentGateway {
 
   /** Run an engine-owned background one-shot inside a reusable boundary.
    *
-   * The boundary is shared with any other one-shot whose BoundaryRequest is
-   * byte-identical (executionId excluded) and released back to the pool on
+   * One-shots with the same lease purpose and identical admission authority
+   * (executionId excluded) reuse a boundary. It returns to the pool on
    * success, so a burst of probes/titles pays ONE admission instead of one each.
    * A failure retires it rather than reusing it. Local services declared by the
    * request are leased once, at admission, exactly as the per-call path did.
@@ -3176,12 +3166,14 @@ export class AgentGateway {
       executionId: string;
       reused: boolean;
     }) => Promise<T>,
+    purpose?: UtilityLeasePurpose,
   ): Promise<T> {
     let lease;
     try {
       lease = await this.utilityBoundaries.acquire(
         request,
         territoryContributions,
+        purpose,
       );
     } catch (error) {
       throw this.boundaryAdmissionFailure(providerId, stage, error);
@@ -3931,6 +3923,12 @@ export class AgentGateway {
     const configured = applyUserProviderConfig(this.projectRoot, agentId, {
       env: {},
     });
+    const credential = acpCredentialSnapshot(agentId);
+    if (findAgent(agentId)?.managedAcp) {
+      return createHmac("sha256", this.providerAuthFingerprintNonce)
+        .update(JSON.stringify([agentId, configured.cliBinary, credential?.method, credential?.accountId, credential?.revision, acpCredentialUnavailable(agentId)]))
+        .digest("hex");
+    }
     const variables =
       agentId === "claude"
         ? [
@@ -3944,7 +3942,7 @@ export class AgentGateway {
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
-          : ["CURSOR_API_KEY"];
+          : agentId === "cursor" ? ["CURSOR_API_KEY"] : [];
     // Credentials key a signature of a private per-gateway challenge. Neither
     // the challenge nor these in-memory change signals are persisted or shared.
     return createHmac(
@@ -3997,7 +3995,7 @@ export class AgentGateway {
     const updateCredentials =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration
         ?.updateCredentials;
-    const keys = PROVIDER_CONNECTION_ENV[agentId];
+    const keys = findAgent(agentId)?.managedAcp ? [] : PROVIDER_CONNECTION_ENV[agentId];
     if (!updateCredentials || !keys) {
       if (!options.retireUnsupported) return adopted;
       // Without an adoption path the old process must not keep its credential.
@@ -4395,7 +4393,7 @@ export class AgentGateway {
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
     >();
     const runtimeOverrides = this.resolveRuntimeOverrides();
-    const selectedBinaries = AGENT_MANIFEST.map(
+    const selectedBinaries = AGENT_MANIFEST.filter(agent => !agent.managedAcp).map(
       (agent) => runtimeOverrides.get(agent.id) ?? agent.cliBinary,
     );
     // Install-probe + auth-probe fan out in parallel. Version probe
@@ -4424,6 +4422,18 @@ export class AgentGateway {
               this.lastConfirmedAuthentication.set(m.id, false);
             }
             try {
+              if (m.managedAcp) {
+                if (acpCredentialUnavailable(m.id)) {
+                  this.lastConfirmedAuthentication.delete(m.id);
+                  unavailable.set(m.id, "Re-enter the saved connection for " + m.name + ".");
+                  return;
+                }
+                const ready = !invalidated && (m.managedAcp.credentialOptional ||
+                  (m.managedAcp.credentialReady?.(acpCredentialSnapshot(m.id)) ?? await evaluateAuthProbe(m.authProbe, this.providerProbeRunner(m.id))));
+                this.lastConfirmedAuthentication.set(m.id, Boolean(ready));
+                if (ready) authenticated.add(m.id);
+                return;
+              }
               const keyVar =
                 m.id === "claude"
                   ? "ANTHROPIC_API_KEY"
@@ -4504,6 +4514,7 @@ export class AgentGateway {
         // version so the picker + Providers page reflect what actually runs
         // (e.g. 2.1.170), not a possibly-stale global install (e.g. 2.1.169).
         // Falls through to the PATH probe if the bundle can't be read.
+        if (m.managedAcp) return;
         const selectedBinary = runtimeOverrides.get(m.id) ?? m.cliBinary;
         const bundled = runtimeOverrides.has(m.id)
           ? null
@@ -4803,7 +4814,7 @@ export class AgentGateway {
   private resolveRuntimeOverrides(): Map<string, string> {
     const out = new Map<string, string>();
     for (const m of AGENT_MANIFEST) {
-      if (!m.runtimeUnavailable) continue;
+      if (!m.runtimeUnavailable && !m.managedAcp) continue;
       try {
         const { cliBinary } = applyUserProviderConfig(
           this.projectRoot,
@@ -4965,6 +4976,7 @@ export class AgentGateway {
   private async runProviderOneShot<T>(opts: {
     agentId: string;
     executionPrefix: string;
+    leasePurpose?: UtilityLeasePurpose;
     cwd?: string;
     env?: Record<string, string>;
     operation: (context: {
@@ -5048,7 +5060,37 @@ export class AgentGateway {
           executionBoundary: boundary,
         });
       },
+      opts.leasePurpose,
     );
+  }
+
+  private readonly acpModelInventory = new AcpModelInventory();
+
+  async acpSettingsOperation(agentId: string, action: "inspect" | "refresh" | "models",
+    owner: string, workspaceCwd?: string, force = false) {
+    const provider = findAgent(agentId)?.managedAcp;
+    if (!provider) throw new Error("Unknown Local ACP provider");
+    const override = applyUserProviderConfig(workspaceCwd ?? this.projectRoot, agentId, {}).cliBinary;
+    const passive = await inspectAcpRuntime(provider, override);
+    if (action === "inspect") return passive;
+    const cwd = workspaceCwd ?? await this.providerProbeRoot("acp-inventory-" + agentId);
+    if (action === "refresh") {
+      if (!passive.executable && !override) return {};
+      return this.runProviderOneShot({ agentId, executionPrefix: "acp-runtime", cwd,
+        operation: context => resolveAcpRuntime(provider, context.cliBinary, context) });
+    }
+    const identity = this.providerAuthConfigFingerprint(agentId);
+    const file = override ? await fsp.stat(override).catch(() => null) : null;
+    const key = JSON.stringify([owner, cwd, agentId, identity, override, provider.runtime.version, file?.ino, file?.mtimeMs, file?.size]);
+    const models = await this.acpModelInventory.read(key, force, () => this.runProviderOneShot({
+      agentId, executionPrefix: "acp-models", cwd,
+      operation: async ({ adapter, ...launch }) => {
+        if (!adapter.discoverProviderModels) throw new Error("This provider has no model inventory");
+        return adapter.discoverProviderModels({ ...launch, authenticationContext: identity });
+      },
+    }));
+    if (identity !== this.providerAuthConfigFingerprint(agentId)) throw new Error("The agent connection changed. Refresh the model list.");
+    return { models, selectedModelIds: provider.selectedModelIds?.({ cwd, cliBinary: override, authenticationContext: identity }) };
   }
 
   /** Save-time provider-key validation (AGENT_VALIDATE_KEY). Delegates to
@@ -5700,6 +5742,9 @@ export class AgentGateway {
     const providerStartedAt = Date.now();
     try {
       const loadOptions = {
+        ...(findAgent(agentId)?.managedAcp ? {
+          hasLocalTranscript: !!opts.conversationId && maxChatMessageOrd(opts.conversationId) > 0,
+        } : {}),
         authenticationContext: authFingerprint,
         executionId,
         providerBinding,
@@ -6238,11 +6283,18 @@ export class AgentGateway {
   }
 
   /** Prepend a one-shot working-directory note for agents that don't tell
-   *  their own model the cwd (anything NOT in CWD_SELF_AWARE_AGENTS — today
-   *  every active agent self-reports, so this is dormant insurance for a
-   *  future backend). Without it such a model guesses a path on its first
-   *  write, hits the wrong (often read-only) location, and only recovers after
-   *  running `pwd`. First prompt per session only — the agent server keeps it
+   *  their own model the cwd (any provider without the `selfReportsCwd` trait).
+   *  Today every active agent self-reports, so this is dormant insurance for a
+   *  future backend:
+   *   - claude injects `<env> Working directory: …` via the `claude_code`
+   *     system-prompt preset (claude-sdk/adapter.ts).
+   *   - codex injects `<cwd>` from the `thread/start.cwd` it's handed.
+   *   - cursor surfaces the workspace root through the local SDK's
+   *     `agent.v1.RequestContextEnv` block, populated from the `local: { cwd }`
+   *     we hand it (cursor-sdk/adapter.ts buildLocalOpts), not the proto's
+   *     `workspace_root_path` field, which the local executor never sets.
+   *  Without it such a model guesses a path on its first write, hits the wrong
+   *  (often read-only) location, and only recovers after running `pwd`. First prompt per session only — the agent server keeps it
    *  in history. No-op when the agent self-reports, the session was already
    *  hinted, or no cwd is on file. */
   private withCwdHint(
@@ -6250,7 +6302,7 @@ export class AgentGateway {
     resolvedAgentId: string,
     prompt: ContentBlock[],
   ): ContentBlock[] {
-    if (CWD_SELF_AWARE_AGENTS.has(resolvedAgentId)) return prompt;
+    if (agentProviderHas(resolvedAgentId, "selfReportsCwd")) return prompt;
     if (this.sessionsCwdHinted.has(sessionId)) return prompt;
     const cwd = this.executionToCwd.get(sessionId);
     if (!cwd) return prompt;
@@ -6606,6 +6658,8 @@ export class AgentGateway {
           sessionId,
           ...(turnId ? { turnId } : {}),
           prompt: outgoing,
+          ...(adapter.acceptsGatewayPrefixLength && outgoing.length > prompt.length
+            ? { gatewayPrefixLength: outgoing.length - prompt.length } : {}),
           ...(observeNativeStage ? { onNativePromptStage: observeNativeStage } : {}),
           ...(observeNativeOutput ? { onNativeOutput: observeNativeOutput } : {}),
         }),
@@ -6705,7 +6759,10 @@ export class AgentGateway {
       return "queued";
     }
     if (isCurrent && !isCurrent()) return "queued";
-    return steer({ sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt });
+    return steer({
+      sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt,
+      ...(instruction && adapter.acceptsGatewayPrefixLength ? { gatewayPrefixLength: 1 } : {}),
+    });
   }
 
   async setMode(
@@ -6752,6 +6809,13 @@ export class AgentGateway {
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setModel;
     if (!setModel) return;
     await setModel({ sessionId, model });
+  }
+
+  async setConfigOption(agentId: string, sessionId: string, configId: string, value: string | boolean, revision?: number) {
+    const adapter = this.adapterForSession(sessionId, agentId);
+    const apply = resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setConfigOption;
+    if (!apply) throw new Error("This agent does not support session options.");
+    return apply({ sessionId, configId, value, revision });
   }
 
   /** Apply a mid-session config change (effort / fast / ultracode /
@@ -6857,6 +6921,20 @@ export class AgentGateway {
           : Promise.resolve(null);
       },
     });
+  }
+
+  private readonly providerDevice = new ProviderDeviceSession();
+  manageCodexProviders(command: CodexProviderCommand): Promise<ProviderResult> {
+    return this.providerDevice.run(command, (request, handoff) => this.runProviderOneShot({
+      agentId: "codex", executionPrefix: "model-providers",
+      // The initiating process stays alive until the user finishes the device flow.
+      leasePurpose: request.op === "deviceStart" ? "device-sign-in" : "shared",
+      operation: async ({ adapter, cwd, env, cliBinary, executionBoundary }) => {
+        const manage = resolveAgentCapabilityPorts(adapter).configuration?.manageProviders;
+        if (!manage) throw new Error("Codex provider settings are unavailable.");
+        return manage({ cwd, env, cliBinary, executionBoundary }, request, handoff);
+      },
+    }));
   }
 
   async readProviderQuota(agentId: string): Promise<AgentProviderQuota | null> {
@@ -7146,6 +7224,7 @@ export class AgentGateway {
   }
 
   async dispose(): Promise<void> {
+    this.providerDevice.dispose();
     this.disposed = true;
     // Prevent a canary killed by intentional shutdown from publishing a late
     // Design-protection failure into a renderer whose execution is closing.

@@ -1,3 +1,4 @@
+import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
 import { cloudFailureMessage, CloudProviderFailureSchema, type CloudProviderFailure, type CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
 import type { BridgeAgentFailure } from "@zeros/protocol/messages";
 import { normalizeProviderError } from "./drivers/shared/provider-error";
@@ -43,6 +44,9 @@ export function providerFailure(provider: CloudV2Agent, error: unknown, stage?: 
     : error.code === "auth-required" ? "auth-required" : "protocol-error",
     agentId: provider, ...(stage ? { stage } : {}), message: error.message };
   const native = normalizeProviderError(provider, error);
+  const code = native.code ?? object(error)?.providerCode;
+  const advice = provider === "codex" ? codexTerminalAdvice(code) : undefined;
+  if (advice && typeof code === "string") return { kind: "protocol-error", agentId: provider, providerCode: code, message: advice, advice, ...(stage ? { stage } : {}) };
   const carried = CloudProviderFailureSchema.safeParse(object(error)?.cloud);
   const category = confirmedKind ?? (typeof object(error)?.code === "string" && reasonForKind[String(object(error)!.code)] ? String(object(error)!.code) : native.category);
   const reason = reasonForKind[category];
@@ -68,6 +72,6 @@ export function providerAvailability(provider: CloudV2Agent, config: WorkerConfi
 
 export function retainProviderFailure(provider: CloudV2Agent, error: unknown, message: string): Error {
   const failure = providerFailure(provider, error);
-  return Object.assign(new Error(message), { code: failure.cloud?.source === "provider" && failure.cloud.reason === "model-unavailable" ? "model-unavailable" : failure.kind,
+  return Object.assign(new Error(message), { code: failure.providerCode ?? (failure.cloud?.source === "provider" && failure.cloud.reason === "model-unavailable" ? "model-unavailable" : failure.kind),
     ...(failure.cloud ? { cloud: failure.cloud } : {}) });
 }

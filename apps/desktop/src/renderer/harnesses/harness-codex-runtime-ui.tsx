@@ -1,3 +1,5 @@
+import { CustomProviderFixture } from "./custom-provider-fixture";
+import { CodexChatCardsFixture } from "./codex-chat-cards-fixture";
 // Offline canonical snapshots. Adapter regressions exercise native login ids
 // and approval mapping; this harness uses the shipping renderer components.
 import "../../../../../styles/zeros-tokens.css";
@@ -84,6 +86,15 @@ function Harness() {
   return (
     <TooltipProvider>
     <Surface role="main" kind="canvas" className="text-fg1 flex min-h-screen flex-col gap-6 p-6" data-placement={placement}>
+      <Surface id="scoped-codex-tools" kind="floating" className="border-border2 w-80 max-w-full rounded-lg border p-2">
+        <ComposerToolGroups authBusy={null} onAuthenticate={() => {}} snapshot={{ state: "ready", entries: [],
+          groups: [{ kind: "mcp", state: "ready", entries: [
+            { id: "docs", name: "Documentation", status: "deferred" },
+            { id: "issues-dev", name: "Issue tracker", environmentId: "Development", status: "connected" },
+            { id: "issues-stage", name: "Issue tracker", environmentId: "Staging", status: "connected" },
+          ] }] }} />
+      </Surface>
+      <CodexChatCardsFixture cloud={placement === "cloud"} />
       <CodexRuntimeTranscriptFixture initialOwner={owner} />
       <div className="grid gap-4 lg:grid-cols-3">{states.map(id => <OAuthFixture key={id} id={id} />)}</div>
       <div className="grid gap-4 lg:grid-cols-2">
@@ -103,4 +114,4 @@ function Harness() {
     </TooltipProvider>
   );
 }
-createRoot(document.getElementById("root")!).render(<Harness />);
+createRoot(document.getElementById("root")!).render(query.has("providers") ? <CustomProviderFixture /> : <Harness />);

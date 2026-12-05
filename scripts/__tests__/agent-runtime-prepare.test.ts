@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hash } from "../agent-runtime/contracts.mjs";
 import {
@@ -27,8 +28,30 @@ const packages = {
 };
 const license = (provider: keyof typeof packages, version: string) =>
   `fixture license inventory\n${packages[provider]}${provider === "codex" ? `@${version}-darwin-arm64` : `-darwin-arm64@${version}`}\n`;
-const lock = (version: string, name = packages.cursor) =>
-  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '${name}':\n        specifier: ${version}\n        version: ${version}\npackages: {}\nsnapshots: {}\n`;
+const lock = (version: string, name = packages.cursor, worker = version) =>
+  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '${name}':\n        specifier: ${version}\n        version: ${version}\n  apps/cloud-worker:\n    dependencies:\n      '@openai/codex':\n        specifier: ${name === packages.codex ? worker : "1.0.0"}\n        version: ${name === packages.codex ? worker : "1.0.0"}\npackages: {}\nsnapshots: {}\n`;
+const workerFiles = (codex: string) => ({
+  "apps/cloud-worker/package.json": `${JSON.stringify(
+    {
+      name: "@zeros/cloud-worker",
+      dependencies: {
+        "@anthropic-ai/claude-agent-sdk": "1.0.0",
+        "@openai/codex": codex,
+      },
+    },
+    null,
+    2,
+  )}\n`,
+  "apps/cloud-worker/src/drivers/codex/driver.ts": `import { spawn } from "node:child_process";\n\nexport const CODEX_VERSION = "${codex}";\n`,
+  "apps/cloud-worker/src/agents.ts": `const VERSIONS = { codex: "${codex}", claude: "1.0.0", cursor: "1.0.0" };\n`,
+  "apps/cloud-worker/src/__tests__/package.test.ts": `    pins: { "@openai/codex": "${codex}", "@anthropic-ai/claude-agent-sdk": "1.0.0" } });\n    assert.equal(require(codexManifest).version, '${codex}');\n    assert.match(execFileSync(process.execPath, [codex, '--version']), /${codex.replaceAll(".", "\\\\.")}/);\n`,
+});
+function writeFiles(root: string, files: Record<string, string>) {
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
+}
 function checkout(provider: keyof typeof packages = "cursor") {
   const root = mkdtempSync(join(tmpdir(), "zeros-runtime-prepare-"));
   directories.push(root);
@@ -55,6 +78,7 @@ function checkout(provider: keyof typeof packages = "cursor") {
   );
   writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.0.0", packages[provider]));
   writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license(provider, "1.0.0"));
+  writeFiles(root, workerFiles("1.0.0"));
   git("add", ".");
   git("commit", "-m", "initial bot baseline");
   const main = git("rev-parse", "HEAD");
@@ -232,5 +256,117 @@ describe("isolated mechanical preparation", () => {
       CI: "true",
       GIT_TERMINAL_PROMPT: "0",
     });
+  });
+
+  it("moves every Codex cloud worker pin in the same prepared patch", async () => {
+    const { root, task } = checkout("codex");
+    const lockInputs: string[] = [];
+    const execute = (_: string, args: string[]) => {
+      if (args.includes("--lockfile-only")) {
+        lockInputs.push(readFileSync(join(root, "apps/cloud-worker/package.json"), "utf8"));
+        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.codex));
+      }
+      if (args[0] === "scripts/generate-third-party-licenses.mjs")
+        writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license("codex", "1.1.0"));
+    };
+    const result = await prepareUpdate(task, { root, execute, inspect: async () => [] });
+    expect(lockInputs).toEqual([workerFiles("1.1.0")["apps/cloud-worker/package.json"]]);
+    const after = Object.fromEntries(
+      result.patch.files.map((file: any) => [file.path, file.after]),
+    );
+    expect(Object.keys(after).sort()).toEqual(
+      [
+        "THIRD-PARTY-LICENSES.txt",
+        "package.json",
+        "pnpm-lock.yaml",
+        ...Object.keys(workerFiles("1.1.0")),
+      ].sort(),
+    );
+    for (const [file, text] of Object.entries(workerFiles("1.1.0")))
+      expect(after[file], file).toBe(text);
+  });
+  it("refuses a Codex lockfile that leaves the cloud worker importer behind", async () => {
+    const { root, task } = checkout("codex");
+    const execute = (_: string, args: string[]) => {
+      if (args.includes("--lockfile-only"))
+        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.codex, "1.0.0"));
+    };
+    await expect(prepareUpdate(task, { root, execute, inspect: async () => [] }))
+      .rejects.toThrow("cloud worker");
+  });
+  it.each([
+    ["a different version", (text: string) => text.replace('codex: "1.0.0"', 'codex: "0.9.0"')],
+    ["a range", (text: string) => text.replace('codex: "1.0.0"', 'codex: "^1.0.0"')],
+    ["a missing site", (text: string) => text.replace("const VERSIONS", "const RUNTIMES")],
+    ["a duplicated site", (text: string) => text + text],
+  ])("refuses a Codex bump when a cloud worker pin has %s", async (_, edit) => {
+    const { root, git, task: original } = checkout("codex");
+    const file = join(root, "apps/cloud-worker/src/agents.ts");
+    writeFileSync(file, edit(readFileSync(file, "utf8")));
+    git("add", ".");
+    git("commit", "-m", "worker drift");
+    const { id: _id, ...base } = original;
+    const identity = { ...base, head: git("rev-parse", "HEAD"), lastBotCommit: null };
+    const task = { ...identity, id: hash(identity) };
+    const execute = vi.fn();
+    await expect(prepareUpdate(task, { root, execute, inspect: async () => [] }))
+      .rejects.toThrow("apps/cloud-worker/src/agents.ts");
+    expect(execute).not.toHaveBeenCalled();
+    expect(git("status", "--porcelain")).toBe("");
+  });
+  it("leaves the cloud worker to maintainers for Claude", async () => {
+    const { root, task } = checkout("claude");
+    const execute = (_: string, args: string[]) => {
+      if (args.includes("--lockfile-only"))
+        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.claude));
+      if (args[0] === "scripts/generate-third-party-licenses.mjs")
+        writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license("claude", "1.1.0"));
+    };
+    const result = await prepareUpdate(task, { root, execute, inspect: async () => [] });
+    expect(result.patch.files.map((file: any) => file.path)).toEqual([
+      "THIRD-PARTY-LICENSES.txt",
+      "package.json",
+      "pnpm-lock.yaml",
+    ]);
+    const { root: other, task: otherTask } = checkout("claude");
+    const touch = (_: string, args: string[]) => {
+      if (args.includes("--lockfile-only"))
+        writeFileSync(join(other, "pnpm-lock.yaml"), lock("1.1.0", packages.claude));
+      if (args[0] === "scripts/generate-third-party-licenses.mjs") {
+        writeFileSync(join(other, "THIRD-PARTY-LICENSES.txt"), license("claude", "1.1.0"));
+        writeFileSync(join(other, "apps/cloud-worker/src/agents.ts"), "changed");
+      }
+    };
+    await expect(prepareUpdate(otherTask, { root: other, execute: touch, inspect: async () => [] }))
+      .rejects.toThrow("outside its declared ownership");
+  });
+  it("lets maintainers edit cloud worker sources but not the Codex pin they carry", () => {
+    const { root, git, task } = checkout("codex");
+    const agents = join(root, "apps/cloud-worker/src/agents.ts");
+    writeFileSync(agents, `${readFileSync(agents, "utf8")}export const feature = true;\n`);
+    const manifest = join(root, "apps/cloud-worker/package.json");
+    writeFileSync(manifest, readFileSync(manifest, "utf8").replace('"name"', '"private": true,\n  "name"'));
+    git("add", ".");
+    git("commit", "-m", "worker integration");
+    expect(() => checkManualEdits(root, { ...task, head: git("rev-parse", "HEAD") })).not.toThrow();
+    const driver = join(root, "apps/cloud-worker/src/drivers/codex/driver.ts");
+    writeFileSync(driver, readFileSync(driver, "utf8").replace('"1.0.0"', '"1.0.1"'));
+    git("add", ".");
+    git("commit", "-m", "manual worker pin");
+    expect(() => checkManualEdits(root, { ...task, head: git("rev-parse", "HEAD") }))
+      .toThrow("selected runtime pin");
+  });
+  it("accepts a maintainer aligning a lagging cloud worker with the selected Codex pin", () => {
+    const { root, git, task } = checkout("codex");
+    writeFiles(root, workerFiles("0.9.0"));
+    git("add", ".");
+    git("commit", "-m", "older bot commit left the worker behind");
+    const lastBotCommit = git("rev-parse", "HEAD");
+    writeFiles(root, workerFiles("1.0.0"));
+    git("add", ".");
+    git("commit", "-m", "align the worker by hand");
+    expect(() =>
+      checkManualEdits(root, { ...task, lastBotCommit, head: git("rev-parse", "HEAD") }),
+    ).not.toThrow();
   });
 });

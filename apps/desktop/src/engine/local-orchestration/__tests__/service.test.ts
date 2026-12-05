@@ -835,6 +835,18 @@ describe("Local CLI cards", () => {
     expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("APPROVAL_GUARD");
   });
 
+  it("never lets an agent approve a request that requires the user's explicit decision", async () => {
+    childWithCard({ lastModeId: "auto" }, { ...permissionRequest("exec-c"), requiresExplicitApproval: true });
+    ports.upsertChat({ ...ports.chats.get("p")!, lastModeId: "bypass", permissionMode: "bypass" });
+    const { cards } = ok<{ cards: Array<{ cardId: string; kind: string; options: Array<{ id: string; effect: string }> }> }>(
+      await call(parent, "card.list", { chat: "c" }),
+    );
+    expect(cards).toEqual([expect.objectContaining({ cardId: "perm:perm-1", kind: "permission", options: [{ id: "reject", label: "Reject", effect: "deny" }] })]);
+    expect(code(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }))).toBe("APPROVAL_GUARD");
+    expect(ports.answers).toHaveLength(0);
+    expect(ok<{ answered: string }>(await call(parent, "card.answer", { card: "perm:perm-1", deny: true })).answered).toBe("denied");
+  });
+
   it("returns an approved plan to the mode it left", async () => {
     childWithCard({ lastModeId: "plan", prePlanModeId: "accept-edits" }, planRequest("exec-c"));
     ok(await call(parent, "card.answer", { card: "perm:perm-1", option: "allow" }));

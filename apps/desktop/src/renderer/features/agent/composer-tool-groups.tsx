@@ -29,6 +29,7 @@ const STATUS_LABELS = {
   enabled: "Enabled",
   loaded: "Loaded",
   connecting: "Connecting",
+  deferred: "Starts on first use",
   disabled: "Disabled",
   unavailable: "Unavailable",
   unverified: "Not verified",
@@ -195,39 +196,47 @@ function ToolRows({
   authFailed: string | null;
   onAuthenticate: (id: string) => void;
 }) {
+  const counts = new Map<string, number>();
+  for (const entry of entries) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
   return (
     <ul aria-label={label}>
-      {entries.map((entry) => (
+      {entries.map((entry) => {
+        const scope = counts.get(entry.name)! > 1 ? entry.environmentId ?? "Thread" : null;
+        const name = scope ? `${entry.name} (${scope})` : entry.name;
+        return (
         <li
           key={entry.id}
           data-tool-id={entry.id}
           // 28px rows, 13/18, names on the group label's 24px column.
           className="flex min-h-7 items-center gap-2 py-1 pr-1.5 pl-6 text-xs leading-4.5"
         >
-          <Tooltip label={entry.name}>
-            <div className="text-fg1 min-w-0 flex-1 truncate">{entry.name}</div>
+          <Tooltip label={name}>
+            <div className="text-fg1 min-w-0 flex-1 truncate">{entry.name}{scope && <span className="text-fg2"> ({scope})</span>}</div>
           </Tooltip>
           <ToolStatus
             entry={entry}
+            name={name}
             canAuthenticate={canAuthenticate && entry.canAuthenticate === true}
             authBusy={authBusy}
             authFailed={authFailed}
             onAuthenticate={onAuthenticate}
           />
         </li>
-      ))}
+      );})}
     </ul>
   );
 }
 
 function ToolStatus({
   entry,
+  name,
   canAuthenticate,
   authBusy,
   authFailed,
   onAuthenticate,
 }: {
   entry: SessionToolInventoryEntry;
+  name: string;
   canAuthenticate: boolean;
   authBusy: string | null;
   authFailed: string | null;
@@ -247,7 +256,7 @@ function ToolStatus({
         variant="ghost"
         disabled
         className="text-accent-text h-auto shrink-0 bg-transparent p-0 hover:bg-transparent hover:text-(--composer-tool-action-hover)"
-        aria-label={`Authenticate ${entry.name}`}
+        aria-label={`Authenticate ${name}`}
       >
         Opening…
       </Button>
@@ -263,7 +272,7 @@ function ToolStatus({
           variant="ghost"
           disabled={authBusy !== null}
           className="h-auto shrink-0 bg-transparent p-0 hover:bg-transparent"
-          aria-label={`Authenticate ${entry.name}`}
+          aria-label={`Authenticate ${name}`}
           onClick={() => onAuthenticate(entry.id)}
         >
           <span role="img" aria-label="Sign-in failed">
@@ -286,6 +295,7 @@ function ToolStatus({
       </Tooltip>
     );
   }
+  if (entry.status === "deferred") return <span className="text-fg2 shrink-0">{label}</span>;
   if (entry.status === "connecting")
     return (
       <span role="status" aria-label="Connecting" className="shrink-0">
@@ -299,7 +309,7 @@ function ToolStatus({
         variant="ghost"
         className="text-accent-text h-auto shrink-0 bg-transparent p-0 hover:bg-transparent hover:text-(--composer-tool-action-hover)"
         disabled={authBusy !== null}
-        aria-label={`Authenticate ${entry.name}`}
+        aria-label={`Authenticate ${name}`}
         onClick={() => onAuthenticate(entry.id)}
       >
         Authenticate

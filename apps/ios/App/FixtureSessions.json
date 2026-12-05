@@ -3,7 +3,23 @@
     "chats": [
       {
         "id": "chat-1",
-        "title": "Planning session"
+        "title": "Planning session",
+        "model": "Example model",
+        "historyCache": {"revision": 1, "messageCount": 6}
+      },
+      {
+        "id": "chat-2",
+        "title": "Long session",
+        "historyCache": {"revision": 1, "messageCount": 503}
+      },
+      {
+        "id": "chat-3",
+        "title": "Empty session"
+      },
+      {
+        "id": "chat-4",
+        "title": "Output sample",
+        "historyCache": {"revision": 1, "messageCount": 1}
       }
     ],
     "chatDeletions": []

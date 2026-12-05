@@ -3,6 +3,7 @@
 // cloud v2 only opens the selected, current, unrevoked version.
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
+import { CLOUD_V2_AGENTS, type CloudV2Agent } from "./agent-providers.js";
 import { DatabaseCodexAuthRenewal, type CodexCredentialVersion } from "../agent-credentials/codex-auth-renewal.js";
 import {
   openCloudAgentCredential,
@@ -11,7 +12,7 @@ import {
   type CloudAgentCredentialMaterial,
 } from "../agent-credentials/agent-credential-envelope.js";
 
-export type CloudV2AgentProvider = "codex" | "claude" | "cursor";
+export type CloudV2AgentProvider = CloudV2Agent;
 export type CloudV2AgentLogins = (ownerUserId: string, organizationId: string, provider: CloudV2AgentProvider) =>
   Promise<CloudAgentCredentialMaterial | null>;
 
@@ -50,7 +51,7 @@ export function createCloudV2AgentLogins(pool: pg.Pool, keys: CloudAgentCredenti
     return selected;
   };
   const login: CloudV2AgentLogins = async (ownerUserId, organizationId, provider) => (await read(ownerUserId, organizationId, [provider]))[provider];
-  return Object.assign(login, { all: (ownerUserId: string, organizationId: string, tx?: Tx) => read(ownerUserId, organizationId, ["codex", "claude", "cursor"], tx) });
+  return Object.assign(login, { all: (ownerUserId: string, organizationId: string, tx?: Tx) => read(ownerUserId, organizationId, [...CLOUD_V2_AGENTS], tx) });
 }
 
 /** Renews the ChatGPT login the creator selected, with the vault's fenced,

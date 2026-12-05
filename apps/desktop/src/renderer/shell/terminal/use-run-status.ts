@@ -19,6 +19,7 @@ import {
   type WorkspaceRunActionStatus,
 } from "../../platform/git";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import { isNativeRuntime } from "../../platform/runtime";
 import { useGitRefreshKey } from "../use-git-refresh-key";
 
 export type RunStatusMap = Record<string, WorkspaceRunActionStatus>;
@@ -180,6 +181,7 @@ export function useRunStatuses(
   ]);
   useEffect(() => {
     if (
+      isNativeRuntime() ||
       !active ||
       !workspaceId ||
       !folderKey ||

@@ -244,6 +244,17 @@ it("does not turn the first cloud metadata load into recent workspace activity",
   expect(changedSidebarWorkspaceFolders(loaded, getCloudWorkspaceRows())).toEqual([loaded[0].path]);
 });
 
+it("follows the reported checkout after the agent switches branch, not the branch read when the Mac connected", () => {
+  const github = { repositoryId: "42", branch: "zeros/fixture-1", baseBranch: "main", headSha: "a".repeat(40), prNumber: null, prState: null, prUrl: null };
+  acceptCloudWorkspaceDocument({ ...doc(1), github });
+  // The worker's own row is read once, when this Mac opens the workspace.
+  acceptCloudEngineWorkspace(target, { ...getCloudWorkspaceRows()[0]!, branch: "zeros/fixture-1", baseBranch: "main" });
+  // The agent creates and pushes another branch and opens a PR there; the checkout report moves the pin.
+  acceptCloudWorkspaceDocument({ ...doc(2), github: { ...github, branch: "run-6-csvstat-tool", baseBranch: "release", headSha: "b".repeat(40), prNumber: 58,
+    prState: "ready", prUrl: "https://github.com/example/fixture/pull/58" } });
+  expect(getCloudWorkspaceRows()[0]).toMatchObject({ branch: "run-6-csvstat-tool", baseBranch: "release", prNumber: 58, prState: "ready" });
+});
+
 it("retains cloud metadata provenance through an unchanged shared workspace cache refresh", () => {
   acceptCloudWorkspaceDocument(doc(1));
   const catalog = getCloudWorkspaceRows();

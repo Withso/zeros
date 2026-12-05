@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
+import type { AgentAgentsListMessage, BridgeRegistryAgent } from "../../../platform/bridge/messages";
 import { isSelectableAgent } from "../agent-runnable";
 const mock = vi.hoisted(() => ({ request: vi.fn(), fetch: vi.fn(), refreshListeners: new Set<(scope?: ReadonlySet<string>) => void>() }));
 vi.mock("../../../platform/bridge/active-bridge", () => ({
@@ -21,13 +23,13 @@ import {
   workspaceAgentsSnapshot,
 } from "../workspace-agent-registry";
 import { refreshAgents } from "../agents-cache";
-import { modelsForAgent } from "../model-catalog";
+import { agentFamily, modelCatalogInitialize, modelsForAgent } from "../model-catalog";
 const a =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const b =
   "cloud://11111111-1111-4111-8111-111111111111/33333333-3333-4333-8333-333333333333";
 const workerAgents: BridgeRegistryAgent[] = ["codex", "claude", "cursor"].map(id => ({
-  id, name: id, version: "1", description: `${id} cloud agent`, distribution: {}, installed: true, authenticated: id !== "cursor",
+  id, name: id, version: "1", description: `${id} cloud agent`, installed: true, authenticated: id !== "cursor",
 }));
 beforeEach(() => {
   vi.clearAllMocks();
@@ -58,14 +60,17 @@ describe("workspace agent registry", () => {
     expect(workspaceAgentsSnapshot(c)).toBe(retained);
   });
   it("preserves local registry and model choices while a cloud workspace is discovered", async () => {
-    const local: BridgeRegistryAgent[] = ["claude", "codex", "cursor"].map(id => ({
-      id, name: id, version: "1", description: "Local provider", distribution: {},
-      installed: true, authenticated: id !== "cursor",
+    const local: BridgeRegistryAgent[] = ["claude", "codex", "cursor", "opencode"].map(id => ({
+      id, name: id, version: "1", description: "Local provider",
+      installed: true, authenticated: id === "claude" || id === "codex",
+      ...(id === "opencode" ? { credentialOptional: true } : {}),
     }));
     await refreshAgents(async () => local);
     const models = local.filter(isSelectableAgent).map(agent => modelsForAgent(agent.id, null));
-    mock.request.mockResolvedValue({ type: "AGENT_AGENTS_LIST", agents: workerAgents });
-    await warmCloudAgentRegistry(a);
+    let finish!: (value: unknown) => void;
+    mock.request.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const cloud = warmCloudAgentRegistry(a);
+    expect(workspaceAgentsSnapshot(a)).toBeNull();
     for (const folder of [null, "/local/personal", "/local/organization"]) {
       expect(workspaceAgentsSnapshot(folder)).toBe(local);
       expect(hasConfirmedWorkspaceAgents(folder)).toBe(true);
@@ -76,11 +81,63 @@ describe("workspace agent registry", () => {
       }
       renderToStaticMarkup(createElement(LocalComposerRegistry));
       expect(rendered).toBe(local);
+      expect(workspaceAgentsSnapshot(folder)!.filter(isSelectableAgent).map(agent => agent.id)).toContain("opencode");
       expect(workspaceAgentsSnapshot(folder)!.filter(isSelectableAgent).map(agent => modelsForAgent(agent.id, null))).toEqual(models);
     }
+    finish({ type: "AGENT_AGENTS_LIST", agents: [...workerAgents, local[3]] });
+    expect(await cloud).toEqual(workerAgents);
+    expect(workspaceAgentsSnapshot("/local/organization")).toBe(local);
     clearCloudAgentRegistry();
     expect(workspaceAgentsSnapshot("/local/personal")).toBe(local);
     expect(mock.request).toHaveBeenCalledOnce();
+  });
+  it("offers Antigravity's dynamic models in both Local placements across a cloud registry read", async () => {
+    const local: BridgeRegistryAgent[] = ["claude", "codex", "cursor", "antigravity"].map(id => ({
+      id, name: id, version: "1", description: "Local provider",
+      installed: true, authenticated: id !== "cursor",
+    }));
+    await refreshAgents(async () => local);
+    const models = [{ value: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }];
+    const initialize = { protocolVersion: 1, _meta: { models, modelsAccountScoped: true, modelsDynamic: true } };
+    const rows = (agents: BridgeRegistryAgent[] | null) => (agents ?? []).filter(isSelectableAgent).map(agent => ({
+      provider: agentFamily(agent.id),
+      models: modelsForAgent(agent.id, modelCatalogInitialize(agent.id, "antigravity", initialize)),
+    }));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    let rendered: BridgeRegistryAgent[] | null = null;
+    function ComposerRegistry({ folder }: { folder: string | null }) {
+      rendered = useWorkspaceAgents(folder);
+      return null;
+    }
+    function renderRegistry(folder: string | null) {
+      act(() => root.render(createElement(ComposerRegistry, { folder })));
+      return rendered;
+    }
+
+    try {
+      type Reply = Pick<AgentAgentsListMessage, "type" | "agents">;
+      let resolveCloud!: (reply: Reply) => void;
+      mock.request.mockReturnValue(new Promise<Reply>(resolve => { resolveCloud = resolve; }));
+      const pending = warmCloudAgentRegistry(a);
+      const expected = { provider: "antigravity", models };
+      expect(renderRegistry(a)).toBeNull();
+      for (const folder of [null, "/local/personal", "/local/organization"]) {
+        expect(workspaceAgentsSnapshot(folder)).toBe(local);
+        expect(hasConfirmedWorkspaceAgents(folder)).toBe(true);
+        expect(rows(renderRegistry(folder))).toContainEqual(expected);
+      }
+
+      resolveCloud({ type: "AGENT_AGENTS_LIST", agents: workerAgents });
+      await pending;
+      expect(rows(rendered)).toContainEqual(expected);
+      expect(rows(renderRegistry(a)).map(group => group.provider)).toEqual(["codex", "claude"]);
+      expect(rows(renderRegistry("/local/personal"))).toContainEqual(expected);
+      expect(rows(renderRegistry("/local/organization"))).toContainEqual(expected);
+      expect(mock.request).toHaveBeenCalledOnce();
+    } finally {
+      act(() => root.unmount());
+    }
   });
   it("deduplicates exact workspace reads and keeps each workspace's registry separate", async () => {
     mock.request.mockImplementation(async (request: { cwd: string }) => ({

@@ -28,3 +28,10 @@ export function diffViewVersion(
   // 21 high bits + 32 low bits stays within Number.MAX_SAFE_INTEGER.
   return (high >>> 11) * 0x1_0000_0000 + (low >>> 0);
 }
+
+export function diffViewVersionWithPlaceholderContents(
+  identity: string,
+  contents: string,
+): number {
+  return diffViewVersion(`${identity}\0${contents}`);
+}

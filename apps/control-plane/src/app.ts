@@ -13,6 +13,8 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import { createAccountSessionRoutes } from "./account-sessions.js";
+import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
 import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
 import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
@@ -40,10 +42,10 @@ import {
   createWorkOSBrowserSessionRoutes,
 } from "./workos-browser-sessions.js";
 import {
-  createWorkOSDesktopRevocationRoutes,
+  createWorkOSNativeRevocationRoutes,
   enqueueSessionsRevokedNotification,
 } from "./workos-desktop-revocation.js";
-import { createWorkOSDesktopAuthorizationRoutes } from "./workos-desktop-authorization.js";
+import { createWorkOSNativeAuthorizationRoutes } from "./workos-desktop-authorization.js";
 import { previewDesktopAuthorization } from "./preview-workos.js";
 import { createDevAuthConfigurationRoutes } from "./dev-auth-configuration.js";
 import { createZerosDevAuthRoutes, zerosDevAuthEnabled, ZEROS_DEV_AUTH_PATHS, type ZerosDevAuthDependencies } from "./zeros-dev-auth.js";
@@ -137,6 +139,14 @@ export function createApp(
   // Stale settings on another channel must not reveal an authentication path.
   if (!zerosDevAuthEnabled(config)) {
     for (const path of Object.values(ZEROS_DEV_AUTH_PATHS)) app.all(path, c => c.notFound());
+  }
+  const { iosScheme } = config.auth;
+  const pushKeys = iosScheme ? cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null) : null;
+  if (!iosScheme) {
+    const disabled = (c: Context) => c.json({ error: "not_found" }, 404, { "Cache-Control": "no-store" });
+    app.get("/auth/ios/start", disabled);
+    app.post("/auth/ios-revoke", disabled);
+    app.all("/v1/ios/push/*", disabled);
   }
   // Readiness stays public even during maintenance; /healthz remains liveness.
   app.route("/", createReleaseIdentityRoutes(config, pool, dependencies));
@@ -248,9 +258,8 @@ export function createApp(
     }));
   }
 
-  // WorkOS browser/desktop auth precedes /v1 bearer middleware: these routes
-  // authenticate with PKCE state, opaque HttpOnly cookies, webhook signatures
-  // or a verified Desktop Application bearer.
+  // Hosted auth precedes /v1 bearer middleware. Each native revoke route pins
+  // its own application, including when it authorizes an account-wide sign-out.
   if (config.workos && workosProvider) {
     const sessions = new WorkOSBrowserSessions(
       new PostgresWorkOSBrowserSessionRepository(pool),
@@ -278,14 +287,16 @@ export function createApp(
     }
     app.route(
       "/",
-      createWorkOSDesktopAuthorizationRoutes(
+      createWorkOSNativeAuthorizationRoutes(
         workosProvider,
         config.workos.appOrigin,
+        iosScheme ? { scheme: iosScheme, authorizationUrl: options => workosProvider.iosAuthorizationUrl(options) } : undefined,
       ),
     );
     app.route(
       "/",
-      createWorkOSDesktopRevocationRoutes(workosProvider, {
+      createWorkOSNativeRevocationRoutes(workosProvider, {
+        ...(iosScheme ? { verifyIosBearer: (token: string) => workosProvider.verifyIosBearer(token) } : {}),
         onAllSessionsRevoked: async ({ providerSubject }) => {
           const queued = await enqueueSessionsRevokedNotification(
             pool,
@@ -310,7 +321,7 @@ export function createApp(
   }
 
   if (config.previewWorkOS) {
-    app.route("/", createWorkOSDesktopAuthorizationRoutes(
+    app.route("/", createWorkOSNativeAuthorizationRoutes(
       previewDesktopAuthorization(config.auth),
       config.previewWorkOS.appOrigin,
     ));
@@ -348,6 +359,7 @@ export function createApp(
     dependencies.clientCompatibility ?? new ClientCompatibility({
       deploymentChannel: config.deploymentChannel,
       ledgerUrl: config.desktopReleaseLedgerUrl ?? null,
+      iosMinimumVersion: config.iosMinimumVersion ?? null,
     }),
   ));
 
@@ -397,8 +409,11 @@ export function createApp(
   // Feedback's larger ceiling is installed only after authentication below:
   // an anonymous caller must not make the service buffer a multi-MiB body.
   const defaultBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
+  const pushBodyLimit = bodyLimit({ maxSize: 4096, onError: c =>
+    c.json({ error: { code: "payload_too_large", message: "Request is too large." } }, 413) });
   const feedbackBodyLimit = bodyLimit({ maxSize: 2 * 1024 * 1024 });
   app.use("/v1/*", async (c, next) => {
+    if (c.req.path.startsWith("/v1/ios/push/")) return pushBodyLimit(c, next);
     if (c.req.path === "/v1/feedback" || (c.req.method === "POST" && isLocalCommandResultPath(c.req.path))) {
       await next();
       return;
@@ -424,6 +439,8 @@ export function createApp(
   app.route("/", createChatTitleRoutes(config.chatTitleApiKey));
   if (mcp) app.route("/", createMcpRoutes(mcp.store, mcp.oauth));
   app.route("/", createAccountRecoveryRoutes(pool));
+  app.route("/", createAccountSessionRoutes(pool, workosProvider));
+  if (iosScheme) app.route("/", createIosPushRoutes(pool, iosScheme, pushKeys));
   app.route("/", createDeletionLifecycleRoutes(pool));
   if (config.workos?.opsOrigin) {
     app.route(
@@ -441,7 +458,8 @@ export function createApp(
     createSecurityEventRoutes(
       pool,
       dependencies.securityEventBroker ?? new PostgresSecurityEventBroker(pool),
-      config.cloudV2?.accountStream ? { accountStreamUrl: `${config.cloudV2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}` } : {},
+      { iosPushRegistration: !!pushKeys,
+        ...(config.cloudV2?.accountStream ? { accountStreamUrl: `${config.cloudV2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}` } : {}) },
     ),
   );
   if (dependencies.cloudV2) app.route("/", createCloudV2Routes(dependencies.cloudV2.routes, devGithubChooser));

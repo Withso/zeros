@@ -10,6 +10,8 @@ import {
 import { triggerGitRefresh } from "./use-git-refresh-key";
 import { onActiveBridgeConnected } from "../platform/bridge/active-bridge";
 
+const RESUME_PAIR_WINDOW_MS = 750;
+
 /** One shell-level observer, independent of the visible pane. Coalesce focus
  * and visibility notifications; bound native reads rather than probing rows. */
 export function useProjectCapabilitiesRefresh(): void {
@@ -19,6 +21,7 @@ export function useProjectCapabilitiesRefresh(): void {
     let running = false;
     let scheduled: ReturnType<typeof setTimeout> | undefined;
     let resumeAgain = false;
+    let recentResumeEvent: { type: "focus" | "visibility"; at: number } | undefined;
     const refresh = async () => {
       if (disposed || document.visibilityState !== "visible") return;
       if (running) {
@@ -60,16 +63,41 @@ export function useProjectCapabilitiesRefresh(): void {
         void refresh();
       }, 50);
     };
+    const scheduleResume = (type: "focus" | "visibility") => {
+      if (document.visibilityState !== "visible") {
+        recentResumeEvent = undefined;
+        return;
+      }
+      const now = Date.now();
+      if (
+        recentResumeEvent &&
+        recentResumeEvent.type !== type &&
+        now - recentResumeEvent.at <= RESUME_PAIR_WINDOW_MS
+      ) {
+        recentResumeEvent = undefined;
+        return;
+      }
+      recentResumeEvent = { type, at: now };
+      schedule();
+    };
+    const onFocus = () => scheduleResume("focus");
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") {
+        recentResumeEvent = undefined;
+        return;
+      }
+      scheduleResume("visibility");
+    };
     schedule();
     const stopConnected = onActiveBridgeConnected(schedule);
-    window.addEventListener("focus", schedule);
-    document.addEventListener("visibilitychange", schedule);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       disposed = true;
       stopConnected();
       if (scheduled !== undefined) clearTimeout(scheduled);
-      window.removeEventListener("focus", schedule);
-      document.removeEventListener("visibilitychange", schedule);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 }

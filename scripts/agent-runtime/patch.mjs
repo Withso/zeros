@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { load, JSON_SCHEMA } from "js-yaml";
-import { LIMITS, PROVIDERS, managedPath } from "./config.mjs";
+import {
+  LIMITS,
+  PROVIDERS,
+  companionPins,
+  companionSite,
+  managedPath,
+} from "./config.mjs";
 import {
   canonical,
   invariant,
@@ -34,6 +40,59 @@ export function validateManifestChange(beforeText, afterText, task) {
     canonical(expected) === canonical(after),
     "Preparation changed unrelated manifest fields.",
   );
+}
+
+export function companionPinValues(site, text) {
+  return site.patterns.map(({ pattern }) =>
+    [...text.matchAll(pattern)].map((match) => match[1]),
+  );
+}
+
+function companionPinSpans(site, text) {
+  invariant(
+    typeof text === "string" && Buffer.byteLength(text) <= LIMITS.file,
+    `Cloud worker runtime pin source is unavailable: ${site.path}.`,
+  );
+  return site.patterns
+    .map(({ pattern, encode }) => {
+      const matches = [...text.matchAll(pattern)];
+      invariant(
+        matches.length === 1,
+        `Cloud worker runtime pin site changed shape: ${site.path}.`,
+      );
+      const [start, end] = matches[0].indices[1];
+      return { start, end, value: matches[0][1], encode };
+    })
+    .sort((a, b) => a.start - b.start);
+}
+
+export function rewriteCompanionPin(site, text, task) {
+  let result = "",
+    cursor = 0;
+  for (const span of companionPinSpans(site, text)) {
+    invariant(
+      span.value === span.encode(task.from),
+      `Cloud worker runtime pin does not match the selected transition: ${site.path}.`,
+    );
+    result += text.slice(cursor, span.start) + span.encode(task.version);
+    cursor = span.end;
+  }
+  return result + text.slice(cursor);
+}
+
+export function validateCompanionPinChange(site, beforeText, afterText, task) {
+  invariant(
+    afterText === rewriteCompanionPin(site, beforeText, task),
+    `Preparation changed more than the cloud worker runtime pin: ${site.path}.`,
+  );
+  if (site.path.endsWith(".json")) {
+    const name = PROVIDERS[task.provider].package;
+    invariant(
+      parseJson(beforeText, LIMITS.file).dependencies?.[name] === task.from &&
+        parseJson(afterText, LIMITS.file).dependencies?.[name] === task.version,
+      `Cloud worker manifest does not match the selected runtime transition: ${site.path}.`,
+    );
+  }
 }
 
 function safeYaml(text) {
@@ -81,6 +140,17 @@ export function validateLockChange(beforeText, afterText, task) {
   );
   const expectedImporters = structuredClone(before.importers);
   expectedImporters["."].dependencies[name] = selected;
+  const companions = companionPins(task.provider).importers;
+  for (const importer of companions) {
+    const pinned = after.importers[importer]?.dependencies?.[name];
+    invariant(
+      plain(expectedImporters[importer]?.dependencies?.[name]) &&
+        pinned?.specifier === task.version &&
+        pinned.version?.split("(")[0] === task.version,
+      `Lockfile cloud worker runtime pin is not exact: ${importer}.`,
+    );
+    expectedImporters[importer].dependencies[name] = pinned;
+  }
   invariant(
     canonical(expectedImporters) === canonical(after.importers),
     "Preparation changed another dependency or workspace importer.",
@@ -112,7 +182,8 @@ export function validateLockChange(beforeText, afterText, task) {
       }))
         visit(dependency, version);
     };
-    visit(name, lock.importers["."].dependencies[name].version);
+    for (const importer of [".", ...companions])
+      visit(name, lock.importers[importer].dependencies[name].version);
     return { snapshots, packages };
   };
   const oldClosure = closure(before),
@@ -224,6 +295,15 @@ export function validatePatch(patch, task, tree) {
       file.after !== null || file.path.includes("/codex/generated/"),
       "Preparation cannot delete a manifest, lockfile or license bundle.",
     );
+    const site = companionSite(task.provider, file.path);
+    if (site)
+      invariant(
+        typeof file.after === "string" &&
+          companionPinSpans(site, file.after).every(
+            (span) => span.value === span.encode(task.version),
+          ),
+        `Prepared cloud worker runtime pin disagrees with the runtime: ${file.path}.`,
+      );
     if (file.path.endsWith("/generated/.version"))
       invariant(
         file.after?.split(/\r?\n/)[0] === task.version &&
@@ -238,5 +318,11 @@ export function validatePatch(patch, task, tree) {
     paths.has("package.json") || task.regenerate,
     "Version preparation did not include the manifest.",
   );
+  if (task.from !== task.version)
+    for (const site of companionPins(task.provider).files)
+      invariant(
+        paths.has(site.path),
+        `Version preparation did not move the cloud worker runtime pin: ${site.path}.`,
+      );
   return patch;
 }

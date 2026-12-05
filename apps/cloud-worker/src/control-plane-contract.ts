@@ -17,7 +17,8 @@ export const WORKER_CONTRACT_PLACEHOLDERS = ["runtimeSha256", "bootId"] as const
 export const WORKER_FEATURES_HEADER = { "X-Zeros-Worker-Features": CLOUD_WORKER_FEATURES } as const;
 
 export const helloBody = (runtimeSha256: string, bootId: string) => ({ protocol: CLOUD_V2_RELAY_PROTOCOL, runtimeSha256, bootId });
-export const activityBody = (idle: boolean) => ({ idle });
+export const activityBody = (idle: boolean, waiting?: { seq: number; chats: readonly string[] }) =>
+  ({ idle, ...(waiting ? { waiting: { seq: waiting.seq, chats: [...waiting.chats] } } : {}) });
 /** hello and config both answer `{ config }`, a control frame. */
 export const WorkerConfigReplySchema = z.object({ config: CloudV2ControlFrameSchema });
 
