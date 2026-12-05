@@ -49,3 +49,17 @@ it("rejects malformed compact signatures and non-Ed25519 keys", () => {
   const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
   expect(() => verifier([rsa.publicKey.export({ format: "pem", type: "spki" }).toString()])).toThrow();
 });
+
+it("keeps sync, terminal and control grants to their own paths, in both directions", () => {
+  const person = { sub: "44444444-4444-4444-8444-444444444444", dev: "22222222-2222-4222-8222-222222222222" };
+  const verify = verifier();
+  expect(verify.acceptTerminal(token({ scope: "terminal", ...person }))).toEqual({ ...person, iat: now });
+  expect(verify.acceptTerminal(token({ scope: "terminal", ...person, ctx: "66666666-6666-4666-8666-666666666666" })))
+    .toEqual({ ...person, iat: now, ctx: "66666666-6666-4666-8666-666666666666" });
+  expect(verify.acceptTerminal(token({ scope: "sync", ...person }))).toBeNull();
+  expect(verify.acceptTerminal(token())).toBeNull();
+  expect(verify.acceptSync(token({ scope: "terminal", ...person }))).toBeNull();
+  expect(verify.accept(token({ scope: "terminal", ...person }))).toBe(false);
+  expect(verify.acceptTerminal(token({ scope: "terminals", ...person }))).toBeNull();
+  expect(verify.acceptTerminal(token({ scope: "terminal", sub: person.sub }))).toBeNull();
+});

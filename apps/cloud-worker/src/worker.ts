@@ -41,6 +41,7 @@ import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople } from "./terminals/service";
+import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
 import { ContextCommitIdentities, reviewRequesterName } from "./sharing/identity";
 import { PersonalEnvironments, unexportedLine } from "./sharing/personal-env";
@@ -115,11 +116,14 @@ interface WorkerOptions {
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
 interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+  /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
+  terminal?: true;
   /** Activated acting-user-v1: the control plane's person and client context for this connection. */
   userId?: string; contextId?: string;
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
   authorityId?: string }
 
+const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
   : value && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`
   : JSON.stringify(value) ?? "null";
@@ -329,6 +333,8 @@ export class CloudWorker {
   private terminalPeople(contexts: ExecutionContexts, application: ApplicationEnvironment): TerminalPeople {
     return {
       of: client => (client as Client).userId,
+      // A new shell needs the control plane's terminal.create issuance, which only the relay's forward makes.
+      creates: client => !(client as Client).terminal,
       lease: async (client, terminalId, requestId) => {
         const lease = await contexts.terminalLease({ clientId: (client as Client).authorityId ?? client.id, terminalId, requestId });
         let env: Awaited<ReturnType<PersonalEnvironments["materialize"]>> | undefined;
@@ -600,7 +606,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}),
+      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
@@ -619,6 +625,7 @@ export class CloudWorker {
     if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
     const frame = safeParseClientBridgeMessage(message.frame);
     if (!frame) return;
+    if (client.terminal && !TERMINAL_CLIENT_TYPES.has(frame.type)) return;
     if (client.passive && (frame.type !== "WORKSPACE_REQUEST" || !SyncService.ops.has(frame.op))) {
       // Passivity is self-declared: a passive client may ONLY call sync.snapshot and sync.read.
       if (frame.type === "WORKSPACE_REQUEST")
