@@ -197,20 +197,19 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       const heard: string[] = [];
       listener.on("notification", notice => { if (notice.channel === "zeros_sign_in") heard.push(notice.payload ?? ""); });
       await listener.query("LISTEN zeros_sign_in");
-      const notified = async (statement: string, values: unknown[]) => {
+      const mine = [`u:${member}`];
+      const notifies = async (statement: string, values: unknown[]) => {
         heard.length = 0;
         expect((await asUser(member, statement, values)).rowCount).toBe(1);
-        await new Promise(resolve => setTimeout(resolve, 150));
-        return [...new Set(heard)];
+        await expect.poll(() => [...new Set(heard)], { timeout: 5_000 }).toEqual(mine);
       };
-      const mine = [`u:${member}`];
       try {
-        expect(await notified("UPDATE users SET display_name='Renamed' WHERE id=$1", [member])).toEqual(mine);
-        expect(await notified(`INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)`,
-          [member, `user_${member}`, `${member}@example.test`])).toEqual(mine);
-        expect(await notified("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member])).toEqual(mine);
-        expect(await notified("DELETE FROM user_identities WHERE user_id=$1", [member])).toEqual(mine);
-        expect(await notified("DELETE FROM users WHERE id=$1", [member])).toEqual(mine);
+        await notifies("UPDATE users SET display_name='Renamed' WHERE id=$1", [member]);
+        await notifies(`INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)`,
+          [member, `user_${member}`, `${member}@example.test`]);
+        await notifies("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member]);
+        await notifies("DELETE FROM user_identities WHERE user_id=$1", [member]);
+        await notifies("DELETE FROM users WHERE id=$1", [member]);
       } finally { await listener.end(); }
     });
 

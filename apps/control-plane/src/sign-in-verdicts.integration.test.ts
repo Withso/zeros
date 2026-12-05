@@ -79,7 +79,8 @@ database("in-memory sign-in verdicts", () => {
   it("checks the database once per token, then refuses as soon as the session is revoked", async () => {
     const { verdicts } = await started(), check = signIn(verdicts), who = person(), bearer = await token(who);
     // A first sign-in creates the account; its own writes drop the verdict it produced, once.
-    const user = await check(bearer); await delay(150); await check(bearer);
+    const user = await check(bearer);
+    await expect.poll(() => transactions(() => check(bearer)), { timeout: 5_000 }).toBe(0);
     verdicts.counters.hits = 0;
     expect(await transactions(async () => { for (let i = 0; i < 5; i++) expect((await check(bearer)).id).toBe(user.id); })).toBe(0);
     expect(verdicts.counters.hits).toBe(5);
@@ -108,7 +109,10 @@ database("in-memory sign-in verdicts", () => {
     // A renewal's bookkeeping (last_token_expires_at, last_seen_at) and a no-op profile write do not notify.
     await withSystemTx(pool, tx => tx.query(`UPDATE auth_sessions SET last_seen_at=now()-interval '1 hour' WHERE provider_session_id=$1`, [who.sid]));
     await withSystemTx(pool, tx => tx.query(`UPDATE users SET email=email WHERE id=$1`, [user.id]));
-    await delay(150);
+    // Notifications arrive in commit order: once this later one is handled, a hint from the writes above would have been.
+    const handled = verdicts.counters.invalidations;
+    await withSystemTx(pool, tx => tx.query(`SELECT pg_notify('zeros_sign_in', $1)`, [`u:${randomUUID()}`]));
+    await expect.poll(() => verdicts.counters.invalidations, { timeout: 5_000 }).toBe(handled + 1);
     expect(await transactions(async () => { await check(first); await check(second); })).toBe(0);
     await withSystemTx(pool, tx => tx.query(`UPDATE users SET auth_status='suspended' WHERE id=$1`, [user.id]));
     await refusedWithin(() => check(second), 2_000);
@@ -170,8 +174,12 @@ database("in-memory sign-in verdicts", () => {
     const heard: string[] = [];
     listener.on("notification", notice => { if (notice.channel === "zeros_sign_in") heard.push(notice.payload ?? ""); });
     await listener.query("LISTEN zeros_sign_in");
+    // A barrier notified after the write arrives after anything the write notified (commit order).
     const after = async (sql: string, values: unknown[]) => {
-      heard.length = 0; await withSystemTx(pool, tx => tx.query(sql, values)); await delay(150); return [...new Set(heard)];
+      heard.length = 0; await withSystemTx(pool, tx => tx.query(sql, values));
+      await withSystemTx(pool, tx => tx.query(`SELECT pg_notify('zeros_sign_in', 'barrier')`));
+      await expect.poll(() => heard.includes("barrier"), { timeout: 5_000 }).toBe(true);
+      return [...new Set(heard)].filter(payload => payload !== "barrier");
     };
     const mine = `u:${user.id}`;
     try {
