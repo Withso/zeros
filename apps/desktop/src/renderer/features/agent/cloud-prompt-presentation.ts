@@ -4,6 +4,7 @@ import type { AgentMessage, AgentSessionState, AgentTextMessage } from "./use-ag
 import { isProviderTurnTail, isTailProviderTurnSegment, type Turn } from "./turn-grouping";
 import { hasBackgroundAgentWork } from "./background-task-state";
 import { promptTerminal, type PromptJournalRecord } from "./cloud-prompt-channel";
+import { WORKSPACE_START_FAILED } from "./turn-failure";
 import { cloudTurnEnding, withCloudTurnPresentation, type CloudTurnPresentation, type CloudTurnEnding } from "./cloud-turn-presentation";
 
 export interface CloudPromptView {
@@ -43,11 +44,13 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     const active = state === "dispatching" || state === "accepted";
     const pending = entry.phase !== "refused" && !promptTerminal(state);
     const ending = promptTerminal(state) || entry.phase === "refused";
+    // The fence's cancellation for a failed start is not a Stop and must not read as one.
+    const startFailed = state === "cancelled" && entry.startFailed === true, stopped = state === "cancelled" && !startFailed;
     const presentation: CloudTurnPresentation | undefined = ending ? {
       startedAt: entry.presentation?.startedAt ?? payload.startedAt, endedAt: entry.presentation?.endedAt ?? entry.updatedAt,
       source: entry.presentation?.source === "native" ? "native" : "receipt",
-      status: entry.presentation?.source === "native" ? entry.presentation.status : state === "completed" ? "completed" : state === "cancelled" ? "cancelled" : "failed",
-      stopReason: entry.presentation?.source === "native" ? entry.presentation.stopReason : state === "cancelled" ? "cancelled" : null,
+      status: entry.presentation?.source === "native" ? entry.presentation.status : state === "completed" ? "completed" : stopped ? "cancelled" : "failed",
+      stopReason: entry.presentation?.source === "native" ? entry.presentation.stopReason : stopped ? "cancelled" : null,
     } : entry.presentation;
     if (presentation) presentations[payload.userMessageId] = presentation;
     if (pending) {
@@ -61,6 +64,7 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     const queued = unavailable && pending && !active && presentation?.endedAt === undefined;
     const failure = state === "interrupted" ? { kind: "transport-closed", message: "The worker restarted before this turn finished" }
       : state === "failed" ? { kind: "protocol-error", message: "This message could not be delivered. Retry to send it again." }
+      : startFailed ? { kind: WORKSPACE_START_FAILED, message: "The workspace failed to start before this message ran. Retry to send it again." }
       : entry.refusal?.code === "workspace_creator_required" && entry.failure ? { kind: "creator-required", message: entry.failure }
       : entry.refusal?.code === "agent_login_required" && entry.failure ? { kind: "auth-required", message: entry.failure,
           cloud: { source: "provider" as const, provider: entry.refusal.agent, reason: "auth-required" as const,

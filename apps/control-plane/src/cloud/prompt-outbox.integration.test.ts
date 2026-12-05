@@ -291,6 +291,18 @@ suite("durable cloud prompt delivery", () => {
     expect((await pull()).prompts[0]?.payload.chatId).toBe("another-chat");
   });
 
+  it("names a failed start's cancellation only to a reader that opted in, and never a Stop's", async () => {
+    const stopped = prompt(); expect((await submit(stopped)).status).toBe(201);
+    await stop();
+    const fenced = prompt(); expect((await submit(fenced)).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='failed',access_epoch=access_epoch+1 WHERE id=$1", [workspace.id]);
+    const read = async (features?: string) => (await (await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts?chatId=native-chat`,
+      features ? { headers: { "X-Zeros-Client-Features": features } } : {})).json()).items as Record<string, unknown>[];
+    expect((await read()).map(item => [item.state, item.startFailed])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
+    expect((await read("other-v1, prompt-start-failed-v1")).map(item => [item.state, item.startFailed]))
+      .toEqual([["cancelled", undefined], ["cancelled", true]]);
+  });
+
   it("an explicit workspace Stop cancels earlier undelivered sends instead of waking them again", async () => {
     expect((await submit()).status).toBe(201);
     await store.requestLifecycle(workspace.id, creator, "stop");
