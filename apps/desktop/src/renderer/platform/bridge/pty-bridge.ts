@@ -6,6 +6,7 @@ import type {
   PtySessionInfo,
   PtyDataEvent,
   PtyExitEvent,
+  PtyOutputPosition,
 } from "../pty";
 import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
 import { isCloudWorkspace } from "./cloud-workspace-key";
@@ -24,12 +25,20 @@ interface PtyCreatedLike {
   replayObservedAt?: number;
   replayTruncated?: boolean;
   replayBytes?: number;
+  outputStream?: unknown;
+  outputOffset?: unknown;
+  resumed?: unknown;
 }
 interface PtyDataLike {
   type: "PTY_DATA";
   sessionId: string;
   data: string;
+  outputOffset?: unknown;
 }
+const offset = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const stream = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 && value.length <= 64 ? value : undefined;
 interface PtyExitLike {
   type: "PTY_EXIT";
   sessionId: string;
@@ -49,6 +58,7 @@ export async function bridgePtyCreate(
     ephemeral?: boolean;
     loginProvider?: "claude" | "codex";
     restore?: boolean;
+    resumeFrom?: PtyOutputPosition;
   },
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
@@ -82,6 +92,9 @@ export async function bridgePtyCreate(
       replayObservedAt: resp.replayObservedAt,
       replayTruncated: resp.replayTruncated,
       replayBytes: resp.replayBytes,
+      ...outputPosition(resp),
+      // Only a create that asked to resume may append; anything else repaints.
+      ...(resp.resumed === true && args.resumeFrom && direct !== "relay" ? { resumed: true } : {}),
     };
   } catch {
     // Local engine refusals emit an uncorrelated PTY_EXIT instead of PTY_CREATED, so those requests time out here.
@@ -221,8 +234,14 @@ export function subscribeBridgePtyData(
   return bridge.on("PTY_DATA", (msg) => {
     const m = msg as unknown as PtyDataLike;
     terminalEchoMetrics.output(m.sessionId);
-    handler({ sessionId: m.sessionId, data: m.data });
+    const outputOffset = offset(m.outputOffset);
+    handler({ sessionId: m.sessionId, data: m.data, ...(outputOffset === undefined ? {} : { outputOffset }) });
   });
+}
+
+function outputPosition(resp: PtyCreatedLike): { outputStream?: string; outputOffset?: number } {
+  const outputStream = stream(resp.outputStream), outputOffset = offset(resp.outputOffset);
+  return outputStream !== undefined && outputOffset !== undefined ? { outputStream, outputOffset } : {};
 }
 
 export function subscribeBridgePtyExit(
@@ -248,7 +267,9 @@ export function subscribeDirectPtyStreams(
   const offData = handlers.data ? subscribeDirectPtyData((m) => {
     const sessionId = String(m.sessionId);
     terminalEchoMetrics.output(sessionId);
-    handlers.data!({ sessionId, data: typeof m.data === "string" ? m.data : "" });
+    const outputOffset = offset(m.outputOffset);
+    handlers.data!({ sessionId, data: typeof m.data === "string" ? m.data : "",
+      ...(outputOffset === undefined ? {} : { outputOffset }) });
   }) : () => {};
   const offExit = handlers.exit ? subscribeDirectPtyExit((m) => {
     const sessionId = String(m.sessionId);

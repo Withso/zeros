@@ -36,6 +36,7 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
     cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE,
     createOutputRef: { current: null }, localOutputRef: { current: undefined },
     keyboardRef: { current: { resetAfterOutput: vi.fn() } },
+    isDirectPty: () => false, outputPositionRef: { current: null }, noteOutputPosition: vi.fn(),
   };
   vm.runInNewContext(code, context);
   context.row = row;
@@ -156,7 +157,7 @@ describe("cloud terminal resume races", () => {
   });
   it("writes the restored line before output the new shell produced during create", async () => {
     const h = harness();
-    h.ptyCreate.mockImplementation(async () => { h.createOutputRef.current?.push("prompt$ "); return { cols: 80, rows: 24, reattached: false }; });
+    h.ptyCreate.mockImplementation(async () => { h.createOutputRef.current?.push({ data: "prompt$ " }); return { cols: 80, rows: 24, reattached: false }; });
     const order: string[] = [];
     h.term.writeln.mockImplementation((line: string) => order.push(line));
     h.term.write.mockImplementation((data: string) => order.push(data));
