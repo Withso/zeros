@@ -3452,6 +3452,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             return;
           }
           if (optionId === "allow_project") {
+            if (projectRules.length > 0) state.translator.noteProjectRuleTool(options.toolUseID);
             allow(projectRules);
           } else if (optionId === "allow_once" || optionId === "allow_always") {
             allow();

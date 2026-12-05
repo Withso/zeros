@@ -38,6 +38,8 @@ interface Options {
     toolId: string,
     nativeParent?: string,
   ) => ClaudeFeedbackOwner | undefined;
+  /** The tool call last answered with "Allow for this project", if any. */
+  projectRuleTool?: () => string | undefined;
 }
 
 /** These are activity signals, not result/usage records. In particular a
@@ -134,8 +136,8 @@ export class ClaudeEventFeedback {
       key: string,
       insideTool = false,
       activeOnly = false,
+      toolId = identity(event.tool_use_id),
     ) => {
-      const toolId = identity(event.tool_use_id);
       const body = text(value);
       if (!toolId || !body) return;
       const feedback = {
@@ -157,6 +159,19 @@ export class ClaudeEventFeedback {
     switch (kind) {
       case "informational": {
         const reason = sanitizeProviderDisplayText(text(event.content));
+        // Tagged warnings explain one tool call: attach them to it.
+        const tagged = event.tag === "hook_no_verdict"
+          ? { toolId: identity(record(event.hook_no_verdict)?.tool_use_id), fallback: "A hook gave no usable answer, so it didn't check this action." }
+          : event.tag === "permission_rule_not_saved"
+            ? { toolId: this.options.projectRuleTool?.(), fallback: "Claude couldn't save this rule, so it applies to this chat only." }
+            : undefined;
+        if (tagged) {
+          this.options.onLog?.(feedbackDiagnostic(kind, event));
+          const message = reason || tagged.fallback;
+          if (tagged.toolId) toolNotice(message, `${String(event.tag)}:${tagged.toolId}`, false, false, tagged.toolId);
+          else notice(message);
+          break;
+        }
         const message = reason ? `A hook stopped Claude: ${reason}${/[.!?]$/.test(reason) ? "" : "."}` : "A hook stopped Claude.";
         if (identity(event.tool_use_id)) toolNotice(message, `information:${identity(event.tool_use_id)}`);
         else notice(message);
@@ -295,7 +310,7 @@ function feedbackDiagnostic(kind: unknown, event: Event): string {
         .filter(Boolean).join(" lost ");
       break;
     default:
-      detail = [event.level, event.content, event.text, event.status, event.name, event.error, event.mcp_server_name]
+      detail = [event.tag, event.level, event.content, event.text, event.status, event.name, event.error, event.mcp_server_name]
         .map(value => text(value)).filter(Boolean).join(" ");
   }
   return `Claude ${String(kind)}${detail ? `: ${detail.slice(0, MAX_TEXT)}` : ""}`;

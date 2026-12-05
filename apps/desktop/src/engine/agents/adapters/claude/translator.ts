@@ -565,8 +565,10 @@ export class ClaudeStreamTranslator {
    * process without publishing the acknowledgement as a completed result. */
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
+  private projectRuleToolId: string | undefined;
   private readonly feedback = new ClaudeEventFeedback({
     onLog: (message) => this.onLog(message),
+    projectRuleTool: () => this.projectRuleToolId,
     emitQuiet: (noticeId, message, parentToolId, code) => {
       this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId, code) });
     },
@@ -1307,6 +1309,12 @@ export class ClaudeStreamTranslator {
   get pendingUserActionFailure(): { message: string; code: string } | null {
     const failure = this.assistantFailure;
     return failure?.code ? { message: failure.message, code: failure.code } : null;
+  }
+
+  /** Claude reports a rule it couldn't save without naming the tool call;
+   * the adapter records which call it answered with a project rule. */
+  noteProjectRuleTool(nativeToolId: string | undefined): void {
+    this.projectRuleToolId = nativeToolId;
   }
 
   /** Per-turn token/cost usage for LLM analytics. */

@@ -594,3 +594,56 @@ describe("Claude slow-hook heartbeats", () => {
     expect(updates).toEqual([]);
   });
 });
+
+describe("Claude tagged informational warnings", () => {
+  const placements = [["local", ClaudeStreamTranslator], ["cloud", CloudClaudeTranslator]] as const;
+  function translatorFor(Translator: (typeof placements)[number][1]) {
+    const updates: SessionNotification["update"][] = [], logs: string[] = [];
+    const translator = new Translator({ sessionId: "tags", emit: event => updates.push(event.update), onLog: line => logs.push(line) });
+    const chunks = () => updates.filter(update => update.sessionUpdate === "agent_message_chunk") as Array<{ parentToolId?: string; content: { text: string } }>;
+    return { translator, updates, logs, chunks };
+  }
+
+  it.each(placements)("attaches hook_no_verdict to the tool call it explains in %s", (_placement, Translator) => {
+    const { translator, logs, chunks } = translatorFor(Translator);
+    translator.feed(tool("toolu_hook"));
+    translator.feed(system("informational", { level: "warning", tag: "hook_no_verdict",
+      content: "A hook gave no usable answer, so it didn't check this action.",
+      hook_no_verdict: { hook_event: "PreToolUse", tool_use_id: "toolu_hook", timed_out: false } }));
+    expect(chunks()).toEqual([expect.objectContaining({
+      content: expect.objectContaining({ text: "A hook gave no usable answer, so it didn't check this action." }),
+    })]);
+    expect(logs.join("\n")).toContain("hook_no_verdict");
+  });
+
+  it.each(placements)("records settings and managed-setting tags in %s diagnostics only", (_placement, Translator) => {
+    const { translator, logs, chunks, updates } = translatorFor(Translator);
+    for (const tag of ["settings_not_in_effect", "managed_hooks_not_loaded", "managed_mcp_arrived"])
+      translator.feed(system("informational", { uuid: `info-${tag}`, level: "warning", tag, content: `${tag} detail` }));
+    expect(chunks()).toEqual([]);
+    expect(updates.every(update => isQuietProviderUpdate(update as never))).toBe(true);
+    expect(logs).toEqual(expect.arrayContaining([
+      expect.stringContaining("settings_not_in_effect"),
+      expect.stringContaining("managed_hooks_not_loaded"),
+      expect.stringContaining("managed_mcp_arrived"),
+    ]));
+  });
+
+  it("waits for the call answered with Allow for this project before showing an unsaved rule", () => {
+    const { translator, chunks } = translatorFor(ClaudeStreamTranslator);
+    translator.noteProjectRuleTool("toolu_rule");
+    translator.feed(system("informational", { level: "warning", tag: "permission_rule_not_saved",
+      content: "Claude couldn't save the rule to .claude/settings.local.json, so it applies to this session only." }));
+    expect(chunks()).toEqual([]);
+    translator.feed(tool("toolu_rule"));
+    expect(chunks()).toEqual([expect.objectContaining({ content: expect.objectContaining({
+      text: "Claude couldn't save the rule to .claude/settings.local.json, so it applies to this session only." }) })]);
+  });
+
+  it.each(placements)("shows an unsaved rule in %s even when no tool call is known", (_placement, Translator) => {
+    const { translator, chunks } = translatorFor(Translator);
+    translator.feed(system("informational", { level: "warning", tag: "permission_rule_not_saved", content: "" }));
+    expect(chunks()).toEqual([expect.objectContaining({ content: expect.objectContaining({
+      text: "Claude couldn't save this rule, so it applies to this chat only." }) })]);
+  });
+});

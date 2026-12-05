@@ -41,6 +41,8 @@ export function claudeFeedbackDisposition(kind: unknown, event: Record<string, u
     case "informational": {
       const { level, prevent_continuation: preventContinuation } = event;
       if (preventContinuation === true) return "render";
+      // Shown on the tool call they explain; every other tag is diagnostics.
+      if (event.tag === "permission_rule_not_saved" || event.tag === "hook_no_verdict") return "render";
       return typeof level === "string" || typeof event.content === "string" ? "log" : "ignore";
     }
     case "notification": return "log";
