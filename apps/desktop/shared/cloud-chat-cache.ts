@@ -58,7 +58,7 @@ export const CloudCacheKnownSchema = z.object({ revision: counter, messageCount:
 export type CloudCacheKnown = z.infer<typeof CloudCacheKnownSchema>;
 /** Why the renderer answered a cloud history read without asking main (cloud-chat-cache-history.ts). */
 export const CLOUD_CACHE_RENDERER_DECLINES = ["no_owner", "index_page", "target", "limit", "older_cursor", "older_uncached",
-  "fallback_unavailable", "fallback_unsupported"] as const;
+  "fallback_unavailable", "fallback_unsupported", "fallback_chat_missing"] as const;
 export type CloudCacheRendererDecline = typeof CLOUD_CACHE_RENDERER_DECLINES[number];
 export const CloudCacheRequestSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("bind"), owner: z.string().min(1).max(2048), client: z.string().min(1).max(128) }).strict(),
