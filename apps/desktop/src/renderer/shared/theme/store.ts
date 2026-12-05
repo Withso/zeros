@@ -224,26 +224,30 @@ export function getAppThemeRevision(): number {
 
 /** Apply a generated colour theme for this session, or null for the shipped
  *  palette. Resolves once the generator has loaded and the theme is painted,
- *  with what the generator could not solve and the tokens it had to move. A
- *  call made while an earlier one waits for the generator wins. Input comes
+ *  with what the generator could not solve, the tokens it had to move ("accent"
+ *  when a chosen accent was changed) and notes on input it replaced or clamped.
+ *  A call made while an earlier one waits for the generator wins. Input comes
  *  from agents and the dev hook, so it goes through parseTheme: missing or
  *  out-of-range fields take defaults and a bad value is never stored, since a
  *  stored theme is regenerated on every later mode switch. */
 export async function setColorTheme(
   input: unknown,
-): Promise<{ problems: ThemeProblem[]; adjusted: string[] }> {
+): Promise<{ problems: ThemeProblem[]; adjusted: string[]; notes: string[] }> {
   const request = ++colorThemeRequest;
   let next: ThemeColorInput | null = null;
+  let notes: string[] = [];
   if (input != null) {
-    const { base, accent, contrast } = parseTheme(input).theme;
+    const parsed = parseTheme(input);
+    const { base, accent, contrast } = parsed.theme;
     next = { base, accent, contrast };
+    notes = parsed.notes;
   }
   if (next && !generator) generator = await import("./theme-generator");
   if (request === colorThemeRequest) {
     colorTheme = next;
     refresh();
   }
-  return { problems, adjusted };
+  return { problems, adjusted, notes };
 }
 
 export function getPrefs(): AppearancePrefs {

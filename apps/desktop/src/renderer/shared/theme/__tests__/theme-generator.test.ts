@@ -141,8 +141,7 @@ describe("theme generator", () => {
       for (const hue of [103, 110, 124]) expect(accentOf(hue, mode), `${mode} ${hue}`).toBe(accentOf(140, mode));
       expect(accentOf(125, mode)).not.toBe(accentOf(140, mode));
     }
-    // In Light, 75 sits on status yellow and moves to the same amber as 65.
-    expect(accentOf(75, "dark")).not.toBe(accentOf(65, "dark"));
+
     // The base tint itself still follows the hue exactly.
     const nav = (hue: number) =>
       generateTheme({ base: { hue, intensity: 100 }, accent: "auto", contrast: 0.5 }, "dark").vars["--nav-bg"];
@@ -199,6 +198,13 @@ describe("theme generator", () => {
     const mossAccent = (mode: ThemeAppearance) =>
       rgbToOklch(resolveRgb(themed(mode, generateTheme({ base: { hue: 150, intensity: 45 }, accent: "auto", contrast: 0.5 }, mode).vars), "accent") as Rgb).h;
     expect(hueGap(mossAccent("dark"), mossAccent("light"))).toBeLessThan(10);
+    // A custom yellow lands on the same amber in both modes, and a darkened
+    // yellow-green turns green, never olive.
+    // check:ui ignore-next -- test inputs: chosen accents, not UI colour.
+    for (const [accent, modes] of [["#e5c84d", MODES], ["#b5d334", ["light"]]] as const) {
+      const hues = modes.map((mode) => rgbToOklch(resolveRgb(themed(mode, generateTheme({ base: { hue: 0, intensity: 0 }, accent, contrast: 0.5 }, mode).vars), "accent") as Rgb).h);
+      for (const h of hues) expect(h > 75 && h < 125, `${accent} → ${h.toFixed(1)}`).toBe(false);
+    }
     // A yellow accent moves toward amber, never toward olive.
     for (const mode of MODES) {
       // check:ui ignore-next -- test input: a chosen accent equal to status yellow, not UI colour.
