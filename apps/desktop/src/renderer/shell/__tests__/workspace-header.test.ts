@@ -164,6 +164,16 @@ describe("workspace column header", () => {
     expect(identity(render()).opening).toContain('aria-label="w-3, Untitled, Cloud workspace"');
   });
 
+  // The session crumbs beside it already name the chat, which is where a
+  // workspace's title comes from, so the identity shows only its name.
+  it.each([local, organizationLocal, first])("shows the %s title once: in the tooltip and name, not beside the number", folder => {
+    state.documents[first] = { ...state.documents[first]!, number: 3, title: "Fix login" };
+    const visible = (html: string) => html.replace(/<[^>]+>/g, "\n").split("\n").map(line => line.trim()).filter(Boolean);
+    const control = identity(render({ folder, name: "w-3", title: "Fix login" }));
+    expect(visible(control.html)).toEqual(["w-3"]);
+    expect(control.opening).toContain("w-3, Fix login,");
+  });
+
   it("names the control by its visible name and placement", () => {
     expect(identity(render({ folder: local, name: "alex/fix-login" })).opening).toContain('aria-label="alex/fix-login, Local workspace"');
     expect(identity(render()).opening).toContain('aria-label="Cloud feature, Cloud workspace"');

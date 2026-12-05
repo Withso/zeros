@@ -17,6 +17,7 @@ const KEY = "zeros.appearance.v2";
 
 function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
   const systemListeners: Array<() => void> = [];
+  const pageListeners: Array<{ type: string; fn: () => void }> = [];
   const storage = new Map<string, string>();
   const attributes = new Map<string, string>();
   const style = new Map<string, string>();
@@ -34,7 +35,9 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
   });
   vi.stubGlobal("window", {
     matchMedia: () => mql,
-    addEventListener: () => {},
+    addEventListener: (type: string, fn: () => void) => {
+      pageListeners.push({ type, fn });
+    },
     requestAnimationFrame: (fn: () => void) => {
       fn();
       return 0;
@@ -52,6 +55,9 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
         removeProperty: (name: string) => void style.delete(name),
       },
     },
+    addEventListener: (type: string, fn: () => void) => {
+      pageListeners.push({ type, fn });
+    },
   });
   return {
     attributes,
@@ -61,6 +67,17 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
     flipSystem(dark: boolean) {
       mql.matches = dark;
       for (const fn of systemListeners) fn();
+    },
+    /** macOS flips appearance while the window is hidden: Chromium updates
+     *  the media query but delivers no change event. */
+    flipSystemWhileHidden(dark: boolean) {
+      mql.matches = dark;
+    },
+    /** The window shows or takes focus again. */
+    fire(type: "visibilitychange" | "focus") {
+      for (const listener of pageListeners) {
+        if (listener.type === type) listener.fn();
+      }
     },
   };
 }
@@ -122,6 +139,38 @@ describe("codeTheme resolution follows the variant", () => {
     // Subscribers must fire — the pre-fix store emitted a reference-equal
     // prefs object here and every useSyncExternalStore consumer bailed.
     expect(seen).toEqual(["zeros-default-light"]);
+  });
+
+  it.each(["visibilitychange", "focus"] as const)(
+    "catches an OS flip missed while hidden on %s",
+    async (type) => {
+      const dom = installDom({ prefersDark: true, stored: { mode: "system" } });
+      const store = await freshStore();
+      const seen: string[] = [];
+      store.subscribe(() => seen.push(store.getVariant()));
+
+      dom.flipSystemWhileHidden(false);
+      expect(store.getVariant()).toBe("dark");
+      dom.fire(type);
+      expect(store.getVariant()).toBe("light");
+      expect(dom.attributes.get("data-theme")).toBe("light");
+      expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
+      // Unchanged appearance on the next show or focus repaints nothing.
+      dom.fire(type);
+      expect(seen).toEqual(["light"]);
+    },
+  );
+
+  it("leaves an explicit mode alone when the window shows again", async () => {
+    const dom = installDom({ prefersDark: true, stored: { mode: "dark" } });
+    const store = await freshStore();
+    const seen: string[] = [];
+    store.subscribe(() => seen.push(store.getVariant()));
+    dom.flipSystemWhileHidden(false);
+    dom.fire("visibilitychange");
+    dom.fire("focus");
+    expect(store.getVariant()).toBe("dark");
+    expect(seen).toEqual([]);
   });
 });
 

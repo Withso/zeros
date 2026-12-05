@@ -58,6 +58,7 @@ import {
   workspaceUpdatedAt,
 } from "./sidebar-view-model";
 import {
+  SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
   SidebarPrMarks,
   SidebarWorkspaceRowMeta,
@@ -517,7 +518,7 @@ export function SidebarWorkspaceRow({
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
               </span>
             ) : compact && sidebarCompactShowsTime({ working, statusDot: !!statusDot }) ? (
-              <span className="text-fg3 text-3xxs shrink-0 tabular-nums">{formatCompactAge(updatedAt)}</span>
+              <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")}>{formatCompactAge(updatedAt)}</span>
             ) : null}
           </span>
         </span>
