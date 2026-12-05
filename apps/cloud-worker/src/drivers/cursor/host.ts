@@ -16,7 +16,7 @@ const count = (value: unknown) => Number.isSafeInteger(value) && (value as numbe
 /** The SDK's typed error fields (rate limit, blocked MCP servers), bounded. */
 export function hostErrorDetail(error: unknown): HostErrorDetail | undefined {
   const row = record(error), detail: HostErrorDetail = {};
-  if (typeof row.name === "string" && row.name) detail.name = row.name.slice(0, 100);
+  if (typeof row.name === "string" && row.name && row.name !== "Error") detail.name = row.name.slice(0, 100);
   if (typeof row.status === "number") detail.status = row.status;
   if (typeof row.code === "string" && row.code) detail.code = row.code.slice(0, 100);
   if (typeof row.isRetryable === "boolean") detail.isRetryable = row.isRetryable;

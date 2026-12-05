@@ -61,8 +61,12 @@ export function TurnFailureCard({
   onStartNewSession,
   onChooseModel,
   folder,
+  continueTurn = false,
 }: {
   failure: TurnFailure;
+  /** Retry continues the provider's saved turn (Cursor Local) instead of
+   *  resending: label it so, on the grey notice. */
+  continueTurn?: boolean;
   providerName?: string;
   /** The chat's workspace key, to name a cloud workspace's Creator. */
   folder?: string | null;
@@ -96,7 +100,7 @@ export function TurnFailureCard({
     }
   };
   const reason = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
-  const tone = failure.tone ?? "accent";
+  const tone = failure.tone ?? (continueTurn ? "neutral" : "accent");
   const action = agentNoticeAction(tone);
   const waiting = useBefore(failure.retryAt);
   const creatorName = useCreatorName(folder, failure.cloud?.source === "provider" && failure.cloud.loginRequiredFrom === "creator");
@@ -144,7 +148,8 @@ export function TurnFailureCard({
               onClick={() => void retry(retryAction)}
               className={reconnectAction || modelAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : action}
             >
-              {waiting && failure.retryAt !== undefined ? `Retry at ${resetTimeLabel(failure.retryAt)}` : "Retry"}{" "}
+              {waiting && failure.retryAt !== undefined ? `Retry at ${resetTimeLabel(failure.retryAt)}`
+                : continueTurn ? "Continue turn" : "Retry"}{" "}
               <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           )}

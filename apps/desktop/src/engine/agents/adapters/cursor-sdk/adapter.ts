@@ -29,6 +29,7 @@ import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/s
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { cursorContextWindow } from "@zeros/protocol/model-context";
+import { isTurnContinuation } from "@zeros/protocol/turn-continuation";
 import {
   CURSOR_MCP_SERVERS_BLOCKED,
   cursorBlockedMcpMessage,
@@ -575,6 +576,10 @@ function cursorTurnIdempotencyKey(
     .slice(0, 32);
   return `zeros-${digest}`;
 }
+
+/** resumeTurn refusals that mean "nothing to continue": send instead. */
+const CURSOR_RESUME_FALLBACK_CODES = new Set(["resume_nothing_saved", "resume_missing_last_run", "resume_unsupported", "agent_busy"]);
+const CURSOR_RESUME_BUSY_WAIT_MS = 1_500;
 
 const CURSOR_EFFORT_VALUES = new Set([
   "low",
@@ -1179,6 +1184,8 @@ interface Session {
   /** Inline MCP servers the Cursor team policy rejected in this chat, with
    *  the reason. Later runs leave them out, so Retry sends without them. */
   blockedMcpServers?: Map<string, string>;
+  /** The last run started but did not finish; Retry may continue it. */
+  interruptedTurn?: boolean;
   settingSources: CursorSettingSources;
   /** The autoReview value currently baked into `agent` (set at create/resume).
    *  A mode change flips the DESIRED value (autoReviewFor(modeId)); when it
@@ -2636,6 +2643,10 @@ export class CursorSdkAdapter implements AgentAdapter {
 
     void this.discoverModels(session.apiKey, session.modelState, session.sdk);
     const message = buildUserMessage(opts.prompt);
+    // Retry after a Cursor turn that stopped part-way continues that saved
+    // turn (SDK 1.5.4 resumeTurn) instead of resending the request.
+    const continuing = session.interruptedTurn === true && isTurnContinuation(message.text) &&
+      typeof session.agent.resumeTurn === "function";
     session.cancelRequested = false;
 
     // Configuration refresh is preparation, not a submitted prompt. Stop must
@@ -2819,7 +2830,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         // resumed agent's `_model` can be undefined → "Local SDK agents require
         // an explicit `model`". `local.force` expires any wedged prior run so
         // it can't collide with this one.
-        run = await session.agent.send(message, {
+        const sendOptions: CursorSdkSendOptions = {
           // Auto & Full access both run as sdk "agent"; they differ only by the
           // (create-time) autoReview already baked in via ensureSessionConfiguration().
           mode: sdkModeFor(session.modeId),
@@ -2884,9 +2895,14 @@ export class CursorSdkAdapter implements AgentAdapter {
               translator.feedStep(step);
             }
           },
-        }, ...(session.modelStateApiKey === session.apiKey
+        };
+        const native: [] | [CursorNativeCallOptions] = session.modelStateApiKey === session.apiKey
           ? this.nativeCallArgs(session.modelState, current.selection)
-          : []));
+          : [];
+        run = continuing && attempt === 1
+          ? await this.continueTurn(session, message, sendOptions, native)
+          : await session.agent.send(message, sendOptions, ...native);
+        session.interruptedTurn = true;
       } catch (err) {
         acceptingUpdates = false;
         transcripts.dispose();
@@ -3052,6 +3068,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         // because some assistant text was visible.
         translator.recoverFinalAnswer(waitResult?.result);
         const stopReason = translator.stopReason;
+        session.interruptedTurn = false;
         return {
           stopReason,
           response: {
@@ -3630,6 +3647,34 @@ export class CursorSdkAdapter implements AgentAdapter {
   ): AgentFailureError {
     if (err instanceof AgentFailureError) return err;
     return classifyCursorSdkError(err, stage);
+  }
+
+  /** Continue the interrupted turn. Cursor refuses when it saved nothing
+   *  resumable (or the turn predates 1.5.4); the request is then sent as
+   *  usual. A run still closing after Stop gets one short wait. */
+  private async continueTurn(
+    session: Session,
+    message: ReturnType<typeof buildUserMessage>,
+    options: CursorSdkSendOptions,
+    native: [] | [CursorNativeCallOptions],
+  ): Promise<SdkRun> {
+    const { mode: _mode, ...resumeOptions } = options;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await session.agent.resumeTurn!(resumeOptions, ...native);
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (code === "agent_busy" && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, CURSOR_RESUME_BUSY_WAIT_MS));
+          continue;
+        }
+        if (typeof code === "string" && CURSOR_RESUME_FALLBACK_CODES.has(code)) {
+          this.ctx.emit.onAgentStderr(AGENT_ID, `[cursor-sdk] resumeTurn refused (${code}); sending the request instead.`);
+          return session.agent.send(message, options, ...native);
+        }
+        throw err;
+      }
+    }
   }
 
   /** A prompt failure; a team-blocked MCP server is remembered so the next

@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CursorSdkAdapter, type CursorSdkSendOptions } from "../adapter";
 import type { AgentAdapterContext, ContentBlock, SessionNotification } from "../../../types";
+import { TURN_CONTINUATION_PREAMBLE } from "@zeros/protocol/turn-continuation";
 
 const { createSpy, resumeSpy, sendSpy, modelsListSpy } = vi.hoisted(() => ({
   createSpy: vi.fn(),
@@ -191,5 +192,69 @@ describe("Cursor SDK 1.5 callbacks", () => {
     expect(resumeSpy).toHaveBeenCalledTimes(1);
     expect(Object.keys(resumeSpy.mock.calls[0]![1].mcpServers)).toEqual(["docs"]);
     await adapter.dispose();
+  });
+
+  it("continues an interrupted turn on Retry instead of resending it", async () => {
+    const resumeTurn = vi.fn();
+    Object.assign(fakeAgent, { resumeTurn });
+    try {
+      const stopped = openRun();
+      sendSpy.mockResolvedValueOnce(stopped.run);
+      const adapter = new CursorSdkAdapter(makeCtx([]));
+      const sessionId = await session(adapter);
+      const first = adapter.prompt({ sessionId, prompt: TEXT });
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+      await adapter.cancel({ sessionId });
+      await first;
+      const continued = openRun();
+      continued.finish();
+      resumeTurn.mockResolvedValueOnce(continued.run);
+      const retry: ContentBlock[] = [{ type: "text", text: `${TURN_CONTINUATION_PREAMBLE}hi` } as ContentBlock];
+      await expect(adapter.prompt({ sessionId, prompt: retry })).resolves.toMatchObject({ stopReason: "end_turn" });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(resumeTurn).toHaveBeenCalledTimes(1);
+      expect(resumeTurn.mock.calls[0]![0]).not.toHaveProperty("mode");
+      // The continued turn finished: a later continuation text is a normal send.
+      const later = openRun();
+      later.finish();
+      sendSpy.mockResolvedValueOnce(later.run);
+      await adapter.prompt({ sessionId, prompt: retry });
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+      await adapter.dispose();
+    } finally {
+      delete (fakeAgent as { resumeTurn?: unknown }).resumeTurn;
+    }
+  });
+
+  it("sends the request when Cursor saved nothing to continue", async () => {
+    const resumeTurn = vi.fn().mockRejectedValue(Object.assign(new Error("nothing saved"), { code: "resume_nothing_saved" }));
+    Object.assign(fakeAgent, { resumeTurn });
+    try {
+      sendSpy.mockRejectedValueOnce(Object.assign(new Error("stream reset"), { status: 500 }));
+      const adapter = new CursorSdkAdapter(makeCtx([]));
+      const sessionId = await session(adapter);
+      // A send that never started a run leaves nothing to continue.
+      await adapter.prompt({ sessionId, prompt: TEXT }).catch(() => {});
+      const retry: ContentBlock[] = [{ type: "text", text: `${TURN_CONTINUATION_PREAMBLE}hi` } as ContentBlock];
+      const done = openRun();
+      done.finish();
+      sendSpy.mockResolvedValueOnce(done.run);
+      await adapter.prompt({ sessionId, prompt: retry });
+      expect(resumeTurn).not.toHaveBeenCalled();
+      // A started run that failed is continued; a refusal falls back to send.
+      const failing = openRun({ wait: async () => ({ status: "error", error: { message: "provider failed" } }) });
+      failing.finish();
+      sendSpy.mockResolvedValueOnce(failing.run);
+      await adapter.prompt({ sessionId, prompt: TEXT }).catch(() => {});
+      const resent = openRun();
+      resent.finish();
+      sendSpy.mockResolvedValueOnce(resent.run);
+      await adapter.prompt({ sessionId, prompt: retry });
+      expect(resumeTurn).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledTimes(4);
+      await adapter.dispose();
+    } finally {
+      delete (fakeAgent as { resumeTurn?: unknown }).resumeTurn;
+    }
   });
 });

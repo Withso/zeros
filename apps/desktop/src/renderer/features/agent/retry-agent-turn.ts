@@ -1,3 +1,4 @@
+import { TURN_CONTINUATION_PREAMBLE } from "@zeros/protocol/turn-continuation";
 import type {
   AgentMessage,
   AgentTextMessage,
@@ -227,8 +228,7 @@ export async function retryAgentTurn(
     // Include the request even when resuming: a provider may have confirmed a
     // fresh conversation during recovery. This also makes repeated retries
     // safe when the preceding continuation itself never reached the provider.
-    const continuation =
-      "Continue the interrupted request below. Check the current state and preserve completed work; do not repeat completed actions.\n\nOriginal request:\n";
+    const continuation = TURN_CONTINUATION_PREAMBLE;
     const text =
       continuing && !original.startsWith(continuation)
         ? `${continuation}${original}`

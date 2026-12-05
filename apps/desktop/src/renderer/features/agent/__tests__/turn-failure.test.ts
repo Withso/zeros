@@ -350,3 +350,11 @@ it("shows a team-blocked MCP failure on the grey notice with Retry", () => {
   expect(html).toContain("linear");
   expect(html).toContain(">Retry");
 });
+
+it("labels Retry as Continue turn on the grey notice when the provider continues its saved turn", () => {
+  const failure = turnFailureForCard({ events: [notice], turnId: "u1", provider: "cursor" })!;
+  const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), continueTurn: true }));
+  expect(html).toContain("Continue turn");
+  expect(html).toContain("bg-bg2");
+  expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }))).not.toContain("Continue turn");
+});
