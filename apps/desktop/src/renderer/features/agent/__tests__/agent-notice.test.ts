@@ -203,7 +203,8 @@ describe("chat notices", () => {
         ctx: { ...ctx, isStreaming: true, lastMessageId: message.id },
       }),
     );
-    expect(html).toContain("Reconnecting agent");
+    // A live retry shows nothing during its grace period; reconnecting-notice.test.ts covers the status that follows.
+    expect(html).not.toContain("Reconnecting agent");
     expect(html).not.toContain("data-agent-notice");
     expect(html).not.toContain("Retry in new chat");
   });

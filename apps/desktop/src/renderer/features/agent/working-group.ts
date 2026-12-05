@@ -6,6 +6,7 @@ import { isInBetweenMessage, isVisibleTranscriptEvent, type TurnSegment } from "
 import { fallbackProse } from "./model-fallback";
 import { countEventSummary } from "./renderers/tool-summary";
 import { isTransientConnectionNotice, isUsageNotice } from "./transcript-notices";
+import type { ReconnectPhase } from "./reconnecting-notice";
 import { metaForEvent } from "./renderers/event-meta";
 
 /** The entries a working feed renders: visible events, with old model-switch
@@ -125,12 +126,15 @@ export function loaderLineSubject({ visible, tail, groupOpen, thoughtReady = str
  * for its description. Then the line returns to its timer instead of naming
  * a call that finished (or a thought that ended before the newer call); a
  * call still running keeps its label. */
-export function settledLoaderLine(named: LoaderLine, { heldLong, pendingCall }: {
+export function settledLoaderLine(named: LoaderLine, { heldLong, pendingCall, reconnect }: {
   heldLong: boolean;
   pendingCall: { since: number; long: boolean } | null;
+  /** The status's retry notice, when it is one: the line names it only while it is current (reconnecting-notice). */
+  reconnect?: ReconnectPhase | null;
 }): LoaderLine {
   if (named.kind === "hidden") return named;
   if (heldLong) return { kind: "timer" };
+  if (named.kind === "status" && reconnect && reconnect !== "shown" && isTransientConnectionNotice(named.event)) return { kind: "timer" };
   if (!pendingCall?.long) return named;
   const superseded = named.kind === "tool" ? !running(named.event)
     : named.kind === "thinking" && named.event.createdAt <= pendingCall.since;
