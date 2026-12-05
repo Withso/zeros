@@ -534,7 +534,7 @@ export function SidebarWorkspaceRow({
           />
         )}
         {projectName && (
-          <span className="text-fg3 truncate text-3xxs leading-4" data-sidebar-project-name>{projectName}</span>
+          <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "truncate text-3xxs leading-4")} data-sidebar-project-name>{projectName}</span>
         )}
         </span>
       </span>

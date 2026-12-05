@@ -151,6 +151,9 @@ describe("the sidebar's Archived list", () => {
 
     const threeLine = render("section", { showProjectName: true });
     expect(threeLine).toContain('data-sidebar-project-name="true">Acme app<');
+    // The project name is grey row text too, so it lifts with the row.
+    const project = threeLine.match(/<span class="([^"]*)" data-sidebar-project-name="true">/)?.[1].split(" ") ?? [];
+    expect(project).toEqual(expect.arrayContaining(["text-fg3", "group-hover/workspace:text-fg2", "group-data-[active=true]/workspace:text-fg2"]));
 
     for (const markup of [compact, twoLine, threeLine]) {
       expect(markup).toContain("data-sidebar-row-logo");
