@@ -167,6 +167,18 @@ function withL(rgb: Rgb, l: number): Rgb {
   return oklchToRgb({ ...lch, l });
 }
 
+const gamutChroma = (l: number, h: number) => rgbToOklch(oklchToRgb({ l, c: 0.4, h })).c;
+
+/** Like withL, but keeps the colour's share of the most chroma sRGB allows.
+ *  A light accent sits at the gamut edge with little chroma; darkened at
+ *  constant chroma it turns brown, at constant share it stays a deep amber. */
+function withLVivid(rgb: Rgb, l: number): Rgb {
+  const lch = rgbToOklch(rgb);
+  const room = gamutChroma(lch.l, lch.h);
+  const share = room > 0 ? Math.min(1, lch.c / room) : 0;
+  return oklchToRgb({ l, c: share * gamutChroma(l, lch.h), h: lch.h });
+}
+
 /** Lean toward `hue` at `strength` × MAX_TINT_CHROMA. Light surfaces near
  *  white also drop a strength-scaled lightness so the tint can show; gamut
  *  mapping clips whatever chroma still does not fit. */
@@ -336,21 +348,22 @@ export function generateTheme(
       const meanSurface = surfaces.reduce((sum, rgb) => sum + relativeLuminance(rgb), 0) / Math.max(1, surfaces.length);
       const up = relativeLuminance(entry.rgb) >= meanSurface;
       const start = rgbToOklab(entry.rgb)[0];
+      const relight = entry.role === "accent" ? withLVivid : withL;
       // Away from the surfaces by the smallest amount. If even the extreme
       // cannot meet the pairing (white marks on a light chosen accent), flip
       // to a decisive near-black or near-white instead of a muddy middle.
-      if (meets(withL(entry.rgb, up ? 1 : 0), list)) {
+      if (meets(relight(entry.rgb, up ? 1 : 0), list)) {
         const end = up ? 1 : 0;
         let lo = 0;
         let hi = 1;
         for (let i = 0; i < 20; i += 1) {
           const mid = (lo + hi) / 2;
-          if (meets(withL(entry.rgb, start + (end - start) * mid), list)) hi = mid;
+          if (meets(relight(entry.rgb, start + (end - start) * mid), list)) hi = mid;
           else lo = mid;
         }
-        entry.rgb = withL(entry.rgb, start + (end - start) * hi);
+        entry.rgb = relight(entry.rgb, start + (end - start) * hi);
       } else {
-        const flip = [up ? 0.2 : 0.96, up ? 0 : 1].map((l) => withL(entry.rgb, l)).find((rgb) => meets(rgb, list));
+        const flip = [up ? 0.2 : 0.96, up ? 0 : 1].map((l) => relight(entry.rgb, l)).find((rgb) => meets(rgb, list));
         if (!flip) continue;
         entry.rgb = flip;
       }
