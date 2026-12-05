@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import type { SimulatorAnnotationSnapshot } from "@zeros/protocol/simulator-captures";
 
-import { useThemeId } from "../../shared/theme/use-theme-variant";
+import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { cn } from "../../shared/ui/cn";
 import { Button } from "../../shared/ui/primitives/button";
 import {
@@ -184,11 +184,11 @@ export function SimulatorAnnotator({
   const imageUrl = useObjectUrl(snapshot.png, "image/png");
   const hintId = useId();
 
-  const themeId = useThemeId();
+  const themeRevision = useAppThemeRevision();
   const [palette, setPalette] = useState<AnnotationPalette | null>(null);
   useLayoutEffect(() => {
     if (surface.current) setPalette(readAnnotationPalette(surface.current));
-  }, [themeId]);
+  }, [themeRevision]);
 
   const marksRef = useRef(marks);
   marksRef.current = marks;

@@ -51,7 +51,7 @@ export interface DesignCanvasProps {
   active: boolean;
   /** Passive canvas publication is allowed only for the current authoritative render. */
   allowPassiveSelection: boolean;
-  /** Concrete workspace-owned color, or the resolved --bg2 default. */
+  /** Concrete workspace-owned color, or the resolved --design-canvas-bg default. */
   canvasBackground: string;
   motionTimelineOpen: boolean;
   motionPropertyRequest: DesignMotionPropertyRequest | null;

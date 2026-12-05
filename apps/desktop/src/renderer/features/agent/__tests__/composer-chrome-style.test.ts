@@ -26,14 +26,13 @@ function themeBlock(stylesheet: string, selector: string): string {
 }
 
 describe("composer chrome", () => {
-  it("edges the composer family with its own semantic border token", () => {
+  it("edges the composer family with its own border token", () => {
     // Dark's edge is 50/50/50, between border2 (46) and border3 (68), so it
-    // has no primitive; Light keeps the border2 edge it already had.
-    const semantic = css("styles/semantic-tokens.css");
-    const dark = /--composer-border:\s*([^;]+);/.exec(themeBlock(semantic, ":root"))?.[1] ?? "";
-    expect(dark).toMatch(/^#[0-9a-f]{6}$/i);
-    expect([1, 3, 5].map((at) => Number.parseInt(dark.slice(at, at + 2), 16))).toEqual([50, 50, 50]);
-    expect(themeBlock(semantic, '[data-theme="light"]')).toMatch(
+    // is its own token; Light keeps the border2 edge it already had.
+    const tokens = css("styles/zeros-tokens.css");
+    const dark = /--composer-border:\s*([^;]+);/.exec(themeBlock(tokens, ":root"))?.[1] ?? "";
+    expect(dark).toMatch(/^hsl\(0 0% 19\.608%\)$/);
+    expect(themeBlock(tokens, '[data-theme="light"]')).toMatch(
       /--composer-border:\s*var\(--border2\);/,
     );
     // The composer, Create, the sent prompt, every dock card and the docked

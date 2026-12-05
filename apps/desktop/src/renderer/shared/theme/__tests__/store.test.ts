@@ -19,6 +19,7 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
   const systemListeners: Array<() => void> = [];
   const storage = new Map<string, string>();
   const attributes = new Map<string, string>();
+  const style = new Map<string, string>();
   if (opts.stored !== undefined) storage.set(KEY, JSON.stringify(opts.stored));
   const mql = {
     matches: opts.prefersDark ?? true,
@@ -45,10 +46,16 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
         void attributes.set(name, value),
       removeAttribute: (name: string) => void attributes.delete(name),
       classList: { add: () => {}, remove: () => {} },
+      style: {
+        getPropertyValue: (name: string) => style.get(name) ?? "",
+        setProperty: (name: string, value: string) => void style.set(name, value),
+        removeProperty: (name: string) => void style.delete(name),
+      },
     },
   });
   return {
     attributes,
+    style,
     storage,
     /** Simulate a macOS appearance flip (prefers-color-scheme change). */
     flipSystem(dark: boolean) {
@@ -250,5 +257,91 @@ describe("legacy storage migration", () => {
       expect(store.getPrefs().mode, legacy).toBe("dark");
       expect(store.getThemeId(), legacy).toBe("dark");
     }
+  });
+});
+
+describe("generated colour themes", () => {
+  it("paints overrides on <html>, regenerates on a mode flip and clears on reset", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const start = store.getAppThemeRevision();
+    expect(dom.style.size).toBe(0);
+
+    const { problems } = await store.setColorTheme({ base: { hue: 250, intensity: 80 }, accent: "auto", contrast: 0.5 });
+    expect(problems).toEqual([]);
+    const dark = dom.style.get("--nav-bg");
+    expect(dark).toMatch(/^hsl\(/);
+    expect(store.getAppThemeRevision()).toBeGreaterThan(start);
+
+    store.setPrefs({ mode: "light" });
+    expect(dom.style.get("--nav-bg")).toMatch(/^hsl\(/);
+    expect(dom.style.get("--nav-bg")).not.toBe(dark);
+    // Exactly Light's overrides remain: none of Dark's linger to beat the Light block.
+    const { generateTheme } = await import("../theme-generator");
+    const lightVars = generateTheme({ base: { hue: 250, intensity: 80 }, accent: "auto", contrast: 0.5 }, "light").vars;
+    expect(Object.fromEntries(dom.style)).toEqual(lightVars);
+
+    const before = store.getAppThemeRevision();
+    await store.setColorTheme(null);
+    expect(dom.style.size).toBe(0);
+    expect(store.getAppThemeRevision()).toBeGreaterThan(before);
+  });
+
+  it("does not bump the revision when nothing painted changed", async () => {
+    installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const start = store.getAppThemeRevision();
+    store.setPrefs({ chatWidth: "wide" });
+    expect(store.getAppThemeRevision()).toBe(start);
+    await store.setColorTheme({ base: { hue: 40, intensity: 0 }, accent: "auto", contrast: 0.5 });
+    expect(store.getAppThemeRevision()).toBe(start);
+  });
+});
+
+describe("generated colour theme requests", () => {
+  it("lets the latest call win while the generator loads", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const pending = store.setColorTheme({ base: { hue: 30, intensity: 90 }, accent: "auto", contrast: 0.5 });
+    await store.setColorTheme(null);
+    await pending;
+    expect(dom.style.size).toBe(0);
+  });
+
+  it("follows an OS appearance flip in System mode", async () => {
+    const dom = installDom({ stored: { mode: "system" }, prefersDark: true });
+    const store = await freshStore();
+    await store.setColorTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 });
+    const dark = Object.fromEntries(dom.style);
+    dom.flipSystem(false);
+    const { generateTheme } = await import("../theme-generator");
+    expect(Object.fromEntries(dom.style)).toEqual(
+      generateTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 }, "light").vars,
+    );
+    expect(Object.fromEntries(dom.style)).not.toEqual(dark);
+  });
+
+  it("fills an empty or partial theme with defaults instead of throwing", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await expect(store.setColorTheme({})).resolves.toBeDefined();
+    expect(dom.style.size).toBe(0);
+    await expect(store.setColorTheme({ base: { hue: 140, intensity: 60 } })).resolves.toBeDefined();
+    const { generateTheme } = await import("../theme-generator");
+    expect(Object.fromEntries(dom.style)).toEqual(
+      generateTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 }, "dark").vars,
+    );
+    expect(() => store.setPrefs({ mode: "light" })).not.toThrow();
+  });
+
+  it("tells the caller what it replaced, clamped or moved", async () => {
+    installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    expect((await store.setColorTheme("nope")).notes).toEqual(["theme: expected an object"]);
+    const clamped = await store.setColorTheme({ base: { hue: 10, intensity: 400 }, accent: "auto", contrast: 0.5 });
+    expect(clamped.notes).toEqual(["base.intensity: clamped to 0–100"]);
+    // check:ui ignore-next -- test input: a chosen accent equal to status red, not UI colour.
+    const moved = await store.setColorTheme({ base: { hue: 250, intensity: 0 }, accent: "#e5484d", contrast: 0.5 });
+    expect(moved.adjusted).toContain("accent");
   });
 });
