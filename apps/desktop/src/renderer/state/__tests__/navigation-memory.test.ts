@@ -23,10 +23,12 @@ const stubStore = new Map<string, string>();
 };
 
 import {
+  selectActiveFolder,
   selectLastWorkspaceFolderForRepo,
   selectRepoPageView,
   useWorkspaceStore,
 } from "../workspace-store";
+import { resolveWorkspacePresentationFolder } from "../workspace-resolution";
 import type { ChatThread } from "../store";
 import { resolveRepoWorkspaceDestination } from "../../shell/workspace-tabs";
 
@@ -74,6 +76,72 @@ describe("scoped navigation memory", () => {
       useWorkspaceStore.setState(original, true);
     }
   });
+  it.each([
+    ["Local", "/repo/prepared-worktree", "local-prepared"],
+    ["cloud", "cloud://origin-org/project/prepared", "cloud-prepared"],
+  ])("keeps a prepared %s workspace presentable across a Settings round trip", (_placement, folder, chatId) => {
+    const original = useWorkspaceStore.getState();
+    try {
+      activeOrganization.id = "origin-org";
+      const chat = { id: chatId, folder, agentId: "codex", agentName: "Codex", model: null,
+        effort: "high", permissionMode: "auto", title: "Untitled", createdAt: 1, updatedAt: 1 } as ChatThread;
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: chatId,
+        lastWorkspaceFolder: folder,
+        settingsReturn: null,
+        pendingWorkspaceValidationFolder: folder,
+        chats: [...original.chats, chat],
+      });
+      const presentedFolder = () => {
+        const state = useWorkspaceStore.getState();
+        return resolveWorkspacePresentationFolder({
+          activeFolder: selectActiveFolder(state),
+          hasResolvedWorkspace: false,
+          isProvisioning: false,
+          pendingValidationFolder: state.pendingWorkspaceValidationFolder,
+          hasLiveChatAtActiveFolder: state.chats.some((entry) => !entry.archived && entry.folder === folder),
+        });
+      };
+      expect(presentedFolder()).toBe(folder);
+      const { dispatch } = useWorkspaceStore.getState();
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+      expect(useWorkspaceStore.getState().activePage).toBe("workspace");
+      expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+      expect(presentedFolder()).toBe(folder);
+    } finally {
+      useWorkspaceStore.setState(original, true);
+    }
+  });
+
+  it("does not revive a prepared destination when Settings returns elsewhere", () => {
+    const original = useWorkspaceStore.getState();
+    try {
+      const folder = "/repo/prepared-elsewhere";
+      const chat = { id: "prepared-elsewhere", folder, agentId: "codex", agentName: "Codex", model: null,
+        effort: "high", permissionMode: "auto", title: "Untitled", createdAt: 1, updatedAt: 1 } as ChatThread;
+      useWorkspaceStore.setState({
+        activePage: "workspace",
+        activeChatId: chat.id,
+        lastWorkspaceFolder: folder,
+        settingsReturn: null,
+        pendingWorkspaceValidationFolder: folder,
+        chats: [...original.chats, chat],
+      });
+      const { dispatch } = useWorkspaceStore.getState();
+      dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+      useWorkspaceStore.setState({ activeChatId: null, lastWorkspaceFolder: "/repo/other" });
+      dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+      expect(useWorkspaceStore.getState().activePage).toBe("dashboard");
+      expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBeNull();
+    } finally {
+      useWorkspaceStore.setState(original, true);
+    }
+  });
+
   it("falls back to Dashboard for direct Settings launches and stale workspace origins", () => {
     const original = useWorkspaceStore.getState();
     try {
