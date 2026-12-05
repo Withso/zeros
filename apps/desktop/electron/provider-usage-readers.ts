@@ -164,6 +164,7 @@ export async function readClaudeUsage(
 export async function readCursorUsage(
   apiKey: string,
   signal: AbortSignal,
+  selectedTeamId?: number,
 ): Promise<ProviderUsageData> {
   // The SDK exchanges its browser-minted API key for a short-lived access
   // token before calling native RPCs. DashboardService rejects the API key
@@ -225,8 +226,22 @@ export async function readCursorUsage(
   const profile = (
     profileResult.status === "fulfilled" ? profileResult.value : null
   ) as { membershipType?: string } | null;
-  const teamId =
+  const ambientTeamId =
     typeof me?.teamId === "number" && me.teamId > 0 ? me.teamId : undefined;
+  // A Team plan lists its teams; a chosen team that is no longer listed
+  // falls back to the login's ambient team.
+  const listed = ambientTeamId
+    ? ((await rpc("GetTeams").catch(() => null)) as {
+        teams?: { id?: unknown; name?: unknown; membershipType?: string }[];
+      } | null)
+    : null;
+  const rows = Array.isArray(listed?.teams) ? listed.teams.slice(0, 32) : [];
+  const teams = rows.flatMap((team) => {
+    const id = team?.id, name = usageText(team?.name, 320);
+    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 && name ? [{ id, name }] : [];
+  });
+  const teamId = selectedTeamId && teams.some((team) => team.id === selectedTeamId)
+    ? selectedTeamId : ambientTeamId;
   const usage = normalizeCursorUsage(
     await rpc(
       "GetCurrentPeriodUsage",
@@ -236,17 +251,16 @@ export async function readCursorUsage(
   const personalPlan = usageText(profile?.membershipType);
   if (personalPlan) usage.plan = personalPlan;
   if (teamId && !usage.plan) {
-    const teams = (await rpc("GetTeams").catch(() => null)) as {
-      teams?: { id?: number; membershipType?: string }[];
-    } | null;
-    const plan = usageText(
-      Array.isArray(teams?.teams)
-        ? teams.teams.find((team) => team?.id === teamId)?.membershipType
-        : undefined,
-    );
+    const plan = usageText(rows.find((team) => team?.id === teamId)?.membershipType);
     if (plan) usage.plan = plan;
   }
-  const organization = usageText(me?.teamName, 320);
+  const organization = teamId !== ambientTeamId
+    ? teams.find((team) => team.id === teamId)?.name
+    : usageText(me?.teamName, 320);
   if (organization) usage.organization = organization;
+  if (teams.length) {
+    usage.teams = teams;
+    if (teamId) usage.teamId = teamId;
+  }
   return usage;
 }

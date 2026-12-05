@@ -1,3 +1,4 @@
+import { readCursorTeam } from "./cursor-team-store";
 import {
   providerCredentialsSchema,
   type ProviderCredentials,
@@ -73,6 +74,7 @@ export function readProviderCredentialsForEngine(): ProviderCredentials {
       (["claude", "codex", "cursor"] as const).map((provider) => {
         const store = stores[provider];
         const account = store.accounts.find((a) => a.id === store.activeId);
+        const teamId = provider === "cursor" ? readCursorTeam(account?.id) : undefined;
         if (
           store.method !== "account" ||
           !store.initialized ||
@@ -85,6 +87,7 @@ export function readProviderCredentialsForEngine(): ProviderCredentials {
             id: account?.id ?? "00000000-0000-4000-8000-000000000000",
             revision: account?.revision ?? 0,
             state: account?.state ?? "disconnected",
+            ...(teamId ? { teamId } : {}),
             ...(provider !== "cursor"
               ? {
                   configDir: account

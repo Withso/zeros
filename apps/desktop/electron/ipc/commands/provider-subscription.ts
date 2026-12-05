@@ -1,5 +1,6 @@
 import { readSelectedProviderUsage } from "../../provider-usage";
 import { readClaudeUsage, readCursorUsage } from "../../provider-usage-readers";
+import { readCursorTeam, writeCursorTeam } from "../../cursor-team-store";
 import { app, shell } from "electron";
 import { constants } from "node:fs";
 import { access, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
@@ -227,7 +228,7 @@ export const providerSubscription: CommandHandler = (args) => {
             if (!credential || credential.expiresAtMs <= Date.now())
               throw new Error("No usage credential.");
             return {
-              ...(await readCursorUsage(credential.apiKey, signal)),
+              ...(await readCursorUsage(credential.apiKey, signal, readCursorTeam(account?.id))),
               // This exact credential and its identity came from the same
               // native store snapshot; Cursor has no ambient CLI mode.
               identity: providerUsageIdentity(account ?? credential),
@@ -244,6 +245,16 @@ export const providerSubscription: CommandHandler = (args) => {
           }).readUsage(signal);
         },
       });
+    case "select-team": {
+      // Only the selected, connected login can choose its team; the engine
+      // receives it with that login's credential.
+      const store = readProviderAccounts("cursor");
+      const account = store.accounts.find((candidate) => candidate.id === store.activeId);
+      if (store.method !== "account" || !account || account.id !== request.accountId || account.state !== "connected")
+        throw new Error("The connection changed. Refresh to choose a team.");
+      writeCursorTeam(account.id, request.teamId, store.accounts.map((candidate) => candidate.id));
+      return pushProviderCredentialsToEngine().then(() => ({ teamId: request.teamId }));
+    }
     case "status":
       return controller.status();
     case "connect":

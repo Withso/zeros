@@ -1,4 +1,5 @@
 import { cursorSdkMode as sdkModeFor, cursorAutoReview as autoReviewFor } from "@zeros/protocol/agent-events";
+import { CURSOR_TEAM_ENV_VAR } from "@zeros/protocol/provider-auth";
 import { CursorUsageReconciler, cursorTokenUsage, sumCursorUsage } from "./usage-accounting";
 // ──────────────────────────────────────────────────────────
 // Cursor adapter — @cursor/sdk backend (the SOLE Cursor backend)
@@ -1103,6 +1104,14 @@ const NATIVE_CURSOR_SETTING_SOURCES = [
 ] as const;
 type CursorSettingSources = readonly (typeof NATIVE_CURSOR_SETTING_SOURCES)[number][];
 
+/** The team the trusted provider projection chose for this login
+ *  (ZEROS_CURSOR_TEAM_ID); omitted keeps the login's ambient team. */
+export function cursorTeamOption(env: Record<string, string> | undefined): { teamId?: number } {
+  const value = env?.[CURSOR_TEAM_ENV_VAR]?.trim();
+  const teamId = value && /^\d{1,16}$/.test(value) ? Number(value) : 0;
+  return Number.isSafeInteger(teamId) && teamId > 0 ? { teamId } : {};
+}
+
 function cursorSettingSources(
   boundary?: PreparedBoundary,
 ): CursorSettingSources {
@@ -1215,6 +1224,8 @@ interface Session {
 interface CursorModelState {
   fingerprint: string | null;
   authenticationContext: string;
+  /** The Cursor team this account's model list belongs to. */
+  teamId?: number;
   discoveredModelIds: Set<string> | null;
   discoveredModels: Map<string, CursorModelListItem>;
   discoveredModelAliases: Map<string, string>;
@@ -1239,10 +1250,11 @@ interface CursorModelCatalog {
   models: AdvertisedModel[];
 }
 
-function createCursorModelState(fingerprint: string | null, authenticationContext = "default"): CursorModelState {
+function createCursorModelState(fingerprint: string | null, authenticationContext = "default", teamId?: number): CursorModelState {
   return {
     fingerprint,
     authenticationContext,
+    ...(teamId ? { teamId } : {}),
     discoveredModelIds: null,
     discoveredModels: new Map(),
     discoveredModelAliases: new Map(),
@@ -1529,19 +1541,20 @@ export class CursorSdkAdapter implements AgentAdapter {
   }
 
   /** Credential-scoped discovery is independent of native admission. */
-  private async activateModelState(apiKey: string): Promise<CursorModelState> {
+  private async activateModelState(apiKey: string, teamId?: number): Promise<CursorModelState> {
     const revision = ++this.modelActivationRevision;
     const authenticationContext = this.ctx.authenticationContext?.() ?? "default";
-    const fingerprint = await cursorModelStateFingerprint(
+    // A team can change the account's model list, so it is part of the key.
+    const fingerprint = `${await cursorModelStateFingerprint(
       apiKey,
       CURSOR_MODEL_STATE_FINGERPRINT_SALT,
-    );
+    )}${teamId ? `:team-${teamId}` : ""}`;
     if (authenticationContext !== (this.ctx.authenticationContext?.() ?? "default"))
-      return createCursorModelState(fingerprint, authenticationContext);
+      return createCursorModelState(fingerprint, authenticationContext, teamId);
     if (this.modelState.fingerprint === fingerprint && this.modelState.authenticationContext === authenticationContext) return this.modelState;
-    if (revision < this.appliedModelActivationRevision) return createCursorModelState(fingerprint, authenticationContext);
+    if (revision < this.appliedModelActivationRevision) return createCursorModelState(fingerprint, authenticationContext, teamId);
     this.appliedModelActivationRevision = revision;
-    this.modelState = createCursorModelState(fingerprint, authenticationContext);
+    this.modelState = createCursorModelState(fingerprint, authenticationContext, teamId);
     this.clearPublishedModels();
     return this.modelState;
   }
@@ -1576,7 +1589,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         }
         let list: CursorModelListItem[];
         for (let attempt = 0; ; attempt++) {
-          try { list = await sdk.Cursor.models.list({ apiKey }); break; }
+          try { list = await sdk.Cursor.models.list({ apiKey, ...(state.teamId ? { teamId: state.teamId } : {}) }); break; }
           catch (error) {
             if (!current()) throw error;
             const category = normalizeProviderError("cursor", error).category;
@@ -1720,7 +1733,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     env?: Record<string, string>,
     admission?: { executionId: string; stage: "newSession" | "loadSession" },
   ): Promise<CursorModelState> {
-    const state = await this.activateModelState(apiKey);
+    const state = await this.activateModelState(apiKey, cursorTeamOption(env).teamId);
     const registry = CURSOR_REGISTRY_PARAMETER_MODELS.has(env?.CURSOR_MODEL?.trim() ?? "");
     const stage = admission?.stage ?? "newSession";
     let notified = false;
@@ -2290,6 +2303,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           const model = this.modelSelection(id, modelState, opts.env);
           return sdk.Agent.create({
             apiKey,
+            ...cursorTeamOption(opts.env),
             model,
             // Pin cwd at BOTH the top level and on `local`. @cursor/sdk's local
             // executor roots shell commands at `local.cwd ?? process.cwd()`; the
@@ -2438,6 +2452,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           const model = this.modelSelection(id, modelState, opts.env, "loadSession");
           return sdk.Agent.resume(providerResumeId, {
             apiKey,
+            ...cursorTeamOption(opts.env),
             model,
             // Pin cwd here too — a resumed agent's executor roots at `local.cwd`,
             // and resuming a chat in a different worktree MUST retarget it (else
@@ -2496,6 +2511,7 @@ export class CursorSdkAdapter implements AgentAdapter {
             const model = this.modelSelection(id, modelState, opts.env, "loadSession");
             return sdk.Agent.create({
               apiKey,
+              ...cursorTeamOption(opts.env),
               model,
               // Same cwd pinning as the primary create — the fresh fallback agent
               // must also root at the worktree, never the host's process.cwd().
@@ -3392,6 +3408,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           : this.nativeCallArgs(session.modelState, model);
         const agent = await session.sdk.Agent.resume(previous.agentId, {
           apiKey,
+          ...cursorTeamOption(session.env),
           model,
           cwd: session.cwd,
           local: this.buildLocalOpts(session.cwd, session.env, want, session.settingSources),

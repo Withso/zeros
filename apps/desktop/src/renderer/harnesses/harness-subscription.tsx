@@ -110,6 +110,9 @@ const cliIdentities = new Map<string, { state: "connected" | "disconnected"; ema
 let holdIdentityReads = false;
 const pendingIdentityReads = new Set<() => void>();
 let holdUsage = params.has("holdUsage");
+// A Cursor Team plan: its teams and the selected one.
+const teamFixture = params.has("teams") ? { teamId: 7, selections: [] as Array<{ accountId: unknown; teamId: unknown }> } : null;
+Object.assign(window, { teamFixture });
 let observedCodexUsage: { percent: number; resetAt: number } | undefined;
 const pendingUsage = new Set<() => void>();
 const pendingUsageAccounts = new Map<() => void, string | undefined>();
@@ -272,6 +275,11 @@ window.__ZEROS_NATIVE__ = {
       revision: 1,
     };
     let result: ProviderSubscriptionStatus = status;
+    if (args?.action === "select-team" && teamFixture) {
+      teamFixture.selections.push({ accountId: args.accountId, teamId: args.teamId });
+      teamFixture.teamId = args.teamId as number;
+      return { teamId: args.teamId } as T;
+    }
     if (args?.action === "usage") {
       counts.usageReads++;
       showCounts();
@@ -294,6 +302,10 @@ window.__ZEROS_NATIVE__ = {
         ...(args.accountId ? { accountId: args.accountId } : {}),
         plan: "Pro",
         ...(provider === "claude" ? { organization: "Example team" } : {}),
+        ...(provider === "cursor" && teamFixture ? {
+          organization: teamFixture.teamId === 7 ? "Design" : "Platform",
+          teams: [{ id: 7, name: "Design" }, { id: 9, name: "Platform" }], teamId: teamFixture.teamId,
+        } : {}),
         windows: (provider === "cursor" ? ["cursor", "third-party"] : ["five-hour", "weekly"]).map((id, index) => ({
           id,
           usedPercent: provider === "codex" && index === 0 && observedCodexUsage

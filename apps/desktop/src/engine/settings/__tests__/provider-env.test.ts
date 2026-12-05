@@ -174,6 +174,24 @@ describe("applyUserProviderConfig — user-layer spawn fallback", () => {
       ).toBe("");
     },
   );
+  it("names the selected Cursor login's team only beside its subscription credential", () => {
+    const profile = { id: "00000000-0000-4000-8000-000000000009", state: "connected" as const, teamId: 9 };
+    const team = (env: Record<string, string> = {}) => applyUserProviderConfig(dir, "cursor", { env }).env?.ZEROS_CURSOR_TEAM_ID;
+    writeUser('[providers.cursor]\nauth = "subscription"\n');
+    seedProviderCredentials({ claude: null, codex: null, cursor: null, cursorSubscription: { apiKey: "subscription" },
+      authMethods: { cursor: "account" }, accountProfiles: { claude: null, codex: null, cursor: profile } });
+    expect(team({ ZEROS_CURSOR_TEAM_ID: "4" })).toBe("9");
+    // Signed out: no credential, so no team.
+    seedProviderCredentials({ claude: null, codex: null, cursor: null, cursorSubscription: null,
+      authMethods: { cursor: "account" }, accountProfiles: { claude: null, codex: null, cursor: profile } });
+    expect(team({ ZEROS_CURSOR_TEAM_ID: "4" })).toBe("");
+    // An API key login never takes a caller's team.
+    writeUser('[providers.cursor]\nauth = "api-key"\n');
+    seedProviderCredentials({ claude: null, codex: null, cursor: { apiKey: "manual" }, cursorSubscription: null,
+      authMethods: { cursor: "apiKey" } });
+    expect(team({ ZEROS_CURSOR_TEAM_ID: "4" })).toBe("");
+  });
+
   it("couriers a subscription credential for headless launches and never falls back after expiry", () => {
     writeUser('[providers.cursor]\nauth = "subscription"\n');
     seedProviderCredentials({
