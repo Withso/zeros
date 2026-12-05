@@ -140,6 +140,7 @@ function harness(options?: {
     afterTransientRefreshFailure,
     emitConnected: (payload) => events.push({ name: "connected", payload }),
     emitError: (reason) => events.push({ name: "error", payload: { reason } }),
+    log: { warn: (line: string) => events.push({ name: "log", payload: line }) },
     now: () => 1_000_000,
   };
   return {
@@ -156,6 +157,23 @@ function harness(options?: {
 }
 
 describe("GitHub App desktop controller", () => {
+  // B9: a Mac's Local GitHub App connection vanished after an update with nothing in main.log saying why.
+  it.each([
+    ["authorization_expired", { refreshToken: "app-refresh-old", refreshBinding: binding("a") }, true],
+    ["refresh_token_missing", { refreshBinding: binding("a") }, false],
+    ["refresh_token_expired", { refreshToken: "app-refresh-old", refreshBinding: binding("a"), refreshTokenExpiresAtMs: 999_000 }, false],
+  ] as const)("names why it removed this Mac's connection (%s)", async (reason, pair, askGithub) => {
+    const h = harness({ credential: {
+      ...gitIdentity, method: "github-app", accessToken: "app-access-old", expiresAtMs: 1_000, ownerSub: "account-one", ...pair,
+    } });
+    h.client.refresh.mockRejectedValueOnce(new GithubAppClientError("expired", "github_authorization_expired", 401, true));
+    await expect(h.controller.refresh()).resolves.toBeNull();
+    expect(h.credential()).toBeNull();
+    expect(h.client.refresh).toHaveBeenCalledTimes(askGithub ? 1 : 0);
+    expect(h.events.filter(event => event.name === "log").map(event => event.payload))
+      .toEqual([`[github-app] removed this Mac's connection: ${reason}`]);
+  });
+
   it("exchanges the shared target only for the Zeros account that opened the browser", async () => {
     const h = harness();
     const shared = { userId: "account-one", organizationId: "org-one", expected: "a".repeat(64) };

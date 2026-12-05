@@ -21,12 +21,16 @@ import { readGhCliCredential, verifyGithubToken, type TokenStore } from "../src/
 import {
   deleteSecret,
   getSecret,
+  hasSecret,
+  readSecretValues,
   replaceSecretIfUnchanged,
   setSecret,
   updateSecretValues,
 } from "./secret-store";
+import { describeGithubAppSlots, GITHUB_APP_PARKED_ACCOUNT } from "./github-app-accounts";
 import {
   GITHUB_APP_ACCOUNT,
+  GITHUB_PAT_ACCOUNT,
   createGithubCredentialStore,
   migrateLegacyGithubCredential,
 } from "./github-credential-store";
@@ -279,6 +283,22 @@ export const githubSelectedTokenStore: TokenStore = {
 /** Run after the macOS login-shell PATH is hydrated, before engine spawn. */
 export async function initializeGithubCredentialStore(): Promise<void> {
   await migrateLegacyGithubCredential(githubCredentialStore);
+}
+
+/** One main.log line per launch naming the Local GitHub state in closed values, so a method that reads empty after
+ * an update says whether its selection, its slot or its owner went missing. */
+export function logGithubLaunchState(log: { info(line: string): void } = console): void {
+  const owner = getProductAccountIdForMain();
+  let slots: string, pat: string;
+  try {
+    slots = describeGithubAppSlots(readSecretValues([GITHUB_APP_ACCOUNT, GITHUB_APP_PARKED_ACCOUNT]), owner);
+    pat = hasSecret(owner ? `${GITHUB_PAT_ACCOUNT}.${owner}` : GITHUB_PAT_ACCOUNT) ? "present" : "absent";
+  } catch {
+    slots = "app=store_unreadable"; pat = "store_unreadable";
+  }
+  let selected: string;
+  try { selected = readSelectedMethod() ?? "unset"; } catch { selected = "settings_unreadable"; }
+  log.info(`[github] local at launch: selected=${selected} ${slots} pat=${pat} signed_in=${owner ? "yes" : "no"}`);
 }
 
 export function hostedDevGithubReferencesEnabled(){
