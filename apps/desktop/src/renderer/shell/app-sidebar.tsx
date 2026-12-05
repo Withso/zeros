@@ -49,6 +49,7 @@ import { isLocalDevelopment, useNativeRuntime } from "../platform/runtime";
 import { isFeatureEnabled } from "../config/release-channel";
 import { useAuth } from "../features/auth";
 import { useAgentSessions } from "../features/agent/sessions-hooks";
+import { SidebarUpdateRow } from "../features/update/sidebar-update-row";
 import { newestUnreadChatInFolder } from "../features/agent/chat-unread";
 import { ComposerDraftIndicator } from "../features/agent/composer-draft-indicator";
 import {
@@ -1352,6 +1353,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
             )}
           </div>
         </div>
+
+        <SidebarUpdateRow hidden={hidden} />
 
         {/* Profile row — identity + the Settings entry point (⌘, works too).
             A fixed 48px whether or not there is an email line. */}
