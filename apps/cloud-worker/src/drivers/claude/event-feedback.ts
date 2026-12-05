@@ -186,7 +186,12 @@ export class ClaudeEventFeedback {
           );
         }
         // Heartbeats do not complete tools, reset parent retry bursts, or
-        // expose duration counters in the collapsed row.
+        // expose duration counters in the collapsed row. A slow hook's
+        // heartbeat (0.3.323+, tool_use_id "hook-…") is diagnostics only.
+        const hookId = identity(event.tool_use_id);
+        if (hookId?.startsWith("hook-") && nonnegative(event.elapsed_time_seconds)) {
+          this.options.onLog?.(`Claude hook ${text(event.tool_name, 120) || "unknown"} still running after ${Math.round(Number(event.elapsed_time_seconds))}s`);
+        }
         break;
       }
       case "auth_status":

@@ -578,3 +578,19 @@ describe("Claude SDK lifecycle and feedback events", () => {
     );
   });
 });
+
+describe("Claude slow-hook heartbeats", () => {
+  it.each([["local", ClaudeStreamTranslator], ["cloud", CloudClaudeTranslator]] as const)("records them in %s diagnostics without a transcript row", (_placement, Translator) => {
+    const updates: unknown[] = [];
+    const logs: string[] = [];
+    const translator = new Translator({ sessionId: "hooks", emit: event => updates.push(event), onLog: line => logs.push(line) });
+    translator.feed({ type: "tool_progress", uuid: "beat-1", tool_use_id: "hook-pre-1", tool_name: "PreToolUse", parent_tool_use_id: null, elapsed_time_seconds: 30 });
+    translator.feed({ type: "tool_progress", uuid: "beat-2", tool_use_id: "hook-pre-1", tool_name: "PreToolUse", parent_tool_use_id: null, elapsed_time_seconds: 60.4 });
+    translator.feed({ type: "tool_progress", uuid: "tool-beat", tool_use_id: "toolu_1", tool_name: "Bash", parent_tool_use_id: null, elapsed_time_seconds: 30 });
+    expect(logs).toEqual([
+      "Claude hook PreToolUse still running after 30s",
+      "Claude hook PreToolUse still running after 60s",
+    ]);
+    expect(updates).toEqual([]);
+  });
+});
