@@ -1609,6 +1609,7 @@ function AgentChatBody({
         <ModelPill
           onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
+          agentsPending={cloudChat && agentsList === null}
           organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}

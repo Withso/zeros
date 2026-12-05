@@ -177,6 +177,7 @@ function groupTitle(agent: BridgeRegistryAgent, family: string): string {
 
 export function AgentModelMenu({
   agents: agentsProp,
+  agentsPending = false,
   organizationLocal = false,
   initialize = null,
   value,
@@ -196,6 +197,8 @@ export function AgentModelMenu({
   /** Registry snapshot override (the dispatcher passes its own). When
    *  omitted, the shared agents cache is used (the chat composer). */
   agents?: BridgeRegistryAgent[] | null;
+  /** The workspace's registry has not answered yet (a cloud workspace still waking). */
+  agentsPending?: boolean;
   organizationLocal?: boolean;
   /** Live capability snapshot for the active chat's agent. Other agent groups
    *  have no active session here and intentionally use the curated fallback. */
@@ -856,11 +859,15 @@ export function AgentModelMenu({
                 )}
               </PopoverContent>
             </Popover>
-          ) : discoveryAgents.length === 0 ? (
+          ) : discoveryAgents.length > 0 ? null : agentsPending ? (
+            <div role="status" className="text-fg2 px-3 pb-3 text-xs">
+              Agents appear when the workspace is ready.
+            </div>
+          ) : (
             <div className="text-fg2 px-3 pb-3 text-xs">
               No connected agents.
             </div>
-          ) : null}
+          )}
         </Command>
         {discoveryAgents.length > 0 && (
           <div role="group" aria-label="Provider models" className="flex flex-wrap items-center gap-1 px-2 py-1">
