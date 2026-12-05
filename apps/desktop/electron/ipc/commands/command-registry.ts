@@ -67,6 +67,7 @@ import { notifySend } from "./notifications";
 import {
   processDiagnosticsReport,
   processMetricsSnapshot,
+  rendererMemoryReport,
 } from "./process-metrics";
 import { agentAttachmentWrite } from "./agent-attachments";
 import { registerAttachmentSourceIpc } from "../attachment-source";
@@ -236,6 +237,7 @@ export function registerAllCommands(): void {
   setCommand("notify_send", notifySend);
   setCommand("process_metrics_snapshot", processMetricsSnapshot);
   setCommand("process_diagnostics_report", processDiagnosticsReport);
+  setCommand("renderer_memory_report", rendererMemoryReport);
   setCommand("updater_check", updaterCheck);
   setCommand("updater_install", updaterInstall);
   setCommand("updater_status", updaterStatus);

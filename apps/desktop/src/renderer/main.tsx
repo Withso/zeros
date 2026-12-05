@@ -19,6 +19,7 @@ import { initRendererLogCapture } from "./platform/observability/logging/rendere
 import { applyBootLayoutVars } from "./shell/boot-layout-vars";
 import { installResizeGestureFreeze } from "./shell/resize-gesture-freeze";
 import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
+import { installRendererMemoryReports } from "./shell/renderer-memory-report";
 import { localTranscriptPerformance } from "./features/agent/local-transcript-performance";
 import { getTranscriptBenchmarkNavigationState } from "./state/workspace-store";
 
@@ -45,6 +46,8 @@ applyBootLayoutVars();
 // One installation covers every seam via the shared continuous-resize signal.
 installResizeGestureFreeze();
 installTrafficLightReserve();
+// A12: answers main's renderer working-set step requests with counts only.
+installRendererMemoryReports();
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {

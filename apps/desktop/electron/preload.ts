@@ -139,6 +139,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "pick_project_folder",
   "process_diagnostics_report",
   "process_metrics_snapshot",
+  "renderer_memory_report",
   "read_file",
   "read_file_range",
   "file_media_open",
