@@ -155,6 +155,34 @@ export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number
   });
 }
 
+/** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would (Conductor's
+ * model); through `server` when main declines. Null where this Mac cannot read it, so the caller's own route applies.
+ * Bound to the lifetime it started in, as a PR read is. */
+export function readCloudPrReviewDiff<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
+  if (!isElectron()) return null;
+  let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
+  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return null; }
+  const lifetime = body && lifetimeOf(workspaceId, prNumber);
+  if (!body || !lifetime) return null;
+  const key = JSON.stringify([lifetime.key, workspaceId, body, "diff"]);
+  const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
+  const throughZeros = () => current() ? server() ?? Promise.reject(declinedReply()) : Promise.reject(changed());
+  if ((declined.get(key) ?? 0) > Date.now()) return throughZeros();
+  const fallBack = () => {
+    declined.set(key, Date.now() + DECLINED_MS);
+    while (declined.size > 256) declined.delete(declined.keys().next().value!);
+    return throughZeros();
+  };
+  return nativeInvoke<T | { declined: true }>("cloud_pr_review_diff", { ...body, hint: lifetime.markers }).then(reply => {
+    if (!current()) throw changed();
+    return reply && typeof reply === "object" && "declined" in reply ? fallBack() : reply as T;
+  }, (error: unknown) => {
+    if (!current()) throw changed();
+    if (!declinedByMain(error)) throw error;
+    return fallBack();
+  });
+}
+
 export type CloudPrFound = { number: number; url: string; state: "ready" | "draft" | "closed" | "merged" };
 const discoveries = new Map<string, Promise<CloudPrFound | null>>();
 /** The PR the control plane's lookup would find for a cloud workspace repository's branch, read on this Mac; null to

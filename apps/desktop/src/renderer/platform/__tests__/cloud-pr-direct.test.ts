@@ -7,7 +7,7 @@ vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
   cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
-import { discoverCloudPr, readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
+import { discoverCloudPr, readCloudPr, readCloudPrDirect, readCloudPrReviewDiff, resetCloudPrDirect } from "../cloud-pr-direct";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
 import { CloudPrDiscoverRequestSchema, CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
 
@@ -260,5 +260,48 @@ describe("finding a workspace repository's PR on this Mac", () => {
     await expect(refused).rejects.toThrow(/changed/);
     f.stamp = "s3"; f.invoke.mockResolvedValue(null);
     await expect(discoverCloudPr(id)).resolves.toBeNull();
+  });
+});
+
+describe("a cloud PR's Review diff read on this Mac", () => {
+  const diff = { headSha: "a".repeat(40), baseSha: "b".repeat(40), patch: "diff --git a/x b/x\n" };
+  it("reads it on this Mac, naming only the workspace and PR, with the catalog's pin as a hint", async () => {
+    f.invoke.mockResolvedValue(diff);
+    const server = vi.fn(() => Promise.resolve(diff));
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toEqual(diff);
+    expect(server).not.toHaveBeenCalled();
+    expect(f.invoke).toHaveBeenCalledExactlyOnceWith("cloud_pr_review_diff", { ...target, prNumber: 7,
+      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
+    expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+  });
+
+  it("after main declines, reads through the control plane for a while, under that lifetime only", async () => {
+    f.invoke.mockResolvedValueOnce({ declined: true });
+    const server = vi.fn(() => Promise.resolve(diff));
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toEqual(diff);
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toEqual(diff);
+    expect(f.invoke).toHaveBeenCalledOnce(); expect(server).toHaveBeenCalledTimes(2);
+    f.stamp = "s2"; f.invoke.mockResolvedValue(diff);
+    await readCloudPrReviewDiff(id, 7, server);
+    expect(f.invoke).toHaveBeenCalledTimes(2); expect(server).toHaveBeenCalledTimes(2);
+    f.invoke.mockRejectedValueOnce(declined());
+    await expect(readCloudPrReviewDiff(id, 8, server)).resolves.toEqual(diff);
+    expect(server).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not deliver a diff, or start a fallback, under an earlier account or pin", async () => {
+    let release!: (value: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const server = vi.fn(() => Promise.resolve(diff));
+    const late = readCloudPrReviewDiff(id, 7, server);
+    f.stamp = "s2"; release({ declined: true });
+    await expect(late).rejects.toThrow(/changed/);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("answers null without a catalog pin, so the caller's own route applies", () => {
+    f.pin.mockReturnValue(null);
+    expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve(diff))).toBeNull();
+    expect(f.invoke).not.toHaveBeenCalled();
   });
 });

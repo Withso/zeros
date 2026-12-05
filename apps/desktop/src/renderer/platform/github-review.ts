@@ -8,7 +8,7 @@ import type {
   PrThreadResolveInput,
 } from "@zeros/protocol/github-review";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
-import { readCloudPr } from "./cloud-pr-direct";
+import { readCloudPr, readCloudPrReviewDiff } from "./cloud-pr-direct";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { workspaceOp } from "./bridge/workspace-bridge";
 import type { PrViewRevision } from "./git";
@@ -36,7 +36,10 @@ export function getPrInlineReview(
   return cloud ?? request("gh.prInlineReview", input);
 }
 export function getPrReviewDiff(input: PrReviewTarget & { kind?: string }): Promise<PrReviewDiff> {
-  return request("gh.prReviewDiff", input);
+  // Conductor's model: this Mac reads a cloud PR's diff from GitHub itself; the control plane only when it cannot.
+  const cloud = readCloudPrReviewDiff(input.workspaceId, input.prNumber,
+    () => requestCloudGithubPrFor(input.workspaceId, "gh.prReviewDiff", { ...input }) as Promise<PrReviewDiff> | null);
+  return cloud ?? request("gh.prReviewDiff", input);
 }
 // The same actor-bound cloud grant covers all comment kinds; an omitted kind remains a conversation comment.
 export function postPrLineComment(

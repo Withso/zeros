@@ -63,6 +63,8 @@ export const cloudPrStatus: CommandHandler = (args) =>
   readOnMac(reader => reader.read(args), { declined: ["status", "commits", "timeline", "inline"] satisfies CloudPrPart[] });
 /** The PR for a cloud workspace repository's branch, found on this Mac as the control plane's lookup would. */
 export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args), { declined: true } as const);
+/** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. */
+export const cloudPrReviewDiff: CommandHandler = (args) => readOnMac(reader => reader.diff(args), { declined: true } as const);
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())
