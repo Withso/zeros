@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, expect, it, vi } from "vitest";
-import { logMainWindowLifecycle as attach, resetMainWindowLifecycleForTests, reviveMainWindow as revive } from "../main-window-lifecycle";
+import { logChildProcessGone, logMainWindowLifecycle as attach, resetMainWindowLifecycleForTests, reviveMainWindow as revive } from "../main-window-lifecycle";
 
 class Contents extends EventEmitter {
   crashed = false; destroyed = false;
@@ -74,4 +74,21 @@ it("reloads a kept window whose renderer is gone instead of returning it blank, 
   reviveMainWindow(win, log);
   expect(win.webContents.reload).toHaveBeenCalledOnce();
   expect(lines).toEqual(["warn [main-window] reloading after its renderer was gone"]);
+});
+
+it("logs a helper process that died by its type, service, reason and exit code only, and skips clean exits", () => {
+  const { lines, log } = recorder();
+  const app = new EventEmitter();
+  logChildProcessGone(app as unknown as Parameters<typeof logChildProcessGone>[0], log);
+  app.emit("child-process-gone", {}, { type: "GPU", reason: "crashed", exitCode: 139 });
+  app.emit("child-process-gone", {}, { type: "Utility", reason: "killed", exitCode: 9, serviceName: "network.mojom.NetworkService", name: "Network Service" });
+  app.emit("child-process-gone", {}, { type: "Utility", reason: "clean-exit", exitCode: 0, serviceName: "audio.mojom.AudioService" });
+  app.emit("child-process-gone", {}, { type: "Sandbox helper", reason: "oom at /Users/someone", exitCode: "x", serviceName: "/Users/someone/tool" });
+  app.emit("child-process-gone", {}, undefined);
+  expect(lines).toEqual([
+    "warn [child-process] gone type=GPU service=none reason=crashed exitCode=139",
+    "warn [child-process] gone type=Utility service=network.mojom.NetworkService reason=killed exitCode=9",
+    "warn [child-process] gone type=Sandbox-helper service=unknown reason=unknown exitCode=unknown",
+    "warn [child-process] gone type=unknown service=none reason=unknown exitCode=unknown",
+  ]);
 });
