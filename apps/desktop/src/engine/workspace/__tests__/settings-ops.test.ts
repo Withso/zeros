@@ -480,6 +480,12 @@ describe("WorkspaceService settings ops", () => {
     expect(svc.isRemoteAllowed("settings.migrateLegacy")).toBe(false);
   });
 
+  it("keeps this Mac's Cursor credit Local-only and validates the write", async () => {
+    expect(svc.isRemoteAllowed("cursor.credit.read")).toBe(false);
+    expect(svc.isRemoteAllowed("cursor.credit.write")).toBe(false);
+    await expect(svc.handle("cursor.credit.write", { enabled: "no" })).rejects.toThrow(/boolean/);
+  });
+
   it("a cloud client can configure scripts/providers/env files/MCP, while Design authority stays typed", async () => {
     // Settings preserve actor routing: local Code remains native, cloud Code
     // stays on the cloud boundary, and Design authority remains API-only.

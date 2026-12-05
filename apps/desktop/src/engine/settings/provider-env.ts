@@ -1,4 +1,5 @@
 
+import { CURSOR_TEAM_ENV_VAR } from "@zeros/protocol/provider-auth";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { opSettingsResolve } from "./ops";
@@ -133,6 +134,8 @@ export function applyUserProviderConfig(
   ) {
     // A subscription choice must not fall back to an inherited key after sign-out or expiry.
     env.CURSOR_API_KEY = credential?.apiKey ?? "";
+    const teamId = profile?.teamId;
+    env[CURSOR_TEAM_ENV_VAR] = credential && teamId ? String(teamId) : "";
   } else if (keyVar && selection.native && selection.auth === "api-key") {
     // A renderer or shell key cannot replace the selected native key, even after that key is removed.
     env[keyVar] = credential?.apiKey ?? "";
@@ -142,6 +145,8 @@ export function applyUserProviderConfig(
     }
   } else if (keyVar && !env[keyVar] && credential)
     env[keyVar] = credential.apiKey;
+  // Only the subscription projection above may name a Cursor team.
+  if (agentId === "cursor" && selection.auth !== "subscription") env[CURSOR_TEAM_ENV_VAR] = "";
   // Codex app-server needs an explicit login; only this projection can signal the selected API-key mode.
   if (agentId === "codex") {
     if (selection.auth === "api-key") env[CODEX_AUTH_ENV] = "api-key";

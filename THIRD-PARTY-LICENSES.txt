@@ -31,9 +31,9 @@ a vendor grants redistribution rights beyond its stated terms.
 TERMS-GOVERNED COMPONENTS — RELEASE REVIEW REQUIRED
 ----------------------------------------------------
 - @anthropic-ai/claude-agent-sdk@0.3.337: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
-- @cursor/sdk@1.2.0: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
+- @cursor/sdk@1.5.5: Proprietary/terms-governed; redistribution and authentication flows require an explicit vendor/legal review.
 
-PACKAGE INVENTORY (691 resolved package/version records)
+PACKAGE INVENTORY (688 resolved package/version records)
 -----------------
 
 @anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.337
@@ -196,12 +196,6 @@ PACKAGE INVENTORY (691 resolved package/version records)
   Author: The Babel Team (https://babel.dev/team)
   Source: https://github.com/babel/babel
   License documents: 117da2af0d4c
-
-@bufbuild/protobuf@1.10.0
-  License: (Apache-2.0 AND BSD-3-Clause)
-  Surfaces: root pnpm workspace
-  Source: https://github.com/bufbuild/protobuf-es
-  License documents: 05accb8131e5, d17f227e4df5
 
 @codemirror/autocomplete@6.20.3
   License: MIT
@@ -420,25 +414,13 @@ PACKAGE INVENTORY (691 resolved package/version records)
   Source: https://code.haverbeke.berlin/codemirror/view
   License documents: 05c6130cda97
 
-@connectrpc/connect-web@1.7.0
-  License: Apache-2.0
-  Surfaces: root pnpm workspace
-  Source: https://github.com/connectrpc/connect-es
-  License documents: d17f227e4df5
-
-@connectrpc/connect@1.7.0
-  License: Apache-2.0
-  Surfaces: root pnpm workspace
-  Source: https://github.com/connectrpc/connect-es
-  License documents: d17f227e4df5
-
-@cursor/sdk-darwin-arm64@1.2.0
+@cursor/sdk-darwin-arm64@1.5.5
   License: SEE LICENSE IN LICENSE.md
   Surfaces: desktop packaged runtime (macOS arm64)
   Source: https://github.com/cursor/cursor
   License documents: 8d17330e28e3
 
-@cursor/sdk@1.2.0
+@cursor/sdk@1.5.5
   License: SEE LICENSE IN LICENSE.md
   Surfaces: root pnpm workspace
   Source: https://github.com/cursor/cursor
@@ -4669,7 +4651,7 @@ zwitch@2.0.4
   Source: https://github.com/wooorm/zwitch
   License documents: ca4662cb5d1b
 
-LICENSE AND NOTICE TEXTS (371 unique documents)
+LICENSE AND NOTICE TEXTS (370 unique documents)
 ------------------------
 
 ================================================================================
@@ -4761,43 +4743,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-
-================================================================================
-DOCUMENT 05accb8131e5
-SHA-256: 05accb8131e5f1177e2e65c19b01be824ad80a6960ea5ec095fd6e708139ce10
-Applies to: @bufbuild/protobuf@1.10.0
-Source labels: @bufbuild/protobuf@1.10.0 — declared BSD-3-Clause terms (archive omitted a standalone file)
-================================================================================
-
-BSD 3-Clause License
-
-Copyright (c) the @bufbuild/protobuf contributors
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice,
-   this list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
 DOCUMENT 05c6130cda97
@@ -17080,8 +17025,8 @@ Source labels: @anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.337 — terms sup
 ================================================================================
 DOCUMENT 8d17330e28e3
 SHA-256: 8d17330e28e36f8fef39ccc6facd4b7ddc2855313b679b394f0547dde44408c4
-Applies to: @cursor/sdk-darwin-arm64@1.2.0, @cursor/sdk@1.2.0
-Source labels: @cursor/sdk-darwin-arm64@1.2.0 — terms supplied by @cursor/sdk@1.2.0 — LICENSE.md; @cursor/sdk@1.2.0 — LICENSE.md
+Applies to: @cursor/sdk-darwin-arm64@1.5.5, @cursor/sdk@1.5.5
+Source labels: @cursor/sdk-darwin-arm64@1.5.5 — terms supplied by @cursor/sdk@1.5.5 — LICENSE.md; @cursor/sdk@1.5.5 — LICENSE.md
 ================================================================================
 
 # Cursor SDK License
@@ -22912,8 +22857,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT d17f227e4df5
 SHA-256: d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
-Applies to: @bufbuild/protobuf@1.10.0, @connectrpc/connect-web@1.7.0, @connectrpc/connect@1.7.0, @openai/codex@0.154.0, @openai/codex@0.154.0-linux-x64, @openai/codex@0.173.0, @openai/codex@0.173.0-darwin-arm64, clean-git-ref@2.0.1
-Source labels: @bufbuild/protobuf@1.10.0 — declared Apache-2.0 terms (archive omitted a standalone file); @connectrpc/connect-web@1.7.0 — declared Apache-2.0 terms (archive omitted a standalone file); @connectrpc/connect@1.7.0 — declared Apache-2.0 terms (archive omitted a standalone file); @openai/codex@0.154.0 generated protocol — LICENSE; @openai/codex@0.154.0-linux-x64 staged native runtime — LICENSE; @openai/codex@0.173.0 generated protocol — LICENSE; @openai/codex@0.173.0-darwin-arm64 staged native runtime — LICENSE; clean-git-ref@2.0.1 — declared Apache-2.0 terms (archive omitted a standalone file)
+Applies to: @openai/codex@0.154.0, @openai/codex@0.154.0-linux-x64, @openai/codex@0.173.0, @openai/codex@0.173.0-darwin-arm64, clean-git-ref@2.0.1
+Source labels: @openai/codex@0.154.0 generated protocol — LICENSE; @openai/codex@0.154.0-linux-x64 staged native runtime — LICENSE; @openai/codex@0.173.0 generated protocol — LICENSE; @openai/codex@0.173.0-darwin-arm64 staged native runtime — LICENSE; clean-git-ref@2.0.1 — declared Apache-2.0 terms (archive omitted a standalone file)
 ================================================================================
 
                                  Apache License

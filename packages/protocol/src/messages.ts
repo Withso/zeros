@@ -1130,6 +1130,8 @@ export interface BridgeAgentFailure {
    *  technical `message` detail; `advice`, when set, is shown as the description
    *  even for prompt-stage failures. */
   advice?: string;
+  /** Epoch ms when a provider rate limit resets, when the provider said. */
+  retryAt?: number;
   exit?: {
     code: number | null;
     signal: string | null;

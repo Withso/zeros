@@ -58,6 +58,9 @@ import type {
   CursorNativeCallOptions,
   CursorSdkSendOptions,
   CursorAgentUsage,
+  CursorLocalSendCallbacks,
+  CursorMcpElicitation,
+  CursorMcpElicitationAction,
 } from "../adapter";
 
 /** A reconstructed SDK error carrying the fields the adapter's classifier
@@ -68,6 +71,10 @@ export interface SerializedHostError {
   name?: string;
   status?: number;
   code?: string;
+  isRetryable?: boolean;
+  retryAfterMs?: number;
+  rateLimit?: { limit?: number; remaining?: number; reset?: number };
+  servers?: Array<{ name: string; reason?: string; message?: string }>;
 }
 
 /** `code` stamped on the rejection when the host process dies UNEXPECTEDLY
@@ -135,6 +142,13 @@ export function toHostError(e: SerializedHostError | undefined): Error {
   if (e?.name) err.name = e.name;
   if (typeof e?.status === "number") err.status = e.status;
   if (e?.code != null) err.code = e.code;
+  // Rate-limit and blocked-server details the host extracted from the SDK's
+  // typed error; the provider-error normalizer reads them by name.
+  const detail = err as Error & Pick<SerializedHostError, "isRetryable" | "retryAfterMs" | "rateLimit" | "servers">;
+  if (typeof e?.isRetryable === "boolean") detail.isRetryable = e.isRetryable;
+  if (typeof e?.retryAfterMs === "number") detail.retryAfterMs = e.retryAfterMs;
+  if (e?.rateLimit && typeof e.rateLimit === "object") detail.rateLimit = { ...e.rateLimit };
+  if (Array.isArray(e?.servers)) detail.servers = e.servers.map((server) => ({ ...server }));
   return err;
 }
 
@@ -222,6 +236,9 @@ export class CursorHostClient {
   private nextRunId = 1;
   private readonly pending = new Map<number, Pending>();
   private readonly queues = new Map<string, AsyncMsgQueue<HostRunQueueItem>>();
+  /** Callback-shaped local send options, keyed by run. Delivered outside the
+   *  stream queue: an elicitation blocks the SDK until it is answered. */
+  private readonly runCallbacks = new Map<string, CursorLocalSendCallbacks>();
   /** Captured from a `fatal` line so the rejection that follows host death can
    *  explain WHY (e.g. @cursor/sdk couldn't load) instead of "host exited". */
   private fatalMessage: string | null = null;
@@ -325,6 +342,10 @@ export class CursorHostClient {
       }
       case "ev": {
         const runId = typeof m.runId === "string" ? m.runId : String(m.runId);
+        if (m.ev === "run.connection" || m.ev === "run.elicitation") {
+          this.runCallback(runId, m);
+          return;
+        }
         const q = this.queues.get(runId);
         if (!q) return;
         if (m.ev === "run.msg") {
@@ -345,6 +366,43 @@ export class CursorHostClient {
       default:
         return;
     }
+  }
+
+  private runCallback(runId: string, m: Record<string, unknown>): void {
+    const callbacks = this.runCallbacks.get(runId);
+    if (m.ev === "run.connection") {
+      if (m.state !== "reconnecting" && m.state !== "connected") return;
+      try {
+        callbacks?.onConnectionStateChange?.({ state: m.state });
+      } catch {
+        /* observation is inert */
+      }
+      return;
+    }
+    const elicitationId = typeof m.elicitationId === "string" ? m.elicitationId : null;
+    if (!elicitationId) return;
+    const answer = (action: CursorMcpElicitationAction) =>
+      void this.request("elicitation.respond", { elicitationId, action }).catch(() => {});
+    const request = m.request as Partial<CursorMcpElicitation> | undefined;
+    const handler = callbacks?.onMcpElicitation;
+    if (!handler || !request || typeof request.url !== "string") {
+      answer("decline");
+      return;
+    }
+    void Promise.resolve()
+      .then(() =>
+        handler({
+          serverName: String(request.serverName ?? ""),
+          ...(typeof request.toolName === "string" ? { toolName: request.toolName } : {}),
+          url: request.url!,
+          host: String(request.host ?? ""),
+          message: String(request.message ?? ""),
+        }),
+      )
+      .then(
+        (response) => answer(response?.action ?? "decline"),
+        () => answer("decline"),
+      );
   }
 
   /** The host vanished: reject every in-flight request and fail every live run
@@ -402,6 +460,7 @@ export class CursorHostClient {
     this.pending.clear();
     for (const q of this.queues.values()) q.fail(err);
     this.queues.clear();
+    this.runCallbacks.clear();
   }
 
   request<T = unknown>(
@@ -495,6 +554,7 @@ export class CursorHostClient {
     this.pending.clear();
     for (const q of this.queues.values()) q.end();
     this.queues.clear();
+    this.runCallbacks.clear();
     if (t) await t.dispose();
   }
 
@@ -524,11 +584,12 @@ export class CursorHostClient {
           "run.wait",
           { runId },
           0,
-        ).then((r) => r ?? undefined),
-      steer: (text) => this.request<"complete_delivered" | "revert_to_followup">(
+        ).then((r) => r ?? undefined).finally(() => this.runCallbacks.delete(runId)),
+      steer: (text) => this.request<"complete_delivered" | "revert_to_followup" | "queued">(
         "run.steer", { runId, text }, 0,
       ),
       cancel: async () => {
+        this.runCallbacks.delete(runId);
         try {
           await this.request<void>("run.cancel", { runId });
         } finally {
@@ -544,6 +605,7 @@ export class CursorHostClient {
 
   private makeAgent(agentId: string, handleId?: string): SdkAgent {
     const identity = { agentId, ...(handleId ? { handleId } : {}) };
+    const send = this.sendRun(identity);
     return {
       agentId,
       summarize: async (): Promise<SdkRun> => {
@@ -558,51 +620,10 @@ export class CursorHostClient {
           throw error;
         }
       },
-      send: async (
-        message: unknown,
-        options?: CursorSdkSendOptions,
-        native?: CursorNativeCallOptions,
-      ): Promise<SdkRun> => {
-        // Assign the runId + register its stream queue BEFORE the request, so a
-        // run.msg event can never arrive before its queue exists.
-        const runId = String(this.nextRunId++);
-        const queue = new AsyncMsgQueue<HostRunQueueItem>();
-        this.queues.set(runId, queue);
-        const { onDelta, onStep, onNativePromptStage, ...wireOptions } = options ?? {};
-        const observe = (stage: "native_write" | "sdk_run_created") => {
-          try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
-        };
-        try {
-          const sending = this.request<{ sdkRunId: string | null }>(
-            "agent.send",
-            {
-              ...identity,
-              runId,
-              message,
-              options: wireOptions,
-              ...(native ? { zerosLocalModelCatalog: native.localModelCatalog } : {}),
-              observers: {
-                delta: typeof onDelta === "function",
-                step: typeof onStep === "function",
-              },
-            },
-            CONTROL_REQUEST_TIMEOUT_MS,
-            onNativePromptStage ? () => observe("native_write") : undefined,
-          );
-          const transport = this.transport;
-          const res = await sending;
-          // The pinned host's successful agent.send response proves SDK run
-          // creation, not executor/provider acceptance.
-          if (onNativePromptStage && transport && this.transport === transport) observe("sdk_run_created");
-          return this.makeRun(runId, res?.sdkRunId ?? null, queue, {
-            onDelta,
-            onStep,
-          });
-        } catch (err) {
-          this.queues.delete(runId);
-          throw err;
-        }
-      },
+      resumeTurn: (options?: Omit<CursorSdkSendOptions, "mode">, native?: CursorNativeCallOptions): Promise<SdkRun> =>
+        send("agent.resumeTurn", undefined, options, native),
+      send: (message: unknown, options?: CursorSdkSendOptions, native?: CursorNativeCallOptions): Promise<SdkRun> =>
+        send("agent.send", message, options, native),
       getUsage: (options) =>
         this.request<CursorAgentUsage>("agent.getUsage", {
           ...identity,
@@ -612,6 +633,64 @@ export class CursorHostClient {
         // Fire-and-forget; swallow rejection (host may already be gone).
         void this.request("agent.close", identity).catch(() => {});
       },
+    };
+  }
+
+  private sendRun(
+    identity: { agentId: string; handleId?: string },
+  ): (
+    op: "agent.send" | "agent.resumeTurn",
+    message: unknown,
+    options?: CursorSdkSendOptions,
+    native?: CursorNativeCallOptions,
+  ) => Promise<SdkRun> {
+    return async (op, message, options, native) => {
+      // Assign the runId + register its stream queue BEFORE the request, so a
+      // run.msg event can never arrive before its queue exists.
+      const runId = String(this.nextRunId++);
+      const queue = new AsyncMsgQueue<HostRunQueueItem>();
+      this.queues.set(runId, queue);
+      const { onDelta, onStep, onNativePromptStage, local, ...rest } = options ?? {};
+      const { onConnectionStateChange, onMcpElicitation, ...wireLocal } = local ?? {};
+      const wireOptions = local ? { ...rest, local: wireLocal } : rest;
+      if (onConnectionStateChange || onMcpElicitation)
+        this.runCallbacks.set(runId, { onConnectionStateChange, onMcpElicitation });
+      const observe = (stage: "native_write" | "sdk_run_created") => {
+        try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
+      };
+      try {
+        const sending = this.request<{ sdkRunId: string | null }>(
+          op,
+          {
+            ...identity,
+            runId,
+            ...(op === "agent.send" ? { message } : {}),
+            options: wireOptions,
+            ...(native ? { zerosLocalModelCatalog: native.localModelCatalog } : {}),
+            observers: {
+              delta: typeof onDelta === "function",
+              step: typeof onStep === "function",
+              ...(typeof onConnectionStateChange === "function" ? { connection: true } : {}),
+              ...(typeof onMcpElicitation === "function" ? { elicitation: true } : {}),
+            },
+          },
+          CONTROL_REQUEST_TIMEOUT_MS,
+          onNativePromptStage ? () => observe("native_write") : undefined,
+        );
+        const transport = this.transport;
+        const res = await sending;
+        // The pinned host's successful agent.send response proves SDK run
+        // creation, not executor/provider acceptance.
+        if (onNativePromptStage && transport && this.transport === transport) observe("sdk_run_created");
+        return this.makeRun(runId, res?.sdkRunId ?? null, queue, {
+          onDelta,
+          onStep,
+        });
+      } catch (err) {
+        this.queues.delete(runId);
+        this.runCallbacks.delete(runId);
+        throw err;
+      }
     };
   }
 

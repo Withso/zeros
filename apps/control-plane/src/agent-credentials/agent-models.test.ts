@@ -17,7 +17,7 @@ describe("standalone control-plane provider catalog", () => {
   });
   it("bounds all-model consent to its provider and preserves explicit legacy lists", () => {
     expect(cloudAgentModelAllowed("cursor-api-key", "grok-4.7", ["grok-4.6"], true)).toBe(true);
-    expect(cloudAgentModelAllowed("cursor-api-key", "gpt-6.1-sol", ["grok-4.6"], true)).toBe(false);
+    expect(cloudAgentModelAllowed("cursor-api-key", "gpt-daybreak-blue-latest", ["grok-4.6"], true)).toBe(false);
     expect(cloudAgentModelAllowed("cursor-api-key", "unqualified", ["unqualified"], true)).toBe(false);
     expect(cloudAgentModelAllowed("cursor-api-key", "legacy-model", ["legacy-model"], false)).toBe(true);
     expect(cloudAgentModels("unknown")).toEqual([]);

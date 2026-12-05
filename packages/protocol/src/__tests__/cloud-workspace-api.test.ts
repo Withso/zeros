@@ -69,6 +69,12 @@ describe("workspace environment names", () => {
     expect(CloudEnvironmentPatchSchema.parse({ expectedRevision: 0, variables })).toEqual({ expectedRevision: 0, variables });
   });
 
+  it("reserves GROK_BUILD_ names, which Cursor's SDK reads as its own login", () => {
+    for (const name of ["GROK_BUILD_API_KEY", "grok_build_api_key", "GROK_BUILD_ANYTHING"])
+      expect(isCloudReservedEnvironmentName(name), name).toBe(true);
+    expect(isCloudReservedEnvironmentName("GROK_APP_URL")).toBe(false);
+  });
+
   it("reserves every ZEROS_ name except exactly ZEROS_API_KEY", () => {
     for (const name of ["ZEROS_API_URL", "ZEROS_API_TOKEN", "ZEROS_WORKSPACE_ID", "ZEROS_SESSION_ID", "ZEROS_API_KEYS", "zeros_api_token"])
       expect(isCloudReservedEnvironmentName(name), name).toBe(true);

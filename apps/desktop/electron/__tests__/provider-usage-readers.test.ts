@@ -75,6 +75,7 @@ describe("native usage readers", () => {
       });
       if (url.endsWith("GetMe"))
         return Response.json({ teamId: 7, teamName: "Example team" });
+      if (url.endsWith("GetTeams")) return new Response("unavailable", { status: 503 });
       if (url.endsWith("full_stripe_profile"))
         return Response.json({
           membershipType: "pro",
@@ -105,7 +106,35 @@ describe("native usage readers", () => {
         { id: "third-party", usedPercent: 90, resetsAt: 1_800_000_000_000 },
       ],
     });
-    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+  it("lists a Team plan's teams and reads usage for the chosen one", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith("exchange_user_api_key")) return Response.json({ accessToken: "fixture-access-token" });
+        if (url.endsWith("GetMe")) return Response.json({ teamId: 7, teamName: "Ambient team" });
+        if (url.endsWith("full_stripe_profile")) return Response.json({});
+        if (url.endsWith("GetTeams"))
+          return Response.json({ teams: [
+            { id: 7, name: "Ambient team", membershipType: "team" },
+            { id: 9, name: "Chosen team", membershipType: "enterprise" },
+            { id: -1, name: "Invalid" }, { id: 11, name: "" },
+          ] });
+        bodies.push(JSON.parse(init.body as string));
+        return Response.json({ planUsage: { autoPercentUsed: 1, apiPercentUsed: 2 } });
+      }),
+    );
+    expect(await readCursorUsage("fixture-key", AbortSignal.timeout(1000), 9)).toMatchObject({
+      plan: "enterprise", organization: "Chosen team", teamId: 9,
+      teams: [{ id: 7, name: "Ambient team" }, { id: 9, name: "Chosen team" }],
+    });
+    // A team the login no longer lists falls back to the ambient team.
+    expect(await readCursorUsage("fixture-key", AbortSignal.timeout(1000), 42)).toMatchObject({
+      plan: "team", organization: "Ambient team", teamId: 7,
+    });
+    expect(bodies).toEqual([{ teamId: 9, includePooledUsage: true }, { teamId: 7, includePooledUsage: true }]);
   });
   it("does not substitute a pooled total for unavailable individual pools", async () => {
     vi.stubGlobal(

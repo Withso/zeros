@@ -207,6 +207,7 @@ import {
   useDefaultPlanMode,
 } from "../agent/new-chat-defaults";
 import { ClaudeProviderSettings } from "./claude-provider-settings";
+import { CursorProviderSettings } from "./cursor-provider-settings";
 import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
 import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 
@@ -1501,7 +1502,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const sessions = useAgentSessions();
   const bridgeStatus = useBridgeStatus();
   const [providerSettingsTab, setProviderSettingsTab] = useState<
-    "claude" | "codex"
+    "claude" | "codex" | "cursor"
   >("claude");
   const [codexMemoryBusy, setCodexMemoryBusy] = useState(false);
   const [resetMemoryOpen, setResetMemoryOpen] = useState(false);
@@ -1559,6 +1560,15 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
     mirrorModelsToSettings();
     for (const chat of useWorkspaceStore.getState().chats) {
       if (agentFamily(chat.agentId) === "claude")
+        sessions.updateConfig(chat.id);
+    }
+  };
+
+  // Local Cursor rereads its config each run; cloud chats take the new
+  // choice with their next configuration.
+  const applyCursorSettings = () => {
+    for (const chat of useWorkspaceStore.getState().chats) {
+      if (agentFamily(chat.agentId) === "cursor" && isCloudWorkspace(chat.folder))
         sessions.updateConfig(chat.id);
     }
   };
@@ -1698,12 +1708,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
         <Tabs
           value={providerSettingsTab}
           onValueChange={(value) =>
-            setProviderSettingsTab(value as "claude" | "codex")
+            setProviderSettingsTab(value as "claude" | "codex" | "cursor")
           }
         >
           <TabsList aria-label="Provider settings" className="mb-2">
             <TabsTrigger value="claude">Claude</TabsTrigger>
             <TabsTrigger value="codex">Codex</TabsTrigger>
+            <TabsTrigger value="cursor">Cursor</TabsTrigger>
           </TabsList>
           <TabsContent value="claude" className="mt-0">
             <SettingsList className={MODELS_SECTION_CLS}>
@@ -1776,6 +1787,14 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
                   Delete
                 </Button>
               </SettingsRow>
+            </SettingsList>
+          </TabsContent>
+          <TabsContent value="cursor" className="mt-0">
+            <SettingsList className={MODELS_SECTION_CLS}>
+              <CursorProviderSettings
+                active={surfaceActive && providerSettingsTab === "cursor"}
+                onChange={applyCursorSettings}
+              />
             </SettingsList>
           </TabsContent>
         </Tabs>

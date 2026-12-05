@@ -1,6 +1,6 @@
 {
   "$schema": "./models-v1.schema.json",
-  "version": 16,
+  "version": 17,
   "updatedAt": "2026-12-05",
   "notes": "Curated model-picker source of truth. See catalogs/README.md for capability precedence, compatibility contracts, runtime context handling, verification, and update requirements.",
   "families": {
@@ -174,6 +174,134 @@
         "liveRequired": true,
         "effortLevels": ["low", "medium", "high"],
         "supportsFast": true
+      },
+      {
+        "value": "claude-fable-5-2",
+        "label": "Claude Fable 5.2",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "claude-opus-5-5",
+        "label": "Claude Opus 5.5",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "claude-sonnet-5-5",
+        "label": "Claude Sonnet 5.5",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "claude-haiku-5-5",
+        "label": "Claude Haiku 5.5",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6.2-astra",
+        "label": "GPT-6.2 Astra",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6.2-sol",
+        "label": "GPT-6.2 Sol",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6.1-sol",
+        "label": "GPT-6.1 Sol",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6.1-terra",
+        "label": "GPT-6.1 Terra",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6-astra",
+        "label": "GPT-6 Astra",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6-sol",
+        "label": "GPT-6 Sol",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gpt-6-luna",
+        "label": "GPT-6 Luna",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gemini-4-argon",
+        "label": "Gemini 4 Argon",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gemini-4-carbon",
+        "label": "Gemini 4 Carbon",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gemini-4-neon",
+        "label": "Gemini 4 Neon",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "gemini-4-hydrogen",
+        "label": "Gemini 4 Hydrogen",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
+      },
+      {
+        "value": "muse-wonder",
+        "label": "Muse Wonder",
+        "description": "Billed at API price from prepaid credit (Premium and above).",
+        "liveRequired": true,
+        "effortLevels": [],
+        "supportsFast": false
       }
     ]
   },

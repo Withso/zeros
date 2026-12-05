@@ -11,6 +11,7 @@ const states = [
 export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   const harness = `${harnessBase}/harness-model-menu.html`;
   await runModelSpeedSmoke(page, harness);
+  await runModelContextSmoke({ page, harness, check });
   await runUnavailableModelSmoke({ page, harnessBase, check });
   for (const placement of ["local", "cloud"]) for (const theme of ["dark", "light"]) for (const state of states) {
     const query = `defaults=${state.id}&placement=${placement}&theme=${theme}`;
@@ -50,6 +51,8 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
     await expect(settings.locator("[data-default-model-picker]")).toHaveText(state.name);
     check(`${placement}/${theme}/${state.id} Settings uses the same effective default`, true);
   }
+
+  await runCursorCreditSmoke({ page, harness, check });
 
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local`);
   await expect(page.locator("[data-model-pill-label]")).toHaveText("Opus 5.5 Medium");
@@ -139,3 +142,40 @@ async function runModelSpeedSmoke(page, harness) {
     await expect(catalog.getByText("Daybreak Red", { exact: true })).toHaveCount(owner === "organization" ? 1 : 0);
   }
 }
+
+async function runModelContextSmoke({ page, harness, check }) {
+  for (const theme of ["dark", "light"]) {
+    await page.goto(`${harness}?context&theme=${theme}`);
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await page.getByRole("button", { name: /^Model:/ }).click();
+    const trigger = page.getByRole("button", { name: "Context size for grok-4.7" });
+    await expect(trigger).toHaveText(/Context\s*1M/);
+    check(`${theme} Context shows the model's default size before any choice`, await page.evaluate(() => globalThis.contextFixture.env()) === null);
+    await trigger.click();
+    const sizes = page.getByRole("group", { name: "Context size" });
+    await expect(sizes.getByRole("menuitemradio")).toHaveCount(2);
+    await expect(sizes.getByRole("menuitemradio", { name: "1M" })).toHaveAttribute("aria-checked", "true");
+    await sizes.getByRole("menuitemradio", { name: "200K" }).click();
+    await expect(sizes).toHaveCount(0);
+    await expect(trigger).toHaveText(/Context\s*200K/);
+    check(`${theme} choosing a Context size is remembered and sent`, await page.evaluate(() => globalThis.contextFixture.env()) === "medium");
+  }
+}
+
+async function runCursorCreditSmoke({ page, harness, check }) {
+  for (const theme of ["dark", "light"]) {
+    await page.goto(`${harness}?defaults=claude&placement=local&settings&cursorCredit&theme=${theme}`);
+    await page.evaluate(() => localStorage.removeItem("zeros-cursor:commit-credit"));
+    const tabs = page.getByRole("tablist", { name: "Provider settings" });
+    await tabs.getByRole("tab", { name: "Cursor" }).click();
+    const credit = page.getByRole("switch", { name: "Credit Cursor in commits and pull requests" });
+    await expect(credit).toBeChecked();
+    await expect(credit).toBeEnabled();
+    await credit.click();
+    await expect(credit).not.toBeChecked();
+    const fixture = await page.evaluate(() => ({ ...globalThis.cursorCreditFixture, remembered: localStorage.getItem("zeros-cursor:commit-credit") }));
+    check(`${theme} Cursor tab writes this Mac's credit choice and remembers it for cloud`, fixture.writes === 1 && fixture.enabled === false && fixture.remembered === "false");
+  }
+}
+

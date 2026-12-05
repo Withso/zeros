@@ -1,3 +1,4 @@
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
@@ -455,6 +456,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_IDLE_COMPACTION",
   "ZEROS_FAST_MODE",
   "ZEROS_SPEED",
+  "ZEROS_MODEL_CONTEXT",
   "ZEROS_PERMISSION_MODE",
   "ZEROS_THINKING_EFFORT",
 ]);
@@ -5385,11 +5387,13 @@ export class ZerosEngine {
                   recoverable: false,
                   message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
                   rawMessage,
-                  ...(startupCode ? { code: startupCode } : {}),
+                  ...(startupCode ? { code: startupCode }
+                    : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED ? { code: failure.providerCode } : {}),
                   turnFailure: {
                     turnId: activePrompt.turnId,
                     kind: failure?.kind ?? "protocol-error",
                   },
+                  ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
                 },
               };
               this.persistSessionUpdate(msg.sessionId, notification);
@@ -7114,6 +7118,7 @@ export class ZerosEngine {
       "ZEROS_THINKING_EFFORT",
       "ZEROS_FAST_MODE",
       "ZEROS_SPEED",
+      "ZEROS_MODEL_CONTEXT",
       "ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES",
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",

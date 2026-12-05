@@ -286,7 +286,15 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
     // / grok-4.5-{level} (applyCursorReasoning; the bare base completes to
     // grok-4.5-xhigh when no level applies). The previously-curated
     // grok-4.5-xhigh lives in the aliases table so persisted picks resolve.
-    expect(cursor).toEqual(["default", "grok-4.7", "grok-4.6", "composer-2.5", "grok-4.5"]);
+    expect(cursor.slice(0, 5)).toEqual(["default", "grok-4.7", "grok-4.6", "composer-2.5", "grok-4.5"]);
+    // Cursor's third-party models follow the Grok rows and appear only when
+    // the account's live catalog confirms the exact id.
+    for (const row of catalog.families.cursor.slice(5)) expect(row).toMatchObject({ liveRequired: true, effortLevels: [], supportsFast: false });
+    expect(cursor.slice(5)).toEqual([
+      "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+      "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+      "gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "muse-wonder",
+    ]);
     expect(catalog.families.cursor[0]).toMatchObject({
       value: "default",
       label: "Auto",

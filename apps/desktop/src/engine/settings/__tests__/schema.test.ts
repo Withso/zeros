@@ -381,6 +381,8 @@ describe("sanitizeLayer", () => {
               effort: "impossible",
             },
             { agent: "cursor", model: "composer-2.5" },
+            { agent: "cursor", model: "grok-4.7", context: "medium" },
+            { agent: "cursor", model: "grok-4.7", context: "x".repeat(65) },
           ],
         },
       },
@@ -391,10 +393,11 @@ describe("sanitizeLayer", () => {
       models: {
         model_preferences: [
           { agent: "codex", model: "gpt-6.2-sol", speed: "ultrafast" },
+          { agent: "cursor", model: "grok-4.7", context: "medium" },
         ],
       },
     });
-    expect(result.warnings).toHaveLength(3);
+    expect(result.warnings).toHaveLength(4);
   });
 
   it("keeps the newest 128 valid model preferences and lets the last duplicate win", () => {

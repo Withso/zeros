@@ -36,6 +36,15 @@ export const providerUsageRequestSchema = z
   })
   .strict();
 export type ProviderUsageRequest = z.infer<typeof providerUsageRequestSchema>;
+/** Set only by the engine's provider projection beside the selected
+ *  login's credential; never accepted from a renderer or repository. */
+export const CURSOR_TEAM_ENV_VAR = "ZEROS_CURSOR_TEAM_ID";
+
+/** Cursor's numeric team id (the CLI's `authInfo.activeTeamId`). */
+export const cursorTeamIdSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const cursorTeamSchema = z.object({ id: cursorTeamIdSchema, name: z.string().min(1).max(320) }).strict();
+export type CursorTeam = z.infer<typeof cursorTeamSchema>;
+
 export const providerUsageSnapshotSchema = z
   .object({
     provider: browserSubscriptionProviderSchema,
@@ -44,6 +53,10 @@ export const providerUsageSnapshotSchema = z
     identity: z.string().max(2048).optional(),
     plan: z.string().max(100).optional(),
     organization: z.string().max(320).optional(),
+    /** Cursor teams the login belongs to (a Team plan), and the team its
+     *  usage and Local runs apply to. */
+    teams: z.array(cursorTeamSchema).max(32).optional(),
+    teamId: cursorTeamIdSchema.optional(),
     windows: z
       .array(
         z
@@ -111,6 +124,15 @@ export const providerSubscriptionActionSchema = z.discriminatedUnion("action", [
       provider: browserSubscriptionProviderSchema,
       action: z.enum(["select-account", "remove-account"]),
       accountId: z.string().uuid(),
+    })
+    .strict(),
+  // Null returns the login to its ambient team.
+  z
+    .object({
+      provider: z.literal("cursor"),
+      action: z.literal("select-team"),
+      accountId: z.string().uuid(),
+      teamId: cursorTeamIdSchema.nullable(),
     })
     .strict(),
   z
@@ -233,6 +255,8 @@ export const providerCredentialsSchema = z
             id: z.string().uuid(),
             revision: z.number().int().nonnegative().optional(),
             state: z.enum(["connected", "disconnected", "expired"]),
+            /** The team this login's runs and model list apply to. */
+            teamId: cursorTeamIdSchema.optional(),
           })
           .nullable(),
       })

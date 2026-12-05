@@ -1,4 +1,5 @@
 import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -20,9 +21,16 @@ export interface TurnFailure {
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
+  /** Epoch ms when the provider's rate limit resets; Retry waits for it. */
+  retryAt?: number;
+  /** Cursor account and policy limits read as information, not alarms. */
+  tone?: "neutral";
   /** Claude needs updated Consumer Terms accepted on claude.ai or in its own terminal UI. */
   terms?: "web" | "terminal";
 }
+
+/** Cursor notice codes whose card is the neutral (grey) notice. */
+const NEUTRAL_CURSOR_CODES = new Set<string>([CURSOR_MCP_SERVERS_BLOCKED]);
 
 // Claude Code 2.1.337 may open its conversation notices with a ∷ mark.
 function failureLine(message: string): string {
@@ -189,6 +197,9 @@ export function turnFailureForCard(input: {
   const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && !terms && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
+  const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
+    .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
+  const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
     invalidKey ? "The provider rejected your API key" : undefined;
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
@@ -203,6 +214,8 @@ export function turnFailureForCard(input: {
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
+    ...(retryAt ? { retryAt } : {}),
+    ...(neutral ? { tone: "neutral" as const } : {}),
     ...(terms ? { terms } : {}),
   };
 }

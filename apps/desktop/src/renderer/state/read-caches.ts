@@ -465,3 +465,6 @@ export function mcpGatewayStatusKey(bridge: object, execution = "local:sidecar",
   if (!key) { key = `mcp:${++mcpBridgeSequence}`; mcpBridgeKeys.set(bridge, key); }
   return repoRoot ? `${key}:${execution}:repo:${repoRoot}` : `${key}:${execution}`;
 }
+
+/** This Mac's Cursor commit and PR credit, from Cursor's CLI config. */
+export const cursorCommitCreditCache = new KeyedAsyncCache<{ enabled: boolean }>(1);

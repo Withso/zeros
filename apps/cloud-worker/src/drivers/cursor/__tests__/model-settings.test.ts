@@ -28,7 +28,7 @@ function fixture(list: () => Promise<Model[]>) {
   return { host: new CursorHost(sdk, async () => {}, "fixture-cursor", discover), calls, discover };
 }
 
-function localSelection(catalog: Model[], model: string, effort: string | undefined, fast: boolean): unknown {
+function localSelection(catalog: Model[], model: string, effort: string | undefined, fast: boolean, context?: string): unknown {
   const ids = new Set<string>(), records = new Map<string, Model>(), aliases = new Map<string, string>();
   for (const row of catalog) {
     records.set(row.id, row);
@@ -38,7 +38,8 @@ function localSelection(catalog: Model[], model: string, effort: string | undefi
   }
   const state = { discoveredModelIds: ids, discoveredModels: records, discoveredModelAliases: aliases, deniedModels: new Set<string>() };
   const local = Object.create(CursorSdkAdapter.prototype);
-  const env = { CURSOR_MODEL: model, ...(effort ? { ZEROS_THINKING_EFFORT: effort } : {}), ...(fast ? { ZEROS_FAST_MODE: "1" } : {}) };
+  const env = { CURSOR_MODEL: model, ...(effort ? { ZEROS_THINKING_EFFORT: effort } : {}), ...(fast ? { ZEROS_FAST_MODE: "1" } : {}),
+    ...(context ? { ZEROS_MODEL_CONTEXT: context } : {}) };
   return local.modelSelection(local.resolveModel(model, env, state), state, env);
 }
 
@@ -92,4 +93,21 @@ it("does not create an agent from discovery that finishes after disposal", async
   await f.host.dispose(); resolve([grok]);
   await opening;
   expect(f.calls).toEqual([]);
+});
+
+const sized: Model = { ...grok, parameters: [...grok.parameters!, { id: "context", values: ["medium", "large"].map(value => ({ value })) }] };
+
+it.each([
+  { name: "an advertised size", context: "medium", value: "medium" },
+  { name: "an unadvertised size keeps the default", context: "2m", value: "large" },
+])("matches Local's Context choice for $name at create and resume", async ({ context, value }) => {
+  const expected = localSelection([sized], "grok-4.7", "high", false, context);
+  expect(expected).toEqual(expect.objectContaining({ params: expect.arrayContaining([{ id: "context", value }]) }));
+  for (const nativeSessionId of [undefined, "native-agent"]) {
+    const f = fixture(async () => [sized]);
+    try {
+      await f.host.open({ cwd: "/fixture", model: "grok-4.7", effort: "high", fast: false, context, nativeSessionId });
+      expect(f.calls).toEqual([expect.objectContaining({ model: expected })]);
+    } finally { await f.host.dispose(); }
+  }
 });

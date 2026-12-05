@@ -1,4 +1,5 @@
 import { cursorSdkMode as sdkModeFor, cursorAutoReview as autoReviewFor } from "@zeros/protocol/agent-events";
+import { CURSOR_TEAM_ENV_VAR } from "@zeros/protocol/provider-auth";
 import { CursorUsageReconciler, cursorTokenUsage, sumCursorUsage } from "./usage-accounting";
 // ──────────────────────────────────────────────────────────
 // Cursor adapter — @cursor/sdk backend (the SOLE Cursor backend)
@@ -27,6 +28,15 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import type { AdvertisedModel, ModelSettingsSummary } from "@zeros/protocol/agent-events";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { cursorContextWindow, isCursorContextParameter } from "@zeros/protocol/model-context";
+import { isTurnContinuation } from "@zeros/protocol/turn-continuation";
+import {
+  CURSOR_MCP_SERVERS_BLOCKED,
+  cursorBlockedMcpMessage,
+  cursorBlockedMcpReason,
+  cursorBlockedMcpServers,
+} from "@zeros/protocol/cursor-mcp-policy";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
 
@@ -373,7 +383,28 @@ export interface SdkRun {
     | undefined
   >;
   cancel(): Promise<void>;
-  steer?(text: string): Promise<"complete_delivered" | "revert_to_followup">;
+  /** "queued" (SDK 1.5): the server owns the text as a follow-up. */
+  steer?(text: string): Promise<"complete_delivered" | "revert_to_followup" | "queued" | { outcome: "queued" }>;
+}
+
+/** SDK 1.5 local transport retry state; `connected` follows a reconnect. */
+export type CursorConnectionState = { state: "reconnecting"; attempt?: number } | { state: "connected" };
+
+/** SDK 1.5.5 MCP URL elicitation (`onMcpElicitation`). */
+export interface CursorMcpElicitation {
+  serverName: string;
+  toolName?: string;
+  url: string;
+  host: string;
+  message: string;
+}
+export type CursorMcpElicitationAction = "accept" | "decline" | "cancel";
+
+/** The callback-shaped `local` send options. They cannot cross the host's JSON
+ *  bridge, so the host client routes them as observer events. */
+export interface CursorLocalSendCallbacks {
+  onConnectionStateChange?: (state: CursorConnectionState) => void;
+  onMcpElicitation?: (request: CursorMcpElicitation) => Promise<{ action: CursorMcpElicitationAction } | undefined>;
 }
 
 export interface CursorTokenUsage {
@@ -398,7 +429,7 @@ export interface CursorAgentUsage {
 export interface CursorSdkSendOptions {
   model?: unknown;
   mode?: string;
-  local?: Record<string, unknown>;
+  local?: Record<string, unknown> & CursorLocalSendCallbacks;
   idempotencyKey?: string;
   onStep?: (args: { step: unknown }) => void | Promise<void>;
   onDelta?: (args: { update: unknown }) => void | Promise<void>;
@@ -409,6 +440,8 @@ export interface SdkAgent {
   readonly agentId: string;
   send(message: unknown, options?: CursorSdkSendOptions, native?: CursorNativeCallOptions): Promise<SdkRun>;
   summarize?(): Promise<SdkRun>;
+  /** SDK 1.5.4: continue the interrupted turn without resending its prompt. */
+  resumeTurn?(options?: Omit<CursorSdkSendOptions, "mode">, native?: CursorNativeCallOptions): Promise<SdkRun>;
   getUsage?(options?: { runId?: string }): Promise<CursorAgentUsage>;
   close?(): void;
 }
@@ -544,6 +577,10 @@ function cursorTurnIdempotencyKey(
     .slice(0, 32);
   return `zeros-${digest}`;
 }
+
+/** resumeTurn refusals that mean "nothing to continue": send instead. */
+const CURSOR_RESUME_FALLBACK_CODES = new Set(["resume_nothing_saved", "resume_missing_last_run", "resume_unsupported", "agent_busy"]);
+const CURSOR_RESUME_BUSY_WAIT_MS = 1_500;
 
 const CURSOR_EFFORT_VALUES = new Set([
   "low",
@@ -732,6 +769,7 @@ export function cursorModelSelection(
   model: CursorModelListItem | undefined,
   effort: string | undefined,
   fast: boolean,
+  context?: string,
 ): CursorModelSelection {
   const defaultVariant = model?.variants?.find(
     (variant) => variant.isDefault === true,
@@ -784,6 +822,14 @@ export function cursorModelSelection(
   ) {
     setCursorModelParameter(params, "fast", "true");
   }
+
+  // The Context choice (N2) names one of the model's own advertised values;
+  // anything else keeps the default variant's size.
+  const contextParameter = context
+    ? (model?.parameters ?? []).find((parameter) => isCursorContextParameter(parameter.id))
+    : undefined;
+  if (contextParameter && (contextParameter.values ?? []).some((value) => value.value === context))
+    setCursorModelParameter(params, contextParameter.id, context!);
 
   return { id, ...(params.length > 0 ? { params } : {}) };
 }
@@ -1058,6 +1104,14 @@ const NATIVE_CURSOR_SETTING_SOURCES = [
 ] as const;
 type CursorSettingSources = readonly (typeof NATIVE_CURSOR_SETTING_SOURCES)[number][];
 
+/** The team the trusted provider projection chose for this login
+ *  (ZEROS_CURSOR_TEAM_ID); omitted keeps the login's ambient team. */
+export function cursorTeamOption(env: Record<string, string> | undefined): { teamId?: number } {
+  const value = env?.[CURSOR_TEAM_ENV_VAR]?.trim();
+  const teamId = value && /^\d{1,16}$/.test(value) ? Number(value) : 0;
+  return Number.isSafeInteger(teamId) && teamId > 0 ? { teamId } : {};
+}
+
 function cursorSettingSources(
   boundary?: PreparedBoundary,
 ): CursorSettingSources {
@@ -1141,6 +1195,15 @@ interface Session {
    *  each with the declaration it had then (mcpDeclarationKey). Cursor reports
    *  no connection status, so this is the evidence that one connected. */
   usedMcpServers?: Map<string, string>;
+  /** MCP servers waiting on a browser sign-in Cursor asked for (SDK 1.5.5
+   *  onMcpElicitation), keyed by server name. The Tools popover offers
+   *  Authenticate; opening the link answers "accept" and Cursor retries. */
+  mcpSignIns?: Map<string, { url: string; host: string; resolve: (action: CursorMcpElicitationAction) => void }>;
+  /** Inline MCP servers the Cursor team policy rejected in this chat, with
+   *  the reason. Later runs leave them out, so Retry sends without them. */
+  blockedMcpServers?: Map<string, string>;
+  /** The last run started but did not finish; Retry may continue it. */
+  interruptedTurn?: boolean;
   settingSources: CursorSettingSources;
   /** The autoReview value currently baked into `agent` (set at create/resume).
    *  A mode change flips the DESIRED value (autoReviewFor(modeId)); when it
@@ -1161,6 +1224,8 @@ interface Session {
 interface CursorModelState {
   fingerprint: string | null;
   authenticationContext: string;
+  /** The Cursor team this account's model list belongs to. */
+  teamId?: number;
   discoveredModelIds: Set<string> | null;
   discoveredModels: Map<string, CursorModelListItem>;
   discoveredModelAliases: Map<string, string>;
@@ -1185,10 +1250,11 @@ interface CursorModelCatalog {
   models: AdvertisedModel[];
 }
 
-function createCursorModelState(fingerprint: string | null, authenticationContext = "default"): CursorModelState {
+function createCursorModelState(fingerprint: string | null, authenticationContext = "default", teamId?: number): CursorModelState {
   return {
     fingerprint,
     authenticationContext,
+    ...(teamId ? { teamId } : {}),
     discoveredModelIds: null,
     discoveredModels: new Map(),
     discoveredModelAliases: new Map(),
@@ -1217,13 +1283,14 @@ export class CursorSdkAdapter implements AgentAdapter {
   readonly capabilityPorts = {
     sessionTools: {
       list: async ({ sessionId }) => this.readSessionTools(sessionId),
+      authenticate: async ({ sessionId, toolId }) => this.authenticateMcp(sessionId, toolId),
       inventory: async ({ sessionId }) => {
         const list = this.readSessionTools(sessionId);
         const local = this.localMcpEntries(sessionId, list.entries);
         // The legacy list can only call an unverified server an error;
         // grouped rows can say the connection is unknown.
         const admitted = list.entries.map((entry): SessionToolInventoryEntry =>
-          entry.status === "connected"
+          entry.status === "connected" || entry.status === "needs-auth"
             ? entry
             : {
                 id: entry.id,
@@ -1268,7 +1335,22 @@ export class CursorSdkAdapter implements AgentAdapter {
       detail:
         "Cursor does not report MCP connection status. Dashboard tools require Cursor-hosted agents.",
       entries: (session.mcpServers ?? this.ctx.mcpServers).map((server) =>
-        usedUnder(session, "admitted", server)
+        session.blockedMcpServers?.has(server.name)
+          ? {
+              id: server.name,
+              name: server.name,
+              status: "error",
+              detail: `Your Cursor team blocks this server (${session.blockedMcpServers.get(server.name)}).`,
+            }
+          : session.mcpSignIns?.has(server.name)
+          ? {
+              id: server.name,
+              name: server.name,
+              status: "needs-auth",
+              canAuthenticate: true,
+              detail: `Cursor needs you to sign in at ${session.mcpSignIns.get(server.name)!.host}.`,
+            }
+          : usedUnder(session, "admitted", server)
           ? {
               id: server.name,
               name: server.name,
@@ -1283,6 +1365,47 @@ export class CursorSdkAdapter implements AgentAdapter {
             },
       ),
     };
+  }
+
+  /** Hand the renderer the sign-in link Cursor asked for and accept the
+   *  elicitation: Cursor then retries the tool call, which asks again if the
+   *  sign-in has not finished. */
+  private authenticateMcp(sessionId: string, toolId: string): { authorizationUrl: string } {
+    const signIn = this.sessions.get(sessionId)?.mcpSignIns?.get(toolId);
+    if (!signIn) throw new Error("Cursor is not waiting for this sign-in.");
+    this.sessions.get(sessionId)!.mcpSignIns!.delete(toolId);
+    signIn.resolve("accept");
+    return { authorizationUrl: signIn.url };
+  }
+
+  /** onMcpElicitation for one run. Only an https link is offered to the
+   *  user; anything else is declined without asking. */
+  private mcpElicitationHandler(session: Session, owns: () => boolean, sessionId: string) {
+    return (request: CursorMcpElicitation): Promise<{ action: CursorMcpElicitationAction }> => {
+      const url = normalizeExternalHttpUrl(request.url);
+      if (!owns() || !url || !request.serverName || !url.startsWith("https://")) return Promise.resolve({ action: "decline" });
+      const signIns = (session.mcpSignIns ??= new Map());
+      signIns.get(request.serverName)?.resolve("cancel");
+      return new Promise((resolve) => {
+        const entry = { url, host: request.host || new URL(url).host, resolve: (action: CursorMcpElicitationAction) => {
+          if (signIns.get(request.serverName) === entry) signIns.delete(request.serverName);
+          resolve({ action });
+        } };
+        signIns.set(request.serverName, entry);
+        this.ctx.emit.onSessionUpdate(AGENT_ID, {
+          sessionId,
+          update: {
+            sessionUpdate: "error_notice", noticeId: `cursor-mcp-sign-in-${randomUUID()}`,
+            severity: "warning", recoverable: true, code: "mcp_sign_in",
+            message: `${request.serverName} needs you to sign in. Open Tools to authenticate.`,
+          },
+        });
+      });
+    };
+  }
+
+  private cancelMcpSignIns(session: Session): void {
+    for (const signIn of [...(session.mcpSignIns?.values() ?? [])]) signIn.resolve("cancel");
   }
 
   /** MCP servers Cursor's own settings declare for a session that loads them.
@@ -1418,19 +1541,20 @@ export class CursorSdkAdapter implements AgentAdapter {
   }
 
   /** Credential-scoped discovery is independent of native admission. */
-  private async activateModelState(apiKey: string): Promise<CursorModelState> {
+  private async activateModelState(apiKey: string, teamId?: number): Promise<CursorModelState> {
     const revision = ++this.modelActivationRevision;
     const authenticationContext = this.ctx.authenticationContext?.() ?? "default";
-    const fingerprint = await cursorModelStateFingerprint(
+    // A team can change the account's model list, so it is part of the key.
+    const fingerprint = `${await cursorModelStateFingerprint(
       apiKey,
       CURSOR_MODEL_STATE_FINGERPRINT_SALT,
-    );
+    )}${teamId ? `:team-${teamId}` : ""}`;
     if (authenticationContext !== (this.ctx.authenticationContext?.() ?? "default"))
-      return createCursorModelState(fingerprint, authenticationContext);
+      return createCursorModelState(fingerprint, authenticationContext, teamId);
     if (this.modelState.fingerprint === fingerprint && this.modelState.authenticationContext === authenticationContext) return this.modelState;
-    if (revision < this.appliedModelActivationRevision) return createCursorModelState(fingerprint, authenticationContext);
+    if (revision < this.appliedModelActivationRevision) return createCursorModelState(fingerprint, authenticationContext, teamId);
     this.appliedModelActivationRevision = revision;
-    this.modelState = createCursorModelState(fingerprint, authenticationContext);
+    this.modelState = createCursorModelState(fingerprint, authenticationContext, teamId);
     this.clearPublishedModels();
     return this.modelState;
   }
@@ -1465,7 +1589,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         }
         let list: CursorModelListItem[];
         for (let attempt = 0; ; attempt++) {
-          try { list = await sdk.Cursor.models.list({ apiKey }); break; }
+          try { list = await sdk.Cursor.models.list({ apiKey, ...(state.teamId ? { teamId: state.teamId } : {}) }); break; }
           catch (error) {
             if (!current()) throw error;
             const category = normalizeProviderError("cursor", error).category;
@@ -1563,6 +1687,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       model,
       env?.ZEROS_THINKING_EFFORT,
       env?.ZEROS_FAST_MODE === "1",
+      env?.ZEROS_MODEL_CONTEXT,
     );
     if (requiresExactModel(env)) {
       const effort = env?.ZEROS_THINKING_EFFORT;
@@ -1608,7 +1733,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     env?: Record<string, string>,
     admission?: { executionId: string; stage: "newSession" | "loadSession" },
   ): Promise<CursorModelState> {
-    const state = await this.activateModelState(apiKey);
+    const state = await this.activateModelState(apiKey, cursorTeamOption(env).teamId);
     const registry = CURSOR_REGISTRY_PARAMETER_MODELS.has(env?.CURSOR_MODEL?.trim() ?? "");
     const stage = admission?.stage ?? "newSession";
     let notified = false;
@@ -1780,7 +1905,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         cwd: session.cwd,
         settingSources: session.settingSources,
         ...(session.env ? { env: session.env } : {}),
-        mcpServers: this.mcpCatalog(session.mcpServers).servers,
+        mcpServers: this.mcpCatalog(session.mcpServers, session.blockedMcpServers).servers,
       },
       want,
     );
@@ -2178,6 +2303,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           const model = this.modelSelection(id, modelState, opts.env);
           return sdk.Agent.create({
             apiKey,
+            ...cursorTeamOption(opts.env),
             model,
             // Pin cwd at BOTH the top level and on `local`. @cursor/sdk's local
             // executor roots shell commands at `local.cwd ?? process.cwd()`; the
@@ -2326,6 +2452,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           const model = this.modelSelection(id, modelState, opts.env, "loadSession");
           return sdk.Agent.resume(providerResumeId, {
             apiKey,
+            ...cursorTeamOption(opts.env),
             model,
             // Pin cwd here too — a resumed agent's executor roots at `local.cwd`,
             // and resuming a chat in a different worktree MUST retarget it (else
@@ -2384,6 +2511,7 @@ export class CursorSdkAdapter implements AgentAdapter {
             const model = this.modelSelection(id, modelState, opts.env, "loadSession");
             return sdk.Agent.create({
               apiKey,
+              ...cursorTeamOption(opts.env),
               model,
               // Same cwd pinning as the primary create — the fresh fallback agent
               // must also root at the worktree, never the host's process.cwd().
@@ -2541,6 +2669,10 @@ export class CursorSdkAdapter implements AgentAdapter {
 
     void this.discoverModels(session.apiKey, session.modelState, session.sdk);
     const message = buildUserMessage(opts.prompt);
+    // Retry after a Cursor turn that stopped part-way continues that saved
+    // turn (SDK 1.5.4 resumeTurn) instead of resending the request.
+    const continuing = session.interruptedTurn === true && isTurnContinuation(message.text) &&
+      typeof session.agent.resumeTurn === "function";
     session.cancelRequested = false;
 
     // Configuration refresh is preparation, not a submitted prompt. Stop must
@@ -2554,7 +2686,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     try {
       await Promise.race([this.ensureSessionConfiguration(session), stopped]);
     } catch (err) {
-      if (!preparation.signal.aborted && !session.disposing) throw this.classify(err, "prompt");
+      if (!preparation.signal.aborted && !session.disposing) throw this.classifyPrompt(session, err);
     } finally {
       preparation.signal.removeEventListener("abort", stopPreparing);
       if (session.preparingPrompt === preparation) session.preparingPrompt = undefined;
@@ -2633,8 +2765,10 @@ export class CursorSdkAdapter implements AgentAdapter {
         cwd: session.cwd, parentAgentId: session.agent.agentId,
         ...(session.providerHome ? { home: session.providerHome } : {}),
       });
+      const selected = current.selection;
       const translator = new CursorSdkTranslator({
         sessionId: opts.sessionId,
+        contextWindow: () => cursorContextWindow(selected),
         onLog: this.providerLog(session.agent.agentId),
         emit: (n) => this.ctx.emit.onSessionUpdate(AGENT_ID, n),
         onUnknown: () => {
@@ -2722,12 +2856,29 @@ export class CursorSdkAdapter implements AgentAdapter {
         // resumed agent's `_model` can be undefined → "Local SDK agents require
         // an explicit `model`". `local.force` expires any wedged prior run so
         // it can't collide with this one.
-        run = await session.agent.send(message, {
+        const sendOptions: CursorSdkSendOptions = {
           // Auto & Full access both run as sdk "agent"; they differ only by the
           // (create-time) autoReview already baked in via ensureSessionConfiguration().
           mode: sdkModeFor(session.modeId),
           model: current.selection,
-          local: { force: true },
+          local: {
+            force: true,
+            // SDK 1.5 retries a dropped connection inside the run. Show the
+            // shared "Reconnecting agent" row while it does; any later output
+            // settles that row.
+            onConnectionStateChange: (state: CursorConnectionState) => {
+              if (!ownsUpdates() || state.state !== "reconnecting") return;
+              this.ctx.emit.onSessionUpdate(AGENT_ID, {
+                sessionId: opts.sessionId,
+                update: {
+                  sessionUpdate: "error_notice", noticeId: `cursor-reconnect-${randomUUID()}`,
+                  severity: "warning", recoverable: true, code: "api_retry",
+                  message: "Cursor lost its connection and is reconnecting.",
+                },
+              });
+            },
+            onMcpElicitation: this.mcpElicitationHandler(session, ownsUpdates, opts.sessionId),
+          },
           ...(opts.onNativePromptStage ? { onNativePromptStage: (stage: NativePromptStage) => {
             if (!ownsUpdates()) return;
             try { void Promise.resolve(opts.onNativePromptStage!(stage)).catch(() => {}); } catch { /* observation is inert */ }
@@ -2770,9 +2921,14 @@ export class CursorSdkAdapter implements AgentAdapter {
               translator.feedStep(step);
             }
           },
-        }, ...(session.modelStateApiKey === session.apiKey
+        };
+        const native: [] | [CursorNativeCallOptions] = session.modelStateApiKey === session.apiKey
           ? this.nativeCallArgs(session.modelState, current.selection)
-          : []));
+          : [];
+        run = continuing && attempt === 1
+          ? await this.continueTurn(session, message, sendOptions, native)
+          : await session.agent.send(message, sendOptions, ...native);
+        session.interruptedTurn = true;
       } catch (err) {
         acceptingUpdates = false;
         transcripts.dispose();
@@ -2792,7 +2948,7 @@ export class CursorSdkAdapter implements AgentAdapter {
             continue;
           }
         }
-        throw this.classify(err, "prompt");
+        throw this.classifyPrompt(session, err);
       }
       session.activeRun = run;
       translator.bindRunIdentity(session.agent.agentId, run.id);
@@ -2871,6 +3027,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           session.activeRun = null;
           this.finishPendingSteers(session);
         }
+        this.cancelMcpSignIns(session);
       }
 
       // Capture usage on every terminal path, including failures and Stop.
@@ -2937,6 +3094,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         // because some assistant text was visible.
         translator.recoverFinalAnswer(waitResult?.result);
         const stopReason = translator.stopReason;
+        session.interruptedTurn = false;
         return {
           stopReason,
           response: {
@@ -3069,6 +3227,8 @@ export class CursorSdkAdapter implements AgentAdapter {
                 ? "delivered"
                 : outcome === "revert_to_followup"
                   ? "queued"
+                  // Cursor queued the text as its own follow-up and owns it;
+                  // "interrupted" is the receipt that never sends it again.
                   : "interrupted",
             ),
           () => settle("interrupted"),
@@ -3125,7 +3285,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       }
     } catch (error) {
       await run?.cancel().catch(() => {});
-      if (ownsSession() && !session.cancelRequested) throw this.classify(error, "prompt");
+      if (ownsSession() && !session.cancelRequested) throw this.classifyPrompt(session, error);
     } finally {
       try { await compaction.flush(); }
       finally {
@@ -3208,6 +3368,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     delete carried.ZEROS_THINKING_EFFORT;
     delete carried.ZEROS_FAST_MODE;
     delete carried.ZEROS_SPEED;
+    delete carried.ZEROS_MODEL_CONTEXT;
     delete carried.ZEROS_ADDITIONAL_DIRS;
     delete carried.ZEROS_PERMISSION_MODE;
     const env = { ...carried, ...opts.env };
@@ -3230,7 +3391,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (session.disposing || this.sessions.get(session.zerosSessionId) !== session) return;
       const want = autoReviewFor(session.modeId);
-      const catalog = this.mcpCatalog(session.mcpServers);
+      const catalog = this.mcpCatalog(session.mcpServers, session.blockedMcpServers);
       const catalogChanged = catalog.key !== session.appliedMcpCatalog;
       const credentialChanged = session.apiKey !== session.appliedApiKey;
       if (!catalogChanged && !credentialChanged && want === session.appliedAutoReview) return;
@@ -3247,6 +3408,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           : this.nativeCallArgs(session.modelState, model);
         const agent = await session.sdk.Agent.resume(previous.agentId, {
           apiKey,
+          ...cursorTeamOption(session.env),
           model,
           cwd: session.cwd,
           local: this.buildLocalOpts(session.cwd, session.env, want, session.settingSources),
@@ -3273,7 +3435,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         // a replaced credential must instead fail before submitting the
         // prompt: the old handle would keep running under the previous key.
         if (catalogChanged || credentialChanged || session.apiKey !== session.appliedApiKey ||
-            this.mcpCatalog(session.mcpServers).key !== session.appliedMcpCatalog) throw err;
+            this.mcpCatalog(session.mcpServers, session.blockedMcpServers).key !== session.appliedMcpCatalog) throw err;
         this.ctx.emit.onAgentStderr(AGENT_ID,
           `[cursor-sdk] Auto-review rebuild (autoReview=${want}) failed; keeping current agent: ${err instanceof Error ? err.message : String(err)}`);
         return;
@@ -3283,7 +3445,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       // Re-read after the await: a second publication cannot be acknowledged by
       // a handle created with the first revision. Bound pathological churn.
     }
-    if (this.mcpCatalog(session.mcpServers).key !== session.appliedMcpCatalog ||
+    if (this.mcpCatalog(session.mcpServers, session.blockedMcpServers).key !== session.appliedMcpCatalog ||
         session.apiKey !== session.appliedApiKey ||
         autoReviewFor(session.modeId) !== session.appliedAutoReview) {
       throw new Error("Cursor MCP configuration kept changing. Please retry the message.");
@@ -3463,15 +3625,20 @@ export class CursorSdkAdapter implements AgentAdapter {
   /** Only an engine-owned, exact-endpoint revision may partition the SDK
    * cache. This header contains no credentials and is neither persisted nor
    * forwarded to backend MCP servers. Preserve the user's registry verbatim. */
-  private mcpCatalog(override?: McpServerRegistration[]): { key: string; servers: McpServerRegistration[] } {
+  private mcpCatalog(
+    override?: McpServerRegistration[],
+    blocked?: ReadonlyMap<string, string>,
+  ): { key: string; servers: McpServerRegistration[] } {
     const revisions: Array<[string, string, string]> = [];
-    const servers = (override ?? this.ctx.mcpServers).map((server) => {
+    const servers = (override ?? this.ctx.mcpServers).filter((server) => !blocked?.has(server.name)).map((server) => {
       const revision = this.ctx.mcpCatalogRevision?.(server);
       if (server.transport === "stdio" || revision === undefined) return server;
       revisions.push([server.name, server.url, revision]);
       return { ...server, headers: { ...server.headers, "X-Zeros-Mcp-Catalog": revision } };
     });
-    return { key: JSON.stringify(revisions), servers };
+    // Leaving a blocked server out changes the native configuration too.
+    const omitted = blocked?.size ? [...blocked.keys()].sort() : [];
+    return { key: JSON.stringify(omitted.length ? [revisions, omitted] : revisions), servers };
   }
 
   /** Render the MCP registry into @cursor/sdk's shape. `override` is the
@@ -3509,6 +3676,45 @@ export class CursorSdkAdapter implements AgentAdapter {
     if (err instanceof AgentFailureError) return err;
     return classifyCursorSdkError(err, stage);
   }
+
+  /** Continue the interrupted turn. Cursor refuses when it saved nothing
+   *  resumable (or the turn predates 1.5.4); the request is then sent as
+   *  usual. A run still closing after Stop gets one short wait. */
+  private async continueTurn(
+    session: Session,
+    message: ReturnType<typeof buildUserMessage>,
+    options: CursorSdkSendOptions,
+    native: [] | [CursorNativeCallOptions],
+  ): Promise<SdkRun> {
+    const { mode: _mode, ...resumeOptions } = options;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await session.agent.resumeTurn!(resumeOptions, ...native);
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        if (code === "agent_busy" && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, CURSOR_RESUME_BUSY_WAIT_MS));
+          continue;
+        }
+        if (typeof code === "string" && CURSOR_RESUME_FALLBACK_CODES.has(code)) {
+          this.ctx.emit.onAgentStderr(AGENT_ID, `[cursor-sdk] resumeTurn refused (${code}); sending the request instead.`);
+          return session.agent.send(message, options, ...native);
+        }
+        throw err;
+      }
+    }
+  }
+
+  /** A prompt failure; a team-blocked MCP server is remembered so the next
+   *  run (Retry) leaves it out and Tools names it. */
+  private classifyPrompt(session: Session, err: unknown): AgentFailureError {
+    const blocked = cursorBlockedMcpServers(err);
+    if (blocked) {
+      const known = (session.blockedMcpServers ??= new Map());
+      for (const server of blocked) known.set(server.name, cursorBlockedMcpReason(server));
+    }
+    return this.classify(err, "prompt");
+  }
 }
 
 /** Preserve host-specific recovery, then map the normalized native category
@@ -3518,6 +3724,16 @@ export function classifyCursorSdkError(
   stage: "newSession" | "loadSession" | "prompt",
 ): AgentFailureError {
   if (err instanceof AgentFailureError) return err;
+  const blocked = cursorBlockedMcpServers(err);
+  if (blocked) {
+    return new AgentFailureError({
+      kind: "protocol-error",
+      providerCode: CURSOR_MCP_SERVERS_BLOCKED,
+      message: cursorBlockedMcpMessage(blocked, stage === "prompt"),
+      stage,
+      agentId: AGENT_ID,
+    });
+  }
   const native = normalizeProviderError("cursor", err);
   const message = native.message;
   // 0. An UNEXPECTED Cursor host death (tagged by host-client.onExit). The

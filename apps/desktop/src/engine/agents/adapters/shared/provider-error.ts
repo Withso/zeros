@@ -25,6 +25,9 @@ export interface ProviderError {
   code?: string;
   status?: number;
   category: ProviderErrorCategory;
+  /** Cursor SDK 1.5 RateLimitError details, when the provider sent them. */
+  retryAfterMs?: number;
+  rateLimit?: { limit?: number; remaining?: number; reset?: number };
 }
 
 // Classify provider evidence only. In particular, `advice`, stacks, prompts,
@@ -158,6 +161,8 @@ export function normalizeProviderError(
   const statuses: number[] = [];
   const names: string[] = [];
   const messages: string[] = [];
+  let retryAfterMs: number | undefined;
+  let rateLimit: ProviderError["rateLimit"];
   const seen = new Set<unknown>();
   let visits = 0;
   const visit = (input: unknown, depth: number): void => {
@@ -233,6 +238,15 @@ export function normalizeProviderError(
         statuses.push(raw);
     }
     if (typeof obj.name === "string") names.push(obj.name);
+    if (retryAfterMs === undefined && Number.isSafeInteger(obj.retryAfterMs) && (obj.retryAfterMs as number) >= 0)
+      retryAfterMs = obj.retryAfterMs as number;
+    const window = record(obj.rateLimit);
+    if (!rateLimit && window) {
+      const fields = Object.fromEntries(["limit", "remaining", "reset"]
+        .filter((key) => Number.isSafeInteger(window[key]) && (window[key] as number) >= 0)
+        .map((key) => [key, window[key] as number]));
+      if (Object.keys(fields).length) rateLimit = fields;
+    }
     visit(obj.message, depth + 1);
     visit(obj.additionalDetails, depth + 1);
   };
@@ -259,6 +273,8 @@ export function normalizeProviderError(
     ...(code ? { code } : {}),
     ...(status ? { status } : {}),
     category,
+    ...(category === "rate-limited" && retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(category === "rate-limited" && rateLimit ? { rateLimit } : {}),
   });
   // The SDK's explicit action names the credential/account layer to fix, even
   // when its underlying cause is invalid_token, HTTP 401, or a connection error.
@@ -375,7 +391,7 @@ export function providerErrorFailure(
     (category === "model-unavailable"
       ? modelUnavailableAdvice(label, extractUnavailableModelId(message))
       : category === "rate-limited"
-        ? `${label} is rate-limiting requests. Wait for the provider reset, then try again.`
+        ? rateLimitAdvice(label, error)
         : category === "auth-required"
           ? `Sign in or update your credentials in Settings → Providers → ${label}, then try again.`
           : undefined);
@@ -398,11 +414,31 @@ export function providerErrorFailure(
           : category === "session-expired"
             ? `${label} session expired${stage === "prompt" ? " mid-turn" : ""}: ${message}${stage === "loadSession" ? " Start a fresh chat to continue." : ""}`
             : message;
+  const retryAt = category === "rate-limited" ? rateLimitResetAt(error) : undefined;
   return new AgentFailureError({
     kind: category === "model-unavailable" ? "protocol-error" : category,
-    message: explanation,
+    message: category === "rate-limited" && (error.rateLimit || retryAt) ? `${label} rate limit: ${rateLimitAdvice(label, error)}` : explanation,
     stage,
     agentId: provider,
     ...(advice ? { advice } : {}),
+    ...(retryAt ? { retryAt } : {}),
   }, message);
+}
+
+/** Retry-After wins over the window's reset; both come from the provider. */
+function rateLimitResetAt(error: ProviderError, now = Date.now()): number | undefined {
+  if (error.retryAfterMs !== undefined) return now + error.retryAfterMs;
+  const reset = error.rateLimit?.reset;
+  return reset !== undefined && reset * 1000 > now ? reset * 1000 : undefined;
+}
+
+/** Quota copy only; the reset time is local-time presentation, so the
+ *  renderer formats it from the failure's retryAt. */
+function rateLimitAdvice(label: string, error: ProviderError): string {
+  const { limit, remaining } = error.rateLimit ?? {};
+  const quota = remaining !== undefined && limit !== undefined
+    ? `${remaining} of ${limit} requests left in this window.`
+    : remaining !== undefined ? `${remaining} requests left in this window.` : undefined;
+  const reset = rateLimitResetAt(error) ? "Retry is available when it resets." : "Wait for the provider reset, then try again.";
+  return quota ? `${label} is rate-limiting requests. ${quota} ${reset}` : `${label} is rate-limiting requests. ${reset}`;
 }
