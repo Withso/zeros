@@ -644,6 +644,54 @@ function scanFile(absPath) {
   });
 }
 
+// --- Colour token reads in JS must follow the app theme revision ---
+//
+// A generated colour theme (renderer/shared/theme/theme-generator.ts) changes
+// token values without changing data-theme, so code that copies a colour
+// token's value out of CSS (xterm, canvas, exported images) must re-read on
+// useAppThemeRevision()/getAppThemeRevision(), or it keeps painting the old
+// colour. Files that refresh another way say why here.
+const TOKEN_READ_EXEMPT = new Map([
+  ["apps/desktop/src/renderer/shared/theme/derive.ts", "runs inside every theme paint"],
+  [
+    "apps/desktop/src/renderer/features/design-workspace/design-canvas-background.ts",
+    "its only caller, design-workspace.tsx, keys the read on the app theme revision",
+  ],
+]);
+async function checkTokenValueReads() {
+  const { readTokenSources } = await import("./design-system/build-tokens.mjs");
+  let colours;
+  try {
+    colours = new Set(
+      [...readTokenSources(ROOT).base.values()]
+        .filter((entry) => entry.token.$type === "color")
+        .map((entry) => entry.cssName),
+    );
+  } catch {
+    return; // invalid token sources already fail check:tokens below
+  }
+  const READ_RE = /(?:getPropertyValue|resolveTokenValue)\(\s*["'`](--[a-z0-9-]+)["'`]/g;
+  for (const abs of files) {
+    const rel = toRel(abs);
+    if (!/\.tsx?$/.test(rel) || /(^|\/)__tests__\//.test(rel) || TOKEN_READ_EXEMPT.has(rel)) continue;
+    const src = readFileSync(abs, "utf8");
+    if (/\b(?:useAppThemeRevision|getAppThemeRevision)\b/.test(src)) continue;
+    src.split(/\r?\n/).forEach((line, index) => {
+      for (const match of line.matchAll(READ_RE)) {
+        if (!colours.has(match[1])) continue;
+        push(
+          rel,
+          index + 1,
+          `Reads colour token ${match[1]} as a value without keying on the app theme revision — a generated theme changes it without changing data-theme. Re-read on useAppThemeRevision() (shared/theme/use-theme-variant.ts), or use var(${match[1]}) in CSS.`,
+        );
+      }
+    });
+  }
+  for (const rel of TOKEN_READ_EXEMPT.keys()) {
+    if (!existsSync(join(ROOT, rel))) push(rel, 0, "Stale TOKEN_READ_EXEMPT entry in scripts/check-ui-consistency.mjs");
+  }
+}
+
 // --- Tokens-file hygiene: hex comments must match the actual HSL values ---
 //
 // The light theme was specified with exact user-provided hexes, so a comment
@@ -953,6 +1001,7 @@ const files = [SRC, GLOBAL_STYLES].flatMap((root) =>
 );
 for (const f of files) scanFile(f);
 checkTokenCommentDrift();
+await checkTokenValueReads();
 checkTailwindSourceCoverage();
 checkAllowlistFresh();
 {
