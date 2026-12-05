@@ -1,0 +1,159 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  app: { on: vi.fn(), quit: vi.fn(), relaunch: vi.fn() },
+  updater: {
+    on: vi.fn(),
+    checkForUpdates: vi.fn(async () => null),
+    downloadUpdate: vi.fn(async () => []),
+    quitAndInstall: vi.fn(),
+    setFeedURL: vi.fn(),
+    autoInstallOnAppQuit: true,
+  },
+  guard: { kill: vi.fn(), once: vi.fn() },
+  startUpdateRelaunchGuard: vi.fn(),
+  handlers: new Map<string, (...args: unknown[]) => void>(),
+  nativeHandlers: new Map<string, (...args: unknown[]) => void>(),
+}));
+vi.mock("electron", () => ({
+  app: mocks.app,
+  autoUpdater: { on: (name: string, handler: (...args: unknown[]) => void) => mocks.nativeHandlers.set(name, handler) },
+  net: { fetch: vi.fn() },
+  powerMonitor: { on: vi.fn() },
+}));
+vi.mock("electron-updater", () => ({ autoUpdater: mocks.updater }));
+vi.mock("../ipc/events", () => ({ emitEvent: vi.fn() }));
+vi.mock("../runtime-mode", () => ({ IS_PACKAGED: true }));
+vi.mock("../relaunch-guard", () => ({ startUpdateRelaunchGuard: mocks.startUpdateRelaunchGuard }));
+vi.mock("../../src/engine/runtime", () => ({ channel: () => "alpha" }));
+vi.mock("../client-upgrade-signal", () => ({ onClientUpgrade: vi.fn() }));
+
+const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+beforeEach(() => {
+  vi.resetModules();
+  vi.clearAllMocks();
+  mocks.handlers.clear(); mocks.nativeHandlers.clear();
+  mocks.updater.autoInstallOnAppQuit = true;
+  mocks.updater.on.mockImplementation((name: string, handler: (...args: unknown[]) => void) => { mocks.handlers.set(name, handler); });
+  mocks.startUpdateRelaunchGuard.mockReturnValue(mocks.guard);
+  Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  Object.defineProperty(process, "platform", platform);
+  (await import("../quit-barrier")).resetQuitBarrierForTests();
+});
+const appHandler = (name: string) => mocks.app.on.mock.calls.find(([event]) => event === name)?.[1] as () => void;
+
+async function downloaded() {
+  const updater = await import("../updater");
+  updater.setupUpdater();
+  mocks.handlers.get("update-available")!({ version: "1.2.4" });
+  mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
+  return updater;
+}
+
+it("never hands an update to the installer that applies it on an ordinary quit", async () => {
+  await downloaded();
+  // Squirrel.Mac installs any update it has staged when the app quits; electron-updater stages it in the background
+  // only with autoInstallOnAppQuit.
+  expect(mocks.updater.autoInstallOnAppQuit).toBe(false);
+  expect(mocks.app.quit).not.toHaveBeenCalled();
+  expect(mocks.updater.quitAndInstall).not.toHaveBeenCalled();
+});
+
+it("offers Restart once the download is verified, and installs only when the person chooses it", async () => {
+  const updater = await downloaded();
+  expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready", version: "1.2.4" });
+  expect(updater.installStagedUpdate()).toBe(true);
+  await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledWith(false, true));
+});
+
+it("keeps the app running and says so when the installer fails after Restart was chosen", async () => {
+  const { holdQuitFor, resetQuitBarrierForTests } = await import("../quit-barrier");
+  resetQuitBarrierForTests();
+  const resumed = vi.fn();
+  holdQuitFor(async () => {}, resumed);
+  const updater = await downloaded();
+  updater.installStagedUpdate();
+  await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalled());
+  mocks.handlers.get("error")!(new Error("ditto: Zeros.app/Contents/Resources/x: No space left on device"));
+  expect(resumed).toHaveBeenCalledOnce();
+  expect(mocks.guard.kill).toHaveBeenCalledOnce();
+  expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error" });
+  expect((updater.getUpdaterStatus() as { message: string }).message).toMatch(/disk space/);
+  resetQuitBarrierForTests();
+});
+
+describe("while the chosen install runs (Squirrel ingests for about 9 s on a real Mac)", () => {
+  async function installingUpdater() {
+    const { holdQuitFor } = await import("../quit-barrier");
+    const resumed = vi.fn();
+    holdQuitFor(async () => {}, resumed);
+    const updater = await downloaded();
+    expect(updater.installStagedUpdate()).toBe(true);
+    // Flushed without advancing time (vi.waitFor would advance fake timers).
+    for (let round = 0; round < 5 && !mocks.updater.quitAndInstall.mock.calls.length; round++) {
+      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0); else await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce();
+    mocks.updater.checkForUpdates.mockClear();
+    return { updater, resumed };
+  }
+
+  it("treats a second Restart as the same install, even before the quit steps finish", async () => {
+    const { holdQuitFor } = await import("../quit-barrier");
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const step = vi.fn(() => gate);
+    holdQuitFor(step);
+    const updater = await downloaded();
+    expect(updater.installStagedUpdate()).toBe(true);
+    expect(updater.installStagedUpdate()).toBe(true);
+    await updater.updaterInstall({ requireReady: true }, {} as never);
+    await vi.waitFor(() => expect(step).toHaveBeenCalled());
+    finish();
+    await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce();
+    expect(mocks.startUpdateRelaunchGuard).toHaveBeenCalledOnce();
+  });
+
+  it("tells the renderer the install is under way from the click, so it does not offer Restart again", async () => {
+    const updater = await downloaded();
+    updater.installStagedUpdate();
+    expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready", version: "1.2.4", installing: true });
+    await vi.waitFor(() => expect(mocks.updater.quitAndInstall).toHaveBeenCalledOnce());
+  });
+
+  it("runs no update check, automatic or manual, while the installer reads the zip", async () => {
+    const { updater } = await installingUpdater();
+    appHandler("browser-window-focus")();
+    expect(await updater.updaterCheck({}, {} as never)).toEqual({ version: "1.2.4" });
+    expect(mocks.updater.checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  it("gives up after a bound under the relaunch guard's, resumes, and checks again at once", async () => {
+    vi.useFakeTimers();
+    const { updater, resumed } = await installingUpdater();
+    expect(updater.INSTALL_WAIT_MS).toBeLessThan(120_000);
+    await vi.advanceTimersByTimeAsync(updater.INSTALL_WAIT_MS - 1);
+    expect(resumed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resumed).toHaveBeenCalledOnce();
+    expect(mocks.guard.kill).toHaveBeenCalledOnce();
+    expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error", message: "The update couldn't be installed. Try again in a moment." });
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledOnce();
+    // The re-check finds the cached zip, so Restart is offered again.
+    mocks.handlers.get("update-downloaded")!({ version: "1.2.4" });
+    expect(updater.getUpdaterStatus()).toMatchObject({ kind: "ready", version: "1.2.4" });
+    expect(updater.getUpdaterStatus()).not.toHaveProperty("installing");
+  });
+
+  it("checks again at once after the installer reports a failure", async () => {
+    const { updater } = await installingUpdater();
+    mocks.handlers.get("error")!(new Error("Squirrel could not read the update"));
+    expect(updater.getUpdaterStatus()).toMatchObject({ kind: "error" });
+    expect(mocks.updater.checkForUpdates).toHaveBeenCalledOnce();
+  });
+});

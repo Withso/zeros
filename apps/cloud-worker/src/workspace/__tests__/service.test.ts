@@ -2,7 +2,7 @@ import { readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState } from "../service";
+import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, workspaceStateNames } from "../service";
 import { repositoryFixture } from "./repository-fixture";
 import { DEFERRED_GIT_OPS } from "../git";
 import { commandRunner } from "../commands";
@@ -33,6 +33,16 @@ it("knows a disk its workspace has run on from one a snapshot or rebuild left, a
   await writeFile(join(state, "workspace.json"), "{not json");
   expect(await hasWorkspaceState(state)).toBe(true);
   expect(await hasWorkspaceState(join(state, "workspace.json"))).toBe(true);
+});
+
+it("names a resume only when the saved state is this workspace's own", async () => {
+  const { scope, state } = await repositoryFixture();
+  expect(await workspaceStateNames(state, scope.workspace.id)).toBe(false);
+  services.push(await WorkspaceService.open(scope, state, { watch: false, lookupPr: noPr }));
+  expect(await workspaceStateNames(state, scope.workspace.id)).toBe(true);
+  expect(await workspaceStateNames(state, "00000000-0000-4000-8000-000000000000")).toBe(false);
+  await writeFile(join(state, "workspace.json"), "{not json");
+  expect(await workspaceStateNames(state, scope.workspace.id)).toBe(false);
 });
 
 it("returns one native workspace row with live HEAD and cached branch PR metadata", async () => {

@@ -33,6 +33,7 @@
     "./builtin-commands": "./src/builtin-commands.ts",
     "./agent-messages": "./src/agent-messages.ts",
     "./conversation-replay": "./src/conversation-replay.ts",
+    "./claude-auto-mode": "./src/claude-auto-mode.ts",
     "./claude-startup-notice": "./src/claude-startup-notice.ts",
     "./design-runtime": "./src/design-runtime.ts",
     "./design-surface": "./src/design-surface.ts",

@@ -26,14 +26,14 @@ import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
-import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
+import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
-import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
+import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, workspaceStateNames, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestCreated, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
@@ -90,7 +90,7 @@ interface WorkerOptions {
   transport: Transport;
   drivers?: DriverFactories;
   prepareCheckout?: (workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv, timing?: StartupTimingObserver,
-    options?: { owned?: boolean }) => Promise<CheckoutResult | void>;
+    options?: { owned?: boolean; resumed?: boolean }) => Promise<CheckoutResult | void>;
   /** A repository after the first that is not on disk: cloned before its branch is prepared. */
   cloneCheckout?: (workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv) => Promise<boolean>;
   setupRunner?: SetupRunner;
@@ -915,10 +915,12 @@ export class CloudWorker {
           if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
             await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing,
-              config.workspace.sourceExisting ? { owned: await hasWorkspaceState(this.options.directory) } : {}));
+              { owned: await hasWorkspaceState(this.options.directory), resumed: await workspaceStateNames(this.options.directory, config.workspace.id) }));
         }), timing)
         .catch(async error => {
-          await this.options.transport.reportCheckoutFailure?.().catch(() => {});
+          const cause = checkoutFailureOf(error);
+          this.options.log?.(`checkout failed step=${cause.step} reason=${cause.reason}`);
+          await this.options.transport.reportCheckoutFailure?.(cause).catch(() => {});
           throw tagged(error, "checkout_failed");
         });
       // The session store and review database live in the worker's state

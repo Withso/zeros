@@ -938,6 +938,93 @@ describe("account stream", () => {
     });
   });
 
+  describe("renew-v1: in-band re-authentication", () => {
+    /** Tokens in these tests read `session:id:endSeconds`; the upgrade and a renewal go through this one verifier. */
+    const verify = (authorization: string): { user: AuthedUser } | { status: number } => {
+      const [session, id, end] = authorization.replace(/^Bearer /, "").split(":");
+      if (session === "bad") return { status: 401 };
+      const value = user(session!, id);
+      return { user: { ...value, authentication: { ...value.authentication, tokenExpiresAt: end ? Number(end) : null } } };
+    };
+    let renewals: string[];
+    const startRenew = async (renew = true) => {
+      await stop();
+      renewals = [];
+      stream = new AccountStream({ authenticate: async request => verify(String(request.headers.authorization ?? "")),
+        ...(renew ? { renew: async (authorization: string) => { renewals.push(authorization); return verify(authorization); } } : {}),
+        authority, monotonic: () => clock, now: () => wall, log: line => log.push(line) });
+      stream.notifications(true);
+      server = http.createServer();
+      server.on("upgrade", (request, socket, head) => { if (!stream.handleUpgrade(request, socket, head)) socket.destroy(); });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      port = (server.address() as AddressInfo).port;
+    };
+    /** A token whose socket closes `ms` from now (the server closes 2 s before the token ends). */
+    const ending = (ms: number) => String((wall + ms + 2_000) / 1000);
+    const renew = (client: Client, token: string, id = "r1") => client.ws.send(JSON.stringify({ type: "renew", id, token }));
+
+    it("advertises renew-v1 only while it is on, and says when the socket will close a minute ahead", async () => {
+      await startRenew(false);
+      const off = await open("mac-a", `${PERSON}:${ending(61_000)}`);
+      expect((await frame(off, "ready")).features ?? []).not.toContain("renew-v1");
+      await startRenew();
+      const on = await open("mac-a", `${PERSON}:${ending(60_200)}`);
+      expect((await frame(on, "ready")).features).toContain("renew-v1");
+      expect(on.frames.some(value => value.type === "expiring")).toBe(false);
+      expect(await frame(on, "expiring")).toEqual({ type: "expiring", closesAt: wall + 60_200 });
+      expect(on.frames[0]!.type).toBe("ready");
+    });
+
+    it("keeps the socket, its subscriptions and its notices past its old end for the same account and session", async () => {
+      await startRenew();
+      const client = await open("mac-a", `${PERSON}:${ending(400)}`);
+      await frame(client, "expiring");
+      await subscribe(client, [W1]);
+      renew(client, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await frame(client, "renewed")).toEqual({ type: "renewed", id: "r1", closesAt: wall + 600_000 });
+      expect(renewals).toEqual([`Bearer mac-a:${PERSON}:${ending(600_000)}`]);
+      await new Promise(resolve => setTimeout(resolve, 700));
+      expect(client.ws.readyState).toBe(WebSocket.OPEN);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      expect(log.join("\n")).not.toContain(ending(600_000));
+    });
+
+    it.each([
+      ["another account", () => `mac-a:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:${ending(600_000)}`],
+      ["another session", () => `mac-b:${PERSON}:${ending(600_000)}`],
+      ["a token that ends no later", () => `mac-a:${PERSON}:${ending(30_000)}`],
+      ["a refused token", () => `bad:${PERSON}:${ending(600_000)}`],
+    ])("closes as the expiry would for %s", async (_name, token) => {
+      await startRenew();
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      renew(client, token());
+      expect(await client.closed).toEqual({ code: 4002, reason: "token_expired" });
+      expect(client.frames.some(value => value.type === "renewed")).toBe(false);
+    });
+
+    it("closes as the expiry would when the verifier fails or the feature is off, and refuses a malformed token", async () => {
+      await startRenew();
+      stream["deps"].renew = async () => { throw new Error("database unavailable"); };
+      const failing = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(failing, "ready");
+      renew(failing, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await failing.closed).toEqual({ code: 4002, reason: "token_expired" });
+      await startRenew(false);
+      const off = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(off, "ready");
+      renew(off, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await off.closed).toEqual({ code: 4002, reason: "token_expired" });
+      await startRenew();
+      const malformed = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(malformed, "ready");
+      renew(malformed, "has space");
+      expect(await malformed.closed).toMatchObject({ code: 4003 });
+      expect(renewals).toEqual([]);
+    });
+  });
+
   describe("races and costs found in review", () => {
     const streams = () => [...(stream as unknown as { people: Map<string, { streams: Set<{ ws: WebSocket }> }> }).people.values()].flatMap(person => [...person.streams]);
     const followers = () => (stream as unknown as { followers: Map<string, Set<unknown>> }).followers;

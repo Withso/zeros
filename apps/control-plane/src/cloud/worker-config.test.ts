@@ -81,6 +81,9 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(loadConfig(base).cloudV2?.accountStreamLive).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED: "true" }).cloudV2?.accountStreamLive).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED: "on" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED");
+  expect(loadConfig(base).cloudV2?.accountStreamRenew).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED: "true" }).cloudV2?.accountStreamRenew).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED: "yes" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED");
 });
 
 it("keeps ready copies off until a deployment enables them, and validates the shared base", () => {

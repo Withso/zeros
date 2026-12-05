@@ -531,6 +531,31 @@ describe("optional automatic update restarts", () => {
     expect(fixture.readSetup).toHaveBeenCalledOnce();
   });
 
+  it("keeps the toast in its restarting state until main's install finishes or fails, even after the click's call returns", async () => {
+    ready();
+    fixture.showToast.mock.lastCall![0].onRestart();
+    fixture.status = { kind: "ready", revision: fixture.status.revision + 1, version: "1.2.3", installing: true };
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    fixture.showToast.mockClear();
+    render();
+    expect(fixture.showToast).not.toHaveBeenCalled();
+    fixture.status = { kind: "error", revision: fixture.status.revision + 1, message: "The update couldn't be installed. Try again in a moment." };
+    render();
+    ready();
+    expect(fixture.showToast).toHaveBeenCalled();
+  });
+
+  it("does not restart again while main is installing", async () => {
+    fixture.enabled = true;
+    fixture.status = { kind: "ready", revision: 1, version: "1.2.3", installing: true };
+    render();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    render();
+    expect(fixture.install).not.toHaveBeenCalled();
+  });
+
   it("arms even if the user previously dismissed the ready toast", async () => {
     ready();
     fixture.showToast.mock.lastCall![0].onDismiss();

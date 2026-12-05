@@ -1,4 +1,4 @@
-import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION,
+import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION,
   parseAccountStreamServerFrame, type AccountStreamChatRevision, type AccountStreamLive, type AccountStreamServerFrame,
 } from "@zeros/protocol/cloud-v2-account-stream";
 import type { AccountStreamLiveChat, AccountStreamLiveSnapshot, AccountStreamNotice, AccountStreamState,
@@ -54,8 +54,8 @@ export const ACCOUNT_STREAM_REQUESTS_PER_MINUTE = 24;
 const RATE_WINDOW_MS = 60_000;
 const CENSUS_MS = 60_000;
 
-type Census = { connects: number; subscribes: number; baselineChats: number; notices: number; live: number; caused: number; avoided: number };
-const emptyCensus = (): Census => ({ connects: 0, subscribes: 0, baselineChats: 0, notices: 0, live: 0, caused: 0, avoided: 0 });
+type Census = { connects: number; subscribes: number; baselineChats: number; notices: number; live: number; caused: number; avoided: number; renewed: number };
+const emptyCensus = (): Census => ({ connects: 0, subscribes: 0, baselineChats: 0, notices: 0, live: 0, caused: 0, avoided: 0, renewed: 0 });
 
 /**
  * One account-stream socket per account per app instance, in main. It follows the renderer's workspace set, checks
@@ -73,6 +73,11 @@ export class AccountStreamClient {
   private live = false;
   /** live-v1 was offered on this socket, so subscribes ask for live states. */
   private liveOffered = false;
+  /** renew-v1 was offered on this socket: an `expiring` frame is answered with a fresh token instead of a reconnect.
+   * An older server refuses a `renew` frame, so none is sent without the offer. */
+  private renewOffered = false;
+  /** The token sent in a `renew` on this socket, until its `renewed` answer: only then does it become `token`. */
+  private renewing: { id: string; token: string } | "fetching" | null = null;
   /** live-v1: each chat's highest applied live revision and state, idle included, by workspace then chat. */
   private readonly liveChats = new Map<string, Map<string, { revision: number; state: AccountStreamLive["state"]; startedAt?: number }>>();
   private liveSent = "{}";
@@ -218,7 +223,7 @@ export class AccountStreamClient {
     this.clear(this.stableTimer);
     this.stableTimer = this.set(() => { this.attempt = 0; this.revoked = 0; }, STABLE_MS);
     this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.sentAt.length = 0;
-    this.ready = false; this.liveOffered = false; this.liveChats.clear();
+    this.ready = false; this.liveOffered = false; this.renewOffered = false; this.renewing = null; this.liveChats.clear();
     this.lastSent = -Infinity;
     this.publish(); this.publishLive();
   }
@@ -246,7 +251,7 @@ export class AccountStreamClient {
     for (const entry of this.coalesced.values()) this.clear(entry.timer);
     this.coalesced.clear();
     const changed = this.open || this.live || this.baseline.size > 0;
-    this.open = false; this.live = false; this.ready = false; this.liveOffered = false; this.proofGeneration++;
+    this.open = false; this.live = false; this.ready = false; this.liveOffered = false; this.renewOffered = false; this.renewing = null; this.proofGeneration++;
     this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.liveChats.clear();
     if (changed) this.publish();
     this.publishLive();
@@ -294,6 +299,7 @@ export class AccountStreamClient {
       case "ready":
         this.live = frame.state === "live"; this.proofGeneration++;
         this.liveOffered = frame.features?.includes(ACCOUNT_STREAM_LIVE_FEATURE) === true;
+        this.renewOffered = frame.features?.includes(ACCOUNT_STREAM_RENEW_FEATURE) === true;
         if (!this.ready) { this.ready = true; this.sendFollow(); }
         this.publish(); this.publishLive(); return;
       case "state":
@@ -312,7 +318,33 @@ export class AccountStreamClient {
       case "messages": this.messages(frame); return;
       case "receipt": this.receipt(frame); return;
       case "live": this.liveFrame(frame); return;
+      case "expiring": void this.renew(); return;
+      case "renewed":
+        if (typeof this.renewing === "object" && this.renewing?.id === frame.id) {
+          this.token = this.renewing.token; this.renewing = null; this.census.renewed++;
+        }
+        return;
     }
+  }
+
+  /**
+   * renew-v1: the server will close this socket with 4002 at its token's end. A fresh token for the same session keeps
+   * it, with its subscriptions and baseline, instead of a reconnect and a full baseline read. Without a fresher token,
+   * nothing is sent and the close takes the reconnect path as before. The token is never logged.
+   */
+  private async renew(): Promise<void> {
+    const socket = this.socket, generation = this.generation, current = this.token;
+    if (!this.renewOffered || this.renewing || !socket || !this.open || !current) return;
+    this.renewing = "fetching";
+    let token: string | null;
+    // Naming the token in use refreshes it, unless the stored session already holds a newer one.
+    try { token = await this.deps.token(current); } catch { token = null; }
+    if (generation !== this.generation || this.socket !== socket || this.renewing !== "fetching") return;
+    if (!token || token === current || socket.readyState !== OPEN) { this.renewing = null; return; }
+    const id = `r${++this.requests}`;
+    this.renewing = { id, token };
+    this.sentAt.push(this.now());
+    socket.send(JSON.stringify({ type: "renew", id, token }));
   }
 
   private answered(frame: Extract<AccountStreamServerFrame, { type: "subscribed" }>): void {
@@ -472,9 +504,9 @@ export class AccountStreamClient {
   }
 
   private report(): void {
-    const { connects, subscribes, baselineChats, notices, live, caused, avoided } = this.census;
-    if (connects || subscribes || baselineChats || notices || live || caused || avoided)
-      this.deps.log(`[account-stream-client] minute connects=${connects} subscribes=${subscribes} baseline_chats=${baselineChats} notices=${notices} live=${live} reads_caused=${caused} reads_avoided=${avoided}`);
+    const { connects, subscribes, baselineChats, notices, live, caused, avoided, renewed } = this.census;
+    if (connects || subscribes || baselineChats || notices || live || caused || avoided || renewed)
+      this.deps.log(`[account-stream-client] minute connects=${connects} subscribes=${subscribes} baseline_chats=${baselineChats} notices=${notices} live=${live} reads_caused=${caused} reads_avoided=${avoided} renewed=${renewed}`);
     Object.assign(this.census, emptyCensus());
   }
 }

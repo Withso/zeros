@@ -6235,6 +6235,722 @@
         "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadGuardianReviewResponse.ts",
         "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
       ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3659a9e8a3c679d9ec45a482d312084f88f83060e30cb30fa5b38ae6131b7e28",
+      "disposition": "intentionally-deferred",
+      "rationale": "AttachBridgeSessionOptions.onInterrupt now receives { source }. Zeros does not attach Remote Control bridge sessions; Local and cloud run the Node SDK query API over stdio, so no bridge callback exists to update.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "2e7cc99d853869671dcbba8e68ad119b79925985c7a55bc19a0156fa3543bc5b",
+      "disposition": "intentionally-deferred",
+      "rationale": "Bridge CredentialsFailure adds a session_security_tier_below_org_policy variant and sessionNotBridge. Zeros does not use the Remote Control bridge in either placement; Node SDK startup and result failures keep their existing classification.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "be519fe3a0512a4ad00a9285d06fdc0e07d52ce87013d688130ed13cdba0e81f",
+      "disposition": "intentionally-deferred",
+      "rationale": "The Browser SDK CCR event adds processing_at. Neither Local nor the standalone cloud worker uses the Browser SDK or CCR event stream, so there is no consumer.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "b74ee76896fc6fcf980297fe3b63e1baf5ab63296d527cdbbf24d163ba014288",
+      "disposition": "implemented",
+      "rationale": "core.d.ts re-exports archiveSession, getSessionInfo, matchDeniedModels, prewarm and unarchiveSession alongside the existing inventories. The tool-name contract still verifies that both runtime entry points agree on BUILTIN_TOOL_NAMES and LEGACY_TOOL_NAME_ALIASES; the new helpers have no Zeros caller yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/tool-name-contract.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/sdk-aliases.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "bd5d5dba1ba0c435980f72d44f5f56b9bdfbc5f52f629eaf0ecadb406747b7db",
+      "disposition": "sdk-owned",
+      "rationale": "ArtifactInput adds page_token for paged listings. The model and CLI own Artifact tool input; Zeros renders the call generically and supplies no paging.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "878fbecf8367aa4b46a38a5c1ade7c353879dc445c755c1741857155a33ae813",
+      "disposition": "preserved-generically",
+      "rationale": "ArtifactOutput adds optional sharing and paging metadata (folder_audience, outsiders_invited, lastViewedAt, outsidersMayHaveWritten, listedKind, next_page_token). Both translators keep the native tool result content; Zeros adds no artifact-sharing UI.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f6b7cde44f02a384df2dd9d847fe26d461d5ea9d764ba21f8e90d626b73d8265",
+      "disposition": "intentionally-deferred",
+      "rationale": "AskUserQuestionOutput answers add unanswered ('skipped' | 'replied_in_chat' | 'dismissed'). Zeros' question card still records answered and dismissed questions as before; showing why a question went unanswered is the planned Q1 follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "039a63a65f1ccb816de6d14432e801d132b3024020b2c9175f8f904b08f6be01",
+      "disposition": "preserved-generically",
+      "rationale": "BashOutput adds backgroundWakesOwner and a changed flag on pull-request actions. Both translators keep the native Bash result content and background-task lifecycle; neither field changes how Zeros settles a turn.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "54814c5d0b58d3ec5872eef57e150b420dc5cb5dbba3b7e2400125eaabafcf3f",
+      "disposition": "preserved-generically",
+      "rationale": "CronCreateOutput adds maxAgeMs and otherOneShots. Both translators keep using nextFireAt for wake-up timing and leave the new advisory fields in the raw output.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3254685de8a9e01f6218f4adbb52c8869539d3ad66b7102e8761fb4f853c9a19",
+      "disposition": "preserved-generically",
+      "rationale": "CronDeleteOutput adds endedLoopWakeup. Zeros retires a deleted cron by its id as before; the flag remains in the raw output.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "7bce3eff5c575cea1448de5943abe4d2fa13e33c1d42eba8b63282841cda3f46",
+      "disposition": "preserved-generically",
+      "rationale": "FileReadOutput drops the file_unchanged variant. Zeros never special-cased it; Read results render from the native tool result content in both placements, so older persisted rows and new results stay readable.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "7fcf2406fb0c8b19e7446e23fd9dd8eea35797e8e87fd25de0ecd4104db13e24",
+      "disposition": "preserved-generically",
+      "rationale": "GlobOutput adds timedOut. The native tool result text already says when a search stopped early; both translators keep it unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "fb8ffc20ac7d962cc77893b6b07cc198a34ebc0f263f3a0be6acabf4992e415b",
+      "disposition": "preserved-generically",
+      "rationale": "GrepOutput adds timedOut. The native tool result text already says when a search stopped early; both translators keep it unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "21fa97116166aaf0cc7aa3e6c10706e4547a6bd281e78072605cd228e31d230c",
+      "disposition": "preserved-generically",
+      "rationale": "MonitorOutput adds keptInSandboxByCheck. Monitor activity keeps its existing lifecycle handling and the flag remains in the raw output.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "deb03e2d780959d5713a24aa2e04243c54331bf35297ed616139967a27a2ce95",
+      "disposition": "preserved-generically",
+      "rationale": "NotebookEditOutput adds old_cell_type. Notebook edits keep rendering from the native result content; the previous cell type remains in the raw output.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "2eadfed1d7aba02ef3da9e2e13c2c8ef25a44c6b24a4b49f9c0a090d1bd4eda7",
+      "disposition": "preserved-generically",
+      "rationale": "ProjectsOutput drops local_file and adds image_attached and page on document entries. The runtime contract keeps project_info readable with and without local_file, so results from 0.3.311 and 0.3.337 both render from native content.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "fcfa82174f1f2cda7159a79cc0e4893938257d65d63571bc30bbe146527fab5a",
+      "disposition": "sdk-owned",
+      "rationale": "ProposeSkillsInput makes skillMd optional and adds edits for in-place changes. The model and CLI own propose_skills input and its approval; Zeros shows the call generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "184134b09fa7d5b29acd2f7c7c7115894cdfce022e66dd679fb79d2687204946",
+      "disposition": "sdk-owned",
+      "rationale": "PushNotificationInput makes status optional. The CLI owns push notifications; Zeros renders the call generically and supplies no input.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4ad4d603fdb15ccdc38ef1415cf11b3d1ff32eca732f683ef326cf1f830c6dca",
+      "disposition": "sdk-owned",
+      "rationale": "ReportFindingsInput adds severity per finding. The model and CLI own the tool's input; Zeros shows the call generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3d3322aff08ceb71587b2647a646cb495a7f90555784a70db56e87cb88a0bc9e",
+      "disposition": "preserved-generically",
+      "rationale": "ReportFindingsOutput adds severity per finding. Both translators keep the native result content; Zeros adds no findings view.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "edf3b703bf552c908f1efbe473f1b15980c1dbd20c1a936745b1b7934b8cf14f",
+      "disposition": "preserved-generically",
+      "rationale": "TaskCreateOutput.task adds description. Task rows keep their native subject and the description remains in the raw output.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "02323d0c5af33aa67a931b16751bbe28f98930c194f054cd233bdcfde79baade",
+      "disposition": "implemented",
+      "rationale": "BUILTIN_TOOL_NAMES renames ProposeGoal to SetGoal, with ProposeGoal kept as a legacy alias. The tool-name contracts run against the installed inventory, and the cloud worker's copied alias table now includes ProposeGoal -> SetGoal.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/tool-name-contract.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/sdk-aliases.test.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5f16af2616f5f814dc2840dbbc7e9ab903eaf6dcbc7bbb8708cc92582c9c95eb",
+      "disposition": "sdk-owned",
+      "rationale": "Control error responses add pending_elicitation_requests. The Node SDK owns control-response replay; Zeros handles elicitations through onElicitation and never reads raw control responses.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f1ad19d490ddb204bba3ce798c73ea1671e2f5237a7f0f2946495cdf96f93ba5",
+      "disposition": "sdk-owned",
+      "rationale": "Control responses add pending_elicitation_requests. The Node SDK owns control-response replay; Zeros handles elicitations through onElicitation and never reads raw control responses.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "dd8a83fcc5af475fa46a4338de8a110b6e0af645fb54451e8112c888be7ed3a2",
+      "disposition": "intentionally-deferred",
+      "rationale": "DeniedModelsMatch is the result type of matchDeniedModels. Hiding models an organization denies is the planned M1 follow-up; until then the model picker is unchanged and the CLI still refuses a denied model.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "305e7e326bba1170312282e4be731ccb49cfa0434c8628babde89a3e4038f9bf",
+      "disposition": "implemented",
+      "rationale": "HOOK_EVENTS adds Interrupt and PreSkillShellCommand. The event-coverage test classifies both as SDK-owned: Zeros registers only Stop (Local) and UserPromptSubmit (Local and cloud) callbacks.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e1b62debecc11e62b692d62291a3a91292855b65c7665c86325c7ab09ede8751",
+      "disposition": "sdk-owned",
+      "rationale": "HookCallbackMatcher adds onFailure ('continue' | 'block'). Zeros' Stop and UserPromptSubmit callbacks keep the default, which continues as before when a callback fails.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "20f91d54ec280068c1967f3bf8b7e6ab4b3fc5e8b1be69fcd31f560d4f289cd3",
+      "disposition": "implemented",
+      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, …>, so each new event needed an explicit classification; both are SDK-owned.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "adedb49c09ec8611904adb415e1cd7b8e86d91192b75ef5cfd172f7585af64d3",
+      "disposition": "sdk-owned",
+      "rationale": "HookInput adds InterruptHookInput and PreSkillShellCommandHookInput. Zeros registers no callback for either event, so its hook handlers never receive them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "750804ecbcab4628c3ff2910ceba5e0ea724872d4b679c3b34c85ee3ffc3c68b",
+      "disposition": "sdk-owned",
+      "rationale": "InterruptHookInput describes the new Interrupt hook. Zeros registers no Interrupt callback; cancellation still goes through query.interrupt() and its own turn state.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e2562882b77fecb51c727366a0a2d788f8f2404fb18c377334d16467959eca8e",
+      "disposition": "preserved-generically",
+      "rationale": "McpServerProvenance adds built_in. Zeros lists MCP servers from mcpServerStatus() and keeps unknown provenance fields without interpreting them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/extensions.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "61e379bf3a23a8d0530f09167b41a27cbb21f133e1b9626bf586c08b840203f4",
+      "disposition": "implemented",
+      "rationale": "Options adds mcpServersDelivery, defaulting to 'initialize', which needs Claude Code 2.1.326+. Local sends 'initialize' for the pinned runtime and 'argv' for a configured executable of unknown version. Cloud always runs the pinned runtime and keeps the default.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "6cbdcb5605636cd6456ac9ebab231778f095db8ffcfbcce82eda70cb84c036b4",
+      "disposition": "sdk-owned",
+      "rationale": "PermissionDecisionClassification adds 'config' for decisions made by configuration. Zeros' canUseTool results set no classification, so the CLI records its own.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e01465cef0caa43880ce9fca5d227ab095c02d42ef43e3ebc2b01554cd5de6d4",
+      "disposition": "sdk-owned",
+      "rationale": "PreSkillShellCommandHookInput describes the new hook before a skill's shell command. Zeros registers no callback for it; the CLI's permission flow, and Zeros' canUseTool, still decide the command.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "9a6368400b02742cb8b04c28727dd01fd0778de1ba57e6c1665ff58d877090e4",
+      "disposition": "sdk-owned",
+      "rationale": "PreSkillShellCommandHookSpecificOutput is the reply type for that hook. Zeros registers no such hook and returns no output for it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "b8257a1236313de417d4f9615969b34a9596e47fd2eef4950cd38c7503e11046",
+      "disposition": "sdk-owned",
+      "rationale": "PublishedSandboxSettingsSchema replaces SandboxSettingsSchema with the same fields. The CLI validates sandbox settings; Zeros supplies no sandbox override in either placement.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5474e4e7db0fc30265b2818ea819389f084ffc19f64915d315b06230038ce3fa",
+      "disposition": "intentionally-deferred",
+      "rationale": "Query.setPermissionMode now resolves with { mode } and reloadPlugins accepts refuseIfBusy. Zeros awaits setPermissionMode as before; showing the mode Claude actually applied is the planned B3 follow-up. Zeros sends no refuseIfBusy.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "b3a7651c0494056b2f2c5822f798c798877b3f0378d721298c60429bf93e2628",
+      "disposition": "sdk-owned",
+      "rationale": "ResolveSettingsOptions adds registryPolicyFingerprint for Windows policy. Zeros does not call resolveSettings().",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e8fb4ed087b58f7aa0d497a9e48a44ab4ecf1d1ec3dd1876491734467d3e5702",
+      "disposition": "sdk-owned",
+      "rationale": "ResolvedSettings adds machinePolicy load details. Zeros does not call resolveSettings(); the CLI applies machine policy itself.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e3ade2495ebcddea46ab548b5c7c972d90150d3943c1373030eb9b759effde10",
+      "disposition": "intentionally-deferred",
+      "rationale": "The experimental usage response adds utilization_precise to each limit. Zeros does not call this control request and shows usage from rate_limit_event as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "2dc893a6818532bf4f3be83a56cc1621665aa993a08b8dd059865f73bc8ff18a",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlInitializeRequest adds mcpServers, which carries mcpServersDelivery 'initialize'. The Node SDK writes this frame; Zeros only chooses the delivery option.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4f69b836a5871601f8c44663649149b98a8b07b9ae81d5bb96d790cad79918a5",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlInitializeResponse adds hook_on_failure_supported and mcp_servers_applied. Zeros does not read initializationResult(); when servers were not applied the SDK itself warns, and the session continues as it would without them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "0337a4f1a057d60f839802fced3e1ad1bec366b2f06223ec4cca164db30acaaa",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlMcpCallRequest adds soft_error_result and check_permissions. Zeros issues no direct MCP control calls; agent tool calls keep their normal permission flow.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "269d4bb1be1e13730e93590a5a9c0f04988306d0d964f17099d88a8a7044767e",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlMcpStatusResponse names the existing mcpServerStatus() payload. Zeros reads that call's McpServerStatus[] result as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/extensions.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "c98914f926c1decf6b7825a68b9f3ea1dbe7fd31de877b5ba6e7423d0ffd5078",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlPermissionRulesState adds withheld. Zeros does not read the native permission-rule listing; its permission prompts are unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "60333340e6cfbe6e0ef6da014eff19f3898c66630152e438a9d424283421608e",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlReadFileResponse adds lossy. Zeros reads files through its own engine, not the read_file control request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "b7a72d927bd10e0765eea83ab30eef154cb112ba58a2ccfc31e49a5c04b5116a",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlReloadPluginsRequest adds refuse_if_busy. Zeros' plugin reloads send no options, so they keep the CLI's current behavior.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/extensions.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "ac01c505cf1f7caaf1239b2d8eaeb4ad4466a43ec6a5a881a7fba29d37f07e1a",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlRequestInner adds set_has_subscribers. The Node SDK owns that control request; Zeros sends no raw control requests.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "0388d73ee3bf45b5ab099a70ee1b01dcff95e90d866d24622f3b9915e7f7b7ff",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlSetHasSubscribersRequest is an SDK-internal control frame. Zeros sends no raw control requests.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "ee4977903034b61ad665275e4ffd985ab8ab5f34ef2f11a6764dbf27136b174e",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlSetPermissionModeResponse reports the mode the CLI applied. Zeros keeps its requested mode for now; reflecting a changed mode with a quiet Switched to row is the planned B3 follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "c0ad440015bd34610ff51f7b22917e067a8c0dc5c6dbfdeee0763da919c737e3",
+      "disposition": "sdk-owned",
+      "rationale": "SDKHookCallbackMatcher adds onFailure. Zeros' callbacks keep the default, which continues when a callback fails.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "854495befc947ba95937ba62cf3ed1ba91d754bceeb5b19006f6e0f23f191a29",
+      "disposition": "implemented",
+      "rationale": "SDKMessage adds SDKSessionWritesLostMessage. The coverage test classifies system/session_writes_lost as handled; both placements record it in diagnostics without a transcript row.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts",
+        "apps/cloud-worker/src/drivers/claude/event-feedback.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e8e3eed8e09db51ad5dacb829c85b5677ee4a70f7df29601404df671ba1d99dd",
+      "disposition": "preserved-generically",
+      "rationale": "SDKMessageOrigin task-notification subkinds add 'external-event'. Zeros treats task-notification origins by kind, not subkind, so the new value keeps existing handling.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "8215e3da101b6295c353f9b77353b057c0da0f45de7925ca77072f62376b98b2",
+      "disposition": "implemented",
+      "rationale": "SDKPermissionDenial adds auto_mode_unchecked. A result whose only problem is an action Auto mode could not check now keeps its reply, settles as a normal end of turn, and adds one notice per turn with a Switch to Manual action. The CLI's later nonzero exit is not reported as a disconnect. Local and cloud share the contract.",
+      "evidence": [
+        "packages/protocol/src/claude-auto-mode.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts",
+        "apps/desktop/src/renderer/features/agent/renderers/event-row-renderer.tsx"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e348aa8208be0afbd8fd5ae00214c19f17e9aaaba0ef779192f83697e9b3b5bb",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKResultError adds invalid_config_file and credential_expires_at. The config_file_invalid startup reason now has recovery advice; its errors text names the file. Showing the sign-in expiry is the planned S3 follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/startup-failure.ts",
+        "apps/desktop/src/engine/agents/adapters/shared/__tests__/provider-error.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "a5279699d6118386167ec22fa3a07f3794e9eada287d4aeb4261262885a4c825",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKResultSuccess adds credential_expires_at. Showing a sign-in expiry row within 5 days of the date is the planned S3 follow-up; results settle as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "0bcf8eef7519f69c5219214a932e2ad1b70d41fe98ade6cbeccf03e21d528ac3",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKSessionInfo adds archived. Zeros keeps its own chat archive and does not list Claude's native sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "818159ee7a43126d2e603b86149ff98992a55026964110aedd8e6b9154ecf0bc",
+      "disposition": "implemented",
+      "rationale": "SDKSessionWritesLostMessage reports transcript or config writes lost to a full disk. Both placements log it as a quiet diagnostic with the error code and what was lost, not the session ids. A visible error toast is the planned S2 follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts",
+        "apps/cloud-worker/src/drivers/claude/event-feedback.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-feedback.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "59e999b2721097e26d97ed18709f3c2f8905de9ab797cfaa678b3125d5a3c44d",
+      "disposition": "implemented",
+      "rationale": "SDKStartupFailureReason adds ten reasons. The typed Local recovery table gives each its own advice. org_signin_ended is a sign-in problem and is handled without logging out. Consumer Terms and configuration reasons leave sign-in health untouched. Cloud keeps the native reason code.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/startup-failure.ts",
+        "apps/desktop/src/engine/agents/adapters/shared/__tests__/provider-error.test.ts",
+        "apps/desktop/src/engine/agents/__tests__/gateway-adapter-recovery.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3fa1aa58f95393d4718355c80ae9b000d15e299abe54c7dd6b025a24f67d46fe",
+      "disposition": "preserved-generically",
+      "rationale": "The init message's plugin entries add managed_lock. The Local adapter groups session plugins by name and path from init as before and ignores the lock; cloud does not read init plugins.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "560ce6cb9cc436048327470c9f34eb73831825b7edc97edf7ae47ce92f485070",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKTaskNotificationMessage adds the unfinished_at_resume reason, task_type and duration_ms. Tasks still settle by status in both placements; showing the duration and the resume reason is the planned C2 follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5a69456a409f0869b45fc6864e2bd7bdc694ab8859ff6f1879d85342b29a997d",
+      "disposition": "preserved-generically",
+      "rationale": "SDKToolProgressMessage adds description. Tool progress keeps its existing handling (subagent retry notices) in both placements; the description is not shown.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts",
+        "apps/cloud-worker/src/drivers/claude/event-feedback.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "c8f5837565a954ab0ffe290936f9a59eeed0b172d512192f48b173ae89fea7cf",
+      "disposition": "sdk-owned",
+      "rationale": "SandboxSettings is now inferred from PublishedSandboxSettingsSchema, with the same fields. Zeros supplies no sandbox override.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "d6145580fc627b14e08ae6ae0016d582d93dded21109b08bafda40a02c98dd54",
+      "disposition": "sdk-owned",
+      "rationale": "SandboxSettingsSchema is replaced by PublishedSandboxSettingsSchema. Zeros never referenced the schema.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "493aa6f0751339da2b544b62859f92b202a79213824861e7351af272fc4da6c2",
+      "disposition": "sdk-owned",
+      "rationale": "Settings adds permission, Auto mode, hook, pricing, plugin and managed-download fields (including disableAutoMode, autoMode and onFailure). The CLI enforces these settings. Hiding options an organization disables is a planned follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "de0b9f13c0b16d247d123b9a813b2f451178147ce2299ada80d1b5fdb8495a83",
+      "disposition": "sdk-owned",
+      "rationale": "SyncHookJSONOutput accepts PreSkillShellCommandHookSpecificOutput. Zeros' hooks return only their existing outputs.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "1d9fc7dbea9c5d44d9e0fe971fea10932a746dd3f54a47ac5ca9182ce4332666",
+      "disposition": "sdk-owned",
+      "rationale": "USAGE_TRANSITION_PREFIXES adds 'Now using credits'. Zeros does not match these prefixes; usage state comes from rate_limit_event.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "ad84570196b40da2b169ff1dfaa6a75037f36ad0d656289ee9900d33e7d02369",
+      "disposition": "intentionally-deferred",
+      "rationale": "archiveSession is a new session helper. Zeros archives chats in its own store and does not archive Claude's native sessions.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e7e8c2c4c706a057ff04b741378deb23e4aa4dc4785da45f7b968d90ec106d3b",
+      "disposition": "sdk-owned",
+      "rationale": "The coreTypes namespace re-exports the new public types. They are type-only; each behavioral change has its own decision.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3b7206a17972958eb167556e881073f96a323e4fec168f41b695fe4b018c9d28",
+      "disposition": "intentionally-deferred",
+      "rationale": "matchDeniedModels checks model ids against an organization's deniedModels. Hiding denied models in the picker is the planned M1 follow-up.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "1f6ff44ce437077e6ad8e461d641f8b2830fc6a78b6f9a66d5692ed6bb490aed",
+      "disposition": "intentionally-deferred",
+      "rationale": "unarchiveSession is a new session helper. Zeros does not archive Claude's native sessions, so there is nothing to restore.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
     }
   ]
 }

@@ -12,8 +12,8 @@
 //     Deferred restarts wait for agents and Local setup.
 //     The General preference can arm this automatically for staged updates.
 //   • Dismissing (×) suppresses the toast and re-surfaces it after
-//     RESHOW_INTERVAL_MS. The update also auto-applies on the next quit, so this
-//     is a gentle "get it now" nudge, not a hard gate.
+//     RESHOW_INTERVAL_MS. An update installs only from Restart (or the
+//     automatic preference), never on an ordinary quit.
 //   • The macOS "Check for Updates" menu item (menu-check-for-updates event)
 //     runs a manual check and, when nothing's newer, shows a "You're up to
 //     date!" toast.
@@ -53,9 +53,8 @@ import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibil
 
 const CHANGELOG_URL = "https://zeros.build/changelog";
 
-// How long to suppress the toast after the user dismisses it (×). The update is
-// already downloaded and auto-applies on the next quit, so re-surfacing every
-// hour just nags — a few hours strikes the balance. Tune freely.
+// How long to suppress the toast after the user dismisses it (×): re-surfacing
+// every hour just nags — a few hours strikes the balance. Tune freely.
 const RESHOW_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 // Require the app to stay continuously idle this long before a deferred
@@ -114,10 +113,12 @@ export function UpdateNotifications(): ReactElement | null {
   const [shownError, setShownError] = useState("");
 
   const ready = status.kind === "ready";
+  // From the Restart click until the app quits or main reports a failure.
+  const restarting = startingRestart || (status.kind === "ready" && status.installing === true);
   const version = "version" in status ? status.version : "";
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
-    (!shouldRestartWhenIdle || setupWaitExpired) && !startingRestart;
+    (!shouldRestartWhenIdle || setupWaitExpired) && !restarting;
   const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast && !setupWaitExpired));
   const activity = anyAgentRunning
     ? (setupRunning && !setupWaitExpired ? "Agents and setup running" : "Agents running")
@@ -234,7 +235,7 @@ export function UpdateNotifications(): ReactElement | null {
       setupWait.current = null;
       setSetupWaitExpiredVersion(null);
     }
-    if (required || !shouldRestartWhenIdle || !ready || startingRestart || (anyAgentRunning && !setupWait.current)) return;
+    if (required || !shouldRestartWhenIdle || !ready || restarting || (anyAgentRunning && !setupWait.current)) return;
     let cancelled = false;
     let id = 0;
     // Work or opt-out can arrive before React runs this effect's cleanup, and
@@ -288,7 +289,7 @@ export function UpdateNotifications(): ReactElement | null {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, startingRestart, install]);
+  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, restarting, install]);
 
   return required ? <RequiredUpdateScreen required={required} status={status} install={install} /> : null;
 }

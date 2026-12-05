@@ -25,6 +25,13 @@ export function pendingWorkspaceIdentity(prepared: {
     : { label: UNTITLED_WORKSPACE_TITLE, number: prepared.number };
 }
 
+/** Two new workspaces would both read "Untitled": the sidebar adds the number the column header shows. */
+export function distinctUntitledLabel(label: string, number: number | null | undefined): string {
+  return label === UNTITLED_WORKSPACE_TITLE && isWorkspaceNumber(number)
+    ? `${label} ${workspaceNumberLabel(number)}`
+    : label;
+}
+
 /** `w-310`: the workspace's permanent number within its owner, which the
  * column header shows. Null for a row without one (a folder, an older engine
  * or control plane). */

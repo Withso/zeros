@@ -91,6 +91,7 @@ function subscribeModelLabelOwner(listener: () => void): () => void {
 
 export function ModelPill({
   agents,
+  agentsPending = false,
   organizationLocal = false,
   agentId,
   iconUrl,
@@ -110,6 +111,8 @@ export function ModelPill({
   discoveryCwd,
 }: {
   agents?: BridgeRegistryAgent[] | null;
+  /** The workspace's registry has not answered yet, so an empty list is not "no agents". */
+  agentsPending?: boolean;
   organizationLocal?: boolean;
   agentId: string | null;
   /** Optional brand-logo URL fallback. Usually unset — AgentIcon prefers
@@ -197,6 +200,7 @@ export function ModelPill({
   return (
     <AgentModelMenu
       agents={agents}
+      agentsPending={agentsPending}
       organizationLocal={organizationLocal}
       initialize={initialize}
       value={{ agentId, model: activeValue, effort, fast, speed }}

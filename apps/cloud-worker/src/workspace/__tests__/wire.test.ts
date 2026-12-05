@@ -81,7 +81,7 @@ it("reports a real checkout failure before app admission, retaining the checkout
   const worker = new CloudWorker({ directory: state, transport: relay }); workers.push(worker); worker.start();
   await expect(relay.receive({ ...config, workspace: { ...scope.workspace, baseBranch: "deleted-after-admission" } }))
     .rejects.toThrow("Could not prepare the workspace branch");
-  expect(reportCheckoutFailure).toHaveBeenCalledExactlyOnceWith();
+  expect(reportCheckoutFailure).toHaveBeenCalledExactlyOnceWith({ step: "fetch", reason: "remote_unreachable" });
   expect(relay.bridge("ENGINE_READY")).toHaveLength(0);
   expect(await git("rev-parse", "HEAD")).toBe(head);
   expect(await readFile(join(root, "local.txt"), "utf8")).toBe("retained work\n");
@@ -94,7 +94,7 @@ it("keeps the checkout failure when its report fails without sending raw error o
   const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => { throw new Error("private-checkout-canary"); } });
   workers.push(worker); worker.start();
   await expect(relay.receive({ ...config, workspace: scope.workspace })).rejects.toThrow("private-checkout-canary");
-  expect(reportCheckoutFailure).toHaveBeenCalledExactlyOnceWith();
+  expect(reportCheckoutFailure).toHaveBeenCalledExactlyOnceWith({ step: "prepare", reason: "invalid_state" });
   expect(JSON.stringify(relay.frames)).not.toContain("private-checkout-canary");
 });
 

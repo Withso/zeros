@@ -99,7 +99,6 @@ describe("release candidates on the stable channel", () => {
     await setup();
     fixture.updateHandlers.get("update-available")?.({ version: "0.1.30" });
     fixture.updateHandlers.get("update-downloaded")?.({ version: "0.1.30" });
-    fixture.nativeHandlers.get("update-downloaded")?.();
     fixture.feeds[RC] = "0.1.31"; fixture.check.mockClear();
     // A staged build is replaced at most once an hour.
     await vi.advanceTimersByTimeAsync(61 * 60_000);

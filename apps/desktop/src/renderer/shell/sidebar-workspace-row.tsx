@@ -58,6 +58,7 @@ import {
   workspaceUpdatedAt,
 } from "./sidebar-view-model";
 import {
+  SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
   SidebarPrMarks,
   SidebarWorkspaceRowMeta,
@@ -102,6 +103,7 @@ import { useAnyRunActionRunning } from "./terminal/run-activity-store";
 import { useWorkspaceChangeLines } from "./use-workspace-change-lines";
 import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { workspaceLabel, workspaceTabDescription } from "./workspace-tabs";
+import { distinctUntitledLabel } from "../shared/lib/workspace-name";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Popover, PopoverAnchor, PopoverContent } from "../shared/ui/primitives/popover";
 import { SidebarWorkspaceHoverCard } from "./sidebar-workspace-hover-card";
@@ -307,7 +309,7 @@ export function SidebarWorkspaceRow({
     localFolder ? null : workspace,
     surfaceActive,
   );
-  const label = workspaceLabel(workspace);
+  const label = distinctUntitledLabel(workspaceLabel(workspace), workspace.number);
   const hasDraft = useAnyChatHasDraft(draftChatIds);
   const showDraft = hasDraft && !active;
   const archiving = useWorkspaceArchiving(workspace.id);
@@ -517,7 +519,7 @@ export function SidebarWorkspaceRow({
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
               </span>
             ) : compact && sidebarCompactShowsTime({ working, statusDot: !!statusDot }) ? (
-              <span className="text-fg3 text-3xxs shrink-0 tabular-nums">{formatCompactAge(updatedAt)}</span>
+              <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")}>{formatCompactAge(updatedAt)}</span>
             ) : null}
           </span>
         </span>

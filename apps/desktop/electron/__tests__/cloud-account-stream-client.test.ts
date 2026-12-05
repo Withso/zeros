@@ -66,6 +66,72 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
 }
 
 describe("account stream client in main", () => {
+  describe("renew-v1: keeps the socket across a token refresh", () => {
+    const URL = "wss://api.example.test/v2/cloud/account-stream";
+    const renews = (socket: FakeSocket) => socket.sent.filter(frame => frame.type === "renew");
+
+    it("answers `expiring` with a fresh token on the same socket, and keeps its subscriptions", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["renew-v1"]);
+      const socket = h.socket();
+      socket.frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(h.tokens).toEqual([undefined, "token-1"]);
+      expect(renews(socket)).toEqual([{ type: "renew", id: expect.any(String), token: "token-2" }]);
+      socket.frame({ type: "renewed", id: renews(socket)[0]!.id, closesAt: 300_000 });
+      socket.frame({ type: "expiring", closesAt: 240_000 });
+      await h.flush();
+      // The accepted token is the one in use now: the next renewal names it.
+      expect(h.tokens).toEqual([undefined, "token-1", "token-2"]);
+      expect(renews(socket).map(frame => frame.token)).toEqual(["token-2", "token-3"]);
+      expect(h.sockets).toHaveLength(1);
+      expect(socket.subscribes()).toHaveLength(1);
+      expect(h.state()).toMatchObject({ open: true, answered: [W1] });
+      await h.advance(60_000);
+      expect(h.logs.join("\n")).not.toMatch(/token-\d/);
+      expect(h.logs.at(-1)).toContain("renewed=1");
+    });
+
+    it("never sends `renew` to a server that did not offer it, and reconnects at the close as before", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["live-v1"]);
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(renews(h.socket())).toEqual([]);
+      expect(h.tokens).toEqual([undefined]);
+      h.socket().end(4002);
+      await h.flush();
+      expect(h.tokens).toEqual([undefined, "token-1"]);
+      expect(h.sockets).toHaveLength(2);
+    });
+
+    it("sends nothing without a fresher token, and after a refused renewal reconnects with the stored one", async () => {
+      let next: string | null = "token-1";
+      const asked: Array<string | undefined> = [];
+      const h = harness({ token: async rejected => { asked.push(rejected); return next; } });
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["renew-v1"]);
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(renews(h.socket())).toEqual([]);
+      next = "token-other-account";
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(renews(h.socket()).map(frame => frame.token)).toEqual(["token-other-account"]);
+      // Refused (another account or session): the server closes 4002; the reconnect names the token the socket used,
+      // so the session layer hands over what it stores without refreshing it again.
+      h.socket().end(4002);
+      await h.flush();
+      expect(asked.at(-1)).toBe("token-1");
+      expect(h.socket().token).toBe("token-other-account");
+    });
+  });
+
   it("dials with the session's token and subscribes the follow set in batches of 256, again after every reconnect", async () => {
     const h = harness();
     h.client.follow(Array.from({ length: 300 }, (_, index) => ({ organizationId: ORG, workspaceId: ws(index) })));
@@ -268,7 +334,7 @@ describe("account stream client in main", () => {
     h.socket().frame({ type: "messages", workspaceId: W2, chatId: "a", revision: 9 });
     await h.advance(60_000);
     expect(h.notices).toHaveLength(3);
-    expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 live=0 reads_caused=2 reads_avoided=2");
+    expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 live=0 reads_caused=2 reads_avoided=2 renewed=0");
   });
 
   it("keeps every request within the server's per-minute budget: fifteen replacements 3 s apart, and a resync on top", async () => {

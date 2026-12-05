@@ -1,4 +1,4 @@
-import type { ModelUsage } from "@anthropic-ai/claude-agent-sdk";
+import type { ModelUsage, SDKPermissionDenial } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentOutput, ProjectsOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import type { SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage, type AgentToolMessage } from "@zeros/protocol/agent-messages";
@@ -9,6 +9,9 @@ interface Translator {
   beginProcess(): void;
   beginTurn(): void;
   readonly turnUsage: TurnUsage | undefined;
+  readonly stopReason: string;
+  readonly terminalFailure: { message: string; code?: string } | null;
+  readonly lastResultUncheckedOnly: boolean;
 }
 
 /** Run the same native-field assertions against each placement's translator. */
@@ -97,6 +100,65 @@ export function claudeRuntimeUpgradeContract(create: (emit: (event: SessionNotif
       expect(usage).toMatchObject({ inputTokens: 90, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 20, totalCostUsd: 1.25 });
       expect(translator.feed(frame)).toBe(false);
       expect(translator.turnUsage).toEqual(usage);
+    });
+  });
+
+  describe("Claude SDK 0.3.337 unchecked Auto mode actions", () => {
+    const setupMessages = () => {
+      let messages: AgentMessage[] = [];
+      const translator = create(event => { messages = applyUpdate(messages, event); });
+      translator.beginProcess();
+      translator.beginTurn();
+      return { translator, messages: () => messages };
+    };
+    const denial = (command: string, reason: "no_check_in_session" | "no_verdict" = "no_verdict") => ({
+      tool_name: "Bash", tool_use_id: `tool-${command}`, tool_input: { command }, auto_mode_unchecked: reason,
+    }) satisfies SDKPermissionDenial;
+    const notices = (messages: AgentMessage[]) => messages.filter(message => message.kind === "error_notice");
+
+    it.each([true, false])("keeps the reply and adds one Switch to Manual notice (is_error=%s)", isError => {
+      const { translator, messages } = setupMessages();
+      translator.feed({ type: "assistant", uuid: "reply", message: { id: "reply", role: "assistant", content: [{ type: "text", text: "Build cleaned up." }] } });
+      translator.feed({ type: "result", subtype: "success", uuid: "result-1", is_error: isError, result: "Build cleaned up.",
+        stop_reason: "end_turn", permission_denials: [denial("rm -rf build")] });
+      expect(translator.stopReason).toBe("end_turn");
+      expect(translator.terminalFailure).toBeNull();
+      expect(translator.lastResultUncheckedOnly).toBe(isError);
+      expect(notices(messages())).toEqual([expect.objectContaining({
+        code: "claude-auto-unchecked", severity: "warning", recoverable: true,
+        message: "Auto mode couldn't check rm -rf build, so Claude didn't run it.",
+      })]);
+      expect(JSON.stringify(messages())).toContain("Build cleaned up.");
+    });
+
+    it("shows one notice per turn and counts several actions", () => {
+      const { translator, messages } = setupMessages();
+      translator.feed({ type: "result", subtype: "success", uuid: "result-1", is_error: true, result: "Done.",
+        permission_denials: [denial("rm -rf build"), denial("git clean -fdx", "no_check_in_session")] });
+      translator.feed({ type: "result", subtype: "success", uuid: "result-2", is_error: true, result: "Done again.",
+        permission_denials: [denial("rm -rf dist")] });
+      expect(notices(messages()).map(message => message.kind === "error_notice" && message.message)).toEqual([
+        "Auto mode couldn't check 2 actions, so Claude didn't run them.",
+      ]);
+      translator.beginTurn();
+      translator.feed({ type: "result", subtype: "success", uuid: "result-3", is_error: true, result: "Next turn.",
+        permission_denials: [denial("rm -rf dist")] });
+      expect(notices(messages())).toHaveLength(2);
+    });
+
+    it("still fails a run with native errors or a checked denial", () => {
+      const failed = setupMessages();
+      failed.translator.feed({ type: "result", subtype: "success", uuid: "failed", is_error: true, errors: ["The API failed."],
+        permission_denials: [denial("rm -rf build")] });
+      expect(failed.translator.stopReason).toBe("refusal");
+      expect(failed.translator.terminalFailure?.message).toBe("The API failed.");
+      expect(failed.translator.lastResultUncheckedOnly).toBe(false);
+
+      const checked = setupMessages();
+      checked.translator.feed({ type: "result", subtype: "success", uuid: "checked", is_error: true, result: "Refused.",
+        permission_denials: [{ tool_name: "Bash", tool_use_id: "checked", tool_input: { command: "rm -rf /" } }] });
+      expect(checked.translator.stopReason).toBe("refusal");
+      expect(notices(checked.messages())).toHaveLength(0);
     });
   });
 }

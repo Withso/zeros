@@ -59,7 +59,7 @@ import { useOpenPrUrlInReviewTab } from "@/renderer/shell/pr/use-open-review-tab
 import { warmWorkspaceFiles } from "@/renderer/shell/workspace-files-cache";
 import { nativeInvoke, useNativeRuntime } from "@/renderer/platform/runtime";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
-import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { captureDeferredFocus, whenWindowFocused } from "@/renderer/shared/ui/deferred-focus";
 import {
   useWorkspaceStore,
   useWorkspaceDispatch,
@@ -1609,6 +1609,7 @@ function AgentChatBody({
         <ModelPill
           onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
+          agentsPending={cloudChat && agentsList === null}
           organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
@@ -3566,11 +3567,8 @@ function AgentChatBody({
     acquiredComposerFocusRef.current = true;
     const mayFocus = captureDeferredFocus(composerEditor?.view.dom ?? null);
     let cancelled = false;
-    // Defer one microtask: a just-revealed retained layer clears its `inert`
-    // this commit, and a pane/tab click blurs the previous composer as its
-    // default action — both must settle before we read document.activeElement
-    // and move focus.
-    queueMicrotask(() => {
+    let stopWaiting = () => {};
+    const attempt = () => {
       // A fast re-switch may have moved on since the effect ran.
       if (cancelled || !mayFocus() || !composerOwnsFocus({
         chatId,
@@ -3589,8 +3587,16 @@ function AgentChatBody({
       )
         return;
       composerFocusRef.current();
+    };
+    // Defer one microtask: a just-revealed retained layer clears its `inert`
+    // this commit, and a pane/tab click blurs the previous composer as its
+    // default action — both must settle before we read document.activeElement
+    // and move focus.
+    queueMicrotask(() => {
+      if (cancelled || !composerEditor) return;
+      stopWaiting = whenWindowFocused(composerEditor.view.dom, attempt);
     });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; stopWaiting(); };
   }, [chatId, activeChatId, composerConcealed, cardHoldsKeyboard, composerEditor]);
 
   // A click inside the active window that blurs the composer returns focus to it,

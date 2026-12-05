@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, MessageCircle, Pencil } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
@@ -42,6 +42,28 @@ export function MessageHoverActions({
 }: MessageHoverActionsProps) {
   const [copied, setCopied] = useState(false);
   const time = typeof createdAt === "number" ? formatMessageTime(createdAt) : "";
+  const barRef = useRef<HTMLDivElement>(null);
+  // Hover also reveals the bar when a message moves under a still pointer (a new message above it, a reply growing),
+  // so a click aimed at what was there before would land on Edit. A pointer click counts only after the pointer has
+  // moved over the bar; keyboard activation (detail 0) is unaffected.
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return;
+    let moved = false;
+    const arm = () => { moved = true; };
+    const disarm = () => { moved = false; };
+    const guard = (event: MouseEvent) => {
+      if (event.detail > 0 && !moved) { event.preventDefault(); event.stopPropagation(); }
+    };
+    bar.addEventListener("pointermove", arm);
+    bar.addEventListener("pointerleave", disarm);
+    bar.addEventListener("click", guard, true);
+    return () => {
+      bar.removeEventListener("pointermove", arm);
+      bar.removeEventListener("pointerleave", disarm);
+      bar.removeEventListener("click", guard, true);
+    };
+  }, []);
 
   const copy = useCallback(async () => {
     try {
@@ -55,6 +77,7 @@ export function MessageHoverActions({
 
   return (
     <div
+      ref={barRef}
       data-message-hover-actions=""
       className={cn(
         "pointer-events-none absolute right-0 bottom-full z-2 pb-1 opacity-0 transition-opacity duration-base ease-out",

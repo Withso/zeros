@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { GITHUB_APP_PARKED_ACCOUNT, selectGithubAppConnection } from "../github-app-accounts";
+import { describeGithubAppSlots, GITHUB_APP_PARKED_ACCOUNT, selectGithubAppConnection } from "../github-app-accounts";
 import { GITHUB_APP_ACCOUNT } from "../github-credential-store";
 
 function connection(owner: string | undefined, token: string) {
@@ -55,5 +55,21 @@ describe("per-account GitHub App connections", () => {
     expect(selectGithubAppConnection(store, "account-b")).toBe(false);
     expect(store.inUse()).toBe("legacy");
     expect(selectGithubAppConnection(memoryStore({ [GITHUB_APP_ACCOUNT]: connection("account-a", "token-a") }), null)).toBe(false);
+  });
+});
+
+// B9: the launch line that says which state the Local GitHub App connection is in, without a token or an ID.
+describe("describing this Mac's GitHub App slots", () => {
+  const parked = (...owners: string[]) => JSON.stringify({ version: 1, connections: owners.map(owner => JSON.parse(connection(owner, `t-${owner}`))) });
+  it.each([
+    [{}, "account-a", "app=absent parked=0 parked_this_account=no"],
+    [{ [GITHUB_APP_ACCOUNT]: connection("account-a", "x") }, "account-a", "app=this_account parked=0 parked_this_account=no"],
+    [{ [GITHUB_APP_ACCOUNT]: connection("account-b", "x"), [GITHUB_APP_PARKED_ACCOUNT]: parked("account-a") }, "account-a", "app=other_account parked=1 parked_this_account=yes"],
+    [{ [GITHUB_APP_ACCOUNT]: connection(undefined, "x") }, "account-a", "app=no_owner parked=0 parked_this_account=no"],
+    [{ [GITHUB_APP_ACCOUNT]: "{not json" }, null, "app=unreadable parked=0 parked_this_account=no"],
+  ])("%#", (values, owner, line) => {
+    const described = describeGithubAppSlots(values, owner);
+    expect(described).toBe(line);
+    expect(described).not.toMatch(/account-|t-|refresh|x-access/);
   });
 });

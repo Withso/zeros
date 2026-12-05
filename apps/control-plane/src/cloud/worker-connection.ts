@@ -26,6 +26,7 @@ export const workerSupportsGithub = (socket: WebSocket): boolean => peerFeatures
 export const workerSupportsGithubUserTokens = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("github-user-token-v1") ?? false;
 export const workerSupportsHistoryReplacement = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-replace-v1") ?? false;
 export const workerSupportsBootTimings = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("boot-timings-v1") ?? false;
+export const workerSupportsCheckoutFailureCause = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("checkout-failure-cause-v1") ?? false;
 export const workerSupportsHistoryDigests = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-digest-v1") ?? false;
 export const workerSupportsHistoryBatch = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-batch-v1") ?? false;
 export const workerSupportsLiveWaiting = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("live-waiting-v1") ?? false;

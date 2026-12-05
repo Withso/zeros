@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { captureDeferredFocus } from "../../deferred-focus";
+import { captureDeferredFocus, whenWindowFocused } from "../../deferred-focus";
 
 const input = vi.hoisted(() => ({ version: 0 }));
 vi.mock("../../focus-navigation", () => ({ getFocusInteractionVersion: () => input.version }));
@@ -109,5 +109,39 @@ describe("deferred focus intent", () => {
     const mayFocus = capture();
     doc.getSelection = () => ({ isCollapsed: false });
     expect(mayFocus()).toBe(false);
+  });
+});
+
+describe("a focus transfer requested while the window is in the background", () => {
+  function background() {
+    const view = new EventTarget();
+    const doc = { hasFocus: () => false, defaultView: view };
+    return { view, doc, target: { ownerDocument: doc } as unknown as HTMLElement };
+  }
+
+  it("runs at once in a focused window", () => {
+    const { doc, target } = background();
+    doc.hasFocus = () => true;
+    const attempt = vi.fn();
+    whenWindowFocused(target, attempt);
+    expect(attempt).toHaveBeenCalledOnce();
+  });
+
+  it("waits for the window to come forward (a link or Dock activation), then runs once", () => {
+    const { view, target } = background();
+    const attempt = vi.fn();
+    whenWindowFocused(target, attempt);
+    expect(attempt).not.toHaveBeenCalled();
+    view.dispatchEvent(new Event("focus"));
+    view.dispatchEvent(new Event("focus"));
+    expect(attempt).toHaveBeenCalledOnce();
+  });
+
+  it("never runs once its owner cancels it", () => {
+    const { view, target } = background();
+    const attempt = vi.fn();
+    whenWindowFocused(target, attempt)();
+    view.dispatchEvent(new Event("focus"));
+    expect(attempt).not.toHaveBeenCalled();
   });
 });

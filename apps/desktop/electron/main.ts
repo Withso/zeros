@@ -124,6 +124,7 @@ import { setTokenStore as setGithubTokenStore } from "../src/engine/git/github";
 import {
   githubSelectedTokenStore,
   initializeGithubCredentialStore,
+  logGithubLaunchState,
 } from "./github-auth-runtime";
 import {
   handleSharedGithubCredentialChange,
@@ -1259,6 +1260,7 @@ app.whenReady().then(async () => {
         }`,
       );
     }
+    try { logGithubLaunchState(); } catch { /* diagnostics only */ }
     try {
       if (!IS_LOCAL_DEVELOPMENT) await initializeGithubAppFlow();
     } catch (err) {

@@ -72,6 +72,7 @@ describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy
     system("files_persisted", { failed: ["file"] }),
     system("mirror_error", { error: "Sync diagnostic" }),
     system("elicitation_complete", { elicitation_id: "complete" }),
+    system("session_writes_lost", { error_code: "ENOSPC", lost: ["transcript", "global_config"] }),
   ])("keeps $type/$subtype in history and logs it once across turns", (frame) => {
     const updates: unknown[] = [];
     const logs: string[] = [];
@@ -523,9 +524,11 @@ describe("Claude SDK lifecycle and feedback events", () => {
         elicitation_id: "request",
       }),
     );
+    t.feed(system("session_writes_lost", { error_code: "EDQUOT", lost: ["transcript"], transcript_session_ids: ["private fixture"] }));
     expect(text()).toEqual([]);
     expect(events.filter(isQuietProviderUpdate)).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: "Claude mirror_error: private fixture" }),
+      expect.objectContaining({ message: "Claude session_writes_lost: EDQUOT lost transcript" }),
     ]));
     expect(JSON.stringify(events)).not.toContain("private fixture path");
     expect(t.sawResult).toBe(false);

@@ -57,6 +57,7 @@ export function claudeFeedbackDisposition(kind: unknown, event: Record<string, u
     }
     case "files_persisted": return Array.isArray(event.failed) && event.failed.length > 0 ? "log" : "ignore";
     case "mirror_error": return event.error ? "log" : "ignore";
+    case "session_writes_lost": return "log";
     case "elicitation_complete": return event.elicitation_id ? "log" : "ignore";
     case "model_refusal_no_fallback":
     case "permission_denied":

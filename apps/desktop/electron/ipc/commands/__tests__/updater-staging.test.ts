@@ -80,23 +80,18 @@ describe("macOS updater staging boundary", () => {
     expect(mocks.app.quit).toHaveBeenCalledOnce();
   });
 
-  it("does not publish ready for electron-updater's early zip event", () => {
+  it("publishes ready on the verified download and hands nothing to Squirrel until Restart", () => {
     mocks.libraryUpdater.emit("update-available", { version: "1.2.3" });
     mocks.libraryUpdater.emit("update-downloaded", { version: "1.2.3" });
-
-    expect(updater.updaterStatus({} as never, {} as never)).toMatchObject({
-      kind: "available",
-      version: "1.2.3",
-    });
-  });
-
-  it("publishes ready only after native Squirrel confirms staging", () => {
-    mocks.nativeUpdater.emit("update-downloaded");
 
     expect(updater.updaterStatus({} as never, {} as never)).toMatchObject({
       kind: "ready",
       version: "1.2.3",
     });
+    // Squirrel.Mac installs whatever it holds on any quit, so it must not be fed before the person chooses Restart.
+    expect(mocks.libraryUpdater.autoInstallOnAppQuit).toBe(false);
+    expect(mocks.libraryUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(mocks.nativeUpdater.handlers.size).toBe(0);
   });
 
   it("parses feed versions and compares stable/prerelease SemVer", () => {
@@ -159,10 +154,10 @@ describe("macOS updater staging boundary", () => {
 
     mocks.libraryUpdater.emit("update-available", { version: "1.2.4" });
     mocks.libraryUpdater.emit("update-downloaded", { version: "1.2.4" });
-    mocks.nativeUpdater.emit("update-downloaded");
     expect(updater.updaterStatus({} as never, {} as never)).toMatchObject({
       kind: "ready",
       version: "1.2.4",
     });
+    expect(mocks.libraryUpdater.quitAndInstall).not.toHaveBeenCalled();
   });
 });
