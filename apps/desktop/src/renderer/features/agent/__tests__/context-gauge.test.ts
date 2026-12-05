@@ -237,3 +237,15 @@ describe("context gauge categories", () => {
     ]);
   });
 });
+
+describe("context gauge without a confirmed window", () => {
+  it("shows used tokens and no percentage", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { ContextGauge } = await import("../context-gauge");
+    const html = renderToStaticMarkup(createElement(ContextGauge, { usage: { size: 0, used: 48_200 } }));
+    expect(html).toContain("Context · 48.2k used");
+    expect(html).not.toMatch(/\d+% used/);
+    expect(renderToStaticMarkup(createElement(ContextGauge, { usage: { size: 0, used: 0 } }))).toContain("Send a message to see context usage.");
+  });
+});

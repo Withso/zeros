@@ -25,3 +25,39 @@ export function claudeContextWindow(modelId: string | null | undefined): number 
   if (CLAUDE_1M_SUFFIX.test(id)) return ONE_MILLION;
   return CLAUDE_DEFAULT_CONTEXT_WINDOW;
 }
+
+/** Context sizes Cursor's catalog has confirmed for a curated model's default
+ *  variant. Cursor's SDK reports no window, so an unlisted model shows its
+ *  used tokens without a percentage rather than a guessed fill. */
+const CURSOR_DEFAULT_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
+  "grok-4.7": 256_000,
+};
+
+const CURSOR_CONTEXT_PARAMETER = /^(?:context|context[-_]?(?:size|window|length)|max[-_]?context)$/i;
+
+/** Tokens in a context label such as "256k", "500K", "1M" or "200000". */
+export function parseContextSize(value: string | null | undefined): number | undefined {
+  const match = value?.trim().match(/^(\d+(?:\.\d+)?)\s*([km])?(?:\s*tokens)?$/i);
+  if (!match) return undefined;
+  const scale = match[2]?.toLowerCase() === "m" ? 1_000_000 : match[2] ? 1_000 : 1;
+  const tokens = Math.round(Number(match[1]) * scale);
+  return Number.isSafeInteger(tokens) && tokens >= 1_000 ? tokens : undefined;
+}
+
+export function isCursorContextParameter(id: string): boolean {
+  return CURSOR_CONTEXT_PARAMETER.test(id);
+}
+
+/** The window of a Cursor model selection: its explicit context parameter,
+ *  else the curated default; undefined when Cursor has not confirmed one. */
+export function cursorContextWindow(
+  selection: { id: string; params?: ReadonlyArray<{ id: string; value: string }> } | null | undefined,
+): number | undefined {
+  if (!selection?.id) return undefined;
+  for (const parameter of selection.params ?? []) {
+    if (!isCursorContextParameter(parameter.id)) continue;
+    const tokens = parseContextSize(parameter.value);
+    if (tokens) return tokens;
+  }
+  return CURSOR_DEFAULT_CONTEXT_WINDOWS[selection.id.trim().toLowerCase()];
+}

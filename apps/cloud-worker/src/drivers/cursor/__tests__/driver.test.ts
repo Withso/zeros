@@ -172,3 +172,13 @@ it("keeps the tokens a failed run's completed model calls used", async () => {
   ], result: { status: "error", error: { message: "The provider is unavailable." } } })).catch((error: Error) => error) as Error & { usage?: unknown };
   expect(failure.usage).toMatchObject({ inputTokens: 100, outputTokens: 5 });
 });
+
+it("publishes the context gauge reading from the native model call", async () => {
+  const f = await setup(); const events: SessionNotification[] = [];
+  f.driver.onEvent(event => { events.push(event); });
+  await f.driver.setModel("grok-4.7");
+  await f.driver.prompt(prompt({ frames: [
+    { kind: "delta", value: { type: "model-call-completed", modelCallId: "m1", usage: { inputTokens: 64_000, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 } } },
+  ] }));
+  expect(events.map(event => event.update)).toContainEqual({ sessionUpdate: "usage_update", size: 256_000, used: 64_000 });
+});

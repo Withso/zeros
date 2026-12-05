@@ -3425,20 +3425,17 @@ function AgentChatBody({
     session.agentId ??
     "This agent";
 
-  // Cursor's SDK reports no current context-window fill, so its gauge stays
-  // disabled.
+  // Cursor (SDK 1.4+) reports each model call's prompt size; Compact now
+  // uses its Local summarize. Cloud workers have no Cursor compaction.
   const gaugeFamily = agentFamily(chatThread?.agentId ?? session.agentId);
-  const contextUnavailableReason =
-    gaugeFamily === "cursor"
-      ? "Context usage is unavailable for Cursor."
-      : undefined;
+  const cursorCompaction = gaugeFamily === "cursor" && !isCloudWorkspace(session.cwd ?? chatThread?.folder);
   const handleCompactNow = useCallback(() => {
-    if (gaugeFamily === "claude" || gaugeFamily === "codex") {
+    if (gaugeFamily === "claude" || gaugeFamily === "codex" || cursorCompaction) {
       void session.compactContext?.();
     }
-  }, [gaugeFamily, session]);
+  }, [cursorCompaction, gaugeFamily, session]);
   const supportsCompactNow =
-    gaugeFamily === "claude" || gaugeFamily === "codex";
+    gaugeFamily === "claude" || gaugeFamily === "codex" || cursorCompaction;
 
   // One card docks above the composer for a pending Allow/Deny, except Claude's
   // plan review, which is not a gate.
@@ -5518,7 +5515,6 @@ function AgentChatBody({
                       />
                       <ContextGauge
                         usage={session.usage}
-                        unavailableReason={contextUnavailableReason}
                         onCompactNow={
                           supportsCompactNow ? handleCompactNow : undefined
                         }

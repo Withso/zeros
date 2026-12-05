@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { SDKUserMessage } from "@cursor/sdk";
 import type { ContentBlock, PromptResponse, SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
+import { cursorContextWindow } from "@zeros/protocol/model-context";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
@@ -80,7 +81,7 @@ export class CursorDriver implements Driver {
     const done = new Promise<void>(yes => { finish = yes; });
     const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
       controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId,
-        onLog: this.onLog,
+        onLog: this.onLog, contextWindow: () => cursorContextWindow({ id: turn.model }), shellOutputIntervalMs: 250,
         emit: event => { if (this.active === turn && !this.disposed) this.emit(event); },
         readSubagentTranscript: (child, final) => transcripts.read(child, final) }) };
     this.active = turn;

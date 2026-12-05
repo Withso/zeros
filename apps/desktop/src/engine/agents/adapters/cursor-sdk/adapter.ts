@@ -28,6 +28,7 @@ import type { AdvertisedModel, ModelSettingsSummary } from "@zeros/protocol/agen
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { cursorContextWindow } from "@zeros/protocol/model-context";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
 
@@ -2711,8 +2712,10 @@ export class CursorSdkAdapter implements AgentAdapter {
         cwd: session.cwd, parentAgentId: session.agent.agentId,
         ...(session.providerHome ? { home: session.providerHome } : {}),
       });
+      const selected = current.selection;
       const translator = new CursorSdkTranslator({
         sessionId: opts.sessionId,
+        contextWindow: () => cursorContextWindow(selected),
         onLog: this.providerLog(session.agent.agentId),
         emit: (n) => this.ctx.emit.onSessionUpdate(AGENT_ID, n),
         onUnknown: () => {

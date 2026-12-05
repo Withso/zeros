@@ -114,7 +114,8 @@ describe("Cursor SDK 1.5 callbacks", () => {
     const notices = emitted.filter((event) => event.update.sessionUpdate === "error_notice");
     expect(notices).toHaveLength(1);
     expect(notices[0]!.update).toMatchObject({ code: "api_retry", severity: "warning", recoverable: true });
-    expect(JSON.stringify(notices[0]!.update)).not.toMatch(/attempt|2/i);
+    expect(JSON.stringify(notices[0]!.update)).not.toMatch(/attempt/i);
+    expect((notices[0]!.update as { message: string }).message).not.toMatch(/\d/);
     await adapter.dispose();
   });
 
