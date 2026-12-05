@@ -26,7 +26,7 @@ class FakeProcess implements TerminalProcess {
   pause() {} resume() {}
 }
 
-async function setup(override: { lease?: TerminalPeople["lease"]; spawn?: (options: TerminalSpawnOptions) => Promise<TerminalProcess>;
+async function setup(override: { lease?: TerminalPeople["lease"]; creates?: TerminalPeople["creates"]; spawn?: (options: TerminalSpawnOptions) => Promise<TerminalProcess>;
   currentGitEnvironment?: () => NodeJS.ProcessEnv } = {}) {
   const { scope } = await repositoryFixture();
   const spawned: TerminalSpawnOptions[] = [], natives: FakeProcess[] = [];
@@ -35,6 +35,7 @@ async function setup(override: { lease?: TerminalPeople["lease"]; spawn?: (optio
   let n = 0;
   const people: TerminalPeople = {
     of: value => (value as { userId?: string }).userId,
+    ...(override.creates ? { creates: override.creates } : {}),
     lease: override.lease ?? (async (value, terminalId, requestId) => {
       leases.push({ clientId: value.id, terminalId, requestId });
       const userId = (value as { userId?: string }).userId!, contextId = `66666666-6666-4666-8666-66666666666${n++}`;
@@ -151,4 +152,20 @@ it("names a closed class for each way an activated spawn fails, on the exit fram
   await other.service.handle(fourth.client, frame("PTY_CREATE", { sessionId: "t6", cwd: "/etc" }));
   expect(other.lines).toEqual(["terminal spawn failed class=lease_person_mismatch", "terminal spawn failed class=no_person", "terminal spawn failed class=invalid_request"]);
   for (const line of [...reserved.lines, ...refused.lines, ...native.lines, ...other.lines]) expect(line).not.toMatch(/secret|forkpty|\/etc/);
+});
+
+it("direct terminals: a client that may not create attaches to and types in its person's shell, but starts none and takes no lease", async () => {
+  const f = await setup({ creates: value => value.id !== "direct" });
+  const relay = client("a", ALEX), direct = client("direct", ALEX), other = client("direct", SAM);
+  await f.service.handle(relay.client, frame("PTY_CREATE", { sessionId: "t1" }));
+  await f.service.handle(direct.client, frame("PTY_CREATE", { sessionId: "t2" }));
+  expect(direct.frames.at(-1)).toMatchObject({ type: "PTY_EXIT", sessionId: "t2", reason: "spawn-failed", failure: "lease_refused" });
+  expect(f.leases.map(lease => lease.terminalId)).toEqual(["t1"]);
+  await f.service.handle(direct.client, frame("PTY_CREATE", { sessionId: "t1" }));
+  expect(direct.frames.at(-1)).toMatchObject({ type: "PTY_CREATED", sessionId: "t1", reattached: true });
+  await f.service.handle(direct.client, frame("PTY_WRITE", { sessionId: "t1", data: "ls\r" }));
+  expect(f.natives[0]!.written).toEqual(["ls\r"]);
+  await f.service.handle(other.client, frame("PTY_CREATE", { sessionId: "t1" }));
+  expect(other.frames.at(-1)).toMatchObject({ type: "PTY_EXIT", sessionId: "t1", failure: "private" });
+  expect(f.natives).toHaveLength(1);
 });

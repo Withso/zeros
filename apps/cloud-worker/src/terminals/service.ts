@@ -24,6 +24,8 @@ export interface TerminalProcess {
 export interface TerminalPeople {
   /** The client's control-plane-authored person; a client without one opens nothing. */
   of(client: AppClient): string | undefined;
+  /** Whether this client may start a new shell (it may still attach to and type in its person's existing ones). */
+  creates?(client: AppClient): boolean;
   lease(client: AppClient, terminalId: string, requestId: string): Promise<{ contextId: string; userId: string; git: Readonly<Record<string, string>>;
     zeros: Readonly<Record<string, string>>; application?: Readonly<Record<string, string>> }>;
   /** Called once when the context ends (revoked, refused, expired). */
@@ -285,6 +287,7 @@ export class Terminals {
       if (pending?.owner && pending.owner !== client) throw new TerminalSpawnError("private");
       if (pending && people && pending.userId !== userId) throw new TerminalSpawnError("private");
       if (!pending) {
+        if (client && people?.creates && !people.creates(client)) throw new TerminalSpawnError("lease_refused");
         if (this.busyCount() >= 32) throw new TerminalSpawnError("limit");
         for (const old of this.sessions.values()) {
           if (this.sessions.size + this.pending.size < 64) break;

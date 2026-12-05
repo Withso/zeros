@@ -6,7 +6,8 @@ import type { CloudV2Agent } from "../contract.js";
 import { DatabaseCodexAuthRenewal, type CodexCredentialVersion } from "../../agent-credentials/codex-auth-renewal.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
 import { cloudAgentModels } from "../../agent-credentials/agent-models.js";
-import { actorChanged, AgentLoginRequired, executionUnavailable, workspaceCreatorRequired } from "./errors.js";
+import { HttpError } from "../../authz.js";
+import { actorChanged, AgentLoginRequired, CodexRenewalRefused, executionUnavailable, workspaceCreatorRequired } from "./errors.js";
 
 export type ExecutionPayer = { userId: string; accountRevision: string; memberRevision: string; memberCreatedAt: string };
 export type ExecutionSelection = { source: "personal" | "shared"; credentialId: string; credentialRevision: string; connectionRevision: string } &
@@ -149,7 +150,10 @@ export class CloudExecutionLogins {
     });
     await check();
     try { if (reservation) await renewal.complete(reservation); }
-    catch { await check(); throw executionUnavailable(); }
+    catch (error) {
+      await check();
+      throw error instanceof HttpError && error.code === "codex_auth_reconnect_required" ? new CodexRenewalRefused() : executionUnavailable();
+    }
     await check();
   }
 

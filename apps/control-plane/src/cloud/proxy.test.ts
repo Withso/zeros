@@ -183,6 +183,23 @@ describe("cloud v2 model proxy", () => {
     expect(unrenewed.fetch).not.toHaveBeenCalled();
   });
 
+  it("answers an expiring login whose renewal failed transiently as unavailable, and a refused one as expired", async () => {
+    const stale = { kind: "codex-chatgpt" as const, accessToken: secret("stale-access"), accountId: "acct_1", expiresAt: 1_000_010 };
+    const request = (app: ReturnType<typeof setup>["app"]) =>
+      app.request("/v2/cloud/proxy/openai/responses", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" });
+    for (const [failure, status, code] of [
+      [new Error("private-vault-down"), 503, "agent_credentials_unavailable"],
+      [new HttpError(409, "codex_auth_reconnect_required", "private-refresh-detail"), 401, "agent_login_expired"],
+    ] as const) {
+      const env = setup({ codex: stale });
+      env.refreshCodex.mockRejectedValueOnce(failure);
+      const response = await request(env.app);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code } });
+      expect(env.fetch).not.toHaveBeenCalled();
+    }
+  });
+
   describe("a ChatGPT login the provider rejects before its expiry", () => {
     const stored = { kind: "codex-chatgpt" as const, accessToken: secret("rejected-access"), accountId: "acct_1", expiresAt: 2_000_000 };
     const renewed = { ...stored, accessToken: secret("renewed-access"), expiresAt: 3_000_000 };
@@ -208,19 +225,38 @@ describe("cloud v2 model proxy", () => {
       expect(env.verifyProxyToken).toHaveBeenCalledTimes(3);
     });
 
-    it("answers agent_login_expired when the renewal fails or leaves the same login, and logs only the code", async () => {
+    it("answers agent_login_expired when the renewal is refused or leaves the same or an expiring login, and logs only the code", async () => {
       const logger = { warn: vi.fn() };
-      const failing = setup({ codex: { ...stored } }, undefined, { logger });
-      failing.refreshCodex.mockRejectedValueOnce(new Error("private-refresh-detail"));
-      failing.fetch.mockImplementation(async () => rejected());
-      for (const env of [failing, setup({ codex: { ...stored } }, undefined, { logger })]) {
+      const refused = setup({ codex: { ...stored } }, undefined, { logger });
+      refused.refreshCodex.mockRejectedValueOnce(new HttpError(409, "codex_auth_reconnect_required", "private-refresh-detail"));
+      const expiring = setup({ codex: { ...stored } }, { ...renewed, expiresAt: 1_000_010 }, { logger });
+      for (const env of [refused, setup({ codex: { ...stored } }, undefined, { logger }), expiring]) {
         env.fetch.mockImplementation(async () => rejected());
         const response = await send(env.app);
         expect(response.status).toBe(401);
         expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code: "agent_login_expired" } });
         expect(env.fetch).toHaveBeenCalledOnce();
       }
-      expect(logger.warn.mock.calls.map(([line]) => line)).toEqual(Array(2).fill("[cloud-v2] proxy reply status=401 code=agent_login_expired workspace=w"));
+      expect(logger.warn.mock.calls.map(([line]) => line)).toEqual(Array(3).fill("[cloud-v2] proxy reply status=401 code=agent_login_expired workspace=w"));
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/private|rejected-access|zw2p_/);
+    });
+
+    it("answers agent_credentials_unavailable, not a reconnect, when the vault fails transiently during the renewal", async () => {
+      const logger = { warn: vi.fn() };
+      for (const failure of [new Error("private-refresh-detail"), new HttpError(503, "agent_credentials_unavailable", "private-refresh-detail")]) {
+        const env = setup({ codex: { ...stored } }, renewed, { logger });
+        env.refreshCodex.mockRejectedValueOnce(failure);
+        env.fetch.mockImplementation(async () => rejected());
+        const response = await send(env.app);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code: "agent_credentials_unavailable" } });
+        expect(env.fetch).toHaveBeenCalledOnce();
+      }
+      const reading = setup({ codex: { ...stored } }, renewed, { logger });
+      reading.login.mockResolvedValueOnce({ ...stored }).mockRejectedValueOnce(new Error("private-vault-read"));
+      reading.fetch.mockImplementation(async () => rejected());
+      expect((await send(reading.app)).status).toBe(503);
+      expect(logger.warn.mock.calls.map(([line]) => line)).toEqual(Array(3).fill("[cloud-v2] proxy reply status=503 code=agent_credentials_unavailable workspace=w"));
       expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/private|rejected-access|zw2p_/);
     });
 

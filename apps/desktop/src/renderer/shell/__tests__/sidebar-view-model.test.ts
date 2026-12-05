@@ -22,7 +22,9 @@ import {
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
+  SidebarPrMarks,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
   sidebarRowLead,
@@ -284,6 +286,29 @@ describe("sidebar row time", () => {
       "group-focus-within/workspace:text-fg2",
       "group-data-[active=true]/workspace:text-fg2",
     ]));
+  });
+});
+
+describe("sidebar row grey text", () => {
+  const lifts = SIDEBAR_ROW_META_TEXT_CLS.split(" ");
+
+  it("lifts a muted status word with the row", () => {
+    expect(STATUS_TONE_CLS.muted).toBe(SIDEBAR_ROW_META_TEXT_CLS);
+    const markup = renderToStaticMarkup(createElement(SidebarWorkspaceRowMeta, {
+      workspace: { id: "w" }, pulls: [], status: { label: "Asleep", tone: "muted" }, cloud: true, cloudStatus: "stopped", updatedAt: Date.now(),
+    }));
+    const word = markup.match(/<span class="([^"]*)" data-sidebar-status-word="true">Asleep</)?.[1].split(" ") ?? [];
+    expect(word).toEqual(expect.arrayContaining(lifts));
+  });
+
+  it("lifts a draft pull request count with the row", () => {
+    const groups = prMarkGroups([
+      { number: 1, url: null, repository: null, tone: "draft" },
+      { number: 2, url: null, repository: null, tone: "open" },
+    ]);
+    const markup = renderToStaticMarkup(createElement(SidebarPrMarks, { groups, layout: "separate" }));
+    const draft = markup.match(/aria-label="1 draft pull request"[^>]*class="([^"]*)"/)?.[1].split(" ") ?? [];
+    expect(draft).toEqual(expect.arrayContaining(lifts));
   });
 });
 

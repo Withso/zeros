@@ -323,8 +323,9 @@ const controls = process.env.FIXTURE_AUDIT === "1" ? watch(cwd, (_, filename) =>
     unlinkSync(join(cwd, name));
     if (action === "disconnect") process.exit(0);
     if (action === "close-stdout") {
-      closeSync(1);
+      // The adapter stops this process once stdout ends, so the audit line is written first.
       note("stdout closed");
+      closeSync(1);
     }
     if (action === "late-gate") requestPermission(childSessionId);
     if (action === "wake") message("Late child result", childSessionId);
