@@ -1,0 +1,180 @@
+import { createMessageId } from "@zeros/protocol/messages";
+import {
+  CLOUD_TERMINAL_FRAME_EVENT,
+  CLOUD_TERMINAL_RECONNECTED_EVENT,
+  type CloudTerminalFrameEvent,
+  type CloudTerminalReconnectedEvent,
+} from "../../../../shared/cloud-terminal";
+import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
+import { isElectron, nativeInvoke, nativeListen } from "../runtime";
+import { cloudIncoming, cloudOutgoing, type CloudRuntimeScope, type WireRecord } from "./cloud-runtime-wire";
+import { parseCloudWorkspaceKey } from "./cloud-workspace-key";
+import type { RuntimeClient } from "./ws-client";
+
+/** The workspace client's connected cloud peer, for translating PTY frames as the relay does. */
+interface CloudTerminalPeers {
+  cloudTerminalScope(folder: string): CloudRuntimeScope | undefined;
+  cloudEngineInstanceId(folder: string): string | undefined;
+}
+interface DirectSession { workspaceId: string; scope: CloudRuntimeScope; native: string }
+type Transport = DirectSession | "relay";
+type Created = WireRecord & { type: "PTY_CREATED"; sessionId: string };
+
+/** Each cloud terminal's transport, chosen at its first create in this renderer and kept until its shell exits:
+ * a live pty never moves between the direct socket and the relay. */
+const transports = new Map<string, Promise<Transport>>();
+const direct = new Map<string, DirectSession>();
+const byNative = new Map<string, string>();
+const creates = new Map<string, { sessionId: string; settle(frame: Created | null): void }>();
+const dataHandlers = new Set<(frame: WireRecord) => void>();
+const exitHandlers = new Set<(frame: WireRecord) => void>();
+const reconnectHandlers = new Set<(workspaceId: string) => void>();
+let listening: Promise<void> | null = null;
+
+const nativeKey = (workspaceId: string, native: string) => `${workspaceId}\u0000${native}`;
+const peers = (bridge: RuntimeClient): CloudTerminalPeers | null => {
+  const candidate = bridge as unknown as Partial<CloudTerminalPeers>;
+  return typeof candidate.cloudTerminalScope === "function" && typeof candidate.cloudEngineInstanceId === "function"
+    ? candidate as CloudTerminalPeers : null;
+};
+
+function listen(): Promise<void> {
+  listening ??= Promise.all([
+    nativeListen<CloudTerminalFrameEvent>(CLOUD_TERMINAL_FRAME_EVENT, receive),
+    nativeListen<CloudTerminalReconnectedEvent>(CLOUD_TERMINAL_RECONNECTED_EVENT, event => {
+      if (typeof event?.workspaceId === "string") for (const handler of reconnectHandlers) handler(event.workspaceId);
+    }),
+  ]).then(() => undefined);
+  return listening;
+}
+
+function receive(event: CloudTerminalFrameEvent): void {
+  if (!event || typeof event.workspaceId !== "string" || !event.frame || typeof event.frame.sessionId !== "string") return;
+  const sessionId = byNative.get(nativeKey(event.workspaceId, event.frame.sessionId));
+  const session = sessionId ? direct.get(sessionId) : undefined;
+  if (!sessionId || !session) return;
+  let frame: WireRecord;
+  try { frame = cloudIncoming(session.scope, event.frame); } catch { return; }
+  if (frame.sessionId !== sessionId) return;
+  if (frame.type === "PTY_CREATED") {
+    const create = typeof frame.requestId === "string" ? creates.get(frame.requestId) : undefined;
+    if (create?.sessionId === sessionId) create.settle(frame as Created);
+  } else if (frame.type === "PTY_DATA") {
+    for (const handler of dataHandlers) handler(frame);
+  } else if (frame.type === "PTY_EXIT") {
+    // A refused create answers with an exit and no PTY_CREATED.
+    for (const [, create] of creates) if (create.sessionId === sessionId) create.settle(null);
+    forget(sessionId);
+    for (const handler of exitHandlers) handler(frame);
+  }
+}
+
+function forget(sessionId: string): void {
+  const session = direct.get(sessionId);
+  transports.delete(sessionId);
+  if (!session) return;
+  direct.delete(sessionId);
+  byNative.delete(nativeKey(session.workspaceId, session.native));
+  void nativeInvoke("cloud_terminal_detach", { workspaceId: session.workspaceId, sessionId: session.native }).catch(() => {});
+}
+
+async function choose(bridge: RuntimeClient, args: DirectPtyCreateArgs): Promise<Transport> {
+  // One-shot and sign-in terminals keep the relay: their shells end with the client that opened them.
+  if (!isElectron() || args.ephemeral || args.loginProvider) return "relay";
+  const target = parseCloudWorkspaceKey(args.cwd), cloud = peers(bridge);
+  const scope = target && cloud?.cloudTerminalScope(args.cwd);
+  if (!target || !scope) return "relay";
+  let native: unknown;
+  try { native = cloudOutgoing(scope, { sessionId: args.sessionId }).sessionId; } catch { return "relay"; }
+  if (typeof native !== "string") return "relay";
+  // A refusal that holds "until the workspace changes" is keyed by this.
+  const revision = `${cloudWorkspaceDocument(target)?.updatedAt ?? ""}|${cloud!.cloudEngineInstanceId(args.cwd) ?? ""}`.slice(0, 128);
+  try {
+    await listen();
+    const reply = await nativeInvoke<{ direct?: unknown }>("cloud_terminal_open",
+      { workspaceId: target.workspaceId, sessionId: native, revision });
+    if (reply?.direct !== true) return "relay";
+  } catch { return "relay"; }
+  const session = { workspaceId: target.workspaceId, scope, native };
+  direct.set(args.sessionId, session);
+  byNative.set(nativeKey(target.workspaceId, native), args.sessionId);
+  return session;
+}
+
+function transport(bridge: RuntimeClient, args: DirectPtyCreateArgs): Promise<Transport> {
+  let chosen = transports.get(args.sessionId);
+  if (!chosen) {
+    chosen = choose(bridge, args);
+    transports.set(args.sessionId, chosen);
+  }
+  return chosen;
+}
+
+function sendDirect(session: DirectSession, message: WireRecord): Promise<boolean> {
+  let frame: WireRecord;
+  try { frame = cloudOutgoing(session.scope, { source: "browser", timestamp: Date.now(), ...message, id: message.id ?? createMessageId() }); }
+  catch { return Promise.resolve(false); }
+  return nativeInvoke<boolean>("cloud_terminal_send", { workspaceId: session.workspaceId, frame }).then(sent => sent === true, () => false);
+}
+
+export interface DirectPtyCreateArgs {
+  sessionId: string; cwd: string; cols: number; rows: number;
+  ephemeral?: boolean; loginProvider?: "claude" | "codex"; restore?: boolean;
+}
+
+/** A cloud terminal's create on its own transport: the worker's PTY_CREATED (null when refused or unanswered), or
+ * "relay" for the caller's relay request. */
+export async function directPtyCreate(bridge: RuntimeClient, args: DirectPtyCreateArgs, timeoutMs: number): Promise<Created | null | "relay"> {
+  const session = await transport(bridge, args);
+  if (session === "relay") return "relay";
+  const id = createMessageId();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const reply = new Promise<Created | null>(resolve => {
+    creates.set(id, { sessionId: args.sessionId, settle: resolve });
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  const sent = await sendDirect(session, { type: "PTY_CREATE", id, sessionId: args.sessionId, cwd: args.cwd, cols: args.cols, rows: args.rows,
+    ...(args.restore ? { restore: true } : {}) });
+  if (!sent) creates.get(id)?.settle(null);
+  try { return await reply; }
+  finally { clearTimeout(timer); creates.delete(id); }
+}
+
+/** Sends a write, resize or kill on a direct terminal's socket; false when the terminal uses the relay. */
+export function directPtySend(message: WireRecord & { type: "PTY_WRITE" | "PTY_RESIZE" | "PTY_KILL"; sessionId: string }): boolean {
+  const session = direct.get(message.sessionId);
+  if (!session) return false;
+  void sendDirect(session, message);
+  return true;
+}
+
+export function isDirectPty(sessionId: string): boolean { return direct.has(sessionId); }
+
+/** A killed relay terminal's next create may choose again; a direct one is forgotten by its exit. */
+export function forgetRelayPty(sessionId: string): void {
+  if (!direct.has(sessionId)) transports.delete(sessionId);
+}
+
+export function subscribeDirectPtyData(handler: (frame: WireRecord) => void): () => void {
+  dataHandlers.add(handler);
+  return () => { dataHandlers.delete(handler); };
+}
+export function subscribeDirectPtyExit(handler: (frame: WireRecord) => void): () => void {
+  exitHandlers.add(handler);
+  return () => { exitHandlers.delete(handler); };
+}
+
+/** The direct socket for this cloud folder's workspace came back after a drop: its terminals reattach. */
+export function onDirectPtyReconnected(folder: string, handler: () => void): () => void {
+  const target = parseCloudWorkspaceKey(folder);
+  if (!target || !isElectron()) return () => {};
+  const listener = (workspaceId: string) => { if (workspaceId === target.workspaceId) handler(); };
+  reconnectHandlers.add(listener);
+  void listen();
+  return () => { reconnectHandlers.delete(listener); };
+}
+
+export function resetDirectTerminalsForTests(): void {
+  transports.clear(); direct.clear(); byNative.clear(); creates.clear();
+  dataHandlers.clear(); exitHandlers.clear(); reconnectHandlers.clear(); listening = null;
+}

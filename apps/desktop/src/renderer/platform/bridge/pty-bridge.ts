@@ -8,6 +8,8 @@ import type {
   PtyExitEvent,
 } from "../pty";
 import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
+import { isCloudWorkspace } from "./cloud-workspace-key";
+import { directPtyCreate, directPtySend, forgetRelayPty, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
 
 interface PtyCreatedLike {
   type: "PTY_CREATED";
@@ -51,7 +53,8 @@ export async function bridgePtyCreate(
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
   try {
-    const resp = (await bridge.request(
+    const direct = isCloudWorkspace(args.cwd) ? await directPtyCreate(bridge, args, timeoutMs) : "relay";
+    const resp = direct !== "relay" ? direct as unknown as PtyCreatedLike | null : (await bridge.request(
       {
         type: "PTY_CREATE",
         sessionId: args.sessionId,
@@ -64,7 +67,7 @@ export async function bridgePtyCreate(
       } as Partial<BridgeMessage> & { type: string },
       timeoutMs,
     )) as PtyCreatedLike;
-    if (resp.type !== "PTY_CREATED" || resp.sessionId !== args.sessionId) return null;
+    if (!resp || resp.type !== "PTY_CREATED" || resp.sessionId !== args.sessionId) return null;
     return {
       sessionId: resp.sessionId,
       pid: resp.pid,
@@ -91,34 +94,31 @@ export function bridgePtyWrite(
   args: Pick<PtyWriteMessage, "sessionId" | "data" | "inputSource">,
 ): void {
   terminalEchoMetrics.written(args.sessionId, args.data, args.inputSource);
-  bridge.send({
-    type: "PTY_WRITE",
+  const message = {
+    type: "PTY_WRITE" as const,
     sessionId: args.sessionId,
     data: args.data,
     ...(args.inputSource === undefined ? {} : { inputSource: args.inputSource }),
-  });
+  };
+  if (!directPtySend(message)) bridge.send(message);
 }
 
 export function bridgePtyResize(
   bridge: RuntimeClient,
   args: { sessionId: string; cols: number; rows: number },
 ): void {
-  bridge.send({
-    type: "PTY_RESIZE",
-    sessionId: args.sessionId,
-    cols: args.cols,
-    rows: args.rows,
-  } as Partial<BridgeMessage> & { type: string });
+  const message = { type: "PTY_RESIZE" as const, sessionId: args.sessionId, cols: args.cols, rows: args.rows };
+  if (!directPtySend(message)) bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
 export function bridgePtyKill(
   bridge: RuntimeClient,
   args: { sessionId: string },
 ): void {
-  bridge.send({
-    type: "PTY_KILL",
-    sessionId: args.sessionId,
-  } as Partial<BridgeMessage> & { type: string });
+  const message = { type: "PTY_KILL" as const, sessionId: args.sessionId };
+  if (directPtySend(message)) return;
+  forgetRelayPty(args.sessionId);
+  bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
 /** Use the engine's resolved CLI so the embedded terminal runs the same binary; otherwise defer to the login shell PATH. */
@@ -239,4 +239,26 @@ export function subscribeBridgePtyExit(
       reason: m.reason,
     });
   });
+}
+
+/** A cloud terminal on this Mac's direct socket: its output and exit arrive from main, whichever bridge is active. */
+export function subscribeDirectPtyStreams(
+  handlers: { data?(evt: PtyDataEvent): void; exit?(evt: PtyExitEvent): void },
+): () => void {
+  const offData = handlers.data ? subscribeDirectPtyData((m) => {
+    const sessionId = String(m.sessionId);
+    terminalEchoMetrics.output(sessionId);
+    handlers.data!({ sessionId, data: typeof m.data === "string" ? m.data : "" });
+  }) : () => {};
+  const offExit = handlers.exit ? subscribeDirectPtyExit((m) => {
+    const sessionId = String(m.sessionId);
+    terminalEchoMetrics.closed(sessionId);
+    handlers.exit!({
+      sessionId,
+      exitCode: typeof m.exitCode === "number" ? m.exitCode : null,
+      signal: typeof m.signal === "number" ? m.signal : null,
+      reason: m.reason as PtyExitReason | undefined,
+    });
+  }) : () => {};
+  return () => { offData(); offExit(); };
 }

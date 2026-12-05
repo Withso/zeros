@@ -17,6 +17,7 @@ import {
   subscribeBridgePtyData,
   subscribeBridgePtyExit,
   subscribeBridgePtyTerminalsChanged,
+  subscribeDirectPtyStreams,
   type PtyTerminalLike,
 } from "./bridge/pty-bridge";
 
@@ -148,14 +149,19 @@ export async function ptyProcessPids(
 export async function onPtyData(
   handler: (evt: PtyDataEvent) => void,
 ): Promise<() => void> {
-  return bindBridgeStream(subscribeBridgePtyData, handler);
+  const offBridge = bindBridgeStream(subscribeBridgePtyData, handler);
+  const offDirect = subscribeDirectPtyStreams({ data: handler });
+  return () => { offBridge(); offDirect(); };
 }
 
 export async function onPtyExit(
   handler: (evt: PtyExitEvent) => void,
 ): Promise<() => void> {
-  return bindBridgeStream(subscribeBridgePtyExit, handler);
+  const offBridge = bindBridgeStream(subscribeBridgePtyExit, handler);
+  const offDirect = subscribeDirectPtyStreams({ exit: handler });
+  return () => { offBridge(); offDirect(); };
 }
+
 
 /** Bind again when the bridge appears or changes, including after a reconnect. */
 function bindBridgeStream<E>(
