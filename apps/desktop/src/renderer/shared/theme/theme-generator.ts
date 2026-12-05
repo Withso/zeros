@@ -61,6 +61,9 @@ const TINT_STRENGTH: Partial<Record<ThemeRole, number>> = {
   inverse: 0.25,
 };
 
+/** Below this OKLCH chroma a chosen accent counts as grey. */
+const GREY_ACCENT_CHROMA = 0.02;
+
 /** Intensity (0–1) at which an auto accent has fully turned to the base hue. */
 const AUTO_ACCENT_FULL = 0.25;
 
@@ -131,7 +134,8 @@ function tint(rgb: Rgb, hue: number, strength: number, appearance: ThemeAppearan
   const tb = MAX_TINT_CHROMA * Math.sin(rad);
   const na = a + strength * (ta - a);
   const nb = b + strength * (tb - b);
-  const light = appearance === "light" && l > 0.9 ? l - LIGHT_TINT_DROP * strength : l;
+  const nearWhite = Math.min(1, Math.max(0, (l - 0.85) / 0.1));
+  const light = appearance === "light" ? l - LIGHT_TINT_DROP * strength * nearWhite * nearWhite * (3 - 2 * nearWhite) : l;
   const c = Math.hypot(na, nb);
   let h = (Math.atan2(nb, na) * 180) / Math.PI;
   if (h < 0) h += 360;
@@ -187,10 +191,15 @@ export function generateTheme(
     const to = explicit ? rgbToOklch(explicit).h : input.base.hue;
     const shortest = ((to - from + 540) % 360) - 180;
     const turn = explicit ? shortest : shortest * Math.min(1, intensity / AUTO_ACCENT_FULL) ** 2;
+    // A grey or black chosen accent has no meaningful hue: the family goes
+    // as grey as the choice instead of turning to an arbitrary angle.
+    const greyCap = explicit && rgbToOklch(explicit).c < GREY_ACCENT_CHROMA ? rgbToOklch(explicit).c : null;
     for (const entry of work.values()) {
       if (entry.role !== "accent") continue;
       const lch = rgbToOklch(entry.rgb);
-      entry.rgb = oklchToRgb({ ...lch, h: (lch.h + turn + 360) % 360 });
+      entry.rgb = greyCap === null
+        ? oklchToRgb({ ...lch, h: (lch.h + turn + 360) % 360 })
+        : oklchToRgb({ ...lch, c: Math.min(lch.c, greyCap) });
     }
     if (explicit) accent.rgb = explicit;
   }
@@ -230,7 +239,10 @@ export function generateTheme(
       const before = shippedL(chain[i - 1]);
       const after = shippedL(chain[i]);
       if (!prev || !entry || before === undefined || after === undefined || name === literalName(palette, chain[i - 1])) continue;
-      const minStep = Math.max(0.004, (outward * (after - before)) / 2);
+      const shippedStep = outward * (after - before);
+      if (shippedStep <= 0) continue;
+      // Half the shipped step, but never under ~1 8-bit level.
+      const minStep = Math.max(shippedStep / 2, 0.004);
       const prevL = rgbToOklab(prev.rgb)[0];
       if (outward * (rgbToOklab(entry.rgb)[0] - prevL) < minStep) {
         entry.rgb = withL(entry.rgb, prevL + outward * minStep);

@@ -192,6 +192,17 @@ describe("theme generator", () => {
     }
   });
 
+  it("greys the accent family for a grey chosen accent instead of turning it", () => {
+    for (const mode of MODES) {
+      // check:ui ignore-next -- test input: a grey chosen accent.
+      const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#777777", contrast: 0.5 }, mode);
+      const map = themed(mode, vars);
+      for (const name of ["accent-text", "accent-bg", "accent-on-bg"]) {
+        expect(rgbToOklch(resolveRgb(map, name) as Rgb).c, `${mode} ${name}`).toBeLessThan(0.025);
+      }
+    }
+  });
+
   it("emits literals the token tools can read", () => {
     // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     const { vars } = generateTheme({ base: { hue: 40, intensity: 80 }, accent: "#ffb224", contrast: 1 }, "light");
