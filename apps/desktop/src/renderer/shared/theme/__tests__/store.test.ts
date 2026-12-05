@@ -320,4 +320,17 @@ describe("generated colour theme requests", () => {
     );
     expect(Object.fromEntries(dom.style)).not.toEqual(dark);
   });
+
+  it("fills an empty or partial theme with defaults instead of throwing", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await expect(store.setColorTheme({})).resolves.toBeDefined();
+    expect(dom.style.size).toBe(0);
+    await expect(store.setColorTheme({ base: { hue: 140, intensity: 60 } })).resolves.toBeDefined();
+    const { generateTheme } = await import("../theme-generator");
+    expect(Object.fromEntries(dom.style)).toEqual(
+      generateTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 }, "dark").vars,
+    );
+    expect(() => store.setPrefs({ mode: "light" })).not.toThrow();
+  });
 });

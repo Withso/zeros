@@ -4,6 +4,7 @@ import {
   subscribePreferenceCache,
 } from "../../platform/personal-preferences";
 import type { ThemeColorInput, ThemeProblem } from "./theme-generator";
+import { parseTheme } from "./theme-schema";
 // ──────────────────────────────────────────────────────────
 // Appearance store — useSyncExternalStore + localStorage
 // ──────────────────────────────────────────────────────────
@@ -224,14 +225,22 @@ export function getAppThemeRevision(): number {
 /** Apply a generated colour theme for this session, or null for the shipped
  *  palette. Resolves once the generator has loaded and the theme is painted,
  *  with what the generator could not solve and the tokens it had to move. A
- *  call made while an earlier one waits for the generator wins. */
+ *  call made while an earlier one waits for the generator wins. Input comes
+ *  from agents and the dev hook, so it goes through parseTheme: missing or
+ *  out-of-range fields take defaults and a bad value is never stored, since a
+ *  stored theme is regenerated on every later mode switch. */
 export async function setColorTheme(
-  input: ThemeColorInput | null,
+  input: unknown,
 ): Promise<{ problems: ThemeProblem[]; adjusted: string[] }> {
   const request = ++colorThemeRequest;
-  if (input && !generator) generator = await import("./theme-generator");
+  let next: ThemeColorInput | null = null;
+  if (input != null) {
+    const { base, accent, contrast } = parseTheme(input).theme;
+    next = { base, accent, contrast };
+  }
+  if (next && !generator) generator = await import("./theme-generator");
   if (request === colorThemeRequest) {
-    colorTheme = input;
+    colorTheme = next;
     refresh();
   }
   return { problems, adjusted };
