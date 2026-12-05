@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 function windowStub() {
   const win = new EventEmitter();
-  const webContents = Object.assign(new EventEmitter(), { send: vi.fn() });
+  const webContents = Object.assign(new EventEmitter(), { send: vi.fn(), isDestroyed: () => false });
   return Object.assign(win, { webContents, isDestroyed: () => false });
 }
 
