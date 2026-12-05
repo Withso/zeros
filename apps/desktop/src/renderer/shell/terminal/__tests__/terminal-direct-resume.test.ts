@@ -112,6 +112,15 @@ describe("a direct cloud terminal reattaching after its socket dropped", () => {
     await vi.waitFor(async () => expect(await screen(term)).toBe("snapshot"));
   });
 
+  it("does not ask to resume after output that skips past what the view applied", async () => {
+    await mount();
+    transport.data?.({ sessionId: currentId, data: "one\r\n", outputOffset: 5 });
+    // Another view's resume reply carried offsets 5..12; this view only hears the live output after it.
+    transport.data?.({ sessionId: currentId, data: "after\r\n", outputOffset: 19 });
+    await reconnect({ replay: "snapshot" });
+    expect(transport.create.mock.calls[1]![0]).not.toHaveProperty("resumeFrom");
+  });
+
   it("does not ask to resume after output without an offset (an older worker)", async () => {
     await mount();
     transport.data?.({ sessionId: currentId, data: "one\r\n" });

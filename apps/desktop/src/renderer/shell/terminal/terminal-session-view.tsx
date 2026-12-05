@@ -706,7 +706,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           for (const { data, outputOffset } of held) {
             localOutput?.noteOutput(data);
             term.write(data);
-            noteOutputPosition(outputOffset);
+            noteOutputPosition(data, outputOffset);
           }
         }
       }
@@ -803,12 +803,14 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     }
   };
 
-  /** Output without an offset (an older worker) leaves nothing to resume from. */
-  const noteOutputPosition = (outputOffset: number | undefined) => {
+  /** The position advances only over output that continues it (the worker counts offsets in `data.length`). Several
+   *  views share one shell's output, and one view's resume reply reaches only that view, so a gap, a repeat or output
+   *  without an offset (an older worker) leaves nothing to resume from: the next reattach repaints. */
+  const noteOutputPosition = (data: string, outputOffset: number | undefined) => {
     const position = outputPositionRef.current;
     if (!position) return;
-    outputPositionRef.current = outputOffset === undefined ? null
-      : outputOffset > position.outputOffset ? { ...position, outputOffset } : position;
+    outputPositionRef.current = outputOffset !== undefined && outputOffset - data.length === position.outputOffset
+      ? { ...position, outputOffset } : null;
   };
 
   const resumeAfterReconnect = () => {
@@ -902,7 +904,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       localOutputRef.current?.noteOutput(data);
       if (!xtermRef.current) return;
       xtermRef.current.write(data);
-      noteOutputPosition(outputOffset);
+      noteOutputPosition(data, outputOffset);
     });
   }, [sessionId]);
 
