@@ -525,7 +525,8 @@ export class McpGateway {
     for (const warning of aggregate.warnings) console.warn(`[mcp-gateway] ${warning}`);
     const changed = !isDeepStrictEqual(this.aggregated, aggregate.tools);
     this.aggregated = aggregate.tools;
-    if (changed) this.re2Aggregated = re2CompatibleTools(aggregate.tools);
+    if (changed) this.re2Aggregated = re2CompatibleTools(aggregate.tools, (name) =>
+      console.warn(`[mcp-gateway] tool "${name}" has no object input; Antigravity cannot load it, so it is left out for Antigravity`));
     this.route = aggregate.route;
     if (changed) {
       this.catalogVersion++;
