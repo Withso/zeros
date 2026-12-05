@@ -113,10 +113,12 @@ export function UpdateNotifications(): ReactElement | null {
   const [shownError, setShownError] = useState("");
 
   const ready = status.kind === "ready";
+  // From the Restart click until the app quits or main reports a failure.
+  const restarting = startingRestart || (status.kind === "ready" && status.installing === true);
   const version = "version" in status ? status.version : "";
   const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
-    (!shouldRestartWhenIdle || setupWaitExpired) && !startingRestart;
+    (!shouldRestartWhenIdle || setupWaitExpired) && !restarting;
   const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast && !setupWaitExpired));
   const activity = anyAgentRunning
     ? (setupRunning && !setupWaitExpired ? "Agents and setup running" : "Agents running")
@@ -233,7 +235,7 @@ export function UpdateNotifications(): ReactElement | null {
       setupWait.current = null;
       setSetupWaitExpiredVersion(null);
     }
-    if (required || !shouldRestartWhenIdle || !ready || startingRestart || (anyAgentRunning && !setupWait.current)) return;
+    if (required || !shouldRestartWhenIdle || !ready || restarting || (anyAgentRunning && !setupWait.current)) return;
     let cancelled = false;
     let id = 0;
     // Work or opt-out can arrive before React runs this effect's cleanup, and
@@ -287,7 +289,7 @@ export function UpdateNotifications(): ReactElement | null {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, startingRestart, install]);
+  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, restarting, install]);
 
   return required ? <RequiredUpdateScreen required={required} status={status} install={install} /> : null;
 }

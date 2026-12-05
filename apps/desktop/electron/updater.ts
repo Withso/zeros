@@ -73,7 +73,8 @@ type UpdaterStatusState =
       downloaded: number;
       total?: number;
     }
-  | { kind: "ready"; version: string }
+  /** `installing`: the person chose Restart and the install is under way. */
+  | { kind: "ready"; version: string; installing?: true }
   | { kind: "error"; message: string };
 
 export type UpdaterStatusSnapshot = UpdaterStatusState & { revision: number; required?: ClientUpgradeRequired };
@@ -118,9 +119,15 @@ let replacementHeldSince: number | null = null;
 /** Set when the user clicks Install before the background download finishes —
  *  we then quitAndInstall the moment `update-downloaded` fires. */
 let installWhenReady = false;
-/** Set from the chosen install's quitAndInstall until the app quits: on macOS the
- *  installer only ingests the update then, so its failure arrives as an error event. */
-let installing: { ownsGuard: boolean } | null = null;
+/** Set from the chosen Restart until the app quits or the install fails. On
+ *  macOS Squirrel ingests the zip only after quitAndInstall (about 9 s on a real
+ *  Mac), so its failure arrives later as an error event. */
+type Install = { ownsGuard: boolean; timer: ReturnType<typeof setTimeout> | null };
+let installing: Install | null = null;
+/** How long the chosen install may take before the app gives up and keeps
+ *  running; under the relaunch guard's 120 s wait for this process to exit. */
+export const INSTALL_WAIT_MS = 90_000;
+const INSTALL_FAILED_MESSAGE = "The update couldn't be installed. Try again in a moment.";
 
 /** Version of the update currently being downloaded (download-progress events
  *  don't carry it, so capture it from update-available). */
@@ -403,10 +410,13 @@ function updaterEnabled(): boolean {
 
 function checkAutomatically(reason: string): void {
   if (!updaterEnabled()) return;
+  // A check error would read as the install failing, and a replacement
+  // download would clear the zip Squirrel is reading.
+  if (installing) return;
   // The interval timer is itself the cadence: it is armed only when a check
   // completes, so its own tick is never throttled. A small wall-clock step
   // could otherwise read the tick as "too soon" and end the background chain.
-  const due = reason === "required" || reason === "interval" || reason === "feed";
+  const due = reason === "required" || reason === "interval" || reason === "feed" || reason === "retry";
   if (updateDownloaded) {
     checkForNewerThanStaged(reason, due);
     return;
@@ -506,12 +516,23 @@ function armRelaunchGuard(): ChildProcess | null {
  *  guidance — calling it synchronously inside an event handler can race the
  *  download cleanup). isForceRunAfter relaunches into the new version. */
 function applyAndRelaunch(): void {
+  // A second Restart during the quit steps or Squirrel's ingest is the same
+  // install: another quitAndInstall would start a second native fetch.
+  if (installing) return;
+  const started: Install = { ownsGuard: false, timer: null };
+  installing = started;
+  publish({ kind: "ready", version: stagedVersion, installing: true });
   // First the quit steps (a refresh in flight stores its rotated refresh token), each bounded.
   setImmediate(() => { void runQuitSteps().then(install); });
   function install(): void {
+    if (installing !== started) return;
     const armedEarlier = relaunchGuard !== null;
     const guard = armRelaunchGuard();
-    installing = { ownsGuard: !!guard && !armedEarlier };
+    started.ownsGuard = !!guard && !armedEarlier;
+    started.timer = setTimeout(() => {
+      if (installing === started) failInstall(INSTALL_FAILED_MESSAGE);
+    }, INSTALL_WAIT_MS);
+    started.timer.unref?.();
     try {
       autoUpdater.quitAndInstall(false, true);
     } catch (err) {
@@ -520,10 +541,19 @@ function applyAndRelaunch(): void {
   }
 }
 
+/** The installer failed or never finished after quitAndInstall: check again at
+ *  once, which re-verifies the cached zip, so Restart is offered again. */
+function failInstall(message: string): void {
+  updateDownloaded = false;
+  abortInstall(message);
+  checkAutomatically("retry");
+}
+
 /** The chosen install could not finish: the app keeps running and says why. */
 function abortInstall(message: string): void {
   const aborted = installing;
   installing = null;
+  if (aborted?.timer) clearTimeout(aborted.timer);
   if (aborted?.ownsGuard && relaunchGuard) {
     relaunchGuard.kill();
     relaunchGuard = null;
@@ -649,10 +679,7 @@ export function setupUpdater(): void {
     // causes: 404 before first release, offline, rate-limited.
     console.warn("[updater] error:", err?.message ?? err);
     if (installing) {
-      // The person chose Restart and the installer failed: the next check
-      // downloads (or re-verifies) the update so Restart can be tried again.
-      updateDownloaded = false;
-      abortInstall(isDiskFullError(err) ? DISK_FULL_MESSAGE : "The update couldn't be installed. Try again in a moment.");
+      failInstall(isDiskFullError(err) ? DISK_FULL_MESSAGE : INSTALL_FAILED_MESSAGE);
       return;
     }
     if (!updateDownloaded) {
@@ -700,6 +727,7 @@ export const updaterCheck: CommandHandler = async () => {
   // the same shape as an up-to-date stable. Polling here would 404 against a
   // prefix that was never populated.
   if (!updaterEnabled()) return null;
+  if (installing) return { version: stagedVersion };
   // Never re-run Squirrel for the same staged update. The main scheduler's
   // metadata preflight independently notices and downloads a newer release.
   if (updateDownloaded && requiredUpgrade?.minimumVersion && isVersionNewer(requiredUpgrade.minimumVersion, stagedVersion)) {

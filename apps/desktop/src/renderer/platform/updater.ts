@@ -20,7 +20,8 @@ export type UpdaterStatus = RevisionedStatus &
         downloaded: number;
         total?: number;
       }
-    | { kind: "ready"; version: string }
+    /** `installing`: main is installing after Restart; the toast stays in its restarting state. */
+    | { kind: "ready"; version: string; installing?: true }
     | { kind: "error"; message: string }
   );
 
@@ -74,7 +75,7 @@ function parseUpdaterState(payload: unknown): UpdaterStatus | null {
       };
     case "ready":
       return typeof raw.version === "string"
-        ? { kind: "ready", revision, version: raw.version }
+        ? { kind: "ready", revision, version: raw.version, ...(raw.installing === true ? { installing: true } : {}) }
         : null;
     case "error":
       return typeof raw.message === "string"
