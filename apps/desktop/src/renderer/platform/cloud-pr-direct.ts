@@ -13,6 +13,7 @@ import { cloudGithubPrDocumentRevision, cloudGithubPrPin } from "./cloud-github-
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import type { PR, PrChecksResult, PrCommitSummary, PrTimelineItem } from "./git";
 import type { PrInlineReview } from "@zeros/protocol/github-review";
+import { cloudRequestCensus } from "./cloud-request-census";
 
 /** What each view reads: details and checks (one status part on the wire), Review's commits, its reviews and
  * comments, and its inline threads and annotations. */
@@ -83,25 +84,27 @@ function answered(result: Direct, part: Part): unknown {
   return result[part] ?? undefined;
 }
 
-/** A cloud workspace PR's part read on this Mac, or null to use the control-plane path. */
-export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, prNumber: number): Promise<Values[P]> | null {
+/** A cloud workspace PR's part read on this Mac, or null to use the control-plane path; `why` is told why (census). */
+export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, prNumber: number,
+  why?: (reason: "declined_recently" | "not_readable") => void): Promise<Values[P]> | null {
+  const unreadable = () => { why?.("not_readable"); return null; };
   // Only the Mac app's main process holds the credential; anywhere else the control-plane path applies.
-  if (!isElectron()) return null;
+  if (!isElectron()) return unreadable();
   let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
-  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return null; }
+  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return unreadable(); }
   // The account, connection generation and catalog pin lifetime this read starts in; its reply or refusal is used
   // only under the same one.
   const stamp = body && cloudPrDisplayStamp(workspaceId, prNumber);
-  if (!body || !stamp) return null;
+  if (!body || !stamp) return unreadable();
   // Main's change markers, as Conductor's result handler checks the workspace's current branch and PR: a new
   // account or connection generation re-reads the organization's connection, a new checkout lifetime (branch, head
   // or acknowledged ref) re-reads that workspace and never joins a read from before it.
   const lifetime = lifetimeOf(workspaceId, prNumber);
-  if (!lifetime) return null;
+  if (!lifetime) return unreadable();
   const key = JSON.stringify([lifetime.key, workspaceId, body]);
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
   const wire = wirePart(part);
-  if ((declined.get(JSON.stringify([key, wire])) ?? 0) > Date.now()) return null;
+  if ((declined.get(JSON.stringify([key, wire])) ?? 0) > Date.now()) { why?.("declined_recently"); return null; }
   return new Promise<Values[P]>((resolve, reject) => {
     const waiter: Waiter = { part, resolve: resolve as (value: unknown) => void, reject };
     // A read already asking for this part answers it; otherwise views asking in the same task share one read.
@@ -146,32 +149,49 @@ export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, 
 export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number,
   server: () => Promise<T> | null): Promise<T> | null {
   const lifetime = lifetimeOf(workspaceId, prNumber)?.key ?? null;
-  const direct = readCloudPrDirect(workspaceId, part, prNumber) as Promise<T> | null;
-  if (!direct) return server();
+  let reason: "declined_recently" | "not_readable" = "not_readable";
+  const direct = readCloudPrDirect(workspaceId, part, prNumber, why => { reason = why; }) as Promise<T> | null;
+  // Counted only where a control-plane read starts: the census names why these still reach Zeros.
+  const throughZeros = (why: "declined" | typeof reason) => {
+    const read = server();
+    if (read) cloudRequestCensus.prRead(wirePart(part), why);
+    return read;
+  };
+  if (!direct) return throughZeros(reason);
   return direct.catch(error => {
     if (!declinedByMain(error)) throw error;
     if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
-    return server() ?? Promise.reject(error);
+    return throughZeros("declined") ?? Promise.reject(error);
   });
 }
 
 /** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would (Conductor's
- * model); through `server` when main declines. Null where this Mac cannot read it, so the caller's own route applies.
- * Bound to the lifetime it started in, as a PR read is. */
+ * model); through `server` when this Mac cannot read it or main declines. Null only where `server` is null, so the
+ * caller's own route applies. Bound to the lifetime it started in, as a PR read is. */
 export function readCloudPrReviewDiff<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
-  if (!isElectron()) return null;
+  const unreadable = () => {
+    const read = server();
+    if (read) cloudRequestCensus.prRead("diff", "not_readable");
+    return read;
+  };
+  if (!isElectron()) return unreadable();
   let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
-  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return null; }
+  try { const named = request(workspaceId); body = named && { ...named, prNumber }; } catch { return unreadable(); }
   const lifetime = body && lifetimeOf(workspaceId, prNumber);
-  if (!body || !lifetime) return null;
+  if (!body || !lifetime) return unreadable();
   const key = JSON.stringify([lifetime.key, workspaceId, body, "diff"]);
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
-  const throughZeros = () => current() ? server() ?? Promise.reject(declinedReply()) : Promise.reject(changed());
-  if ((declined.get(key) ?? 0) > Date.now()) return throughZeros();
+  const throughZeros = (why: "declined" | "declined_recently") => {
+    if (!current()) return Promise.reject(changed());
+    const read = server();
+    if (read) cloudRequestCensus.prRead("diff", why);
+    return read ?? Promise.reject(declinedReply());
+  };
+  if ((declined.get(key) ?? 0) > Date.now()) return throughZeros("declined_recently");
   const fallBack = () => {
     declined.set(key, Date.now() + DECLINED_MS);
     while (declined.size > 256) declined.delete(declined.keys().next().value!);
-    return throughZeros();
+    return throughZeros("declined");
   };
   return nativeInvoke<T | { declined: true }>("cloud_pr_review_diff", { ...body, hint: lifetime.markers }).then(reply => {
     if (!current()) throw changed();
