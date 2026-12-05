@@ -635,8 +635,24 @@ it("negotiates supported MCP transports and passes only designated values to eac
     ],
   });
   expect((await calls()).find(call => call.method === "session mcp")?.servers).toEqual([
-    { name: "stdio", envNames: ["OWN"] }, { name: "https", headerNames: ["Authorization"] },
+    { name: "stdio", envNames: ["OWN"] }, { name: "https", headerNames: ["Authorization"], url: "https://example.invalid/lookup" },
   ]);
+});
+
+it("points an RE2 provider at the gateway's RE2 tool schemas and leaves other servers alone", async () => {
+  const servers = [
+    { transport: "http", url: "http://127.0.0.1:4100/mcp", name: "zeros-gateway", headersFromEnv: { Authorization: "HEADER_REF" } },
+    { transport: "http", url: "https://example.invalid/mcp", name: "https" },
+  ] as const;
+  for (const mcpSchemaDialect of ["re2", undefined] as const) {
+    const { adapter, opts } = setup({ mcpSchemaDialect });
+    await adapter.newSession({ ...opts, executionId: `owner-${mcpSchemaDialect}`, env: { HEADER_REF: "fixture-value" }, mcpServers: [...servers] });
+    expect((await calls()).filter(call => call.method === "session mcp").at(-1)?.servers).toEqual([
+      { name: "zeros-gateway", headerNames: ["Authorization"], url: mcpSchemaDialect ? "http://127.0.0.1:4100/mcp?schema=re2" : "http://127.0.0.1:4100/mcp" },
+      { name: "https", headerNames: [], url: "https://example.invalid/mcp" },
+    ]);
+    await adapter.dispose();
+  }
 });
 
 it.each(["child gate", "forwarded gate"])("answers %s with the exact provider option through its owning execution", async command => {

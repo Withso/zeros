@@ -18,6 +18,7 @@ export const antigravityProvider: AcpProviderDescriptor = {
   docsUrl: "https://antigravity.google/docs/cli/acp",
   processModel: "per-chat",
   followUp: "steer",
+  mcpSchemaDialect: "re2",
   outputTokens: "includes-thought",
   authProbe: {
     kind: "any-of",
