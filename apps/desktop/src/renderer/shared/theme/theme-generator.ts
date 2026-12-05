@@ -82,12 +82,12 @@ export function tintStrength(intensity: number, appearance: ThemeAppearance): nu
 }
 
 /** An accent may take a red, yellow or green hue, but must not read as that
- *  status colour (decided with Arun, 2026-12-05). Within this many OKLCH
- *  degrees of a status hue it moves to the near edge of the gap. */
+ *  status colour (decided with Arun, 2026-12-05). Each status keeps a zone
+ *  this many OKLCH degrees either side of its Dark and Light hues; an accent
+ *  inside moves to the zone's near edge, so both modes land on the same hue. */
 const STATUS_HUE_GAP = 20;
-/** `side` is a hue between the Dark and Light status hues: which way an
- *  accent moves is decided against it, so both modes move it the same way.
- *  Yellow always moves toward amber, because the other way is olive. */
+/** `side` splits each zone: below it the accent leaves by the low edge.
+ *  Yellow always leaves toward amber, because the other way is olive. */
 const STATUS_HUES = [
   { token: "red-text", side: 24 },
   { token: "yellow-text", side: 180 },
@@ -96,11 +96,31 @@ const STATUS_HUES = [
 
 const hueDelta = (a: number, b: number) => ((a - b + 540) % 360) - 180;
 
-function clearOfStatus(hue: number, statusHues: { hue: number; side: number }[]): number {
-  for (const status of statusHues) {
-    if (Math.abs(hueDelta(hue, status.hue)) >= STATUS_HUE_GAP) continue;
-    const gap = hueDelta(hue, status.side) < 0 ? -STATUS_HUE_GAP : STATUS_HUE_GAP;
-    return (status.hue + gap + 360) % 360;
+interface StatusZone { lo: number; hi: number; side: number }
+let statusZones: StatusZone[] | null = null;
+
+function zonesFromShippedPalettes(): StatusZone[] {
+  const palettes = appPalettes();
+  return STATUS_HUES.flatMap(({ token, side }) => {
+    const hues = (["dark", "light"] as const).flatMap((mode) => {
+      const entry = palettes[mode].get(token);
+      return entry && "rgb" in entry ? [rgbToOklch(entry.rgb).h] : [];
+    });
+    if (hues.length === 0) return [];
+    const offsets = hues.map((h) => hueDelta(h, hues[0]));
+    return [{
+      lo: (hues[0] + Math.min(...offsets) - STATUS_HUE_GAP + 360) % 360,
+      hi: (hues[0] + Math.max(...offsets) + STATUS_HUE_GAP + 360) % 360,
+      side,
+    }];
+  });
+}
+
+function clearOfStatus(hue: number): number {
+  statusZones ??= zonesFromShippedPalettes();
+  for (const zone of statusZones) {
+    if (hueDelta(hue, zone.lo) <= 0 || hueDelta(zone.hi, hue) <= 0) continue;
+    return hueDelta(hue, zone.side) < 0 ? zone.lo : zone.hi;
   }
   return hue;
 }
@@ -176,7 +196,9 @@ function withLVivid(rgb: Rgb, l: number): Rgb {
   const lch = rgbToOklch(rgb);
   const room = gamutChroma(lch.l, lch.h);
   const share = room > 0 ? Math.min(1, lch.c / room) : 0;
-  return oklchToRgb({ l, c: share * gamutChroma(l, lch.h), h: lch.h });
+  // A yellow-green darkened is olive, so it takes the auto accent's way out.
+  const h = l < lch.l && share > 0.2 ? clearOfStatus(autoAccentHue(lch.h)) : lch.h;
+  return oklchToRgb({ l, c: share * gamutChroma(l, h), h });
 }
 
 /** Lean toward `hue` at `strength` × MAX_TINT_CHROMA. Light surfaces near
@@ -242,10 +264,6 @@ export function generateTheme(
   const accent = work.get(accentName);
   const explicit = input.accent === "auto" ? null : hexToRgb(input.accent);
   if (accent && (explicit || intensity > 0)) {
-    const statusHues = STATUS_HUES.flatMap(({ token, side }) => {
-      const entry = resolve(token);
-      return entry ? [{ hue: rgbToOklch(entry.rgb).h, side }] : [];
-    });
     const from = rgbToOklch(accent.rgb).h;
     const to = explicit ? rgbToOklch(explicit).h : autoAccentHue(input.base.hue);
     const shortest = hueDelta(to, from);
@@ -253,7 +271,7 @@ export function generateTheme(
     // Cleared on the hue the accent actually lands on, so a faint tint that
     // stops part way round never parks it on a status colour either.
     const landed = (from + eased + 360) % 360;
-    const cleared = clearOfStatus(landed, statusHues);
+    const cleared = clearOfStatus(landed);
     const turn = eased + hueDelta(cleared, landed);
     // A grey or black chosen accent has no meaningful hue: the family goes
     // as grey as the choice instead of turning to an arbitrary angle.

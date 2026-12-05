@@ -333,4 +333,15 @@ describe("generated colour theme requests", () => {
     );
     expect(() => store.setPrefs({ mode: "light" })).not.toThrow();
   });
+
+  it("tells the caller what it replaced, clamped or moved", async () => {
+    installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    expect((await store.setColorTheme("nope")).notes).toEqual(["theme: expected an object"]);
+    const clamped = await store.setColorTheme({ base: { hue: 10, intensity: 400 }, accent: "auto", contrast: 0.5 });
+    expect(clamped.notes).toEqual(["base.intensity: clamped to 0–100"]);
+    // check:ui ignore-next -- test input: a chosen accent equal to status red, not UI colour.
+    const moved = await store.setColorTheme({ base: { hue: 250, intensity: 0 }, accent: "#e5484d", contrast: 0.5 });
+    expect(moved.adjusted).toContain("accent");
+  });
 });
