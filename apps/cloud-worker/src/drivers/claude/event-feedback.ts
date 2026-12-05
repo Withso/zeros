@@ -1,7 +1,7 @@
 // Ported from apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
 import { createHash, randomUUID } from "node:crypto";
-import { claudeFeedbackDisposition } from "@zeros/protocol/provider-notice-policy";
+import { claudeFeedbackDisposition, CLAUDE_SESSION_WRITES_LOST_CODE } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 const MAX_TEXT = 8_000;
@@ -26,7 +26,7 @@ interface Feedback {
 }
 interface Options {
   onLog?: (message: string) => void;
-  emitQuiet: (id: string, message: string, parentToolId?: string) => void;
+  emitQuiet: (id: string, message: string, parentToolId?: string, code?: string) => void;
   emitNotice: (id: string, text: string, code: string) => void;
   emit: (
     id: string,
@@ -117,7 +117,8 @@ export class ClaudeEventFeedback {
       const toolId = identity(event.tool_use_id);
       const owner = toolId ? this.options.owner(toolId, identity(event.parent_tool_use_id)) : undefined;
       this.options.onLog?.(diagnostic);
-      this.options.emitQuiet(`claude-feedback-${uuid ?? randomUUID()}`, diagnostic, owner?.toolCallId);
+      this.options.emitQuiet(`claude-feedback-${uuid ?? randomUUID()}`, diagnostic, owner?.toolCallId,
+        kind === "session_writes_lost" ? CLAUDE_SESSION_WRITES_LOST_CODE : undefined);
       return true;
     }
     const notice = (

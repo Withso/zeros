@@ -567,8 +567,8 @@ export class ClaudeStreamTranslator {
   private readonly lifecycleFrames = new Set<string>();
   private readonly feedback = new ClaudeEventFeedback({
     onLog: (message) => this.onLog(message),
-    emitQuiet: (noticeId, message, parentToolId) => {
-      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId) });
+    emitQuiet: (noticeId, message, parentToolId, code) => {
+      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId, code) });
     },
     emitNotice: (noticeId, message, code) => {
       this.emit({ sessionId: this.sessionId, update: {

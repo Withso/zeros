@@ -61,6 +61,7 @@ import { watchCloudAgentsChanged } from "./cloud-agents-changed";
 import { invalidateCloudAgentRegistry } from "./workspace-agent-registry";
 import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
@@ -572,6 +573,7 @@ export function AgentSessionsProvider({
   const updateConfigRef = useRef<SessionsActions["updateConfig"] | null>(null);
   // One warning per exact session/task/timestamp; bounded against task-id churn.
   const warnedLongWakeupsRef = useRef(new Set<string>());
+  const writesLostToastsRef = useRef(new Set<string>());
   const flushLocalNotificationsRef = useRef<(chatId?: string) => void>(() => {});
 
   // Transcript content drains once per frame inside startTransition, so
@@ -936,6 +938,13 @@ export function AgentSessionsProvider({
         ];
       const sourceExecution =
         msg.notification.executionId ?? msg.notification.sessionId;
+      const writesLost = claudeSessionWritesLostToast(
+        msg.notification.update as { sessionUpdate?: string; code?: string; at?: number },
+        sourceExecution,
+        isCloudWorkspace((chatId ? state.sessions[chatId]?.cwd : undefined) ?? "") || Boolean(chatId && parseCloudScopedId(chatId)),
+        writesLostToastsRef.current,
+      );
+      if (writesLost) toast.error(writesLost.title, { description: writesLost.description });
       if (msg.notification.update.sessionUpdate === "session_config_options_update") {
         const slot = chatId ? state.sessions[chatId] : undefined;
         if (!msg.requestId && chatId && slot?.agentId === msg.agentId && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId)) {

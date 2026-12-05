@@ -528,7 +528,7 @@ describe("Claude SDK lifecycle and feedback events", () => {
     expect(text()).toEqual([]);
     expect(events.filter(isQuietProviderUpdate)).toEqual(expect.arrayContaining([
       expect.objectContaining({ message: "Claude mirror_error: private fixture" }),
-      expect.objectContaining({ message: "Claude session_writes_lost: EDQUOT lost transcript" }),
+      expect.objectContaining({ message: "Claude session_writes_lost: EDQUOT lost transcript", code: "claude-session-writes-lost" }),
     ]));
     expect(JSON.stringify(events)).not.toContain("private fixture path");
     expect(t.sawResult).toBe(false);

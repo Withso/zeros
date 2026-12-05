@@ -78,9 +78,13 @@ export function distinctProviderLog(write?: (message: string) => void): (message
 /** Footer receipt for a completed OpenCode custom slash command with no output. */
 export const openCodeCommandCompletedCode = "opencode-command-completed";
 
-export function quietProviderNotice(noticeId: string, message: string, parentToolId?: string): ErrorNoticeUpdate {
+/** Claude couldn't save its session to disk. A quiet notice whose live
+ * delivery the app raises as an error toast, never as a transcript row. */
+export const CLAUDE_SESSION_WRITES_LOST_CODE = "claude-session-writes-lost";
+
+export function quietProviderNotice(noticeId: string, message: string, parentToolId?: string, code?: string): ErrorNoticeUpdate {
   return { sessionUpdate: "error_notice", noticeId, severity: "warning", recoverable: true,
-    display: "quiet", message: redactLogSecrets(message), ...(parentToolId ? { parentToolId } : {}) };
+    display: "quiet", message: redactLogSecrets(message), ...(parentToolId ? { parentToolId } : {}), ...(code ? { code } : {}) };
 }
 
 export function isQuietProviderUpdate(update: { sessionUpdate: string; display?: unknown; provider?: unknown; reason?: unknown }): boolean {
