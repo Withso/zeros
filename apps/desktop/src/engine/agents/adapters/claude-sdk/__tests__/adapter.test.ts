@@ -997,6 +997,8 @@ function makeScriptedQuery(
     keepAliveAfterResult?: boolean;
     /** A transport may close cleanly without ever publishing a result. */
     closeWithoutResult?: boolean;
+    /** End the stream as the SDK does when the CLI exits nonzero. */
+    failAfterBatch?: Error;
     /** Make setPermissionMode(mode) THROW for matching modes (mirrors the real
      *  CLI rejecting model-gated modes: "auto mode unavailable for this model"). */
     rejectModes?: RegExp;
@@ -1084,6 +1086,7 @@ function makeScriptedQuery(
         await Promise.resolve();
         yield m;
       }
+      if (opts?.failAfterBatch) throw opts.failAfterBatch;
       if (stayOpen) await gate; // stay open until cancelled/disposed/restarted
     })();
     const q = gen as unknown as Record<string, unknown>;
@@ -2840,6 +2843,19 @@ describe("ClaudeSdkAdapter", () => {
     expect(typeof cliPath).toBe("string");
     expect(cliPath).not.toBe("");
     await adapter.dispose();
+  });
+
+  it.each([
+    { name: "the pinned runtime", cliBinary: undefined, delivery: "initialize" },
+    { name: "a configured executable of unknown version", cliBinary: process.execPath, delivery: "argv" },
+  ])("delivers MCP servers in the way $name supports", async ({ cliBinary, delivery }) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-mcp-delivery"), resultOk("sdk-mcp-delivery")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", ...(cliBinary ? { cliBinary } : {}) } as never);
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+      expect(captured[0]?.mcpServersDelivery).toBe(delivery);
+    } finally { await adapter.dispose(); }
   });
 
   it("honours a cliBinary override as pathToClaudeCodeExecutable", async () => {
@@ -4617,6 +4633,28 @@ describe("ClaudeSdkAdapter", () => {
       expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stopReason: "end_turn" }));
       expect(emitted.map((n) => n.update)).toContainEqual(expect.objectContaining({ sessionUpdate: "error_notice", severity: "error", code: "claude-background-transport-closed" }));
       expect(emitted.map((n) => n.update).filter((u) => u.sessionUpdate === "background_tasks_update").at(-1)).toMatchObject({ tasks: [], waiting: false, activity: null });
+    } finally { await adapter.dispose(); }
+  });
+
+  it.each([
+    { name: "an unchecked Auto mode action", denial: { auto_mode_unchecked: "no_verdict" }, closed: false },
+    { name: "a checked denial", denial: {}, closed: true },
+  ])("treats the process exit after a reply with $name accordingly", async ({ denial, closed }) => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-unchecked"), {
+      ...resultOk("sdk-unchecked"), is_error: true, result: "Build cleaned up.",
+      permission_denials: [{ tool_name: "Bash", tool_use_id: "rm", tool_input: { command: "rm -rf build" }, ...denial }],
+    }]], { failAfterBatch: new Error("Claude Code returned an error result: Build cleaned up.") });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const settled = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("clean")] as never }).catch((error: unknown) => error);
+      await flushMicrotasks();
+      if (closed) expect(settled).toBeInstanceOf(Error);
+      else expect(settled).toMatchObject({ stopReason: "end_turn" });
+      const updates = emitted.map((n) => n.update);
+      expect(updates.some((u) => u.sessionUpdate === "error_notice" && u.code === "claude-background-transport-closed")).toBe(closed);
+      expect(updates.filter((u) => u.sessionUpdate === "error_notice" && u.code === "claude-auto-unchecked")).toHaveLength(closed ? 0 : 1);
     } finally { await adapter.dispose(); }
   });
 
