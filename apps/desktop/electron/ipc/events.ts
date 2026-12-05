@@ -138,10 +138,7 @@ export function setMainWindow(win: BrowserWindow): void {
       // have mounted before we send.
       win.webContents.once("did-finish-load", () => {
         setTimeout(() => {
-          if (win.isDestroyed()) return;
-          for (const envelope of pending) {
-            win.webContents.send(IPC_EVENT_CHANNEL, envelope);
-          }
+          for (const envelope of pending) send(win, envelope);
         }, PRE_WINDOW_FLUSH_DELAY_MS);
       });
     }
@@ -191,6 +188,12 @@ export function emitEvent(name: string, payload: unknown): void {
     }
     return;
   }
-  const envelope: ZerosEventEnvelope = { name, payload };
-  mainWindow.webContents.send(IPC_EVENT_CHANNEL, envelope);
+  send(mainWindow, { name, payload });
+}
+
+/** Electron destroys a window's WebContents before the window reports itself destroyed, and `send` throws in between.
+ * A WebContents "destroyed" listener that emits runs exactly there, as does the uncaughtException relay. */
+function send(win: BrowserWindow, envelope: ZerosEventEnvelope): void {
+  if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+  win.webContents.send(IPC_EVENT_CHANNEL, envelope);
 }
