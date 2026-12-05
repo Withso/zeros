@@ -305,6 +305,14 @@ function shownTarget(target: ReviewTarget, pr: PR | null): ReviewTarget {
   return pr?.headSha ? { ...target, revision: { headSha: pr.headSha, ...(pr.baseSha ? { baseSha: pr.baseSha } : {}) } } : target;
 }
 
+/** The PR's head moved and the shown commit list does not contain it: those commits are another revision's, so they
+ * show as loading until this head's list arrives (a list that already has the new head stays). */
+function commitsPredateHead(snap: ReviewSnapshot, next: PR): boolean {
+  const previous = snap.pr?.headSha;
+  return !!next.headSha && !!previous && previous !== next.headSha && !!snap.commits &&
+    !snap.commits.some((commit) => commit.sha === next.headSha);
+}
+
 /** Defensive compatibility for an older engine that returned an empty PR
  * sentinel. Current read façades reject when transport is unavailable. */
 function livePr(pr: PR | null): PR | null {
@@ -358,7 +366,9 @@ async function refreshFull(
             const value = await load();
             if (authFailed) return;
             if (resource === "pr") {
-              publish({ ...(livePr(value as PR | null) ? { pr: value as PR } : {}), authed: true, error: null, loadedAt: Date.now() });
+              const next = livePr(value as PR | null) ? value as PR : null;
+              publish({ ...(next ? { pr: next } : {}), ...(next && commitsPredateHead(e.snap, next) ? { commits: null } : {}),
+                authed: true, error: null, loadedAt: Date.now() });
             } else {
               publish({ [resource]: value, resourceErrors: { ...e.snap.resourceErrors, [resource]: null } });
             }
