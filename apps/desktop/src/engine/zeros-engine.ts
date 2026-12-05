@@ -5390,6 +5390,7 @@ export class ZerosEngine {
                     turnId: activePrompt.turnId,
                     kind: failure?.kind ?? "protocol-error",
                   },
+                  ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
                 },
               };
               this.persistSessionUpdate(msg.sessionId, notification);

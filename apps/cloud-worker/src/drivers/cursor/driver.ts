@@ -28,6 +28,8 @@ interface Turn {
   id: string; runId?: string; model: string; effort?: string; fast: boolean; stopped: boolean; closing: boolean;
   mapper: CursorSdkTranslator; transcripts: CursorSubagentTranscriptReader;
   callbackUsage?: TurnUsage; streamedUsage?: TurnUsage;
+  /** Sum of completed model calls (SDK 1.4+); the usage a failed run leaves. */
+  modelCallUsage?: TurnUsage;
   controls: AbortController; poll?: ReturnType<typeof setInterval>;
   resolve(result: PromptResponse): void; reject(error: Error): void;
   done: Promise<void>; finish(): void;
@@ -232,6 +234,7 @@ export class CursorDriver implements Driver {
     } else if (!turn.stopped) {
       if (event.kind === "delta") {
         if (value.type === "turn-ended") turn.callbackUsage = sumCursorUsage(turn.callbackUsage, cursorTokenUsage(value.usage));
+        if (value.type === "model-call-completed") turn.modelCallUsage = sumCursorUsage(turn.modelCallUsage, cursorTokenUsage(value.usage));
         turn.mapper.feedDelta(value);
       } else if (event.kind === "step") turn.mapper.feedStep(value);
       else if (turn.mapper.acceptsMessage(value)) {
@@ -245,17 +248,19 @@ export class CursorDriver implements Driver {
   private async settle(turn: Turn, error?: unknown, result: Record<string, unknown> = {}, billed?: unknown): Promise<void> {
     if (this.active !== turn || turn.closing) return;
     turn.closing = true; clearInterval(turn.poll); turn.controls.abort();
+    let failedUsage: TurnUsage | undefined;
     try {
       await turn.mapper.flushSubagents({ readFinal: !turn.stopped, canReadFinal: () => !turn.stopped,
         ownsUpdates: () => this.active === turn && !this.disposed });
       await this.backgroundShells?.afterTurn();
       const status = typeof result.status === "string" ? result.status.toLowerCase() : undefined;
-      const tokens = cursorTokenUsage(result.usage) ?? turn.streamedUsage ?? turn.callbackUsage;
+      const tokens = cursorTokenUsage(result.usage) ?? turn.streamedUsage ?? turn.callbackUsage ?? turn.modelCallUsage;
       const snapshot = record(billed);
       const billing = cursorRunUsage(Array.isArray(snapshot.runs)
         ? { runs: snapshot.runs.filter(row => !!row && typeof row === "object") } as CursorAgentUsage : undefined, turn.runId);
       const usage: TurnUsage | undefined = billing || tokens ? { ...billing, ...tokens, accountingVersion: 1, costKind: "reported" } : undefined;
       const effectiveModel = typeof record(result.model).id === "string" ? record(result.model).id as string : turn.model;
+      failedUsage = usage;
       if (turn.stopped || status === "cancelled" || turn.mapper.stopReason === "cancelled") {
         turn.resolve({ stopReason: "cancelled", effectiveModel, ...(usage ? { usage } : {}) }); return;
       }
@@ -267,7 +272,11 @@ export class CursorDriver implements Driver {
         throw new Error("Cursor disconnected before confirming that the turn finished.");
       turn.mapper.recoverFinalAnswer(result.result);
       turn.resolve({ stopReason: turn.mapper.stopReason, effectiveModel, ...(usage ? { usage } : {}) });
-    } catch (failure) { turn.reject(this.error(failure)); }
+    } catch (failure) {
+      // A failed turn keeps the tokens its completed model calls used.
+      const error = this.error(failure);
+      turn.reject(failedUsage ? Object.assign(error, { usage: failedUsage }) : error);
+    }
     finally {
       turn.transcripts.dispose(); if (this.active === turn) this.active = undefined; turn.finish();
     }

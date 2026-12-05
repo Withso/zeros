@@ -611,3 +611,12 @@ describe("applyUpdate — engine-recorded user rows (Zeros Local CLI)", () => {
     expect(applyUpdate([], recorded({ id: "a", kind: "text", role: "agent", text: "x", createdAt: 1 }))).toEqual([]);
   });
 });
+
+it("keeps a terminal notice's provider reset time and drops an invalid one", () => {
+  const notice = (retryAt: unknown) => applyUpdate([], { sessionId: "s", update: {
+    sessionUpdate: "error_notice", noticeId: "limit", severity: "error", recoverable: false, message: "Cursor rate limit",
+    turnFailure: { turnId: "t", kind: "rate-limited" }, retryAt,
+  } as SessionNotification["update"] })[0] as Extract<AgentMessage, { kind: "error_notice" }>;
+  expect(notice(1_900_000_000_000).retryAt).toBe(1_900_000_000_000);
+  for (const bad of [-1, 1.5, "1900000000000", Number.MAX_VALUE]) expect(notice(bad)).not.toHaveProperty("retryAt");
+});

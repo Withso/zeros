@@ -36,7 +36,7 @@ export class Agent {
       result?: Record<string, unknown>; billed?: unknown;
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
-      backgroundShell?: boolean; ambientPid?: number;
+      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream";
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -61,6 +61,9 @@ export class Agent {
     if (fixture.sendDelay) await delay(fixture.sendDelay);
     if (fixture.sendHang) await new Promise(() => {});
     if (fixture.authError) throw new Error(`401 invalid api key: ${process.env.CURSOR_API_KEY}`);
+    const rateLimited = () => Object.assign(new Error("Too many requests"), { name: "RateLimitError", status: 429,
+      code: "resource_exhausted", isRetryable: true, retryAfterMs: 42_000, rateLimit: { limit: 50, remaining: 0, reset: 1_900_000_000 } });
+    if (fixture.rateLimited === "send") throw rateLimited();
     let release!: () => void, stopped = false;
     const done = new Promise<void>(resolve => { release = resolve; });
     return { id,
@@ -70,6 +73,7 @@ export class Agent {
           if (stopped) break;
           if (frame.kind === "message") yield frame.value; else await callbacks(frame);
         }
+        if (fixture.rateLimited === "stream") throw rateLimited();
         if (fixture.hang) { yield { type: "assistant", message: { content: [{ type: "text", text: "Ready" }] } }; await done; }
       },
       wait: async () => {

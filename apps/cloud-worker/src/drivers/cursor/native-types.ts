@@ -34,4 +34,10 @@ export interface OpenParams { cwd: string; nativeSessionId?: string; model: stri
 export interface PromptParams { turnId: string; content: SDKUserMessage; model: string; effort?: string; fast?: boolean; modeId?: "agent" | "plan" }
 export type HostEvent = { t: "event"; turnId: string; kind: "started" | "delta" | "step" | "message" | "result" | "error"; value: unknown };
 export type HostRequest = { id: number; method: string; params: unknown };
-export type HostResponse = { t: "reply"; id: number; value?: unknown; error?: string };
+export type HostResponse = { t: "reply"; id: number; value?: unknown; error?: string; errorDetail?: HostErrorDetail };
+/** Typed SDK error fields that classify a failure. Never credentials. */
+export interface HostErrorDetail {
+  name?: string; status?: number; code?: string; isRetryable?: boolean; retryAfterMs?: number;
+  rateLimit?: { limit?: number; remaining?: number; reset?: number };
+  servers?: Array<{ name: string; reason?: string; message?: string }>;
+}

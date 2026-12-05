@@ -155,3 +155,20 @@ it("uses cumulative wait usage and only an exact run's billed cost", async () =>
   const second = await f.driver.prompt(prompt({ frames, result, billed: { runs: [{ runId: "different-billing-uuid", usage: result.usage, cost: { chargedCents: 5 } }] } }));
   expect(second.usage?.totalCostUsd).toBeUndefined(); expect(second.usage?.inputTokens).toBe(33);
 });
+
+it.each(["send", "stream"] as const)("keeps Cursor's rate-limit reset when the native %s fails", async when => {
+  const f = await setup(), before = Date.now();
+  const failure = await f.driver.prompt(prompt({ rateLimited: when })).catch((error: Error) => error) as Error & { cloud?: { reason: string; retryAt?: number } };
+  expect(failure.cloud).toMatchObject({ reason: "rate-limited" });
+  expect(failure.cloud!.retryAt).toBeGreaterThanOrEqual(before + 42_000);
+  expect(failure.cloud!.retryAt).toBeLessThan(Date.now() + 43_000);
+});
+
+it("keeps the tokens a failed run's completed model calls used", async () => {
+  const f = await setup();
+  const failure = await f.driver.prompt(prompt({ frames: [
+    { kind: "delta", value: { type: "model-call-completed", modelCallId: "m1", usage: { inputTokens: 40, outputTokens: 2 } } },
+    { kind: "delta", value: { type: "model-call-completed", modelCallId: "m2", usage: { inputTokens: 60, outputTokens: 3 } } },
+  ], result: { status: "error", error: { message: "The provider is unavailable." } } })).catch((error: Error) => error) as Error & { usage?: unknown };
+  expect(failure.usage).toMatchObject({ inputTokens: 100, outputTokens: 5 });
+});

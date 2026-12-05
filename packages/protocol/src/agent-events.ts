@@ -801,6 +801,9 @@ export interface ErrorNoticeUpdate {
   /** Engine-confirmed terminal failure. Optional for older transcripts and
    * provider retry notices; turn identity prevents late errors crossing turns. */
   turnFailure?: { turnId: string; kind: string };
+  /** Epoch ms when the provider's rate limit resets. The renderer shows it in
+   *  local time and holds Retry until then. */
+  retryAt?: number;
   /** Classified provider failure, including autonomous work with no prompt
    * receipt. Does not establish turn ownership or automatic recoverability. */
   failureKind?: string;

@@ -25,6 +25,10 @@ function retryAt(value: unknown, now = Date.now()): number | undefined {
     seen.add(input);
     const record = object(input);
     if (!record) return;
+    // Cursor SDK 1.5 RateLimitError: Retry-After as ms, then the window reset.
+    if (Number.isSafeInteger(record.retryAfterMs) && (record.retryAfterMs as number) >= 0) return now + (record.retryAfterMs as number);
+    const reset = object(record.rateLimit)?.reset;
+    if (Number.isSafeInteger(reset) && (reset as number) * 1000 >= now) return (reset as number) * 1000;
     const headers = record.headers;
     const raw = headers instanceof Headers ? headers.get("retry-after")
       : object(headers)?.["retry-after"] ?? object(headers)?.["Retry-After"];

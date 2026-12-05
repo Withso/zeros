@@ -346,3 +346,28 @@ describe("Claude startup reason recovery", () => {
     expect(failure.message).not.toBe("error_during_execution");
   });
 });
+
+describe("Cursor SDK 1.5 rate-limit detail", () => {
+  it("names the quota and the reset the provider reported", () => {
+    const before = Date.now();
+    const native = normalizeProviderError("cursor", {
+      name: "RateLimitError", message: "Too many requests", status: 429, code: "resource_exhausted",
+      isRetryable: true, retryAfterMs: 42_000, rateLimit: { limit: 50, remaining: 0, reset: 1_900_000_000 },
+    });
+    expect(native).toMatchObject({ category: "rate-limited", retryAfterMs: 42_000, rateLimit: { limit: 50, remaining: 0, reset: 1_900_000_000 } });
+    const { failure } = providerErrorFailure("cursor", native, "prompt");
+    expect(failure.kind).toBe("rate-limited");
+    expect(failure.message).toBe("Cursor rate limit: Cursor is rate-limiting requests. 0 of 50 requests left in this window. Retry is available when it resets.");
+    expect(failure.retryAt).toBeGreaterThanOrEqual(before + 42_000);
+    expect(failure.retryAt).toBeLessThan(Date.now() + 43_000);
+  });
+
+  it("uses the window reset when the provider sent no Retry-After, and ignores a past one", () => {
+    const future = Math.floor(Date.now() / 1000) + 600;
+    const withReset = providerErrorFailure("cursor", normalizeProviderError("cursor", { status: 429, message: "Too many requests", rateLimit: { reset: future } }), "prompt");
+    expect(withReset.failure.retryAt).toBe(future * 1000);
+    const past = providerErrorFailure("cursor", normalizeProviderError("cursor", { status: 429, message: "Too many requests", rateLimit: { reset: 1 } }), "prompt");
+    expect(past.failure.retryAt).toBeUndefined();
+    expect(past.failure.message).toContain("Wait for the provider reset, then try again.");
+  });
+});

@@ -20,7 +20,14 @@ export interface TurnFailure {
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
+  /** Epoch ms when the provider's rate limit resets; Retry waits for it. */
+  retryAt?: number;
+  /** Cursor account and policy limits read as information, not alarms. */
+  tone?: "neutral";
 }
+
+/** Cursor notice codes whose card is the neutral (grey) notice. */
+const NEUTRAL_CURSOR_CODES = new Set(["mcp_servers_blocked"]);
 
 function failureLine(message: string): string {
   return sanitizeProviderDisplayText(message).replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");
@@ -179,6 +186,9 @@ export function turnFailureForCard(input: {
   const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
+  const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
+    .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
+  const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
     invalidKey ? "The provider rejected your API key" : undefined;
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
@@ -193,6 +203,8 @@ export function turnFailureForCard(input: {
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
+    ...(retryAt ? { retryAt } : {}),
+    ...(neutral ? { tone: "neutral" as const } : {}),
   };
 }
 

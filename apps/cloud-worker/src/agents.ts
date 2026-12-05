@@ -1274,7 +1274,7 @@ export class Agents {
           await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
           await this.turnState(route, entry, "running");
         }
-        let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined;
+        let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined, failedUsage: PromptResponse["usage"];
         // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
@@ -1435,6 +1435,9 @@ export class Agents {
           }
         } catch (error) {
           failure = providerFailure(route.agentId, error, "prompt");
+          // A driver may attach the usage of model calls a failed turn completed.
+          const usage = error && typeof error === "object" ? (error as { usage?: unknown }).usage : undefined;
+          if (usage && typeof usage === "object" && !Array.isArray(usage)) failedUsage = usage as PromptResponse["usage"];
           const raw = error instanceof Error && "rawMessage" in error ? error.rawMessage : undefined;
           // Only provider drivers can identify which detail came from a native failure.
           if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
@@ -1475,7 +1478,7 @@ export class Agents {
             status: receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed",
             stopReason: receipt.response?.stopReason ?? null,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
-            ...(receipt.response?.usage ? { usage: receipt.response.usage } : {}),
+            ...(receipt.response?.usage ? { usage: receipt.response.usage } : failedUsage ? { usage: failedUsage } : {}),
           }, route.backgroundPaths, route.observeBackgroundChanges && !this.hasOtherWorkspaceWriter(route));
           await this.publishRecordedTurn(route, recordedPrompt);
           if (notice && receipt.state === "failed") await this.update(route, notice);

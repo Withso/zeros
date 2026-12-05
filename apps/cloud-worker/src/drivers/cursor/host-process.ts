@@ -90,7 +90,14 @@ export class CursorProcess {
       if (frame.t === "reply" && Number.isSafeInteger(frame.id)) {
         const pending = this.take(frame.id as number);
         if (!pending) return;
-        if (typeof frame.error === "string") pending.reject(new Error(this.options.redact(frame.error)));
+        if (typeof frame.error === "string") {
+          const detail = frame.errorDetail && typeof frame.errorDetail === "object" && !Array.isArray(frame.errorDetail)
+            ? frame.errorDetail as Record<string, unknown> : {};
+          // Only classification fields; the message stays the redacted one.
+          const fields = Object.fromEntries(["name", "status", "code", "isRetryable", "retryAfterMs", "rateLimit", "servers"]
+            .filter(key => detail[key] !== undefined).map(key => [key, detail[key]]));
+          pending.reject(Object.assign(new Error(this.options.redact(frame.error)), fields));
+        }
         else pending.resolve(frame.value);
       } else if (frame.t === "event" && typeof frame.turnId === "string" && kinds.has(frame.kind as string)) {
         this.options.onEvent(frame as unknown as HostEvent);

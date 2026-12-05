@@ -1,5 +1,5 @@
 import { cursorSdkMode, cursorAutoReview } from "@zeros/protocol/agent-events";
-import type { HostEvent, NativeAgent, NativeRun, NativeSDK, OpenParams, PromptParams } from "./native-types";
+import type { HostErrorDetail, HostEvent, NativeAgent, NativeRun, NativeSDK, OpenParams, PromptParams } from "./native-types";
 import { CURSOR_VERSION } from "./native-types";
 import { CursorModelCatalog, type CursorModelRecord } from "./model-selection";
 
@@ -11,6 +11,26 @@ function isQuestion(value: unknown, depth = 0): boolean {
     (depth < 4 && [row.toolCall, row.taskUpdate, row.message].some(child => child && isQuestion(child, depth + 1)));
 }
 const interactiveError = () => new Error("Cursor requested interactive input, which is unavailable in cloud workspaces.");
+const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
+
+/** The SDK's typed error fields (rate limit, blocked MCP servers), bounded. */
+export function hostErrorDetail(error: unknown): HostErrorDetail | undefined {
+  const row = record(error), detail: HostErrorDetail = {};
+  if (typeof row.name === "string" && row.name) detail.name = row.name.slice(0, 100);
+  if (typeof row.status === "number") detail.status = row.status;
+  if (typeof row.code === "string" && row.code) detail.code = row.code.slice(0, 100);
+  if (typeof row.isRetryable === "boolean") detail.isRetryable = row.isRetryable;
+  if (count(row.retryAfterMs) !== undefined) detail.retryAfterMs = count(row.retryAfterMs);
+  const window = record(row.rateLimit), rateLimit = Object.fromEntries(["limit", "remaining", "reset"]
+    .filter(key => count(window[key]) !== undefined).map(key => [key, count(window[key])!]));
+  if (Object.keys(rateLimit).length) detail.rateLimit = rateLimit;
+  if (detail.name === "InlineMcpServersBlockedError" && Array.isArray(row.servers))
+    detail.servers = row.servers.slice(0, 64).map(record).filter(server => typeof server.name === "string").map(server => ({
+      name: String(server.name).slice(0, 200),
+      ...(typeof server.reason === "string" ? { reason: server.reason.slice(0, 200) } : {}),
+      ...(typeof server.message === "string" ? { message: server.message.slice(0, 1000) } : {}) }));
+  return Object.keys(detail).length ? detail : undefined;
+}
 
 /** Runs only in a child whose environment contains this agent's login. SDK
  * callbacks and stream mirrors share one execution id, including during send. */
@@ -121,7 +141,7 @@ export class CursorHost {
       void this.cancel(turn).catch(() => {});
       terminal = turn.cancelled
         ? { t: "event", turnId: turn.id, kind: "result", value: { result: { id: turn.run!.id, status: "cancelled" } } }
-        : { t: "event", turnId: turn.id, kind: "error", value: error instanceof Error ? error.message : "Cursor stream failed." };
+        : { t: "event", turnId: turn.id, kind: "error", value: failureValue(error) };
     } finally { turn.accepting = false; turn.finish(); }
     if (this.turn !== turn || this.disposed) return;
     this.turn = undefined;
@@ -140,4 +160,11 @@ export class CursorHost {
     try { return await Promise.race([this.billing, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 1000); })]); }
     finally { clearTimeout(timer); }
   }
+}
+
+/** A plain message unless the SDK's error carries classification detail. */
+function failureValue(error: unknown): unknown {
+  const message = error instanceof Error ? error.message : "Cursor stream failed.";
+  const detail = hostErrorDetail(error);
+  return detail ? { message, ...detail } : message;
 }
