@@ -400,7 +400,7 @@ it("keeps an agent branch with work after the stored branch was deleted, once th
   const { checkout, git, workspace } = await fixture();
   await git(checkout, "switch", "-c", "agent/renamed");
   await writeFile(join(checkout, "file.txt"), "uncommitted agent edit\n");
-  const result = await prepareCheckout(workspace, {}, undefined, { owned: true });
+  const result = await prepareCheckout(workspace, {}, undefined, { owned: true, resumed: true });
   cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
   expect(result).toMatchObject({ createdBranch: false, keptBranch: true });
   expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe("agent/renamed");
@@ -416,6 +416,19 @@ it("still creates the workspace branch over a dirty build checkout on a first bo
   expect(result).toMatchObject({ createdBranch: true });
   expect(result).not.toHaveProperty("keptBranch");
   expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
+});
+
+it.each([false, true])("moves a dirty build checkout that holds another workspace's state onto a new branch (stored branch exists: %s)", async exists => {
+  const { checkout, git, workspace } = await fixture();
+  if (exists) { await git(checkout, "switch", "-c", workspace.branch); await git(checkout, "switch", "-c", "build/default"); }
+  else await git(checkout, "switch", "-c", "build/default");
+  await writeFile(join(checkout, "file.txt"), "build edit\n");
+  // The worker state path is shared by every workspace: a disk with state that is not this workspace's is not a resume.
+  const result = await prepareCheckout(workspace, {}, undefined, { owned: true, resumed: false });
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(result).not.toHaveProperty("keptBranch");
+  expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
+  expect(await readFile(join(checkout, "file.txt"), "utf8")).toBe("build edit\n");
 });
 
 it("names the failing Git step and a closed reason, never Git's output, when a checkout step fails", async () => {

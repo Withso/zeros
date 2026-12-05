@@ -56,6 +56,13 @@ export async function hasWorkspaceState(directory: string): Promise<boolean> {
   catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
 }
 
+/** Whether this disk's saved state is this workspace's own (a resume, restore or checkpoint retry of it). The worker
+ * state path is the same for every workspace, so a disk a build, fork or other workspace left reads false here. */
+export async function workspaceStateNames(directory: string, workspaceId: string): Promise<boolean> {
+  try { return (JSON.parse(await readFile(join(directory, "workspace.json"), "utf8")) as { workspaceId?: unknown })?.workspaceId === workspaceId; }
+  catch { return false; }
+}
+
 /** Native wire contract from engine/workspace/service.ts and git/types.ts,
  * snapshot be2801b9. One primary row; the renderer owns cloud key translation. */
 export class WorkspaceService {

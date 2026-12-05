@@ -202,10 +202,11 @@ export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"],
   return true;
 }
 
-/** `owned`: this workspace's worker has run on this disk before (its saved state is here). Absent, a checkout is
- * treated as the workspace's own: only a first boot may move an existing continued branch. */
+/** `owned`: this disk may hold saved worker state (absent: treated as owned); only a first boot may move an existing
+ * continued branch. `resumed`: that state names this workspace, the only case where HEAD's branch is kept over a
+ * missing stored branch, and `false` never keeps it. */
 export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv = {}, timing?: StartupTimingObserver,
-  options: { owned?: boolean } = {}): Promise<CheckoutResult> {
+  options: { owned?: boolean; resumed?: boolean } = {}): Promise<CheckoutResult> {
   const run = checkoutGit(workspace.checkoutPath, gitEnvironment), { branch, baseBranch, baseCommit, sourceExisting } = workspace;
   // Every Git command below runs in the checkout; without it each fails, which read as an invalid branch name.
   if (!await stat(workspace.checkoutPath).then(found => found.isDirectory(), () => false))
@@ -249,7 +250,7 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
         return { createdBranch: true, unborn: true };
       }
     }
-    if (current.startsWith("refs/heads/") && current !== branchRef && !unborn && options.owned !== false && (exists || options.owned === true)
+    if (current.startsWith("refs/heads/") && current !== branchRef && !unborn && options.owned !== false && options.resumed !== false && (exists || options.resumed === true)
       && await holdsWork(run, exists ? branchRef : `refs/remotes/origin/${sourceExisting ? branch : baseBranch}`))
       return { createdBranch: false, keptBranch: true, refresh: new BackgroundRefresh(false, run, branch, sourceExisting ? branch : baseBranch, undefined, timing) };
     let pinned = false, startCommit: string | undefined;
@@ -280,8 +281,8 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
 }
 
 /** HEAD carries work a switch would hide or refuse over: changed tracked files, or commits `against` lacks. Only a
- * disk this workspace may own reaches here; a build's checkout (owned: false, or no stored branch yet) is still
- * moved, so an install step's edit never keeps a new workspace on the default branch. */
+ * disk holding this workspace's own state reaches here; a build's or another workspace's checkout is still moved, so
+ * an install step's edit never keeps a new workspace on the default branch. */
 async function holdsWork(run: Git, against: string): Promise<boolean> {
   if ((await run(["status", "--porcelain", "--untracked-files=no"])).trim()) return true;
   return !await run(["merge-base", "--is-ancestor", "HEAD", against]).then(() => true, () => false);
