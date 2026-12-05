@@ -160,6 +160,14 @@ describe("theme generator", () => {
     expect(resolveRgb(themed("dark", vars), "accent")).toEqual(quantize(hexToRgb("#12a594")!));
   });
 
+  it("keeps a darkened chosen accent vivid instead of turning it brown", () => {
+    // check:ui ignore-next -- test input: a light chosen accent, not UI colour.
+    const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#ffc53d", contrast: 0.5 }, "light");
+    const accent = rgbToOklch(resolveRgb(themed("light", vars), "accent") as Rgb);
+    const gamutMax = rgbToOklch(oklchToRgb({ l: accent.l, c: 0.4, h: accent.h })).c;
+    expect(accent.c / gamutMax).toBeGreaterThan(0.9);
+  });
+
   it("keeps every accent a visible step away from the red, yellow and green status hues", () => {
     const hueGap = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
     const failures: string[] = [];
