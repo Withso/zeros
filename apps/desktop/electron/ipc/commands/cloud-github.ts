@@ -1,7 +1,7 @@
 import { hostedDevGithubReferencesEnabled } from "../../github-auth-runtime";
 import { restoreDevGithubBinding } from "../../github-app-flow";
 import { requestCloudGithub } from "../../cloud-github-client";
-import { CloudPrReadError, createCloudPrReader } from "../../cloud-pr-reader";
+import { CloudPrReadError, createCloudPrReader, type CloudPrPart } from "../../cloud-pr-reader";
 import { NativeCommandError } from "@zeros/protocol/native-error";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../github-app-flow";
@@ -45,21 +45,24 @@ function cloudPrReader() {
   onGithubAppCredentialChanged(() => reader.credentialChanged());
   return (prReader = reader);
 }
-function readOnMac<T>(read: (reader: ReturnType<typeof createCloudPrReader>) => Promise<T>): Promise<T> {
+// A read this Mac declines is answered as a reply, because Electron logs every rejected invoke as an error and the
+// renderer reads it through Zeros as expected.
+function readOnMac<T, D>(read: (reader: ReturnType<typeof createCloudPrReader>) => Promise<T>, declined: D): Promise<T | D> {
   if (!cloudWorkspaceDesktopCapabilityEnabled())
     throw new Error("Cloud pull requests are unavailable in this build.");
   // Hosted Dev references read through Zeros.
-  if (hostedDevGithubReferencesEnabled())
-    return Promise.reject(new NativeCommandError("This pull request is read through Zeros.", "MAC_READ_UNAVAILABLE"));
+  if (hostedDevGithubReferencesEnabled()) return Promise.resolve(declined);
   // Only fixed codes and copy cross to the renderer (NativeCommandError carries the code over IPC).
   return read(cloudPrReader()).catch((error: unknown) => {
+    if (error instanceof CloudPrReadError && error.code === "MAC_READ_UNAVAILABLE") return declined;
     if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
     throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
   });
 }
-export const cloudPrStatus: CommandHandler = (args) => readOnMac(reader => reader.read(args));
+export const cloudPrStatus: CommandHandler = (args) =>
+  readOnMac(reader => reader.read(args), { declined: ["status", "commits", "timeline", "inline"] satisfies CloudPrPart[] });
 /** The PR for a cloud workspace repository's branch, found on this Mac as the control plane's lookup would. */
-export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args));
+export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args), { declined: true } as const);
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

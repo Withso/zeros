@@ -173,10 +173,11 @@ export function discoverCloudPr(workspaceId: string, why?: (reason: "declined_re
   const current = () => lifetimeOf(workspaceId, 0)?.key === lifetime.key;
   const pending = discoveries.get(key);
   if (pending) return pending;
-  const read = nativeInvoke<CloudPrFound | null>("cloud_pr_discover", { ...body, hint: lifetime.markers }).then(found => {
+  const read = nativeInvoke<CloudPrFound | { declined: true } | null>("cloud_pr_discover", { ...body, hint: lifetime.markers }).then(found => {
     if (!current()) throw changed();
+    if (found && "declined" in found) throw declinedReply();
     return found ?? null;
-  }, (error: unknown) => {
+  }).catch((error: unknown) => {
     // A refusal under an earlier lifetime neither starts a control-plane read now nor is remembered.
     if (!current()) throw changed();
     if (declinedByMain(error)) {

@@ -71,6 +71,12 @@ describe("cloud PR status read on this Mac", () => {
     await expect(readCloudPrDirect(id, "pr", 7)).resolves.toEqual(pr);
   });
 
+  it("falls back when main answers a decline as a reply rather than an IPC error", async () => {
+    f.invoke.mockResolvedValueOnce({ declined: ["status", "commits", "timeline", "inline"] });
+    await expect(readCloudPr(id, "pr", 7, () => Promise.resolve("server"))).resolves.toBe("server");
+    expect(readCloudPrDirect(id, "pr", 7)).toBeNull();
+  });
+
   it("does not deliver a reply, or a refusal, made under an earlier account or pin", async () => {
     let release!: (value: unknown) => void, fail!: (error: unknown) => void;
     f.invoke.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
@@ -225,6 +231,12 @@ describe("finding a workspace repository's PR on this Mac", () => {
     expect(f.invoke).toHaveBeenCalledExactlyOnceWith("cloud_pr_discover", { ...target, expected: { repositoryId: "4242", branch: "feature" },
       hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
     expect(CloudPrDiscoverRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+  });
+
+  it("treats a decline main answers as a reply as a decline, not as no pull request", async () => {
+    f.invoke.mockResolvedValueOnce({ declined: true });
+    await expect(discoverCloudPr(id)).rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE" });
+    expect(discoverCloudPr(id)).toBeNull();
   });
 
   it("after main declines, leaves the lookup to the control plane for a while, under that lifetime only", async () => {
