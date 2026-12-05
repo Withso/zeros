@@ -322,6 +322,16 @@ describe("Claude startup reason recovery", () => {
     ["worktree_unverified", "protocol-error", /worktree/i],
     ["cli_version_too_old", "protocol-error", /update/i],
     ["bypass_root", "protocol-error", /root/i],
+    ["sandbox_required_unavailable", "protocol-error", /sandbox/i],
+    ["initialize_not_first", "protocol-error", /wrapper/i],
+    ["config_file_invalid", "protocol-error", /configuration file/i],
+    ["managed_settings_not_delivered", "protocol-error", /managed settings/i],
+    ["initialize_fields_not_delivered", "protocol-error", /settings/i],
+    ["sideload_flags_disabled", "protocol-error", /administrator/i],
+    ["resume_target_not_found", "protocol-error", /new chat/i],
+    ["consumer_terms_review_in_terminal", "protocol-error", /Terminal.*Consumer Terms/i],
+    ["consumer_terms_accept_on_web", "protocol-error", /claude\.ai/i],
+    ["org_signin_ended", "auth-required", /sign in again/i],
   ] as const)("uses %s before incidental sign-in or transport advice", (code, category, advice) => {
     for (const value of [{ code }, { startup_failure_reason: code }]) {
       const error = normalizeProviderError("claude", { ...value, message: "Native explanation: please sign in or check the network error.", cause: { code: "invalid_token" } });

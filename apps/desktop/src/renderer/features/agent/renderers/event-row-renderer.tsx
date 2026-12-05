@@ -3,6 +3,7 @@ import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-
 import { localCommandCall, localCommandReason, workspaceToolMeta } from "./workspace-tool-presentation";
 import { useLocalCommandApprovals } from "../../../platform/local-commands";
 import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
 import { CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
@@ -160,6 +161,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
     if (message.kind === "error_notice" && !isTransientConnectionNotice(message)) {
       const usage = message.code?.startsWith("claude-rate-limit:");
       const chromeSetup = message.code === "claude-chrome-setup";
+      const uncheckedAuto = message.code === CLAUDE_AUTO_UNCHECKED_CODE;
       const mcp = CloudMcpFailureSchema.safeParse(message.cloud);
       // A provider can pause a recoverable turn for an explicit review.
       // Keep that gate and terminal root failures prominent; optional setup,
@@ -174,6 +176,11 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
           <AgentNoticeText message={message.code === "model_safety_buffering" ? "Verifying response…" : message.message} />
           {chromeSetup && ctx.openBrowserSettings ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1" onClick={ctx.openBrowserSettings}>
             <Settings className="size-3.5" aria-hidden="true" /> Open Settings
+          </Button> : null}
+          {uncheckedAuto && ctx.setMode && !ctx.transcriptReadOnly ? <Button type="button" variant="ghost"
+            className="text-accent-text mt-1 h-auto bg-transparent p-0 hover:bg-transparent hover:underline"
+            onClick={() => ctx.setMode?.("default")}>
+            Switch to Manual
           </Button> : null}
           {mcp.success && ctx.openMcpConnection && !ctx.transcriptReadOnly ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1"
             onClick={() => ctx.openMcpConnection?.(mcp.data)}>

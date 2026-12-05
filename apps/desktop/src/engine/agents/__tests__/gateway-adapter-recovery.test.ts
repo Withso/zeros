@@ -32,6 +32,9 @@ describe("AgentGateway session/adapter recovery classification", () => {
   it.each([
     ["org_config_required_unavailable", false],
     ["org_config_refused", true],
+    ["org_signin_ended", true],
+    ["consumer_terms_review_in_terminal", false],
+    ["consumer_terms_accept_on_web", false],
     [undefined, true],
     ["future_startup_reason", true],
   ] as const)("invalidates local sign-in only for an auth failure from the real translator (%s)", async (code, authFailed) => {

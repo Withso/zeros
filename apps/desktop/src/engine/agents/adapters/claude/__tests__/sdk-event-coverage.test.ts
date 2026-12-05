@@ -71,6 +71,7 @@ const coverage = {
   "system/permission_denied": ["handled", "SDKPermissionDeniedMessage"],
   prompt_suggestion: ["unsupported", "SDKPromptSuggestionMessage"],
   "system/mirror_error": ["handled", "SDKMirrorErrorMessage"],
+  "system/session_writes_lost": ["handled", "SDKSessionWritesLostMessage"],
   "system/informational": ["handled", "SDKInformationalMessage"],
   conversation_reset: ["handled", "SDKConversationResetMessage"],
 } as const satisfies Record<
@@ -90,6 +91,7 @@ const hookCoverage = {
   SessionStart: "sdk-owned",
   SessionEnd: "sdk-owned",
   StopFailure: "sdk-owned",
+  Interrupt: "sdk-owned",
   SubagentStart: "sdk-owned",
   SubagentStop: "sdk-owned",
   PreCompact: "sdk-owned",
@@ -112,6 +114,7 @@ const hookCoverage = {
   FileChanged: "sdk-owned",
   DirectoryAdded: "sdk-owned",
   MessageDisplay: "sdk-owned",
+  PreSkillShellCommand: "sdk-owned",
 } as const satisfies Record<HookEvent, "local" | "local and cloud" | "sdk-owned">;
 
 describe("installed Claude SDK event inventory", () => {

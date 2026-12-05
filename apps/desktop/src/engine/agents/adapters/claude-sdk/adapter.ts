@@ -2483,6 +2483,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // belongs to the NEW query. Bail without settling it (the `finally` is
       // likewise guarded, so it won't null the new query either).
       if (state.query !== q) return;
+      // The CLI exits nonzero after a result whose only error is an action Auto
+      // mode could not check. That reply already settled; the exit is not news.
+      if (!state.turn && state.translator.lastResultUncheckedOnly && !state.translator.pendingUserActionFailure) return;
       const nativeError = normalizeClaudeError(state.translator.pendingUserActionFailure ?? err, state.env);
       streamError = nativeError.message;
       const failure = err instanceof AgentFailureError ? err : providerErrorFailure(
@@ -4660,6 +4663,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         "thinking-display": "summarized",
       },
       ...(mcpServers ? { mcpServers } : {}),
+      // Stdin keeps server env and headers off the command line but needs
+      // Claude Code 2.1.326+. Only the pinned runtime's version is known.
+      mcpServersDelivery: isPinnedClaudeRuntime(cli.source) ? "initialize" : "argv",
       abortController: state.abort,
       stderr: (data: string) => {
         const line = data.trimEnd();

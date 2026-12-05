@@ -263,6 +263,7 @@ const FEEDBACK_EVENTS = new Set([
   "rate_limit_event",
   "system/files_persisted",
   "system/mirror_error",
+  "system/session_writes_lost",
   "system/elicitation_complete",
   "tool_use_summary",
 ]);
@@ -280,6 +281,10 @@ function feedbackDiagnostic(kind: unknown, event: Event): string {
       break;
     case "auth_status":
       detail = event.isAuthenticating === true ? "in progress" : "finished";
+      break;
+    case "session_writes_lost":
+      detail = [text(event.error_code, 16), Array.isArray(event.lost) ? event.lost.map(value => text(value, 32)).filter(Boolean).join(", ") : ""]
+        .filter(Boolean).join(" lost ");
       break;
     default:
       detail = [event.level, event.content, event.text, event.status, event.name, event.error, event.mcp_server_name]
