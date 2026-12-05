@@ -50,6 +50,9 @@ export const ACCOUNT_STREAM_DELTA_LIMITS = {
 /** live-v1: each chat's turn state, advertised in `ready.features` while the server's flag is on. Released under the
  * receipt grant; `turn.userId` only where the read names senders. Identifiers, agent and model only: never content. */
 export const ACCOUNT_STREAM_LIVE_FEATURE = "live-v1";
+/** renew-v1: in-band re-authentication, advertised in `ready.features` while the server's flag is on. A client sends
+ * `renew` only after it is advertised (an older server refuses the frame and closes 4003). */
+export const ACCOUNT_STREAM_RENEW_FEATURE = "renew-v1";
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
@@ -65,6 +68,8 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   /** `revision`: the history revision the client stores for the chat. Watching a watched chat updates it. */
   z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),
   z.object({ type: z.literal("unwatch"), id: requestId, workspaceId: uuid, chatId }).strict(),
+  /** renew-v1: a fresh access token, verified exactly as the upgrade's bearer. Never logged. */
+  z.object({ type: z.literal("renew"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
@@ -108,4 +113,9 @@ export type AccountStreamServerFrame =
   | { type: "delta"; workspaceId: string; chatId: string; organizationId: string; delta: AccountStreamDelta }
   /** live-v1: a chat's turn state changed. Released under the receipt notice's own grant, hold and order; a client
    * keeps the highest `revision` it has applied per chat and drops anything older. */
-  | ({ type: "live"; workspaceId: string; chatId: string } & AccountStreamLive);
+  | ({ type: "live"; workspaceId: string; chatId: string } & AccountStreamLive)
+  /** renew-v1: the socket closes with 4002 at `closesAt` (epoch ms) unless a `renew` for the same account and session
+   * is accepted first. */
+  | { type: "expiring"; closesAt: number }
+  /** renew-v1: that `renew` was accepted; the new `closesAt` follows the fresh token's end. */
+  | { type: "renewed"; id: string; closesAt: number };

@@ -668,7 +668,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   void promptChanges?.start().catch(() => {});
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
-    { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true }) : null;
+    { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
+      renew: v2.accountStreamRenew === true }) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
     channels: v2.accountStreamLive && v2.promptOutbox ? [...ACCOUNT_STREAM_CHANNELS, CLOUD_V2_LIVE_CHANNEL] : ACCOUNT_STREAM_CHANNELS,
     onReady: () => accountStream.notifications(true),

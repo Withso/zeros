@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
   AccountStreamClientFrameSchema, type AccountStreamChatRevision, type AccountStreamClientFrame, type AccountStreamDelta,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
 import { authorizationHint } from "./execution/authorization-cache.js";
@@ -47,6 +47,9 @@ export type AccountStreamDeps = {
   deltaLimits?: Partial<typeof ACCOUNT_STREAM_DELTA_LIMITS>;
   /** live-v1, while its flag is on: the replica also LISTENs on CLOUD_V2_LIVE_CHANNEL. */
   live?: boolean;
+  /** renew-v1, while its flag is on: the upgrade's own bearer authentication, for an `Authorization` value built from
+   * a `renew` frame's token. */
+  renew?(authorization: string): Promise<{ user: AuthedUser } | { status: number }>;
 };
 
 /** The relay's legacy authority window (relay.ts LEGACY_AUTHORITY_WINDOW_MS). */
@@ -55,6 +58,8 @@ export const ACCOUNT_STREAM_AUTHORITY_WINDOW_MS = 5_000;
 export const ACCOUNT_STREAM_CHANNELS = [CLOUD_V2_HISTORY_CHANNEL, CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, "zeros_security_event", "zeros_cloud_v2_authorization"];
 /** A token renewal is a clean reconnect before the token ends, as the account events stream does. */
 const TOKEN_END_MARGIN_MS = 2_000;
+/** renew-v1: `expiring` goes this long before the close, so a client has time to refresh its token first. */
+const RENEW_LEAD_MS = 60_000;
 const HEARTBEAT_MS = 30_000;
 const CENSUS_MS = 60_000;
 const RATE_WINDOW_MS = 60_000;
@@ -87,7 +92,8 @@ type Stream = {
   /** When each workspace last had a notice: a re-read covers recent ones as well as those waiting. */
   active: Map<string, number>;
   requests: Promise<void>; requestTimes: number[];
-  tokenTimer?: ReturnType<typeof setTimeout>;
+  tokenTimer?: ReturnType<typeof setTimeout> | undefined;
+  renewTimer?: ReturnType<typeof setTimeout> | undefined;
   watches: Map<string, Watch>;
   /** Workspaces with a watched change waiting for its read: their later notices wait behind it, in order. */
   awaiting: Map<string, number>;
@@ -119,7 +125,7 @@ export class AccountStream {
   private readonly people = new Map<string, Person>();
   private readonly admissions = new Map<string, number[]>();
   private readonly followers = new Map<string, Set<Stream>>();
-  private readonly census = { connections: 0, notices: 0, rechecks: 0, resyncs: 0 };
+  private readonly census = { connections: 0, notices: 0, rechecks: 0, resyncs: 0, renewals: 0, renewRefusals: 0 };
   private readonly deltaCensus = { watches: 0, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 };
   private readonly deltaLimits: typeof ACCOUNT_STREAM_DELTA_LIMITS;
   private readonly readers = new Map<string, Reader>();
@@ -306,11 +312,7 @@ export class AccountStream {
       watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [] };
     person.streams.add(stream);
     this.census.connections = Math.max(this.census.connections, this.connections());
-    const end = user.authentication.tokenExpiresAt;
-    if (end) {
-      stream.tokenTimer = setTimeout(() => ws.close(4002, "token_expired"), Math.max(0, end * 1000 - TOKEN_END_MARGIN_MS - this.wall()));
-      stream.tokenTimer.unref?.();
-    }
+    this.expiry(stream);
     ws.on("pong", () => { stream.alive = true; });
     ws.on("error", () => {});
     ws.on("close", () => this.detach(stream));
@@ -325,8 +327,48 @@ export class AccountStream {
       stream.requests = stream.requests.then(() => this.request(stream, frame)).catch(() => ws.close(1011, "stream_unavailable"));
     });
     this.send(stream, { type: "ready", state: this.healthy ? "live" : "paused", limits: this.limits,
-      ...(this.deps.delta || this.deps.live ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
-        ...(this.deps.live ? [ACCOUNT_STREAM_LIVE_FEATURE] : [])] } : {}) });
+      ...(this.deps.delta || this.deps.live || this.deps.renew ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
+        ...(this.deps.live ? [ACCOUNT_STREAM_LIVE_FEATURE] : []), ...(this.deps.renew ? [ACCOUNT_STREAM_RENEW_FEATURE] : [])] } : {}) });
+  }
+
+  /** The socket closes 4002 just before its token ends; with renew-v1 the client is told a minute earlier. */
+  private expiry(stream: Stream): void {
+    clearTimeout(stream.tokenTimer); clearTimeout(stream.renewTimer);
+    stream.tokenTimer = stream.renewTimer = undefined;
+    const end = stream.user.authentication.tokenExpiresAt;
+    if (!end) return;
+    const closesAt = end * 1000 - TOKEN_END_MARGIN_MS, left = closesAt - this.wall();
+    stream.tokenTimer = setTimeout(() => stream.ws.close(4002, "token_expired"), Math.max(0, left));
+    stream.tokenTimer.unref?.();
+    if (!this.deps.renew) return;
+    // Deferred even when already due, so `ready` always goes first.
+    stream.renewTimer = setTimeout(() => this.send(stream, { type: "expiring", closesAt }), Math.max(0, left - RENEW_LEAD_MS));
+    stream.renewTimer.unref?.();
+  }
+
+  /**
+   * renew-v1. The token is verified by the upgrade's own authenticator (signature, stored session, account state) and
+   * kept only for that call. It extends this socket only for the same account and the same stored session, and only to
+   * a later end; anything else, including a failed read, closes as the expiry would.
+   */
+  private async renew(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "renew" }>): Promise<void> {
+    const refuse = () => { this.census.renewRefusals++; stream.ws.close(4002, "token_expired"); };
+    if (!this.deps.renew) { refuse(); return; }
+    const authenticate = this.deps.renew;
+    let read: Awaited<ReturnType<typeof this.read<{ user: AuthedUser } | { status: number }>>>;
+    try { read = await this.read(() => authenticate(`Bearer ${frame.token}`)); } catch { refuse(); return; }
+    const { answer, proof, woken, done } = read;
+    try {
+      const current = stream.user.authentication, next = "user" in answer ? answer.user : undefined;
+      if (!next || next.id !== stream.user.id || !current.sessionId || next.authentication.sessionId !== current.sessionId ||
+        !next.authentication.tokenExpiresAt || next.authentication.tokenExpiresAt <= (current.tokenExpiresAt ?? 0)) { refuse(); return; }
+      if (stream.ws.readyState !== WebSocket.OPEN) return;
+      stream.user = next;
+      stream.session = woken(next.id) ? { at: -Infinity, wake: proof.wake } : proof;
+      this.expiry(stream);
+      this.census.renewals++;
+      this.send(stream, { type: "renewed", id: frame.id, closesAt: next.authentication.tokenExpiresAt * 1000 - TOKEN_END_MARGIN_MS });
+    } finally { done(); }
   }
 
   private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
@@ -336,6 +378,7 @@ export class AccountStream {
         return this.subscribe(stream, frame.id, frame.workspaces);
       case "unsubscribe": return this.unsubscribe(stream, frame.id, frame.workspaces);
       case "watch": this.watch(stream, frame); return;
+      case "renew": return this.renew(stream, frame);
       case "unwatch":
         this.unwatch(stream, frame.workspaceId.toLowerCase(), frame.chatId);
         this.send(stream, { type: "unwatched", id: frame.id });
@@ -402,7 +445,7 @@ export class AccountStream {
   }
 
   private detach(stream: Stream): void {
-    clearTimeout(stream.tokenTimer);
+    clearTimeout(stream.tokenTimer); clearTimeout(stream.renewTimer);
     const person = stream.person;
     person.streams.delete(stream);
     for (const workspaceId of [...stream.followed, ...stream.pending]) this.unfollow(stream, workspaceId);
@@ -771,15 +814,17 @@ export class AccountStream {
   }
 
   private report(): void {
-    const { connections, notices, rechecks, resyncs } = this.census;
+    const { connections, notices, rechecks, resyncs, renewals, renewRefusals } = this.census;
     const open = this.connections(), delta = this.deltaCensus;
     const watching = Math.max(delta.watches, this.deltaState().watches);
     const deltaPart = this.deps.delta ? ` watches=${watching} delta_reads=${delta.reads} deltas=${delta.deltas} delta_bytes=${delta.bytes}` +
       ` delta_skipped_size=${delta.skippedSize} delta_skipped_pressure=${delta.skippedPressure} delta_not_applicable=${delta.notApplicable}` +
       ` delta_timed_out=${delta.timedOut}` : "";
+    const renewPart = this.deps.renew ? ` renewals=${renewals} renew_refusals=${renewRefusals}` : "";
     if (connections || notices || rechecks || resyncs || this.deps.delta && (watching || delta.reads))
-      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}`);
+      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}`);
     this.census.connections = open; this.census.notices = 0; this.census.rechecks = 0; this.census.resyncs = 0;
+    this.census.renewals = 0; this.census.renewRefusals = 0;
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }
 }

@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
 import { CLOUD_V2_LIVE_STATES } from "./chat-live.js";
 
@@ -7,7 +7,7 @@ type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } 
 type Protocol = { AccountStreamClientFrameSchema: Schema; parseAccountStreamServerFrame(text: string): { ok: boolean; frame?: unknown };
   ACCOUNT_STREAM_FEATURE: string; ACCOUNT_STREAM_PATH: string; ACCOUNT_STREAM_PROTOCOL: string;
   ACCOUNT_STREAM_IDS_PER_REQUEST: number; ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION: number;
-  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number; ACCOUNT_STREAM_LIVE_FEATURE: string; ACCOUNT_STREAM_LIVE_STATES: readonly string[] };
+  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number; ACCOUNT_STREAM_LIVE_FEATURE: string; ACCOUNT_STREAM_RENEW_FEATURE: string; ACCOUNT_STREAM_LIVE_STATES: readonly string[] };
 let protocol: Protocol;
 beforeAll(async () => {
   const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
@@ -26,6 +26,7 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     expect(protocol.ACCOUNT_STREAM_DELTA_FEATURE).toBe(ACCOUNT_STREAM_DELTA_FEATURE);
     expect(protocol.ACCOUNT_STREAM_WATCHES_PER_CONNECTION).toBe(ACCOUNT_STREAM_DELTA_LIMITS.watchesPerConnection);
     expect(protocol.ACCOUNT_STREAM_LIVE_FEATURE).toBe(ACCOUNT_STREAM_LIVE_FEATURE);
+    expect(protocol.ACCOUNT_STREAM_RENEW_FEATURE).toBe(ACCOUNT_STREAM_RENEW_FEATURE);
     expect(protocol.ACCOUNT_STREAM_LIVE_STATES).toEqual(CLOUD_V2_LIVE_STATES);
   });
 
@@ -57,6 +58,14 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     { frame: { type: "unwatch", id: "u", workspaceId: W, chatId: "a" }, valid: true },
     { frame: { type: "unwatch", id: "u", workspaceId: W, chatId: "a", revision: 0 }, valid: false },
     { frame: { type: "unwatch", id: "u", workspaceId: W }, valid: false },
+    { frame: { type: "renew", id: "r", token: "eyJhbGciOi.x-y_z.sig" }, valid: true },
+    { frame: { type: "renew", id: "r", token: "t".repeat(16_384) }, valid: true },
+    { frame: { type: "renew", id: "r", token: "t".repeat(16_385) }, valid: false },
+    { frame: { type: "renew", id: "r", token: "" }, valid: false },
+    { frame: { type: "renew", id: "r", token: "two words" }, valid: false },
+    { frame: { type: "renew", id: "r", token: "line\nbreak" }, valid: false },
+    { frame: { type: "renew", id: "r" }, valid: false },
+    { frame: { type: "renew", id: "r", token: "t", sessionId: "s" }, valid: false },
     { frame: null, valid: false },
   ])("accept and refuse a client frame alike: $frame", ({ frame, valid }) => {
     const server = AccountStreamClientFrameSchema.safeParse(frame), desktop = protocol.AccountStreamClientFrameSchema.safeParse(frame);
@@ -90,6 +99,9 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       { type: "live", workspaceId: W, chatId: "a", revision: 5, state: "failed", turn: { startedAt: 1, agentId: "claude", reason: "start_failed" } },
       { type: "live", workspaceId: W, chatId: "a", revision: 6, state: "queued", turn: { agentId: "claude", userId: W } },
       { type: "live", workspaceId: W, chatId: "a", revision: 7, state: "idle" },
+      { type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS, features: [ACCOUNT_STREAM_RENEW_FEATURE] },
+      { type: "expiring", closesAt: 1_765_000_000_000 },
+      { type: "renewed", id: "r", closesAt: 1_765_000_300_000 },
     ];
     for (const frame of frames) expect(protocol.parseAccountStreamServerFrame(JSON.stringify(frame)), frame.type).toEqual({ ok: true, frame });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "content", workspaceId: W }))).toEqual({ ok: false, reason: "ignored" });
