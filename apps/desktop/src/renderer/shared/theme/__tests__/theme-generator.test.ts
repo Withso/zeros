@@ -119,6 +119,21 @@ describe("theme generator", () => {
     }
   });
 
+  it("moves an auto accent out of the olive band to amber or green, whichever is closer", () => {
+    const accentOf = (hue: number, mode: ThemeAppearance) =>
+      generateTheme({ base: { hue, intensity: 100 }, accent: "auto", contrast: 0.5 }, mode).vars["--accent"];
+    for (const mode of MODES) {
+      for (const hue of [76, 90, 102]) expect(accentOf(hue, mode), `${mode} ${hue}`).toBe(accentOf(65, mode));
+      for (const hue of [103, 110, 124]) expect(accentOf(hue, mode), `${mode} ${hue}`).toBe(accentOf(140, mode));
+      expect(accentOf(75, mode)).not.toBe(accentOf(65, mode));
+      expect(accentOf(125, mode)).not.toBe(accentOf(140, mode));
+    }
+    // The base tint itself still follows the hue exactly.
+    const nav = (hue: number) =>
+      generateTheme({ base: { hue, intensity: 100 }, accent: "auto", contrast: 0.5 }, "dark").vars["--nav-bg"];
+    expect(nav(90)).not.toBe(nav(65));
+  });
+
   it("uses a chosen accent exactly where it is readable, and says when it had to move it", () => {
     // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     const light = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#ffb224", contrast: 0.5 }, "light");
