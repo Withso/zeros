@@ -49,7 +49,7 @@ export class CursorHost {
     this.opening = true;
     const models = new CursorModelCatalog(await this.listModels({ apiKey: this.apiKey }));
     if (this.disposed) throw new Error("Cursor host closed during model discovery.");
-    const model = models.selection(params.model, params.effort, params.fast === true), record = models.nativeRecord(model);
+    const model = models.selection(params.model, params.effort, params.fast === true, params.context), record = models.nativeRecord(model);
     const native = record ? { localModelCatalog: [record] } : undefined;
     const options = { cwd: params.cwd, model, apiKey: this.apiKey, mode: cursorSdkMode(params.modeId ?? "agent"),
       ...(params.mcpServers ? { mcpServers: params.mcpServers } : {}),
@@ -78,7 +78,7 @@ export class CursorHost {
       await this.publish({ t: "event", turnId: turn.id, kind, value });
     };
     try {
-      const model = this.models!.selection(params.model, params.effort, params.fast === true), record = this.models!.nativeRecord(model);
+      const model = this.models!.selection(params.model, params.effort, params.fast === true, params.context), record = this.models!.nativeRecord(model);
       turn.run = await this.agent.send(params.content, { mode: cursorSdkMode(params.modeId ?? "agent"), model, local: { force: true },
         idempotencyKey: `zeros-${turn.id}`, onDelta: ({ update }) => emit("delta", update), onStep: ({ step }) => emit("step", step) },
       record ? { localModelCatalog: [record] } : undefined);

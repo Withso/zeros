@@ -40,6 +40,8 @@ export interface AppClient { id: string; userId?: string; send(frame: BridgeMess
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
+  /** The model's context size (ZEROS_MODEL_CONTEXT); carried by every open and update, not persisted. */
+  modelContext?: string;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
   configRevision?: number;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
@@ -606,7 +608,7 @@ export class Agents {
           const speed = route.agentId === "codex" ? codexSpeedFromEnv(message.env.ZEROS_FAST_MODE, message.env.ZEROS_SPEED) : message.env.ZEROS_FAST_MODE === "1" ? "fast" : "off";
           const fast = speed !== "off";
           if (model) route.model = model;
-          route.effort = effort; route.fast = fast; route.speed = speed;
+          route.effort = effort; route.fast = fast; route.speed = speed; route.modelContext = modelContext(message.env);
           await this.store.update(route.chatId, draft => {
             this.assertCurrent(route);
             if (model) draft.chat!.model = model;
@@ -619,7 +621,8 @@ export class Agents {
           // Only typed selections cross; credentials and arbitrary caller
           // environment never replace worker configuration. Each driver owns
           // its provider's live-versus-next-prompt application boundary.
-          await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true });
+          await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true,
+            ...(route.modelContext ? { context: route.modelContext } : {}) });
           return;
         }
         case "AGENT_CLOSE_SESSION": {
@@ -819,6 +822,7 @@ export class Agents {
           ...(mode !== undefined ? { fast: speed !== "off", speed } : {}),
         }, () => this.assertCurrent(selected));
         selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
+        selected.modelContext = modelContext(message.env);
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
     }
@@ -1028,7 +1032,7 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed,
+        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}),
           onLog,
           onCodexCatalog: models => {
             if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)
@@ -1697,4 +1701,11 @@ export class Agents {
     return this.update(route, { sessionId: route.id, update: { sessionUpdate: "turn_state", turnId: entry.userMessageId, state, startedAt: entry.startedAt,
       ...(stopReason ? { stopReason } : {}), ...(actingUserId ? { actingUserId } : {}) } });
   }
+}
+
+/** A context-size selection: the provider's own short value, validated by
+ *  the driver against the model's advertised values. */
+function modelContext(env: Readonly<Record<string, string>> | undefined): string | undefined {
+  const value = env?.ZEROS_MODEL_CONTEXT?.trim();
+  return value && value.length <= 64 && !/\s/.test(value) ? value : undefined;
 }

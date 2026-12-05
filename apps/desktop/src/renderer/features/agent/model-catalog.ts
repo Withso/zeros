@@ -21,6 +21,8 @@ import type {
 } from "../../state/store";
 import { getOpenCodeModelSelection, getOpenCodeSelectedModels, type OpenCodeModel } from "./opencode-model-selection";
 import { getSetting } from "../../platform/settings";
+import { modelContextOptions } from "@zeros/protocol/model-context";
+import { MODEL_PREFERENCES_KEY } from "./model-preference-key";
 import {
   getClaudeAutoMemoryEnabled,
   getClaudeIdleCompactionEnabled,
@@ -1200,6 +1202,8 @@ export const EFFORT_ENV_VAR = "ZEROS_THINKING_EFFORT";
 /** Env var carrying the Fast toggle ("1" when on), read by the Claude SDK
  *  (fastMode), Codex (service_tier fast) and Cursor adapters. */
 export const FAST_MODE_ENV_VAR = "ZEROS_FAST_MODE";
+/** The model's context-size value (Cursor's `context` parameter). */
+export const MODEL_CONTEXT_ENV_VAR = "ZEROS_MODEL_CONTEXT";
 
 /** Env var carrying the pre-session permission posture, for env-consuming
  *  agents and the session-start reconcile; mode-advertising agents change mode
@@ -1311,6 +1315,8 @@ export function envForChatSettings(args: {
     (d) => typeof d === "string" && d.trim().length > 0,
   );
   if (dirs.length > 0) env[ADDITIONAL_DIRS_ENV_VAR] = JSON.stringify(dirs);
+  const context = model ? modelContextChoice(args.agentId, model, args.initialize) : undefined;
+  if (context) env[MODEL_CONTEXT_ENV_VAR] = context;
   if (args.permissionMode) env[PERMISSION_MODE_ENV_VAR] = args.permissionMode;
   if (args.lastModeId && permissionMenuItems(args.agentId, null).some(item => item.modeId === args.lastModeId)) {
     env[PERMISSION_MODE_ENV_VAR] = coerceModeIdForModel(args.agentId, model, args.lastModeId) ?? args.permissionMode ?? "auto";
@@ -1323,6 +1329,23 @@ export function envForChatSettings(args: {
     env.ZEROS_CLAUDE_IDLE_COMPACTION = getClaudeIdleCompactionEnabled() ? "1" : "0";
   }
   return env;
+}
+
+/** The context size remembered for this exact model (model-preferences),
+ *  sent only while the model still offers it. */
+function modelContextChoice(agentId: string | null, model: string, initialize: InitializeResponse | null): string | undefined {
+  const options = modelContextOptions(resolveModelOption(agentId, model, initialize));
+  if (!options) return undefined;
+  const owner = agentFamily(agentId) || (agentId ?? "").trim().toLowerCase();
+  const records = getSetting<unknown>(MODEL_PREFERENCES_KEY, []);
+  if (!Array.isArray(records)) return undefined;
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index] as { agent?: unknown; model?: unknown; context?: unknown } | null;
+    if (record?.agent !== owner || record.model !== model) continue;
+    const context = record.context;
+    return typeof context === "string" && options.options.some(option => option.value === context) ? context : undefined;
+  }
+  return undefined;
 }
 
 /** Convenience wrapper: extract model/effort/permission from a ChatThread. */

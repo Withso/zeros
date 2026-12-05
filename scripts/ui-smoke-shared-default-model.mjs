@@ -11,6 +11,7 @@ const states = [
 export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   const harness = `${harnessBase}/harness-model-menu.html`;
   await runModelSpeedSmoke(page, harness);
+  await runModelContextSmoke({ page, harness, check });
   await runUnavailableModelSmoke({ page, harnessBase, check });
   for (const placement of ["local", "cloud"]) for (const theme of ["dark", "light"]) for (const state of states) {
     const query = `defaults=${state.id}&placement=${placement}&theme=${theme}`;
@@ -139,3 +140,24 @@ async function runModelSpeedSmoke(page, harness) {
     await expect(catalog.getByText("Daybreak Red", { exact: true })).toHaveCount(owner === "organization" ? 1 : 0);
   }
 }
+
+async function runModelContextSmoke({ page, harness, check }) {
+  for (const theme of ["dark", "light"]) {
+    await page.goto(`${harness}?context&theme=${theme}`);
+    await page.evaluate(() => localStorage.clear());
+    await page.reload();
+    await page.getByRole("button", { name: /^Model:/ }).click();
+    const trigger = page.getByRole("button", { name: "Context size for grok-4.7" });
+    await expect(trigger).toHaveText(/Context\s*1M/);
+    check(`${theme} Context shows the model's default size before any choice`, await page.evaluate(() => globalThis.contextFixture.env()) === null);
+    await trigger.click();
+    const sizes = page.getByRole("radiogroup", { name: "Context size" });
+    await expect(sizes.getByRole("radio")).toHaveCount(2);
+    await expect(sizes.getByRole("radio", { name: "1M" })).toHaveAttribute("aria-checked", "true");
+    await sizes.getByRole("radio", { name: "200K" }).click();
+    await expect(sizes).toHaveCount(0);
+    await expect(trigger).toHaveText(/Context\s*200K/);
+    check(`${theme} choosing a Context size is remembered and sent`, await page.evaluate(() => globalThis.contextFixture.env()) === "medium");
+  }
+}
+

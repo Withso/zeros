@@ -28,7 +28,7 @@ import type { AdvertisedModel, ModelSettingsSummary } from "@zeros/protocol/agen
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
-import { cursorContextWindow } from "@zeros/protocol/model-context";
+import { cursorContextWindow, isCursorContextParameter } from "@zeros/protocol/model-context";
 import { isTurnContinuation } from "@zeros/protocol/turn-continuation";
 import {
   CURSOR_MCP_SERVERS_BLOCKED,
@@ -768,6 +768,7 @@ export function cursorModelSelection(
   model: CursorModelListItem | undefined,
   effort: string | undefined,
   fast: boolean,
+  context?: string,
 ): CursorModelSelection {
   const defaultVariant = model?.variants?.find(
     (variant) => variant.isDefault === true,
@@ -820,6 +821,14 @@ export function cursorModelSelection(
   ) {
     setCursorModelParameter(params, "fast", "true");
   }
+
+  // The Context choice (N2) names one of the model's own advertised values;
+  // anything else keeps the default variant's size.
+  const contextParameter = context
+    ? (model?.parameters ?? []).find((parameter) => isCursorContextParameter(parameter.id))
+    : undefined;
+  if (contextParameter && (contextParameter.values ?? []).some((value) => value.value === context))
+    setCursorModelParameter(params, contextParameter.id, context!);
 
   return { id, ...(params.length > 0 ? { params } : {}) };
 }
@@ -1665,6 +1674,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       model,
       env?.ZEROS_THINKING_EFFORT,
       env?.ZEROS_FAST_MODE === "1",
+      env?.ZEROS_MODEL_CONTEXT,
     );
     if (requiresExactModel(env)) {
       const effort = env?.ZEROS_THINKING_EFFORT;
@@ -3342,6 +3352,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     delete carried.ZEROS_THINKING_EFFORT;
     delete carried.ZEROS_FAST_MODE;
     delete carried.ZEROS_SPEED;
+    delete carried.ZEROS_MODEL_CONTEXT;
     delete carried.ZEROS_ADDITIONAL_DIRS;
     delete carried.ZEROS_PERMISSION_MODE;
     const env = { ...carried, ...opts.env };

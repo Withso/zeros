@@ -28,7 +28,7 @@ interface Options {
 interface Turn {
   observed?: boolean;
   modeId: "agent" | "plan";
-  id: string; runId?: string; model: string; effort?: string; fast: boolean; stopped: boolean; closing: boolean;
+  id: string; runId?: string; model: string; effort?: string; fast: boolean; context?: string; stopped: boolean; closing: boolean;
   mapper: CursorSdkTranslator; transcripts: CursorSubagentTranscriptReader;
   callbackUsage?: TurnUsage; streamedUsage?: TurnUsage;
   /** Sum of completed model calls (SDK 1.4+); the usage a failed run leaves. */
@@ -48,6 +48,7 @@ export class CursorDriver implements Driver {
   private nativeSessionId?: string;
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
+  private context?: string;
   private readonly blockedMcp = new Set<string>();
   private effort?: string;
   private fast = false;
@@ -68,7 +69,7 @@ export class CursorDriver implements Driver {
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
-    this.effort = input.effort; this.fast = input.fast === true;
+    this.effort = input.effort; this.fast = input.fast === true; this.context = input.context;
     await this.ensureProcess();
     return { nativeSessionId: this.nativeSessionId! };
   }
@@ -82,9 +83,9 @@ export class CursorDriver implements Driver {
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;
     const result = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const done = new Promise<void>(yes => { finish = yes; });
-    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
+    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, context: this.context, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
       controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId,
-        onLog: this.onLog, contextWindow: () => cursorContextWindow({ id: turn.model }), shellOutputIntervalMs: 250,
+        onLog: this.onLog, contextWindow: () => cursorContextWindow({ id: turn.model, ...(turn.context ? { params: [{ id: "context", value: turn.context }] } : {}) }), shellOutputIntervalMs: 250,
         emit: event => { if (this.active === turn && !this.disposed) this.emit(event); },
         readSubagentTranscript: (child, final) => transcripts.read(child, final) }) };
     this.active = turn;
@@ -113,12 +114,12 @@ export class CursorDriver implements Driver {
       update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
-  async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
+  async updateConfig(config: { model?: string; effort?: string; fast: boolean; context?: string }): Promise<void> {
     this.ready();
     if (config.model !== undefined) this.model = validModel(config.model);
     // Cursor's SDK has no live configuration control. Each prompt captures
     // its own selection before any await; changes belong to the next send.
-    this.effort = config.effort; this.fast = config.fast;
+    this.effort = config.effort; this.fast = config.fast; this.context = config.context;
   }
 
   interrupt(): Promise<void> {
@@ -184,7 +185,7 @@ export class CursorDriver implements Driver {
     const opening = (async () => {
       try {
         const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
-          cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast,
+          cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
           ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId)) throw new Error("Cursor returned a different or closed native session.");
@@ -211,7 +212,7 @@ export class CursorDriver implements Driver {
       }, 1200);
       turn.poll.unref();
       driverTiming(this.input, "turn_sent");
-      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast });
+      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.context ? { context: turn.context } : {}) });
       if (this.active === turn && (!result.runId || result.runId !== turn.runId)) throw new Error("Cursor returned a different native run.");
     } catch (error) {
       if (this.active === turn) {

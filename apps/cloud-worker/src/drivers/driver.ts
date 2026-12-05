@@ -21,6 +21,8 @@ interface DriverSession {
   effort?: string;
   fast?: boolean;
   speed?: ChatSpeed;
+  /** The model's context-size value (Cursor's `context` parameter). */
+  context?: string;
   nativeSessionId?: string;
   application?: ApplicationEnvironment;
   /** Worker-owned ZEROS_* identity and API variables for this chat's process. */
@@ -86,7 +88,7 @@ export interface Driver {
    *  null when policy allows neither. */
   effectiveMode?(modeId: string): string | null;
   /** Optional native live settings; credentials never enter this courier. */
-  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed }): Promise<void>;
+  updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
   readonly promptRequiresRestart?: boolean;
   readonly closed?: boolean;

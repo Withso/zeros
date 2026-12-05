@@ -26,13 +26,16 @@ import { effectiveFavoriteModel } from "./model-favorites";
  * (`effectiveEffort`) and this remembered-value default can never diverge. */
 export { defaultEffortForLevels };
 
-export const MODEL_PREFERENCES_KEY = "model-preferences-by-model";
+import { MODEL_PREFERENCES_KEY } from "./model-preference-key";
+export { MODEL_PREFERENCES_KEY };
 export const MAX_MODEL_PREFERENCES = 128;
 
 export interface ModelConfiguration {
   effort: ChatEffort;
   fast: boolean;
   speed?: ChatSpeed;
+  /** The provider's context-size value (Cursor's `context` parameter). */
+  context?: string;
 }
 
 export interface PersistedModelPreference {
@@ -43,7 +46,12 @@ export interface PersistedModelPreference {
   effort?: ChatEffort;
   fast?: boolean;
   speed?: ChatSpeed;
+  context?: string;
 }
+
+const MAX_CONTEXT_VALUE_CHARS = 64;
+const validContext = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.length <= MAX_CONTEXT_VALUE_CHARS;
 
 const VALID_EFFORTS = new Set<ChatEffort>([
   "low",
@@ -89,9 +97,10 @@ function sanitizeRecord(value: unknown): PersistedModelPreference | null {
   }
   if (raw.speed === "ultrafast" || raw.speed === "fast" || raw.speed === "off") record.speed = raw.speed;
   if (typeof raw.fast === "boolean") record.fast = raw.fast;
+  if (validContext(raw.context)) record.context = raw.context;
   if (
     !record.agent ||
-    (record.effort === undefined && record.fast === undefined && record.speed === undefined)
+    (record.effort === undefined && record.fast === undefined && record.speed === undefined && record.context === undefined)
   ) {
     return null;
   }
@@ -134,7 +143,7 @@ export function getModelPreference(
   agentId: string | null | undefined,
   model: string | null | undefined,
   initialize: InitializeResponse | null = null,
-): Pick<PersistedModelPreference, "effort" | "fast" | "speed"> | null {
+): Pick<PersistedModelPreference, "effort" | "fast" | "speed" | "context"> | null {
   const agent = preferenceOwner(agentId);
   const exactModel = concreteModel(agentId, model, initialize);
   if (!agent || !exactModel) return null;
@@ -142,8 +151,9 @@ export function getModelPreference(
     (record) => record.agent === agent && record.model === exactModel,
   );
   if (!hit) return null;
-  const result: Pick<PersistedModelPreference, "effort" | "fast" | "speed"> = {};
+  const result: Pick<PersistedModelPreference, "effort" | "fast" | "speed" | "context"> = {};
   if (hit.speed) result.speed = hit.speed;
+  if (hit.context) result.context = hit.context;
   if (hit.effort) result.effort = hit.effort;
   if (typeof hit.fast === "boolean") result.fast = hit.fast;
   return result;
@@ -167,7 +177,7 @@ export function resolveModelConfiguration(
       ? saved.effort
       : defaultEffortForModel(agentId ?? null, exactModel || null, initialize);
   const speed = effectiveModelSpeed(agentId ?? null, exactModel, initialize, saved?.speed, saved?.fast);
-  return { effort, fast: speed !== "off", ...(saved?.speed ? { speed } : {}) };
+  return { effort, fast: speed !== "off", ...(saved?.speed ? { speed } : {}), ...(saved?.context ? { context: saved.context } : {}) };
 }
 
 /** Merge one user's choice and move it to the MRU end of the bounded store. */
@@ -191,7 +201,9 @@ export function setModelPreference(
     ...(existing?.speed ? { speed: existing.speed } : {}),
     ...(existing?.effort ? { effort: existing.effort } : {}),
     ...(typeof existing?.fast === "boolean" ? { fast: existing.fast } : {}),
+    ...(existing?.context ? { context: existing.context } : {}),
   };
+  if (validContext(next.context)) merged.context = next.context;
   if (next.effort && VALID_EFFORTS.has(next.effort))
     merged.effort = next.effort;
   if (typeof next.fast === "boolean") {
@@ -241,4 +253,14 @@ export function useModelPreferencesVersion(): number {
     };
   }, []);
   return version;
+}
+
+/** The context size remembered for this exact model, when the model still
+ *  offers it. */
+export function rememberedModelContext(
+  agentId: string | null | undefined,
+  model: string | null | undefined,
+  initialize: InitializeResponse | null = null,
+): string | undefined {
+  return getModelPreference(agentId, model, initialize)?.context;
 }

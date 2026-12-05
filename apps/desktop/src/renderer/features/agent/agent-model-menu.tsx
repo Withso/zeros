@@ -82,6 +82,7 @@ import {
   starFavoriteModel,
 } from "./new-chat-defaults";
 import {
+  rememberedModelContext,
   resolveModelConfiguration,
   useModelPreferencesVersion,
   type ModelConfiguration,
@@ -93,6 +94,7 @@ import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
 import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
+import { modelContextOptions, type ContextSizeOption } from "@zeros/protocol/model-context";
 import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
@@ -456,6 +458,7 @@ export function AgentModelMenu({
           ),
           speed: activeSpeed,
           fast: activeSpeed !== "off",
+          ...activeContext(value.agentId, activeModel, activeRow?.model, initialize),
         }
       : null;
   const canConfigureActive =
@@ -465,7 +468,8 @@ export function AgentModelMenu({
     !!activeModel &&
     !activeRow?.unavailable &&
     (agentSupportsEffort(value.agentId, activeModel, initialize) ||
-      agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast);
+      agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast ||
+      !!modelContextOptions(activeRow?.model));
 
   const configureActive = (next: Partial<ModelConfiguration>) => {
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
@@ -998,7 +1002,22 @@ function FavoriteModelButton({
 }
 
 function modelCanBeConfigured(row: Row): boolean {
-  return rowSupportsEffort(row) || rowSupportsFast(row) || !!row.model.supportsUltrafast;
+  return rowSupportsEffort(row) || rowSupportsFast(row) || !!row.model.supportsUltrafast || !!modelContextOptions(row.model);
+}
+
+/** The remembered context size, else the model's default variant's. */
+function activeContext(
+  agentId: string,
+  model: string,
+  option: ModelOption | undefined,
+  initialize: InitializeResponse | null,
+): { context?: string } {
+  const options = modelContextOptions(option);
+  if (!options) return {};
+  const remembered = rememberedModelContext(agentId, model, initialize);
+  const context = remembered && options.options.some((entry) => entry.value === remembered)
+    ? remembered : options.defaultValue;
+  return context ? { context } : {};
 }
 
 function SelectedModelTick() {
@@ -1428,6 +1447,9 @@ function ModelConfigurationEditor({
   const model = row.model.value;
   const reasoningHeadingId = useId();
   const optionsHeadingId = useId();
+  const contextOptions = modelContextOptions(row.model);
+  const contextValue = configuration.context ?? contextOptions?.defaultValue;
+  const showOptions = stops.length > 1 || !!contextOptions;
   return (
     <div>
       {levels.length > 0 && (
@@ -1472,7 +1494,7 @@ function ModelConfigurationEditor({
           </div>
         </section>
       )}
-      {stops.length > 1 && (
+      {showOptions && (
         <section
           aria-labelledby={optionsHeadingId}
           className={cn(
@@ -1487,7 +1509,7 @@ function ModelConfigurationEditor({
           >
             Options
           </div>
-          <div
+          {stops.length > 1 && <div
             className={cn(
               "text-fg1 flex items-center gap-3 px-2 text-xs",
               MENU_ITEM_RADIUS,
@@ -1501,9 +1523,81 @@ function ModelConfigurationEditor({
               stops={stops.map(stop => stop === "off" ? "Off" : stop === "fast" ? "Fast" : "Ultrafast")}
               onChange={index => onChange({ fast: index > 0, speed: stops[index] })}
             />
-          </div>
+          </div>}
+          {contextOptions && (
+            <ContextSizeRow
+              model={model}
+              options={contextOptions.options}
+              value={contextValue}
+              onChange={(context) => onChange({ context })}
+            />
+          )}
         </section>
       )}
     </div>
+  );
+}
+
+/** Options → Context: the current size, then a submenu of the sizes the
+ *  model offers. Shown only when there is more than one. */
+function ContextSizeRow({
+  model,
+  options,
+  value,
+  onChange,
+}: {
+  model: string;
+  options: ContextSizeOption[];
+  value: string | undefined;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((option) => option.value === value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Context size for ${model}`}
+          data-model-context-trigger
+          className={cn(
+            "hover:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs",
+            MENU_ITEM_RADIUS,
+            MODEL_ROW_HEIGHT,
+          )}
+        >
+          <span className="min-w-0 flex-1">Context</span>
+          {current && <span className="text-fg3 tabular-nums">{current.label}</span>}
+          <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="right" align="start" className="w-32">
+        <div role="radiogroup" aria-label="Context size" className={MODEL_ITEM_STACK}>
+          {options.map((option) => {
+            const selected = option.value === value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                className={cn(
+                  "hover:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs",
+                  MENU_ITEM_RADIUS,
+                  MODEL_ROW_HEIGHT,
+                )}
+                onClick={() => {
+                  onChange(option.value);
+                  setOpen(false);
+                }}
+              >
+                <span className="min-w-0 flex-1 tabular-nums">{option.label}</span>
+                {selected && <Check className="size-3.5 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

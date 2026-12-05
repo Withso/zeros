@@ -135,7 +135,11 @@ async function main() {
     }
   }
   const liveEfforts = query.get("haikuEfforts");
-  const initialize = query.has("speed") ? { protocolVersion: 1, _meta: { models: [
+  const initialize = query.has("context") ? { protocolVersion: 1, _meta: { models: [{
+    value: "grok-4.7", label: "Grok", selectable: true,
+    parameters: [{ id: "reasoning", values: ["low", "high"].map(value => ({ value })) }, { id: "context", values: [{ value: "medium", label: "200K" }, { value: "large", label: "1M" }] }],
+    variants: [{ label: "Default", isDefault: true, parameters: [{ id: "reasoning", value: "high" }, { id: "context", value: "large" }] }],
+  }] } } : query.has("speed") ? { protocolVersion: 1, _meta: { models: [
     { value: "gpt-6.2-sol", label: "Sol", runtimeAdvertised: true, supportsFast: true, supportsUltrafast: true },
     ...["blue", "red"].map(color => ({ value: `gpt-daybreak-${color}-latest`, label: color })),
   ] } } : query.has("unavailableModel") ? { protocolVersion: 1, _meta: { modelsAccountScoped: true, models: [
@@ -144,11 +148,15 @@ async function main() {
   ] } } : liveEfforts === null ? null : { protocolVersion: 1, _meta: { models: [{
     value: "claude-haiku-5-5", label: "Haiku", effortLevels: liveEfforts === "none" ? [] : liveEfforts.split(","), supportsFast: false,
   }] } };
+  if (query.has("context")) {
+    const { envForChatSettings } = await import("../features/agent/model-catalog");
+    Object.assign(window, { contextFixture: { env: () => envForChatSettings({ agentId: "cursor", model: "grok-4.7", effort: "high", initialize: initialize as never }).ZEROS_MODEL_CONTEXT ?? null } });
+  }
   const { pickAgentForNewChat } = await import("../features/settings/default-agent");
   const initialAgent = (policyCase ? pickAgentForNewChat<BridgeRegistryAgent>(registryOverride ?? agents) : agents[0]) as BridgeRegistryAgent | null;
-  const initialAgentId = query.has("speed") ? "codex" : initialAgent?.id ?? "claude";
+  const initialAgentId = query.has("speed") ? "codex" : query.has("context") ? "cursor" : initialAgent?.id ?? "claude";
   const born = newChatBornDefaults(initialAgentId);
-  const initialModel = query.has("speed") ? "gpt-6.2-sol" : query.has("haiku") ? "claude-haiku-5-5" : born.model;
+  const initialModel = query.has("speed") ? "gpt-6.2-sol" : query.has("context") ? "grok-4.7" : query.has("haiku") ? "claude-haiku-5-5" : born.model;
   let SettingsPage: ComponentType | null = null;
   if (policyCase) {
     const { useWorkspaceStore } = await import("../state/workspace-store");
