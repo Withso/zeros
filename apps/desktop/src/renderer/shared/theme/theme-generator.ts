@@ -81,6 +81,29 @@ export function tintStrength(intensity: number, appearance: ThemeAppearance): nu
   return appearance === "light" ? intensity - LIGHT_TINT_EASE * intensity * intensity : intensity;
 }
 
+/** An accent may take a red, yellow or green hue, but must not read as that
+ *  status colour (decided with Arun, 2026-12-05). Within this many OKLCH
+ *  degrees of a status hue it moves to the near edge of the gap. */
+const STATUS_HUE_GAP = 20;
+/** `side` is a hue between the Dark and Light status hues: which way an
+ *  accent moves is decided against it, so both modes move it the same way. */
+const STATUS_HUES = [
+  { token: "red-text", side: 24 },
+  { token: "yellow-text", side: 81 },
+  { token: "green-text", side: 150 },
+];
+
+const hueDelta = (a: number, b: number) => ((a - b + 540) % 360) - 180;
+
+function clearOfStatus(hue: number, statusHues: { hue: number; side: number }[]): number {
+  for (const status of statusHues) {
+    if (Math.abs(hueDelta(hue, status.hue)) >= STATUS_HUE_GAP) continue;
+    const gap = hueDelta(hue, status.side) < 0 ? -STATUS_HUE_GAP : STATUS_HUE_GAP;
+    return (status.hue + gap + 360) % 360;
+  }
+  return hue;
+}
+
 function autoAccentHue(hue: number): number {
   if (hue <= OLIVE_BAND.from || hue >= OLIVE_BAND.to) return hue;
   return hue - OLIVE_BAND.amber <= OLIVE_BAND.green - hue ? OLIVE_BAND.amber : OLIVE_BAND.green;
@@ -206,10 +229,19 @@ export function generateTheme(
   const accent = work.get(accentName);
   const explicit = input.accent === "auto" ? null : hexToRgb(input.accent);
   if (accent && (explicit || intensity > 0)) {
+    const statusHues = STATUS_HUES.flatMap(({ token, side }) => {
+      const entry = resolve(token);
+      return entry ? [{ hue: rgbToOklch(entry.rgb).h, side }] : [];
+    });
     const from = rgbToOklch(accent.rgb).h;
     const to = explicit ? rgbToOklch(explicit).h : autoAccentHue(input.base.hue);
-    const shortest = ((to - from + 540) % 360) - 180;
-    const turn = explicit ? shortest : shortest * Math.min(1, intensity / AUTO_ACCENT_FULL) ** 2;
+    const shortest = hueDelta(to, from);
+    const eased = explicit ? shortest : shortest * Math.min(1, intensity / AUTO_ACCENT_FULL) ** 2;
+    // Cleared on the hue the accent actually lands on, so a faint tint that
+    // stops part way round never parks it on a status colour either.
+    const landed = (from + eased + 360) % 360;
+    const cleared = clearOfStatus(landed, statusHues);
+    const turn = eased + hueDelta(cleared, landed);
     // A grey or black chosen accent has no meaningful hue: the family goes
     // as grey as the choice instead of turning to an arbitrary angle.
     const greyCap = explicit && rgbToOklch(explicit).c < GREY_ACCENT_CHROMA ? rgbToOklch(explicit).c : null;
@@ -220,7 +252,7 @@ export function generateTheme(
         ? oklchToRgb({ ...lch, h: (lch.h + turn + 360) % 360 })
         : oklchToRgb({ ...lch, c: Math.min(lch.c, greyCap) });
     }
-    if (explicit) accent.rgb = explicit;
+    if (explicit) accent.rgb = cleared === landed || greyCap !== null ? explicit : oklchToRgb({ ...rgbToOklch(explicit), h: cleared });
   }
 
   // 3. Contrast stretches surface and border steps around bg1, and above the

@@ -139,9 +139,10 @@ describe("theme generator", () => {
     for (const mode of MODES) {
       for (const hue of [76, 90, 102]) expect(accentOf(hue, mode), `${mode} ${hue}`).toBe(accentOf(65, mode));
       for (const hue of [103, 110, 124]) expect(accentOf(hue, mode), `${mode} ${hue}`).toBe(accentOf(140, mode));
-      expect(accentOf(75, mode)).not.toBe(accentOf(65, mode));
       expect(accentOf(125, mode)).not.toBe(accentOf(140, mode));
     }
+    // In Light, 75 sits on status yellow and moves to the same amber as 65.
+    expect(accentOf(75, "dark")).not.toBe(accentOf(65, "dark"));
     // The base tint itself still follows the hue exactly.
     const nav = (hue: number) =>
       generateTheme({ base: { hue, intensity: 100 }, accent: "auto", contrast: 0.5 }, "dark").vars["--nav-bg"];
@@ -154,9 +155,44 @@ describe("theme generator", () => {
     expect(light.adjusted).toContain("accent");
     expect(light.problems).toEqual([]);
     // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
-    const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#30a46c", contrast: 0.5 }, "dark");
+    const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#12a594", contrast: 0.5 }, "dark");
     // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
-    expect(resolveRgb(themed("dark", vars), "accent")).toEqual(quantize(hexToRgb("#30a46c")!));
+    expect(resolveRgb(themed("dark", vars), "accent")).toEqual(quantize(hexToRgb("#12a594")!));
+  });
+
+  it("keeps every accent a visible step away from the red, yellow and green status hues", () => {
+    const hueGap = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
+    const failures: string[] = [];
+    for (const mode of MODES) {
+      const palette = appPalettes()[mode];
+      const statusHue = (name: string) => {
+        const entry = palette.get(name);
+        return entry && "rgb" in entry ? rgbToOklch(entry.rgb).h : NaN;
+      };
+      const status = ["red-text", "yellow-text", "green-text"].map(statusHue);
+      const inputs: ThemeColorInput[] = [];
+      for (let hue = 0; hue < 360; hue += 3) {
+        for (const intensity of [10, 20, 100]) inputs.push({ base: { hue, intensity }, accent: "auto", contrast: 0.5 });
+      }
+      // check:ui ignore-next -- test inputs: chosen accents near each status colour, not UI colour.
+      for (const accent of ["#e5484d", "#30a46c", "#f5d90a", "#ffb224"] as const) {
+        inputs.push({ base: { hue: 0, intensity: 0 }, accent, contrast: 0.5 });
+      }
+      for (const input of inputs) {
+        const { vars } = generateTheme(input, mode);
+        const accentHue = rgbToOklch(resolveRgb(themed(mode, vars), "accent") as Rgb).h;
+        for (const [i, s] of status.entries()) {
+          if (hueGap(accentHue, s) < 15) failures.push(`${mode} hue ${input.base.hue} @${input.base.intensity} ${input.accent}: accent ${accentHue.toFixed(1)} vs status ${i} ${s.toFixed(1)}`);
+        }
+      }
+    }
+    expect(failures.slice(0, 12)).toEqual([]);
+    // Both modes move it the same way, so Moss (hue 150) keeps one accent family.
+    const mossAccent = (mode: ThemeAppearance) =>
+      rgbToOklch(resolveRgb(themed(mode, generateTheme({ base: { hue: 150, intensity: 45 }, accent: "auto", contrast: 0.5 }, mode).vars), "accent") as Rgb).h;
+    expect(hueGap(mossAccent("dark"), mossAccent("light"))).toBeLessThan(10);
+    // check:ui ignore-next -- test input: a chosen accent equal to status red, not UI colour.
+    expect(generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#e5484d", contrast: 0.5 }, "dark").adjusted).toContain("accent");
   });
 
   it("meets the whole contrast contract and both ladders across the hue, intensity, contrast and accent sweep", () => {
