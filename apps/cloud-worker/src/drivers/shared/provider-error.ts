@@ -37,6 +37,14 @@ const NETWORK =
 const MODEL_ACCESS =
   /\bmodel\b[^\n.]{0,100}\b(?:access\s+(?:denied|required)|not\s+(?:enabled|permitted)|requires\s+(?:a\s+)?(?:different|paid|pro|max)|(?:do\s+not|don't)\s+have\s+access)\b|\b(?:does\s+not|do\s+not|doesn't|don't)\s+have\s+access\s+to\s+(?:the\s+)?model\b|\bmax\s*mode\b/i;
 
+/** The Zeros model proxy's own refusals (`zeros_proxy_error`) also arrive as HTTP 401s. They name a Zeros credential, not
+ * the provider rejecting one, so their closed code decides the category before any provider evidence. */
+const ZEROS_PROXY_CATEGORY: Record<string, ProviderErrorCategory> = {
+  proxy_token_invalid: "cloud-credentials-unavailable",
+  agent_credentials_unavailable: "cloud-credentials-unavailable",
+  agent_login_expired: "auth-required",
+  agent_login_required: "auth-required",
+};
 const codeKey = (code: string) => code.toLowerCase().replace(/[^a-z0-9]/g, "");
 const codes = (values: string[]) => new Set(values.map(codeKey));
 /** Explicit native Claude tags requiring account/provider action. */
@@ -152,6 +160,7 @@ export function normalizeProviderError(
   const nativeCodes: string[] = [];
   const statuses: number[] = [];
   const names: string[] = [];
+  const zerosProxyCodes: string[] = [];
   const messages: string[] = [];
   const seen = new Set<unknown>();
   let visits = 0;
@@ -210,6 +219,7 @@ export function normalizeProviderError(
       const detailCode = string(record(obj.details)?.error_code);
       if (detailCode) nativeCodes.push(detailCode);
     }
+    if (obj.type === "zeros_proxy_error" && string(obj.code)) zerosProxyCodes.push(string(obj.code)!);
     for (const raw of [obj.code, obj.errorCode, obj.type]) {
       const code = string(raw);
       if (code) nativeCodes.push(code);
@@ -257,6 +267,9 @@ export function normalizeProviderError(
   });
   // The SDK's explicit action names the credential/account layer to fix, even
   // when its underlying cause is invalid_token, HTTP 401, or a connection error.
+  const zerosProxyCode = zerosProxyCodes[0];
+  if (zerosProxyCode)
+    return finish(ZEROS_PROXY_CATEGORY[zerosProxyCode] ?? "protocol-error", zerosProxyCode);
   if (provider === "claude") {
     for (const code of nativeCodes) {
       const category = claudeActionCategory(code);

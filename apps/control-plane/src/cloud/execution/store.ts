@@ -249,14 +249,17 @@ export class CloudExecutionContexts {
     // The one-transaction check read the login before its final fence; only the replayed path needs the two reads.
     let login = first.login?.material;
     if (!login) { login = (await selected()).material; await check(); }
-    if (login.kind === "codex-chatgpt" && login.expiresAt * 1000 <= Date.now() + 300_000) {
+    const renew = async () => {
       await this.deps.logins.refreshCodex(context.org_id, context.user_id!, context.selection!, check);
-      login = (await selected()).material;
+      const renewed = (await selected()).material;
       await check();
-    }
+      return renewed;
+    };
+    if (login.kind === "codex-chatgpt" && login.expiresAt * 1000 <= Date.now() + 300_000) login = await renew();
     if (login.kind === "codex-chatgpt" && login.expiresAt * 1000 <= Date.now() + 30_000)
       throw new AgentLoginRequired("codex", context.selection.version === 2 && context.selection.payer.userId !== context.user_id ? "creator" : "self");
-    return { login, check, checkedAt };
+    /** renew: the vault's single-use refresh of the pinned selection, fenced like the first read. */
+    return { login, check, checkedAt, renew, workspaceId: context.workspace_id };
   }
 
   async assertToken(tx: Tx, tokenId: string, contextId: string, kind: "api" | "proxy", proof: ExecutionAdmission) {
