@@ -108,3 +108,53 @@ describe("re2CompatibleTools", () => {
     expect(re2CompatibleTools([tool])[0]).toBe(tool);
   });
 });
+
+describe("re2CompatibleTools: schemas Antigravity's loader rejects", () => {
+  it("leaves out a tool whose input is not an object and reports it", () => {
+    const omitted: string[] = [];
+    const tools = re2CompatibleTools([
+      { name: "scalar", inputSchema: { type: "string" } },
+      { name: "union", inputSchema: { type: ["object", "null"] } },
+      { name: "kept", inputSchema: { type: "object" } },
+    ], name => omitted.push(name));
+    expect(tools.map(tool => tool.name)).toEqual(["kept"]);
+    expect(omitted).toEqual(["scalar", "union"]);
+  });
+
+  it("types an untyped input as an object", () => {
+    const [missing, untyped] = re2CompatibleTools([
+      { name: "missing" },
+      { name: "untyped", inputSchema: { properties: { a: { type: "string" } } } },
+    ]);
+    expect(missing?.inputSchema).toEqual({ type: "object" });
+    expect(untyped?.inputSchema).toEqual({ type: "object", properties: { a: { type: "string" } } });
+  });
+
+  it("drops references that do not resolve inside the schema and keeps those that do", () => {
+    const [tool] = re2CompatibleTools([{
+      name: "refs",
+      inputSchema: {
+        type: "object",
+        $defs: { "a/b": { type: "string" }, id: { type: "integer" } },
+        properties: {
+          kept: { $ref: "#/$defs/id" },
+          escaped: { $ref: "#/$defs/a~1b" },
+          dangling: { $ref: "#/$defs/missing", description: "keeps its other keywords" },
+          remote: { $ref: "https://example.invalid/schema.json" },
+          nested: { type: "array", items: { $ref: "#/definitions/gone" } },
+        },
+      },
+    }]);
+    expect(tool?.inputSchema).toEqual({
+      type: "object",
+      $defs: { "a/b": { type: "string" }, id: { type: "integer" } },
+      properties: {
+        kept: { $ref: "#/$defs/id" },
+        escaped: { $ref: "#/$defs/a~1b" },
+        dangling: { description: "keeps its other keywords" },
+        remote: {},
+        nested: { type: "array", items: {} },
+      },
+    });
+  });
+});
