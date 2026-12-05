@@ -13,6 +13,11 @@ export const actorBusy = (reason: ActorBusyReason, workspaceId?: string) => new 
 export class ExecutionInactive extends HttpError {
   constructor() { const error = executionWorkerRequired(); super(error.status, error.code, error.message); }
 }
+/** The vault refused to renew a Codex login: only a reconnect helps. Keeps executionUnavailable's wire for every
+ * caller; the proxy's replay after a provider 401 answers it as agent_login_expired. */
+export class CodexRenewalRefused extends HttpError {
+  constructor() { super(503, "agent_credentials_unavailable", "Execution credentials are temporarily unavailable"); }
+}
 export const executionUnavailable = () => new HttpError(503, "agent_credentials_unavailable", "Execution credentials are temporarily unavailable");
 export const executionWorkerRequired = () => new HttpError(409, "worker_update_required", "This workspace requires an updated worker before shared execution");
 export const memberAccessRevoked = () => new HttpError(403, "member_access_revoked", "Workspace access has been removed");

@@ -2,7 +2,8 @@
 // cloud v2 VM calls these routes with a short-lived workspace proxy token; the
 // proxy swaps in the creator's login from the vault, so a ChatGPT refresh token
 // never reaches the VM. The upstream host is fixed; a caller picks only the path.
-import { bufferedProxyBody, loginExpired, logProxyReply, proxyExecution, PROXY_MAX_REQUEST_BYTES, zerosProxyFailure } from "./execution/proxy.js";
+import { bufferedProxyBody, loginExpired, logProxyReply, proxyExecution, PROXY_MAX_REQUEST_BYTES, renewalRefused, zerosProxyFailure } from "./execution/proxy.js";
+import { HttpError } from "../authz.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { Hono, type Context } from "hono";
 import type { CloudV2AgentLogins } from "./agent-logins.js";
@@ -35,6 +36,9 @@ export type CloudV2ProxyDeps = {
 };
 
 const failure = zerosProxyFailure;
+const unavailable = () => failure(503, "agent_credentials_unavailable", "Execution credentials are temporarily unavailable");
+/** A vault or database failure while renewing may pass on a retry; a refusal or a stale login needs a reconnect. */
+const transient = (error: unknown) => !renewalRefused(error) && !(error instanceof HttpError && error.status < 500);
 
 function forwardHeaders(source: Headers): Headers {
   const headers = new Headers();
@@ -101,13 +105,14 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
       return Response.json({ models: login.kind === "codex-api-key" ? await models.read(login.apiKey) : null },
         { headers: { "cache-control": "no-store" } });
     }
+    let renewalFailed = false;
     if (expiring(login) && deps.refreshCodex) {
-      await deps.refreshCodex(workspace.creatorUserId, workspace.organizationId).catch(() => {});
+      await deps.refreshCodex(workspace.creatorUserId, workspace.organizationId).catch((error: unknown) => { renewalFailed = transient(error); });
       login = await deps.logins(workspace.creatorUserId, workspace.organizationId, "codex");
     }
     if (login?.kind === "codex-chatgpt") {
       if (login.expiresAt * 1000 <= (deps.now?.() ?? Date.now()) + 30_000)
-        return failure(401, "agent_login_expired", "Reconnect Codex in Settings → Agents");
+        return renewalFailed ? unavailable() : loginExpired();
       target = `https://chatgpt.com/backend-api/codex${rest}`;
       headers.set("authorization", `Bearer ${login.accessToken}`);
       headers.set("chatgpt-account-id", login.accountId);
@@ -133,12 +138,13 @@ export function createCloudV2ProxyRoutes(deps: CloudV2ProxyDeps): Hono {
     if (upstream.status === 401 && login.kind === "codex-chatgpt") {
       const previous = login.accessToken;
       await upstream.body?.cancel().catch(() => {});
-      let renewed: Awaited<ReturnType<CloudV2AgentLogins>> = null;
+      let renewed: Awaited<ReturnType<CloudV2AgentLogins>> = null, failed = false;
       try {
         await deps.refreshCodex?.(workspace.creatorUserId, workspace.organizationId);
         renewed = await deps.logins(workspace.creatorUserId, workspace.organizationId, "codex");
-      } catch { /* answered below as an expired login */ }
+      } catch (error) { failed = transient(error); }
       if (!await current()) return revoked();
+      if (failed) return unavailable();
       if (renewed?.kind !== "codex-chatgpt" || renewed.accessToken === previous ||
         renewed.expiresAt * 1000 <= (deps.now?.() ?? Date.now()) + 30_000) return loginExpired();
       headers.set("authorization", `Bearer ${renewed.accessToken}`);

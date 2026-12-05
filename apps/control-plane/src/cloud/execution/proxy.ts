@@ -1,4 +1,5 @@
 import { HttpError } from "../../authz.js";
+import { CodexRenewalRefused } from "./errors.js";
 import type { CloudExecutionContexts } from "./store.js";
 import type { OpenAiModelAvailability } from "../model-availability.js";
 
@@ -16,6 +17,9 @@ export function zerosProxyFailure(status: 400 | 401 | 404 | 413 | 503, code: str
   return response;
 }
 export const loginExpired = () => zerosProxyFailure(401, "agent_login_expired", "Reconnect Codex in Settings → Agents");
+/** Only a vault refusal asks for a reconnect; any other renewal failure may pass on a retry. */
+export const renewalRefused = (error: unknown) => error instanceof CodexRenewalRefused ||
+  (error instanceof HttpError && error.code === "codex_auth_reconnect_required");
 
 /** One line per non-2xx reply: the Zeros code or the upstream status and a workspace prefix. Never a header, body,
  * token or path. */
@@ -100,7 +104,7 @@ export async function proxyExecution(input: { execution: CloudExecutionContexts;
       await upstream.body?.cancel().catch(() => {}); upstream = undefined;
       try { login = await access.renew(); }
       catch (error) {
-        if (error instanceof HttpError && error.status < 500) throw error;
+        if (!renewalRefused(error)) throw error;
         release(); controller.abort(); return loginExpired();
       }
       if (login.kind !== "codex-chatgpt" || login.accessToken === previous || login.expiresAt * 1000 <= Date.now() + 30_000) {

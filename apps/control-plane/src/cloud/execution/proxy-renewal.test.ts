@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CloudAgentCredentialMaterial } from "../../agent-credentials/agent-credential-envelope.js";
 import { HttpError } from "../../authz.js";
 import { createCloudV2ProxyRoutes } from "../proxy.js";
+import { CodexRenewalRefused } from "./errors.js";
 import type { CloudExecutionContexts } from "./store.js";
 
 const secret = (value: string) => value.padEnd(24, "x");
@@ -38,8 +39,13 @@ describe("execution proxy renewal of a rejected ChatGPT login", () => {
     expect(env.logger.warn).not.toHaveBeenCalled();
   });
 
-  it("answers agent_login_expired when the renewal fails or leaves the same login", async () => {
-    for (const renew of [async () => { throw new HttpError(503, "agent_credentials_unavailable", "private-refresh-detail"); }, async () => stored]) {
+  it("answers agent_login_expired when the renewal is refused or leaves the same or an expiring login", async () => {
+    for (const renew of [
+      async () => { throw new CodexRenewalRefused(); },
+      async () => { throw new HttpError(409, "codex_auth_reconnect_required", "private-refresh-detail"); },
+      async () => stored,
+      async () => ({ ...renewedLogin, expiresAt: Math.floor(Date.now() / 1000) + 10 }),
+    ]) {
       const env = setup(stored, renew);
       env.fetch.mockImplementation(async () => rejected());
       const response = await env.run();
@@ -47,6 +53,21 @@ describe("execution proxy renewal of a rejected ChatGPT login", () => {
       expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code: "agent_login_expired" } });
       expect(env.fetch).toHaveBeenCalledOnce();
       expect(env.logger.warn).toHaveBeenCalledExactlyOnceWith("[cloud-v2] proxy reply status=401 code=agent_login_expired workspace=01234567");
+    }
+  });
+
+  it("answers agent_credentials_unavailable, not a reconnect, when the vault fails transiently during the renewal", async () => {
+    for (const renew of [
+      async () => { throw new HttpError(503, "agent_credentials_unavailable", "private-refresh-detail"); },
+      async () => { throw new Error("private-refresh-detail"); },
+    ]) {
+      const env = setup(stored, renew);
+      env.fetch.mockImplementation(async () => rejected());
+      const response = await env.run();
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code: "agent_credentials_unavailable" } });
+      expect(env.fetch).toHaveBeenCalledOnce();
+      expect(env.logger.warn).toHaveBeenCalledExactlyOnceWith("[cloud-v2] proxy reply status=503 code=agent_credentials_unavailable workspace=01234567");
     }
   });
 
