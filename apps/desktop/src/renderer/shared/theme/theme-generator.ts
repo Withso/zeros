@@ -67,6 +67,16 @@ const GREY_ACCENT_CHROMA = 0.02;
 /** Intensity (0–1) at which an auto accent has fully turned to the base hue. */
 const AUTO_ACCENT_FULL = 0.25;
 
+/** OKLCH hues where an accent reads as mustard or olive (decided with Arun,
+ *  2026-12-05). An auto accent there takes amber or green, whichever is
+ *  closer; the base tint keeps the exact hue. */
+const OLIVE_BAND = { from: 75, to: 125, amber: 65, green: 140 };
+
+function autoAccentHue(hue: number): number {
+  if (hue <= OLIVE_BAND.from || hue >= OLIVE_BAND.to) return hue;
+  return hue - OLIVE_BAND.amber <= OLIVE_BAND.green - hue ? OLIVE_BAND.amber : OLIVE_BAND.green;
+}
+
 /** Roles whose lightness the contrast slider stretches around bg1. At
  *  contrast 0 steps keep 1 − STEP_STRETCH / 2 of their shipped size. */
 const STEP_ROLES = new Set<ThemeRole>(["chrome", "pane", "elevated", "border"]);
@@ -188,7 +198,7 @@ export function generateTheme(
   const explicit = input.accent === "auto" ? null : hexToRgb(input.accent);
   if (accent && (explicit || intensity > 0)) {
     const from = rgbToOklch(accent.rgb).h;
-    const to = explicit ? rgbToOklch(explicit).h : input.base.hue;
+    const to = explicit ? rgbToOklch(explicit).h : autoAccentHue(input.base.hue);
     const shortest = ((to - from + 540) % 360) - 180;
     const turn = explicit ? shortest : shortest * Math.min(1, intensity / AUTO_ACCENT_FULL) ** 2;
     // A grey or black chosen accent has no meaningful hue: the family goes
