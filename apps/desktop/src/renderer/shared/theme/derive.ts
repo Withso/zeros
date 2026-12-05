@@ -78,7 +78,9 @@ export function applyTheme(
   }
   lastThemeId = themeId;
 
-  syncNativeWindowBackground();
+  // The main process saves this colour for the next launch's first frame, and
+  // a generated theme is session-only, so only the shipped palette is synced.
+  if (Object.keys(overrides).length === 0) syncNativeWindowBackground();
   syncNativeThemeMode(prefs.mode);
 }
 

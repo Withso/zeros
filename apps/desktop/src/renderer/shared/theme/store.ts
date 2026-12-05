@@ -158,6 +158,8 @@ let colorTheme: ThemeColorInput | null = null;
 let generator: typeof import("./theme-generator") | null = null;
 let overrides: Record<string, string> = {};
 let problems: ThemeProblem[] = [];
+let adjusted: string[] = [];
+let colorThemeRequest = 0;
 /** Bumped whenever painted token values may have changed (theme, mode or a
  *  generated theme), so JS readers of token values (xterm, canvas) re-read. */
 let appThemeRevision = 0;
@@ -204,6 +206,7 @@ function paint(): void {
   const generated = colorTheme && generator ? generator.generateTheme(colorTheme, variant) : null;
   overrides = generated?.vars ?? {};
   problems = generated?.problems ?? [];
+  adjusted = generated?.adjusted ?? [];
   applyTheme(prefs, { systemPrefersDark: prefersDark, overrides });
   const key = `${themeId}|${JSON.stringify(overrides)}`;
   if (key !== paintedKey) {
@@ -219,13 +222,19 @@ export function getAppThemeRevision(): number {
 }
 
 /** Apply a generated colour theme for this session, or null for the shipped
- *  palette. Resolves once the generator has loaded and the theme is painted;
- *  returns the contrast problems the generator could not solve. */
-export async function setColorTheme(input: ThemeColorInput | null): Promise<ThemeProblem[]> {
+ *  palette. Resolves once the generator has loaded and the theme is painted,
+ *  with what the generator could not solve and the tokens it had to move. A
+ *  call made while an earlier one waits for the generator wins. */
+export async function setColorTheme(
+  input: ThemeColorInput | null,
+): Promise<{ problems: ThemeProblem[]; adjusted: string[] }> {
+  const request = ++colorThemeRequest;
   if (input && !generator) generator = await import("./theme-generator");
-  colorTheme = input;
-  refresh();
-  return problems;
+  if (request === colorThemeRequest) {
+    colorTheme = input;
+    refresh();
+  }
+  return { problems, adjusted };
 }
 
 export function getPrefs(): AppearancePrefs {

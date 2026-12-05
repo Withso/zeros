@@ -644,19 +644,22 @@ function scanFile(absPath) {
   });
 }
 
-// --- Colour token reads in JS must follow the app theme revision ---
+// --- Token value reads in JS must follow the app theme revision ---
 //
 // A generated colour theme (renderer/shared/theme/theme-generator.ts) changes
-// token values without changing data-theme, so code that copies a colour
-// token's value out of CSS (xterm, canvas, exported images) must re-read on
-// useAppThemeRevision()/getAppThemeRevision(), or it keeps painting the old
-// colour. Files that refresh another way say why here.
+// token values without changing data-theme, so a file that copies token
+// values out of CSS (xterm, canvas, exported images) must call
+// useAppThemeRevision()/getAppThemeRevision() and re-read on it, or it keeps
+// painting the old colour. Files that refresh another way say why here. A
+// file-level check: it cannot see a read routed through a variable name.
 const TOKEN_READ_EXEMPT = new Map([
   ["apps/desktop/src/renderer/shared/theme/derive.ts", "runs inside every theme paint"],
+  ["apps/desktop/src/renderer/shared/theme/resolve-tokens.ts", "the shared reader; its callers are checked"],
   [
     "apps/desktop/src/renderer/features/design-workspace/design-canvas-background.ts",
     "its only caller, design-workspace.tsx, keys the read on the app theme revision",
   ],
+  ["apps/desktop/src/renderer/harnesses/harness-file-media.tsx", "dev harness page, never themed by a generated theme"],
 ]);
 async function checkTokenValueReads() {
   const { readTokenSources } = await import("./design-system/build-tokens.mjs");
@@ -670,20 +673,35 @@ async function checkTokenValueReads() {
   } catch {
     return; // invalid token sources already fail check:tokens below
   }
-  const READ_RE = /(?:getPropertyValue|resolveTokenValue)\(\s*["'`](--[a-z0-9-]+)["'`]/g;
+  // Ways code copies a token value out of CSS: the shared reader, the root's
+  // computed style, or a literal colour-token name. An element's own inline
+  // style (`.style.getPropertyValue`) is not a token read.
+  const READERS = [
+    { re: /\bresolveTokenValue\(/g, what: () => "resolveTokenValue()" },
+    { re: /getComputedStyle\(\s*(?:window\.)?document\.documentElement\s*\)/g, what: () => "the root's computed style" },
+    {
+      re: /(?<!\.style)\.getPropertyValue\(\s*["'`](--[a-z0-9-]+)["'`]/g,
+      what: (match) => (colours.has(match[1]) ? `colour token ${match[1]}` : null),
+    },
+  ];
+  const KEYED_RE = /\b(?:useAppThemeRevision|getAppThemeRevision)\(\)/;
   for (const abs of files) {
     const rel = toRel(abs);
     if (!/\.tsx?$/.test(rel) || /(^|\/)__tests__\//.test(rel) || TOKEN_READ_EXEMPT.has(rel)) continue;
     const src = readFileSync(abs, "utf8");
-    if (/\b(?:useAppThemeRevision|getAppThemeRevision)\b/.test(src)) continue;
+    if (KEYED_RE.test(src.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""))) continue;
     src.split(/\r?\n/).forEach((line, index) => {
-      for (const match of line.matchAll(READ_RE)) {
-        if (!colours.has(match[1])) continue;
-        push(
-          rel,
-          index + 1,
-          `Reads colour token ${match[1]} as a value without keying on the app theme revision — a generated theme changes it without changing data-theme. Re-read on useAppThemeRevision() (shared/theme/use-theme-variant.ts), or use var(${match[1]}) in CSS.`,
-        );
+      if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return;
+      for (const { re, what } of READERS) {
+        for (const match of line.matchAll(re)) {
+          const subject = what(match);
+          if (!subject) continue;
+          push(
+            rel,
+            index + 1,
+            `Reads ${subject} as a value without keying on the app theme revision — a generated theme changes token values without changing data-theme. Re-read on useAppThemeRevision() (shared/theme/use-theme-variant.ts), or use var(--…) in CSS.`,
+          );
+        }
       }
     });
   }
