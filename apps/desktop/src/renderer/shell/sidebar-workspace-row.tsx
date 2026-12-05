@@ -103,6 +103,7 @@ import { useAnyRunActionRunning } from "./terminal/run-activity-store";
 import { useWorkspaceChangeLines } from "./use-workspace-change-lines";
 import { ActivityScope } from "../shared/ui/loading/activity-scope";
 import { workspaceLabel, workspaceTabDescription } from "./workspace-tabs";
+import { distinctUntitledLabel } from "../shared/lib/workspace-name";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Popover, PopoverAnchor, PopoverContent } from "../shared/ui/primitives/popover";
 import { SidebarWorkspaceHoverCard } from "./sidebar-workspace-hover-card";
@@ -308,7 +309,7 @@ export function SidebarWorkspaceRow({
     localFolder ? null : workspace,
     surfaceActive,
   );
-  const label = workspaceLabel(workspace);
+  const label = distinctUntitledLabel(workspaceLabel(workspace), workspace.number);
   const hasDraft = useAnyChatHasDraft(draftChatIds);
   const showDraft = hasDraft && !active;
   const archiving = useWorkspaceArchiving(workspace.id);

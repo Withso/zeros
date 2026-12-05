@@ -118,6 +118,7 @@ import { ZerosSpinner } from "../shared/ui/loading";
 import { Button } from "../shared/ui/primitives/button";
 import { toast } from "../shared/ui/primitives/elements";
 import { branchDisplayName } from "../shared/lib/branch-name";
+import { distinctUntitledLabel } from "../shared/lib/workspace-name";
 import { useAddProject } from "./add-project-provider";
 import { prepareChatView } from "./conversation/chat-intent";
 import {
@@ -1134,7 +1135,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         cloud={item.pending.placement === "cloud"}
         grouped={grouped}
         label={
-          item.pending.label ?? (item.pending.branch
+          item.pending.label != null ? distinctUntitledLabel(item.pending.label, item.pending.number) : (item.pending.branch
             ? branchDisplayName(item.pending.branch)
             : "New workspace")
         }

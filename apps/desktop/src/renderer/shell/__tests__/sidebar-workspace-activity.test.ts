@@ -130,6 +130,27 @@ describe("sidebar update clocks", () => {
   );
 });
 
+// Regression (U1): opening a stopped cloud workspace wakes it. Its catalog setup state follows the VM
+// (stopped "passed", waking "running", ready "passed"), so the wake moved the row to the top of a "latest update"
+// sidebar while the person was switching to it.
+describe("a cloud workspace waking or stopping is not workspace activity", () => {
+  const cloud = workspace("cloud", "cloud://org/cloud", { placement: "cloud", organizationId: "org", setupState: "passed" });
+  it("ignores the catalog's running/passed flip for a cloud row", () => {
+    const waking = { ...cloud, setupState: "running" as const };
+    expect(changedSidebarWorkspaceFolders([cloud], [waking])).toEqual([]);
+    expect(changedSidebarWorkspaceFolders([waking], [{ ...cloud }])).toEqual([]);
+  });
+  it("still notices a cloud setup failure and its recovery", () => {
+    const failed = { ...cloud, setupState: "failed" as const };
+    expect(changedSidebarWorkspaceFolders([cloud], [failed])).toEqual([cloud.path]);
+    expect(changedSidebarWorkspaceFolders([failed], [{ ...cloud }])).toEqual([cloud.path]);
+  });
+  it("keeps Local setup runs as activity", () => {
+    const local = workspace("local", "/workspace", { setupState: "running" });
+    expect(changedSidebarWorkspaceFolders([local], [{ ...local, setupState: "passed" }])).toEqual([local.path]);
+  });
+});
+
 describe("closing a chat is not workspace activity", () => {
   // Closing (archiving) a chat bumps its updatedAt so the close wins sync. That
   // bump must not move the workspace to the top of a "latest update" sidebar.
