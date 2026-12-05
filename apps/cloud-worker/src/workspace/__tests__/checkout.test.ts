@@ -362,6 +362,77 @@ it("still switches to an existing workspace branch that is not checked out", asy
   expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
 });
 
+it("wakes on the branch an agent left checked out with uncommitted work, never switching back over it", async () => {
+  const { root, checkout, git, workspace } = await fixture();
+  await git(checkout, "switch", "-c", workspace.branch);
+  await git(checkout, "switch", "-c", "agent/topic");
+  await writeFile(join(checkout, "file.txt"), "agent commit\n");
+  await git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-am", "agent work");
+  // Git refuses to switch to the stored branch over this edit; the wake must not depend on that switch.
+  await writeFile(join(checkout, "file.txt"), "uncommitted agent edit\n");
+  const head = await git(checkout, "rev-parse", "HEAD"), commands = await logGit(root);
+  const result = await prepareCheckout(workspace);
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(result).toMatchObject({ createdBranch: false, keptBranch: true });
+  expect(result.refresh?.mayFastForward).toBe(false);
+  expect((await commands()).filter(command => command.startsWith("switch"))).toEqual([]);
+  expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe("agent/topic");
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(head);
+  expect(await readFile(join(checkout, "file.txt"), "utf8")).toBe("uncommitted agent edit\n");
+});
+
+it("keeps a clean agent branch holding commits the stored branch lacks, for new and continued workspaces", async () => {
+  const { checkout, git, workspace, continued, commit } = await continuedFixture();
+  for (const target of [workspace, continued]) {
+    await git(checkout, "switch", "-C", target.branch, "origin/main");
+    await git(checkout, "switch", "-C", "agent/topic");
+    await commit(checkout, "agent work");
+    const head = await git(checkout, "rev-parse", "HEAD");
+    const result = await prepareCheckout(target, {}, undefined, target.sourceExisting ? { owned: true } : {});
+    cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+    expect(result).toMatchObject({ createdBranch: false, keptBranch: true });
+    expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe("agent/topic");
+    expect(await git(checkout, "rev-parse", "HEAD")).toBe(head);
+  }
+});
+
+it("keeps an agent branch with work after the stored branch was deleted, once this workspace owns the disk", async () => {
+  const { checkout, git, workspace } = await fixture();
+  await git(checkout, "switch", "-c", "agent/renamed");
+  await writeFile(join(checkout, "file.txt"), "uncommitted agent edit\n");
+  const result = await prepareCheckout(workspace, {}, undefined, { owned: true });
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(result).toMatchObject({ createdBranch: false, keptBranch: true });
+  expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe("agent/renamed");
+  expect(await git(checkout, "branch", "--list", workspace.branch)).toBe("");
+});
+
+it("still creates the workspace branch over a dirty build checkout on a first boot", async () => {
+  const { checkout, git, workspace } = await fixture();
+  // A build's install step may leave a tracked file changed; that is not this workspace's work.
+  await writeFile(join(checkout, "file.txt"), "build edit\n");
+  const result = await prepareCheckout(workspace);
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(result).toMatchObject({ createdBranch: true });
+  expect(result).not.toHaveProperty("keptBranch");
+  expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
+});
+
+it("names the failing Git step and a closed reason, never Git's output, when a checkout step fails", async () => {
+  const { checkout, git, workspace } = await fixture();
+  await git(checkout, "switch", "-c", workspace.branch);
+  await writeFile(join(checkout, "file.txt"), "stored branch\n");
+  await git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-am", "stored work");
+  await git(checkout, "switch", "main");
+  // First boot of a continued branch (not owned): an unpublished tip is left alone, and the switch to it is refused.
+  await writeFile(join(checkout, "file.txt"), "private-canary\n");
+  const failure = await prepareCheckout({ ...workspace, sourceExisting: true }, {}, undefined, { owned: false }).then(() => undefined, (error: unknown) => error);
+  expect(failure).toMatchObject({ code: "WORKSPACE_UNAVAILABLE", checkoutFailure: { step: "switch", reason: "local_changes" } });
+  expect(JSON.stringify(failure) + String((failure as Error).message)).not.toContain("private-canary");
+  expect(JSON.stringify(failure)).not.toContain("file.txt");
+  expect(await readFile(join(checkout, "file.txt"), "utf8")).toBe("private-canary\n");
+});
+
 it("admits activity while fetch is held and never fast-forwards after it", async () => {
   const { root, checkout, git, workspace, advance } = await fixture();
   const remote = await advance(), held = await holdGit(root, "fetch");

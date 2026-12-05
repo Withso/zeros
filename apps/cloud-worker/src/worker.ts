@@ -26,7 +26,7 @@ import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
-import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
+import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
@@ -915,10 +915,12 @@ export class CloudWorker {
           if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
             await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing,
-              config.workspace.sourceExisting ? { owned: await hasWorkspaceState(this.options.directory) } : {}));
+              { owned: await hasWorkspaceState(this.options.directory) }));
         }), timing)
         .catch(async error => {
-          await this.options.transport.reportCheckoutFailure?.().catch(() => {});
+          const cause = checkoutFailureOf(error);
+          this.options.log?.(`checkout failed step=${cause.step} reason=${cause.reason}`);
+          await this.options.transport.reportCheckoutFailure?.(cause).catch(() => {});
           throw tagged(error, "checkout_failed");
         });
       // The session store and review database live in the worker's state

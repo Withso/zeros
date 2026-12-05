@@ -1,6 +1,6 @@
 import type { NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
-import type { CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming } from "@zeros/protocol/cloud-v2-relay";
+import type { CloudV2CheckoutFailure, CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest, CloudV2SetupStatus, CloudV2WorkerFrame, CloudV2WorkerTiming } from "@zeros/protocol/cloud-v2-relay";
 import type { LocalCommandInput, LocalCommandResult } from "@zeros/protocol/local-commands";
 import type { McpAuthorizationRequest } from "./mcp/gateway";
 import type { ReportGithubCheckout } from "./workspace/github-checkout";
@@ -46,7 +46,7 @@ export interface Transport {
   /** The agent's `gh pr create` made a PR in this repository (one after the first, by name): the control plane runs its
    * own lookup. `retry`: not taken yet (429, 5xx, network); `refused`: any other answer, an older control plane's 404 too. */
   reportGithubPullRequest?(value: { repository?: string; contextId?: string }): Promise<"delivered" | "retry" | "refused">;
-  reportCheckoutFailure?: () => Promise<void>;
+  reportCheckoutFailure?: (cause?: CloudV2CheckoutFailure) => Promise<void>;
   reportEnvironment?: (report: CloudEnvironmentReport, signal?: AbortSignal) => Promise<void>;
   environmentUpdates?: (known: readonly string[], waitMs: number, signal: AbortSignal) => Promise<EnvironmentReloadReply["updates"]>;
   /** workspace-repositories-v1: a repository after the first reports its own seeding; it never stops the workspace. */
