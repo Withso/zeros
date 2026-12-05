@@ -386,8 +386,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       sessionId = params.sessionId ?? randomUUID();
-      note("session mcp", { servers: params.mcpServers.map(({ name, env, headers }) => ({
-        name, envNames: env?.map(entry => entry.name), headerNames: headers?.map(entry => entry.name),
+      note("session mcp", { servers: params.mcpServers.map(({ name, env, headers, url }) => ({
+        name, envNames: env?.map(entry => entry.name), headerNames: headers?.map(entry => entry.name), url,
       })) });
       if (method === "session/resume" && existsSync(join(cwd, "hold-resume"))) {
         unlinkSync(join(cwd, "hold-resume"));

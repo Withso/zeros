@@ -11,6 +11,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { McpGateway } from "../server";
 import { OAuthVault } from "../oauth-provider";
 import { canonicalResourceUri } from "../oauth-url";
+import { gatewaySchemaDialectUrl } from "../capability";
 import type { GatewayBackend } from "../../mcp-registry";
 
 // ── helpers ──────────────────────────────────────────────
@@ -54,13 +55,13 @@ interface FakeBackend {
 
 /** A minimal real MCP backend over Streamable-HTTP (mirrors the gateway's own
  *  agent-facing server) that records the Authorization header it received. */
-async function makeFakeBackend(toolNames: string[]): Promise<FakeBackend> {
+async function makeFakeBackend(toolNames: string[], inputSchema: Record<string, unknown> = { type: "object" }): Promise<FakeBackend> {
   const authHeaders: (string | undefined)[] = [];
   const sessions = new Map<string, StreamableHTTPServerTransport>();
   const mkServer = () => {
     const s = new Server({ name: "fake-backend", version: "1.0.0" }, { capabilities: { tools: {} } });
     s.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: toolNames.map((n) => ({ name: n, description: n, inputSchema: { type: "object" } })),
+      tools: toolNames.map((n) => ({ name: n, description: n, inputSchema })),
     }));
     s.setRequestHandler(CallToolRequestSchema, async (req) => ({
       content: [{ type: "text", text: `called ${req.params.name}` }],
@@ -94,9 +95,9 @@ async function makeFakeBackend(toolNames: string[]): Promise<FakeBackend> {
   };
 }
 
-async function connectAgentClient(gateway: McpGateway): Promise<Client> {
+async function connectAgentClient(gateway: McpGateway, url = gateway.url): Promise<Client> {
   const client = new Client({ name: "test-agent", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(gateway.url), { requestInit: { headers: { Authorization: gateway.authorization } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: gateway.authorization } } }));
   return client;
 }
 
@@ -157,6 +158,34 @@ describe("McpGateway (networking)", () => {
       content: { text: string }[];
     };
     expect(result.content[0]!.text).toBe("called search"); // routed back to the original name
+  });
+
+  it("serves RE2 clients widened schema patterns and every other client the backend's schema", async () => {
+    const inputSchema = { type: "object", properties: { public_key: { type: "string", pattern: "^[A-Za-z0-9_-]{256,1200}$" } } };
+    const backend = await makeFakeBackend(["credential"], inputSchema);
+    cleanups.push(backend.close);
+    const vault = new OAuthVault();
+    vault.setHeader(canonicalResourceUri(backend.url), { name: "Authorization", value: "Bearer test-123" });
+    const gw = new McpGateway({ port: 0, callbackPort: 0, vault, allowLoopback: true });
+    cleanups.push(() => gw.stop());
+    await gw.start([{ name: "Zeros Internal", url: backend.url, auth: "header", headerName: "Authorization", source: "user" }]);
+
+    const verbatim = await connectAgentClient(gw);
+    cleanups.push(() => verbatim.close());
+    expect((await verbatim.listTools()).tools[0]?.inputSchema).toEqual(inputSchema);
+
+    const re2 = await connectAgentClient(gw, gatewaySchemaDialectUrl(gw.url, "re2"));
+    cleanups.push(() => re2.close());
+    const { tools } = await re2.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(["Zeros_Internal__credential"]);
+    expect(tools[0]?.inputSchema).toEqual({ type: "object", properties: { public_key: { type: "string", pattern: "^[A-Za-z0-9_-]+$" } } });
+    const result = (await re2.callTool({ name: "Zeros_Internal__credential", arguments: {} })) as { content: { text: string }[] };
+    expect(result.content[0]!.text).toBe("called credential");
+
+    for (const path of ["/mcp?schema=pcre", "/mcp?schema=re2&x=1", "/mcp/re2"]) {
+      const response = await fetch(new URL(path, gw.url), { method: "POST", headers: { authorization: gw.authorization, "content-type": "application/json" }, body: "{}" });
+      expect(response.status).toBe(404);
+    }
   });
 
   it("blocks cross-origin / non-loopback requests (DNS-rebinding guard)", async () => {

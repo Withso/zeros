@@ -12,6 +12,7 @@ import type {
   AgentAdapterContext,
 } from "../../types";
 import type { AuthProbe } from "../../registry";
+import type { McpSchemaDialect } from "../../gateway/capability";
 
 export interface AcpRuntimeTarget {
   archiveUrl: string;
@@ -60,6 +61,8 @@ export interface AcpProviderDescriptor {
   runtime: AcpRuntimeManifest;
   processModel: "per-chat";
   followUp: "queue" | "steer";
+  /** Regex engine the runtime compiles MCP tool schema patterns with. */
+  mcpSchemaDialect?: McpSchemaDialect;
   authProbe: AuthProbe;
   loginCommand: { binary: string; args: string[] };
   account?: AgentAccountCapabilityPort;

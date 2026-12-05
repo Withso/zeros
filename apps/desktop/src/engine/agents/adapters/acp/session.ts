@@ -26,6 +26,7 @@ import {
 } from "../shared/jsonrpc";
 import { type StdioAgentProcess } from "../shared/stdio-process";
 import type { AcpExtensionContext, AcpProviderDescriptor } from "./descriptor";
+import { gatewaySchemaDialectUrl, MCP_GATEWAY_SERVER_NAME, type McpSchemaDialect } from "../../gateway/capability";
 import {
   configOptions,
   record,
@@ -75,6 +76,7 @@ function mcpConfig(
   servers: McpServerRegistration[],
   env: Record<string, string>,
   caps: Record<string, unknown>,
+  dialect: McpSchemaDialect | undefined,
 ) {
   return servers.flatMap((server): Record<string, unknown>[] => {
     const refs =
@@ -101,7 +103,8 @@ function mcpConfig(
       {
         type: server.transport,
         name: server.name,
-        url: server.url,
+        url: dialect && server.name === MCP_GATEWAY_SERVER_NAME
+          ? gatewaySchemaDialectUrl(server.url, dialect) : server.url,
         headers: pairs({ ...server.headers, ...resolved }),
       },
     ];
@@ -280,6 +283,7 @@ export class AcpSession {
         servers,
         env,
         record(this.capabilities.mcpCapabilities),
+        this.descriptor.mcpSchemaDialect,
       ),
     };
     if (fork && (!resumeId || !sessionCaps.fork))
