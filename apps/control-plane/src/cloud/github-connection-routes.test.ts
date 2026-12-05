@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
+import { GithubTemporaryError } from "../github-availability.js";
 import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import { createDevGithubChooser, type DevGithubChooser } from "./dev-github-chooser.js";
@@ -39,6 +40,10 @@ function fixture(chooser?: DevGithubChooser) {
       url: "https://github.com/login/oauth/authorize?state=synthetic",
       verifier: "secret-projection-canary",
     })),
+    sources: vi.fn(async (_scope: unknown, _repository: string, kind: "branches" | "pulls"): Promise<unknown> => kind === "branches"
+      ? { branches: [{ name: "main", isDefault: true, sha: "secret-projection-canary" }] }
+      : { pullRequests: [{ number: 3, title: "Change", url: "https://github.com/owner/project/pull/3", isDraft: false,
+        headBranch: "feature", baseBranch: "main", headRepository: null, body: "secret-projection-canary" }] }),
     connectPat: vi.fn(async () => {}),
     select: vi.fn(async () => {}),
     store: {
@@ -309,5 +314,68 @@ describe("cloud GitHub connection HTTP boundary", () => {
         )
       ).status,
     ).toBe(404);
+  });
+});
+
+describe("cloud source lists for a create's picker", () => {
+  const base = `/v1/cloud-v2/organizations/${organizationId}/github/repositories/owner/project`;
+
+  it("reads as the authenticated person in the path's organization and returns only the public fields", async () => {
+    const { app, service, scope } = fixture();
+    const branches = await app.request(`${base}/branches`);
+    expect(branches.status).toBe(200);
+    expect(branches.headers.get("cache-control")).toBe("no-store");
+    expect(await branches.json()).toEqual({ branches: [{ name: "main", isDefault: true }] });
+    const pulls = await app.request(`${base}/pulls?state=open`);
+    expect(await pulls.json()).toEqual({ pullRequests: [{ number: 3, title: "Change", url: "https://github.com/owner/project/pull/3",
+      isDraft: false, headBranch: "feature", baseBranch: "main", headRepository: null }] });
+    expect(service.sources.mock.calls).toEqual([[scope, "owner/project", "branches"], [scope, "owner/project", "pulls"]]);
+  });
+
+  it("rejects a malformed organization, repository or state before reading", async () => {
+    const { app, service } = fixture();
+    for (const path of ["/v1/cloud-v2/organizations/not-a-uuid/github/repositories/owner/project/branches",
+      `/v1/cloud-v2/organizations/${organizationId}/github/repositories/owner/../branches`,
+      `/v1/cloud-v2/organizations/${organizationId}/github/repositories/ow%20ner/project/branches`,
+      `${base}/pulls?state=closed`]) {
+      const response = await app.request(path);
+      expect([404, 422]).toContain(response.status);
+    }
+    expect(service.sources).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [new HttpError(404, "not_found", "Organization not found."), 404, "not_found"],
+    [new HttpError(409, "github_connection_required", "Connect GitHub."), 409, "github_connection_required"],
+    [new HttpError(409, "github_authorization_expired", "Reconnect."), 409, "github_authorization_expired"],
+    [new HttpError(403, "github_sso_required", "Authorize."), 403, "github_sso_required"],
+    [new HttpError(404, "github_repository_unavailable", "Unavailable."), 404, "github_repository_unavailable"],
+    [new HttpError(403, "github_cloud_access_denied", "Denied."), 404, "github_repository_unavailable"],
+    [new HttpError(403, "github_repository_unavailable", "Archived."), 403, "github_repository_unavailable"],
+    [new HttpError(503, "github_invalid_response", "Incomplete."), 503, "github_unavailable"],
+    [new HttpError(413, "github_response_too_large", "Too large."), 503, "github_unavailable"],
+    [new GithubTemporaryError("github_unavailable", 60_000), 503, "github_unavailable"],
+  ] as const)("answers %o with a fixed code", async (error, status, code) => {
+    const { app, service } = fixture();
+    service.sources.mockRejectedValueOnce(error);
+    const response = await app.request(`${base}/branches`);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: { code, message: expect.any(String) } });
+  });
+
+  it("answers GitHub's rate limit with its retry time", async () => {
+    const { app, service } = fixture();
+    service.sources.mockRejectedValueOnce(new GithubTemporaryError("github_rate_limited", 90_500));
+    const response = await app.request(`${base}/pulls`);
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("91");
+    expect(await response.json()).toMatchObject({ error: { code: "github_rate_limited" } });
+  });
+
+  it("is not offered with the Dev fixture chooser", async () => {
+    const chooser = { status: vi.fn(), repositories: vi.fn() } as unknown as DevGithubChooser;
+    const { app, service } = fixture(chooser);
+    expect((await app.request(`${base}/branches`)).status).toBe(404);
+    expect(service.sources).not.toHaveBeenCalled();
   });
 });
