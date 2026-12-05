@@ -864,6 +864,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
    * it keeps the territory rule out of user speech and reapplies it after
    * compaction, idle recreation, and resume. */
   readonly nativeSystemInstruction = true;
+  /** Steering sends Zeros' leading blocks as their own synthetic message. */
+  readonly acceptsGatewayPrefixLength = true;
 
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, SdkSession>();
@@ -1944,6 +1946,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   async steer(opts: {
     sessionId: string;
     prompt: ContentBlock[];
+    gatewayPrefixLength?: number;
   }): Promise<SteerOutcome> {
     const state = this.mustState(opts.sessionId);
     if (
@@ -1956,18 +1959,34 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       return "queued";
     const uuid = randomUUID();
     const receipt = createDeferred<SteerOutcome>();
+    // Auto mode (CLI 2.1.332+) treats every mid-turn user message as the
+    // person's own instruction unless it is marked synthetic. Zeros' session
+    // brief must not ride in the same message as what the person typed.
+    const prefix = Math.max(0, Math.min(opts.gatewayPrefixLength ?? 0, opts.prompt.length - 1));
+    const briefUuid = prefix > 0 ? randomUUID() : undefined;
     state.pendingSteers.set(uuid, receipt);
     state.turnMessageUuids.add(uuid);
+    if (briefUuid) state.turnMessageUuids.add(briefUuid);
     try {
+      if (briefUuid) {
+        state.input.push({
+          type: "user",
+          message: { role: "user", content: this.buildContent(opts.prompt.slice(0, prefix)) },
+          parent_tool_use_id: null,
+          isSynthetic: true,
+          uuid: briefUuid,
+        } as SDKUserMessage);
+      }
       state.input.push({
         type: "user",
-        message: { role: "user", content: this.buildContent(opts.prompt) },
+        message: { role: "user", content: this.buildContent(opts.prompt.slice(prefix)) },
         parent_tool_use_id: null,
         uuid,
       } as SDKUserMessage);
     } catch (error) {
       state.pendingSteers.delete(uuid);
       state.turnMessageUuids.delete(uuid);
+      if (briefUuid) state.turnMessageUuids.delete(briefUuid);
       throw error;
     }
     return receipt.promise;
@@ -2743,7 +2762,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     for (const message of state.input.discardPending()) {
       if (message.uuid && state.pendingSteers.has(message.uuid))
         this.settleSteer(state, message.uuid, "queued");
-      else discardedPrompt = true;
+      else if (!message.isSynthetic) discardedPrompt = true;
     }
     const query = state.query;
     const cancelSeq = state.cancelSeq;

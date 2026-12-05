@@ -7055,6 +7055,30 @@ describe("ClaudeSdkAdapter.steer", () => {
     await adapter.dispose();
   });
 
+  it("sends Zeros' steering brief as a synthetic message ahead of the person's own words", async () => {
+    const live = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: live.queryFn });
+    expect(adapter.acceptsGatewayPrefixLength).toBe(true);
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("A")] as never });
+    await flushMicrotasks();
+    const steer = adapter.steer({
+      sessionId: session.sessionId,
+      prompt: [textBlock("<system_instruction>brief</system_instruction>"), textBlock("yes, drop them")] as never,
+      gatewayPrefixLength: 1,
+    });
+    await flushMicrotasks();
+    const [brief, typed] = live.inputsSeen.slice(1) as Array<Record<string, unknown>>;
+    expect(brief).toMatchObject({ isSynthetic: true, message: { content: "<system_instruction>brief</system_instruction>" } });
+    expect(typed).toMatchObject({ message: { content: "yes, drop them" } });
+    expect(typed).not.toHaveProperty("isSynthetic");
+    live.push({ type: "command_lifecycle", command_uuid: typed!.uuid, state: "started" });
+    await expect(steer).resolves.toBe("delivered");
+    await adapter.cancel({ sessionId: session.sessionId });
+    await turn;
+    await adapter.dispose();
+  });
+
   it("cancels queued native steering and returns its ownership using the interrupt receipt", async () => {
     const interrupt = vi.fn(async () => ({ still_queued: [], cancelled: [live.inputsSeen[1]!.uuid] }));
     const live = makePushableQuery({ interrupt });
