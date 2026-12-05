@@ -23,6 +23,7 @@ import { getOpenCodeModelSelection, getOpenCodeSelectedModels, type OpenCodeMode
 import { getSetting } from "../../platform/settings";
 import { modelContextOptions } from "@zeros/protocol/model-context";
 import { MODEL_PREFERENCES_KEY } from "./model-preference-key";
+import { cursorCommitCreditEnv } from "./cursor-commit-credit-preference";
 import {
   getClaudeAutoMemoryEnabled,
   getClaudeIdleCompactionEnabled,
@@ -1328,6 +1329,7 @@ export function envForChatSettings(args: {
     env.ZEROS_CLAUDE_AUTO_MEMORY = getClaudeAutoMemoryEnabled() ? "1" : "0";
     env.ZEROS_CLAUDE_IDLE_COMPACTION = getClaudeIdleCompactionEnabled() ? "1" : "0";
   }
+  if (agentFamily(args.agentId) === "cursor") Object.assign(env, cursorCommitCreditEnv());
   return env;
 }
 

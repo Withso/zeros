@@ -101,6 +101,7 @@ import {
 } from "@zeros/protocol/agent-extensions";
 import { nativeExtensionInventory } from "../agents/native-extensions";
 import { collectExtensionInventory } from "../agents/extension-inventory";
+import { readCursorCommitCredit, writeCursorCommitCredit } from "../agents/adapters/cursor-sdk/commit-credit";
 import { syncPersonalPreferences } from "../settings/preferences";
 import { syncAgentPreferences } from "../settings/agent-preferences";
 import {
@@ -4001,6 +4002,19 @@ export class WorkspaceService {
           reqStr(params, "value"),
         );
         return { ok: true };
+      }
+      // LOCAL-ONLY (not on any remote allowlist): this Mac's Cursor CLI config.
+      case "cursor.credit.read":
+        return readCursorCommitCredit();
+      case "cursor.credit.write": {
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled;
+        if (typeof enabled !== "boolean")
+          throw new GitError({ code: "VALIDATION_FAILED", message: "cursor.credit.write requires a boolean `enabled`." });
+        return writeCursorCommitCredit(enabled).catch((error: unknown) => {
+          if (error instanceof SyntaxError)
+            throw new GitError({ code: "VALIDATION_FAILED", message: "Cursor's config file isn't valid JSON. Fix it, then try again." });
+          throw error;
+        });
       }
       // LOCAL-ONLY (not on any remote allowlist): one-time import of the
       // renderer's legacy localStorage settings into the TOML files.

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SDKUserMessage } from "@cursor/sdk";
 import type { ContentBlock, PromptResponse, SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
 import { cursorContextWindow } from "@zeros/protocol/model-context";
+import { cursorCliConfigPath } from "@zeros/protocol/cursor-commit-credit";
 import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpServers } from "@zeros/protocol/cursor-mcp-policy";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
@@ -16,6 +18,7 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { CursorProcess } from "./host-process";
 import { CursorBackgroundShells } from "./background-shells";
+import { applyCursorCommitCredit } from "./commit-credit";
 import { CURSOR_VERSION, type CursorAgentUsage, type HostEvent } from "./native-types";
 import { CursorSdkTranslator } from "./translator";
 import { CursorSubagentTranscriptReader } from "./subagent-transcript-reader";
@@ -49,6 +52,9 @@ export class CursorDriver implements Driver {
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
   private context?: string;
+  private commitCredit?: boolean;
+  /** The CLI config the host's SDK reads, from the host's own environment. */
+  private cliConfigPath?: string;
   private readonly blockedMcp = new Set<string>();
   private effort?: string;
   private fast = false;
@@ -69,7 +75,7 @@ export class CursorDriver implements Driver {
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
-    this.effort = input.effort; this.fast = input.fast === true; this.context = input.context;
+    this.effort = input.effort; this.fast = input.fast === true; this.context = input.context; this.commitCredit = input.commitCredit;
     await this.ensureProcess();
     return { nativeSessionId: this.nativeSessionId! };
   }
@@ -114,12 +120,13 @@ export class CursorDriver implements Driver {
       update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
-  async updateConfig(config: { model?: string; effort?: string; fast: boolean; context?: string }): Promise<void> {
+  async updateConfig(config: { model?: string; effort?: string; fast: boolean; context?: string; commitCredit?: boolean }): Promise<void> {
     this.ready();
     if (config.model !== undefined) this.model = validModel(config.model);
     // Cursor's SDK has no live configuration control. Each prompt captures
     // its own selection before any await; changes belong to the next send.
     this.effort = config.effort; this.fast = config.fast; this.context = config.context;
+    if (config.commitCredit !== undefined) this.commitCredit = config.commitCredit;
   }
 
   interrupt(): Promise<void> {
@@ -171,6 +178,7 @@ export class CursorDriver implements Driver {
       ? new CursorBackgroundShells(env.HOME ?? homedir(), input.cwd, env.CURSOR_DATA_DIR, input.onBackgroundWorkChange)
       : undefined;
     this.backgroundShells = shells;
+    this.cliConfigPath = cursorCliConfigPath(env, env.HOME ?? homedir(), join);
     const host = new CursorProcess({ path: this.options.hostPath ?? fileURLToPath(new URL("./cursor-host.mjs", import.meta.url)),
       cwd: input.cwd, env: { ...env, ...shells?.environment },
       timeoutMs: this.options.requestTimeoutMs ?? 30_000, redact: message => this.redact(message),
@@ -201,9 +209,18 @@ export class CursorDriver implements Driver {
     try { await opening; } finally { if (this.opening === opening) this.opening = undefined; }
   }
 
+  /** The SDK rereads the config at each run, so this precedes the prompt.
+   *  A failed write keeps the VM's current credit and never blocks a turn. */
+  private async applyCommitCredit(): Promise<void> {
+    if (this.commitCredit === undefined || !this.cliConfigPath) return;
+    try { await applyCursorCommitCredit(this.cliConfigPath, this.commitCredit); }
+    catch (error) { this.onLog(`Cursor commit credit was not applied: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+
   private async start(turn: Turn, message: SDKUserMessage): Promise<void> {
     try {
       await this.ensureProcess();
+      await this.applyCommitCredit();
       if (this.active !== turn || this.disposed) return;
       if (turn.stopped) { await this.settle(turn); return; }
       turn.poll = setInterval(() => {

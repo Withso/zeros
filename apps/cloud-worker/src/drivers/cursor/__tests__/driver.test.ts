@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -208,4 +208,48 @@ it("forwards the host's SDK diagnostics to the worker log, redacted and bounded"
   expect(diagnostics[0]).toMatch(/^\[cursor\] host: \[cursor-sdk\] request req-0 failed for \[redacted\]/);
   expect(diagnostics).toHaveLength(120);
   expect(lines.join("\n")).not.toContain("fixture-cursor");
+});
+
+it("applies the app's Cursor commit credit to the VM's Cursor config before each run", async () => {
+  const home = await mkdtemp(join(directory, "credit-home-"));
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", commitCredit: false });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(JSON.parse(output)).toEqual({ attribution: { attributeCommitsToAgent: false, attributePRsToAgent: false } });
+  output = "";
+  await driver.updateConfig({ fast: false, commitCredit: true });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(JSON.parse(output)).toEqual({ attribution: { attributeCommitsToAgent: true, attributePRsToAgent: true } });
+  // An update that does not carry a choice keeps the last one.
+  output = "";
+  await driver.updateConfig({ fast: false });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(JSON.parse(output).attribution.attributeCommitsToAgent).toBe(true);
+});
+
+it("leaves an unreadable VM Cursor config alone and still runs the turn", async () => {
+  const home = await mkdtemp(join(directory, "credit-broken-"));
+  await mkdir(join(home, ".cursor"), { recursive: true });
+  await writeFile(join(home, ".cursor", "cli-config.json"), "{ broken");
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", commitCredit: false });
+  expect(await driver.prompt(prompt({ cliConfig: true }))).toMatchObject({ stopReason: "end_turn" });
+  expect(output).toBe("{ broken");
+});
+
+it("does not create a VM Cursor config when the app sent no choice", async () => {
+  const home = await mkdtemp(join(directory, "credit-none-"));
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor" });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(output).toBe("missing");
 });

@@ -1,3 +1,4 @@
+import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { AgentInteractions } from "./interactions";
@@ -42,6 +43,8 @@ interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
   /** The model's context size (ZEROS_MODEL_CONTEXT); carried by every open and update, not persisted. */
   modelContext?: string;
+  /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
+  commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
   configRevision?: number;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
@@ -609,6 +612,7 @@ export class Agents {
           const fast = speed !== "off";
           if (model) route.model = model;
           route.effort = effort; route.fast = fast; route.speed = speed; route.modelContext = modelContext(message.env);
+          route.commitCredit = cursorCommitCreditFromEnv(message.env) ?? route.commitCredit;
           await this.store.update(route.chatId, draft => {
             this.assertCurrent(route);
             if (model) draft.chat!.model = model;
@@ -622,7 +626,8 @@ export class Agents {
           // environment never replace worker configuration. Each driver owns
           // its provider's live-versus-next-prompt application boundary.
           await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true,
-            ...(route.modelContext ? { context: route.modelContext } : {}) });
+            ...(route.modelContext ? { context: route.modelContext } : {}),
+            ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}) });
           return;
         }
         case "AGENT_CLOSE_SESSION": {
@@ -823,6 +828,7 @@ export class Agents {
         }, () => this.assertCurrent(selected));
         selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
         selected.modelContext = modelContext(message.env);
+        selected.commitCredit = cursorCommitCreditFromEnv(message.env);
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
     }
@@ -1033,6 +1039,7 @@ export class Agents {
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
         const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}),
+          ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
             if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)

@@ -101,6 +101,8 @@ async function main() {
   const auth: AuthContextValue = { status: "unauthenticated", session: null, userId: null, email: null, oauthError: null,
     startBrowserSignIn: async () => ({ ok: false }), clearOAuthError() {}, cancelPendingOAuth() {}, signOut: async () => {}, signOutEverywhere: async () => {}, accounts: [], refreshAccounts: async () => {}, switchAccount: async () => "unavailable" as const, signOutAccount: async () => {} };
   const sessions = { listAgents: async () => agents, updateConfig: () => {} } as unknown as SessionsActions;
+  const cursorCredit = { enabled: true, writes: 0 };
+  Object.assign(window, { cursorCreditFixture: cursorCredit });
   if (policyCase) {
     const { setActiveBridge } = await import("../platform/bridge/active-bridge");
     Object.assign(window, { __ZEROS_NATIVE__: {
@@ -109,10 +111,16 @@ async function main() {
       on: () => () => {},
     } });
     setActiveBridge({ executionIdentity: { kind: "local", sidecar: "active" }, status: "connected", onStatusChange: () => () => {}, onMessage: () => () => {}, on: () => () => {},
-      request: async ({ type, op }: { type?: string; op?: string }) => {
+      request: async ({ type, op, params }: { type?: string; op?: string; params?: unknown }) => {
         if (type === "AGENT_LIST_AGENTS") return { type: "AGENT_AGENTS_LIST", agents: agents.map(agent => ({ ...agent, authenticated: true })) };
         if (op === "project.list") return { result: { projects: [] } };
         if (op === "settings.read") return { result: { doc: {}, exists: true, path: "/fixture/settings.toml" } };
+        if (op === "cursor.credit.read") return { result: { enabled: cursorCredit.enabled } };
+        if (op === "cursor.credit.write") {
+          cursorCredit.enabled = !!(params as { enabled?: boolean } | undefined)?.enabled;
+          cursorCredit.writes += 1;
+          return { result: { enabled: cursorCredit.enabled } };
+        }
         return { result: { effective: {}, sources: {}, layers: [] } };
       },
     } as unknown as RuntimeClient);
@@ -158,6 +166,8 @@ async function main() {
   const born = newChatBornDefaults(initialAgentId);
   const initialModel = query.has("speed") ? "gpt-6.2-sol" : query.has("context") ? "grok-4.7" : query.has("haiku") ? "claude-haiku-5-5" : born.model;
   let SettingsPage: ComponentType | null = null;
+  const { BridgeContext } = await import("../platform/bridge/use-bridge");
+  const { getActiveBridge } = await import("../platform/bridge/active-bridge");
   if (policyCase) {
     const { useWorkspaceStore } = await import("../state/workspace-store");
     useWorkspaceStore.setState({ activePage: query.has("settings") ? "settings" : "workspace", lastWorkspaceFolder: cloudFolder ?? "/fixture/workspace",
@@ -242,7 +252,7 @@ async function main() {
       <AuthContext.Provider value={auth}><ActionsCtx.Provider value={sessions}>
       <TooltipProvider delayDuration={query.has("tooltip-policy") ? undefined : 500} skipDelayDuration={0}>
         <ComposerConcealedContext.Provider value={false}>
-          {SettingsPage ? <div id="default-model-settings" className="bg-bg1 text-fg1 flex h-screen flex-col"><SettingsPage /></div> :
+          {SettingsPage ? <div id="default-model-settings" className="bg-bg1 text-fg1 flex h-screen flex-col">{query.has("cursorCredit") ? <BridgeContext.Provider value={getActiveBridge()}><SettingsPage /></BridgeContext.Provider> : <SettingsPage />}</div> :
           <div
             data-pane-root
             data-default-model-scenario={policyCase ?? undefined}

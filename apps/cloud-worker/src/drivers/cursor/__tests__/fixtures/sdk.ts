@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AgentOptions, SDKUserMessage, SteerAckOutcome } from "@cursor/sdk";
@@ -36,7 +36,7 @@ export class Agent {
       result?: Record<string, unknown>; billed?: unknown;
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
-      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number;
+      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number; cliConfig?: boolean;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -97,6 +97,8 @@ export class Agent {
             forbidden: ["ZEROS_WORKER_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "NODE_OPTIONS", "GH_TOKEN"].some(key => !!process.env[key]),
           }) } : {}),
           ...(fixture.mcpNames ? { result: JSON.stringify(servers) } : {}),
+          // What the real SDK's user settings would read at this run.
+          ...(fixture.cliConfig ? { result: await readFile(join(homedir(), ".cursor", "cli-config.json"), "utf8").catch(() => "missing") } : {}),
           ...(fixture.applicationEnvironment ? { result: JSON.stringify({ application: process.env.APP_SECRET === "synthetic-app-native",
             selected: process.env.CURSOR_API_KEY === this.options.apiKey, worker: "CLOUD_V2_WORKER_TOKEN" in process.env, foreignLogin: "ANTHROPIC_API_KEY" in process.env }) } : {}),
         };
