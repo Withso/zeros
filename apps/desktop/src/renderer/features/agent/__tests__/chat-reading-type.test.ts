@@ -102,7 +102,7 @@ describe("chat reading type", () => {
       ["features/agent/renderers/tool-label.tsx", '"min-w-0 truncate text-reading leading-5"'],
       ["features/agent/renderers/event-row.tsx", "<ToolName"],
       ["features/agent/renderers/event-stripe.tsx", '<span className="text-fg2 shrink-0 text-reading leading-5 whitespace-nowrap">'],
-      ["features/agent/renderers/event-row-renderer.tsx", '"text-fg1 flex items-center gap-2 py-1 text-reading leading-5"'],
+      ["features/agent/reconnecting-notice.tsx", '"text-fg1 flex items-center gap-2 py-1 text-reading leading-5"'],
       ["features/agent/renderers/event-row-renderer.tsx", '"text-fg2 py-1 text-reading leading-5" data-provider-notice'],
       ["features/agent/renderers/text-message.tsx", '"text-fg3 flex items-start gap-2 py-1 text-reading leading-5"'],
       ["features/agent/renderers/tool-subagent.tsx", "<ToolName"],

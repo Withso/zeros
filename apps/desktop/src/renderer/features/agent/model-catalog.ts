@@ -561,7 +561,21 @@ export function effectiveEffort(
 ): ChatEffort {
   const levels = effortLevelsFor(agentId, model, initialize);
   if (levels.length === 0 || levels.includes(effort)) return effort;
-  return defaultEffortForModel(agentId, model, initialize);
+  return (agentFamily(agentId) === "claude" && highestEffortAtOrBelow(levels, effort)) ||
+    defaultEffortForModel(agentId, model, initialize);
+}
+
+/** Claude's organization effort cap removes the top of the advertised ladder;
+ *  a stored tier above it runs at the highest tier still allowed. */
+export function highestEffortAtOrBelow(levels: readonly ChatEffort[], effort: ChatEffort): ChatEffort | null {
+  // Ultracode is xhigh plus dynamic workflows, not a tier above max.
+  const rank = effort === "ultracode" ? EFFORT_RANK.xhigh : EFFORT_RANK[effort];
+  if (rank === undefined) return null;
+  return levels.reduce<ChatEffort | null>(
+    (best, level) =>
+      EFFORT_RANK[level] <= rank && (best === null || EFFORT_RANK[level] > EFFORT_RANK[best]) ? level : best,
+    null,
+  );
 }
 
 /** Whether the model supports Fast mode: the resolved option's supportsFast
@@ -784,6 +798,11 @@ const PERMISSION_MODE_LABELS: Record<string, Record<string, string>> = {
     agent: "Full access",
   },
 };
+
+/** The mode menu's label for a native mode id, or null for an unknown one. */
+export function permissionModeLabel(agentId: string | null, modeId: string): string | null {
+  return PERMISSION_MODE_LABELS[agentFamily(agentId)]?.[modeId] ?? null;
+}
 
 /** family → the native mode ids to show, in product display order. */
 const PERMISSION_MODE_ORDER: Record<string, string[]> = {

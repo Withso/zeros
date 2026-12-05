@@ -37,7 +37,7 @@ import {
   SquareMousePointer,
 } from "lucide-react";
 
-import { ZerosSpinner } from "@/renderer/shared/ui/loading";
+import { ReconnectingNoticeRow } from "../reconnecting-notice";
 import { Button } from "@/renderer/shared/ui";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
@@ -134,29 +134,16 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
         ctx.lastMessageId === message.id && !streamingThoughtReady(message)) return null;
     // A LIVE api_retry notice (the CLI is mid-backoff, this row is the
     // streaming tail) renders as a shimmer + "Reconnecting agent" — an
-    // active state, not a warning. The moment the
-    // stream resumes past it (or the turn settles) it falls through to the
-    // static compact row from event-meta, so a settled transcript never
-    // shimmers.
+    // active state, not a warning — once past its grace period and until it
+    // is a minute old (reconnecting-notice.tsx). The moment the stream resumes
+    // past it (or the turn settles) it falls through to the static compact
+    // row from event-meta, so a settled transcript never shimmers.
     if (
       isTransientConnectionNotice(message) &&
       ctx.isStreaming &&
       ctx.lastMessageId === message.id
     ) {
-      return (
-        <div
-          className="text-fg1 flex items-center gap-2 py-1 text-reading leading-5"
-          role="status"
-          aria-live="polite"
-        >
-          <ZerosSpinner
-            size={16}
-            label="Reconnecting agent"
-            className="shrink-0"
-          />
-          <span>Reconnecting agent</span>
-        </div>
-      );
+      return <ReconnectingNoticeRow message={message} settled={<EventRowRenderer message={message} ctx={{ ...ctx, isStreaming: false }} />} />;
     }
     if (message.kind === "error_notice" && !isTransientConnectionNotice(message)) {
       const usage = message.code?.startsWith("claude-rate-limit:");

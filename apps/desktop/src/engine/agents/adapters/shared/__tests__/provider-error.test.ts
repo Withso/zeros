@@ -3,6 +3,18 @@ import { normalizeProviderError, providerErrorFailure } from "../provider-error"
 
 describe("normalizeProviderError", () => {
   it.each([
+    { name: "refreshed login (invalid_request)", error: { error: "invalid_request", message: "Claude Code couldn't save to the macOS Keychain. Unlock it, run claude outside any sandbox, retry, or sign in again" } },
+    { name: "older pins (authentication_failed)", error: { error: "authentication_failed", message: "Couldn't save to the Keychain · If locked, run security unlock-keychain" } },
+  ])("names a Claude Keychain save failure instead of asking to sign in: $name", ({ error }) => {
+    const native = normalizeProviderError("claude", error);
+    expect(native.category).toBe("protocol-error");
+    expect(providerErrorFailure("claude", native, "prompt").failure).toMatchObject({
+      kind: "protocol-error",
+      advice: "Claude couldn't save your refreshed sign-in to the macOS Keychain. Unlock the Keychain or allow Claude's access to it, then retry.",
+    });
+  });
+
+  it.each([
     "apiKeySpendLimitExceeded",
     "projectSpendLimitExceeded",
     "organizationSpendLimitExceeded",

@@ -4,6 +4,7 @@
 type CloudAgentCatalogEntry = { agent: string; models: readonly { id: string; effortLevels?: readonly string[] }[] };
 const catalog: readonly CloudAgentCatalogEntry[] = [
   { agent: "claude", models: [
+    { id: "claude-fable-5-2[1m]", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-fable-5-1[1m]", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-fable-5[1m]", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-opus-5-5[1m]", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },

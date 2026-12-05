@@ -1027,6 +1027,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return identity?.kind === "cloud" ? entry.client.engineInstanceId ?? identity.engineInstanceId : undefined;
   }
 
+  /** A connected cloud peer's scope, so a terminal on this Mac's direct socket translates its frames as the relay does. */
+  cloudTerminalScope(folder: string): CloudRuntimeScope | undefined {
+    const target = parseCloudWorkspaceKey(folder);
+    if (!target) return undefined;
+    const entry = this.peers.get(cloudWorkspaceKey(target));
+    if (!entry || entry.retired || entry.identity !== this.identity(target) || entry.epoch !== this.accountEpoch ||
+        entry.client.status !== "connected" || (this.routing.canAccess && !this.routing.canAccess(target))) return undefined;
+    return entry.scope;
+  }
+
   onWorkspaceStatusChange(folder: string, listener: () => void): () => void {
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.onStatusChange(listener);

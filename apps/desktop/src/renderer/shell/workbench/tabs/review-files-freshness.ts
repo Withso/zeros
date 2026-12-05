@@ -24,3 +24,15 @@ export function reviewFilesStillFresh(input: ReviewFilesFreshnessInput): boolean
   if (input.publishedDiff && retained.headSha && (prHeadSha || reviewHeadSha)) return true;
   return input.now - meta.at < REVIEW_FILES_FRESH_MS;
 }
+
+/** Whether retained Review files may paint while they revalidate: a published diff read at another head than the
+ * PR's known head is another revision (a different key), so it shows as loading instead of its old counts. */
+export function reviewFilesShowable(input: {
+  retained: { headSha?: string } | undefined;
+  publishedDiff: boolean;
+  prHeadSha?: string | undefined;
+}): boolean {
+  const { retained, prHeadSha } = input;
+  if (!retained) return false;
+  return !input.publishedDiff || !prHeadSha || !retained.headSha || retained.headSha === prHeadSha;
+}

@@ -131,3 +131,17 @@ it("caps terminal sockets apart from sync sockets", async () => {
   expect((await f.dial(TERMINAL, terminalGrant())).status).toBe(503);
   expect((await f.dial(SYNC, syncGrant())).status).toBe(101);
 });
+
+it("closes every terminal socket once the worker acknowledges a stop, and leaves them open without one", async () => {
+  const f = await fixture();
+  const socket = await f.dial(TERMINAL, terminalGrant());
+  await f.opened();
+  const relay = await f.dial(CONTROL, grant({}));
+  const id = randomUUID();
+  relay.ws.send(JSON.stringify({ t: "stop", id }));
+  await expect.poll(() => f.incoming.find(frame => frame.t === "stop")).toBeDefined();
+  expect(socket.ws.readyState).toBe(WebSocket.OPEN);
+  const stop = f.incoming.find(frame => frame.t === "stop") as { id: string };
+  await f.bridge.send({ t: "stop-ack", id: stop.id });
+  expect(await closedWith(socket.ws)).toBe(1001);
+});

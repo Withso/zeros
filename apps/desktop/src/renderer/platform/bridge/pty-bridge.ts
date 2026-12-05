@@ -6,8 +6,11 @@ import type {
   PtySessionInfo,
   PtyDataEvent,
   PtyExitEvent,
+  PtyOutputPosition,
 } from "../pty";
 import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
+import { isCloudWorkspace } from "./cloud-workspace-key";
+import { directPtyCreate, directPtySend, forgetRelayPty, subscribeDirectPtyData, subscribeDirectPtyExit } from "./direct-terminals";
 
 interface PtyCreatedLike {
   type: "PTY_CREATED";
@@ -22,12 +25,20 @@ interface PtyCreatedLike {
   replayObservedAt?: number;
   replayTruncated?: boolean;
   replayBytes?: number;
+  outputStream?: unknown;
+  outputOffset?: unknown;
+  resumed?: unknown;
 }
 interface PtyDataLike {
   type: "PTY_DATA";
   sessionId: string;
   data: string;
+  outputOffset?: unknown;
 }
+const offset = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const stream = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 && value.length <= 64 ? value : undefined;
 interface PtyExitLike {
   type: "PTY_EXIT";
   sessionId: string;
@@ -47,11 +58,13 @@ export async function bridgePtyCreate(
     ephemeral?: boolean;
     loginProvider?: "claude" | "codex";
     restore?: boolean;
+    resumeFrom?: PtyOutputPosition;
   },
   timeoutMs = 10_000,
 ): Promise<PtySessionInfo | null> {
   try {
-    const resp = (await bridge.request(
+    const direct = isCloudWorkspace(args.cwd) ? await directPtyCreate(bridge, args, timeoutMs) : "relay";
+    const resp = direct !== "relay" ? direct as unknown as PtyCreatedLike | null : (await bridge.request(
       {
         type: "PTY_CREATE",
         sessionId: args.sessionId,
@@ -64,7 +77,7 @@ export async function bridgePtyCreate(
       } as Partial<BridgeMessage> & { type: string },
       timeoutMs,
     )) as PtyCreatedLike;
-    if (resp.type !== "PTY_CREATED" || resp.sessionId !== args.sessionId) return null;
+    if (!resp || resp.type !== "PTY_CREATED" || resp.sessionId !== args.sessionId) return null;
     return {
       sessionId: resp.sessionId,
       pid: resp.pid,
@@ -79,6 +92,9 @@ export async function bridgePtyCreate(
       replayObservedAt: resp.replayObservedAt,
       replayTruncated: resp.replayTruncated,
       replayBytes: resp.replayBytes,
+      ...outputPosition(resp),
+      // Only a create that asked to resume may append; anything else repaints.
+      ...(resp.resumed === true && args.resumeFrom && direct !== "relay" ? { resumed: true } : {}),
     };
   } catch {
     // Local engine refusals emit an uncorrelated PTY_EXIT instead of PTY_CREATED, so those requests time out here.
@@ -91,34 +107,31 @@ export function bridgePtyWrite(
   args: Pick<PtyWriteMessage, "sessionId" | "data" | "inputSource">,
 ): void {
   terminalEchoMetrics.written(args.sessionId, args.data, args.inputSource);
-  bridge.send({
-    type: "PTY_WRITE",
+  const message = {
+    type: "PTY_WRITE" as const,
     sessionId: args.sessionId,
     data: args.data,
     ...(args.inputSource === undefined ? {} : { inputSource: args.inputSource }),
-  });
+  };
+  if (!directPtySend(message)) bridge.send(message);
 }
 
 export function bridgePtyResize(
   bridge: RuntimeClient,
   args: { sessionId: string; cols: number; rows: number },
 ): void {
-  bridge.send({
-    type: "PTY_RESIZE",
-    sessionId: args.sessionId,
-    cols: args.cols,
-    rows: args.rows,
-  } as Partial<BridgeMessage> & { type: string });
+  const message = { type: "PTY_RESIZE" as const, sessionId: args.sessionId, cols: args.cols, rows: args.rows };
+  if (!directPtySend(message)) bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
 export function bridgePtyKill(
   bridge: RuntimeClient,
   args: { sessionId: string },
 ): void {
-  bridge.send({
-    type: "PTY_KILL",
-    sessionId: args.sessionId,
-  } as Partial<BridgeMessage> & { type: string });
+  const message = { type: "PTY_KILL" as const, sessionId: args.sessionId };
+  if (directPtySend(message)) return;
+  forgetRelayPty(args.sessionId);
+  bridge.send(message as Partial<BridgeMessage> & { type: string });
 }
 
 /** Use the engine's resolved CLI so the embedded terminal runs the same binary; otherwise defer to the login shell PATH. */
@@ -221,8 +234,14 @@ export function subscribeBridgePtyData(
   return bridge.on("PTY_DATA", (msg) => {
     const m = msg as unknown as PtyDataLike;
     terminalEchoMetrics.output(m.sessionId);
-    handler({ sessionId: m.sessionId, data: m.data });
+    const outputOffset = offset(m.outputOffset);
+    handler({ sessionId: m.sessionId, data: m.data, ...(outputOffset === undefined ? {} : { outputOffset }) });
   });
+}
+
+function outputPosition(resp: PtyCreatedLike): { outputStream?: string; outputOffset?: number } {
+  const outputStream = stream(resp.outputStream), outputOffset = offset(resp.outputOffset);
+  return outputStream !== undefined && outputOffset !== undefined ? { outputStream, outputOffset } : {};
 }
 
 export function subscribeBridgePtyExit(
@@ -239,4 +258,28 @@ export function subscribeBridgePtyExit(
       reason: m.reason,
     });
   });
+}
+
+/** A cloud terminal on this Mac's direct socket: its output and exit arrive from main, whichever bridge is active. */
+export function subscribeDirectPtyStreams(
+  handlers: { data?(evt: PtyDataEvent): void; exit?(evt: PtyExitEvent): void },
+): () => void {
+  const offData = handlers.data ? subscribeDirectPtyData((m) => {
+    const sessionId = String(m.sessionId);
+    terminalEchoMetrics.output(sessionId);
+    const outputOffset = offset(m.outputOffset);
+    handlers.data!({ sessionId, data: typeof m.data === "string" ? m.data : "",
+      ...(outputOffset === undefined ? {} : { outputOffset }) });
+  }) : () => {};
+  const offExit = handlers.exit ? subscribeDirectPtyExit((m) => {
+    const sessionId = String(m.sessionId);
+    terminalEchoMetrics.closed(sessionId);
+    handlers.exit!({
+      sessionId,
+      exitCode: typeof m.exitCode === "number" ? m.exitCode : null,
+      signal: typeof m.signal === "number" ? m.signal : null,
+      reason: m.reason as PtyExitReason | undefined,
+    });
+  }) : () => {};
+  return () => { offData(); offExit(); };
 }

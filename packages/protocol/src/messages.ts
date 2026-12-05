@@ -1223,6 +1223,11 @@ export interface PtyCreateMessage extends BaseMessage {
    *  never set it, because their launch command must run again. The Local
    *  engine ignores it. */
   restore?: true;
+  /** Cloud: resume an attached view after a dropped connection. Both come from the last PTY_CREATED or PTY_DATA
+   *  this client applied for this id. When the worker still holds the output since then, PTY_CREATED answers
+   *  `resumed` with only that output; otherwise it answers with the usual snapshot. Older workers ignore both. */
+  outputStream?: string;
+  outputOffset?: number;
 }
 export interface PtyCreatedMessage extends BaseMessage {
   type: "PTY_CREATED";
@@ -1246,6 +1251,13 @@ export interface PtyCreatedMessage extends BaseMessage {
   replayTruncated?: boolean;
   /** UTF-8 byte length of `replay` (diagnostics). */
   replayBytes?: number;
+  /** Cloud: this shell's output identity and the offset at the end of `replay`. A new shell for the same id (a
+   *  worker restart, a restored shell) has a new stream, and offsets restart at 0. */
+  outputStream?: string;
+  outputOffset?: number;
+  /** Cloud: `replay` is the output after the create's `outputOffset`, to append to the view the client kept, not a
+   *  snapshot to write into a fresh one. */
+  resumed?: true;
 }
 export interface PtyWriteMessage extends BaseMessage {
   type: "PTY_WRITE";
@@ -1268,6 +1280,9 @@ export interface PtyDataMessage extends BaseMessage {
   type: "PTY_DATA";
   sessionId: string;
   data: string;
+  /** Cloud: the stream offset at the end of `data`, counted in UTF-16 code units of every PTY_DATA of this
+   *  stream. Only offsets a frame carried can be resumed from. */
+  outputOffset?: number;
 }
 /** Infrastructure failures are distinct from a shell that ran and exited.
  *  Optional for backward compatibility with older engines/clients, where an

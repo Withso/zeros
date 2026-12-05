@@ -75,6 +75,9 @@ interface Session extends PtyTerminalInfo {
   restorable: boolean; restored: boolean; recordTimer?: ReturnType<typeof setTimeout>;
   /** Activated: the opener, the only person who may list, attach, type, resize or close it. */
   userId?: string; contextId?: string;
+  /** Resume after a dropped connection: this shell's output identity, its end offset, and the latest output as
+   * published chunks (each with its end offset), at most TERMINAL_RESUME_WINDOW code units. */
+  stream: string; outputEnd: number; history: Array<{ end: number; data: string }>; historyLength: number;
 }
 /** What a restorable shell leaves for the next worker on this disk. */
 interface TerminalRecord { version: 1; sessionId: string; cwd: string; cols: number; rows: number; screen: string; savedAt: number }
@@ -83,6 +86,8 @@ const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<strin
   return rest;
 };
 const RECORD_DELAY_MS = 2_000, RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60_000, RECORD_LIMIT = 64, RECORD_MAX_BYTES = 1024 * 1024;
+// Output held per shell for a resume after a dropped connection: at most 64 shells, so about 8 MB of UTF-16 in all.
+const TERMINAL_RESUME_WINDOW = 64 * 1024;
 // Matches the desktop's own line for a shell it had to start again.
 const RESTORED_NOTICE = "\r\n\x1b[2m--- Previous terminal session restored. Starting new shell... ---\x1b[0m\r\n";
 const isRecord = (value: unknown): value is TerminalRecord => {
@@ -219,8 +224,7 @@ export class Terminals {
     const session = this.sessions.get(sessionId);
     if (!session || session.removed) return;
     await this.enqueue(session, async () => {
-      session.hasOutput = true; session.mirror.write(text); await session.mirror.flush();
-      await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data: text }));
+      await this.emit(session, text);
     });
   }
 
@@ -315,11 +319,16 @@ export class Terminals {
       // A restored shell is new, but its first client gets the saved screen
       // as a reattach, so the desktop repaints it and never relaunches a command.
       const reattached = !!current.action || current.attachments > 0 || current.restored;
-      const replay = reattached || current.hasOutput ? await current.mirror.snapshot() : { data: "", bytes: 0, truncated: false };
+      // Runs in the session queue, so the output since the client's offset and the live output after it neither
+      // overlap nor leave a gap.
+      const since = message.outputStream === current.stream && message.outputOffset !== undefined ? this.since(current, message.outputOffset) : undefined;
+      const replay = since !== undefined ? { data: since, bytes: Buffer.byteLength(since), truncated: false }
+        : reattached || current.hasOutput ? await current.mirror.snapshot() : { data: "", bytes: 0, truncated: false };
       if (current.removed || this.retiredClients.has(client)) return;
       await client.send(createMessage({ type: "PTY_CREATED", source: "engine", requestId: message.id, sessionId: current.sessionId,
-        pid: current.native.pid, cwd: current.cwd, cols: current.cols, rows: current.rows, reattached,
-        replay: replay.data, replayBytes: replay.bytes, replayTruncated: replay.truncated }));
+        pid: current.native.pid, cwd: current.cwd, cols: current.cols, rows: current.rows, reattached: reattached || since !== undefined,
+        replay: replay.data, replayBytes: replay.bytes, replayTruncated: replay.truncated,
+        outputStream: current.stream, outputOffset: current.outputEnd, ...(since !== undefined ? { resumed: true as const } : {}) }));
       if (this.retiredClients.has(client)) return;
       current.attachments++; current.subscribers.add(client);
       if (current.exitPublished && current.exit) await client.send(this.exitFrame(current));
@@ -366,6 +375,7 @@ export class Terminals {
         action, native, descriptor, mirror, owner: pending.owner,
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
         attachments: 0, hasOutput: !!record, exitPublished: false, lastActivityAt: Date.now(), restorable, restored: !!record,
+        stream: randomUUID(), outputEnd: 0, history: [], historyLength: 0,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
       session.disposers.push(native.onData(data => this.data(session, data)), native.onExit(exit => this.exited(session, exit)));
       if (lease) {
@@ -393,8 +403,7 @@ export class Terminals {
       try {
         // Bytes accepted before exit still belong before PTY_EXIT, including
         // one-shot shells whose registry row is already being retired.
-        session.hasOutput = true; session.mirror.write(data); await session.mirror.flush();
-        await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data }));
+        await this.emit(session, data);
       } finally {
         session.pendingBytes -= bytes;
         if (session.paused && session.pendingBytes < 128 * 1024 && !session.exit && !session.removed) { session.paused = false; try { session.native.resume(); } catch { /* Exit may have won. */ } }
@@ -429,6 +438,22 @@ export class Terminals {
     if (!session.exit) try { session.native.resize(width, height); } catch { return; }
     session.cols = width; session.rows = height; session.mirror.resize(width, height);
   }
+  /** Always in the session queue. */
+  private async emit(session: Session, data: string): Promise<void> {
+    session.hasOutput = true; session.mirror.write(data); await session.mirror.flush();
+    session.outputEnd += data.length;
+    session.history.push({ end: session.outputEnd, data }); session.historyLength += data.length;
+    while (session.history.length > 1 && session.historyLength > TERMINAL_RESUME_WINDOW) session.historyLength -= session.history.shift()!.data.length;
+    await this.publish(session, createMessage({ type: "PTY_DATA", source: "engine", sessionId: session.sessionId, data, outputOffset: session.outputEnd }));
+  }
+
+  /** The output after `offset`, or undefined when it is not a chunk end this shell published that is still held. */
+  private since(session: Session, offset: number): string | undefined {
+    if (offset === session.outputEnd) return "";
+    const index = session.history.findIndex(chunk => chunk.end === offset);
+    return index < 0 ? undefined : session.history.slice(index + 1).map(chunk => chunk.data).join("");
+  }
+
   private enqueue(session: Session, task: () => Promise<void>): Promise<void> {
     const result = session.tail.then(task); session.tail = result.catch(() => {}); return session.tail;
   }

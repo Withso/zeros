@@ -18,6 +18,7 @@ import {
   defaultEffortForLevels,
   defaultEffortForModel,
   effortLevelsFor,
+  highestEffortAtOrBelow,
   modelsForAgent,
 } from "./model-catalog";
 import { effectiveFavoriteModel } from "./model-favorites";
@@ -175,7 +176,8 @@ export function resolveModelConfiguration(
   const effort =
     saved?.effort && levels.includes(saved.effort)
       ? saved.effort
-      : defaultEffortForModel(agentId ?? null, exactModel || null, initialize);
+      : (saved?.effort && agentFamily(agentId ?? null) === "claude" && highestEffortAtOrBelow(levels, saved.effort)) ||
+        defaultEffortForModel(agentId ?? null, exactModel || null, initialize);
   const speed = effectiveModelSpeed(agentId ?? null, exactModel, initialize, saved?.speed, saved?.fast);
   return { effort, fast: speed !== "off", ...(saved?.speed ? { speed } : {}), ...(saved?.context ? { context: saved.context } : {}) };
 }

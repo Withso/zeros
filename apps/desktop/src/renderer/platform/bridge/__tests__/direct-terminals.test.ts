@@ -1,0 +1,202 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CLOUD_TERMINAL_FRAME_EVENT, CLOUD_TERMINAL_RECONNECTED_EVENT } from "../../../../../shared/cloud-terminal";
+import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
+import { isDirectPty, onDirectPtyReconnected, resetDirectTerminalsForTests } from "../direct-terminals";
+import { bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
+import { onPtyData, onPtyExit } from "../../pty";
+import type { RuntimeClient } from "../ws-client";
+
+const ORG = "11111111-1111-4111-8111-111111111111", WS = "22222222-2222-4222-8222-222222222222";
+const target = { organizationId: ORG, workspaceId: WS };
+const folder = cloudWorkspaceKey(target);
+const scope = { ...target, root: "/home/user/acme/app", engineWorkspaceId: "engine-ws" };
+const session = (id: string) => cloudScopedId(target, id);
+
+let listeners: Map<string, (payload: unknown) => void>;
+let invoke: ReturnType<typeof vi.fn>;
+let openReply: unknown;
+function native() {
+  listeners = new Map();
+  openReply = { direct: true };
+  invoke = vi.fn(async (cmd: string, args: Record<string, unknown>) => {
+    if (cmd === "cloud_terminal_open") return openReply;
+    if (cmd === "cloud_terminal_send") {
+      const frame = args.frame as Record<string, unknown>;
+      if (frame.type === "PTY_CREATE") queueMicrotask(() => emit({ workspaceId: WS, frame: { type: "PTY_CREATED", requestId: frame.id,
+        sessionId: frame.sessionId, pid: 7, cwd: scope.root, cols: 80, rows: 24 } }));
+      return true;
+    }
+    return true;
+  });
+  (window as unknown as { __ZEROS_NATIVE__: unknown }).__ZEROS_NATIVE__ = {
+    invoke,
+    on: (event: string, handler: (payload: unknown) => void) => { listeners.set(event, handler); return () => listeners.delete(event); },
+  };
+}
+const emit = (payload: unknown) => listeners.get(CLOUD_TERMINAL_FRAME_EVENT)?.(payload);
+const calls = (cmd: string) => invoke.mock.calls.filter(([name]) => name === cmd).map(([, args]) => args as Record<string, unknown>);
+
+function bridge() {
+  return {
+    cloudTerminalScope: vi.fn(() => scope),
+    cloudEngineInstanceId: vi.fn(() => "engine-1"),
+    request: vi.fn(async (message: Record<string, unknown>) => ({ type: "PTY_CREATED", requestId: "r", sessionId: message.sessionId,
+      pid: 9, cwd: folder, cols: 80, rows: 24 })),
+    send: vi.fn(),
+    on: vi.fn(() => () => {}),
+  };
+}
+const create = (client: ReturnType<typeof bridge>, id: string, extra: Record<string, unknown> = {}) =>
+  bridgePtyCreate(client as unknown as RuntimeClient, { sessionId: session(id), cwd: folder, cols: 80, rows: 24, ...extra });
+
+beforeEach(() => { resetDirectTerminalsForTests(); native(); });
+afterEach(() => { delete (window as unknown as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__; });
+
+describe("a cloud terminal's transport", () => {
+  it("runs on the direct socket when main opens it, translating frames as the relay does", async () => {
+    const client = bridge();
+    const info = await create(client, "t1", { restore: true });
+    expect(info).toMatchObject({ sessionId: session("t1"), pid: 7, cwd: folder });
+    expect(calls("cloud_terminal_open")).toEqual([{ workspaceId: WS, sessionId: "t1", revision: "|engine-1" }]);
+    const [sent] = calls("cloud_terminal_send");
+    expect(sent).toMatchObject({ workspaceId: WS, frame: { type: "PTY_CREATE", sessionId: "t1", cwd: scope.root, restore: true, source: "browser" } });
+    expect(client.request).not.toHaveBeenCalled();
+    expect(isDirectPty(session("t1"))).toBe(true);
+
+    bridgePtyWrite(client as unknown as RuntimeClient, { sessionId: session("t1"), data: "ls\r" });
+    bridgePtyResize(client as unknown as RuntimeClient, { sessionId: session("t1"), cols: 100, rows: 30 });
+    expect(client.send).not.toHaveBeenCalled();
+    expect(calls("cloud_terminal_send").slice(1).map(args => (args.frame as Record<string, unknown>).type)).toEqual(["PTY_WRITE", "PTY_RESIZE"]);
+    expect((calls("cloud_terminal_send")[1]!.frame as Record<string, unknown>).sessionId).toBe("t1");
+  });
+
+  it("uses the relay when main refuses, and keeps it for the terminal's life", async () => {
+    const client = bridge();
+    openReply = { direct: false, reason: "rate_limited" };
+    expect(await create(client, "t1")).toMatchObject({ pid: 9 });
+    openReply = { direct: true };
+    expect(await create(client, "t1")).toMatchObject({ pid: 9 });
+    expect(calls("cloud_terminal_open")).toHaveLength(1);
+    expect(client.request).toHaveBeenCalledTimes(2);
+    bridgePtyWrite(client as unknown as RuntimeClient, { sessionId: session("t1"), data: "x" });
+    expect(client.send).toHaveBeenCalledWith(expect.objectContaining({ type: "PTY_WRITE", sessionId: session("t1") }));
+    expect(calls("cloud_terminal_send")).toEqual([]);
+  });
+
+  it("keeps a direct terminal direct across a reattach and does not ask again", async () => {
+    const client = bridge();
+    await create(client, "t1");
+    await create(client, "t1");
+    expect(calls("cloud_terminal_open")).toHaveLength(1);
+    expect(calls("cloud_terminal_send")).toHaveLength(2);
+    expect(client.request).not.toHaveBeenCalled();
+  });
+
+  it("leaves one-shot, sign-in and Local terminals on their bridge", async () => {
+    const client = bridge();
+    await create(client, "e1", { ephemeral: true });
+    await bridgePtyCreate(client as unknown as RuntimeClient, { sessionId: "local-1", cwd: "/Users/me/app", cols: 80, rows: 24 });
+    expect(calls("cloud_terminal_open")).toEqual([]);
+    expect(client.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the relay outside the Mac app", async () => {
+    delete (window as unknown as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__;
+    const client = bridge();
+    expect(await create(client, "t1")).toMatchObject({ pid: 9 });
+  });
+
+  it("returns no terminal when the worker refuses the create, as the relay does", async () => {
+    const client = bridge();
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "cloud_terminal_open") return { direct: true };
+      const frame = args.frame as Record<string, unknown> | undefined;
+      if (frame?.type === "PTY_CREATE") queueMicrotask(() => emit({ workspaceId: WS, frame: { type: "PTY_EXIT", sessionId: "t1",
+        exitCode: 1, signal: null, reason: "spawn-failed" } }));
+      return true;
+    });
+    expect(await create(client, "t1")).toBeNull();
+    expect(calls("cloud_terminal_detach")).toEqual([{ workspaceId: WS, sessionId: "t1" }]);
+    expect(isDirectPty(session("t1"))).toBe(false);
+  });
+});
+
+describe("resuming a kept view", () => {
+  const resumeFrom = { outputStream: "stream-1", outputOffset: 42 };
+  it("sends the last applied position on the direct create and reports a resumed reply", async () => {
+    const client = bridge();
+    await create(client, "t1");
+    invoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === "cloud_terminal_open") return { direct: true };
+      const frame = args.frame as Record<string, unknown> | undefined;
+      if (frame?.type === "PTY_CREATE") queueMicrotask(() => emit({ workspaceId: WS, frame: { type: "PTY_CREATED", requestId: frame.id,
+        sessionId: "t1", pid: 7, cwd: scope.root, cols: 80, rows: 24, reattached: true, replay: "missed", resumed: true,
+        outputStream: "stream-1", outputOffset: 48 } }));
+      return true;
+    });
+    const info = await create(client, "t1", { resumeFrom });
+    expect((calls("cloud_terminal_send").at(-1)!.frame as Record<string, unknown>)).toMatchObject({ type: "PTY_CREATE", outputStream: "stream-1", outputOffset: 42 });
+    expect(info).toMatchObject({ resumed: true, replay: "missed", outputStream: "stream-1", outputOffset: 48 });
+  });
+
+  it("never treats a reply as resumed unless the create asked, and never sends a position on the relay", async () => {
+    const client = bridge();
+    openReply = { direct: false, reason: "route_missing" };
+    client.request.mockResolvedValueOnce({ type: "PTY_CREATED", requestId: "r", sessionId: session("t1"), pid: 9, cwd: folder, cols: 80, rows: 24,
+      resumed: true, replay: "x" } as never);
+    const info = await create(client, "t1", { resumeFrom });
+    expect(client.request.mock.calls[0]![0]).not.toHaveProperty("outputStream");
+    expect(info).not.toHaveProperty("resumed");
+  });
+
+  it("carries each output frame's offset to the subscribers", async () => {
+    const client = bridge();
+    const data: unknown[] = [];
+    const off = await onPtyData(event => data.push(event));
+    await create(client, "t1");
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "a", outputOffset: 1 } });
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "b", outputOffset: -1 } });
+    expect(data).toEqual([{ sessionId: session("t1"), data: "a", outputOffset: 1 }, { sessionId: session("t1"), data: "b" }]);
+    off();
+  });
+});
+
+describe("a direct terminal's output", () => {
+  it("reaches the shared data and exit subscribers, and its exit detaches it", async () => {
+    const client = bridge();
+    const data: unknown[] = [], exits: unknown[] = [];
+    const offData = await onPtyData(event => data.push(event));
+    const offExit = await onPtyExit(event => exits.push(event));
+    await create(client, "t1");
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "t1", data: "hello" } });
+    emit({ workspaceId: WS, frame: { type: "PTY_DATA", sessionId: "unknown", data: "x" } });
+    emit({ workspaceId: "33333333-3333-4333-8333-333333333333", frame: { type: "PTY_DATA", sessionId: "t1", data: "x" } });
+    emit({ workspaceId: WS, frame: { type: "PTY_EXIT", sessionId: "t1", exitCode: null, signal: null, reason: "host-lost" } });
+    expect(data).toEqual([{ sessionId: session("t1"), data: "hello" }]);
+    expect(exits).toEqual([{ sessionId: session("t1"), exitCode: null, signal: null, reason: "host-lost" }]);
+    expect(calls("cloud_terminal_detach")).toEqual([{ workspaceId: WS, sessionId: "t1" }]);
+    // After its exit, a restart chooses its transport again.
+    await create(client, "t1");
+    expect(calls("cloud_terminal_open")).toHaveLength(2);
+    offData(); offExit();
+  });
+
+  it("kills a direct terminal on its socket", async () => {
+    const client = bridge();
+    await create(client, "t1");
+    bridgePtyKill(client as unknown as RuntimeClient, { sessionId: session("t1") });
+    expect(client.send).not.toHaveBeenCalled();
+    expect((calls("cloud_terminal_send").at(-1)!.frame as Record<string, unknown>).type).toBe("PTY_KILL");
+  });
+
+  it("tells a folder's terminals when its direct socket is back", async () => {
+    const seen: string[] = [];
+    const off = onDirectPtyReconnected(folder, () => seen.push("reattach"));
+    await Promise.resolve(); await Promise.resolve();
+    listeners.get(CLOUD_TERMINAL_RECONNECTED_EVENT)?.({ workspaceId: "33333333-3333-4333-8333-333333333333" });
+    listeners.get(CLOUD_TERMINAL_RECONNECTED_EVENT)?.({ workspaceId: WS });
+    expect(seen).toEqual(["reattach"]);
+    off();
+  });
+});

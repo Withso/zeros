@@ -1,5 +1,6 @@
 import type pg from "pg";
 import { createRequestAuthenticator } from "../auth.js";
+import type { SignInVerdicts } from "../sign-in-verdicts.js";
 import { HttpError } from "../authz.js";
 import type { Config } from "../config.js";
 import { ACCOUNT_STREAM_PATH } from "./account-stream-contract.js";
@@ -10,8 +11,8 @@ import type { CloudTeamAuthority } from "./team-sharing/authority.js";
 
 /** The stream as a realtime replica serves it: admitted by the API's own bearer authentication. */
 export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<CloudTeamAuthority, "snapshots">,
-  options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean }): AccountStream {
-  const authenticate = createRequestAuthenticator(config, pool);
+  options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean }, verdicts?: SignInVerdicts): AccountStream {
+  const authenticate = createRequestAuthenticator(config, pool, verdicts);
   // The upgrade and an in-band renewal share one verification: the same authenticator, method and path.
   const bearer = async (authorization: string | undefined) => {
     try {

@@ -12,7 +12,8 @@ export type NativeCloudCacheSnapshot = z.infer<typeof snapshotSchema>;
 const refreshSchema = z.object({ range: CloudCacheRangeSchema, replaced: z.boolean(), cached: z.literal(true).optional() }).strict();
 const listSchema = z.object({ items: z.array(CloudCacheTargetSchema).max(500), nextAfter: z.string().max(16_384).nullable() }).strict();
 export class NativeCloudCacheError extends Error {
-  constructor(readonly reason: Failure["reason"]) { super("Cloud chat cache unavailable."); }
+  /** For access_lost: whether the control plane no longer serves the chat or the whole workspace. */
+  constructor(readonly reason: Failure["reason"], readonly scope?: "workspace" | "chat") { super("Cloud chat cache unavailable."); }
 }
 interface Binding {
   owner: string; session: string | undefined; client: string; mutation: number;
@@ -99,7 +100,7 @@ export class NativeCloudChatCacheClient {
           binding.mutation++;
           this.deps.accessLost?.(binding.owner, input.target, reply.scope ?? "workspace");
         }
-        throw new NativeCloudCacheError(reply.reason);
+        throw new NativeCloudCacheError(reply.reason, reply.scope);
       }
       const result = parsed(schema, reply.result);
       if (input.op === "protect") binding.appliedProtection = { lease, target: input.target };

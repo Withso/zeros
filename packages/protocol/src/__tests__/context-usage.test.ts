@@ -2,6 +2,19 @@ import { describe, expect, it } from "vitest";
 import { mapClaudeContextUsage } from "../context-usage";
 
 describe("Claude context usage mapping shared by Local and cloud", () => {
+  it.each([
+    { name: "a threshold below the window", input: { isAutoCompactEnabled: true, autoCompactThreshold: 400_000 }, expected: 400_000 },
+    { name: "auto-compact turned off", input: { isAutoCompactEnabled: false, autoCompactThreshold: 400_000 }, expected: null },
+    { name: "a threshold at the full window", input: { isAutoCompactEnabled: true, autoCompactThreshold: 1_000_000 }, expected: null },
+    { name: "no threshold", input: { isAutoCompactEnabled: true }, expected: null },
+  ])("publishes where Claude auto-compacts for $name", ({ input, expected }) => {
+    expect(mapClaudeContextUsage({ totalTokens: 390_000, maxTokens: 1_000_000, ...input })?.autoCompactAt).toBe(expected);
+  });
+
+  it("leaves the compaction point unchanged when an older runtime omits it", () => {
+    expect(mapClaudeContextUsage({ totalTokens: 30, maxTokens: 100 })).not.toHaveProperty("autoCompactAt");
+  });
+
   it("does not let a legacy name override a recognized stable category ID", () => {
     expect(mapClaudeContextUsage({ totalTokens: 30, maxTokens: 100, categories: [
       { id: "messages", name: "Tools (deferred)", tokens: 30 },

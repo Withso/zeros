@@ -7,6 +7,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
 import { BLANK, canBatchLocalTranscriptUpdate, useSessionsStore } from "../sessions-store";
 import { permissionPolicyOption } from "../policies";
 import {
@@ -20,7 +21,8 @@ import {
   createAgentUpdateFlushScheduler,
 } from "../agent-update-flush-scheduler";
 import { cloudReplyOwnership } from "../../../platform/bridge/cloud-runtime-wire";
-import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { claudeSessionWritesLostToast } from "../claude-session-writes-lost";
 
 const ast = ts.createSourceFile(
   "sessions-provider.tsx",
@@ -92,9 +94,10 @@ function harness() {
   const release = vi.fn();
   const activity = new Map<string, () => void>();
   const producedOutput = new Map<string, true>();
+  const toast = { info: vi.fn(), error: vi.fn() };
   const context: Record<string, unknown> = {
     cloudPrompts: { observe: vi.fn() },
-    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate,
+    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
     markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided: vi.fn(), trackAgentPromptFinished: vi.fn(),
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
@@ -108,7 +111,8 @@ function harness() {
     prebindGoalSnapshotsRef: { current: new Map() }, turnProducedOutputRef: { current: producedOutput },
     questionChatRef: { current: new Map() }, answerAcksRef: { current: new Map() },
     retriedAnswersRef: { current: new Set() }, getClaudeIdleTimeoutMinutes: () => 60,
-    isClaudeWakeupBeyondIdleTimeout: () => false, toast: { info: vi.fn() }, openClaudeModelsSettings: vi.fn(),
+    isClaudeWakeupBeyondIdleTimeout: () => false, toast, openClaudeModelsSettings: vi.fn(),
+    claudeSessionWritesLostToast, writesLostToastsRef: { current: new Set() }, parseCloudScopedId,
     providerQuotaCache: { setData: vi.fn() }, backgroundBlocksPrompt: () => false, cloudSessionMetadata: () => null,
     requestAnimationFrame, cancelAnimationFrame, queueMicrotask,
     setTimeout: (callback: () => void, delay?: number) => setTimeout(callback, delay),
@@ -130,6 +134,7 @@ function harness() {
     stopLocal: (chatId: string) => flushLocalNotificationsRef.current(chatId),
     visibility(value: string) { document.visibilityState = value; for (const listener of visibilityListeners) listener(); },
     onSend(callback: (message: Record<string, unknown>) => void) { onSend = callback; },
+    toast,
     stop() { stop(); unsubscribe(); },
   };
 }
@@ -227,6 +232,18 @@ describe("agent notifications while animation frames are suspended", () => {
       response: { outcome: { outcome: "selected", optionId: "allow-always" } },
     });
     expect(slot(placement.chat).pendingPermission).toBeNull();
+  });
+
+  it.each(placements)("$owner raises one error toast when Claude couldn't save its session", (placement) => {
+    open(placement);
+    const h = start();
+    const lost = { agentId: "claude", notification: { sessionId: placement.route, update: {
+      sessionUpdate: "error_notice", noticeId: "lost", severity: "warning", recoverable: true, display: "quiet",
+      code: "claude-session-writes-lost", message: "Claude session_writes_lost: ENOSPC lost transcript" } } };
+    h.emit("AGENT_SESSION_UPDATE", lost);
+    h.emit("AGENT_SESSION_UPDATE", lost);
+    expect(h.toast.error).toHaveBeenCalledExactlyOnceWith("Claude couldn't save its session", { description:
+      placement.owner === "cloud" ? expect.stringContaining("workspace disk") : expect.stringContaining("Your disk") });
   });
 
   it.each(placements)("$owner shows and settles a permission card without a frame", (placement) => {
@@ -430,6 +447,25 @@ describe("agent notifications in a visible window", () => {
     h.emit("AGENT_SESSION_UPDATE", chunk(placement, "Visible result"));
     expect(markActivity).toHaveBeenCalledOnce();
     expect(h.producedOutput.get(placement.chat)).toBe(true);
+  });
+
+  it.each(placements)("$owner stores Claude's applied-mode row without counting it as the turn's output", placement => {
+    open(placement);
+    const h = start();
+    const markActivity = vi.fn();
+    h.activity.set(placement.chat, markActivity);
+    h.emit("AGENT_SESSION_UPDATE", { chatId: placement.chat, agentId: "claude",
+      notification: { sessionId: placement.route, update: {
+        sessionUpdate: "tool_call", toolCallId: "claude-applied-mode-1", status: "completed",
+        kind: "harness_switch", title: "Switched to Default",
+        rawInput: { provider: "claude", fromModeId: "auto", toModeId: "default" },
+      } } });
+    h.frame();
+    expect(slot(placement.chat).messages).toContainEqual(expect.objectContaining({
+      kind: "tool", toolCallId: "claude-applied-mode-1", toolKind: "harness_switch",
+    }));
+    expect(markActivity).not.toHaveBeenCalled();
+    expect(h.producedOutput.has(placement.chat)).toBe(false);
   });
 
   it("drains a turn boundary synchronously and leaves nothing armed", () => {

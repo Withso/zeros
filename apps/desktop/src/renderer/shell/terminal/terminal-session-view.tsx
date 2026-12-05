@@ -24,7 +24,9 @@ import {
   ptyResize,
   ptyTerminals,
   ptyWrite,
+  type PtyOutputPosition,
 } from "../../platform/pty";
+import { isDirectPty, onDirectPtyReconnected } from "../../platform/bridge/direct-terminals";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
@@ -183,7 +185,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
   /** Keep an early prompt behind any history the create result will restore. */
-  const createOutputRef = useRef<string[] | null>(null);
+  const createOutputRef = useRef<Array<{ data: string; outputOffset?: number }> | null>(null);
+  /** The end of the cloud output this xterm has applied; a reattach on the direct socket resumes from it. */
+  const outputPositionRef = useRef<PtyOutputPosition | null>(null);
   const localOutputRef = useRef<ReturnType<typeof startLocalTerminalOutput>>(undefined);
   const resizeSchedulerRef = useRef<ReturnType<
     typeof createTerminalResizeScheduler
@@ -671,6 +675,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       if (localOutput || (resuming && cloudCommandsRan.has(sessionId))) {
         createOutputRef.current = [];
       }
+      // Only a kept xterm on the direct socket resumes; older workers ignore the position and repaint.
+      const resumeFrom = reconnect && isDirectPty(sessionId) ? outputPositionRef.current ?? undefined : undefined;
       let info: Awaited<ReturnType<typeof ptyCreate>>;
       try {
         info = await ptyCreate({
@@ -684,6 +690,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           // the VM sleeps. Run, setup and agent terminals must launch again.
           ...(isCloudWorkspace(cwd) && !attachOnly && !ephemeral && !loginProvider &&
             !initialCommand?.trim() && !agentId ? { restore: true } : {}),
+          ...(resumeFrom ? { resumeFrom } : {}),
         });
         if (info && xtermRef.current === term) {
           if (localOutput && info.reattached) keyboardRef.current?.resetAfterOutput();
@@ -696,9 +703,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const held = createOutputRef.current;
         createOutputRef.current = null;
         if (held?.length && xtermRef.current === term) {
-          for (const data of held) {
+          for (const { data, outputOffset } of held) {
             localOutput?.noteOutput(data);
             term.write(data);
+            noteOutputPosition(data, outputOffset);
           }
         }
       }
@@ -732,9 +740,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // to keep their order with live writes.
       if (!localOutput && info.reattached && typeof info.replay === "string") {
         // Queue the reset with the snapshot, after any already queued live bytes.
-        // Reconnect replaces the old grid instead of appending duplicate history.
-        term.write(`\x1bc${info.replay}`);
+        // Reconnect replaces the old grid instead of appending duplicate history;
+        // a resumed reply is only the output this xterm missed.
+        term.write(info.resumed && resumeFrom ? info.replay : `\x1bc${info.replay}`);
       }
+      outputPositionRef.current = info.outputStream !== undefined && info.outputOffset !== undefined
+        ? { outputStream: info.outputStream, outputOffset: info.outputOffset } : null;
       if (resuming) {
         markAlive(sessionId);
         agentLaunchedRef.current = true; // Resume a shell; never replay a launch command.
@@ -792,6 +803,16 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     }
   };
 
+  /** The position advances only over output that continues it (the worker counts offsets in `data.length`). Several
+   *  views share one shell's output, and one view's resume reply reaches only that view, so a gap, a repeat or output
+   *  without an offset (an older worker) leaves nothing to resume from: the next reattach repaints. */
+  const noteOutputPosition = (data: string, outputOffset: number | undefined) => {
+    const position = outputPositionRef.current;
+    if (!position) return;
+    outputPositionRef.current = outputOffset !== undefined && outputOffset - data.length === position.outputOffset
+      ? { ...position, outputOffset } : null;
+  };
+
   const resumeAfterReconnect = () => {
     const term = xtermRef.current;
     if (
@@ -812,11 +833,19 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // A healthy A → B → A switch preserves the current grid and selection.
   useEffect(() => {
     if (!isCloudWorkspace(cwd)) return;
-    return onActiveBridgeConnected((_client, { initial }) => {
-      if (initial || !spawnStartedRef.current) return;
+    const reattach = () => {
       reconnectPendingRef.current = true;
       resumeAfterReconnect();
+    };
+    const offRelay = onActiveBridgeConnected((_client, { initial }) => {
+      // A terminal on the direct socket reattaches when that socket comes back, not the relay.
+      if (initial || !spawnStartedRef.current || isDirectPty(sessionId)) return;
+      reattach();
     }, cwd);
+    const offDirect = onDirectPtyReconnected(cwd, () => {
+      if (spawnStartedRef.current && isDirectPty(sessionId)) reattach();
+    });
+    return () => { offRelay(); offDirect(); };
     // Identity is fixed for a mounted terminal; mutable liveness lives in refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, sessionId]);
@@ -866,19 +895,22 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // One nativeListen per event in the store's router, dispatched by sessionId;
   // per-mount listeners cost O(tabs) per PTY byte.
   useEffect(() => {
-    return bindPtyWriter(sessionId, (data) => {
+    return bindPtyWriter(sessionId, (data, outputOffset) => {
       // A parked view waiting for its first attach will receive the engine's
       // replay. Appending live bytes now would duplicate that history. Once
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
-      if (createOutputRef.current) { createOutputRef.current.push(data); return; }
+      if (createOutputRef.current) { createOutputRef.current.push({ data, outputOffset }); return; }
       localOutputRef.current?.noteOutput(data);
-      xtermRef.current?.write(data);
+      if (!xtermRef.current) return;
+      xtermRef.current.write(data);
+      noteOutputPosition(data, outputOffset);
     });
   }, [sessionId]);
 
   useEffect(() => {
     return bindPtyExitHandler(sessionId, (evt) => {
+      outputPositionRef.current = null;
       markExited(sessionId);
       createdRef.current = false;
       keyboardRef.current?.resetAfterOutput();

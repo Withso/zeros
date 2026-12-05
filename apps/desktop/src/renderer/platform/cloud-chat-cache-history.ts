@@ -52,6 +52,10 @@ export async function readNativeCloudHistory(
     };
   } catch (error) {
     if (epoch !== native.epoch) throw new NativeCloudCacheError("owner_changed");
+    // The cache's range read answers chat_not_found for a chat the control plane has not mirrored yet (a new
+    // workspace's first chat), where the history route's window answers an empty page; main has already forgotten it.
+    if (error instanceof NativeCloudCacheError && error.reason === "access_lost" && error.scope === "chat")
+      return decline(native, "fallback_chat_missing");
     if (error instanceof NativeCloudCacheError && ["access_lost", "owner_changed"].includes(error.reason)) throw error;
     return decline(native, error instanceof NativeCloudCacheError && error.reason === "unsupported" ? "fallback_unsupported" : "fallback_unavailable");
   }

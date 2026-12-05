@@ -9,8 +9,9 @@ export type CloudWorkspaceDetailReason =
  * `declined_recently`: within the minute after such a decline; `not_readable`: this Mac cannot look here at all (outside
  * Electron, no catalog pin, the bare key of a workspace of several). */
 export type CloudPrLookupReason = "declined" | "declined_recently" | "not_readable";
-/** A Mac-first cloud PR read (`status`: details and checks) that went to the control plane instead, with the same reasons. */
-export type CloudPrReadPart = "status" | "commits" | "timeline" | "inline" | "diff";
+/** A Mac-first cloud PR read (`status`: details and checks; `sources`: a cloud create's branches or open PRs) that went to
+ * the control plane instead, with the same reasons. */
+export type CloudPrReadPart = "status" | "commits" | "timeline" | "inline" | "diff" | "sources";
 export type CloudPrReadFallback = `${CloudPrReadPart}.${CloudPrLookupReason}`;
 /** Why Electron main declined a cloud PR read (MAC_READ_UNAVAILABLE). Closed names only. `not_app_connection`: the cloud
  * connection is not a healthy GitHub App connection (a token method, disconnected, or its status refused); `no_pin` /
@@ -37,8 +38,12 @@ export interface CloudRequestWindow {
   prReads?: Partial<Record<CloudPrReadFallback, number>>;
   /** Cloud PR reads Electron main declined, by reason; present only in a window that has one. */
   prDeclines?: Partial<Record<CloudPrDeclineReason, number>>;
+  /** Cloud terminal opens by transport: `direct` (this Mac's socket to the VM) or `relay.<reason>`; present only in a
+   * window that has one. */
+  terminals?: Record<string, number>;
 }
 const OPERATION = /^[a-z][A-Za-z]{0,31}\.[a-z][A-Za-z]{0,31}$/;
+const TERMINAL_OUTCOME = /^(?:direct|relay\.[a-z_]{1,32})$/;
 
 /** One summary per active minute in each process: counts only. No timer: a window closes on the first request after
  * it ends, or on flush. */
@@ -50,13 +55,15 @@ export class CloudRequestCensus {
   private githubOps: Record<string, number> = {};
   private prReads: Partial<Record<CloudPrReadFallback, number>> = {};
   private prDeclines: Partial<Record<CloudPrDeclineReason, number>> = {};
+  private terminalOpens: Record<string, number> = {};
   constructor(private readonly sink: (window: CloudRequestWindow) => void, private readonly now: () => number = () => Date.now()) {}
 
   static line(window: CloudRequestWindow): string {
     const list = (counts: Record<string, number | undefined>) => Object.entries(counts).map(([name, count]) => `${name}:${count}`).join(",") || "-";
     return `window ms=${window.windowMs} details=${list(window.details)} history=${list(window.history)}` +
       (window.prLookups ? ` pr=${list(window.prLookups)}` : "") + (window.github ? ` github=${list(window.github)}` : "") +
-      (window.prReads ? ` reads=${list(window.prReads)}` : "") + (window.prDeclines ? ` declines=${list(window.prDeclines)}` : "");
+      (window.prReads ? ` reads=${list(window.prReads)}` : "") + (window.prDeclines ? ` declines=${list(window.prDeclines)}` : "") +
+      (window.terminals ? ` terminals=${list(window.terminals)}` : "");
   }
   detail(reason: CloudWorkspaceDetailReason): void { this.tick(); this.details[reason] = (this.details[reason] ?? 0) + 1; }
   prLookup(reason: CloudPrLookupReason): void { this.tick(); this.prLookups[reason] = (this.prLookups[reason] ?? 0) + 1; }
@@ -66,15 +73,21 @@ export class CloudRequestCensus {
     this.tick(); const key: CloudPrReadFallback = `${part}.${reason}`; this.prReads[key] = (this.prReads[key] ?? 0) + 1;
   }
   prDecline(reason: CloudPrDeclineReason): void { this.tick(); this.prDeclines[reason] = (this.prDeclines[reason] ?? 0) + 1; }
+  /** A cloud terminal opened directly or on the relay (`relay.<reason>`); anything else counts as `other`. */
+  terminal(outcome: string): void {
+    this.tick(); const name = TERMINAL_OUTCOME.test(outcome) ? outcome : "other";
+    this.terminalOpens[name] = (this.terminalOpens[name] ?? 0) + 1;
+  }
   flush(): void {
     if (this.start === null) return;
     const window: CloudRequestWindow = { windowMs: Math.round(this.now() - this.start), details: this.details, history: this.reads,
       ...(Object.keys(this.prLookups).length ? { prLookups: this.prLookups } : {}),
       ...(Object.keys(this.githubOps).length ? { github: this.githubOps } : {}),
       ...(Object.keys(this.prReads).length ? { prReads: this.prReads } : {}),
-      ...(Object.keys(this.prDeclines).length ? { prDeclines: this.prDeclines } : {}) };
+      ...(Object.keys(this.prDeclines).length ? { prDeclines: this.prDeclines } : {}),
+      ...(Object.keys(this.terminalOpens).length ? { terminals: this.terminalOpens } : {}) };
     this.start = null; this.details = {}; this.reads = {}; this.prLookups = {}; this.githubOps = {}; this.prReads = {};
-    this.prDeclines = {};
+    this.prDeclines = {}; this.terminalOpens = {};
     try { this.sink(window); } catch { /* Observability never affects a request. */ }
   }
   /** Call after `tick`, which may start a new window's maps. */

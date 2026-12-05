@@ -144,6 +144,8 @@ export class InboundBridge {
           // Move every replica onto its offline/wake path before Boat freezes
           // the VM. Another requester must receive its own pending ack first.
           if (sent) for (const peer of this.connections) if (!peer.stops.size) peer.socket.close(1001, "worker_stopping");
+          // The workspace is stopping or archiving: a direct terminal ends with it, not at its grant deadline.
+          if (sent) for (const terminal of this.terminals.values()) terminal.socket.close(1001, "worker_stopping");
           return sent;
         }
       }

@@ -184,7 +184,7 @@ function CompactFooter({ onCompactNow, disabled }: { onCompactNow: () => void; d
 export interface ContextGaugeProps {
   /** Session token accounting (sessions-store). `size`/`used` come from
    *  usage_update; `categories` from Claude's getContextUsage. */
-  usage: Pick<AgentUsage, "size" | "used" | "categories"> | null | undefined;
+  usage: Pick<AgentUsage, "size" | "used" | "categories" | "autoCompactAt"> | null | undefined;
   /** Run a real compaction (Codex thread/compact/start; Claude /compact).
    *  Absent → no footer action (agent has no compaction trigger). */
   onCompactNow?: () => void;
@@ -248,11 +248,21 @@ export const ContextGauge = memo(function ContextGauge({
                 {formatTokens(data.used)} / {formatTokens(data.size)}
               </span>
             </div>
-            <div className="bg-bg4 mt-2.5 h-1.5 overflow-hidden rounded-full">
-              <div
-                className="bg-fg1 h-full rounded-full transition-[width] duration-slow ease-out"
-                style={{ width: `${Math.min(100, fraction * 100)}%` }}
-              />
+            <div className="relative mt-2.5">
+              <div className="bg-bg4 h-1.5 overflow-hidden rounded-full">
+                <div
+                  className="bg-fg1 h-full rounded-full transition-[width] duration-slow ease-out"
+                  style={{ width: `${Math.min(100, fraction * 100)}%` }}
+                />
+              </div>
+              {data.autoCompactAt !== undefined && (
+                <span
+                  aria-hidden="true"
+                  data-auto-compact-mark
+                  className="bg-fg2 absolute -top-0.5 h-2.5 w-px"
+                  style={{ left: `${(data.autoCompactAt / data.size) * 100}%` }}
+                />
+              )}
             </div>
             <div className="mt-2 flex flex-col">
               {data.rows.map(r => r.servers ? (
@@ -274,6 +284,12 @@ export const ContextGauge = memo(function ContextGauge({
                 </div>
               ))}
             </div>
+            {data.autoCompactAt !== undefined && (
+              <div className="flex items-center justify-between px-1.5 py-1 text-xs leading-4.5">
+                <span className="text-fg2">Auto-compacts at</span>
+                <span className="text-fg2 font-mono text-xs tabular-nums">{formatTokens(data.autoCompactAt)}</span>
+              </div>
+            )}
             {onCompactNow && <CompactFooter onCompactNow={onCompactNow} disabled={compactDisabled} />}
           </>
         ) : (

@@ -20,7 +20,7 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy } from "./app-document-security";
 import { rendererProcessOwners } from "./renderer-process-owners";
-import { logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
+import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -60,6 +60,7 @@ import {
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
 import { installLocalCommands } from "./local-commands/install";
+import { installDirectTerminals } from "./cloud-terminal/install";
 import { installNotifyUser } from "./notify-user/install";
 import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
@@ -1209,9 +1210,10 @@ app.whenReady().then(async () => {
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
   const workspaceSync = installWorkspaceSync(localCommands);
+  const directTerminals = installDirectTerminals(localCommands);
   // 12.zz: the obsolete `design workspaces/` folder goes only when nothing is in it (best effort, off the boot path).
   void removeEmptyLegacyDesignFolder(zerosDesignWorkspacesRoot()).catch(() => false);
-  app.once("will-quit", () => { notifyUser.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
+  app.once("will-quit", () => { notifyUser.dispose(); directTerminals.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
   installDesignProtocol();
   installFileMediaProtocol();
 
@@ -2004,6 +2006,8 @@ app.whenReady().then(async () => {
     target.focus();
   });
 });
+
+logChildProcessGone(app);
 
 // Keep the app alive on macOS when all windows close (standard macOS
 // behaviour — user explicitly Quits via Cmd+Q).

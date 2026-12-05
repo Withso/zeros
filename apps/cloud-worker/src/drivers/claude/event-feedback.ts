@@ -1,7 +1,7 @@
 // Ported from apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
 import { createHash, randomUUID } from "node:crypto";
-import { claudeFeedbackDisposition } from "@zeros/protocol/provider-notice-policy";
+import { claudeFeedbackDisposition, CLAUDE_SESSION_WRITES_LOST_CODE } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 const MAX_TEXT = 8_000;
@@ -26,7 +26,7 @@ interface Feedback {
 }
 interface Options {
   onLog?: (message: string) => void;
-  emitQuiet: (id: string, message: string, parentToolId?: string) => void;
+  emitQuiet: (id: string, message: string, parentToolId?: string, code?: string) => void;
   emitNotice: (id: string, text: string, code: string) => void;
   emit: (
     id: string,
@@ -38,6 +38,8 @@ interface Options {
     toolId: string,
     nativeParent?: string,
   ) => ClaudeFeedbackOwner | undefined;
+  /** The tool call last answered with "Allow for this project", if any. */
+  projectRuleTool?: () => string | undefined;
 }
 
 /** These are activity signals, not result/usage records. In particular a
@@ -117,7 +119,8 @@ export class ClaudeEventFeedback {
       const toolId = identity(event.tool_use_id);
       const owner = toolId ? this.options.owner(toolId, identity(event.parent_tool_use_id)) : undefined;
       this.options.onLog?.(diagnostic);
-      this.options.emitQuiet(`claude-feedback-${uuid ?? randomUUID()}`, diagnostic, owner?.toolCallId);
+      this.options.emitQuiet(`claude-feedback-${uuid ?? randomUUID()}`, diagnostic, owner?.toolCallId,
+        kind === "session_writes_lost" ? CLAUDE_SESSION_WRITES_LOST_CODE : undefined);
       return true;
     }
     const notice = (
@@ -133,8 +136,8 @@ export class ClaudeEventFeedback {
       key: string,
       insideTool = false,
       activeOnly = false,
+      toolId = identity(event.tool_use_id),
     ) => {
-      const toolId = identity(event.tool_use_id);
       const body = text(value);
       if (!toolId || !body) return;
       const feedback = {
@@ -156,6 +159,19 @@ export class ClaudeEventFeedback {
     switch (kind) {
       case "informational": {
         const reason = sanitizeProviderDisplayText(text(event.content));
+        // Tagged warnings explain one tool call: attach them to it.
+        const tagged = event.tag === "hook_no_verdict"
+          ? { toolId: identity(record(event.hook_no_verdict)?.tool_use_id), fallback: "A hook gave no usable answer, so it didn't check this action." }
+          : event.tag === "permission_rule_not_saved"
+            ? { toolId: this.options.projectRuleTool?.(), fallback: "Claude couldn't save this rule, so it applies to this chat only." }
+            : undefined;
+        if (tagged) {
+          this.options.onLog?.(feedbackDiagnostic(kind, event));
+          const message = reason || tagged.fallback;
+          if (tagged.toolId) toolNotice(message, `${String(event.tag)}:${tagged.toolId}`, false, false, tagged.toolId);
+          else notice(message);
+          break;
+        }
         const message = reason ? `A hook stopped Claude: ${reason}${/[.!?]$/.test(reason) ? "" : "."}` : "A hook stopped Claude.";
         if (identity(event.tool_use_id)) toolNotice(message, `information:${identity(event.tool_use_id)}`);
         else notice(message);
@@ -186,7 +202,12 @@ export class ClaudeEventFeedback {
           );
         }
         // Heartbeats do not complete tools, reset parent retry bursts, or
-        // expose duration counters in the collapsed row.
+        // expose duration counters in the collapsed row. A slow hook's
+        // heartbeat (0.3.323+, tool_use_id "hook-…") is diagnostics only.
+        const hookId = identity(event.tool_use_id);
+        if (hookId?.startsWith("hook-") && nonnegative(event.elapsed_time_seconds)) {
+          this.options.onLog?.(`Claude hook ${text(event.tool_name, 120) || "unknown"} still running after ${Math.round(Number(event.elapsed_time_seconds))}s`);
+        }
         break;
       }
       case "auth_status":
@@ -289,7 +310,7 @@ function feedbackDiagnostic(kind: unknown, event: Event): string {
         .filter(Boolean).join(" lost ");
       break;
     default:
-      detail = [event.level, event.content, event.text, event.status, event.name, event.error, event.mcp_server_name]
+      detail = [event.tag, event.level, event.content, event.text, event.status, event.name, event.error, event.mcp_server_name]
         .map(value => text(value)).filter(Boolean).join(" ");
   }
   return `Claude ${String(kind)}${detail ? `: ${detail.slice(0, MAX_TEXT)}` : ""}`;

@@ -2,7 +2,7 @@ import { realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runSessionId } from "@zeros/protocol/run-actions";
-import type { BridgeMessage } from "@zeros/protocol/messages";
+import type { BridgeMessage, PtyCreatedMessage } from "@zeros/protocol/messages";
 import type { AppClient } from "../../agents";
 import { browserFrame } from "../../__tests__/worker-fixtures";
 import { repositoryFixture } from "../../workspace/__tests__/repository-fixture";
@@ -108,6 +108,56 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
   expect(created.replay).not.toContain("old frame"); expect(spawns).toBe(1); expect(notices.some(message => message.type === "PTY_TERMINALS_CHANGED")).toBe(true);
   await service.handle(again.client, frame("PTY_WRITE", { sessionId: "shared", data: "pwd\n" })); expect(native.written).toEqual(["pwd\n"]);
+});
+
+it("resumes a dropped view with only the output since its offset, then live output after it", async () => {
+  const { scope } = await repositoryFixture(); const native = new FakeProcess();
+  const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
+  const a = client("a"); await service.handle(a.client, frame("PTY_CREATE", { sessionId: "resume" }));
+  const first = a.frames.find(message => message.type === "PTY_CREATED");
+  if (first?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+  expect(first).toMatchObject({ outputOffset: 0, outputStream: expect.any(String) });
+  native.emit("one\r\n"); native.emit("two\r\n"); await service.flush();
+  expect(a.frames.filter(message => message.type === "PTY_DATA")).toMatchObject([{ data: "one\r\n", outputOffset: 5 }, { data: "two\r\n", outputOffset: 10 }]);
+  service.detach(a.client);
+  native.emit("three\r\n"); await service.flush();
+  const again = client("a");
+  const resume = service.handle(again.client, frame("PTY_CREATE", { sessionId: "resume", outputStream: first.outputStream, outputOffset: 10 }));
+  native.emit("four"); await resume; await service.flush();
+  const frames = again.frames.filter(message => message.type === "PTY_CREATED" || message.type === "PTY_DATA");
+  expect(frames[0]).toMatchObject({ type: "PTY_CREATED", resumed: true, reattached: true, outputStream: first.outputStream });
+  // Whatever the order of the create and the live chunk, the client sees every byte after its offset exactly once.
+  const text = frames.map(message => message.type === "PTY_CREATED" ? message.replay : message.type === "PTY_DATA" ? message.data : "").join("");
+  expect(text).toBe("three\r\nfour");
+  const last = frames.at(-1)!;
+  expect(last.type === "PTY_CREATED" ? last.outputOffset : last.type === "PTY_DATA" ? last.outputOffset : undefined).toBe(21);
+});
+
+it("answers a resume it cannot serve with the usual snapshot", async () => {
+  const { scope } = await repositoryFixture(); const native = new FakeProcess();
+  const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
+  const a = client("a"); await service.handle(a.client, frame("PTY_CREATE", { sessionId: "fallback" }));
+  const created = (frames: BridgeMessage[]): PtyCreatedMessage => {
+    const reply = frames.find(message => message.type === "PTY_CREATED");
+    if (reply?.type !== "PTY_CREATED") throw new Error("Missing create reply");
+    return reply;
+  };
+  const stream = created(a.frames).outputStream;
+  native.emit("early\r\n"); await service.flush();
+  const attach = async (fields: Record<string, unknown>) => {
+    const next = client("b"); await service.handle(next.client, frame("PTY_CREATE", { sessionId: "fallback", ...fields }));
+    return created(next.frames);
+  };
+  // Another shell's stream, an offset no frame carried, and one already past the held window.
+  for (const fields of [{ outputStream: "another", outputOffset: 7 }, { outputStream: stream, outputOffset: 3 }]) {
+    const reply = await attach(fields);
+    expect(reply.resumed).toBeUndefined(); expect(reply.replay).toContain("early");
+  }
+  expect(await attach({ outputStream: stream, outputOffset: 7 })).toMatchObject({ resumed: true, replay: "", outputOffset: 7 });
+  for (let i = 0; i < 40; i++) native.emit(`${String(i).padStart(4, "0")}${"x".repeat(2048)}\r\n`);
+  await service.flush();
+  const late = await attach({ outputStream: stream, outputOffset: 7 });
+  expect(late.resumed).toBeUndefined(); expect(late.replay).toContain("0039");
 });
 
 it("orders snapshot and concurrent live bytes without replaying or dropping a chunk", async () => {

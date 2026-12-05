@@ -225,6 +225,8 @@ interface ClaudeSystemEvent {
     ambient?: boolean;
   }>;
   usage?: { duration_ms?: number };
+  /** 0.3.337+: how long a shell task's command ran, on task_notification. */
+  duration_ms?: number;
   last_tool_name?: string;
   workflow_progress?: Array<{
     type?: string;
@@ -563,10 +565,12 @@ export class ClaudeStreamTranslator {
    * process without publishing the acknowledgement as a completed result. */
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
+  private projectRuleToolId: string | undefined;
   private readonly feedback = new ClaudeEventFeedback({
     onLog: (message) => this.onLog(message),
-    emitQuiet: (noticeId, message, parentToolId) => {
-      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId) });
+    projectRuleTool: () => this.projectRuleToolId,
+    emitQuiet: (noticeId, message, parentToolId, code) => {
+      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId, code) });
     },
     emitNotice: (noticeId, message, code) => {
       this.emit({ sessionId: this.sessionId, update: {
@@ -1307,6 +1311,12 @@ export class ClaudeStreamTranslator {
     return failure?.code ? { message: failure.message, code: failure.code } : null;
   }
 
+  /** Claude reports a rule it couldn't save without naming the tool call;
+   * the adapter records which call it answered with a project rule. */
+  noteProjectRuleTool(nativeToolId: string | undefined): void {
+    this.projectRuleToolId = nativeToolId;
+  }
+
   /** Per-turn token/cost usage for LLM analytics. */
   get turnUsage(): TurnUsage | undefined {
     return this.currentTurnUsage;
@@ -1877,7 +1887,7 @@ export class ClaudeStreamTranslator {
         providerStatus: event.status ?? event.patch?.status,
         summary: event.summary,
         outputFile: event.output_file,
-        durationMs: event.usage?.duration_ms,
+        durationMs: event.usage?.duration_ms ?? event.duration_ms,
         error: event.patch?.error,
       });
     }
@@ -2352,7 +2362,7 @@ export class ClaudeStreamTranslator {
         providerStatus: event.status,
         summary: event.summary,
         outputFile: event.output_file,
-        durationMs: event.usage?.duration_ms,
+        durationMs: event.usage?.duration_ms ?? event.duration_ms,
       },
       task,
     );

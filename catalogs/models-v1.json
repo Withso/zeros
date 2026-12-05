@@ -1,10 +1,18 @@
 {
   "$schema": "./models-v1.schema.json",
-  "version": 15,
+  "version": 17,
   "updatedAt": "2026-12-05",
   "notes": "Curated model-picker source of truth. See catalogs/README.md for capability precedence, compatibility contracts, runtime context handling, verification, and update requirements.",
   "families": {
     "claude": [
+      {
+        "value": "claude-fable-5-2[1m]",
+        "label": "Claude Fable 5.2",
+        "effortLevels": ["low", "medium", "high", "xhigh", "max", "ultracode"],
+        "defaultEffort": "medium",
+        "supportsFast": true,
+        "minCliVersion": "2.1.321"
+      },
       {
         "value": "claude-fable-5-1[1m]",
         "label": "Claude Fable 5.1",
@@ -316,15 +324,17 @@
       "sonnet": "claude-sonnet-5",
       "haiku": "claude-haiku-4-5",
       "haiku-5.5": "claude-haiku-5-5",
-      "fable": "claude-fable-5",
-      "best": "claude-fable-5",
+      "fable": "claude-fable-5-2",
+      "best": "claude-opus-5-5",
       "default": "claude-opus-4-8",
       "opus-4.8": "claude-opus-4-8",
       "opus-5": "claude-opus-5",
       "opus-5.5": "claude-opus-5-5",
       "sonnet-5": "claude-sonnet-5",
       "sonnet-5.5": "claude-sonnet-5-5",
-      "fable-5.1": "claude-fable-5-1"
+      "fable-5": "claude-fable-5",
+      "fable-5.1": "claude-fable-5-1",
+      "fable-5.2": "claude-fable-5-2"
     },
     "codex": {},
     "cursor": {

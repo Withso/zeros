@@ -56,6 +56,14 @@ describe("per-model effort and fast preferences", () => {
     });
   });
 
+  it("lowers a remembered Claude tier above the organization's cap to the highest allowed one", () => {
+    const capped = { protocolVersion: 1, _meta: { models: [
+      { value: "claude-fable-5-2[1m]", label: "Fable 5.2", effortLevels: ["low", "medium", "high"] },
+    ] } } as unknown as Parameters<typeof resolveModelConfiguration>[2];
+    setModelPreference("claude", "claude-fable-5-2[1m]", { effort: "max" });
+    expect(resolveModelConfiguration("claude", "claude-fable-5-2[1m]", capped).effort).toBe("high");
+  });
+
   it("uses Haiku 5.5's native Medium default only when no effort is remembered", () => {
     expect(resolveModelConfiguration("claude", "claude-haiku-5-5")).toEqual({ effort: "medium", fast: false });
     expect(resolveModelConfiguration("claude", "haiku-5.5")).toEqual({ effort: "medium", fast: false });

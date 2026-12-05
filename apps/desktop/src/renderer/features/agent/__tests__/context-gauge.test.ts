@@ -236,6 +236,15 @@ describe("context gauge categories", () => {
       { name: "Messages", tokens: 20, kind: "used" },
     ]);
   });
+
+  it.each([
+    { autoCompactAt: 400_000, expected: 400_000 },
+    { autoCompactAt: null, expected: undefined },
+    { autoCompactAt: 1_000_000, expected: undefined },
+    { autoCompactAt: undefined, expected: undefined },
+  ])("shows the auto-compact point $autoCompactAt only inside the window", ({ autoCompactAt, expected }) => {
+    expect(contextGaugeData({ size: 1_000_000, used: 390_000, autoCompactAt })?.autoCompactAt).toBe(expected);
+  });
 });
 
 describe("context gauge without a confirmed window", () => {
