@@ -1240,7 +1240,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--accent-fg",
-          "role": "fixed",
+          "role": "accent",
           "section": "base-yellow-wash",
           "utility": "--color-accent-fg",
           "utilitySection": "utilities-red-text",
