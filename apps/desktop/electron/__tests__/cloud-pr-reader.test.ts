@@ -651,3 +651,29 @@ describe("review round 9", () => {
     expect(controlPlane.mock.calls.filter(([path]) => path.endsWith(workspaceId))).toHaveLength(1);
   });
 });
+
+describe("why main hands a read to the control plane", () => {
+  const reason = (promise: Promise<unknown>) => promise.then(() => "ok", (error: { code?: string; reason?: string }) =>
+    `${error.code}:${error.reason}`);
+
+  it("names a closed reason for each decline, so the census can tell a missing credential from a token connection", async () => {
+    expect(await reason(harness({ credential: null }).reader.read(request))).toBe("MAC_READ_UNAVAILABLE:no_credential");
+    expect(await reason(harness({ credential: { accessToken: "ghu_synthetic_token_x_padding", githubUserId: "78" } }).reader.read(request)))
+      .toBe("MAC_READ_UNAVAILABLE:other_account");
+    const token = harness(); token.state.status = connection("pat");
+    expect(await reason(token.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:not_app_connection");
+    const teammate = harness(); teammate.state.doc = workspaceDoc({ teamSharing: 1 });
+    expect(await reason(teammate.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:no_pin");
+    const other = harness();
+    expect(await reason(other.reader.read({ ...request, expected: { repositoryId: "4242", branch: "elsewhere" } })))
+      .toBe("MAC_READ_UNAVAILABLE:other_pin");
+    const signedOut = harness(); signedOut.state.session = null;
+    expect(await reason(signedOut.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:no_session");
+    const refused = harness(); refused.githubFetch.mockResolvedValue(new Response(null, { status: 401 }));
+    expect(await reason(refused.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:unauthorized");
+    const fork = harness();
+    fork.githubFetch.mockResolvedValue(Response.json({ data: graph({ headRepository: { databaseId: 9, nameWithOwner: "someone/fork" } }) }));
+    expect(await reason(fork.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:inexact");
+    expect(await reason(harness().reader.read({ ...request, prNumber: -1 }))).toBe("MAC_READ_UNAVAILABLE:invalid_request");
+  });
+});

@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { mainCloudRequestCensus } from "./cloud-request-census";
+import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -115,10 +116,12 @@ function locate(reply: unknown, request: TargetRequest): { repository: string; g
 export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "GITHUB_API_ERROR";
 /** Errors the renderer may see: fixed codes and fixed copy. */
 export class CloudPrReadError extends Error {
-  constructor(readonly code: CloudPrReadCode, message: string) { super(message); this.name = "CloudPrReadError"; }
+  /** `reason`: why a MAC_READ_UNAVAILABLE was declined, for main's census only; never sent to the renderer. */
+  constructor(readonly code: CloudPrReadCode, message: string, readonly reason?: CloudPrDeclineReason) { super(message); this.name = "CloudPrReadError"; }
 }
 const failure = {
-  fallback: () => new CloudPrReadError("MAC_READ_UNAVAILABLE", "This pull request is read through Zeros."),
+  fallback: (reason: CloudPrDeclineReason = "inexact") =>
+    new CloudPrReadError("MAC_READ_UNAVAILABLE", "This pull request is read through Zeros.", reason),
   limited: () => new CloudPrReadError("GITHUB_RATE_LIMITED", "GitHub's rate limit was reached. Pull request status will resume shortly."),
   unavailable: () => new CloudPrReadError("GITHUB_API_ERROR", "GitHub could not be reached. Try again."),
 };
@@ -659,9 +662,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
    * came from is still the current one; null hands the read to the control plane. */
   const target = async (request: TargetRequest): Promise<{ read: ReadTarget; baseBranch: string | null; generation: string | null;
-    lifetime: unknown[]; current(withBase?: boolean): Promise<boolean> } | null> => {
+    lifetime: unknown[]; current(withBase?: boolean): Promise<boolean> }> => {
     const session = await deps.session();
-    if (!session) return null;
+    if (!session) throw failure.fallback("no_session");
     const who = owner(session), org = JSON.stringify([who, request.organizationId]);
     const docKey = JSON.stringify([who, request.organizationId, request.workspaceId]);
     // As in Conductor, a read that starts after the person's selection is confirmed uses that selection. The account
@@ -695,9 +698,10 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace]]),
     ]);
     const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
-    if (!githubUserId || !pin) return null;
+    if (!githubUserId) throw failure.fallback("not_app_connection");
+    if (!pin) throw failure.fallback("no_pin");
     // A view for another checkout never receives this one's PR: the caller's pin must be the control plane's.
-    if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) return null;
+    if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) throw failure.fallback("other_pin");
     const resolvedPin = JSON.stringify(pin);
     return { read: { ...pin, githubUserId }, baseBranch: baseBranchOf(doc.value, request), generation: account.value?.generation ?? null,
       // The connection lifetime a shared GitHub request must belong to: a read from before a switch never serves after.
@@ -746,20 +750,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   };
   const credential = async (rejected?: string) => {
     let value: CloudPrReaderCredential | null;
-    try { value = await deps.credential(rejected); } catch { throw failure.fallback(); }
-    if (!value) throw failure.fallback();
+    try { value = await deps.credential(rejected); } catch { throw failure.fallback("no_credential"); }
+    if (!value) throw failure.fallback("no_credential");
     return value;
   };
   const run = async <T>(request: ReadTarget, lookup: Lookup<T>, started: number, restarted = false): Promise<T> => {
     const credentialStarted = credentialEpoch;
     try { return await attempt(request, lookup, () => {
-      if (epoch !== started) throw failure.fallback();
+      if (epoch !== started) throw failure.fallback("changed");
       if (credentialEpoch !== credentialStarted) throw restart;
     }); } catch (error) {
       if (error !== restart) throw error;
       // A rotation (often the renewal after a 401) or reconnect: read once more with the current credential. The reply
       // is still checked against the cloud connection's account.
-      if (restarted) throw failure.fallback();
+      if (restarted) throw failure.fallback("changed");
       return run(request, lookup, started, true);
     }
   };
@@ -767,7 +771,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     let held = await credential();
     current();
     // A Mac credential known to be another GitHub account than the cloud connection's is not used at all.
-    if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
+    if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback("other_account");
     if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
     let response = await query(held, request, lookup);
     current();
@@ -780,18 +784,18 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       held = await credential(held.accessToken);
       current();
       // The replacement passes the same checks as the first credential.
-      if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
+      if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback("other_account");
       if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
       response = await query(held, request, lookup);
       current();
     }
-    if (response.status === 401) { await response.body?.cancel(); throw failure.fallback(); }
+    if (response.status === 401) { await response.body?.cancel(); throw failure.fallback("unauthorized"); }
     if (response.status === 403 || response.status === 429) {
       const until = backoff(response);
       await response.body?.cancel();
       // Another session's backoff is not installed for this one.
       current();
-      if (until === null) throw failure.fallback();
+      if (until === null) throw failure.fallback("forbidden");
       block(identity(held), until);
       throw failure.limited();
     }
@@ -867,12 +871,12 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   return {
     async read(value: unknown): Promise<CloudPrRead> {
       const parsed = CloudPrStatusRequestSchema.safeParse(value);
-      if (!parsed.success) throw failure.fallback();
+      if (!parsed.success) throw failure.fallback("invalid_request");
       const started = epoch;
       // Eligibility first: an organization this Mac does not read for goes to the control plane, backoff or not.
       const resolved = await target(parsed.data);
       // Evidence replaced while it resolved (a switch, a new pin) starts no GitHub work.
-      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       // Views asking for the same resolved checkout and account, in the same connection and checkout lifetime (a
       // switch or a push starts a new one), share one read until it settles.
       // A read already asking for every part this caller needs answers it too.
@@ -895,7 +899,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       }
       const answered = partsOf(await pending, asked, parts);
       // Delivered only while the evidence this caller resolved is still main's current evidence.
-      if (epoch !== started || !(await resolved.current())) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       if (!answered) throw failure.fallback();
       return answered;
     },
@@ -903,24 +907,24 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
      * while the patch is read. */
     async diff(value: unknown): Promise<CloudPrReviewDiff> {
       const parsed = CloudPrStatusRequestSchema.safeParse(value);
-      if (!parsed.success) throw failure.fallback();
+      if (!parsed.success) throw failure.fallback("invalid_request");
       const started = epoch, prNumber = parsed.data.prNumber;
       const resolved = await target(parsed.data);
-      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       const before = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       const patch = await run(resolved.read, diffLookup(prNumber), started);
       const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
-      if (epoch !== started || !(await resolved.current())) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       return { ...before, patch };
     },
     /** The PR the control plane's lookup (`gh.prSync`) would find for this repository's branch, or null for none. */
     async discover(value: unknown): Promise<CloudPrFound | null> {
       const parsed = CloudPrDiscoverRequestSchema.safeParse(value);
-      if (!parsed.success) throw failure.fallback();
+      if (!parsed.success) throw failure.fallback("invalid_request");
       const started = epoch;
       const resolved = await target(parsed.data);
-      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       const key = JSON.stringify([started, resolved.read, resolved.baseBranch, resolved.lifetime]);
       let pending = discoveries.get(key);
       if (!pending) {
@@ -931,7 +935,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         read.then(settle, settle);
       }
       const found = await pending;
-      if (epoch !== started || !(await resolved.current(true))) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current(true))) throw failure.fallback("changed");
       return found;
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */
