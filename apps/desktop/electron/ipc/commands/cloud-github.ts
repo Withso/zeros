@@ -69,6 +69,8 @@ export const cloudPrStatus: CommandHandler = (args) =>
 export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args), { declined: true } as const);
 /** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. */
 export const cloudPrReviewDiff: CommandHandler = (args) => readOnMac(reader => reader.diff(args), { declined: true } as const);
+/** A cloud create's branches or open PRs, read on this Mac as the organization's cloud GitHub connection account. */
+export const cloudSourceRead: CommandHandler = (args) => readOnMac(reader => reader.sources(args), { declined: true } as const);
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

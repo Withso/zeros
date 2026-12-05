@@ -112,6 +112,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_pr_status",
   "cloud_pr_discover",
   "cloud_pr_review_diff",
+  "cloud_source_read",
   "gh_app_connect",
   "gh_method_select",
   "gh_pat_connect",

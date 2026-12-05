@@ -9,8 +9,9 @@ export type CloudWorkspaceDetailReason =
  * `declined_recently`: within the minute after such a decline; `not_readable`: this Mac cannot look here at all (outside
  * Electron, no catalog pin, the bare key of a workspace of several). */
 export type CloudPrLookupReason = "declined" | "declined_recently" | "not_readable";
-/** A Mac-first cloud PR read (`status`: details and checks) that went to the control plane instead, with the same reasons. */
-export type CloudPrReadPart = "status" | "commits" | "timeline" | "inline" | "diff";
+/** A Mac-first cloud PR read (`status`: details and checks; `sources`: a cloud create's branches or open PRs) that went to
+ * the control plane instead, with the same reasons. */
+export type CloudPrReadPart = "status" | "commits" | "timeline" | "inline" | "diff" | "sources";
 export type CloudPrReadFallback = `${CloudPrReadPart}.${CloudPrLookupReason}`;
 /** Why Electron main declined a cloud PR read (MAC_READ_UNAVAILABLE). Closed names only. `not_app_connection`: the cloud
  * connection is not a healthy GitHub App connection (a token method, disconnected, or its status refused); `no_pin` /
