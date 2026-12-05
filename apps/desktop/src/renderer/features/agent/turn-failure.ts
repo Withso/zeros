@@ -8,6 +8,8 @@ import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
+/** A message never ran because its workspace failed to start. */
+export const WORKSPACE_START_FAILED = "workspace-start-failed";
 export interface TurnFailure {
   cloud?: CloudFailure;
   message: string;

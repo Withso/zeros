@@ -64,8 +64,11 @@ export const CloudV2PromptReceiptSchema = z.object({
 export type CloudV2PromptReceipt = z.infer<typeof CloudV2PromptReceiptSchema>;
 export const CloudV2PromptStateSchema = z.enum(["queued", "inboxed", "dispatching", "accepted", "completed", "failed", "cancelled", "interrupted"]);
 export type CloudV2PromptState = z.infer<typeof CloudV2PromptStateSchema>;
+/** X-Zeros-Client-Features opt-in for `startFailed`, so released strict decoders never receive it. */
+export const CLOUD_PROMPT_START_FAILED_FEATURE = "prompt-start-failed-v1";
+/** startFailed: cancelled because the workspace failed to start, not by a Stop. */
 export const CloudV2PromptStatusSchema = z.object({ receipt: CloudV2PromptReceiptSchema, state: CloudV2PromptStateSchema,
-  payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean() }).strict();
+  payload: CloudV2PromptSchema.nullable(), cancelRequested: z.boolean(), startFailed: z.literal(true).optional() }).strict();
 export type CloudV2PromptStatus = z.infer<typeof CloudV2PromptStatusSchema>;
 
 /** Live prompt receipt status on the app bridge. The relay selects the subprotocol below, which keeps explicit-wake

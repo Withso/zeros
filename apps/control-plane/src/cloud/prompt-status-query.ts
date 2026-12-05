@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { HttpError } from "../authz.js";
-import { CloudV2PromptCounterSchema, CloudV2PromptIdSchema } from "./prompt-contract.js";
+import { CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema } from "./prompt-contract.js";
 
 const base = z.object({ chatId: CloudV2PromptIdSchema, after: CloudV2PromptCounterSchema.default("0"),
   limit: z.coerce.number().int().min(1).max(100).default(100), includePayload: z.enum(["true", "false"]).default("true") }).strict();
@@ -15,3 +15,6 @@ export function promptStatusQuery(input: unknown, cache: boolean): {
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid message status request");
   return parsed.data;
 }
+
+export const promptStartFailedWanted = (features: string | undefined) =>
+  (features ?? "").split(",").some(value => value.trim() === CLOUD_PROMPT_START_FAILED_FEATURE);

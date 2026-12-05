@@ -145,6 +145,18 @@ describe("durable cloud prompt channel", () => {
     expect(f.api.enqueue).toHaveBeenCalledTimes(1);
     expect(f.api.list).toHaveBeenLastCalledWith("0", false);
   });
+  it("keeps a failed start's cause on a cancellation, including one a pushed receipt already settled", async () => {
+    const f = fixture(); await f.api.enqueue(prompt("one")); await f.api.enqueue(prompt("two"));
+    await f.channel.refresh(true);
+    Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: true, startFailed: true });
+    await f.channel.refresh();
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "one")).toMatchObject({ state: "cancelled", startFailed: true });
+    await f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "two",
+      sequence: "2", state: "cancelled", cancelRequested: true });
+    Object.assign(f.rows.get("two")!, { state: "cancelled", cancelRequested: true, startFailed: true });
+    await f.channel.refresh(true);
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "two")).toMatchObject({ state: "cancelled", startFailed: true });
+  });
   it("recovers pending receipts without filling the retry journal with completed native history", async () => {
     const f = fixture(); f.journal.maxEntries = 2;
     for (const id of ["old-one", "old-two", "old-three"]) {
