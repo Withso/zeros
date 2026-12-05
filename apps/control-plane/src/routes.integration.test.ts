@@ -387,11 +387,13 @@ d("organization routes", () => {
     const organizationId = await createSettingsOrganization("Settings Reader");
     const scope = "fixture/repository";
     const safe = {
-      env: { APP_VALUE: "fixture-value", OPENCODE_APP_HINT: "fixture-hint", CLAUDE_CONFIG_DIR: "fixture-legacy" },
+      env: { APP_VALUE: "fixture-value", OPENCODE_APP_HINT: "fixture-hint", CLAUDE_CONFIG_DIR: "fixture-legacy",
+        GOOGLE_CLOUD_PROJECT: "fixture-project" },
       unknown: { env: { OPENCODE_CONFIG_DIR: "fixture-nested" } },
       "env.OPENCODE_CONFIG_DIR": "fixture-literal-field",
     };
-    const stored = { ...safe, env: { ...safe.env, OPENCODE_CONFIG_DIR: "fixture-path", opencode_config: "fixture-config" } };
+    const stored = { ...safe, env: { ...safe.env, OPENCODE_CONFIG_DIR: "fixture-path", opencode_config: "fixture-config",
+      ANTIGRAVITY_GEMINI_DIR: "fixture-gemini", agy_cli_fixture_flag: "fixture-flag" } };
     await pool.query("INSERT INTO organization_settings (org_id, scope, doc, updated_by) VALUES ($1,$2,$3,$4)",
       [organizationId, scope, JSON.stringify(stored), owner.id]);
     const readRow = async () => (await pool.query<{ doc: unknown; updated_at: Date; row_version: string }>(
@@ -420,14 +422,14 @@ d("organization routes", () => {
       [organizationId],
     )).rows;
     const original = await snapshot();
-    for (const route of ["organizations", "teams"]) {
+    for (const route of ["organizations", "teams"]) for (const name of ["opencode_config_dir", "AGY_CLI_FIXTURE_FLAG"]) {
       const response = await request(`/v1/${route}/${organizationId}/settings`, {
         method: "PUT",
-        body: { doc: { ...doc, env: { ...doc.env, opencode_config_dir: "fixture-rejected-value" } } },
+        body: { doc: { ...doc, env: { ...doc.env, [name]: "fixture-rejected-value" } } },
       });
       expect(response.status).toBe(422);
       await expect(response.json()).resolves.toEqual({
-        error: { code: "invalid_input", message: "opencode_config_dir is reserved for provider startup." },
+        error: { code: "invalid_input", message: `${name} is reserved for provider startup.` },
       });
     }
     expect(await snapshot()).toEqual(original);

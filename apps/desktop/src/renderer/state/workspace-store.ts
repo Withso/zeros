@@ -617,6 +617,7 @@ function captureSettingsReturn(
     organizationId: folder && isCloudWorkspace(folder)
       ? getActiveTeamId()
       : localOwnerId,
+    validationFolder: state.pendingWorkspaceValidationFolder,
   };
 }
 
@@ -960,12 +961,18 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       ) {
         page = "dashboard";
       }
+      // Settings suspends a prepared destination's validation. Returning to
+      // that exact workspace resumes it; without it the chat column has no
+      // presentable folder until the workspace row lands.
       return {
         ...state,
         activePage: page,
         settingsReturn: null,
         ...(page !== "workspace" && page !== "create" ? { lastHomePage: page } : {}),
-        pendingWorkspaceValidationFolder: null,
+        pendingWorkspaceValidationFolder:
+          page === "workspace" && origin && origin.validationFolder === origin.folder
+            ? origin.validationFolder
+            : null,
       };
     }
     case "SET_WORKSPACE_LIST_FILTER": {

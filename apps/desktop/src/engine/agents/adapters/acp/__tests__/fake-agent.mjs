@@ -16,6 +16,7 @@ const childSessionId = "fixture-child";
 const parentToolId = "delegate";
 let sessionId;
 let promptInFlight;
+let silentInFlight;
 let heldResume;
 let nextPermissionId = 1;
 const awaitingPermission = new Map();
@@ -261,6 +262,26 @@ function handlePrompt(params, id) {
       promptInFlight = id;
       message("Started");
       return;
+    // Antigravity 1.5.23 wire shape: a mid-turn prompt settles the running one
+    // at once, then the same generation continues under the newer request.
+    case "superseding follow-up":
+      if (promptInFlight != null) reply(promptInFlight, { stopReason: "end_turn" });
+      promptInFlight = id;
+      message("Continued original");
+      return;
+    case "superseding rejected follow-up":
+      if (promptInFlight != null) reply(promptInFlight, { stopReason: "end_turn" });
+      promptInFlight = undefined;
+      message("Continued original");
+      error(id, -32603, "Follow-up refused");
+      return;
+    case "superseding failure":
+      if (promptInFlight != null) error(promptInFlight, -32603, "Original failed");
+      promptInFlight = id;
+      return;
+    case "silent follow-up":
+      silentInFlight = id;
+      return;
     case "follow-up":
       message("Applied follow-up");
       reply(id, { stopReason: "end_turn" });
@@ -319,6 +340,10 @@ const controls = process.env.FIXTURE_AUDIT === "1" ? watch(cwd, (_, filename) =>
     if (action === "release" && promptInFlight != null) {
       reply(promptInFlight, { stopReason: "end_turn" });
       promptInFlight = undefined;
+    }
+    if (action === "release" && silentInFlight != null) {
+      reply(silentInFlight, { stopReason: "end_turn" });
+      silentInFlight = undefined;
     }
     if (action === "release-resume" && heldResume != null) {
       reply(heldResume, { sessionId, configOptions: settings });

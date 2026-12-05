@@ -199,6 +199,8 @@ export type WorkspaceState = {
     folder: string | null;
     repoId: string | null;
     organizationId: string | null;
+    /** The origin's unconfirmed prepared destination, restored with it. */
+    validationFolder: string | null;
   } | null;
 
   /** Persisted sidebar grouping (Repository / Status / None), retaining the

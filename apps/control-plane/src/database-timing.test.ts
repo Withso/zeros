@@ -189,6 +189,22 @@ describe("database histogram reporting", () => {
     expect(log).toHaveBeenCalledTimes(2);
   });
 
+  it("splits a busy window into whole lines under the log line limit, counting loss once", () => {
+    const log = vi.fn(), reporter = createDatabaseTimingReporter({ log, maxLineBytes: 2_000 });
+    for (let index = 0; index < 40; index++) reporter.observe({ ...request(`/v1/route-${index}/:id`), droppedSpans: index === 0 ? 2 : 0 });
+    reporter.flush();
+    const lines = log.mock.calls.map(call => call[0] as string);
+    expect(lines.length).toBeGreaterThan(1);
+    const reports = lines.map(line => {
+      expect(Buffer.byteLength(line)).toBeLessThanOrEqual(2_000);
+      return JSON.parse(line.slice("[database] timing ".length));
+    });
+    expect(reports.flatMap(report => report.series)).toHaveLength(40);
+    expect(reports.map(report => [report.part, report.parts])).toEqual(reports.map((_report, index) => [index + 1, reports.length]));
+    expect(reports.map(report => report.droppedSpans)).toEqual(reports.map((_report, index) => index === 0 ? 2 : 0));
+    expect(new Set(reports.map(report => report.windowMs)).size).toBe(1);
+  });
+
   it("reads only registered static tags and never invokes query or argument getters", () => {
     const getter = vi.fn(() => { throw new Error("private getter"); });
     expect(advisoryLockPurpose({ get text() { return getter(); } })).toBeNull();

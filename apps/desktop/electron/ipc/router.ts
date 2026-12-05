@@ -59,6 +59,7 @@ const commandTable: Record<string, CommandHandler> = {
   local_navigation_ready: notImpl("local_navigation_ready", 1),
   cursor_subscription: notImpl("cursor_subscription", 1),
   provider_subscription: notImpl("provider_subscription", 1),
+  antigravity_settings: notImpl("antigravity_settings", 1),
   cloud_provider_auth: notImpl("cloud_provider_auth", 1),
 
   // ── App settings (plain-JSON, main-readable) + engine restart ──
@@ -296,6 +297,7 @@ const commandTable: Record<string, CommandHandler> = {
   gh_cloud: notImpl("gh_cloud", 3.7),
   cloud_pr_status: notImpl("cloud_pr_status", 3.7),
   cloud_pr_discover: notImpl("cloud_pr_discover", 3.7),
+  cloud_pr_review_diff: notImpl("cloud_pr_review_diff", 3.7),
   gh_app_connect: notImpl("gh_app_connect", 3.7),
   gh_method_select: notImpl("gh_method_select", 3.7),
   gh_pat_connect: notImpl("gh_pat_connect", 3.7),

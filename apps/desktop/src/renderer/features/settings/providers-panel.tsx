@@ -69,6 +69,7 @@ import {
   changeSubscriptionAccount,
   isSubscriptionProvider,
 } from "./subscription-connection";
+import { AntigravitySettings } from "./antigravity-settings";
 import { useSubscriptionStatus, warmSubscriptionStatus } from "./use-subscription-status";
 import { nativeInvoke, useNativeRuntime } from "../../platform/runtime";
 import { getSetting, setSetting } from "../../platform/settings";
@@ -502,7 +503,14 @@ function LocalProviderCard({ owner, ...props }: LocalProviderCardProps & { owner
     : <ProviderCard {...props} />;
 }
 
-function ProviderCard({
+function ProviderCard(props: LocalProviderCardProps) {
+  if (props.agent.id === "antigravity") {
+    return <AntigravitySettings surfaceActive={props.surfaceActive} />;
+  }
+  return <NativeProviderCard {...props} />;
+}
+
+function NativeProviderCard({
   agent,
   surfaceActive,
   onRefresh,

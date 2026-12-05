@@ -1,4 +1,4 @@
-import { cloudPrDiscover, cloudPrStatus, ghCloud } from "./cloud-github";
+import { cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, ghCloud } from "./cloud-github";
 // ──────────────────────────────────────────────────────────
 // Capability-grouped command registration
 // ──────────────────────────────────────────────────────────
@@ -15,6 +15,7 @@ import { editHistory } from "./edit-history";
 import { cursorSubscription } from "./cursor-subscription";
 import { providerSubscription } from "./provider-subscription";
 import { openCodeProviderKeys } from "./opencode-provider-keys";
+import { antigravitySettings } from "./antigravity";
 import { cloudProviderAuth } from "./cloud-provider-auth";
 import {
   nativeAppIcons,
@@ -145,6 +146,7 @@ export function registerAllCommands(): void {
   setCommand("local_navigation_ready", localNavigationReady);
   setCommand("cursor_subscription", cursorSubscription);
   setCommand("provider_subscription", providerSubscription);
+  setCommand("antigravity_settings", antigravitySettings);
   setCommand("cloud_provider_auth", cloudProviderAuth);
 
   // App settings (plain-JSON, main-process readable) + in-place engine
@@ -290,6 +292,7 @@ export function registerAllCommands(): void {
   setCommand("gh_cloud", ghCloud);
   setCommand("cloud_pr_status", cloudPrStatus);
   setCommand("cloud_pr_discover", cloudPrDiscover);
+  setCommand("cloud_pr_review_diff", cloudPrReviewDiff);
   setCommand("gh_app_connect", withNativeErrors(ghAppConnect));
   setCommand("gh_method_select", withNativeErrors(ghMethodSelect));
   setCommand("gh_pat_connect", withNativeErrors(ghPatConnect));

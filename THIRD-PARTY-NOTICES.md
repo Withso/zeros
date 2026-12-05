@@ -235,7 +235,8 @@ NOTICE also records code derived from Ratatui under MIT.
   [Lobe Icons](https://github.com/lobehub/lobe-icons). The desktop and
   marketing `codex.svg` use upstream `codex.svg`, and the desktop
   `codex-color.svg` fills that same upstream path with the Codex app mark's
-  gradient; marketing uses upstream `claude-color.svg` for Claude.
+  gradient; marketing uses upstream `claude-color.svg` for Claude. The desktop
+  Antigravity mark uses upstream `antigravity.svg`.
 - **Lobe Icons license:** MIT. The exact license is preserved at
   [`third_party/lobe-icons/LICENSE`](third_party/lobe-icons/LICENSE).
 - **Cursor marketing source:** `apps/marketing/public/agents/cursor.svg` is

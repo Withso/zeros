@@ -11,6 +11,7 @@ import type {
   InitializeResponse,
   SessionMode,
 } from "../../platform/bridge/agent-events";
+import { isAgentProviderId } from "@zeros/protocol/agent-providers";
 import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
 import { OPEN_CODE_SELECTED_MODELS_ENV } from "@zeros/protocol/opencode-providers";
 import type {
@@ -341,12 +342,11 @@ export function effectiveFavoriteModel(
   return defaultFavoriteModelFor(family);
 }
 
-/** Prefix-match agent id → family. Wrapper variants (claude,
- *  claude-code, @anthropic-ai/claude-code, etc.) all resolve here. */
+/** Built-in ids own their model family. Older wrapper ids remain readable. */
 export function agentFamily(agentId: string | null): string {
   if (!agentId) return "";
   const id = agentId.toLowerCase();
-  if (id === "opencode") return "opencode";
+  if (isAgentProviderId(id)) return id;
   if (id.includes("claude")) return "claude";
   if (id.includes("codex") || id.includes("openai")) return "codex";
   if (id.includes("cursor")) return "cursor";

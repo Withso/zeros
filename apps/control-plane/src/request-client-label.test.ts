@@ -61,8 +61,10 @@ describe("client label in the per-minute database report", () => {
   const timing = (route: string, client: RequestDatabaseTiming["client"]): RequestDatabaseTiming => ({ version: 1,
     scope: "transaction-helpers-and-provider-locks", method: "GET", route, status: 200, client, droppedSpans: 0,
     spans: [{ kind: "transaction", offsetMs: 0, durationMs: 4, purpose: null, failed: null }] });
-  const report = (lines: string[]) => JSON.parse(lines[0]!.slice("[database] timing ".length)) as
-    { series: { route: string; client: string; count: number }[]; droppedSpans: number };
+  type Part = { series: { route: string; client: string; count: number }[]; droppedSpans: number };
+  /** One window's report, merged across the lines it was split into. */
+  const report = (lines: string[]): Part => lines.map(line => JSON.parse(line.slice("[database] timing ".length)) as Part)
+    .reduce((all, part) => ({ series: [...all.series, ...part.series], droppedSpans: all.droppedSpans + part.droppedSpans }));
 
   it("keeps one series per client of the same route", () => {
     const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
