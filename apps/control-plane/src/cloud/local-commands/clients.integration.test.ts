@@ -437,10 +437,13 @@ database("real desktop and worker local-command clients against the router and P
     expect(row.sender_user_id).toBe(f.owner.id);
     expect(JSON.parse(row.event)).toMatchObject({ notificationId: inherited.notificationId });
     const first = await stream.event("notify"); expect(first.notificationId).toBe(inherited.notificationId);
+    // A channel delivers a notification only while its turn is the chat's latest: the next message must wait until
+    // the desktop has this one, or its read can come after the enqueue and rightly skip it.
+    await expect.poll(() => receiver.notifications, { timeout: 5000 }).toEqual([first]);
     const next = f.prompt(); activeMessageId = next.userMessageId; await promptApi.enqueue(next);
     const targeted = notification(); expect(await worker.notifyUser(targeted)).toBe("sent");
     const delivered = await stream.event("notify", event => event.notificationId === targeted.notificationId);
-    await expect.poll(() => receiver.notifications).toEqual([first,delivered]);
+    await expect.poll(() => receiver.notifications, { timeout: 5000 }).toEqual([first,delivered]);
     expect(stream.events.filter(event => event.event === "notify")).toHaveLength(2);
   });
 
