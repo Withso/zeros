@@ -27,6 +27,7 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import type { AdvertisedModel, ModelSettingsSummary } from "@zeros/protocol/agent-events";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
 
@@ -373,7 +374,28 @@ export interface SdkRun {
     | undefined
   >;
   cancel(): Promise<void>;
-  steer?(text: string): Promise<"complete_delivered" | "revert_to_followup">;
+  /** "queued" (SDK 1.5): the server owns the text as a follow-up. */
+  steer?(text: string): Promise<"complete_delivered" | "revert_to_followup" | "queued" | { outcome: "queued" }>;
+}
+
+/** SDK 1.5 local transport retry state; `connected` follows a reconnect. */
+export type CursorConnectionState = { state: "reconnecting"; attempt?: number } | { state: "connected" };
+
+/** SDK 1.5.5 MCP URL elicitation (`onMcpElicitation`). */
+export interface CursorMcpElicitation {
+  serverName: string;
+  toolName?: string;
+  url: string;
+  host: string;
+  message: string;
+}
+export type CursorMcpElicitationAction = "accept" | "decline" | "cancel";
+
+/** The callback-shaped `local` send options. They cannot cross the host's JSON
+ *  bridge, so the host client routes them as observer events. */
+export interface CursorLocalSendCallbacks {
+  onConnectionStateChange?: (state: CursorConnectionState) => void;
+  onMcpElicitation?: (request: CursorMcpElicitation) => Promise<{ action: CursorMcpElicitationAction } | undefined>;
 }
 
 export interface CursorTokenUsage {
@@ -398,7 +420,7 @@ export interface CursorAgentUsage {
 export interface CursorSdkSendOptions {
   model?: unknown;
   mode?: string;
-  local?: Record<string, unknown>;
+  local?: Record<string, unknown> & CursorLocalSendCallbacks;
   idempotencyKey?: string;
   onStep?: (args: { step: unknown }) => void | Promise<void>;
   onDelta?: (args: { update: unknown }) => void | Promise<void>;
@@ -409,6 +431,8 @@ export interface SdkAgent {
   readonly agentId: string;
   send(message: unknown, options?: CursorSdkSendOptions, native?: CursorNativeCallOptions): Promise<SdkRun>;
   summarize?(): Promise<SdkRun>;
+  /** SDK 1.5.4: continue the interrupted turn without resending its prompt. */
+  resumeTurn?(options?: Omit<CursorSdkSendOptions, "mode">, native?: CursorNativeCallOptions): Promise<SdkRun>;
   getUsage?(options?: { runId?: string }): Promise<CursorAgentUsage>;
   close?(): void;
 }
@@ -1141,6 +1165,10 @@ interface Session {
    *  each with the declaration it had then (mcpDeclarationKey). Cursor reports
    *  no connection status, so this is the evidence that one connected. */
   usedMcpServers?: Map<string, string>;
+  /** MCP servers waiting on a browser sign-in Cursor asked for (SDK 1.5.5
+   *  onMcpElicitation), keyed by server name. The Tools popover offers
+   *  Authenticate; opening the link answers "accept" and Cursor retries. */
+  mcpSignIns?: Map<string, { url: string; host: string; resolve: (action: CursorMcpElicitationAction) => void }>;
   settingSources: CursorSettingSources;
   /** The autoReview value currently baked into `agent` (set at create/resume).
    *  A mode change flips the DESIRED value (autoReviewFor(modeId)); when it
@@ -1217,13 +1245,14 @@ export class CursorSdkAdapter implements AgentAdapter {
   readonly capabilityPorts = {
     sessionTools: {
       list: async ({ sessionId }) => this.readSessionTools(sessionId),
+      authenticate: async ({ sessionId, toolId }) => this.authenticateMcp(sessionId, toolId),
       inventory: async ({ sessionId }) => {
         const list = this.readSessionTools(sessionId);
         const local = this.localMcpEntries(sessionId, list.entries);
         // The legacy list can only call an unverified server an error;
         // grouped rows can say the connection is unknown.
         const admitted = list.entries.map((entry): SessionToolInventoryEntry =>
-          entry.status === "connected"
+          entry.status === "connected" || entry.status === "needs-auth"
             ? entry
             : {
                 id: entry.id,
@@ -1268,7 +1297,15 @@ export class CursorSdkAdapter implements AgentAdapter {
       detail:
         "Cursor does not report MCP connection status. Dashboard tools require Cursor-hosted agents.",
       entries: (session.mcpServers ?? this.ctx.mcpServers).map((server) =>
-        usedUnder(session, "admitted", server)
+        session.mcpSignIns?.has(server.name)
+          ? {
+              id: server.name,
+              name: server.name,
+              status: "needs-auth",
+              canAuthenticate: true,
+              detail: `Cursor needs you to sign in at ${session.mcpSignIns.get(server.name)!.host}.`,
+            }
+          : usedUnder(session, "admitted", server)
           ? {
               id: server.name,
               name: server.name,
@@ -1283,6 +1320,47 @@ export class CursorSdkAdapter implements AgentAdapter {
             },
       ),
     };
+  }
+
+  /** Hand the renderer the sign-in link Cursor asked for and accept the
+   *  elicitation: Cursor then retries the tool call, which asks again if the
+   *  sign-in has not finished. */
+  private authenticateMcp(sessionId: string, toolId: string): { authorizationUrl: string } {
+    const signIn = this.sessions.get(sessionId)?.mcpSignIns?.get(toolId);
+    if (!signIn) throw new Error("Cursor is not waiting for this sign-in.");
+    this.sessions.get(sessionId)!.mcpSignIns!.delete(toolId);
+    signIn.resolve("accept");
+    return { authorizationUrl: signIn.url };
+  }
+
+  /** onMcpElicitation for one run. Only an https link is offered to the
+   *  user; anything else is declined without asking. */
+  private mcpElicitationHandler(session: Session, owns: () => boolean, sessionId: string) {
+    return (request: CursorMcpElicitation): Promise<{ action: CursorMcpElicitationAction }> => {
+      const url = normalizeExternalHttpUrl(request.url);
+      if (!owns() || !url || !request.serverName || !url.startsWith("https://")) return Promise.resolve({ action: "decline" });
+      const signIns = (session.mcpSignIns ??= new Map());
+      signIns.get(request.serverName)?.resolve("cancel");
+      return new Promise((resolve) => {
+        const entry = { url, host: request.host || new URL(url).host, resolve: (action: CursorMcpElicitationAction) => {
+          if (signIns.get(request.serverName) === entry) signIns.delete(request.serverName);
+          resolve({ action });
+        } };
+        signIns.set(request.serverName, entry);
+        this.ctx.emit.onSessionUpdate(AGENT_ID, {
+          sessionId,
+          update: {
+            sessionUpdate: "error_notice", noticeId: `cursor-mcp-sign-in-${randomUUID()}`,
+            severity: "warning", recoverable: true, code: "mcp_sign_in",
+            message: `${request.serverName} needs you to sign in. Open Tools to authenticate.`,
+          },
+        });
+      });
+    };
+  }
+
+  private cancelMcpSignIns(session: Session): void {
+    for (const signIn of [...(session.mcpSignIns?.values() ?? [])]) signIn.resolve("cancel");
   }
 
   /** MCP servers Cursor's own settings declare for a session that loads them.
@@ -2727,7 +2805,24 @@ export class CursorSdkAdapter implements AgentAdapter {
           // (create-time) autoReview already baked in via ensureSessionConfiguration().
           mode: sdkModeFor(session.modeId),
           model: current.selection,
-          local: { force: true },
+          local: {
+            force: true,
+            // SDK 1.5 retries a dropped connection inside the run. Show the
+            // shared "Reconnecting agent" row while it does; any later output
+            // settles that row.
+            onConnectionStateChange: (state: CursorConnectionState) => {
+              if (!ownsUpdates() || state.state !== "reconnecting") return;
+              this.ctx.emit.onSessionUpdate(AGENT_ID, {
+                sessionId: opts.sessionId,
+                update: {
+                  sessionUpdate: "error_notice", noticeId: `cursor-reconnect-${randomUUID()}`,
+                  severity: "warning", recoverable: true, code: "api_retry",
+                  message: "Cursor lost its connection and is reconnecting.",
+                },
+              });
+            },
+            onMcpElicitation: this.mcpElicitationHandler(session, ownsUpdates, opts.sessionId),
+          },
           ...(opts.onNativePromptStage ? { onNativePromptStage: (stage: NativePromptStage) => {
             if (!ownsUpdates()) return;
             try { void Promise.resolve(opts.onNativePromptStage!(stage)).catch(() => {}); } catch { /* observation is inert */ }
@@ -2871,6 +2966,7 @@ export class CursorSdkAdapter implements AgentAdapter {
           session.activeRun = null;
           this.finishPendingSteers(session);
         }
+        this.cancelMcpSignIns(session);
       }
 
       // Capture usage on every terminal path, including failures and Stop.
@@ -3069,6 +3165,8 @@ export class CursorSdkAdapter implements AgentAdapter {
                 ? "delivered"
                 : outcome === "revert_to_followup"
                   ? "queued"
+                  // Cursor queued the text as its own follow-up and owns it;
+                  // "interrupted" is the receipt that never sends it again.
                   : "interrupted",
             ),
           () => settle("interrupted"),

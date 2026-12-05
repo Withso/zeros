@@ -74,6 +74,13 @@ const { randomUUID } = require("node:crypto");
 /** Process start, so every later measurement can be stated relative to boot. */
 const hostStartedAt = Date.now();
 
+// @cursor/sdk 1.5.1 reads GROK_BUILD_API_KEY before CURSOR_API_KEY whenever a
+// call omits apiKey. Only the credential the user selected may authenticate
+// Cursor, so the ambient name never reaches the SDK or its children.
+for (const name of Object.keys(process.env)) {
+  if (/^GROK_BUILD_/i.test(name)) delete process.env[name];
+}
+
 const cursorTransportDebug = process.env.ZEROS_CURSOR_TRANSPORT_DEBUG === "1";
 function debugCursorTransport(message) {
   if (!cursorTransportDebug) return;
@@ -1023,6 +1030,20 @@ try {
   );
 }
 
+// SDK diagnostics (each failed attempt's request id, MCP allowlist notices) go
+// to stderr, which host-client forwards to the redacted engine log. Off unless
+// the operator asks: they are support detail, not user output.
+try {
+  if (
+    process.env.ZEROS_CURSOR_SDK_DIAGNOSTICS === "1" &&
+    typeof sdk.configureCursorSdk === "function"
+  ) {
+    sdk.configureCursorSdk({ local: { diagnosticLogs: true } });
+  }
+} catch {
+  process.stderr.write("[cursor-host] SDK diagnostics unavailable\n");
+}
+
 /** A gateway session gets a Zeros-owned, workspace/provider-scoped store.
  * Seed it once from Cursor's normal store so existing conversations resume;
  * all later writes use the durable explicit path. */
@@ -1413,7 +1434,39 @@ function serializeErr(e) {
   else if (e.constructor && e.constructor.name) out.name = e.constructor.name;
   if (typeof e.status === "number") out.status = e.status;
   if (e.code != null) out.code = String(e.code);
+  if (typeof e.isRetryable === "boolean") out.isRetryable = e.isRetryable;
+  if (Number.isSafeInteger(e.retryAfterMs) && e.retryAfterMs >= 0) {
+    out.retryAfterMs = e.retryAfterMs;
+  }
+  const rateLimit = rateLimitOf(e.rateLimit);
+  if (rateLimit) out.rateLimit = rateLimit;
+  // InlineMcpServersBlockedError is not exported; its name and servers are
+  // the stable contract.
+  if (out.name === "InlineMcpServersBlockedError" && Array.isArray(e.servers)) {
+    out.servers = e.servers
+      .slice(0, 64)
+      .filter((server) => server && typeof server.name === "string")
+      .map((server) => ({
+        name: String(server.name).slice(0, 200),
+        ...(typeof server.reason === "string"
+          ? { reason: server.reason.slice(0, 200) }
+          : {}),
+        ...(typeof server.message === "string"
+          ? { message: server.message.slice(0, 1000) }
+          : {}),
+      }));
+  }
   return out;
+}
+
+/** X-RateLimit-* values the SDK parsed; each is a non-negative integer. */
+function rateLimitOf(value) {
+  if (!value || typeof value !== "object") return null;
+  const out = {};
+  for (const key of ["limit", "remaining", "reset"]) {
+    if (Number.isSafeInteger(value[key]) && value[key] >= 0) out[key] = value[key];
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 function ok(id, result) {
@@ -1500,7 +1553,11 @@ function drainRun(runId, run, timing) {
     } catch (err) {
       if (!sawContent) reportRunFirstItem(runId, timing, "stream failed");
       const entry = runs.get(runId);
-      if (entry && entry.run === run) {
+      if (entry && entry.run === run && entry.cancelled) {
+        // Stop already cancelled it; keep the entry so wait() returns the
+        // usage of the model calls that completed. The sweep reaps it.
+        entry.endedAt = entry.endedAt || Date.now();
+      } else if (entry && entry.run === run) {
         runs.delete(runId);
         observedRuns.delete(runId);
         try {
@@ -1527,10 +1584,89 @@ const endedRunSweep = setInterval(() => {
     if (entry.endedAt && now - entry.endedAt > ENDED_RUN_TTL_MS) {
       runs.delete(runId);
       observedRuns.delete(runId);
+      settleElicitations(runId);
     }
   }
 }, 60_000);
 if (typeof endedRunSweep.unref === "function") endedRunSweep.unref();
+
+/** A cancelled run's wait() normally settles at once. Bound it so a native
+ *  wait that never settles cannot hold Stop open; usage is then unknown. */
+const CANCELLED_WAIT_MS = 5_000;
+function settledAfterCancel(run) {
+  let timer;
+  return Promise.race([
+    Promise.resolve()
+      .then(() => run.wait())
+      .catch(() => null),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), CANCELLED_WAIT_MS);
+      if (typeof timer.unref === "function") timer.unref();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/** SDK 1.5.4 resumeTurn continues the interrupted turn from its last saved
+ *  step and never sends the prompt again. Older SDKs refuse explicitly so the
+ *  engine can fall back to sending again. */
+function resumeTurn(agent, sendOptions) {
+  if (typeof agent.resumeTurn !== "function") {
+    const error = new Error("Cursor cannot continue this turn.");
+    error.code = "resume_unsupported";
+    throw error;
+  }
+  const { mode: _mode, ...options } = sendOptions;
+  return agent.resumeTurn(options);
+}
+
+// MCP URL elicitations (SDK 1.5.5 onMcpElicitation). The engine owns the user
+// decision; the SDK waits for it and retries the tool call on "accept".
+const ELICITATION_TIMEOUT_MS = 10 * 60_000;
+const MAX_PENDING_ELICITATIONS = 16;
+const elicitations = new Map();
+function elicit(runId, request) {
+  if (
+    !observedRuns.has(runId) ||
+    elicitations.size >= MAX_PENDING_ELICITATIONS ||
+    !request ||
+    request.mode !== "url" ||
+    typeof request.url !== "string"
+  ) {
+    return Promise.resolve({ action: "decline" });
+  }
+  const elicitationId = randomUUID();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      elicitations.delete(elicitationId);
+      resolve({ action: "decline" });
+    }, ELICITATION_TIMEOUT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    elicitations.set(elicitationId, { runId, resolve, timer });
+    send({
+      k: "ev",
+      ev: "run.elicitation",
+      runId,
+      elicitationId,
+      request: {
+        serverName: String(request.serverName ?? "").slice(0, 200),
+        ...(typeof request.toolName === "string"
+          ? { toolName: request.toolName.slice(0, 200) }
+          : {}),
+        url: request.url.slice(0, 8192),
+        host: String(request.host ?? "").slice(0, 500),
+        message: String(request.message ?? "").slice(0, 2000),
+      },
+    });
+  });
+}
+function settleElicitations(runId) {
+  for (const [elicitationId, pending] of elicitations) {
+    if (pending.runId !== runId) continue;
+    elicitations.delete(elicitationId);
+    clearTimeout(pending.timer);
+    pending.resolve({ action: "cancel" });
+  }
+}
 
 async function handle(m) {
   const { id, op } = m;
@@ -1567,6 +1703,7 @@ async function handle(m) {
       return;
     }
     case "agent.summarize":
+    case "agent.resumeTurn":
     case "agent.send": {
       const agent = agentFor(args);
       if (!agent) throw new Error(`Agent ${args.agentId} not found`);
@@ -1582,7 +1719,11 @@ async function handle(m) {
           : String(nextRunId++);
       const observeDelta = args.observers && args.observers.delta === true;
       const observeStep = args.observers && args.observers.step === true;
-      if (observeDelta || observeStep) observedRuns.add(runId);
+      const observeConnection = args.observers && args.observers.connection === true;
+      const observeElicitation = args.observers && args.observers.elicitation === true;
+      if (observeDelta || observeStep || observeConnection || observeElicitation) {
+        observedRuns.add(runId);
+      }
       if (observeDelta) {
         sendOptions.onDelta = async ({ update }) => {
           if (!observedRuns.has(runId)) return;
@@ -1605,6 +1746,24 @@ async function handle(m) {
           });
         };
       }
+      const local = { ...(sendOptions.local || {}) };
+      if (observeConnection) {
+        // The SDK's retry is otherwise silent; the engine shows it as the
+        // shared "Reconnecting agent" row and clears it on `connected`.
+        local.onConnectionStateChange = (state) => {
+          if (!observedRuns.has(runId) || !state) return;
+          send({
+            k: "ev",
+            ev: "run.connection",
+            runId,
+            state: state.state === "reconnecting" ? "reconnecting" : "connected",
+          });
+        };
+      }
+      if (observeElicitation) {
+        local.onMcpElicitation = (request) => elicit(runId, request);
+      }
+      if (Object.keys(local).length) sendOptions.local = local;
       const sendStartedAt = Date.now();
       let run;
       try {
@@ -1614,10 +1773,13 @@ async function handle(m) {
         run = await withModelValidation(args.zerosLocalModelCatalog, () =>
           op === "agent.summarize"
             ? agent.summarize()
-            : agent.send(args.message, sendOptions),
+            : op === "agent.resumeTurn"
+              ? resumeTurn(agent, sendOptions)
+              : agent.send(args.message, sendOptions),
         );
       } catch (error) {
         observedRuns.delete(runId);
+        settleElicitations(runId);
         throw error;
       }
       const timing = {
@@ -1671,10 +1833,13 @@ async function handle(m) {
       }
       let res;
       try {
-        res = await entry.run.wait();
+        res = entry.cancelled
+          ? await settledAfterCancel(entry.run)
+          : await entry.run.wait();
       } finally {
-        runs.delete(args.runId);
+        if (runs.get(args.runId) === entry) runs.delete(args.runId);
         observedRuns.delete(args.runId);
+        settleElicitations(args.runId);
       }
       debugCursorTransport(
         `run ${args.runId} wait completed (status=${String(
@@ -1697,22 +1862,47 @@ async function handle(m) {
         return;
       }
       const outcome = await entry.run.steer(args.text);
-      if (outcome !== "complete_delivered" && outcome !== "revert_to_followup") {
-        throw new Error("Invalid steering acknowledgement");
+      if (outcome === "complete_delivered" || outcome === "revert_to_followup") {
+        ok(id, outcome);
+        return;
       }
-      ok(id, outcome);
-      return;
+      // SDK 1.5: the server queued the text as a follow-up and owns it now.
+      // Report it so the engine never sends it again.
+      if (outcome && typeof outcome === "object" && outcome.outcome === "queued") {
+        ok(id, "queued");
+        return;
+      }
+      throw new Error("Invalid steering acknowledgement");
     }
     case "run.cancel": {
       const entry = runs.get(args.runId);
       if (entry) {
-        runs.delete(args.runId);
+        // Fence callbacks now, but keep the entry: the engine's wait() after
+        // Stop reads RunResult.usage for the model calls that completed. The
+        // sweep reaps it if that wait never arrives.
         observedRuns.delete(args.runId);
+        settleElicitations(args.runId);
+        entry.cancelled = true;
+        entry.endedAt = entry.endedAt || Date.now();
         try {
           await entry.run.cancel();
         } catch {
           /* best effort */
         }
+      }
+      ok(id, null);
+      return;
+    }
+    case "elicitation.respond": {
+      const pending = elicitations.get(args.elicitationId);
+      if (pending) {
+        elicitations.delete(args.elicitationId);
+        clearTimeout(pending.timer);
+        pending.resolve({
+          action: ["accept", "decline", "cancel"].includes(args.action)
+            ? args.action
+            : "decline",
+        });
       }
       ok(id, null);
       return;

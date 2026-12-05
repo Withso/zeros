@@ -430,7 +430,8 @@ const PROVIDER_CONNECTION_ENV: Readonly<Record<string, readonly string[]>> = {
     "AWS_PROFILE",
   ],
   codex: ["OPENAI_API_KEY", "CODEX_HOME", CODEX_AUTH_ENV],
-  cursor: ["CURSOR_API_KEY"],
+  // SDK 1.5.1 prefers GROK_BUILD_API_KEY over CURSOR_API_KEY.
+  cursor: ["CURSOR_API_KEY", "GROK_BUILD_API_KEY"],
 };
 
 export function agentTerritoryAuthorityIdentity(
