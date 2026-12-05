@@ -180,6 +180,80 @@ it("ends attached terminals as a lost host when everything resets", async () => 
   expect(f.grant).toHaveBeenCalledTimes(1);
 });
 
+describe("review fixes", () => {
+  it("never dials with a grant that arrives after the open budget", async () => {
+    const f = fixture();
+    f.grant.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(reply(9)), DIRECT_TERMINAL_OPEN_BUDGET_MS + 2_000)));
+    const opened = f.direct.open({ workspaceId: W, sessionId: "t1" });
+    await vi.advanceTimersByTimeAsync(DIRECT_TERMINAL_OPEN_BUDGET_MS);
+    await expect(opened).resolves.toEqual({ direct: false, reason: "dial_timeout" });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.sockets).toHaveLength(0);
+  });
+
+  it("treats a 404 after any grant succeeded as that workspace's refusal, not a missing route", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1", revision: "r1" });
+    f.grant.mockRejectedValueOnce(refusal(404, "not_found"));
+    f.sockets[0]!.drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.frames.map(entry => entry.frame)).toEqual([{ type: "PTY_EXIT", sessionId: "t1", exitCode: null, signal: null, reason: "host-lost" }]);
+    expect(f.logs).toContain("ended reason=workspace_gone");
+    await expect(f.direct.open({ workspaceId: W2, sessionId: "t2" })).resolves.toEqual({ direct: true });
+    await expect(f.direct.open({ workspaceId: W, sessionId: "t3", revision: "r1" })).resolves.toEqual({ direct: false, reason: "workspace_gone" });
+  });
+
+  it("keeps a 404 before any grant succeeded as a missing route", async () => {
+    const f = fixture();
+    f.grant.mockRejectedValueOnce(refusal(404, "not_found"));
+    await expect(f.direct.open({ workspaceId: W, sessionId: "t1" })).resolves.toEqual({ direct: false, reason: "route_missing" });
+  });
+
+  it("retries a failed renewal at about 5, 10 and 20 seconds, then stops", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.grant.mockRejectedValue(refusal(503, "cloud_workspace_unavailable"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.grant).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.grant).toHaveBeenCalledTimes(5);
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs - 20_000 - 1);
+    expect(f.grant).toHaveBeenCalledTimes(5);
+    expect(f.logs.filter(line => line.startsWith("renew_retry"))).toEqual([
+      "renew_retry attempt=1 reason=workspace_unavailable", "renew_retry attempt=2 reason=workspace_unavailable",
+      "renew_retry attempt=3 reason=workspace_unavailable"]);
+  });
+
+  it("stops retrying a renewal once one succeeds, and renews on the socket", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.grant.mockRejectedValueOnce(new Error("network down"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs + 5_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+    expect(f.sockets[0]!.sent.map(raw => JSON.parse(raw).t)).toEqual(["renew"]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retry a permanently refused renewal, or one whose socket closed", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.grant.mockRejectedValueOnce(refusal(401, "session_revoked"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs + 30_000);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    f.grant.mockRejectedValueOnce(refusal(503, "cloud_workspace_unavailable"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs - 30_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+    f.direct.detach(W, "t1");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("a dropped socket", () => {
   it("redials with a fresh grant and asks the terminals to reattach", async () => {
     const f = fixture();
