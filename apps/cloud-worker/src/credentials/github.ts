@@ -10,6 +10,9 @@ export interface GithubToken { token: string; expiresAt: number }
 export const githubTokenHash = (token: string): string => createHash("sha256").update(token).digest("hex");
 export interface GithubTokenRequest { purpose?: "git" | "gh"; failedTokenSha256?: string; timeoutMs?: number }
 const unavailable = () => githubAuthenticationError();
+/** A control-plane deploy answers 503 for seconds while the old server drains: "unavailable" is retried with backoff
+ * (250 ms doubling to 2 s) until the caller's deadline, never more than this many requests per caller. */
+const MAX_ATTEMPTS = 8;
 const CONTEXT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface Pending {
   id?: string; promise: Promise<GithubToken>; resolve: (token: GithubToken) => void; reject: (error: Error) => void;
@@ -76,7 +79,7 @@ export class GithubTokens {
   private dispatch(pending: Pending): void {
     if (this.pending !== pending || pending.id || pending.retry || !this.online) return;
     const remaining = pending.deadline - this.now();
-    if (remaining <= 0 || pending.attempts >= 2) { this.finish(pending, pending.failure ?? unavailable()); return; }
+    if (remaining <= 0 || pending.attempts >= MAX_ATTEMPTS) { this.finish(pending, pending.failure ?? unavailable()); return; }
     const id = randomUUID(); pending.id = id; pending.attempts++;
     const failed = () => { if (this.pending === pending && pending.id === id) this.failed(pending, unavailable()); };
     const purpose = pending.request.purpose ?? this.options.purpose;
@@ -88,10 +91,11 @@ export class GithubTokens {
   }
   private failed(pending: Pending, error: GithubAuthenticationError): void {
     pending.id = undefined; this.cached = undefined;
-    if (error.reason !== "unavailable" || pending.attempts >= 2) { this.finish(pending, error); return; }
+    if (error.reason !== "unavailable" || pending.attempts >= MAX_ATTEMPTS) { this.finish(pending, error); return; }
     pending.failure ??= error;
-    if (pending.deadline - this.now() <= 250) return;
-    pending.retry = setTimeout(() => { pending.retry = undefined; this.dispatch(pending); }, 250);
+    const wait = Math.min(2000, 250 * 2 ** (pending.attempts - 1));
+    if (pending.deadline - this.now() <= wait) return;
+    pending.retry = setTimeout(() => { pending.retry = undefined; this.dispatch(pending); }, wait);
     pending.retry.unref?.();
   }
   private finish(pending: Pending, result: GithubToken | GithubAuthenticationError): void {
