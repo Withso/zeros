@@ -232,7 +232,7 @@ suite("persistent Dev connection authority (real PostgreSQL)", () => {
     expect(ref!.consent).toMatchObject({ allModels: true });
     const request = { action: "agent", workspaceId: randomUUID(), model: "grok-4.7" };
     await expect(store.snapshot(b, ref!.bindingId, request)).resolves.toBeTruthy();
-    await expect(store.snapshot(b, ref!.bindingId, { ...request, model: "gpt-6.1-sol" })).rejects.toThrow();
+    await expect(store.snapshot(b, ref!.bindingId, { ...request, model: "gpt-daybreak-blue-latest" })).rejects.toThrow();
     await store.consent(a, id, { models: ["grok-4.6"], allModels: false, repositories: [], scopes: ["agent"] });
     const [restricted] = await store.restore(b);
     await expect(store.snapshot(b, restricted!.bindingId, request)).rejects.toThrow();
