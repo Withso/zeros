@@ -37,7 +37,15 @@ export function cursorBlockedMcpServers(error: unknown, depth = 0): CursorBlocke
 /** Why one server is blocked, in the user's terms. */
 export function cursorBlockedMcpReason(server: CursorBlockedMcpServer): string {
   if (server.reason === "server_not_allowed") return "not on your team's allowlist";
-  return server.message?.replace(/[.\s]+$/, "") || "blocked by your team's MCP policy";
+  return trimTrailingPunctuation(server.message ?? "") || "blocked by your team's MCP policy";
+}
+
+/** Drops trailing periods and whitespace in one linear pass; the provider's
+ *  message is untrusted, and `/[.\s]+$/` backtracks on long whitespace runs. */
+function trimTrailingPunctuation(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === "." || /\s/.test(text[end - 1]!))) end--;
+  return text.slice(0, end);
 }
 
 function names(servers: readonly CursorBlockedMcpServer[]): string {

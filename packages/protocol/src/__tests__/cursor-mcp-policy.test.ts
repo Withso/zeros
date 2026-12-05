@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { cursorBlockedMcpMessage, cursorBlockedMcpServers } from "../cursor-mcp-policy";
+import { cursorBlockedMcpMessage, cursorBlockedMcpReason, cursorBlockedMcpServers } from "../cursor-mcp-policy";
 
 const blocked = Object.assign(new Error("Inline mcpServers were rejected by team MCP policy"), {
   name: "InlineMcpServersBlockedError",
@@ -20,4 +20,10 @@ it("names each server and what Retry does", () => {
     "Your Cursor team blocks these MCP servers: linear and github (not on your team's allowlist). Retry sends without them; manage servers in Settings → Integrations.");
   expect(cursorBlockedMcpMessage([{ name: "a", message: "Remote MCP is off." }], false)).toBe(
     "Your Cursor team blocks this MCP server: a (Remote MCP is off). Manage servers in Settings → Integrations.");
+});
+
+it("trims a provider reason's trailing periods and whitespace in one pass", () => {
+  expect(cursorBlockedMcpReason({ name: "linear", message: "Remote MCP is off. \n" })).toBe("Remote MCP is off");
+  expect(cursorBlockedMcpReason({ name: "linear", message: `Off${"\t".repeat(50_000)}x` })).toMatch(/x$/);
+  expect(cursorBlockedMcpReason({ name: "linear", message: " .. " })).toBe("blocked by your team's MCP policy");
 });

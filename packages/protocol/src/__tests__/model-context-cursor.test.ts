@@ -31,3 +31,9 @@ it("offers a Context choice only when a model advertises two or more sizes", () 
   expect(modelContextOptions({ parameters: [{ id: "reasoning", values: [{ value: "low" }, { value: "high" }] }] })).toBeNull();
   expect(modelContextOptions(null)).toBeNull();
 });
+
+it("rejects long or whitespace-padded provider labels without backtracking", () => {
+  expect(parseContextSize(`0${"\t".repeat(50_000)}x`)).toBeUndefined();
+  expect(parseContextSize(`1${" ".repeat(40)}M`)).toBeUndefined();
+  expect(parseContextSize("1 M tokens")).toBe(1_000_000);
+});

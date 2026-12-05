@@ -37,7 +37,11 @@ const CURSOR_CONTEXT_PARAMETER = /^(?:context|context[-_]?(?:size|window|length)
 
 /** Tokens in a context label such as "256k", "500K", "1M" or "200000". */
 export function parseContextSize(value: string | null | undefined): number | undefined {
-  const match = value?.trim().match(/^(\d+(?:\.\d+)?)\s*([km])?(?:\s*tokens)?$/i);
+  // Bounded and whitespace-free before matching: the label is provider data,
+  // and adjacent optional `\s*` runs backtrack polynomially.
+  const text = value?.trim() ?? "";
+  if (!text || text.length > 32) return undefined;
+  const match = text.replace(/\s+/g, "").match(/^(\d+(?:\.\d+)?)([km])?(?:tokens)?$/i);
   if (!match) return undefined;
   const scale = match[2]?.toLowerCase() === "m" ? 1_000_000 : match[2] ? 1_000 : 1;
   const tokens = Math.round(Number(match[1]) * scale);
