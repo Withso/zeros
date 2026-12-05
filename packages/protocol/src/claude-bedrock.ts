@@ -1,6 +1,7 @@
 // Cross-region inference profiles from the pinned Claude Code model catalog.
 // Haiku 4.5 still uses its dated, versioned Bedrock ID.
 const bedrockModels = new Map([
+  ["claude-fable-5-2", "anthropic.claude-fable-5-2"],
   ["claude-fable-5-1", "anthropic.claude-fable-5-1"],
   ["claude-fable-5", "anthropic.claude-fable-5"],
   ["claude-opus-5-5", "anthropic.claude-opus-5-5"],

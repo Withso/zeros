@@ -146,6 +146,10 @@ function string(value: unknown): string | undefined {
 /** Accept SDK Errors, run results' native error objects, JSON-RPC data, and
  * Claude's JSON-in-a-string API errors. Bounded traversal also tolerates a
  * malformed/cyclic cause. Do not serialize the whole payload into the UI. */
+/** Claude Code 2.1.329+ reports this as invalid_request; older pins said
+ * authentication_failed. Both mean the Keychain refused a write. */
+const CLAUDE_KEYCHAIN_SAVE_FAILED = /couldn['’]?t save to the (?:macOS )?Keychain/i;
+
 export function normalizeProviderError(
   provider: Provider,
   value: unknown,
@@ -267,6 +271,8 @@ export function normalizeProviderError(
       const category = claudeActionCategory(code);
       if (category) return finish(category, code);
     }
+    // The saved sign-in is intact; a new sign-in would hit the same Keychain.
+    if (CLAUDE_KEYCHAIN_SAVE_FAILED.test(message)) return finish("protocol-error");
   }
   for (const code of nativeCodes) {
     const key = codeKey(code);
@@ -355,8 +361,11 @@ export function providerErrorFailure(
   const policyAdvice = provider === "codex" ? codexTerminalAdvice(error.code) : undefined;
   if (policyAdvice) return new AgentFailureError({ kind: "protocol-error", providerCode: error.code, message, advice: policyAdvice, stage, agentId: provider }, message);
   const startupRecovery = provider === "claude" ? claudeStartupRecovery(error.code) : undefined;
+  const keychainAdvice = provider === "claude" && CLAUDE_KEYCHAIN_SAVE_FAILED.test(message)
+    ? "Claude couldn't save your refreshed sign-in to the macOS Keychain. Unlock the Keychain or allow Claude's access to it, then retry."
+    : undefined;
   const actionAdvice =
-    startupRecovery?.advice ?? (category === "verification-required"
+    startupRecovery?.advice ?? keychainAdvice ?? (category === "verification-required"
       ? "Complete the account or organization verification requested by Anthropic, then retry."
       : category === "cloud-credentials-unavailable"
         ? "Check or refresh the credentials for your configured cloud provider, then retry."

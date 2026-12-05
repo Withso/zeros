@@ -1243,10 +1243,10 @@ export async function runModelMenuSmoke({
     searchItemGaps.join(","),
   );
   await searchInput.fill("Fable");
-  const expectedFableResults = ["Fable 5", "Fable 5.1"];
+  const expectedFableResults = ["Fable 5", "Fable 5.1", "Fable 5.2"];
   const fableSearchResults = await filteredModelNames();
   check(
-    "search filters to both Fable model results",
+    "search filters to every Fable model result",
     fableSearchResults.length === expectedFableResults.length &&
       expectedFableResults.every((label) => fableSearchResults.includes(label)),
     JSON.stringify(fableSearchResults),
@@ -1405,7 +1405,7 @@ export async function runModelMenuSmoke({
   await page.keyboard.press("Escape");
   const restoredFableResults = await filteredModelNames();
   check(
-    "closing a filtered result editor preserves its query and both results",
+    "closing a filtered result editor preserves its query and every result",
     (await menuOpen()) &&
       (await searchInput.inputValue()) === "Fable" &&
       restoredFableResults.length === expectedFableResults.length &&

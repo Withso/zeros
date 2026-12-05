@@ -8,7 +8,7 @@ import {
   type ClassifiedContextUsageCategory,
 } from "@zeros/protocol/context-usage";
 
-type Snapshot = Pick<UsageUpdateNotification, "size" | "used" | "categories">;
+type Snapshot = Pick<UsageUpdateNotification, "size" | "used" | "categories"> & { autoCompactAt?: number | null };
 export interface ContextGaugeServer {
   key: string;
   name: string;
@@ -216,5 +216,10 @@ export function contextGaugeData(usage: Snapshot | null | undefined) {
       : [{ name: "Used", tokens: used, kind: "used" as const }]),
     ...bufferRows,
   ];
-  return { size, used, fraction: Math.min(1, used / size), rows };
+  const autoCompactAt = usage?.autoCompactAt;
+  return {
+    size, used, fraction: Math.min(1, used / size), rows,
+    ...(typeof autoCompactAt === "number" && Number.isFinite(autoCompactAt) && autoCompactAt > 0 && autoCompactAt < size
+      ? { autoCompactAt } : {}),
+  };
 }

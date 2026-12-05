@@ -183,10 +183,11 @@ describe("modelsForAgent (curated catalog)", () => {
     });
   }
 
-  it("shows the curated claude family with Fable 5.1 first", () => {
+  it("shows the curated claude family with Fable 5.2 first", () => {
     // The user controls the displayed list via catalogs/models-v1.json (2026-07).
     const values = modelsForAgent("claude", null).map((m) => m.value);
     for (const v of [
+      "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
       "claude-opus-4-8[1m]",
@@ -196,7 +197,7 @@ describe("modelsForAgent (curated catalog)", () => {
       expect(values).toContain(v);
     }
     // Fable sits at the very top (user request).
-    expect(values[0]).toBe("claude-fable-5-1[1m]");
+    expect(values[0]).toBe("claude-fable-5-2[1m]");
   });
 
   it("keeps the curated display list while exact live capabilities win", () => {
@@ -528,6 +529,13 @@ describe("modelsForAgent — provider renames never reach the UI", () => {
       "Claude Opus 4.8",
     );
     expect(list.map((m) => m.label)).not.toContain("Opus (1M context)");
+  });
+
+  it("shows `best` as the model Claude Code runs for it", () => {
+    // Zeros passes `best` through verbatim; Claude Code 2.1.337 resolves it to
+    // its `opus` alias, the newest Opus.
+    expect(displayNameForModelValue("claude", "best")).toBe("Opus 5.5");
+    expect(resolveModelOption("claude", "best", null)?.value).toBe("claude-opus-5-5[1m]");
   });
 
   it("survives a blank or missing provider label without blanking the row", () => {
@@ -942,6 +950,19 @@ describe("effectiveEffort (the one stale-tier clamp)", () => {
     expect(effectiveEffort("codex", "gpt-6-luna", "ultracode")).toBe("high");
     expect(effectiveEffort("codex", "gpt-5.5", "max")).toBe("high");
     expect(effectiveEffort("cursor", "grok-4.5", "xhigh")).toBe("high");
+  });
+
+  it("runs a Claude tier above the organization's cap at the highest allowed tier", () => {
+    const initialize = { protocolVersion: 1, _meta: { models: [
+      { value: "claude-fable-5-2[1m]", label: "Fable 5.2", effortLevels: ["low", "medium", "high"], supportsFast: true },
+    ] } } as unknown as Parameters<typeof effectiveEffort>[3];
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "max", initialize)).toBe("high");
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "ultracode", initialize)).toBe("high");
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "medium", initialize)).toBe("medium");
+    const noUltracode = { protocolVersion: 1, _meta: { models: [
+      { value: "claude-fable-5-2[1m]", label: "Fable 5.2", effortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFast: true },
+    ] } } as unknown as Parameters<typeof effectiveEffort>[3];
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "ultracode", noUltracode)).toBe("xhigh");
   });
 
   it("leaves a knob-less model's inert value alone", () => {
@@ -1599,7 +1620,7 @@ describe("a null ChatThread.model means ONE model everywhere", () => {
     // Claude is the family where the two differ, which is what made the
     // divergence observable at all.
     expect(modelsForAgent("claude", null)[0]?.value).toBe(
-      "claude-fable-5-1[1m]",
+      "claude-fable-5-2[1m]",
     );
     expect(resolveModelOption("claude", null, null)?.value).toBe(
       "claude-opus-5-5[1m]",

@@ -121,4 +121,18 @@ describe("context usage execution ownership", () => {
     expect(current).toMatchObject({ size: 200, used: 20 });
     expect(current.categories).toBe(usage.categories);
   });
+
+  it("keeps Claude's auto-compact point across partial updates and clears it when Claude reports none", () => {
+    const store = useSessionsStore.getState();
+    store.setSession("chat", { ...BLANK, agentId: "claude", sessionId: "current", usage });
+    store.applyBridgeUpdate(update("current", { autoCompactAt: 40 }));
+    expect(useSessionsStore.getState().sessions.chat.usage.autoCompactAt).toBe(40);
+    const before = useSessionsStore.getState();
+    store.applyBridgeUpdate(update("current", { autoCompactAt: 40 }));
+    expect(useSessionsStore.getState()).toBe(before);
+    store.applyBridgeUpdate(update("current", { used: 95 }));
+    expect(useSessionsStore.getState().sessions.chat.usage.autoCompactAt).toBe(40);
+    store.applyBridgeUpdate(update("current", { autoCompactAt: null }));
+    expect(useSessionsStore.getState().sessions.chat.usage.autoCompactAt).toBeUndefined();
+  });
 });

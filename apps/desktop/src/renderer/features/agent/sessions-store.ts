@@ -62,7 +62,7 @@ type SessionSlot = AgentSessionState & {
 };
 
 function blankContext(usage: AgentUsage): AgentUsage {
-  return { ...usage, size: 0, used: 0, categories: undefined };
+  return { ...usage, size: 0, used: 0, categories: undefined, autoCompactAt: undefined };
 }
 
 function bindCodexContext(chatId: string, slot: AgentSessionState, previous?: SessionSlot): SessionSlot {
@@ -1056,6 +1056,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       used?: number;
       cost?: { totalCostUsd?: number } | null;
       categories?: AgentUsage["categories"];
+      autoCompactAt?: number | null;
       currentModeId?: string;
       availableCommands?: AvailableCommand[];
       availableSubagents?: AvailableSubagent[];
@@ -1295,6 +1296,9 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
               : slot.usage.costUsd,
           // Omitted = partial update; [] explicitly clears an old breakdown.
           categories: upd.categories ?? slot.usage.categories,
+          autoCompactAt: upd.autoCompactAt === undefined
+            ? slot.usage.autoCompactAt
+            : upd.autoCompactAt ?? undefined,
         };
         const previousCategories = slot.usage.categories;
         if (
@@ -1318,7 +1322,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         if (
           nextUsage.size === slot.usage.size && nextUsage.used === slot.usage.used &&
           nextUsage.costUsd === slot.usage.costUsd &&
-          nextUsage.categories === slot.usage.categories && context === slot.codexContext
+          nextUsage.categories === slot.usage.categories &&
+          nextUsage.autoCompactAt === slot.usage.autoCompactAt && context === slot.codexContext
         ) return state;
         return {
           sessions: {

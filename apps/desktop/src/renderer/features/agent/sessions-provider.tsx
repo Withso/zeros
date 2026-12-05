@@ -61,6 +61,7 @@ import { watchCloudAgentsChanged } from "./cloud-agents-changed";
 import { invalidateCloudAgentRegistry } from "./workspace-agent-registry";
 import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
@@ -106,6 +107,7 @@ import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../platform/cloud-request-retry";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { HARNESS_SWITCH_TOOL_KIND } from "./harness-switch";
 import {
   classifyRpcError,
   isRecoverable,
@@ -572,6 +574,7 @@ export function AgentSessionsProvider({
   const updateConfigRef = useRef<SessionsActions["updateConfig"] | null>(null);
   // One warning per exact session/task/timestamp; bounded against task-id churn.
   const warnedLongWakeupsRef = useRef(new Set<string>());
+  const writesLostToastsRef = useRef(new Set<string>());
   const flushLocalNotificationsRef = useRef<(chatId?: string) => void>(() => {});
 
   // Transcript content drains once per frame inside startTransition, so
@@ -936,6 +939,13 @@ export function AgentSessionsProvider({
         ];
       const sourceExecution =
         msg.notification.executionId ?? msg.notification.sessionId;
+      const writesLost = claudeSessionWritesLostToast(
+        msg.notification.update as { sessionUpdate?: string; code?: string; at?: number },
+        sourceExecution,
+        isCloudWorkspace((chatId ? state.sessions[chatId]?.cwd : undefined) ?? "") || Boolean(chatId && parseCloudScopedId(chatId)),
+        writesLostToastsRef.current,
+      );
+      if (writesLost) toast.error(writesLost.title, { description: writesLost.description });
       if (msg.notification.update.sessionUpdate === "session_config_options_update") {
         const slot = chatId ? state.sessions[chatId] : undefined;
         if (!msg.requestId && chatId && slot?.agentId === msg.agentId && !isCloudWorkspace(slot.cwd) && !parseCloudScopedId(chatId)) {
@@ -1014,7 +1024,10 @@ export function AgentSessionsProvider({
       // Time-to-first-token: measured at receive time, before the frame buffer, so
       // batching does not skew it. trackAgentFirstResponse emits once per turn.
       const activeTurnId = chatId ? state.pendingLocalTurns?.[chatId] ?? state.sessions[chatId]?.foregroundTurnId : undefined;
-      if (chatId && (!msg.notification.turnId || msg.notification.turnId === activeTurnId) && !isQuietProviderUpdate(msg.notification.update)) {
+      // A switch row records state, not the turn's work; Claude's applied mode
+      // can arrive when the query starts, before any reply.
+      const switchRow = (msg.notification.update as { kind?: unknown }).kind === HARNESS_SWITCH_TOOL_KIND;
+      if (chatId && (!msg.notification.turnId || msg.notification.turnId === activeTurnId) && !isQuietProviderUpdate(msg.notification.update) && !switchRow) {
         promptActivityRef.current.get(chatId)?.();
         const su = (msg.notification.update as { sessionUpdate?: string })
           .sessionUpdate;

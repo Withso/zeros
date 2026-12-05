@@ -874,6 +874,10 @@ export interface UsageUpdateNotification {
    *  whose protocol has no breakdown (Codex) omit it and the popover
    *  shows Used/Free only. Ordered as received; tokens are absolute. */
   categories?: ContextUsageCategory[];
+  /** Token count at which the provider compacts automatically, when below
+   *  `size`. Omitted = unchanged (partial update); null = no automatic
+   *  compaction point to show. The provider may tune it per account. */
+  autoCompactAt?: number | null;
 }
 
 /** Absolute accounting snapshot for an exact user turn, including late native

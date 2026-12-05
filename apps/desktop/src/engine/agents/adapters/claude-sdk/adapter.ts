@@ -864,6 +864,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
    * it keeps the territory rule out of user speech and reapplies it after
    * compaction, idle recreation, and resume. */
   readonly nativeSystemInstruction = true;
+  /** Steering sends Zeros' leading blocks as their own synthetic message. */
+  readonly acceptsGatewayPrefixLength = true;
 
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, SdkSession>();
@@ -1944,6 +1946,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   async steer(opts: {
     sessionId: string;
     prompt: ContentBlock[];
+    gatewayPrefixLength?: number;
   }): Promise<SteerOutcome> {
     const state = this.mustState(opts.sessionId);
     if (
@@ -1956,18 +1959,34 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       return "queued";
     const uuid = randomUUID();
     const receipt = createDeferred<SteerOutcome>();
+    // Auto mode (CLI 2.1.332+) treats every mid-turn user message as the
+    // person's own instruction unless it is marked synthetic. Zeros' session
+    // brief must not ride in the same message as what the person typed.
+    const prefix = Math.max(0, Math.min(opts.gatewayPrefixLength ?? 0, opts.prompt.length - 1));
+    const briefUuid = prefix > 0 ? randomUUID() : undefined;
     state.pendingSteers.set(uuid, receipt);
     state.turnMessageUuids.add(uuid);
+    if (briefUuid) state.turnMessageUuids.add(briefUuid);
     try {
+      if (briefUuid) {
+        state.input.push({
+          type: "user",
+          message: { role: "user", content: this.buildContent(opts.prompt.slice(0, prefix)) },
+          parent_tool_use_id: null,
+          isSynthetic: true,
+          uuid: briefUuid,
+        } as SDKUserMessage);
+      }
       state.input.push({
         type: "user",
-        message: { role: "user", content: this.buildContent(opts.prompt) },
+        message: { role: "user", content: this.buildContent(opts.prompt.slice(prefix)) },
         parent_tool_use_id: null,
         uuid,
       } as SDKUserMessage);
     } catch (error) {
       state.pendingSteers.delete(uuid);
       state.turnMessageUuids.delete(uuid);
+      if (briefUuid) state.turnMessageUuids.delete(briefUuid);
       throw error;
     }
     return receipt.promise;
@@ -2743,7 +2762,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     for (const message of state.input.discardPending()) {
       if (message.uuid && state.pendingSteers.has(message.uuid))
         this.settleSteer(state, message.uuid, "queued");
-      else discardedPrompt = true;
+      else if (!message.isSynthetic) discardedPrompt = true;
     }
     const query = state.query;
     const cancelSeq = state.cancelSeq;
@@ -2945,6 +2964,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // but a model-gated "auto" degrades to accept-edits (see catch below).
     let appliedId =
       requestedMode && mode !== requestedMode ? mode : opts.modeId;
+    let claudeApplied: ClaudeMode | undefined;
     if (mode) {
       const revision = (this.permissionModeRevisions.get(state) ?? 0) + 1;
       this.permissionModeRevisions.set(state, revision);
@@ -2955,7 +2975,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // interrupt the current turn; it changes the gate for subsequent
       // tools.
       try {
-        await state.query?.setPermissionMode(toSdkPermissionMode(mode));
+        // 0.3.337 answers with the mode it applied, which a managed setting
+        // can change (for example, Auto disabled by the organization).
+        const response = await state.query?.setPermissionMode(toSdkPermissionMode(mode));
+        const applied = response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined;
+        if (applied && applied !== mode && stillCurrent()) {
+          state.permissionMode = applied;
+          appliedId = applied;
+          claudeApplied = applied;
+        }
       } catch {
         if (!stillCurrent()) return;
         // A LIVE query can reject "auto": the classifier is MODEL-GATED
@@ -2970,10 +2998,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // re-checks what the CLI actually honored).
         if (mode === "auto" && state.query) {
           try {
-            await state.query.setPermissionMode("acceptEdits");
+            const response = await state.query.setPermissionMode("acceptEdits");
             if (!stillCurrent()) return;
-            state.permissionMode = "accept-edits";
-            appliedId = "accept-edits";
+            const applied = (response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined) ?? "accept-edits";
+            state.permissionMode = applied;
+            appliedId = applied;
+            if (applied !== mode) claudeApplied = applied;
           } catch {
             /* between turns / dead query — reconciled at next creation */
           }
@@ -2999,6 +3029,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           } as RequestPermissionResponse);
         }
       }
+      if (claudeApplied) this.emitClaudeAppliedMode(opts.sessionId, mode, claudeApplied);
     }
     this.ctx.emit.onSessionUpdate(this.agentId, {
       sessionId: opts.sessionId,
@@ -3006,6 +3037,24 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         sessionUpdate: "current_mode_update",
         currentModeId: appliedId,
       } as never,
+    });
+  }
+
+  /** Claude ran another mode than the one chosen: a managed setting changed it,
+   * or Auto is unavailable for the model. The person's own mode changes show
+   * only in the pill; this one also leaves a "Switched to" row explaining why
+   * the next action asks or doesn't. */
+  private emitClaudeAppliedMode(sessionId: string, requested: ClaudeMode, applied: ClaudeMode): void {
+    this.ctx.emit.onSessionUpdate(this.agentId, {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: `claude-applied-mode-${randomUUID()}`,
+        title: `Switched to ${MODES.find((entry) => entry.id === applied)?.name ?? applied}`,
+        kind: "harness_switch",
+        status: "completed",
+        rawInput: { provider: "claude", fromModeId: requested, toModeId: applied },
+      },
     });
   }
 
@@ -3047,6 +3096,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       this.permissionModeRevisions.get(state) !== revision
     ) return;
     if (!applied || applied === state.permissionMode) return;
+    // Only the mode the query started with; native plan entry and exit have
+    // their own transcript rows.
+    if (allowAutoFallback) this.emitClaudeAppliedMode(state.zerosSessionId, state.permissionMode, applied);
     state.permissionMode = applied;
     this.ctx.emit.onSessionUpdate(this.agentId, {
       sessionId: state.zerosSessionId,
@@ -3425,6 +3477,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             return;
           }
           if (optionId === "allow_project") {
+            if (projectRules.length > 0) state.translator.noteProjectRuleTool(options.toolUseID);
             allow(projectRules);
           } else if (optionId === "allow_once" || optionId === "allow_always") {
             allow();

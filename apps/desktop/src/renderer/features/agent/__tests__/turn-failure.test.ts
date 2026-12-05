@@ -88,6 +88,30 @@ describe("persistent turn failure card", () => {
     expect(event.message).toBe(message); // Presentation never rewrites diagnostics/history.
   });
 
+  it.each([
+    { code: "consumer_terms_accept_on_web", folder: "/repo", terms: "web", label: "Review on claude.ai" },
+    { code: "consumer_terms_review_in_terminal", folder: "/repo", terms: "terminal", label: "Open in Terminal" },
+    { code: "consumer_terms_review_in_terminal", folder: "cloud://org/ws", terms: "terminal", label: "Review on claude.ai" },
+  ])("offers $label for Claude's $code in $folder, with Retry and no new chat", ({ code, folder, terms, label }) => {
+    const failure = turnFailureForCard({ events: [{ ...notice, code, message: "Accept the updated Consumer Terms, then retry." }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(failure).toMatchObject({ terms, newChatAllowed: false });
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, folder, onRetry: vi.fn(), onRetryNewChat: vi.fn() }));
+    expect(html).toContain(label);
+    expect(html).toContain("Retry");
+    expect(html).not.toContain("Retry in new chat");
+  });
+
+  it("drops Claude Code's leading notice mark from the failure line", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message: "\u2237 Claude Code error: The workspace folder is gone." }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(failure.message).toBe("The workspace folder is gone.");
+  });
+
+  it("keeps Consumer Terms actions out of read-only transcripts and other providers", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, code: "consumer_terms_accept_on_web" }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, readOnly: true }))).not.toContain("claude.ai");
+    expect(turnFailureForCard({ events: [{ ...notice, code: "consumer_terms_accept_on_web" }], turnId: "u1", status: "failed", provider: "codex" })).not.toHaveProperty("terms");
+  });
+
   it("uses the persisted organization-settings reason with a single Retry action", () => {
     const failure = turnFailureForCard({ events: JSON.parse(JSON.stringify([{ ...notice, code: "org_config_required_unavailable", message: "Native settings service is unavailable. Try to sign in." }])), turnId: "u1", status: "failed" })!;
     expect(failure).toEqual({ kind: "protocol-error", message: "Claude couldn't load your organization's required settings. Check your connection, then retry.", newChatAllowed: false });

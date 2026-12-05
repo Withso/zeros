@@ -93,15 +93,22 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       expect(checkCliVersionGate(catalog, version)).toContainEqual(
         expect.stringContaining('"claude-fable-5-1[1m]"'),
       );
-    expect(checkCliVersionGate(catalog, "2.1.257")).toHaveLength(3);
+    expect(checkCliVersionGate(catalog, "2.1.257")).toHaveLength(4);
     // Opus 5.5 arrived in 2.1.280; Sonnet 5.5 followed in 2.1.284.
-    expect(checkCliVersionGate(catalog, "2.1.279")).toHaveLength(3);
+    expect(checkCliVersionGate(catalog, "2.1.279")).toHaveLength(4);
     expect(checkCliVersionGate(catalog, "2.1.280")).toEqual([
+      expect.stringContaining('"claude-fable-5-2[1m]"'),
       expect.stringContaining('"claude-sonnet-5-5[1m]"'),
       expect.stringContaining('"claude-haiku-5-5"'),
     ]);
-    expect(checkCliVersionGate(catalog, "2.1.283")).toHaveLength(2);
-    expect(checkCliVersionGate(catalog, "2.1.284")).toEqual([expect.stringContaining('"claude-haiku-5-5"')]);
+    expect(checkCliVersionGate(catalog, "2.1.283")).toHaveLength(3);
+    expect(checkCliVersionGate(catalog, "2.1.284")).toEqual([
+      expect.stringContaining('"claude-fable-5-2[1m]"'),
+      expect.stringContaining('"claude-haiku-5-5"'),
+    ]);
+    // Fable 5.2 arrived in 2.1.321.
+    expect(checkCliVersionGate(catalog, "2.1.320")).toEqual([expect.stringContaining('"claude-fable-5-2[1m]"')]);
+    expect(checkCliVersionGate(catalog, "2.1.321")).toEqual([]);
   });
 
   it("ships a catalog every model of which the PINNED SDK can actually run", () => {
@@ -186,6 +193,7 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
   it("curates the October Claude family newest-first without retiring saved generations", () => {
     const values = catalog.families.claude.map((m) => m.value);
     for (const v of [
+      "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
       "claude-opus-5-5[1m]",
@@ -202,6 +210,7 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
     // directly
     // above the 4.8 it supersedes, so the list stays newest-first per family.
     expect(values).toEqual([
+      "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
       "claude-opus-5-5[1m]",
@@ -233,7 +242,7 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
       haiku: "claude-haiku-4-5", "haiku-5.5": "claude-haiku-5-5",
     });
     expect(checkCliVersionGate(catalog, "2.1.292")).toContainEqual(expect.stringContaining('"claude-haiku-5-5"'));
-    expect(checkCliVersionGate(catalog, "2.1.293")).toEqual([]);
+    expect(checkCliVersionGate(catalog, "2.1.293")).not.toContainEqual(expect.stringContaining('"claude-haiku-5-5"'));
   });
 
   it("qualifies GPT-6.1 Terra immediately after Sol with the full native effort ladder", () => {
@@ -293,6 +302,17 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
         Object.fromEntries(models.map((model) => [model.value, model])),
       ]),
     );
+    expect(byFamily.claude["claude-fable-5-2[1m]"]).toMatchObject({
+      label: "Claude Fable 5.2",
+      effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"],
+      defaultEffort: "medium",
+      supportsFast: true,
+      minCliVersion: "2.1.321",
+    });
+    // Claude Code 2.1.337 resolves its own `fable` alias to Fable 5.2; saved
+    // concrete Fable 5 and 5.1 selections keep their own rows.
+    expect(catalog.aliases.claude).toMatchObject({ fable: "claude-fable-5-2", "fable-5.2": "claude-fable-5-2", "fable-5.1": "claude-fable-5-1" });
+    expect(byFamily.claude["claude-fable-5[1m]"]).toMatchObject({ label: "Claude Fable 5" });
     expect(byFamily.claude["claude-fable-5-1[1m]"]).toMatchObject({
       effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"],
       supportsFast: false,
@@ -338,6 +358,7 @@ describe("curated model catalog (catalogs/models-v1.json)", () => {
     // run and break persisted chat selections.
     const values = catalog.families.claude.map((m) => m.value);
     expect(values.filter((v) => v.endsWith("[1m]"))).toEqual([
+      "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
       "claude-opus-5-5[1m]",

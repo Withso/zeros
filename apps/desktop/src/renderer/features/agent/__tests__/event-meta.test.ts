@@ -353,3 +353,20 @@ describe("metaForEvent — native Codex Browser calls", () => {
     });
   });
 });
+
+describe("metaForEvent — switch rows", () => {
+  const row = (title: string, rawInput: Record<string, unknown>) =>
+    ({ kind: "tool", toolKind: "harness_switch", title, rawInput, content: [] }) as unknown as AgentMessage;
+
+  it("names a mode Claude applied with the mode menu's label", () => {
+    expect(metaForEvent(row("Switched to Default", { provider: "claude", fromModeId: "auto", toModeId: "default" })).label)
+      .toBe("Switched to Manual");
+    expect(metaForEvent(row("Switched to Accept Edits", { provider: "claude", fromModeId: "auto", toModeId: "accept-edits" })).label)
+      .toBe("Switched to Accept Edits");
+  });
+
+  it("keeps the recorded title for a model switch", () => {
+    expect(metaForEvent(row("Switched to Sonnet 5", { toAgentId: "claude", toModel: "claude-sonnet-5" })).label)
+      .toBe("Switched to Sonnet 5");
+  });
+});

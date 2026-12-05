@@ -6599,11 +6599,11 @@
     {
       "provider": "claude",
       "fingerprint": "5474e4e7db0fc30265b2818ea819389f084ffc19f64915d315b06230038ce3fa",
-      "disposition": "intentionally-deferred",
-      "rationale": "Query.setPermissionMode now resolves with { mode } and reloadPlugins accepts refuseIfBusy. Zeros awaits setPermissionMode as before; showing the mode Claude actually applied is the planned B3 follow-up. Zeros sends no refuseIfBusy.",
+      "disposition": "implemented",
+      "rationale": "Query.setPermissionMode now resolves with { mode }, and Local shows that applied mode (see SDKControlSetPermissionModeResponse). reloadPlugins accepts refuseIfBusy; Zeros sends no reload options, so reloads keep the CLI's current behavior.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
-        "apps/cloud-worker/src/drivers/claude/driver.ts"
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
       ]
     },
     {
@@ -6728,10 +6728,11 @@
     {
       "provider": "claude",
       "fingerprint": "ee4977903034b61ad665275e4ffd985ab8ab5f34ef2f11a6764dbf27136b174e",
-      "disposition": "intentionally-deferred",
-      "rationale": "SDKControlSetPermissionModeResponse reports the mode the CLI applied. Zeros keeps its requested mode for now; reflecting a changed mode with a quiet Switched to row is the planned B3 follow-up.",
+      "disposition": "implemented",
+      "rationale": "SDKControlSetPermissionModeResponse reports the mode the CLI applied. Local now shows that mode when it differs from the request, for example when a managed setting turns Auto off, records one \"Switched to\" row for that change, and keeps the requested mode when an older CLI sends none. Cloud runs only Plan and bypass and still reconciles from the init frame.",
       "evidence": [
-        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts"
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts"
       ]
     },
     {
@@ -6748,11 +6749,12 @@
       "provider": "claude",
       "fingerprint": "854495befc947ba95937ba62cf3ed1ba91d754bceeb5b19006f6e0f23f191a29",
       "disposition": "implemented",
-      "rationale": "SDKMessage adds SDKSessionWritesLostMessage. The coverage test classifies system/session_writes_lost as handled; both placements record it in diagnostics without a transcript row.",
+      "rationale": "SDKMessage adds SDKSessionWritesLostMessage. Both placements record it in diagnostics as a quiet coded notice without a transcript row, and the app raises one error toast per execution on live delivery.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts",
         "apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts",
-        "apps/cloud-worker/src/drivers/claude/event-feedback.ts"
+        "apps/cloud-worker/src/drivers/claude/event-feedback.ts",
+        "apps/desktop/src/renderer/features/agent/claude-session-writes-lost.ts"
       ]
     },
     {
@@ -6846,10 +6848,11 @@
       "provider": "claude",
       "fingerprint": "560ce6cb9cc436048327470c9f34eb73831825b7edc97edf7ae47ce92f485070",
       "disposition": "intentionally-deferred",
-      "rationale": "SDKTaskNotificationMessage adds the unfinished_at_resume reason, task_type and duration_ms. Tasks still settle by status in both placements; showing the duration and the resume reason is the planned C2 follow-up.",
+      "rationale": "SDKTaskNotificationMessage adds the unfinished_at_resume reason, task_type and duration_ms. Both translators now record a shell task's top-level duration_ms when usage.duration_ms is absent, as the shared contract tests. Tasks still settle by status; showing the resume reason is deferred.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
-        "apps/cloud-worker/src/drivers/claude/translator.ts"
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
       ]
     },
     {

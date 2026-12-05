@@ -1,5 +1,6 @@
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
+import { permissionModeLabel } from "../model-catalog";
 import { placeholderTitle } from "./tool-readiness";
 import { generatedImagePath, isImageGenerationTool } from "./tool-artifacts";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
@@ -217,7 +218,9 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
   const described = placeholderTitle(tool.title) ? undefined : tool.title;
 
   if (kind === HARNESS_SWITCH_TOOL_KIND) {
-    return { Icon: ArrowLeftRight, label: tool.title, expandable: false };
+    const mode = typeof input.provider === "string" && typeof input.toModeId === "string"
+      ? permissionModeLabel(input.provider, input.toModeId) : null;
+    return { Icon: ArrowLeftRight, label: mode ? `Switched to ${mode}` : tool.title, expandable: false };
   }
 
   const wait = nativeAgentWait(tool);

@@ -20,6 +20,7 @@ const snapshots: Record<string, InitializeResponse | null> = {
   codexLive: { _meta: { models: [{ value: "gpt-6.1-sol", label: "Sol", effortLevels: ["low", "high"] }] } } as never,
   codexUltra: { _meta: { models: [{ value: "gpt-6.2-sol", label: "Sol", supportsUltrafast: true, supportsFast: true }] } } as never,
   codexOnlyUltra: { _meta: { models: [{ value: "gpt-6.2-sol", label: "Sol", supportsUltrafast: true }] } } as never,
+  capped: { _meta: { models: [{ value: "claude-opus-5-5[1m]", label: "Opus", effortLevels: ["low", "medium", "high"] }] } } as never,
   cursorLive: { _meta: { models: [{ value: "grok-4.5", label: "Grok 4.5", selectable: true }] } } as never,
 };
 
@@ -78,6 +79,7 @@ describe("engine and picker agree", () => {
     ["Cursor default", { agentId: "cursor", model: "default", effort: "high", lastModeId: "auto" }, "none"],
     ["Cursor Grok", { agentId: "cursor", model: "grok-4.7", effort: "xhigh", fast: true, lastModeId: "auto" }, "cursorLive"],
     ["Claude default model", { agentId: "claude", model: null, effort: "max" }, "none"],
+    ["Claude above the organization's effort cap", { agentId: "claude", model: "claude-opus-5-5[1m]", effort: "max" }, "capped"],
   ];
   it.each(chats)("copies %s exactly as the composer would spawn it", (_name, extra, snapshot) => {
     const from = parent(extra);
@@ -104,6 +106,7 @@ describe("engine and picker agree", () => {
       lastModeId: from.lastModeId,
     });
     expect(PICK(engine.env)).toEqual(PICK(renderer));
+    if (snapshot === "capped") expect(engine.env.ZEROS_THINKING_EFFORT).toBe("high");
   });
 });
 
