@@ -20,6 +20,8 @@ export interface TurnFailure {
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
+  /** Claude needs updated Consumer Terms accepted on claude.ai or in its own terminal UI. */
+  terms?: "web" | "terminal";
 }
 
 function failureLine(message: string): string {
@@ -84,6 +86,11 @@ export function turnFailureRecovered(events: readonly AgentMessage[], turnId: st
   }
   return false;
 }
+
+const CLAUDE_TERMS_CODES: Record<string, "web" | "terminal" | undefined> = {
+  consumer_terms_accept_on_web: "web",
+  consumer_terms_review_in_terminal: "terminal",
+};
 
 export function turnFailureForCard(input: {
   events: AgentMessage[];
@@ -151,6 +158,8 @@ export function turnFailureForCard(input: {
   const policyAdvice = codexTerminalAdvice(notice?.code ?? fallback?.providerCode);
   if (policyAdvice && (!provider || provider === "codex")) return { kind, provider: "codex", remedy: "codex-policy",
     newChatAllowed: false, message: policyAdvice, ...(cloud ? { cloud } : {}) };
+  const nativeCode = notice?.code ?? fallback?.providerCode;
+  const terms = provider === "claude" ? CLAUDE_TERMS_CODES[nativeCode ?? ""] : undefined;
   const raw = [notice?.rawMessage, notice?.message, fallback?.message].filter(Boolean).join("\n");
   if (!cloud && provider === "claude") {
     const bedrock = /\bAmazon Bedrock\b/i.test(raw);
@@ -176,7 +185,7 @@ export function turnFailureForCard(input: {
   const remedy = disabledSubscription || invalidKey ? "api-key" :
     (kind === "auth-required" || (cloud?.source === "provider" && cloud.reason === "auth-required")) && !organizationMessage && !ownAccount ? "sign-in" :
     modelAccess ? "model" : kind === "rate-limited" ? "usage" : apiError ? "retry" : undefined;
-  const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && ![
+  const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && !terms && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
@@ -193,6 +202,7 @@ export function turnFailureForCard(input: {
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
+    ...(terms ? { terms } : {}),
   };
 }
 

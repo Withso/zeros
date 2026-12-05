@@ -12,6 +12,7 @@ import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
+import { openClaudeTermsReview } from "./claude-terms-review";
 
 /** 3B: whether this viewer may reassign the chat's cloud workspace (for a no-Creator refusal's action). */
 function useCanReassign(folder: string | null | undefined, needed: boolean) {
@@ -85,6 +86,9 @@ export function TurnFailureCard({
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
   const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
+  // A cloud VM's terminal isn't the person's own Claude sign-in; offer the web.
+  const termsAction = readOnly || !failure.terms ? undefined
+    : failure.terms === "terminal" && folder && !isCloudWorkspace(folder) ? "terminal" : "web";
   // The turn lane (turn-event-list.tsx) stacks this card between the output
   // and the footer row with no gap, so it keeps an 8px margin of its own —
   // except as the lane's first child, where TurnContainer's gap-4 already
@@ -96,8 +100,12 @@ export function TurnFailureCard({
       data-turn-failure-card
       className="my-2 first:mt-0"
     >
-      {(retryAction || newChatAction || reconnectAction || modelAction || (!readOnly && display.reassign)) && (
+      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || (!readOnly && display.reassign)) && (
         <div className="mt-1 flex flex-wrap items-center gap-3">
+          {termsAction && <Button type="button" variant="ghost" disabled={busy}
+            onClick={() => void retry(() => openClaudeTermsReview(termsAction, folder))} className={AGENT_NOTICE_ACTION}>
+            {termsAction === "terminal" ? "Open in Terminal" : "Review on claude.ai"} <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Button>}
           {!readOnly && display.reassign && reassignable.target && <Button type="button" variant="ghost" disabled={busy}
             onClick={() => openReassignDialog(reassignable.target!)} className={AGENT_NOTICE_ACTION}>
             Reassign… <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -117,7 +125,7 @@ export function TurnFailureCard({
               variant="ghost"
               disabled={busy}
               onClick={() => void retry(retryAction)}
-              className={reconnectAction || modelAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : AGENT_NOTICE_ACTION}
+              className={reconnectAction || modelAction || termsAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : AGENT_NOTICE_ACTION}
             >
               Retry <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
