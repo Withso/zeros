@@ -1,9 +1,18 @@
 import { z } from "zod";
 import type { CloudPromptReceiptFrame } from "@zeros/protocol/cloud-v2-prompts";
+import type { AccountStreamLive } from "@zeros/protocol/cloud-v2-account-stream";
 
 /** Main → renderer events and renderer → main commands for the account stream (account-stream-v1). */
 export const ACCOUNT_STREAM_STATE_EVENT = "cloud-account-stream";
 export const ACCOUNT_STREAM_NOTICE_EVENT = "cloud-account-notice";
+export const ACCOUNT_STREAM_LIVE_EVENT = "cloud-account-live";
+
+/** live-v1: a chat's turn state other than idle. */
+export type AccountStreamLiveChat = { state: Exclude<AccountStreamLive["state"], "idle">; revision: number; startedAt?: number };
+/** Every followed chat that is not idle, by lower-case workspace id then chat id. Empty while the stream proves nothing,
+ * so a Mac shows another Mac's turn only from a live socket's answer and the frames after it. */
+export type AccountStreamLiveSnapshot = Record<string, Record<string, AccountStreamLiveChat>>;
+export const ACCOUNT_STREAM_LIVE_IDLE: AccountStreamLiveSnapshot = Object.freeze({}) as AccountStreamLiveSnapshot;
 
 /** A workspace's last complete answer (`chats` not null): the grants it read, and the queue revision of each chat it
  * named. A chat it did not name, including one created since, has queue revision 0 where `receipts`. */

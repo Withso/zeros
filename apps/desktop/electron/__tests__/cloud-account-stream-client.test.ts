@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
 import { ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
-import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamNotice, type AccountStreamState } from "../../shared/cloud-account-stream";
+import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
+  type AccountStreamState } from "../../shared/cloud-account-stream";
 
 const ORG = "99999999-9999-4999-8999-999999999999";
 const ws = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`;
@@ -26,6 +27,7 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
   let now = 0, sequence = 0;
   const timers = new Map<number, { at: number; run: () => void }>();
   const sockets: FakeSocket[] = [], states: AccountStreamState[] = [], notices: AccountStreamNotice[] = [], logs: string[] = [];
+  const lives: AccountStreamLiveSnapshot[] = [];
   const tokens: Array<string | undefined> = [];
   let issued = 0;
   const client = new AccountStreamClient({
@@ -33,6 +35,7 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
     token: options.token ?? (async rejected => { tokens.push(rejected); return `token-${++issued}`; }),
     stored: target => options.stored?.(target.chatId, target.workspaceId) ?? null,
     state: state => states.push(state), notice: notice => notices.push(notice), log: line => logs.push(line),
+    live: snapshot => lives.push(snapshot),
     timers: { set: (run, ms) => { const id = ++sequence; timers.set(id, { at: now + ms, run }); return id; }, clear: id => { timers.delete(id as number); } },
     now: () => now, random: () => 0.5,
   });
@@ -50,15 +53,16 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
   const socket = () => sockets.at(-1)!;
   const state = (): AccountStreamState => states.at(-1) ?? { open: false, live: false, answered: [], proven: {}, generation: 0 };
   /** Opens a socket and answers every subscribe with the given chats per workspace. */
-  const connect = async (chats: Record<string, Array<{ chatId: string; revision: number; queueRevision: number | null }> | null> = {},
-    grants: Record<string, { history: boolean; receipts: boolean }> = {}) => {
+  const connect = async (chats: Record<string, Array<{ chatId: string; revision: number; queueRevision: number | null; live?: unknown }> | null> = {},
+    grants: Record<string, { history: boolean; receipts: boolean }> = {}, features?: string[]) => {
     await flush(); socket().accept();
-    socket().frame({ type: "ready", state: "live", limits: {} });
+    socket().frame({ type: "ready", state: "live", limits: {}, ...(features ? { features } : {}) });
     for (const request of socket().subscribes())
       socket().frame({ type: "subscribed", id: request.id, workspaces: request.workspaces.map(workspaceId => ({ workspaceId,
         ...(grants[workspaceId] ?? { history: true, receipts: true }), chats: workspaceId in chats ? chats[workspaceId] : [] })), refused: [], more: false });
   };
-  return { client, sockets, states, notices, logs, tokens, advance, flush, socket, state, connect, timersPending: () => timers.size };
+  const live = (): AccountStreamLiveSnapshot => lives.at(-1) ?? {};
+  return { client, sockets, states, notices, logs, tokens, lives, live, advance, flush, socket, state, connect, timersPending: () => timers.size };
 }
 
 describe("account stream client in main", () => {
@@ -264,7 +268,7 @@ describe("account stream client in main", () => {
     h.socket().frame({ type: "messages", workspaceId: W2, chatId: "a", revision: 9 });
     await h.advance(60_000);
     expect(h.notices).toHaveLength(3);
-    expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 reads_caused=2 reads_avoided=2");
+    expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 live=0 reads_caused=2 reads_avoided=2");
   });
 
   it("keeps every request within the server's per-minute budget: fifteen replacements 3 s apart, and a resync on top", async () => {
@@ -337,5 +341,67 @@ describe("account stream client in main", () => {
     expect(h.sockets).toHaveLength(0);
     h.client.stop();
     expect(h.state()).toMatchObject({ open: false, live: false, answered: [], proven: {} });
+  });
+
+  describe("live-v1: every followed chat's turn state, for the sidebar of a Mac that did not send the turn", () => {
+    const working = (revision: number, startedAt = 1_000) => ({ revision, state: "working", turn: { startedAt, agentId: "claude" } });
+    const setup = async (features: string[] | undefined = ["live-v1"]) => {
+      const h = harness();
+      h.client.follow([W1, W2].map(workspaceId => ({ organizationId: ORG, workspaceId })));
+      h.client.start("wss://api.example.test/s");
+      await h.connect({ [W1]: [{ chatId: "a", revision: 3, queueRevision: 2, live: working(7) }, { chatId: "b", revision: 1, queueRevision: 1 }] },
+        {}, features);
+      return h;
+    };
+
+    it("subscribes only after ready, asking for live states only where the server offers live-v1", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start("wss://api.example.test/s");
+      await h.flush(); h.socket().accept();
+      // An older server refuses a subscribe with an unknown key, so nothing is sent before ready names the features.
+      expect(h.socket().sent).toEqual([]);
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      expect(h.socket().subscribes()).toEqual([{ type: "subscribe", id: expect.any(String), workspaces: [W1] }]);
+      const offered = await setup();
+      expect(offered.socket().subscribes().every(request => (request as { live?: boolean }).live === true)).toBe(true);
+    });
+
+    it("publishes the baseline's working chats, then each frame above the chat's revision; idle and stale frames clear or drop", async () => {
+      const h = await setup();
+      expect(h.live()).toEqual({ [W1]: { a: { state: "working", revision: 7, startedAt: 1_000 } } });
+      h.socket().frame({ type: "live", workspaceId: W2, chatId: "c", revision: 2, state: "queued" });
+      expect(h.live()[W2]).toEqual({ c: { state: "queued", revision: 2 } });
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 6, state: "idle" });
+      expect(h.live()[W1]?.a?.state).toBe("working");
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 8, state: "waiting" });
+      expect(h.live()[W1]?.a).toEqual({ state: "waiting", revision: 8 });
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 9, state: "idle" });
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 8, state: "working" });
+      expect(h.live()).toEqual({ [W2]: { c: { state: "queued", revision: 2 } } });
+    });
+
+    it("ignores live frames for workspaces it does not follow, and proves nothing once the socket ends or the workspace leaves", async () => {
+      const h = await setup();
+      h.socket().frame({ type: "live", workspaceId: W3, chatId: "x", revision: 1, state: "working" });
+      expect(h.live()[W3]).toBeUndefined();
+      h.client.follow([{ organizationId: ORG, workspaceId: W2 }]);
+      await h.advance(3_000);
+      expect(h.live()[W1]).toBeUndefined();
+      h.socket().frame({ type: "live", workspaceId: W2, chatId: "c", revision: 1, state: "working" });
+      expect(h.live()[W2]).toEqual({ c: { state: "working", revision: 1 } });
+      h.socket().frame({ type: "state", state: "paused" });
+      expect(h.live()).toEqual({});
+      h.socket().frame({ type: "state", state: "live" });
+      expect(h.live()[W2]).toEqual({ c: { state: "working", revision: 1 } });
+      h.socket().end(1006);
+      expect(h.live()).toEqual({});
+    });
+
+    it("without live-v1, publishes no live state", async () => {
+      const h = await setup([]);
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 9, state: "working" });
+      expect(h.lives.every(snapshot => Object.keys(snapshot).length === 0)).toBe(true);
+    });
   });
 });

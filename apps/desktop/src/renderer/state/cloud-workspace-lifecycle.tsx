@@ -8,7 +8,7 @@ import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } 
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud-workspace-open-intent";
 import { startAccountStream } from "./cloud-account-stream";
-import type { AccountStreamState } from "../../../shared/cloud-account-stream";
+import type { AccountStreamLiveSnapshot, AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 import { getSession, getStoredAuthUser, onAuthStateChange, onStoredIdentityChange, type AuthSessionInfo } from "../features/auth/auth-store";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
@@ -76,7 +76,12 @@ function ActiveCloudWorkspaceLifecycle() {
     const stopAccountStream = startAccountStream({ listen: nativeListen,
       follow: workspaces => nativeInvoke("cloud_account_stream_follow", { workspaces }),
       state: () => nativeInvoke<AccountStreamState>("cloud_account_stream_state", {}),
-      behind: (target, chatId) => nativeInvoke<boolean>("cloud_account_stream_behind", { ...target, chatId }) });
+      behind: (target, chatId) => nativeInvoke<boolean>("cloud_account_stream_behind", { ...target, chatId }),
+      live: () => nativeInvoke<AccountStreamLiveSnapshot>("cloud_account_stream_live", {}),
+      began: (target, at) => {
+        const folder = cloudWorkspaceKey(target), state = useWorkspaceStore.getState();
+        if ((state.workspaceActivityByFolder[folder] ?? 0) < at) state.dispatch({ type: "RECORD_WORKSPACE_ACTIVITY", folder, at });
+      } });
     const pruneChats = (confirmedRemovals: readonly string[] = []) => {
       const state = useWorkspaceStore.getState();
       const removed = new Set(confirmedRemovals);

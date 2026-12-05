@@ -49,6 +49,7 @@ import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import { formatCompactAge } from "../features/agent/format-age";
 import {
   prMarkGroups,
@@ -294,9 +295,11 @@ export function SidebarWorkspaceRow({
   const designWorkspace = workspace.kind === "design";
   // A chat whose turn waits on the user rests (see parkedOnUser); the square
   // keeps moving only while some chat's agent actually works.
-  const activity = useAnyChatWorkingActivity(activityChatIds);
+  // Another Mac's turn reaches this one only through the account stream: its chats may be unknown here.
+  const liveTurn = useCloudLiveTurn(workspace.path);
+  const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" ? "running" : null);
   const working = activity !== null;
-  const awaitingKind = useAnyChatAwaitingKind(activityChatIds);
+  const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);

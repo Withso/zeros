@@ -162,6 +162,7 @@ import {
 import { SidebarWorkspaceMenu, type SidebarWorkspaceMenuGroups } from "./sidebar-workspace-menu";
 import { SidebarGroupHeader } from "./sidebar-group-header";
 import { useCloudErrorWorkspaceIds } from "./sidebar-cloud-mark";
+import { useCloudLiveTurns } from "./sidebar-cloud-live";
 import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositories/repository-icon";
 import { setupFailureShown, useSetupFailureAcknowledgements } from "../state/setup-failure-acknowledgements";
 import { sidebarChatIdsByWorkspace, useSidebarWorkspaceSignals } from "./use-sidebar-workspace-signals";
@@ -510,12 +511,18 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
   const setupAcknowledgements = useSetupFailureAcknowledgements();
   const cloudErrorIds = useCloudErrorWorkspaceIds(realWorkspaces);
+  const cloudLiveTurns = useCloudLiveTurns(realWorkspaces);
   // The row's own status inputs, so Group and Filter › Status agree with it.
-  const signalOfWorkspace = useCallback((workspace: Workspace): SidebarWorkspaceSignal => ({
-    ...signalLookup(workspace.id),
-    setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
-    cloudError: cloudErrorIds.has(workspace.id),
-  }), [cloudErrorIds, setupAcknowledgements, signalLookup]);
+  const signalOfWorkspace = useCallback((workspace: Workspace): SidebarWorkspaceSignal => {
+    const signal = signalLookup(workspace.id), liveTurn = cloudLiveTurns.get(workspace.id);
+    return {
+      ...signal,
+      awaiting: signal.awaiting ?? (liveTurn === "waiting" ? "input" : null),
+      working: signal.working || liveTurn === "working",
+      setupFailed: setupFailureShown(workspace, setupAcknowledgements.has(workspace.id)),
+      cloudError: cloudErrorIds.has(workspace.id),
+    };
+  }, [cloudErrorIds, cloudLiveTurns, setupAcknowledgements, signalLookup]);
   // "Setup failed" reports one event: once an agent starts working on the
   // workspace or another status takes its place, it has been answered. Only a
   // change seen after the failure counts, so a failure that lands while an

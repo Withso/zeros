@@ -94,7 +94,7 @@ describe("sidebar workspace row", () => {
   const leading = row.slice(row.indexOf("const leadMark ="), row.indexOf("const parentToggle"));
 
   it("rests the square while every asking chat waits on the user", () => {
-    expect(row).toContain("const activity = useAnyChatWorkingActivity(activityChatIds);");
+    expect(row).toContain("const activity = useAnyChatWorkingActivity(activityChatIds) ??");
     expect(row).not.toContain("useAnyChatAgentActivity(");
   });
 
