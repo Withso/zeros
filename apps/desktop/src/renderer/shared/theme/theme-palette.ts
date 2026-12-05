@@ -41,12 +41,13 @@ function entries(tokens: Record<string, TokenJson>, names: Map<string, string>):
     if (token.$type !== "color") continue;
     const meta = token.$extensions?.["org.zeros"];
     const name = names.get(key);
-    if (!meta?.role || !name) continue;
+    if (!meta?.role || !name) throw new Error(`Colour token ${key} has no theme role; build-tokens.mjs requires one`);
     const value = token.$value;
     if (typeof value === "string") {
       const alias = ALIAS.exec(value);
       const target = alias && names.get(alias[1]);
-      if (target) out.set(name, { role: meta.role, alias: target });
+      if (!target) throw new Error(`Colour token ${key} aliases an unknown token: ${value}`);
+      out.set(name, { role: meta.role, alias: target });
       continue;
     }
     const color = value as { colorSpace?: string; components?: number[]; alpha?: number };

@@ -424,6 +424,36 @@
         }
       }
     },
+    "composer-border": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [0.0, 0.0, 19.608]
+      },
+      "$description": "the composer family's edge (composer, Create, the edit composer, dock cards and docked pickers): a step past border2 in Dark",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--composer-border",
+          "role": "border",
+          "section": "base-border1"
+        }
+      }
+    },
+    "sidebar-idle-dot": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [0.0, 0.0, 20.0]
+      },
+      "$description": "faint lead dot of an idle child or repository-grouped sidebar row: marks nothing to report and must not read as a status; decorative, so no contrast floor",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--sidebar-idle-dot",
+          "role": "border",
+          "section": "base-border1"
+        }
+      }
+    },
     "scrollbar-thumb": {
       "$type": "color",
       "$value": {
@@ -1016,7 +1046,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--neutral-solid",
-          "role": "text",
+          "role": "inverse",
           "section": "base-yellow-wash",
           "utility": "--color-neutral-solid",
           "utilitySection": "utilities-green-solid",
@@ -1082,7 +1112,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-incoming",
-          "role": "status",
+          "role": "accent",
           "section": "base-yellow-wash"
         }
       }
@@ -1098,7 +1128,7 @@
       "$extensions": {
         "org.zeros": {
           "cssName": "--conflict-incoming-band",
-          "role": "status",
+          "role": "accent",
           "section": "base-yellow-wash"
         }
       }
