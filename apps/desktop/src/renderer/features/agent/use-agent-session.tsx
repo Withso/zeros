@@ -89,6 +89,8 @@ export interface AgentUsage {
   /** Per-category context breakdown for the gauge popover.
    *  Claude only (getContextUsage); absent for Codex → Used/Free rows. */
   categories?: ContextUsageCategory[];
+  /** Provider's automatic compaction point, when below `size` (Claude). */
+  autoCompactAt?: number;
 }
 
 export interface AgentSessionState {

@@ -945,6 +945,15 @@ describe("effectiveEffort (the one stale-tier clamp)", () => {
     expect(effectiveEffort("cursor", "grok-4.5", "xhigh")).toBe("high");
   });
 
+  it("runs a Claude tier above the organization's cap at the highest allowed tier", () => {
+    const initialize = { protocolVersion: 1, _meta: { models: [
+      { value: "claude-fable-5-2[1m]", label: "Fable 5.2", effortLevels: ["low", "medium", "high"], supportsFast: true },
+    ] } } as unknown as Parameters<typeof effectiveEffort>[3];
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "max", initialize)).toBe("high");
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "ultracode", initialize)).toBe("high");
+    expect(effectiveEffort("claude", "claude-fable-5-2[1m]", "medium", initialize)).toBe("medium");
+  });
+
   it("leaves a knob-less model's inert value alone", () => {
     // Haiku advertises an empty ladder: there is no tier to clamp toward, and
     // ChatThread still carries a value for a stable serialized shape.

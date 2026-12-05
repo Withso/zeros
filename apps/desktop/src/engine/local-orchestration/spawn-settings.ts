@@ -233,7 +233,12 @@ function defaultEffortForModel(agentId: string | null, model: string | null, ini
 export function effectiveEffort(agentId: string | null, model: string | null, effort: string, initialize: InitializeResponse | null): string {
   const levels = effortLevelsFor(agentId, model, initialize);
   if (levels.length === 0 || levels.includes(effort)) return effort;
-  return defaultEffortForModel(agentId, model, initialize);
+  const rank = EFFORT_RANK[effort];
+  // Claude's organization effort cap removes the top of the advertised ladder.
+  const allowed = rank === undefined || familyOf(agentId) !== "claude" ? [] : levels.filter(level => EFFORT_RANK[level]! <= rank);
+  return allowed.length
+    ? allowed.reduce((top, level) => (EFFORT_RANK[level]! > EFFORT_RANK[top]! ? level : top))
+    : defaultEffortForModel(agentId, model, initialize);
 }
 
 function agentSupportsEffort(agentId: string | null, model: string | null, initialize: InitializeResponse | null): boolean {
