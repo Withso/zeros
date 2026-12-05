@@ -2955,7 +2955,14 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // interrupt the current turn; it changes the gate for subsequent
       // tools.
       try {
-        await state.query?.setPermissionMode(toSdkPermissionMode(mode));
+        // 0.3.337 answers with the mode it applied, which a managed setting
+        // can change (for example, Auto disabled by the organization).
+        const response = await state.query?.setPermissionMode(toSdkPermissionMode(mode));
+        const applied = response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined;
+        if (applied && applied !== mode && stillCurrent()) {
+          state.permissionMode = applied;
+          appliedId = applied;
+        }
       } catch {
         if (!stillCurrent()) return;
         // A LIVE query can reject "auto": the classifier is MODEL-GATED
@@ -2970,10 +2977,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // re-checks what the CLI actually honored).
         if (mode === "auto" && state.query) {
           try {
-            await state.query.setPermissionMode("acceptEdits");
+            const response = await state.query.setPermissionMode("acceptEdits");
             if (!stillCurrent()) return;
-            state.permissionMode = "accept-edits";
-            appliedId = "accept-edits";
+            const applied = (response?.mode ? defaultModeTokenToClaudeMode(response.mode) : undefined) ?? "accept-edits";
+            state.permissionMode = applied;
+            appliedId = applied;
           } catch {
             /* between turns / dead query — reconciled at next creation */
           }

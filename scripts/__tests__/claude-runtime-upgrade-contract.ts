@@ -103,7 +103,7 @@ export function claudeRuntimeUpgradeContract(create: (emit: (event: SessionNotif
     });
   });
 
-  describe("Claude SDK 0.3.337 unchecked Auto mode actions", () => {
+  describe("Claude SDK 0.3.337 results and tasks", () => {
     const setupMessages = () => {
       let messages: AgentMessage[] = [];
       const translator = create(event => { messages = applyUpdate(messages, event); });
@@ -144,6 +144,17 @@ export function claudeRuntimeUpgradeContract(create: (emit: (event: SessionNotif
       translator.feed({ type: "result", subtype: "success", uuid: "result-3", is_error: true, result: "Next turn.",
         permission_denials: [denial("rm -rf dist")] });
       expect(notices(messages())).toHaveLength(2);
+    });
+
+    it.each([
+      { name: "top-level duration_ms", fields: { duration_ms: 1234 }, duration: 1234 },
+      { name: "usage.duration_ms, which still wins", fields: { duration_ms: 1234, usage: { duration_ms: 99 } }, duration: 99 },
+    ])("keeps a shell task's run time from $name", ({ fields, duration }) => {
+      const { translator, messages } = setupMessages();
+      translator.feed({ type: "system", subtype: "task_started", task_id: "shell", run_id: "run-1", description: "Run tests", is_backgrounded: true, task_type: "local_bash" });
+      translator.feed({ type: "system", subtype: "task_notification", task_id: "shell", run_id: "run-1", status: "completed",
+        output_file: "/fixture/output", summary: "Tests passed", task_type: "local_bash", ...fields });
+      expect(messages().filter(message => message.kind === "tool" && (message.rawOutput as { durationMs?: number } | null)?.durationMs === duration)).toHaveLength(1);
     });
 
     it("still fails a run with native errors or a checked denial", () => {

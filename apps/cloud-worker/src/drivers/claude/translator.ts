@@ -205,6 +205,8 @@ interface ClaudeSystemEvent {
     ambient?: boolean;
   }>;
   usage?: { duration_ms?: number };
+  /** 0.3.337+: how long a shell task's command ran, on task_notification. */
+  duration_ms?: number;
   last_tool_name?: string;
   workflow_progress?: Array<{
     type?: string;
@@ -1818,7 +1820,7 @@ export class ClaudeStreamTranslator {
         providerStatus: event.status ?? event.patch?.status,
         summary: event.summary,
         outputFile: event.output_file,
-        durationMs: event.usage?.duration_ms,
+        durationMs: event.usage?.duration_ms ?? event.duration_ms,
         error: event.patch?.error,
       });
     }
@@ -2293,7 +2295,7 @@ export class ClaudeStreamTranslator {
         providerStatus: event.status,
         summary: event.summary,
         outputFile: event.output_file,
-        durationMs: event.usage?.duration_ms,
+        durationMs: event.usage?.duration_ms ?? event.duration_ms,
       },
       task,
     );

@@ -1002,6 +1002,8 @@ function makeScriptedQuery(
     /** Make setPermissionMode(mode) THROW for matching modes (mirrors the real
      *  CLI rejecting model-gated modes: "auto mode unavailable for this model"). */
     rejectModes?: RegExp;
+    /** The mode 0.3.337+ reports it applied for a requested SDK mode. */
+    appliedModes?: Record<string, string>;
     /** query.getContextUsage() payload for the context gauge. Absent →
      *  the method is NOT installed, mirroring an older CLI. */
     contextUsage?: {
@@ -1107,6 +1109,8 @@ function makeScriptedQuery(
         );
       }
       control.modes.push(m);
+      const applied = opts?.appliedModes?.[m];
+      return applied ? { mode: applied } : undefined;
     };
     q.setModel = async (m: string) => {
       control.models.push(m);
@@ -5225,6 +5229,24 @@ describe("ClaudeSdkAdapter", () => {
       expect(live.control.modes).not.toContain("acceptEdits");
       expect(emitted.filter(n=>n.update.sessionUpdate === "current_mode_update").at(-1)?.update).toMatchObject({currentModeId:"plan"});
     } finally {reject(new Error("ended"));await adapter.cancel({sessionId:session.sessionId});await turn;await adapter.dispose();}
+  });
+
+  it.each([
+    { name: "a managed setting changed it", requested: "auto", applied: { auto: "default" }, shown: "default" },
+    { name: "it matches the request", requested: "plan", applied: { plan: "plan" }, shown: "plan" },
+    { name: "an older CLI sends none", requested: "auto", applied: {}, shown: "auto" },
+  ])("shows the mode Claude says it applied when $name", async ({ requested, applied, shown }) => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-applied-mode")]], { appliedModes: applied as Record<string, string> });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+      await tick();
+      await adapter.setMode({ sessionId: session.sessionId, modeId: requested });
+      const update = emitted.filter((n) => n.update.sessionUpdate === "current_mode_update").pop();
+      expect((update?.update as { currentModeId?: string }).currentModeId).toBe(shown);
+    } finally { await adapter.dispose(); }
   });
 
   it("setMode('auto') rejected by a live query (model-gated) degrades to acceptEdits", async () => {
