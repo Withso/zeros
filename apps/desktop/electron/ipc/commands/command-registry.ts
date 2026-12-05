@@ -1,4 +1,4 @@
-import { cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, ghCloud } from "./cloud-github";
+import { cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, cloudSourceRead, ghCloud } from "./cloud-github";
 // ──────────────────────────────────────────────────────────
 // Capability-grouped command registration
 // ──────────────────────────────────────────────────────────
@@ -294,6 +294,7 @@ export function registerAllCommands(): void {
   setCommand("cloud_pr_status", cloudPrStatus);
   setCommand("cloud_pr_discover", cloudPrDiscover);
   setCommand("cloud_pr_review_diff", cloudPrReviewDiff);
+  setCommand("cloud_source_read", cloudSourceRead);
   setCommand("gh_app_connect", withNativeErrors(ghAppConnect));
   setCommand("gh_method_select", withNativeErrors(ghMethodSelect));
   setCommand("gh_pat_connect", withNativeErrors(ghPatConnect));

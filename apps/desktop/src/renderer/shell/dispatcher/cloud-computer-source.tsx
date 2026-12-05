@@ -15,12 +15,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "../../shared/ui/primitives/tabs";
-import {
-  ghBranchList,
-  ghPrList,
-  isGitErrorShape,
-  type GithubBranch,
-} from "../../platform/git";
+import { readCloudSourceBranches, readCloudSourcePrs, type CloudSourceBranch } from "../../platform/cloud-source-direct";
 import {
   computerBranchesCache,
   computerPrsCache,
@@ -41,26 +36,27 @@ export function computerSourceReadKey(
     repository.name,
   ]);
 }
-function repositoryForKey(key: string) {
-  const [, , , owner, repo] = JSON.parse(key) as string[];
-  return { owner, repo };
+/** The organization and repository a read key names. A project key nests its `[user, organization]` owner. */
+function sourceForKey(key: string) {
+  const [first, second, , owner, repo] = JSON.parse(key) as string[];
+  const organizationId = second === "project" ? (JSON.parse(first!) as string[])[1]! : second!;
+  return { organizationId, repository: `${owner}/${repo}` };
 }
 function readError(error: unknown) {
-  return error instanceof Error
-    ? error
-    : new Error(isGitErrorShape(error) ? error.message : String(error));
+  return error instanceof Error ? error : new Error(String(error));
 }
+// Cloud sources are read as the organization's cloud GitHub connection, never with this Mac's Local GitHub method.
 export function readComputerBranches(key: string) {
-  return ghBranchList(repositoryForKey(key)).catch((error: unknown) => {
+  const { organizationId, repository } = sourceForKey(key);
+  return readCloudSourceBranches(organizationId, repository).catch((error: unknown) => {
     throw readError(error);
   });
 }
 export function readComputerPrs(key: string) {
-  return ghPrList({ ...repositoryForKey(key), state: "open" }).catch(
-    (error: unknown) => {
-      throw readError(error);
-    },
-  );
+  const { organizationId, repository } = sourceForKey(key);
+  return readCloudSourcePrs(organizationId, repository).catch((error: unknown) => {
+    throw readError(error);
+  });
 }
 export function warmComputerSources(key: string): void {
   void computerBranchesCache
@@ -103,12 +99,12 @@ export function computerPrBase(row: { number: number; title: string; url: string
     targetBranch: row.baseBranch,
   };
 }
-const EMPTY_BRANCHES: GithubBranch[] = [];
+const EMPTY_BRANCHES: CloudSourceBranch[] = [];
 const EMPTY_REMOTE_BASE = computerBranchBase("");
 export function computerBranchRows(
-  rows: GithubBranch[],
+  rows: CloudSourceBranch[],
   defaultBranch: string | null,
-): GithubBranch[] {
+): CloudSourceBranch[] {
   return defaultBranch && !rows.some((row) => row.name === defaultBranch)
     ? [{ name: defaultBranch, isDefault: true }, ...rows.slice(0, 99)]
     : rows;
