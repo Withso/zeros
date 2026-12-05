@@ -13,6 +13,7 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import type { SignInVerdicts } from "./sign-in-verdicts.js";
 import { createAccountSessionRoutes } from "./account-sessions.js";
 import { createIosPushRoutes } from "./ios-push/routes.js";
 import { ACCOUNT_STREAM_PATH } from "./cloud/account-stream-contract.js";
@@ -79,6 +80,7 @@ export type CreateAppDependencies = {
   requestCostObserver?: (cost: RequestDatabaseCost) => void | Promise<void>;
   clientCompatibility?: ClientCompatibility;
   securityEventBroker?: PostgresSecurityEventBroker;
+  signInVerdicts?: SignInVerdicts;
   workosProvider?: RailwayWorkOSProvider;
   migrationStatus?: MigrationStatus;
 };
@@ -422,7 +424,7 @@ export function createApp(
   });
 
   // Everything under /v1 requires a verified WorkOS access token.
-  app.use("/v1/*", createAuthMiddleware(config, pool));
+  app.use("/v1/*", createAuthMiddleware(config, pool, dependencies.signInVerdicts));
 
   // Key the blanket mutation limit by verified user identity, after auth.
   // Sensitive routes retain tighter limits.

@@ -19,6 +19,7 @@ import type pg from "pg";
 import { workerSourceConfiguration } from "./worker-source.js";
 import { withSystemTx, type Tx } from "../db.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
+import { startSignInVerdicts } from "../sign-in-verdicts.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../authz.js";
 import { recordWorkerPullRequest } from "./github-worker-pr.js";
@@ -670,7 +671,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
-      renew: v2.accountStreamRenew === true }) : null;
+      renew: v2.accountStreamRenew === true }, startSignInVerdicts(config.signInCache, listenerPool)?.verdicts) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
     channels: v2.accountStreamLive && v2.promptOutbox ? [...ACCOUNT_STREAM_CHANNELS, CLOUD_V2_LIVE_CHANNEL] : ACCOUNT_STREAM_CHANNELS,
     onReady: () => accountStream.notifications(true),

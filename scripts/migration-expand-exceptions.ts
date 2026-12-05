@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0292_sign_in_verdict_hints.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_sign_in_verdict() FROM PUBLIC;"],
+  },
   "0290_cloud_v2_chat_live.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION refresh_cloud_v2_chat_live() FROM PUBLIC;"],
     "prompt-fence-start-failed": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
