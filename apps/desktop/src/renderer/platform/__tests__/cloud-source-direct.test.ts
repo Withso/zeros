@@ -64,8 +64,7 @@ it.each([
 ])("shows fixed copy for a %i %s refusal, never the server's", async (status, code, message) => {
   native.invoke.mockResolvedValueOnce({ declined: true });
   route.request.mockRejectedValueOnce(refused(status, code));
-  const error = await readCloudSourcePrs(organizationId, "example/project").catch((caught: unknown) => caught as Error);
-  expect(error.message).toBe(message);
+  await expect(readCloudSourcePrs(organizationId, "example/project")).rejects.toThrow(new Error(message));
 });
 
 it("refuses a reply of the wrong shape or over the route's bounds", async () => {
