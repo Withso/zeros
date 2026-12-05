@@ -183,10 +183,11 @@ describe("modelsForAgent (curated catalog)", () => {
     });
   }
 
-  it("shows the curated claude family with Fable 5.1 first", () => {
+  it("shows the curated claude family with Fable 5.2 first", () => {
     // The user controls the displayed list via catalogs/models-v1.json (2026-07).
     const values = modelsForAgent("claude", null).map((m) => m.value);
     for (const v of [
+      "claude-fable-5-2[1m]",
       "claude-fable-5-1[1m]",
       "claude-fable-5[1m]",
       "claude-opus-4-8[1m]",
@@ -196,7 +197,7 @@ describe("modelsForAgent (curated catalog)", () => {
       expect(values).toContain(v);
     }
     // Fable sits at the very top (user request).
-    expect(values[0]).toBe("claude-fable-5-1[1m]");
+    expect(values[0]).toBe("claude-fable-5-2[1m]");
   });
 
   it("keeps the curated display list while exact live capabilities win", () => {
@@ -1599,7 +1600,7 @@ describe("a null ChatThread.model means ONE model everywhere", () => {
     // Claude is the family where the two differ, which is what made the
     // divergence observable at all.
     expect(modelsForAgent("claude", null)[0]?.value).toBe(
-      "claude-fable-5-1[1m]",
+      "claude-fable-5-2[1m]",
     );
     expect(resolveModelOption("claude", null, null)?.value).toBe(
       "claude-opus-5-5[1m]",
