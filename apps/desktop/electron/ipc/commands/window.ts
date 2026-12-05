@@ -222,15 +222,18 @@ export function readPersistedWindowBackground(
 
 /** `window_set_background` — renderer reports the resolved --bg1 hex
  *  after applying a theme. Strictly validated (it's written to disk
- *  and handed to setBackgroundColor). */
+ *  and handed to setBackgroundColor). `persist: false` (a session-only
+ *  generated theme) updates the live window without saving it for the
+ *  next launch. */
 export const windowSetBackground: CommandHandler = async (args, event) => {
-  const color = (args as { color?: unknown } | undefined)?.color;
+  const { color, persist } = (args as { color?: unknown; persist?: unknown } | undefined) ?? {};
   if (typeof color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(color)) return;
 
   const win = windowFromEvent(event);
   if (win && !win.isDestroyed()) {
     win.setBackgroundColor(color);
   }
+  if (persist === false) return;
   try {
     fs.writeFileSync(
       windowBgPath(),

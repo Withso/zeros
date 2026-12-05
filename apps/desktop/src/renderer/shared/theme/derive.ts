@@ -78,9 +78,10 @@ export function applyTheme(
   }
   lastThemeId = themeId;
 
-  // The main process saves this colour for the next launch's first frame, and
-  // a generated theme is session-only, so only the shipped palette is synced.
-  if (Object.keys(overrides).length === 0) syncNativeWindowBackground();
+  // The native background follows every paint so resize edges match. The main
+  // process also saves it for the next launch's first frame, but a generated
+  // theme is session-only, so only the shipped palette is saved.
+  syncNativeWindowBackground(Object.keys(overrides).length === 0);
   syncNativeThemeMode(prefs.mode);
 }
 
@@ -106,7 +107,7 @@ function syncNativeThemeMode(mode: AppearancePrefs["mode"]): void {
  *  and uses it when creating the next window). Best-effort: no-ops in
  *  the browser dev harness, before the tokens stylesheet loads, or if
  *  the IPC bridge is missing. */
-function syncNativeWindowBackground(): void {
+function syncNativeWindowBackground(persist: boolean): void {
   if (!isElectron()) return;
   const bg1 = resolveTokenValue("--bg1");
   if (!bg1) return;
@@ -118,7 +119,7 @@ function syncNativeWindowBackground(): void {
   ctx.fillStyle = bg1;
   const hex = ctx.fillStyle;
   if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
-  void nativeInvoke("window_set_background", { color: hex }).catch(() => {
+  void nativeInvoke("window_set_background", persist ? { color: hex } : { color: hex, persist: false }).catch(() => {
     /* bridge missing / command not registered — cosmetic, ignore */
   });
 }
