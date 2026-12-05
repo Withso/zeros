@@ -137,6 +137,7 @@ import {
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
+import { lockVisualZoom } from "./visual-zoom-lock";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
@@ -893,7 +894,7 @@ function createMainWindow(): BrowserWindow {
   // Electron disables visual pinch zoom by default. Keep that host contract
   // explicit: Design owns its camera and can acknowledge wheel input without
   // blocking Chromium's input queue. Browser-only canvases still cancel wheel.
-  void win.webContents.setVisualZoomLevelLimits(1, 1);
+  lockVisualZoom(win.webContents);
 
   // Fullscreen cannot be a constructor option and takes precedence over a
   // stale maximized flag; persist later changes for Dock reopen as well as launch.
