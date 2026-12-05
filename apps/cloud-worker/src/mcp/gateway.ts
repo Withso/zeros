@@ -6,7 +6,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { InitializeRequestSchema, ListToolsResultSchema, McpError, ResultSchema, type Notification, type Request as McpRequest, type Result } from "@modelcontextprotocol/sdk/types.js";
+import { InitializeRequestSchema, ListToolsResultSchema, McpError, ResultSchema, ToolSchema, type Notification, type Request as McpRequest, type Result } from "@modelcontextprotocol/sdk/types.js";
 import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { RuntimeMcpServerSchema, cloudFailureMessage, type CloudMcpFailure, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import { McpHttpLauncher, resolveMcpCwd } from "./launcher";
@@ -19,7 +19,11 @@ export type McpAuthorizationRequest = (id: string, force?: boolean, signal?: Abo
 /** Native providers receive only a worker-local capability, never upstream
  * OAuth refresh tokens, API headers or environment secrets. */
 export type DriverMcpServers = Record<string, { type: "http"; url: string; headers: Record<string, string> }>;
-interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void; admit?: () => Promise<() => void> }
+interface Options { workspaceRoot: string; authorization?: McpAuthorizationRequest; fetch?: FetchLike; onFailure?: (executionId: string, failure: CloudMcpFailure) => void; admit?: () => Promise<() => void>; toolListTimeoutMs?: number }
+// Matches Local tool discovery. Some providers wait for every server's tool
+// list before a turn starts, so one silent server must not hold it for the
+// two minutes a tool call may take.
+const TOOL_LIST_TIMEOUT_MS = 15_000;
 interface Entry {
   config: RuntimeMcpServer; signature: string; credential: string; controller: AbortController;
   authorizationEpoch: number;
@@ -168,9 +172,10 @@ export class McpGateway {
       server.fallbackRequestHandler = (request, extra) => this.call(async () => {
         if (request.method === "tools/call" && disabled.has(String(request.params?.name))) throw new McpError(-32602, "This MCP tool is disabled.");
         try {
-          const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout: 120_000, maxTotalTimeout: 120_000 });
+          const timeout = request.method === "tools/list" ? this.options.toolListTimeoutMs ?? TOOL_LIST_TIMEOUT_MS : 120_000;
+          const result = await session.client.request(request, ResultSchema, { signal: extra.signal, timeout, maxTotalTimeout: timeout });
           if (request.method === "tools/list") {
-            const list = ListToolsResultSchema.parse(result);
+            const list = this.usableTools(session, result);
             return this.redact(entry, { ...list, tools: list.tools.filter(tool => !disabled.has(tool.name)) });
           }
           return this.redact(entry, result);
@@ -202,6 +207,16 @@ export class McpGateway {
       const id = body && typeof body === "object" && "id" in body && (typeof body.id === "string" || typeof body.id === "number") ? body.id : null;
       res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: failure.code, message: failure.message, data: failure.data } }));
     } finally { clearTimeout(deadline); res.off("close", abort); }
+  }
+
+  /** One malformed tool leaves out that tool, not the server's whole catalog. */
+  private usableTools(session: Session, result: Result) {
+    const list = ListToolsResultSchema.safeParse(result);
+    if (list.success) return list.data;
+    const tools = Array.isArray(result.tools) ? result.tools.flatMap(tool => { const parsed = ToolSchema.safeParse(tool); return parsed.success ? [parsed.data] : []; }) : [];
+    const usable = ListToolsResultSchema.parse({ ...result, tools });
+    this.failure(session, mcpFailureError({ source: "mcp", serverId: session.entry.config.id, reason: "server-error" }));
+    return usable;
   }
 
   private async call<T>(action: () => Promise<T>): Promise<T> {
