@@ -25,6 +25,7 @@ import {
   ptyTerminals,
   ptyWrite,
 } from "../../platform/pty";
+import { isDirectPty, onDirectPtyReconnected } from "../../platform/bridge/direct-terminals";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
@@ -812,11 +813,19 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // A healthy A → B → A switch preserves the current grid and selection.
   useEffect(() => {
     if (!isCloudWorkspace(cwd)) return;
-    return onActiveBridgeConnected((_client, { initial }) => {
-      if (initial || !spawnStartedRef.current) return;
+    const reattach = () => {
       reconnectPendingRef.current = true;
       resumeAfterReconnect();
+    };
+    const offRelay = onActiveBridgeConnected((_client, { initial }) => {
+      // A terminal on the direct socket reattaches when that socket comes back, not the relay.
+      if (initial || !spawnStartedRef.current || isDirectPty(sessionId)) return;
+      reattach();
     }, cwd);
+    const offDirect = onDirectPtyReconnected(cwd, () => {
+      if (spawnStartedRef.current && isDirectPty(sessionId)) reattach();
+    });
+    return () => { offRelay(); offDirect(); };
     // Identity is fixed for a mounted terminal; mutable liveness lives in refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, sessionId]);
