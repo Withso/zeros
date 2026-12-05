@@ -29,7 +29,10 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
     "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
     "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete"],
-  users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure"],
+  // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
+  users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
+    "sign_in_verdict_account", "sign_in_verdict_account_delete"],
+  user_identities: ["sign_in_verdict_identity"],
 };
 
 d("triggers on user-writable tables with PostgreSQL", () => {
@@ -186,6 +189,29 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       await asUser(fixture.userId, "UPDATE organizations SET name='Renamed Co' WHERE id=$1", [orgId]);
       await asUser(fixture.userId, "DELETE FROM organizations WHERE id=$1", [orgId]);
       await asUser(fixture.userId, "UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1", [fixture.organizationId]);
+    });
+
+    it("users and user_identities: own account and identity writes still succeed and notify sign-in verdicts", async () => {
+      const listener = new pg.Client({ connectionString: url });
+      await listener.connect();
+      const heard: string[] = [];
+      listener.on("notification", notice => { if (notice.channel === "zeros_sign_in") heard.push(notice.payload ?? ""); });
+      await listener.query("LISTEN zeros_sign_in");
+      const notified = async (statement: string, values: unknown[]) => {
+        heard.length = 0;
+        expect((await asUser(member, statement, values)).rowCount).toBe(1);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        return [...new Set(heard)];
+      };
+      const mine = [`u:${member}`];
+      try {
+        expect(await notified("UPDATE users SET display_name='Renamed' WHERE id=$1", [member])).toEqual(mine);
+        expect(await notified(`INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)`,
+          [member, `user_${member}`, `${member}@example.test`])).toEqual(mine);
+        expect(await notified("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member])).toEqual(mine);
+        expect(await notified("DELETE FROM user_identities WHERE user_id=$1", [member])).toEqual(mine);
+        expect(await notified("DELETE FROM users WHERE id=$1", [member])).toEqual(mine);
+      } finally { await listener.end(); }
     });
 
     it("users: rename and mark the own account deleted", async () => {
