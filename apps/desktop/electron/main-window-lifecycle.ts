@@ -1,5 +1,5 @@
-/** Main-window cause lines for main.log. Only Electron's own event names, reasons and codes are written: never a URL,
- * title or path, since a failed load may name a workspace file. */
+/** Main-window and helper-process cause lines for main.log. Only Electron's own event names, reasons and codes are
+ * written: never a URL, title or path, since a failed load may name a workspace file. */
 
 type Listener = (...args: never[]) => void;
 interface WindowContents {
@@ -17,6 +17,9 @@ export type MainWindowOrigin = "launch" | "reopen";
 type Log = { info(line: string): void; warn(line: string): void };
 
 let sequence = 0;
+const REASON = /^[a-z-]{1,32}$/;
+const word = (value: unknown, pattern: RegExp) => typeof value === "string" && pattern.test(value) ? value : "unknown";
+const integer = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) ? value : "unknown";
 
 /** Attach once per created main window. Each window gets a process-local number so a close and a later reopen can be
  * told apart in one log. */
@@ -30,9 +33,7 @@ export function logMainWindowLifecycle(win: LifecycleWindow, origin: MainWindowO
   win.on("responsive", () => log.info(line("responsive")));
   const contents = win.webContents;
   contents.on("render-process-gone", ((_event: unknown, details: { reason?: unknown; exitCode?: unknown }) => {
-    const reason = typeof details?.reason === "string" && /^[a-z-]{1,32}$/.test(details.reason) ? details.reason : "unknown";
-    const exitCode = typeof details?.exitCode === "number" && Number.isSafeInteger(details.exitCode) ? details.exitCode : "unknown";
-    log.warn(line(`render-process-gone reason=${reason} exitCode=${exitCode}`));
+    log.warn(line(`render-process-gone reason=${word(details?.reason, REASON)} exitCode=${integer(details?.exitCode)}`));
   }) as Listener);
   contents.on("did-fail-load", ((_event: unknown, errorCode: unknown, errorDescription: unknown, _url: unknown,
     isMainFrame: unknown) => {
@@ -54,6 +55,17 @@ export function reviveMainWindow<W extends LifecycleWindow>(win: W, log: Log = c
     win.webContents.reload();
   }
   return win;
+}
+
+/** The GPU process or a utility service (network, audio) can die while the renderer lives, leaving a blank or stalled
+ * window with no window event. Utility services also exit cleanly when idle; those are not logged. */
+export function logChildProcessGone(app: { on(event: string, listener: Listener): unknown }, log: Log = console): void {
+  app.on("child-process-gone", ((_event: unknown, details?: { type?: unknown; reason?: unknown; exitCode?: unknown; serviceName?: unknown }) => {
+    if (details?.reason === "clean-exit") return;
+    const type = word(details?.type, /^[A-Za-z ]{1,32}$/).replaceAll(" ", "-");
+    const service = details?.serviceName === undefined ? "none" : word(details.serviceName, /^[A-Za-z0-9_.]{1,64}$/);
+    log.warn(`[child-process] gone type=${type} service=${service} reason=${word(details?.reason, REASON)} exitCode=${integer(details?.exitCode)}`);
+  }) as Listener);
 }
 
 export function resetMainWindowLifecycleForTests(): void { sequence = 0; }

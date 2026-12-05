@@ -20,7 +20,7 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy } from "./app-document-security";
 import { rendererProcessOwners } from "./renderer-process-owners";
-import { logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
+import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -2004,6 +2004,8 @@ app.whenReady().then(async () => {
     target.focus();
   });
 });
+
+logChildProcessGone(app);
 
 // Keep the app alive on macOS when all windows close (standard macOS
 // behaviour — user explicitly Quits via Cmd+Q).
