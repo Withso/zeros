@@ -33,6 +33,12 @@ export const DATABASE_CONNECTION_LIFETIME_SECONDS = 600;
 // opening one per tick. Request-only pools keep pg-pool's 10 s default so a
 // burst cannot hold connections near the branch's connection ceiling.
 export const DATABASE_TICK_IDLE_TIMEOUT_MS = 90_000;
+// An idle Mac reaches the API pool every 10-60 s (auth refresh, account
+// stream rechecks). At a 10 s idle close each request opened a new backend:
+// authentication plus cold catalog and plan caches, the largest share of
+// Run 6's idle sessions. One warm connection survives idle gaps; connections
+// above it still close 10 s after a burst, and it rotates at its lifetime.
+export const DATABASE_API_WARM_CONNECTIONS = 1;
 
 export class DatabaseAcquireTimeoutError extends Error {
   readonly code = "database_acquire_timeout";
@@ -146,10 +152,12 @@ export function createPool(
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
     ...(options.workload === "worker" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),
+    ...(interactive ? { min: DATABASE_API_WARM_CONNECTIONS } : {}),
     application_name: options.applicationName ?? "zeros-control-plane",
-    // Transport probes keep an idle LISTEN socket observable without issuing
-    // SQL or adding transactions to the shared database/egress budget.
-    ...(options.keepAlive ? { keepAlive: true, keepAliveInitialDelayMillis: 30_000 } : {}),
+    // Transport probes keep an idle LISTEN socket, and the API pool's warm
+    // connection, observable without issuing SQL or adding transactions to
+    // the shared database/egress budget.
+    ...(options.keepAlive || interactive ? { keepAlive: true, keepAliveInitialDelayMillis: 30_000 } : {}),
   });
   // pg evicts failed idle clients itself, but an unhandled pool error is a
   // process-level crash. Never log the driver error: it may contain SQL/data.
