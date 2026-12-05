@@ -23,6 +23,13 @@ import {
   workspaceAgentsSnapshot,
 } from "../workspace-agent-registry";
 import { refreshAgents } from "../agents-cache";
+import {
+  accountPresentationOwner,
+  bindAccountPresentationOwner,
+  CLOUD_AGENT_REGISTRY_PRESENTATION_KEY,
+  isolateAccountPresentationStorageForTests,
+  writeAccountPresentation,
+} from "../../../platform/account-presentation-cache";
 import { agentFamily, modelCatalogInitialize, modelsForAgent } from "../model-catalog";
 const a =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -162,6 +169,56 @@ describe("workspace agent registry", () => {
     resolve({ type: "AGENT_AGENTS_LIST", agents: [{ id: "codex", installed: true }] });
     await pending;
     expect(workspaceAgentsSnapshot(a)).toBeNull();
+  });
+});
+
+describe("a cloud workspace's agents across a relaunch", () => {
+  const owner = accountPresentationOwner("https://api.example.test", "account-1");
+  beforeEach(() => { isolateAccountPresentationStorageForTests(); bindAccountPresentationOwner(owner); });
+  afterEach(() => { bindAccountPresentationOwner(null); });
+  const relaunch = () => clearCloudAgentRegistry();
+
+  // Regression (B11): a relaunch dropped the memory-only registry, and a workspace that was still waking could not
+  // be read, so the model picker said "No connected agents" until the worker answered.
+  it("paints the last confirmed registry before the worker answers, then still revalidates it", async () => {
+    mock.request.mockResolvedValue({ type: "AGENT_AGENTS_LIST", agents: workerAgents });
+    await warmCloudAgentRegistry(a);
+    relaunch();
+    expect(workspaceAgentsSnapshot(a)).toEqual(workerAgents);
+    // A chat bound from it stays provisional, so the worker's answer can still repair the binding.
+    expect(hasConfirmedWorkspaceAgents(a)).toBe(false);
+    expect(workspaceAgentsSnapshot(b)).toBeNull();
+    const fresh = workerAgents.map(agent => ({ ...agent, authenticated: true }));
+    mock.request.mockResolvedValue({ type: "AGENT_AGENTS_LIST", agents: fresh });
+    await expect(warmCloudAgentRegistry(a)).resolves.toEqual(fresh);
+    expect(mock.request).toHaveBeenCalledTimes(2);
+    expect(hasConfirmedWorkspaceAgents(a)).toBe(true);
+  });
+  it("never restores another account's registry or a reply that lands after the account changed", async () => {
+    mock.request.mockResolvedValue({ type: "AGENT_AGENTS_LIST", agents: workerAgents });
+    await warmCloudAgentRegistry(a);
+    bindAccountPresentationOwner(accountPresentationOwner("https://api.example.test", "account-2"));
+    relaunch();
+    expect(workspaceAgentsSnapshot(a)).toBeNull();
+    let resolve!: (value: unknown) => void;
+    mock.request.mockReturnValue(new Promise((done) => { resolve = done; }));
+    const pending = warmCloudAgentRegistry(b);
+    await vi.waitFor(() => expect(mock.request).toHaveBeenCalledTimes(2));
+    bindAccountPresentationOwner(accountPresentationOwner("https://api.example.test", "account-3"));
+    resolve({ type: "AGENT_AGENTS_LIST", agents: workerAgents });
+    await pending;
+    relaunch();
+    expect(workspaceAgentsSnapshot(b)).toBeNull();
+  });
+  it("drops malformed saved rows and agents that cannot run in the cloud", () => {
+    writeAccountPresentation(CLOUD_AGENT_REGISTRY_PRESENTATION_KEY, owner, {
+      [`${a}#v2`]: [workerAgents[0], { id: "opencode", name: "opencode", version: "1", description: "" }, { id: 7 }, null],
+      [`${b}#v2`]: "codex",
+      "cloud://not-a-workspace#v2": workerAgents,
+    }, 64 * 1024);
+    relaunch();
+    expect(workspaceAgentsSnapshot(a)).toEqual([workerAgents[0]]);
+    expect(workspaceAgentsSnapshot(b)).toBeNull();
   });
 });
 

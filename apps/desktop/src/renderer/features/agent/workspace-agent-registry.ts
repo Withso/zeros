@@ -11,6 +11,13 @@ import {
   type CloudWorkspaceTarget,
 } from "../../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import {
+  accountPresentationGeneration,
+  CLOUD_AGENT_REGISTRY_PRESENTATION_KEY,
+  getAccountPresentationOwner,
+  readAccountPresentation,
+  writeAccountPresentation,
+} from "../../platform/account-presentation-cache";
 import { useCachedRead } from "../../state/use-cached-read";
 import {
   cloudWorkspaceDocument,
@@ -23,12 +30,46 @@ import {
   useAgentsSnapshot,
 } from "./agents-cache";
 
-const cache = new KeyedAsyncCache<BridgeRegistryAgent[]>(32);
+const MAX_SAVED_WORKSPACES = 32;
+const MAX_SAVED_BYTES = 64 * 1024;
+
+function savedRegistries(owner: string): Record<string, unknown> {
+  const value = readAccountPresentation(CLOUD_AGENT_REGISTRY_PRESENTATION_KEY, owner, MAX_SAVED_BYTES);
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+const savedAgent = (agent: unknown): agent is BridgeRegistryAgent => {
+  const row = agent as Partial<BridgeRegistryAgent> | null;
+  return !!row && typeof row === "object" && typeof row.id === "string" && typeof row.name === "string" &&
+    typeof row.version === "string" && typeof row.description === "string" && agentProviderHas(row.id, "cloud");
+};
+
+/** Paint-only: the last registry this account's worker confirmed for the workspace, so the picker is not empty
+ * while the workspace wakes after a relaunch. It is never fresh, so the first ready read still asks the worker. */
+function restoreRegistry(key: string): { data: BridgeRegistryAgent[]; updatedAt: number } | undefined {
+  const owner = getAccountPresentationOwner();
+  if (!owner || !registryTarget(key)) return undefined;
+  const saved = savedRegistries(owner)[key];
+  return Array.isArray(saved) ? { data: saved.filter(savedAgent), updatedAt: 0 } : undefined;
+}
+
+function saveRegistry(key: string, agents: BridgeRegistryAgent[], owner: string): void {
+  const saved = savedRegistries(owner);
+  delete saved[key];
+  saved[key] = agents;
+  writeAccountPresentation(CLOUD_AGENT_REGISTRY_PRESENTATION_KEY, owner,
+    Object.fromEntries(Object.entries(saved).slice(-MAX_SAVED_WORKSPACES)), MAX_SAVED_BYTES);
+}
+
+const cache = new KeyedAsyncCache<BridgeRegistryAgent[]>({ maxEntries: 32, initialSnapshot: restoreRegistry });
 /** One entry per workspace: its worker reports which agents have credentials. */
 function registryKey(target: CloudWorkspaceTarget): string {
   return `${cloudWorkspaceKey(target)}#v2`;
 }
-const registryTarget = (key: string) => parseCloudWorkspaceKey(key.slice(0, key.indexOf("#")));
+function registryTarget(key: string) {
+  const separator = key.indexOf("#");
+  return separator < 0 ? null : parseCloudWorkspaceKey(key.slice(0, separator));
+}
 // Catalog reads or the dormant stream fallback cover resource revisions that
 // have no dedicated event. Only active hook subscribers initiate revalidation.
 subscribeCloudWorkspaceRefresh(organizations => {
@@ -77,10 +118,12 @@ export function workspaceAgentsSnapshot(
     ? (cache.getSnapshot(registryKey(target)).data ?? null)
     : getAgentsSnapshot();
 }
+/** A restored registry only paints; a chat bound from it stays provisional until the worker answers. */
 export function hasConfirmedWorkspaceAgents(folder?: string | null): boolean {
-  return parseCloudWorkspaceKey(folder)
-    ? workspaceAgentsSnapshot(folder) !== null
-    : hasConfirmedAgents();
+  const target = parseCloudWorkspaceKey(folder);
+  if (!target) return hasConfirmedAgents();
+  const snapshot = cache.getSnapshot(registryKey(target));
+  return snapshot.data !== undefined && snapshot.updatedAt > 0;
 }
 async function readCloudAgentRegistry(
   value: string,
@@ -89,12 +132,17 @@ async function readCloudAgentRegistry(
   if (!bridge) throw new Error("Workspace is disconnected");
   const target = registryTarget(value);
   if (!target) throw new Error("Cloud workspace identity is required");
+  const owner = getAccountPresentationOwner(), generation = accountPresentationGeneration();
   // The cwd routes this read to the workspace's own worker.
   const registryRequest = { type: "AGENT_LIST_AGENTS" as const, cwd: cloudWorkspaceKey(target) };
   const response = await bridge.request<AgentAgentsListMessage>(registryRequest, 30_000);
   if (response.type !== "AGENT_AGENTS_LIST" || !Array.isArray(response.agents))
     throw new Error("Cloud agent registry is unavailable");
-  return response.agents.filter(agent => agentProviderHas(agent?.id, "cloud"));
+  const agents = response.agents.filter(agent => agentProviderHas(agent?.id, "cloud"));
+  // A reply that lands after a sign-out or account switch belongs to the previous account.
+  if (owner && owner === getAccountPresentationOwner() && generation === accountPresentationGeneration())
+    saveRegistry(value, agents, owner);
+  return agents;
 }
 export function warmCloudAgentRegistry(
   folder: string,
