@@ -58,6 +58,11 @@ export const STATUS_TONE_CLS: Record<SidebarRowStatusTone, string> = {
   working: "zeros-working-shimmer",
   muted: "text-fg3",
 };
+/** Row metadata such as the time: fg3 meets AA only at rest, so a hovered,
+ * focused or open row lifts it to fg2 on the hover fill. */
+export const SIDEBAR_ROW_META_TEXT_CLS =
+  "text-fg3 group-hover/workspace:text-fg2 group-focus-within/workspace:text-fg2 group-data-[active=true]/workspace:text-fg2";
+
 /** The status dots take the same colours as the words they stand for. */
 export const STATUS_DOT_CLS: Record<Exclude<SidebarRowStatusTone, "muted" | "working">, string> = {
   attention: "bg-orange-text",
@@ -284,7 +289,7 @@ export function SidebarWorkspaceRowMeta({
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);
   const fits = width === 0 || prMarkWidth(groups, layout) <= available || layout === "single";
   return (
-    <span ref={ref} className="text-fg3 flex h-4 min-w-0 items-center gap-1.5 text-3xxs leading-4" data-sidebar-row-meta={workspace.id}>
+    <span ref={ref} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "flex h-4 min-w-0 items-center gap-1.5 text-3xxs leading-4")} data-sidebar-row-meta={workspace.id}>
       <span className="inline-flex size-3 shrink-0 items-center justify-center">
         <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />
       </span>

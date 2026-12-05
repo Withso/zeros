@@ -29,6 +29,7 @@ import {
   sidebarRowStatus,
   STATUS_DOT_CLS,
   STATUS_TONE_CLS,
+  SidebarWorkspaceRowMeta,
 } from "../sidebar-workspace-row-meta";
 
 const ws = (id: string, extra: Partial<Workspace> = {}): Workspace =>
@@ -265,6 +266,24 @@ describe("sidebar row status colours", () => {
     expect(STATUS_TONE_CLS.attention).toBe("text-orange-text");
     expect(STATUS_TONE_CLS.working).toContain("zeros-working-shimmer");
     expect(sidebarRowStatus({ archiving: false, setupFailed: false, cloudStatus: null, awaiting: null, working: false, unread: true })).toEqual({ label: "Done", tone: "done" });
+  });
+});
+
+// fg3 meets AA only at rest: on the sidebar's hover fill it is 4.49:1 (Dark)
+// and 4.29:1 (Light), so a hovered, focused or open row lifts its time to fg2.
+describe("sidebar row time", () => {
+  it("is fg3 at rest and fg2 on a hovered, focused or open row", () => {
+    const markup = renderToStaticMarkup(createElement(SidebarWorkspaceRowMeta, {
+      workspace: { id: "w" }, pulls: [], status: null, cloud: false, cloudStatus: null, updatedAt: Date.now() - 10 * 60_000,
+    }));
+    expect(markup).toContain('data-sidebar-row-time="true">10m<');
+    const meta = markup.match(/<span class="([^"]*)" data-sidebar-row-meta="w"/)?.[1].split(" ") ?? [];
+    expect(meta).toEqual(expect.arrayContaining([
+      "text-fg3",
+      "group-hover/workspace:text-fg2",
+      "group-focus-within/workspace:text-fg2",
+      "group-data-[active=true]/workspace:text-fg2",
+    ]));
   });
 });
 

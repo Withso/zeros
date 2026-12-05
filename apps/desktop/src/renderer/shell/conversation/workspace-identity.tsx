@@ -18,13 +18,14 @@ export function useWorkspaceDetailsOpen(pageActive: boolean) {
 /** The -6px margin hangs the control's 6px padding in the header's gutter. */
 const IDENTITY_CLS = "text-fg1 -ml-1.5 min-w-0 max-w-full gap-1.5";
 
-function IdentityContent({ name, title, placement }: { name: string; title?: string; placement: WorkspacePlacement }) {
+/** The title, which is the first chat's name, stays out of sight: the session
+ * crumbs beside the identity already show it. */
+function IdentityContent({ name, placement }: { name: string; placement: WorkspacePlacement }) {
   const Icon = placement === "cloud" ? Cloud : Laptop;
   return (
     <>
       <Icon className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" data-workspace-placement={placement} />
-      <span className={title ? "shrink-0" : "min-w-0 truncate"} data-workspace-name="">{name}</span>
-      {title && <span className="min-w-0 truncate" dir="auto">{title}</span>}
+      <span className="min-w-0 truncate" data-workspace-name="">{name}</span>
     </>
   );
 }
@@ -37,8 +38,8 @@ function describedTitle(name: string, title: string | undefined): string | undef
 
 /** Where the workspace lives, then its name (`w-310`): a laptop for every
  * Local workspace (branch, folder or unpublished), a cloud for cloud. One ghost
- * control inside a Popover that opens the workspace's details. The title
- * matches the sidebar. */
+ * control inside a Popover that opens the workspace's details. Its tooltip and
+ * accessible name carry the title, which matches the sidebar. */
 export function WorkspaceIdentityTrigger({ name, title, placement, open, warning }: {
   name: string;
   title?: string;
@@ -59,7 +60,7 @@ export function WorkspaceIdentityTrigger({ name, title, placement, open, warning
           aria-label={`${name}${described ? `, ${described}` : ""}, ${placement === "cloud" ? "Cloud" : "Local"} workspace${warning ? `, ${warning}` : ""}`}
           data-workspace-identity=""
         >
-          <IdentityContent name={name} title={described} placement={placement} />
+          <IdentityContent name={name} placement={placement} />
           {warning && <TriangleAlert className="size-3.5 shrink-0 text-yellow-text" aria-hidden="true" />}
         </Button>
       </PopoverTrigger>
@@ -77,7 +78,8 @@ export function WorkspaceIdentityLabel({ name, title, placement }: { name: strin
         className={`${IDENTITY_CLS} inline-flex items-center border border-transparent px-1.5 py-1 text-xs leading-4.5 font-medium`}
         data-workspace-identity=""
       >
-        <IdentityContent name={name} title={described} placement={placement} />
+        <IdentityContent name={name} placement={placement} />
+        {described && <span className="sr-only">, {described}</span>}
       </span>
     </Tooltip>
   );

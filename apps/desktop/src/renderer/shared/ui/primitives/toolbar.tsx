@@ -220,9 +220,10 @@ function ToolbarSeparator({ className, ...props }: React.HTMLAttributes<HTMLDivE
 
 /** Words inside a bar, such as an agent's name and what it is doing: 13/18
  * fg2 with a medium fg1 <strong>, and 14px fg3 icons. */
-function ToolbarText({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
-  return (
+const ToolbarText = React.forwardRef<HTMLSpanElement, React.HTMLAttributes<HTMLSpanElement>>(
+  ({ className, ...props }, ref) => (
     <span
+      ref={ref}
       className={cn(
         "text-fg2 inline-flex min-w-0 items-center gap-1.5 px-1.5 text-xs leading-4.5 whitespace-nowrap in-data-[toolbar-size=inline]:text-3xxs in-data-[toolbar-size=inline]:leading-4",
         "[&_strong]:text-fg1 [&_strong]:shrink-0 [&_strong]:font-medium",
@@ -231,7 +232,8 @@ function ToolbarText({ className, ...props }: React.HTMLAttributes<HTMLSpanEleme
       )}
       {...props}
     />
-  );
-}
+  ),
+);
+ToolbarText.displayName = "ToolbarText";
 
 export { Toolbar, ToolbarSeparator, ToolbarText };

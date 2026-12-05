@@ -265,6 +265,15 @@ if (typeof window !== "undefined") {
     } else if (typeof mql.addListener === "function") {
       mql.addListener(onSystemChange);
     }
+    // Chromium delivers no change event while the window is hidden or
+    // occluded, so an OS flip made then is missed; re-check on show and focus.
+    const onPageShown = () => {
+      if (stored.mode === "system" && systemPrefersDark() !== prefersDark) refresh();
+    };
+    window.addEventListener("focus", onPageShown);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", onPageShown);
+    }
   }
 
   // Cross-window sync — when another Zeros window writes prefs, mirror
