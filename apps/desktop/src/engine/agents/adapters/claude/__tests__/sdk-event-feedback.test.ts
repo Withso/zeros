@@ -631,7 +631,7 @@ describe("Claude tagged informational warnings", () => {
 
   it("waits for the call answered with Allow for this project before showing an unsaved rule", () => {
     const { translator, chunks } = translatorFor(ClaudeStreamTranslator);
-    translator.noteProjectRuleTool("toolu_rule");
+    (translator as ClaudeStreamTranslator).noteProjectRuleTool("toolu_rule");
     translator.feed(system("informational", { level: "warning", tag: "permission_rule_not_saved",
       content: "Claude couldn't save the rule to .claude/settings.local.json, so it applies to this session only." }));
     expect(chunks()).toEqual([]);
