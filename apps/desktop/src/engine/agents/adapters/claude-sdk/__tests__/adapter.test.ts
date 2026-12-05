@@ -27,6 +27,7 @@ import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
+import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
 
 const TMP_DATA = path.join(os.tmpdir(), `zeros-sdk-test-${process.pid}`);
 let prevDataDir: string | undefined;
@@ -8000,3 +8001,25 @@ describe("Claude lifecycle wake-up notices", () => {
     } finally { await adapter.dispose(); }
   });
 });
+
+describe("Claude SDK 0.3.325+ option shapes", () => {
+  it.each([
+    { name: "a Code chat", open: {}, mode: undefined },
+    { name: "a Design chat", open: { designSkill: true, systemInstruction: "Design rules" }, mode: undefined },
+    { name: "a Bypass chat with native questions", open: {}, mode: "bypass" },
+    { name: "a contained Code chat with added directories", open: { cwd: "/tmp/zeros-contained", territory: codeTerritory(), env: { ZEROS_ADDITIONAL_DIRS: '["/tmp/linked"]' } }, mode: "plan" },
+  ])("builds options and live settings the SDK accepts for $name", async ({ open, mode }) => {
+    const { queryFn, captured, control } = makeScriptedQuery([[initMsg("sdk-shapes")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp", ...open } as never);
+    if (mode) await adapter.setMode({ sessionId: session.sessionId, modeId: mode });
+    void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    expect(claudeSdkOptionProblems(captured[0] as Options)).toEqual([]);
+    await adapter.updateConfig({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "high", ZEROS_FAST_MODE: "1", ZEROS_ADDITIONAL_DIRS: '["/work/api"]' } });
+    expect(control.flagSettings.length).toBeGreaterThan(0);
+    for (const settings of control.flagSettings) expect(claudeFlagSettingsProblems(settings)).toEqual([]);
+    await adapter.dispose();
+  });
+});
+
