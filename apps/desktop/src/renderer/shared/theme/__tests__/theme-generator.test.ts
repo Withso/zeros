@@ -45,6 +45,7 @@ const SWEEP: ThemeColorInput[] = [];
 for (let hue = 0; hue < 360; hue += 30) {
   for (const intensity of [0, 25, 50, 75, 100]) {
     for (const contrast of [0, 0.5, 1]) {
+      // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
       for (const accent of ["auto", "#e5484d", "#30a46c", "#ffb224"] as const) {
         SWEEP.push({ base: { hue, intensity }, accent: accent as ThemeColorInput["accent"], contrast });
       }
@@ -74,6 +75,7 @@ describe("colour maths", () => {
   });
 
   it("round-trips sRGB through OKLCH and HSL", () => {
+    // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     for (const hex of ["#141414", "#ffffff", "#61a6fa", "#e853ff", "#2f6feb", "#c11f1f"]) {
       const rgb = hexToRgb(hex)!;
       expect(quantize(oklchToRgb(rgbToOklch(rgb)))).toEqual(quantize(rgb));
@@ -117,7 +119,9 @@ describe("theme generator", () => {
   });
 
   it("uses a chosen accent exactly", () => {
+    // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     const { vars } = generateTheme({ base: { hue: 0, intensity: 0 }, accent: "#30a46c", contrast: 0.5 }, "dark");
+    // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     expect(resolveRgb(themed("dark", vars), "accent")).toEqual(quantize(hexToRgb("#30a46c")!));
   });
 
@@ -175,6 +179,7 @@ describe("theme generator", () => {
   });
 
   it("emits literals the token tools can read", () => {
+    // check:ui ignore-next -- test inputs: chosen accents and sample colours, not UI colour.
     const { vars } = generateTheme({ base: { hue: 40, intensity: 80 }, accent: "#ffb224", contrast: 1 }, "light");
     expect(Object.keys(vars).length).toBeGreaterThan(10);
     for (const value of Object.values(vars)) expect(value).toMatch(/^hsl\([\d.]+ [\d.]+% [\d.]+%( \/ [\d.]+)?\)$/);

@@ -23,6 +23,25 @@ import { resolveTokenValue } from "./resolve-tokens";
 
 export interface ApplyThemeContext {
   systemPrefersDark: boolean;
+  /** Generated token values (`--name` → CSS colour) painted over the shipped
+   *  palette for the current variant. */
+  overrides?: Record<string, string>;
+}
+
+/** Overrides are inline custom properties on <html>: they beat both the
+ *  :root and [data-theme="light"] blocks, and the Design scenes already
+ *  repaint on the element's style mutations. */
+let appliedOverrides: string[] = [];
+let appliedOverridesKey = "{}";
+function applyOverrides(root: HTMLElement, overrides: Record<string, string>): void {
+  for (const name of appliedOverrides) {
+    if (!(name in overrides)) root.style.removeProperty(name);
+  }
+  for (const [name, value] of Object.entries(overrides)) {
+    if (root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+  }
+  appliedOverrides = Object.keys(overrides);
+  appliedOverridesKey = JSON.stringify(overrides);
 }
 
 /** When the concrete theme changes we suppress transitions for one frame so
@@ -37,7 +56,10 @@ export function applyTheme(
   const themeId = resolveThemeId(prefs.mode, ctx.systemPrefersDark);
   const variant = themeVariantForId(themeId);
 
-  const themeChanged = lastThemeId !== null && lastThemeId !== themeId;
+  const overrides = ctx.overrides ?? {};
+  const themeChanged =
+    (lastThemeId !== null && lastThemeId !== themeId) ||
+    JSON.stringify(overrides) !== appliedOverridesKey;
   if (themeChanged) {
     root.classList.add("zeros-no-transitions");
   }
@@ -45,6 +67,7 @@ export function applyTheme(
   root.setAttribute("data-theme", variant);
   // styles/semantic-tokens.css sizes the chat's column from this.
   root.setAttribute("data-chat-width", prefs.chatWidth);
+  applyOverrides(root, overrides);
 
   if (themeChanged && typeof window !== "undefined") {
     window.requestAnimationFrame(() => {

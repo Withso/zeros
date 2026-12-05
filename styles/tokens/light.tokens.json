@@ -93,6 +93,21 @@
         }
       }
     },
+    "design-canvas-bg": {
+      "$type": "color",
+      "$value": {
+        "colorSpace": "hsl",
+        "components": [36.0, 20.0, 95.098]
+      },
+      "$description": "Design canvas backdrop when a workspace has no authored canvas colour; user content, so a theme tint never reaches it",
+      "$extensions": {
+        "org.zeros": {
+          "cssName": "--design-canvas-bg",
+          "role": "content",
+          "section": "light-bg1"
+        }
+      }
+    },
     "bg2-hover": {
       "$type": "color",
       "$value": {

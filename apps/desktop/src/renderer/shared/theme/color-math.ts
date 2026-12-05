@@ -121,6 +121,7 @@ const round = (value: number, places: number) => {
 export function hslCss(rgb: Rgb, alpha?: number): string {
   const [h, s, l] = rgbToHsl(rgb);
   const body = `${round(h, 3)} ${round(s, 3)}% ${round(l, 3)}%`;
+  // check:ui ignore-next -- the generator's output format: token values written onto <html>, the same literal form styles/zeros-tokens.css uses.
   return alpha === undefined ? `hsl(${body})` : `hsl(${body} / ${round(alpha, 4)})`;
 }
 

@@ -1,6 +1,13 @@
 {
   "description": "Design-system debt ledger for renderer class markup (scripts/design-system/ui-policy.mjs, run by `pnpm check:ui`). `debt` records findings that existed when each rule was introduced; counts may only shrink — new findings fail, and paid debt must be pruned with `pnpm check:ui --prune-debt`. `exceptions` are reviewed, intentional deviations with a reason. Never edit counts upward by hand.",
-  "exceptions": [],
+  "exceptions": [
+    {
+      "rule": "ignore-directive",
+      "file": "apps/desktop/src/renderer/shared/theme/color-math.ts",
+      "key": "check:ui ignore",
+      "reason": "The theme generator's output: concrete token values it writes onto <html>, in the same hsl() literal form styles/zeros-tokens.css uses. A generator cannot reference a token for the value it is producing."
+    }
+  ],
   "debt": {
     "arbitrary-value": {
       "apps/desktop/src/renderer/features/agent/composer-attachments.tsx": {

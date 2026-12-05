@@ -73,7 +73,7 @@ import { repoPageViewForSection } from "../../../features/repositories/repo-page
 import { requestCloudEnvironmentSettings } from "../../../features/settings/environment-selection";
 import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument } from "../../../state/cloud-workspace-catalog";
-import { useThemeId } from "../../../shared/theme/use-theme-variant";
+import { useAppThemeRevision } from "../../../shared/theme/use-theme-variant";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { createTerminalResizeScheduler } from "../../terminal/terminal-resize-scheduler";
 import { isUsableTerminalDimensions } from "../../terminal/terminal-dimensions";
@@ -461,7 +461,7 @@ function WorkspaceSetup({
   // frame LATER — a visible flash of the old background against the flipped app
   // (the "switches very lately" report). Running pre-paint (the token values are
   // already live) lands it in the same frame; refresh() repaints the grid now.
-  const themeId = useThemeId();
+  const themeRevision = useAppThemeRevision();
   useLayoutEffect(() => {
     const term = xtermRef.current;
     if (!term) return;
@@ -474,7 +474,7 @@ function WorkspaceSetup({
     } catch {
       /* not laid out yet — the mount effect paints the initial theme */
     }
-  }, [themeId]);
+  }, [themeRevision]);
 
   const run = useCallback(async () => {
     if (busyRef.current) return;

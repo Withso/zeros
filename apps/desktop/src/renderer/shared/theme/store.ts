@@ -3,6 +3,7 @@ import {
   writePreferenceCache,
   subscribePreferenceCache,
 } from "../../platform/personal-preferences";
+import type { ThemeColorInput, ThemeProblem } from "./theme-generator";
 // ──────────────────────────────────────────────────────────
 // Appearance store — useSyncExternalStore + localStorage
 // ──────────────────────────────────────────────────────────
@@ -150,6 +151,18 @@ let variant: ThemeVariant = themeVariantForId(themeId);
 let prefs: AppearancePrefs = derivePrefs(stored, variant);
 const subscribers = new Set<() => void>();
 
+/** A generated colour theme (theme-generator.ts) applied on top of the
+ *  shipped palette. Session-only and off by default: nothing sets it until the
+ *  Appearance page and the agent theme tool exist, except the dev hook below. */
+let colorTheme: ThemeColorInput | null = null;
+let generator: typeof import("./theme-generator") | null = null;
+let overrides: Record<string, string> = {};
+let problems: ThemeProblem[] = [];
+/** Bumped whenever painted token values may have changed (theme, mode or a
+ *  generated theme), so JS readers of token values (xterm, canvas) re-read. */
+let appThemeRevision = 0;
+let paintedKey = "";
+
 function derivePrefs(
   s: StoredAppearancePrefs,
   v: ThemeVariant,
@@ -183,8 +196,36 @@ function refresh(): void {
   themeId = resolveThemeId(stored.mode, prefersDark);
   variant = themeVariantForId(themeId);
   prefs = derivePrefs(stored, variant);
-  applyTheme(prefs, { systemPrefersDark: prefersDark });
+  paint();
   emit();
+}
+
+function paint(): void {
+  const generated = colorTheme && generator ? generator.generateTheme(colorTheme, variant) : null;
+  overrides = generated?.vars ?? {};
+  problems = generated?.problems ?? [];
+  applyTheme(prefs, { systemPrefersDark: prefersDark, overrides });
+  const key = `${themeId}|${JSON.stringify(overrides)}`;
+  if (key !== paintedKey) {
+    paintedKey = key;
+    appThemeRevision += 1;
+  }
+}
+
+/** Changes on every repaint that can change token values; key JS token
+ *  reads (resolveTokenValue) on this, never on the mode alone. */
+export function getAppThemeRevision(): number {
+  return appThemeRevision;
+}
+
+/** Apply a generated colour theme for this session, or null for the shipped
+ *  palette. Resolves once the generator has loaded and the theme is painted;
+ *  returns the contrast problems the generator could not solve. */
+export async function setColorTheme(input: ThemeColorInput | null): Promise<ThemeProblem[]> {
+  if (input && !generator) generator = await import("./theme-generator");
+  colorTheme = input;
+  refresh();
+  return problems;
 }
 
 export function getPrefs(): AppearancePrefs {
@@ -235,7 +276,7 @@ export function subscribe(listener: () => void): () => void {
 // Apply on module load — runs before React mounts so first paint has
 // the user's last-saved prefs (no flash of default theme).
 if (typeof document !== "undefined") {
-  applyTheme(prefs, { systemPrefersDark: prefersDark });
+  paint();
 }
 
 // Console-accessible API for ad-hoc theme testing without shipping a
@@ -245,6 +286,7 @@ if (typeof window !== "undefined") {
     getPrefs,
     setPrefs,
     subscribe,
+    setColorTheme,
   };
 }
 
