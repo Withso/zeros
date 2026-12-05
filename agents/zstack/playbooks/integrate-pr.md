@@ -42,10 +42,12 @@ session itself.
    `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`. Confirm
    a push with `git ls-remote`, not with a pipeline's exit status.
 7. **Merge** with `pnpm agent:merge <n>`, which arms auto-merge; several PRs
-   may be armed at once. GitHub refuses to arm auto-merge on a PR whose
-   checks have all passed (`viewerCanEnableAutoMerge` is false), and the
-   wrapper reports only a generic refusal; use `--immediate` then. `main` has no merge queue, so PRs that pass alone can
-   break `main` together: watch the "main is red at <sha>" issue after your
+   may be armed at once. Run it plain first: on an all-green PR GitHub may
+   merge at once, or refuse to arm (`viewerCanEnableAutoMerge` is false)
+   with only a generic refusal from the wrapper; use `--immediate` then.
+   `--immediate` itself refuses while any other open PR is auto-armed.
+   `main` has no merge queue, so PRs that pass alone can break `main`
+   together: watch the "main is red at <sha>" issue after your
    merge and fix forward if it names your change.
    Apply `ci:*` labels when you open the PR (`gh pr create --label`) or before
    the final push. Label events start no CI run; a label added after CI started
