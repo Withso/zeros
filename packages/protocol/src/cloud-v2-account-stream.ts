@@ -16,6 +16,8 @@ export const ACCOUNT_STREAM_DELTA_FEATURE = "delta-v1";
 export const ACCOUNT_STREAM_WATCHES_PER_CONNECTION = 2;
 /** live-v1: each chat's turn state, offered in `ready.features`. Keep the highest `revision` applied per chat. */
 export const ACCOUNT_STREAM_LIVE_FEATURE = "live-v1";
+/** renew-v1: an `expiring` frame asks for a fresh access token before `closesAt`; send `renew` only after it is advertised. */
+export const ACCOUNT_STREAM_RENEW_FEATURE = "renew-v1";
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
@@ -30,6 +32,8 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   /** `revision`: the history revision the client stores. Watching a watched chat updates it. */
   z.object({ type: z.literal("watch"), id: requestId, workspaceId: uuid, chatId, revision }).strict(),
   z.object({ type: z.literal("unwatch"), id: requestId, workspaceId: uuid, chatId }).strict(),
+  /** renew-v1: the same account's fresh access token for this socket's session. Never logged. */
+  z.object({ type: z.literal("renew"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
@@ -87,9 +91,14 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("delta"), workspaceId: uuid, chatId, organizationId: uuid, delta: DeltaSchema }),
   /** live-v1: a chat's turn state changed; drop it where the chat's stored live revision is not lower. */
   z.object({ type: z.literal("live"), workspaceId: uuid, chatId, ...LiveSchema.shape }),
+  /** renew-v1: the socket closes (4002) at `closesAt`, epoch ms, unless a `renew` is accepted first. */
+  z.object({ type: z.literal("expiring"), closesAt: revision }),
+  /** renew-v1: the `renew` was accepted; the socket now closes at `closesAt` unless renewed again. */
+  z.object({ type: z.literal("renewed"), id: requestId, closesAt: revision }),
 ]);
 export type AccountStreamServerFrame = z.infer<typeof AccountStreamServerFrameSchema>;
-const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta", "live"]);
+const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta", "live",
+  "expiring", "renewed"]);
 
 /** `ignored`: a frame type this client does not know. `invalid`: a known type that does not parse, or not JSON. */
 export function parseAccountStreamServerFrame(text: string):
