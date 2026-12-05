@@ -79,7 +79,7 @@ export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string;
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
-const VERSIONS = { codex: "0.173.0", claude: "0.3.311", cursor: "1.2.0" };
+const VERSIONS = { codex: "0.174.0", claude: "0.3.311", cursor: "1.2.0" };
 const NAMES = { codex: "Codex", claude: "Claude", cursor: "Cursor" };
 const MODEL_ENV = { codex: "OPENAI_MODEL", claude: "ANTHROPIC_MODEL", cursor: "CURSOR_MODEL" };
 const initialized = (agentId: CloudV2Agent): InitializeResponse => ({
