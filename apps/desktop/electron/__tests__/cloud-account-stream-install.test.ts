@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { accountStreamFollowCommand, accountStreamOffer, accountStreamSessionChanged, accountStreamStateCommand, installAccountStream } from "../cloud-account-stream/install";
+import { accountStreamFollowCommand, accountStreamOffer, accountStreamSessionChanged, accountStreamStateCommand, accountStreamLiveCommand, installAccountStream } from "../cloud-account-stream/install";
 import type { AccountStreamSocket } from "../cloud-account-stream/client";
 
 const ORG = "99999999-9999-4999-8999-999999999999", W1 = "11111111-1111-4111-8111-111111111111", W2 = "22222222-2222-4222-8222-222222222222";
@@ -36,6 +36,25 @@ describe("account stream install: what a stream event can do in main", () => {
     expect(new Set(emit.mock.calls.map(call => call[0]))).toEqual(new Set(["cloud-account-stream"]));
   });
 
+  it("live-v1: emits each changed snapshot of non-idle chats and answers a late renderer with the latest", async () => {
+    const emit = vi.fn(), sockets: Socket[] = [];
+    installAccountStream({ emit, token: async () => "token", stored: () => null, dial: () => { const socket = new Socket(); sockets.push(socket); return socket; } });
+    accountStreamFollowCommand({ workspaces: [{ organizationId: ORG, workspaceId: W1 }] }, main);
+    accountStreamOffer("wss://realtime.example.test/v2/cloud/account-stream");
+    await flush();
+    const socket = sockets[0]!;
+    socket.readyState = 1; socket.emit("open");
+    socket.emit("message", JSON.stringify({ type: "ready", state: "live", limits: {}, features: ["live-v1"] }));
+    expect(socket.sent[0]).toMatchObject({ type: "subscribe", workspaces: [W1], live: true });
+    socket.emit("message", JSON.stringify({ type: "subscribed", id: socket.sent[0].id, workspaces: [{ workspaceId: W1, history: true, receipts: true,
+      chats: [{ chatId: "a", revision: 1, queueRevision: 1, live: { revision: 2, state: "working", turn: { startedAt: 10 } } }] }], refused: [], more: false }));
+    expect(accountStreamLiveCommand()).toEqual({ [W1]: { a: { state: "working", revision: 2, startedAt: 10 } } });
+    socket.emit("message", JSON.stringify({ type: "live", workspaceId: W1, chatId: "a", revision: 3, state: "idle" }));
+    expect(accountStreamLiveCommand()).toEqual({});
+    expect(emit.mock.calls.filter(call => call[0] === "cloud-account-live").map(call => call[1])).toEqual([
+      { [W1]: { a: { state: "working", revision: 2, startedAt: 10 } } }, {}]);
+  });
+
   it("refuses a malformed follow set", () => {
     expect(accountStreamFollowCommand({ workspaces: [{ organizationId: ORG, workspaceId: "nope" }] }, main)).toBe(false);
     expect(accountStreamFollowCommand({ workspaces: [], extra: true }, main)).toBe(false);
@@ -51,6 +70,7 @@ describe("account stream install: what a stream event can do in main", () => {
     await flush();
     const socket = sockets[0]!;
     socket.readyState = 1; socket.emit("open");
+    socket.emit("message", JSON.stringify({ type: "ready", state: "live", limits: {} }));
     expect(socket.sent.flatMap(frame => frame.workspaces).sort()).toEqual([W1, W2].sort());
     // Each window repeats its own set: nothing is resubscribed back and forth.
     for (let round = 0; round < 3; round++) {

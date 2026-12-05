@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { WebSocket } from "ws";
 import { ACCOUNT_STREAM_PROTOCOL } from "@zeros/protocol/cloud-v2-account-stream";
-import { ACCOUNT_STREAM_IDLE, ACCOUNT_STREAM_NOTICE_EVENT, ACCOUNT_STREAM_STATE_EVENT, AccountStreamFollowSchema, type AccountStreamFollow,
-  type AccountStreamState } from "../../shared/cloud-account-stream";
+import { ACCOUNT_STREAM_IDLE, ACCOUNT_STREAM_LIVE_EVENT, ACCOUNT_STREAM_LIVE_IDLE, ACCOUNT_STREAM_NOTICE_EVENT, ACCOUNT_STREAM_STATE_EVENT,
+  AccountStreamFollowSchema, type AccountStreamFollow, type AccountStreamLiveSnapshot, type AccountStreamState } from "../../shared/cloud-account-stream";
 import { AccountStreamClient, type AccountStreamClientDeps, type AccountStreamSocket, type AccountStreamTarget } from "./client";
 
 /** The same dial as workspace sync: bearer header, the stream's subprotocol, no redirects, a bounded handshake. A
@@ -21,15 +21,17 @@ export function dialAccountStream(url: string, token: string): AccountStreamSock
 type Install = Pick<AccountStreamClientDeps, "token" | "stored"> & { emit(name: string, payload: unknown): void; dial?: AccountStreamClientDeps["dial"] };
 let client: AccountStreamClient | null = null;
 let current: AccountStreamState = ACCOUNT_STREAM_IDLE;
+let currentLive: AccountStreamLiveSnapshot = ACCOUNT_STREAM_LIVE_IDLE;
 
 /** One client per app instance. The account events monitor starts and stops it; the renderer sets what it follows. */
 export function installAccountStream(deps: Install): AccountStreamClient {
   client?.close();
-  current = ACCOUNT_STREAM_IDLE; followSets.clear();
+  current = ACCOUNT_STREAM_IDLE; currentLive = ACCOUNT_STREAM_LIVE_IDLE; followSets.clear();
   client = new AccountStreamClient({
     dial: deps.dial ?? dialAccountStream, token: deps.token, stored: deps.stored,
     state: state => { current = state; deps.emit(ACCOUNT_STREAM_STATE_EVENT, state); },
     notice: notice => deps.emit(ACCOUNT_STREAM_NOTICE_EVENT, notice),
+    live: snapshot => { currentLive = snapshot; deps.emit(ACCOUNT_STREAM_LIVE_EVENT, snapshot); },
     log: line => console.info(line),
   });
   return client;
@@ -74,3 +76,5 @@ export function accountStreamBehindCommand(args: unknown): boolean {
 }
 /** `cloud_account_stream_state`: the current proof, for a renderer that subscribes late. */
 export function accountStreamStateCommand(): AccountStreamState { return current; }
+/** `cloud_account_stream_live`: every followed chat that is not idle, for a renderer that subscribes late. */
+export function accountStreamLiveCommand(): AccountStreamLiveSnapshot { return currentLive; }
