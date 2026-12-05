@@ -154,15 +154,15 @@ export async function runContextGaugeSmoke({ page, harnessBase }) {
   await trigger.press("Enter");
   await expect(panel).toBeVisible();
 
+  // A model Zeros has no window for: used tokens, no percentage, and the
+  // agent's own Compact now.
   await page.evaluate(() =>
-    window.setContextFixture({
-      usage: null,
-      unavailableReason: "Context usage is not available for this agent.",
-    }),
+    window.setContextFixture({ usage: { size: 0, used: 42_000 } }),
   );
-  await expect(panel).toHaveText(
-    "Context usage is not available for this agent.",
-  );
+  await expect(panel).toContainText("Context42.0k used");
+  await expect(panel.getByRole("button", { name: "Compact now" })).toHaveCount(1);
+  await page.evaluate(() => window.setContextFixture({ usage: null }));
+  await expect(panel).toHaveText("Send a message to see context usage.");
   await expect(panel.getByRole("button", { name: "Compact now" })).toHaveCount(
     0,
   );
