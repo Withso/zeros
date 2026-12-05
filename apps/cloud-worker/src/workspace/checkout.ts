@@ -5,6 +5,7 @@ import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/a
 import { WorkspaceError, type WorkerConfig } from "./scope";
 import { measureStartup, recordStartupTiming, type StartupTimingObserver } from "../startup-timings";
 import { operationEnvironment } from "../sharing/operation-environment";
+import { CloudV2CheckoutFailureSchema, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
 
 export interface CheckoutRefresh {
   readonly mayFastForward: boolean;
@@ -15,40 +16,73 @@ export interface CheckoutRefresh {
   /** Stop must join Git and its children before the VM disk is checkpointed. */
   dispose(): Promise<void>;
 }
-export type CheckoutResult = { createdBranch: boolean; unborn?: boolean; refresh?: CheckoutRefresh };
+/** keptBranch: HEAD stayed on another branch holding work (an agent's switch); the worker reports the real branch. */
+export type CheckoutResult = { createdBranch: boolean; keptBranch?: true; unborn?: boolean; refresh?: CheckoutRefresh };
 type Git = (args: string[], signal?: AbortSignal) => Promise<string>;
 
-/** No shell or stderr in errors. Background Git owns a process group so a
- * cancelled fetch cannot leave a remote helper writing the checkout at Stop. */
+/** Closed values only: the step is the Git subcommand, the reason a class read from Git's stderr, never its text. */
+export type CheckoutFailure = CloudV2CheckoutFailure;
+type CheckoutStep = CheckoutFailure["step"];
+type CheckoutReason = CheckoutFailure["reason"];
+const GIT_STEPS: readonly string[] = CloudV2CheckoutFailureSchema.shape.step.options.filter(step => step !== "other" && step !== "prepare");
+
+const REASONS: ReadonlyArray<readonly [CheckoutReason, RegExp]> = [
+  ["local_changes", /local changes to the following files would be overwritten|commit your changes or stash them/i],
+  ["untracked_files", /untracked working tree files would be (?:overwritten|removed)/i],
+  ["unmerged_index", /resolve your current index first|you have unmerged paths|needs merge/i],
+  ["index_locked", /\.lock'?: File exists|index\.lock/i],
+  ["already_exists", /already exists/i],
+  ["auth_failed", /authentication failed|could not read (?:username|password)|terminal prompts disabled|permission denied|returned error: 40[13]/i],
+  ["remote_unreachable", /could not resolve host|unable to access|failed to connect|connection (?:refused|timed out|reset)|does not appear to be a git repository|repository .{0,200} not found/i],
+  ["missing_ref", /invalid reference|not a commit|unknown revision|couldn't find remote ref|did not match any|not a valid object name|needed a single revision|invalid upstream/i],
+];
+const classify = (stderr: string): CheckoutReason => REASONS.find(([, pattern]) => pattern.test(stderr))?.[0] ?? "unknown";
+const gitStep = (args: string[]): CheckoutStep => GIT_STEPS.includes(args[0] ?? "") ? args[0] as CheckoutStep : "other";
+
+/** The closed cause a failed checkout step carries, or `prepare`/`invalid_state` for the worker's own refusals. */
+export function checkoutFailureOf(error: unknown): CheckoutFailure {
+  const value = (error as { checkoutFailure?: CheckoutFailure } | undefined)?.checkoutFailure;
+  return value ?? { step: "prepare", reason: "invalid_state" };
+}
+const checkoutError = (code: string, message: string, error: unknown) =>
+  Object.assign(new WorkspaceError(code, message), { checkoutFailure: checkoutFailureOf(error) });
+
+/** No shell or stderr in errors: stderr is read, bounded, only to name a closed reason. Background Git owns a
+ * process group so a cancelled fetch cannot leave a remote helper writing the checkout at Stop. */
 export function checkoutGit(cwd: string, environment: NodeJS.ProcessEnv, timeoutMs = 120_000, options: { credentials?: false } = {}): Git {
   // Activated: the bootstrap lease's person and context (team sharing); none otherwise.
   const operation = operationEnvironment.getStore();
   const env = operation ? workerChildEnvironment(undefined, mergeGitEnvironment(environment, operation.git), {}, operation.zeros) : workerChildEnvironment(undefined, environment);
   if (options.credentials === false) withoutCredentials(env);
   return (args, signal) => new Promise((resolve, reject) => {
-    const failure = (code = -1) => Object.assign(new Error("Git command failed."), { code });
-    if (signal?.aborted) { reject(failure()); return; }
-    const child = spawn("git", args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "ignore"] });
-    let failed = false, bytes = 0, escalation: ReturnType<typeof setTimeout> | undefined;
+    const step = gitStep(args);
+    const failure = (code: number, reason: CheckoutReason) =>
+      Object.assign(new Error("Git command failed."), { code, checkoutFailure: { step, reason } satisfies CheckoutFailure });
+    if (signal?.aborted) { reject(failure(-1, "cancelled")); return; }
+    const child = spawn("git", args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let failed: CheckoutReason | undefined, bytes = 0, stderr = "", escalation: ReturnType<typeof setTimeout> | undefined;
     const chunks: Buffer[] = [];
     const kill = (value: NodeJS.Signals) => { if (child.pid) { try { process.kill(-child.pid, value); } catch { /* Already exited. */ } } };
-    const cancel = () => {
-      failed = true; kill("SIGTERM");
+    const cancel = (reason: CheckoutReason) => {
+      failed ??= reason; kill("SIGTERM");
       escalation ??= setTimeout(() => kill("SIGKILL"), 2000); escalation.unref();
     };
-    const timeout = setTimeout(cancel, timeoutMs); timeout.unref();
-    signal?.addEventListener("abort", cancel, { once: true });
-    if (signal?.aborted) cancel();
+    const timeout = setTimeout(() => cancel("timeout"), timeoutMs); timeout.unref();
+    const aborted = () => cancel("cancelled");
+    signal?.addEventListener("abort", aborted, { once: true });
+    if (signal?.aborted) aborted();
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > 1024 * 1024) cancel();
+      if (bytes > 1024 * 1024) cancel("output_limit");
       else chunks.push(chunk);
     });
-    child.once("error", () => { failed = true; });
+    // Drained to the end so Git never blocks on a full pipe; only the first 8 KiB is classified.
+    child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8192) stderr += chunk.toString("utf8", 0, 8192 - stderr.length); });
+    child.once("error", () => { failed ??= "spawn_failed"; });
     child.once("close", code => {
       if (failed) kill("SIGKILL");
-      clearTimeout(timeout); clearTimeout(escalation); signal?.removeEventListener("abort", cancel);
-      if (failed || code !== 0) reject(failure(code ?? -1));
+      clearTimeout(timeout); clearTimeout(escalation); signal?.removeEventListener("abort", aborted);
+      if (failed || code !== 0) reject(failure(code ?? -1, failed ?? classify(stderr)));
       else resolve(Buffer.concat(chunks).toString("utf8"));
     });
   });
@@ -164,14 +198,15 @@ export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"],
   try {
     await checkoutGit(parent, gitEnvironment, CLONE_TIMEOUT_MS)(
       ["clone", "--quiet", "--no-recurse-submodules", "--template=", "--origin", "origin", "--", origin, workspace.checkoutPath]);
-  } catch { throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This repository could not be cloned. Check that its GitHub connection can read it."); }
+  } catch (error) { throw checkoutError("WORKSPACE_UNAVAILABLE", "This repository could not be cloned. Check that its GitHub connection can read it.", error); }
   return true;
 }
 
-/** `owned`: this workspace's worker has run on this disk before (its saved state is here). Absent, a checkout is
- * treated as the workspace's own: only a first boot may move an existing continued branch. */
+/** `owned`: this disk may hold saved worker state (absent: treated as owned); only a first boot may move an existing
+ * continued branch. `resumed`: that state names this workspace, the only case where HEAD's branch is kept over a
+ * missing stored branch, and `false` never keeps it. */
 export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv = {}, timing?: StartupTimingObserver,
-  options: { owned?: boolean } = {}): Promise<CheckoutResult> {
+  options: { owned?: boolean; resumed?: boolean } = {}): Promise<CheckoutResult> {
   const run = checkoutGit(workspace.checkoutPath, gitEnvironment), { branch, baseBranch, baseCommit, sourceExisting } = workspace;
   // Every Git command below runs in the checkout; without it each fails, which read as an invalid branch name.
   if (!await stat(workspace.checkoutPath).then(found => found.isDirectory(), () => false))
@@ -215,6 +250,9 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
         return { createdBranch: true, unborn: true };
       }
     }
+    if (current.startsWith("refs/heads/") && current !== branchRef && !unborn && options.owned !== false && options.resumed !== false && (exists || options.resumed === true)
+      && await holdsWork(run, exists ? branchRef : `refs/remotes/origin/${sourceExisting ? branch : baseBranch}`))
+      return { createdBranch: false, keptBranch: true, refresh: new BackgroundRefresh(false, run, branch, sourceExisting ? branch : baseBranch, undefined, timing) };
     let pinned = false, startCommit: string | undefined;
     if (sourceExisting) return await continueSource(run, { branch, branchRef, baseCommit, exists, current, owned: options.owned !== false }, timing);
     if (!exists) {
@@ -239,7 +277,15 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       ? run(["switch", "--no-track", "-c", branch, startCommit!])
       : current === branchRef ? Promise.resolve("") : run(["switch", "--", branch]), timing);
     return { createdBranch: !exists, refresh: new BackgroundRefresh(!exists && !pinned, run, branch, baseBranch, startCommit, timing) };
-  } catch { throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Could not prepare the workspace branch. Existing work has been retained."); }
+  } catch (error) { throw checkoutError("WORKSPACE_UNAVAILABLE", "Could not prepare the workspace branch. Existing work has been retained.", error); }
+}
+
+/** HEAD carries work a switch would hide or refuse over: changed tracked files, or commits `against` lacks. Only a
+ * disk holding this workspace's own state reaches here; a build's or another workspace's checkout is still moved, so
+ * an install step's edit never keeps a new workspace on the default branch. */
+async function holdsWork(run: Git, against: string): Promise<boolean> {
+  if ((await run(["status", "--porcelain", "--untracked-files=no"])).trim()) return true;
+  return !await run(["merge-base", "--is-ancestor", "HEAD", against]).then(() => true, () => false);
 }
 
 /** An existing GitHub branch (a picked branch or pull request head), continued under its own name and following

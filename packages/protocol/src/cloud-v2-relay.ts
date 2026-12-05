@@ -126,6 +126,16 @@ export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;
 /** boot-timings-v1: the worker reports when it listens, sends and gets its hello acknowledged, and first accepts an
  * inbound relay, so one wake reads on one timing line. Opt-in by config.bootTimings for workers that advertise it. */
 export const BOOT_TIMINGS_FEATURE = "boot-timings-v1";
+/** checkout-failure-cause-v1: a failed checkout names its Git step and a closed reason (never Git's output) on the
+ * checkout-failed route, sent only with config.checkoutFailureCause. */
+export const CHECKOUT_FAILURE_CAUSE_FEATURE = "checkout-failure-cause-v1";
+export const CloudV2CheckoutFailureSchema = z.object({
+  step: z.enum(["clone", "fetch", "switch", "merge", "show-ref", "symbolic-ref", "rev-parse", "for-each-ref", "update-ref",
+    "check-ref-format", "ls-remote", "cat-file", "status", "config", "merge-base", "other", "prepare"]),
+  reason: z.enum(["local_changes", "untracked_files", "unmerged_index", "index_locked", "missing_ref", "already_exists",
+    "auth_failed", "remote_unreachable", "timeout", "cancelled", "output_limit", "spawn_failed", "invalid_state", "unknown"]),
+}).strict();
+export type CloudV2CheckoutFailure = z.infer<typeof CloudV2CheckoutFailureSchema>;
 export const CLOUD_V2_MAX_DIGEST_CHATS = 4096;
 export const CloudV2HistoryDigestSchema = z.string().regex(/^[0-9a-f]{64}$/);
 /** history-digest-deletions-v1: the reply also names the control plane's soft-deleted chats (kept until the workspace
@@ -304,6 +314,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     turnEvents: z.literal(1).optional(),
     /** boot-timings-v1: the control plane accepts CloudV2WorkerBootTimingSchema on the timing route. */
     bootTimings: z.literal(1).optional(),
+    /** checkout-failure-cause-v1: the checkout-failed route accepts CloudV2CheckoutFailureSchema. */
+    checkoutFailureCause: z.literal(1).optional(),
     gitIdentity: CloudV2GitIdentitySchema.nullable().optional(),
     /** creator-commit-identity-v1 only: "creator" = gitIdentity is the current Creator's (null: none stored, commits refuse);
      * "actor" = no Creator, each context commits as its own person. Absent: N−1 behaviour. */

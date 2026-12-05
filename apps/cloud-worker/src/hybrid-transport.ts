@@ -17,7 +17,7 @@ import { CloudGithubUnavailableReasonSchema, type CloudGithubUnavailableReason }
 import { GITHUB_HTTP_TIMEOUT_MS } from "./credentials/github-failure";
 import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, CloudV2SetupStatusSchema, CloudV2RepositorySetupStatusSchema, EnvironmentReloadReplySchema, type CloudEnvironmentReport, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
-import { PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER } from "@zeros/protocol/cloud-v2-relay";
+import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
 
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
@@ -149,6 +149,8 @@ export class HybridTransport implements Transport {
   }
 
   private bootTimings = false;
+  private checkoutFailureCause = false;
+  private checkoutCause?: CloudV2CheckoutFailure;
   private helloSequence = 0;
   private inboundSeen = false;
   private firstInboundStatus?: 101 | 400 | 401 | 404 | 429 | 503;
@@ -486,10 +488,12 @@ export class HybridTransport implements Transport {
   async reportRepositorySetup(repository: string, status: CloudV2SetupStatus): Promise<void> {
     await this.request("repository-setup", CloudV2RepositorySetupStatusSchema.parse({ repository, status }), undefined, 10_000);
   }
-  async reportCheckoutFailure(): Promise<void> {
+  async reportCheckoutFailure(cause?: CloudV2CheckoutFailure): Promise<void> {
     this.checkoutFailed = true;
+    this.checkoutCause = cause ?? this.checkoutCause;
     try {
-      const reply = await this.request("checkout-failed", {});
+      // An older control plane refuses any field here: the cause goes only where config.checkoutFailureCause offered it.
+      const reply = await this.request("checkout-failed", this.checkoutFailureCause && this.checkoutCause ? CloudV2CheckoutFailureSchema.parse(this.checkoutCause) : {});
       if (reply.ok !== true) throw new Error("Invalid checkout failure acknowledgement.");
     } catch (error) {
       if (error instanceof HttpFailure && error.status === 404) { this.checkoutFailed = false; return; }
@@ -681,6 +685,7 @@ export class HybridTransport implements Transport {
     if (this.stopped) return;
     if (frame.t === "stop") { await this.handlers!.frame(frame); return; }
     if (frame.t !== "config") { await this.applying; if (!this.stopped) await this.handlers!.frame(frame); return; }
+    this.checkoutFailureCause = frame.checkoutFailureCause === 1;
     this.applying = this.applying.catch(() => {}).then(async () => {
       if (frame.workspace.id !== this.options.workspaceId) throw new Error("Invalid worker scope.");
       if (this.applied && BigInt(frame.loginRevision) < BigInt(this.applied.loginRevision)) return;
