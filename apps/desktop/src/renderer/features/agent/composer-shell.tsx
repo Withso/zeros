@@ -81,8 +81,7 @@ export const DOCK_CARD_CLS =
  *  notices (agent-notice.tsx) that share their shape.
  *
  *  DERIVED from the radius scale (1.5 × --radius-lg) exactly like
- *  menu-surface.ts's floating surfaces and settings-ui.tsx's
- *  SETTINGS_GROUP_RADIUS — not a fourth token. NOT `rounded-xl`:
+ *  menu-surface.ts's floating surfaces — not a fourth token. NOT `rounded-xl`:
  *  zeros-tokens.css resets `--radius-xl` to `initial` on purpose, so that
  *  class compiles to nothing. */
 export const PROMPT_SURFACE_RADIUS = "rounded-xl";

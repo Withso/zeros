@@ -90,10 +90,9 @@ export function PlaceLabel({ place }: { place: "mac" | "cloud" }) {
 
 // Use bg1-raised: bg3 matches the page background in light mode.
 export const SETTINGS_CARD_LIST_CLS =
-  "bg-bg1-raised border-border1 divide-border1 rounded-xl border px-3.5 [&>*]:py-3";
+  "bg-bg1-raised border-border1 divide-border1 rounded-lg border px-4 [&>*]:py-2.5";
 
-// Derive this radius from --radius-lg: our token reset removes rounded-xl.
-export const SETTINGS_GROUP_RADIUS = "rounded-xl";
+export const SETTINGS_GROUP_RADIUS = "rounded-lg";
 
 export function SettingsGroup({
   title,
@@ -171,7 +170,7 @@ export function SettingsRow({
   return (
     <div
       className={cn(
-        "flex justify-between gap-4 py-3",
+        "flex min-h-13 justify-between gap-4 py-2.5",
         align === "center" ? "items-center" : "items-start",
         className,
       )}

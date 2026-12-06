@@ -6,13 +6,13 @@ export function FollowUpBehaviorSetting() {
   const behavior = useFollowUpBehavior();
   return (
     <SettingsRow
-      label="Follow-up behavior"
+      label="Follow-up messages"
       hint={behavior === "queue"
-        ? "Queue messages, or steer mid-turn with ⌘↵."
-        : "Steer mid-turn, or queue messages with ⌘↵."}
+        ? "Queue, or steer mid-turn with ⌘↵."
+        : "Steer mid-turn, or queue with ⌘↵."}
     >
       <Select value={behavior} onValueChange={value => setFollowUpBehavior(value === "steer" ? "steer" : "queue")}>
-        <SelectTrigger width="fixed" aria-label="Follow-up behavior">
+        <SelectTrigger width="fixed" aria-label="Follow-up messages">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

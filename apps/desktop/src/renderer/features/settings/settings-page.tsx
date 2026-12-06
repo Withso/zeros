@@ -143,7 +143,6 @@ import {
   type RepoSectionId,
 } from "../repositories/repositories-panel";
 import { repoPageViewForSection } from "../repositories/repo-page";
-import { OpenSettingsFileButton } from "../../shared/ui/open-settings-file-button";
 import { GitHubSection } from "./github-section";
 import { useSharedGithub } from "./use-shared-github";
 import { prefetchGithubAuthSnapshot } from "./github-auth-prefetch";
@@ -471,11 +470,6 @@ const HINT_CLS = "m-0 text-3xxs leading-4 text-fg3";
 
 const VALID_STATIC_SECTIONS: SectionId[] = SECTIONS.map((s) => s.id);
 
-// Finder needs a file to select even before the first settings write.
-const USER_SETTINGS_SEED = `# Zeros user settings (this Mac).
-# Values you set in Settings are saved here.
-`;
-
 function loadInitialSection(owner: string, unified: boolean): string {
   const sel = parseSelection(
     readScopedSettingsSelection(owner, "section", owner === "local" ? "user:general" : "user:providers"),
@@ -783,15 +777,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
       : [{ key: "organization", label: organization?.name ?? "Organization", ids: UNIFIED_ORGANIZATION_SECTIONS }]),
   ];
 
-  const fileScopeControls = local || unified ? (
-    <OpenSettingsFileButton
-      layer="user"
-      label="Open settings.toml"
-      tooltip="~/.zeros/settings.toml — reveal in Finder"
-      seed={USER_SETTINGS_SEED}
-    />
-  ) : null;
-
   return (
     <div
       ref={pageSurfaceRef}
@@ -908,7 +893,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
           >
             <div
               {...popoverBoundaryProps}
-              className="settings-type-scale mx-auto w-full max-w-160 pb-12"
+              className="settings-type-scale mx-auto w-full max-w-160 pt-2 pb-12"
             >
               {/* Legacy Local repo links redirect without mounting a Settings panel. */}
               {currentProject && (
@@ -976,7 +961,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                 const Panel = section.Panel;
                 const provider = unified && (section.id === "integrations" || section.id === "org-github");
                 const directory = providerDirectory === section.id;
-                const organizationPage = (UNIFIED_ORGANIZATION_SECTIONS as readonly string[]).includes(section.id);
                 const description =
                   (unified && section.id === "org-general" && organization?.name) ||
                   ((unified || (!local && cloudEnabled)) && ORGANIZATION_SECTION_DESCRIPTIONS[section.id]) ||
@@ -1002,8 +986,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                           <p className="text-fg2 m-0 text-xs leading-4.5">{description}</p>
                         )}
                       </div>
-                      {/* GitHub sign-in isn't in settings.toml; its provider page has no file to open. */}
-                      {!(unified && organizationPage) && !(provider && !directory) && fileScopeControls}
                     </header>
                     {!local && !cloudEnabled && <CloudWorkspacePausedNotice />}
                     {provider && directory ? (
@@ -1115,16 +1097,19 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
 function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
-      <SettingsGroup>
+      <SettingsGroup title="Chat">
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
+      </SettingsGroup>
+      <SettingsGroup title="Dashboard">
         <ShowHiddenWorkspacesRow />
       </SettingsGroup>
-      <SettingsGroup title={<PlaceLabel place="mac" />}>
+      <SettingsGroup title="System">
         <KeepAwakeSetting />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
         <AnalyticsRow />
+        <FullDiskAccessRow surfaceActive={surfaceActive} />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <PersonalCloudRetentionRule />
@@ -1142,8 +1127,8 @@ function ShowInBetweenMessagesRow() {
   const showInBetween = useShowInBetweenMessages();
   return (
     <SettingsRow
-      label="Show in-between messages when the agent turn is done"
-      hint="When off, they fold into the working group with the tool calls."
+      label="In-between messages"
+      hint="When off, they fold into the tool calls."
       htmlFor="show-in-between-messages"
     >
       <Switch
@@ -1159,13 +1144,13 @@ function ShowHiddenWorkspacesRow() {
   const showHidden = useShowHiddenWorkspaces();
   return (
     <SettingsRow
-      label="Show hidden workspaces in dashboard"
-      hint="In the Archived list."
+      label="Hidden workspaces"
+      hint="Show in the Archived list."
     >
       <Switch
         checked={showHidden}
         onCheckedChange={setShowHiddenWorkspaces}
-        aria-label="Show hidden workspaces in dashboard"
+        aria-label="Hidden workspaces"
       />
     </SettingsRow>
   );
@@ -1175,8 +1160,8 @@ function RestartOnUpdateRow() {
   const restartAutomatically = useRestartAutomaticallyOnUpdate();
   return (
     <SettingsRow
-      label="Restart automatically on update"
-      hint="Restarts to install updates after 10 minutes away."
+      label="Restart on update"
+      hint="After 10 minutes away."
       htmlFor="restart-automatically-on-update"
     >
       <Switch
@@ -1189,16 +1174,9 @@ function RestartOnUpdateRow() {
 }
 
 function ComputerUsePanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
-  const native = useNativeRuntime().ready;
   return (
     <div className="flex flex-col gap-8">
-      <ComputerUseSettingsSection surfaceActive={surfaceActive} device />
-      {native && (
-        <SettingsGroup title="Privacy">
-          <FullDiskAccessRow surfaceActive={surfaceActive} />
-          <ComputerPermissionRows surfaceActive={surfaceActive} device />
-        </SettingsGroup>
-      )}
+      <ComputerUseSettingsSection surfaceActive={surfaceActive} device withPermissions />
     </div>
   );
 }
@@ -1418,7 +1396,7 @@ function AnalyticsRow() {
   return (
     <SettingsRow
       label="Share anonymous usage data"
-      hint="Never your code, prompts or keys."
+      hint="Never code, prompts or keys."
     >
       <Switch
         checked={!optedOut}

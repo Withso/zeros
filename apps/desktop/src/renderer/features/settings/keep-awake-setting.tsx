@@ -8,7 +8,7 @@ export function KeepAwakeSetting() {
   const { preferences, saving, error } = useKeepAwakeSettings();
   return (
     <SettingsRow
-      label="Keep this Mac awake while agents run"
+      label="Keep awake while agents run"
       htmlFor="keep-awake-while-agents-run"
       hint={error ?? (preferences?.supported === false
         ? "Available in the Mac app."
@@ -29,7 +29,7 @@ export function KeepAwakeSetting() {
             toast.error("Couldn't update the keep awake setting.");
           });
         }}
-        aria-label="Keep this Mac awake while agents run"
+        aria-label="Keep awake while agents run"
       />
     </SettingsRow>
   );
