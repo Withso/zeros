@@ -7,7 +7,7 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
-import { CloudV2Store, type CloudV2Workspace } from "./store.js";
+import { CloudV2Store, type CloudV2Workspace, type CloudV2WorkspaceState } from "./store.js";
 import { CloudV2PromptOutbox, CLOUD_V2_PROMPT_LIMITS } from "./prompt-outbox.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -301,6 +301,32 @@ suite("durable cloud prompt delivery", () => {
     expect((await read()).map(item => [item.state, item.startFailed])).toEqual([["cancelled", undefined], ["cancelled", undefined]]);
     expect((await read("other-v1, prompt-start-failed-v1")).map(item => [item.state, item.startFailed]))
       .toEqual([["cancelled", undefined], ["cancelled", true]]);
+  });
+
+  it.each([
+    ["a first boot that failed", "starting", "stopping", "execution_first_boot_failed", true],
+    ["an activation whose boot failed", "starting", "stopping", "activation_boot_failed", true],
+    ["an activation that timed out", "starting", "stopping", "activation_timeout", true],
+    ["a cancelled activation", "stopping", "stopping", "activation_cancelled", false],
+    ["an activation refused for access", "starting", "stopping", "member_access_revoked", false],
+  ] as const)("marks what the fence cancels for %s: %s to %s with %s", async (_name, from, to, code, startFailed) => {
+    expect((await submit()).status).toBe(201);
+    await pool.query("UPDATE cloud_v2_workspaces SET state=$2 WHERE id=$1", [workspace.id, from]);
+    // As failExecutionCreation and failExecutionActivation do: stopping, the error, a new access epoch.
+    await pool.query("UPDATE cloud_v2_workspaces SET state=$2,error_code=$3,access_epoch=access_epoch+1 WHERE id=$1", [workspace.id, to, code]);
+    expect((await pool.query("SELECT state,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ state: "cancelled", start_failed: startFailed }]);
+  });
+
+  it("marks a failed workspace's sends when they are cancelled after its failure, as by a later delete", async () => {
+    expect((await submit()).status).toBe(201);
+    // A lifecycle failure: failed with its error, no new access epoch, so the fence leaves the send queued.
+    const { state } = (await pool.query<{ state: CloudV2WorkspaceState }>("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [workspace.id])).rows[0]!;
+    expect(await store.transition(workspace.id, [state], "failed", { errorCode: "worker_boot_timeout" })).toMatchObject({ state: "failed" });
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows).toEqual([{ state: "queued" }]);
+    await pool.query("UPDATE cloud_v2_workspaces SET state='deleting' WHERE id=$1", [workspace.id]);
+    expect((await pool.query("SELECT state,start_failed FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ state: "cancelled", start_failed: true }]);
   });
 
   it("an explicit workspace Stop cancels earlier undelivered sends instead of waking them again", async () => {
