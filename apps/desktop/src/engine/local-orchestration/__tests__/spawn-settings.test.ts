@@ -159,11 +159,13 @@ describe("new chat settings", () => {
   });
 
   it("uses the renderer's Claude lifetime defaults", () => {
-    expect(claudeSettings({})).toEqual({ idleTimeoutMinutes: 30, autoMemory: true, idleCompaction: false });
-    expect(claudeSettings({ models: { claude_code: { idle_timeout_minutes: 7, auto_memory_enabled: false } } })).toEqual({
+    expect(claudeSettings({})).toEqual({ idleTimeoutMinutes: 30, autoMemory: true, idleCompaction: false, outputStyle: "Default" });
+    expect(claudeSettings({ models: { claude_code: { idle_timeout_minutes: 7, auto_memory_enabled: false, output_style: "pirate" } } })).toEqual({
       idleTimeoutMinutes: 30,
       autoMemory: false,
       idleCompaction: false,
+      outputStyle: "Default",
     });
+    expect(claudeSettings({ models: { claude_code: { output_style: "Explanatory" } } }).outputStyle).toBe("Explanatory");
   });
 });

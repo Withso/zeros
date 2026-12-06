@@ -103,3 +103,29 @@ describe("model dock", () => {
     expect(getModelDock().defaultIndex).toBe(1);
   });
 });
+
+describe("model dock before anything was chosen", () => {
+  it("shows the implicit default with the stamp, without saving it", async () => {
+    const { setImplicitDefault, getModelDock } = await fresh();
+    setImplicitDefault(sol);
+    expect(getModelDock()).toEqual({ entries: [sol], defaultIndex: 0 });
+    expect(values.has("zeros-model-dock")).toBe(false);
+    expect(values.has("zeros-default-model-selection")).toBe(false);
+  });
+
+  it("saves the stamp the user saw on the first edit", async () => {
+    const { setImplicitDefault, addToDock, getModelDock, getFavoriteSelection } = await fresh();
+    setImplicitDefault(sol);
+    addToDock(opus);
+    expect(getModelDock()).toEqual({ entries: [sol, opus], defaultIndex: 0 });
+    expect(getFavoriteSelection()).toEqual({ agentId: "codex", model: "gpt-6.1-sol" });
+    setImplicitDefault(grok);
+    expect(getModelDock().defaultIndex).toBe(0);
+  });
+
+  it("never offers an extension agent as the implicit default", async () => {
+    const { setImplicitDefault, getModelDock } = await fresh();
+    setImplicitDefault(acp);
+    expect(getModelDock()).toEqual({ entries: [], defaultIndex: -1 });
+  });
+});

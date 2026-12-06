@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setClaudeIdleCompactionEnabled } from "../../agent/reliability-settings";
+import { setClaudeIdleCompactionEnabled, setClaudeOutputStyle } from "../../agent/reliability-settings";
 import { ClaudeProviderSettings } from "../claude-provider-settings";
 
 beforeEach(() => {
@@ -12,6 +12,7 @@ beforeEach(() => {
     removeItem: (key: string) => values.delete(key),
   });
   setClaudeIdleCompactionEnabled(false);
+  setClaudeOutputStyle("Default");
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -31,5 +32,13 @@ describe("Claude provider settings", () => {
     setClaudeIdleCompactionEnabled(true);
     const html = renderToStaticMarkup(createElement(ClaudeProviderSettings, { onChange: vi.fn() }));
     expect(idleSwitch(html)).toContain('aria-checked="true"');
+  });
+
+  it("leads with Output style for new chats, showing the saved style", () => {
+    setClaudeOutputStyle("Learning");
+    const html = renderToStaticMarkup(createElement(ClaudeProviderSettings, { onChange: vi.fn() }));
+    expect(html.indexOf("Output style")).toBeLessThan(html.indexOf("Auto memory"));
+    expect(html).toContain("For new chats. Open chats keep theirs.");
+    expect(html).toContain(`aria-label="Claude output style"`);
   });
 });

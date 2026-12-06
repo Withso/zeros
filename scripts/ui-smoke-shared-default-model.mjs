@@ -46,9 +46,10 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
 
     await page.goto(`${harness}?${query}&settings`);
     const settings = page.locator("#default-model-settings");
-    await expect(settings.locator("[data-default-agent-picker]")).toHaveText(state.agent);
+    const dock = settings.getByRole("list", { name: "Dock" });
+    await expect(dock.getByRole("button", { name: `${state.name}, default`, exact: true })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(settings.locator("[data-default-model-picker]")).toHaveText(state.name);
+    await expect(dock.getByText("Default", { exact: true })).toHaveCount(1);
     check(`${placement}/${theme}/${state.id} Settings uses the same effective default`, true);
   }
 
@@ -57,7 +58,7 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local`);
   await expect(page.locator("[data-model-pill-label]")).toHaveText("Opus 5.5 Medium");
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local&settings`);
-  await expect(page.locator("#default-model-settings [data-default-agent-picker]")).toHaveText("Claude Code");
+  await expect(page.getByRole("list", { name: "Dock" }).getByRole("button", { name: "Opus 5.5, default", exact: true })).toBeVisible();
   check("An organization-owned Local workspace follows the same birth policy", true);
 }
 

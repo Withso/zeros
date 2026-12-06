@@ -58,16 +58,29 @@ function defaultEntry(): DockEntry | null {
   return model ? { agentId: selection.agentId, model } : null;
 }
 
+/** What new chats start with when nothing was ever chosen: the first
+ *  connected provider's model. Only the registry knows it, so Settings and the
+ *  picker report it here. It is shown, never saved, until the user acts. */
+let implicitDefault: DockEntry | null = null;
+
+export function setImplicitDefault(entry: DockEntry | null): void {
+  const next = entry && canBeDefault(entry) ? entry : null;
+  if (next === implicitDefault || (next && implicitDefault && sameEntry(next, implicitDefault))) return;
+  implicitDefault = next;
+  refresh();
+}
+
 function readEntries(): DockEntry[] {
   const saved = sanitize(getSetting<unknown>(MODEL_DOCK_KEY, null));
   if (saved) return saved;
-  const seed = defaultEntry();
+  const seed = defaultEntry() ?? implicitDefault;
   return seed ? [seed] : [];
 }
 
 function defaultIndexOf(entries: readonly DockEntry[]): number {
   const selection = getFavoriteSelection();
-  if (!selection) return -1;
+  const implicit = implicitDefault;
+  if (!selection) return implicit ? entries.findIndex((e) => sameEntry(e, implicit)) : -1;
   const model = effectiveFavoriteModel(selection.agentId);
   return entries.findIndex((e) => agentFamily(e.agentId) === selection.agentId && e.model === model);
 }
@@ -91,6 +104,12 @@ export function getModelDock(): DockState {
 
 function write(entries: DockEntry[]): void {
   setSetting(MODEL_DOCK_KEY, { v: 1, entries });
+  // The first edit saves the stamp the user saw, so a later connection change
+  // can't quietly move new chats to another provider.
+  const implicit = implicitDefault;
+  if (!getFavoriteSelection() && implicit && entries.some((e) => sameEntry(e, implicit))) {
+    starFavoriteModel(implicit.agentId, implicit.model);
+  }
   refresh();
 }
 

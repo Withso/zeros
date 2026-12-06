@@ -12,7 +12,9 @@ import {
   useClaudeAutoMemoryEnabled,
   useClaudeIdleCompactionEnabled,
   useClaudeIdleTimeoutMinutes,
+  useClaudeOutputStyle,
 } from "../agent/reliability-settings";
+import { CLAUDE_OUTPUT_STYLES, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { SettingsRow } from "./settings-ui";
 
 // The parent applies the complete preference payload to loaded Local and cloud chats.
@@ -20,9 +22,27 @@ export function ClaudeProviderSettings({ onChange }: { onChange: () => void }) {
   const [autoMemoryEnabled, setAutoMemoryEnabled] = useClaudeAutoMemoryEnabled();
   const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useClaudeIdleTimeoutMinutes();
   const [idleCompactionEnabled, setIdleCompactionEnabled] = useClaudeIdleCompactionEnabled();
+  const [outputStyle, setOutputStyle] = useClaudeOutputStyle();
 
   return (
     <>
+      <SettingsRow label="Output style" hint="For new chats. Open chats keep theirs.">
+        <Select
+          value={outputStyle}
+          onValueChange={(value) => {
+            if (!isClaudeOutputStyle(value)) return;
+            setOutputStyle(value);
+            onChange();
+          }}
+        >
+          <SelectTrigger width="fixed" aria-label="Claude output style"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {CLAUDE_OUTPUT_STYLES.map((style) => (
+              <SelectItem key={style} value={style}>{style}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingsRow>
       <SettingsRow
         label="Auto memory"
         hint="Remembers project context across chats"

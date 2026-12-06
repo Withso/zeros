@@ -3,6 +3,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 
+import {
+  DEFAULT_CLAUDE_OUTPUT_STYLE,
+  isClaudeOutputStyle,
+  type ClaudeOutputStyle,
+} from "@zeros/protocol/claude-output-style";
+
 import { getSetting, setSetting } from "../../platform/settings";
 
 /** Idle query lifetime in minutes. */
@@ -11,6 +17,8 @@ const CLAUDE_IDLE_TIMEOUT_KEY = "claude-idle-timeout-minutes";
 const CLAUDE_AUTO_MEMORY_KEY = "claude-auto-memory-enabled";
 /** Whether Claude Code may compact idle conversations using native policy. */
 const CLAUDE_IDLE_COMPACTION_KEY = "claude-idle-compaction-enabled";
+/** Claude Code's output style for chats that start after it changes. */
+const CLAUDE_OUTPUT_STYLE_KEY = "claude-output-style";
 
 /** The default balances quick follow-up turns with bounded process memory. */
 export const DEFAULT_CLAUDE_IDLE_TIMEOUT_MINUTES = 30;
@@ -84,6 +92,16 @@ export function getClaudeIdleCompactionEnabled(): boolean {
 
 export function setClaudeIdleCompactionEnabled(enabled: boolean): void {
   setSetting(CLAUDE_IDLE_COMPACTION_KEY, enabled === true);
+  notify();
+}
+
+export function getClaudeOutputStyle(): ClaudeOutputStyle {
+  const value = getSetting<unknown>(CLAUDE_OUTPUT_STYLE_KEY, null);
+  return isClaudeOutputStyle(value) ? value : DEFAULT_CLAUDE_OUTPUT_STYLE;
+}
+
+export function setClaudeOutputStyle(style: ClaudeOutputStyle): void {
+  setSetting(CLAUDE_OUTPUT_STYLE_KEY, isClaudeOutputStyle(style) ? style : DEFAULT_CLAUDE_OUTPUT_STYLE);
   notify();
 }
 
@@ -170,6 +188,25 @@ export function useClaudeIdleCompactionEnabled(): [
   }, []);
   const set = useCallback((enabled: boolean) => {
     setClaudeIdleCompactionEnabled(enabled);
+  }, []);
+  return [value, set];
+}
+
+/** Hook: Claude Code's output style for new chats. */
+export function useClaudeOutputStyle(): [
+  ClaudeOutputStyle,
+  (style: ClaudeOutputStyle) => void,
+] {
+  const [value, setValue] = useState<ClaudeOutputStyle>(getClaudeOutputStyle);
+  useEffect(() => {
+    const sync = () => setValue(getClaudeOutputStyle());
+    listeners.add(sync);
+    return () => {
+      listeners.delete(sync);
+    };
+  }, []);
+  const set = useCallback((style: ClaudeOutputStyle) => {
+    setClaudeOutputStyle(style);
   }, []);
   return [value, set];
 }

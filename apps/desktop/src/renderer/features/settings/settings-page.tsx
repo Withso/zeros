@@ -27,6 +27,7 @@ import { TerminalHistorySetting } from "./terminal-history-setting";
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -114,6 +115,8 @@ import {
 import { computerUseSectionOpen } from "./computer-use-settings";
 import { SimulatorsPanel } from "./simulators-panel";
 import { TerminalAgentsSection } from "./terminal-agents-section";
+import { AllModelsSection, ModelDockSection, type ProviderModels } from "./models-dock";
+import { AgentIcon } from "../agent/agent-icon";
 import { GitDefaultsSection } from "./git-defaults-section";
 import { useExperimentalFeature } from "./experimental-features";
 import {
@@ -168,7 +171,7 @@ import {
 } from "./account-authentication-provider";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { ensureSettingsTomlMigrated } from "./migrate-legacy";
-import { subscribeUserSettingsSection } from "./settings-navigation";
+import { requestProviderSettings, subscribeUserSettingsSection } from "./settings-navigation";
 import {
   SETTINGS_CARD_LIST_CLS,
   SettingsGroup,
@@ -185,25 +188,12 @@ import { loadAgents } from "../agent/agents-cache";
 import { useWorkspaceAgents } from "../agent/workspace-agent-registry";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { isSelectableAgent } from "../agent/agent-runnable";
-import {
-  agentFamily,
-  displayModelLabel,
-  modelsForAgent,
-} from "../agent/model-catalog";
-import {
-  effectiveFavoriteModel,
-  getFavoriteModel,
-  useFavoritesVersion,
-} from "../agent/model-favorites";
-import {
-  mirrorModelsToSettings,
-  modelForNewChat,
-  starFavoriteModel,
-  useDefaultPlanMode,
-} from "../agent/new-chat-defaults";
+import { agentFamily, effectiveFavoriteModel, modelsForAgent } from "../agent/model-catalog";
+import { setImplicitDefault } from "../agent/model-dock";
+import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
+import { mirrorModelsToSettings, useDefaultPlanMode } from "../agent/new-chat-defaults";
 import { ClaudeProviderSettings } from "./claude-provider-settings";
 import { CursorProviderSettings } from "./cursor-provider-settings";
-import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
 import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 
 import { popoverBoundaryProps } from "@/renderer/shared/ui/popover-boundary";
@@ -1471,6 +1461,7 @@ function IntegrationsPanel({ surfaceActive = true, unified = false }: { surfaceA
 
 
 const MODELS_SECTION_CLS = SETTINGS_CARD_LIST_CLS;
+const PROVIDER_TAB_LABELS = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
 
 function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const sessions = useAgentSessions();
@@ -1483,7 +1474,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const workspaceFolder = useWorkspaceStore(selectActiveFolder);
   const agents = useWorkspaceAgents(workspaceFolder, surfaceActive);
   const { isEnabled } = useEnabledAgents();
-  const { agentId: defaultAgentId, setDefault } = useDefaultAgent();
+  const { agentId: defaultAgentId } = useDefaultAgent();
 
   useEffect(() => {
     if (!surfaceActive) setResetMemoryOpen(false);
@@ -1513,19 +1504,6 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   );
   const codexMemory = memoryRead.data ?? null;
 
-  // Resolve against the same exact-workspace snapshot as New Chat. Keep a
-  // saved disconnected default visible, while only connected choices can pick.
-  const effectiveAgentId = pickDefaultAgentId(agents ?? [], defaultAgentId);
-  const effectiveAgent = agents?.find(agent => agent.id === effectiveAgentId);
-  const modelAgents = (agents ?? [])
-    .filter((a) => a.id === effectiveAgentId || (isEnabled(a.id, a.beta) && isSelectableAgent(a)))
-    .filter((a) => agentFamily(a.id) !== "")
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  // Read the effective model synchronously from the same atomic selection as
-  // the agent. A family switch must never paint one frame with the prior
-  // family's model in the new provider's Select.
-  useFavoritesVersion();
   const [planDefault, setPlanDefault] = useDefaultPlanMode();
   // Reliability settings are global, but already-loaded Claude chats hold an
   // engine session. Push the same full env encoder those sessions use so a
@@ -1591,104 +1569,57 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
       setCodexMemoryBusy(false);
     }
   };
-  const agentModels = effectiveAgentId
-    ? modelsForAgent(effectiveAgentId, null, effectiveAgent)
-    : [];
-  const favorite = effectiveFavoriteModel(effectiveAgentId);
-  const currentModel = getFavoriteModel(effectiveAgentId) ? favorite
-    : modelForNewChat(effectiveAgentId) ?? favorite ?? agentModels[0]?.value ?? null;
-  const currentModelLabel = currentModel
-    ? displayModelLabel(
-        effectiveAgentId,
-        agentModels.find((m) => m.value === currentModel)?.label ??
-          currentModel,
-      )
-    : null;
+  // Before anything is chosen, new chats start on the first connected
+  // provider's model; the Dock shows that with the stamp.
+  const implicitAgentId = pickDefaultAgentId(agents ?? [], defaultAgentId);
+  const implicitModel = implicitAgentId ? effectiveFavoriteModel(implicitAgentId) : null;
+  useLayoutEffect(() => {
+    setImplicitDefault(implicitAgentId && implicitModel ? { agentId: implicitAgentId, model: implicitModel } : null);
+  }, [implicitAgentId, implicitModel]);
 
-  const pickAgent = (agentId: string) => {
-    if (!agentId) return;
-    setDefault(agentId);
-    // setDefault updates the cache; this mirror persists the choice in user settings.toml.
-    mirrorModelsToSettings();
-  };
+  // One column per provider in All models. A provider that isn't connected
+  // here keeps its column with a Set up action instead of models.
+  const providers: ProviderModels[] = (agents ?? [])
+    .filter((a) => agentFamily(a.id) !== "")
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((agent) => ({
+      agent,
+      models: isEnabled(agent.id, agent.beta) && isSelectableAgent(agent)
+        ? modelsForAgent(agent.id, null, agent)
+        : null,
+    }));
 
   return (
-    <div className="flex flex-col gap-4">
-      <SettingsList className={MODELS_SECTION_CLS}>
-        <SettingsRow label="Default agent" hint="Agent for new chats">
-          <div className="flex items-center gap-2">
-            <Select value={effectiveAgentId ?? ""} onValueChange={pickAgent}>
-              <SelectTrigger width="fixed" aria-label="Default agent" data-default-agent-picker>
-                <SelectValue placeholder="Select an agent">{effectiveAgent?.name}</SelectValue>
-              </SelectTrigger>
-              <SelectContent className="min-w-[180px]">
-                {modelAgents.length === 0 ? (
-                  <div className="text-fg2 px-2 py-1.5 text-xs">
-                    No agents available.
-                  </div>
-                ) : (
-                  modelAgents.map((a) => (
-                    <SelectItem key={a.id} value={a.id} disabled={!isEnabled(a.id, a.beta) || !isSelectableAgent(a)}>
-                      {a.name}
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
-            {/* Set per-model Effort and Fast in the composer's model menu, not on the global favorite. */}
-            {effectiveAgentId && currentModel && (
-              <Select
-                value={currentModel}
-                onValueChange={(model) =>
-                  starFavoriteModel(effectiveAgentId, model)
-                }
-              >
-                <SelectTrigger width="fixed" aria-label="Default model" data-default-model-picker>
-                  <SelectValue>{currentModelLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent className="min-w-[180px]">
-                  {agentModels.map((model) => (
-                    <SelectItem key={model.value} value={model.value}>
-                      {displayModelLabel(effectiveAgentId, model.label)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-          </div>
-        </SettingsRow>
-        <SettingsRow
-          label="Chat titles"
-          hint="Sends your first 500 characters to OpenAI"
-        >
-          <span className="text-fg2 text-xs">Automatic</span>
-        </SettingsRow>
-      </SettingsList>
+    <div className="flex flex-col gap-8">
+      <ModelDockSection providers={providers} />
+      <AllModelsSection providers={providers} onSetUp={requestProviderSettings} />
 
-      <SettingsList className={MODELS_SECTION_CLS}>
-        <SettingsRow
-          label="Default to plan mode"
-          hint="Start new chats in plan mode"
-        >
-          <Switch
-            checked={planDefault}
-            onCheckedChange={setPlanDefault}
-            aria-label="Default to plan mode"
-          />
-        </SettingsRow>
-      </SettingsList>
+      <SettingsSection title="New chats">
+        <SettingsList className={MODELS_SECTION_CLS}>
+          <SettingsRow label="Start in plan mode" hint="New chats plan before they change files">
+            <Switch
+              checked={planDefault}
+              onCheckedChange={setPlanDefault}
+              aria-label="Start in plan mode"
+            />
+          </SettingsRow>
+        </SettingsList>
+      </SettingsSection>
 
-      <SettingsSection title="Provider settings">
+      <SettingsSection>
         <Tabs
           value={providerSettingsTab}
           onValueChange={(value) =>
             setProviderSettingsTab(value as "claude" | "codex" | "cursor")
           }
         >
-          <TabsList aria-label="Provider settings" className="mb-2">
-            <TabsTrigger value="claude">Claude</TabsTrigger>
-            <TabsTrigger value="codex">Codex</TabsTrigger>
-            <TabsTrigger value="cursor">Cursor</TabsTrigger>
+          <TabsList variant="chrome" aria-label="Provider settings" className="mb-2">
+            {(["claude", "codex", "cursor"] as const).map((id) => (
+              <TabsTrigger key={id} variant="chrome" value={id}>
+                <AgentIcon agentId={id} iconUrl={null} size={14} />
+                {PROVIDER_TAB_LABELS[id]}
+              </TabsTrigger>
+            ))}
           </TabsList>
           <TabsContent value="claude" className="mt-0">
             <SettingsList className={MODELS_SECTION_CLS}>
@@ -1696,9 +1627,6 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
             </SettingsList>
           </TabsContent>
           <TabsContent value="codex" className="mt-0">
-            <p className="text-fg3 mt-0 mb-2 text-3xxs leading-4">
-              These also change Codex outside Zeros.
-            </p>
             <SettingsList className={MODELS_SECTION_CLS}>
               {memoryRead.error && (
                 <SettingsRow label="Couldn't read memory settings">
