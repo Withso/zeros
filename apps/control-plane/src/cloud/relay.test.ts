@@ -899,6 +899,35 @@ describe("cloud v2 relay", () => {
     expect(JSON.stringify(windows)).not.toMatch(/chats\.list|a0|b0/);
   });
 
+  it("counts app frames, and the authority reads they start, by read, write, chat and terminal class", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const timing = vi.fn(); deps.timing = timing;
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", data => frames.push(JSON.parse(String(data)))));
+    const client = await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "open")).toBe(true));
+    const reads = vi.mocked(deps.store.appAccessSnapshot).mock.calls.length;
+    for (const [type, op, lapse] of [
+      ["WORKSPACE_REQUEST", "git.status", true], ["WORKSPACE_REQUEST", "git.status", false],
+      ["WORKSPACE_REQUEST", "file.write", true], ["AGENT_INTERRUPT", undefined, true], ["PTY_RESIZE", undefined, true],
+      ["PTY_RESIZE", undefined, false],
+    ] as const) {
+      // Past the 5 s authority window, inside one timing minute.
+      if (lapse) now += 10_000;
+      const id = `${type}-${now}-${frames.length}`;
+      client.send(JSON.stringify({ type, op, params: {}, id, source: "browser", timestamp: now, sessionId: "chat", cols: 80, rows: 24 }));
+      await vi.waitFor(() => expect(frames.at(-1)?.frame?.id).toBe(id));
+    }
+    timing.mockClear();
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ appRead: 2, appWrite: 1, appChat: 1, appTerminal: 2,
+      authorityRead: 1, authorityWrite: 1, authorityChat: 1, authorityTerminal: 1 });
+    expect(vi.mocked(deps.store.appAccessSnapshot).mock.calls.length - reads).toBe(4);
+    expect(JSON.stringify(window)).not.toMatch(/git\.status|file\.write|chat"/);
+  });
+
   it("counts a person's and the terminal's own writes apart, in UTF-8 bytes, and only delivered ones as forwarded", async () => {
     const timing = vi.fn(); deps.timing = timing;
     const w = await worker();
