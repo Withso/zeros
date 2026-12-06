@@ -97,3 +97,61 @@ export function treeSelectionOpenTarget(
   if (prevSelected.includes(last)) return null;
   return last;
 }
+
+/** The tree surface resetTreePaths drives; @pierre/trees' FileTree satisfies it. */
+export interface ResettableTree {
+  getItem(path: string): { isDirectory(): boolean } | null;
+  resetPaths(paths: readonly string[], options?: { initialExpandedPaths?: readonly string[] }): void;
+}
+
+/** Directories of `paths` open in `model` now. Top-down, so the walk costs the open branches, not the
+ *  whole listing's directories. */
+function openTreeDirectories(model: ResettableTree, paths: readonly string[]): string[] {
+  const children = new Map<string, Set<string>>();
+  for (const path of paths) {
+    const dirs = ancestorDirPrefixes(path);
+    if (path.endsWith("/") && path.length > 1) dirs.push(path.slice(0, -1));
+    let parent = "";
+    for (const dir of dirs) {
+      let set = children.get(parent);
+      if (!set) children.set(parent, (set = new Set()));
+      set.add(dir);
+      parent = dir;
+    }
+  }
+  const open: string[] = [];
+  const pending = [...(children.get("") ?? [])];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    const item = model.getItem(`${dir}/`) ?? model.getItem(dir);
+    const expanded = item?.isDirectory() && "isExpanded" in item
+      && typeof item.isExpanded === "function" && item.isExpanded() === true;
+    if (!expanded) continue;
+    open.push(dir);
+    pending.push(...(children.get(dir) ?? []));
+  }
+  return open;
+}
+
+/** Replace the tree's paths, keeping open every directory the user had open (resetPaths rebuilds fully
+ *  collapsed, so a branch change or new file would otherwise close the tree to its root) plus
+ *  `restore`. The store throws on any duplicate or collision; the backstops degrade to the tracked
+ *  list, then to an empty tree, instead of blanking the window through the root error boundary. */
+export function resetTreePaths(
+  model: ResettableTree,
+  next: readonly string[],
+  tracked: readonly string[],
+  restore: readonly string[],
+): void {
+  const reopen = new Set([...openTreeDirectories(model, next), ...restore]);
+  const opts = reopen.size > 0 ? { initialExpandedPaths: [...reopen] } : undefined;
+  try {
+    model.resetPaths(next, opts);
+  } catch (err) {
+    console.error("[files] tree rejected the merged path list:", err);
+    try {
+      model.resetPaths(tracked, opts);
+    } catch {
+      model.resetPaths([]);
+    }
+  }
+}
