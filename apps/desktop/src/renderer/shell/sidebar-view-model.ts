@@ -1,5 +1,6 @@
 // Pure helpers behind the sidebar's View menu: which workspaces a filter keeps,
 // the order they sort in, the extra groupings and a row's pull request marks.
+import { sessionUpdatedAt } from "./sidebar-session-order";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type {
@@ -209,7 +210,9 @@ export function sidebarWorkspaceComparator(args: {
     }
     // Name reads A→Z by default; the direction flips it.
     if (sort === "name") return sign * label(a).localeCompare(label(b), undefined, { sensitivity: "base", numeric: true });
-    const at = (workspace: Workspace) => sort === "created" ? finite(workspace.createdAt) : workspaceUpdatedAt(workspace, activeAt(workspace));
+    const at = (workspace: Workspace) => sort === "created"
+      ? finite(workspace.createdAt)
+      : sessionUpdatedAt(workspace, workspaceUpdatedAt(workspace, activeAt(workspace)));
     return sign * (at(b) - at(a));
   };
 }
@@ -281,7 +284,7 @@ export function extraGroupOf(
     case "owner":
       return context.owner === "following" ? { key: "following", label: "Following", order: 1 } : { key: "mine", label: "Mine", order: 0 };
     case "recency": {
-      const group = recencyGroup(workspaceUpdatedAt(workspace, context.activeAt), context.now);
+      const group = recencyGroup(sessionUpdatedAt(workspace, workspaceUpdatedAt(workspace, context.activeAt)), context.now);
       return { ...group, order: RECENCY_ORDER.indexOf(group.key as (typeof RECENCY_ORDER)[number]) };
     }
     case "pr": {
