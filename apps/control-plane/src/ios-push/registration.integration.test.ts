@@ -336,11 +336,19 @@ describe.skipIf(!database)("iOS push registrations", () => {
       UNION ALL SELECT 'a',xmin::text,xmax::text,updated_at FROM ios_push_activities ORDER BY kind`)).rows;
     const wal = async () => (await pool.query("SELECT pg_current_wal_insert_lsn()::text lsn")).rows[0].lsn;
     const events = async () => (await pool.query("SELECT count(*)::int n FROM security_events")).rows[0].n;
-    const before = await stamps(), notices = await events(), start = await wal();
+    const before = await stamps(), notices = await events();
     costs.length = 0;
-    await ok(send("PUT", "/installations", row));
-    await ok(send("PUT", "/activities", child));
-    expect(await wal()).toBe(start);
+    // The insert position is server-wide: autovacuum, a checkpoint or another test's connection can move it during
+    // one replay. A replay that writes moves it on every attempt, so one quiet attempt in five proves it wrote nothing.
+    let attempts = 0, quiet = false;
+    while (!quiet && attempts < 5) {
+      attempts++;
+      const start = await wal();
+      await ok(send("PUT", "/installations", row));
+      await ok(send("PUT", "/activities", child));
+      quiet = await wal() === start;
+    }
+    expect(quiet).toBe(true);
     expect(await stamps()).toEqual(before);
     await ok(send("PUT", "/installations", { ...row, deviceToken: fixtureToken("rotated phone") }));
     await ok(send("PUT", "/activities", { ...child, token: fixtureToken("rotated activity") }));
@@ -348,7 +356,7 @@ describe.skipIf(!database)("iOS push registrations", () => {
     await ok(send("DELETE", "/installations/" + row.installationId + "/activities/" + child.activityId));
     await ok(send("DELETE", "/installations/" + row.installationId));
     expect(await events()).toBe(notices);
-    expect(costs).toHaveLength(6);
+    expect(costs).toHaveLength(2 * attempts + 4);
     for (const cost of costs) expect({ tx: cost.transactions, statements: cost.sqlStatements, calls: cost.queriesCompleted })
       .toEqual({ tx: 1, statements: 5, calls: 3 });
   });
