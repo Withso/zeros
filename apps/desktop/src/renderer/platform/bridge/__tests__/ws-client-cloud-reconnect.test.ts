@@ -357,3 +357,44 @@ it("§14.5: only a ready connection clears the shared connect backoff", async ()
   await vi.advanceTimersByTimeAsync(0);
   expect(h.client.status).toBe("connected"); expect(cloudConnectWaitMs(key)).toBe(0);
 });
+
+function closeLines(h: ReturnType<typeof fixture>): Record<string, unknown>[] {
+  return vi.mocked(h.environment.logger.warn).mock.calls
+    .map(([line]) => String(line))
+    .filter(line => line.startsWith("[Zeros cloud bridge] "))
+    .map(line => JSON.parse(line.slice("[Zeros cloud bridge] ".length)) as Record<string, unknown>)
+    .filter(line => line.event === "close");
+}
+
+it("logs a dropped cloud bridge (1006) with who closed it, its reason class and how long it had been quiet", async () => {
+  const h = fixture(); await h.client.connect(); await h.ready(h.sockets[0]);
+  await vi.advanceTimersByTimeAsync(41_000);
+  h.sockets[0].readyState = 3;
+  h.sockets[0].onclose?.({ code: 1006, reason: "", wasClean: false } as CloseEvent);
+  expect(closeLines(h).at(-1)).toMatchObject({ code: 1006, stage: "ready", reason: "none", clean: 0, closedBy: "transport",
+    quietMs: 41_000, openMs: 41_000 });
+});
+
+it("names only a known relay close reason, and the side that sent the close", async () => {
+  const h = fixture(); await h.client.connect(); await h.ready(h.sockets[0]);
+  h.sockets[0].readyState = 3;
+  h.sockets[0].onclose?.({ code: 1013, reason: "relay_backpressure", wasClean: true } as CloseEvent);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await h.ready(h.sockets[1]);
+  h.sockets[1].readyState = 3;
+  h.sockets[1].onclose?.({ code: 1013, reason: "Bearer synthetic-value", wasClean: true } as CloseEvent);
+  const [known, unknown] = closeLines(h);
+  expect(known).toMatchObject({ code: 1013, reason: "relay_backpressure", clean: 1, closedBy: "peer" });
+  expect(unknown).toMatchObject({ code: 1013, reason: "other", clean: 1, closedBy: "peer" });
+  expect(JSON.stringify(vi.mocked(h.environment.logger.warn).mock.calls)).not.toContain("synthetic-value");
+});
+
+it("logs its own close of a cloud bridge whose handshake read failed as the client's", async () => {
+  const h = fixture(); await h.client.connect(); h.sockets[0].open();
+  const list = h.sockets[0].sent.find(message => message.op === "workspace.list")!;
+  h.sockets[0].onmessage?.({ data: JSON.stringify({ id: "reply", timestamp: Date.now(), source: "engine", type: "WORKSPACE_ERROR",
+    requestId: list.id, op: "workspace.list", code: "UNAVAILABLE", message: "unavailable" }) } as MessageEvent);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.sockets[0].readyState).toBe(3);
+  expect(closeLines(h).at(-1)).toMatchObject({ code: 1000, stage: "handshake", reason: "handshake_failed", closedBy: "client" });
+});
