@@ -41,8 +41,8 @@ async function fixture(agentId: "claude" | "codex" | "cursor", create: () => Dri
     } };
 }
 
-const codex = () => new CodexDriver({ command: process.execPath, environment: {}, args: [
-  fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] });
+const codex = (killAfterMs?: number) => new CodexDriver({ command: process.execPath, environment: {}, args: [
+  fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))], ...(killAfterMs ? { killAfterMs } : {}) });
 
 it.runIf(process.platform === "linux").each(["exit", "Stop", "workspace stop", "ambient shell"])(
   "accounts for the Cursor background shell until %s", async end => {
@@ -111,7 +111,8 @@ it("tracks a Codex background terminal after a native cancellation", async () =>
 }, 15_000);
 
 it("Conversation Stop retires Codex when its first turn spawns an unobserved child", async () => {
-  const driver = codex();
+  // The fixture holds SIGTERM until released: the default escalation would end it on a slow runner and answer Stop early.
+  const driver = codex(60_000);
   const f = await fixture("codex", () => driver, "fixture-live-parent-with-subagent");
   const ready = (file: string) => expect.poll(() => access(join(f.root, file)).then(() => true, () => false)).toBe(true);
   const release = () => writeFile(join(f.root, "fixture-release-stop"), "");
@@ -134,6 +135,8 @@ it("Conversation Stop retires Codex when its first turn spawns an unobserved chi
     const stop = f.relay.request(CLIENT_A, stopFrame);
     await ready("fixture-stop-signal");
     await f.completed();
+    // A slow runner: the fixture still holds SIGTERM past the driver's default 500 ms SIGKILL escalation.
+    await new Promise(resolve => setTimeout(resolve, 700));
     expect(f.relay.bridge("AGENT_PROMPT_COMPLETE")[0]?.frame).toMatchObject({ stopReason: "cancelled" });
     expect(f.relay.response(stopFrame.id)).toBeUndefined();
     expect(process.kill(pid, 0)).toBe(true);

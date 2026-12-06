@@ -10,6 +10,8 @@ export interface RpcProcessOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
   requestTimeoutMs: number;
+  /** How long dispose waits after SIGTERM before SIGKILL; 500 ms unless a fixture must hold SIGTERM longer. */
+  killAfterMs?: number;
   onNotification: (method: string, params: unknown) => void;
   onRequest: (method: string, params: unknown, id: string | number) => unknown | Promise<unknown>;
   onClose: (error: Error) => void;
@@ -126,7 +128,7 @@ export class JsonRpcProcess {
       this.fail(new RpcError("Codex app-server was disposed."));
       if (this.child.exitCode !== null || this.child.signalCode !== null) return;
       this.child.kill("SIGTERM");
-      const kill = setTimeout(() => this.child.kill("SIGKILL"), 500);
+      const kill = setTimeout(() => this.child.kill("SIGKILL"), this.options.killAfterMs ?? 500);
       try { await this.exited; } finally { clearTimeout(kill); }
     });
     return this.disposePromise;
