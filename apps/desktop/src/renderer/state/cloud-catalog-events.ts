@@ -9,28 +9,55 @@ type Listen = (name: string, handler: (payload: unknown) => void) => Promise<() 
 /** At most one catalog read per burst of change hints: the first hint waits this long to gather the burst; hints that
  * arrive while a read is in flight give one trailing read this long after it ends. */
 export const CATALOG_HINT_COALESCE_MS = 1_000;
+/** A burst naming more workspaces than this (one project rename names each of its workspaces) reads the whole list. */
+export const CATALOG_HINT_DETAIL_LIMIT = 8;
 
-export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise<void> | void; modeChanged(): void },
+type CatalogHintTarget = { organizationId: string; workspaceId: string };
+
+export function watchCloudCatalogEvents(listen: Listen, on: {
+  /** Reads the whole catalog: on the stream's ready, which may follow a gap, and for hints a detail read cannot settle. */
+  refresh(): Promise<void> | void;
+  /** Reads only these workspaces' documents. Without it, every burst reads the whole catalog. */
+  workspaces?(targets: CatalogHintTarget[]): Promise<void> | void;
+  modeChanged(): void;
+},
   /** The current state, asked once: main announces it only on change, so a renderer that subscribed later would never learn it. */
   query?: () => Promise<{ catalogEvents?: unknown }>): { active(): boolean; catchUp(): void; stop(): void } {
   let active = false, stopped = false;
   const offs: Array<() => void> = [];
   let timer: ReturnType<typeof setTimeout> | undefined, reading = false, again = false;
-  const read = () => {
+  // The burst being gathered; `whole` once one of its hints needs the whole list.
+  let pending = new Map<string, CatalogHintTarget>(), whole = false;
+  const run = (read: () => Promise<void> | void) => {
+    try { return Promise.resolve(read()); } catch (error) { return Promise.reject(error); }
+  };
+  const read = (all: boolean) => {
     timer = undefined;
     if (stopped) return;
+    const targets = [...pending.values()];
+    all ||= whole || !on.workspaces || targets.length > CATALOG_HINT_DETAIL_LIMIT;
+    pending = new Map(); whole = false;
     reading = true;
-    let result: Promise<void> | void;
-    try { result = on.refresh(); } catch { result = undefined; }
-    void Promise.resolve(result).catch(() => {}).finally(() => {
+    const flight = all ? run(on.refresh) : run(() => on.workspaces!(targets)).catch(() => stopped ? undefined : run(on.refresh));
+    void flight.catch(() => {}).finally(() => {
       reading = false;
       if (again && !stopped) { again = false; arm(); }
     });
   };
-  const arm = () => { if (timer === undefined && !stopped) timer = setTimeout(read, CATALOG_HINT_COALESCE_MS); };
-  const hint = () => { if (stopped) return; if (reading) again = true; else arm(); };
+  const arm = () => { if (timer === undefined && !stopped) timer = setTimeout(() => read(false), CATALOG_HINT_COALESCE_MS); };
+  const hint = (target: CatalogHintTarget, change: string) => {
+    if (stopped) return;
+    if (change === "deleted") whole = true;
+    pending.set(`${target.organizationId}/${target.workspaceId}`, target);
+    if (reading) again = true; else arm();
+  };
   /** The stream's ready may follow a gap: read now unless one is already in flight (then once after it). */
-  const now = () => { if (stopped) return; if (reading) { again = true; return; } clearTimeout(timer); read(); };
+  const now = () => {
+    if (stopped) return;
+    whole = true;
+    if (reading) { again = true; return; }
+    clearTimeout(timer); read(true);
+  };
   const subscribe = (name: string, handler: (payload: unknown) => void) => {
     void listen(name, handler).then(off => { if (stopped) off(); else offs.push(off); }, () => {});
   };
@@ -46,8 +73,9 @@ export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise
   // An announcement that arrives first is newer than the answer; a failed query changes nothing.
   void query?.().then(state => { if (!stopped && !announced) apply(state); }, () => {});
   subscribe("cloud-catalog-changed", payload => {
-    const change = payload as { organizationId?: unknown; workspaceId?: unknown } | null;
-    if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string") hint();
+    const change = payload as { organizationId?: unknown; workspaceId?: unknown; change?: unknown } | null;
+    if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string")
+      hint({ organizationId: change.organizationId, workspaceId: change.workspaceId }, typeof change.change === "string" ? change.change : "");
   });
   return { active: () => active, catchUp: now, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
 }
