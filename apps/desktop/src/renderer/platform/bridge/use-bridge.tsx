@@ -76,6 +76,13 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
           const doc = cloudWorkspaceDocument(target);
           return doc ? cloudV2CheckoutPath(doc) : undefined;
         },
+        // #1731: only the selected workspace of a visible window opens a read socket, and only while its VM runs.
+        directReads: target => {
+          const doc = cloudWorkspaceDocument(target);
+          return document.visibilityState !== "hidden" && getActiveWorkspaceFolder() === cloudWorkspaceKey(target) &&
+            canReadCloudWorkspace(doc) && doc?.sharing?.readOnly !== true && (doc?.status === "ready" || doc?.status === "busy")
+            ? String(doc.generation.number) : undefined;
+        },
       }),
   );
   const nativeRuntime = useNativeRuntime();

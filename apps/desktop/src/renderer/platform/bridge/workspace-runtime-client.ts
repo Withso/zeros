@@ -6,6 +6,7 @@ import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import { RuntimeClient, runtimeExecutionKey, type ConnectionStatus } from "./ws-client";
 import { CloudRuntimeAccessError } from "./cloud-runtime-access-error";
+import { routeCloudRead } from "./direct-reads";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import type { CloudWorkspaceWakeIntent } from "../../state/cloud-workspace-wake";
 import { relativeWorkspaceFilePath } from "../workspace-file-path";
@@ -86,6 +87,9 @@ export interface WorkspaceRuntimeOptions {
   /** The workspace's native checkout path, used to scope mirror rows before a
    * worker has confirmed it in this session. */
   historyRoot?: (target: CloudWorkspaceTarget) => string | undefined;
+  /** Direct reads: whether this workspace may open (and keep) its read socket now, as its revision; undefined when it
+   * may not. Without this option every request goes over the relay. */
+  directReads?: (target: CloudWorkspaceTarget) => string | undefined;
 }
 interface WakeOwner { account: string; generation: number; stopVersion: number; lifecyclePending?: boolean; retargetVersion?: number }
 /** A reader's request that needs the worker is refused here, never sent (the control plane would answer 409 workspace_read_only). */
@@ -1006,10 +1010,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const entry = this.passivePeer(target);
     if (!entry) throw new Error("Cloud workspace is disconnected");
     const execution = JSON.stringify(entry.client.executionIdentity);
-    const response = await entry.client.requestConnected(
-      cloudOutgoing(entry.scope, message as unknown as WireRecord) as Message,
-      options,
-    );
+    const native = cloudOutgoing(entry.scope, message as unknown as WireRecord);
+    const response = await this.cloudRead(target, entry, native, options, () => entry.client.requestConnected(native as Message, options));
     if (this.passivePeer(target) !== entry || JSON.stringify(entry.client.executionIdentity) !== execution)
       throw new Error("Cloud connection changed while the request was running");
     return cloudIncoming(entry.scope, response as unknown as WireRecord) as unknown as T;
@@ -1699,6 +1701,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
   }
 
+  /** Every cloud worker request passes here once translated; routeCloudRead decides whether a file or Git read skips
+   * the relay. */
+  private cloudRead(target: CloudWorkspaceTarget, entry: PeerEntry, native: WireRecord, options: number | RequestOptions,
+    relay: () => Promise<BridgeMessage>): Promise<BridgeMessage> {
+    const gate = this.routing.directReads;
+    if (!gate) return relay();
+    return routeCloudRead({ workspaceId: target.workspaceId, native, options, relay, dialRevision: gate(target),
+      relayInstanceId: entry.client.status === "connected" ? entry.client.engineInstanceId : undefined });
+  }
+
   private async cloudRequest(
     target: CloudWorkspaceTarget,
     message: Message,
@@ -1721,7 +1733,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       ["chats.list", "messages.window", "messages.windowOlder", "messages.search"].includes(String(native.op));
     const response = historyRead
       ? await this.readNativeHistory(entry, native as Message, options)
-      : await entry.client.request(native as Message, options);
+      : await this.cloudRead(target, entry, native, options, () => entry.client.request(native as Message, options));
     if (message.type === "WORKSPACE_REQUEST") {
       const op = String((message as unknown as WireRecord).op);
       // Only a change to history drops cached reads; a read (a folder's summaries, title seeds, changes) changes nothing.
