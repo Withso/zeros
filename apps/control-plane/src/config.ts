@@ -275,6 +275,9 @@ export type CloudV2Config = {
   /** renew-v1 on the account stream: in-band re-authentication before the token ends instead of a 4002 reconnect.
    * CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED=true; default off. */
   accountStreamRenew?: boolean;
+  /** A2 wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow; default off. shadow listens on
+   * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s. */
+  accountStreamWakes?: "off" | "shadow";
   /** direct-terminals-v1: hello records terminal-capable boots, and POST /workspaces/:id/terminal/grant mints a Mac's
    * terminal grant. CLOUD_V2_DIRECT_TERMINALS_ENABLED=true; default off. */
   directTerminals?: boolean;
@@ -387,6 +390,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStreamDelta && !["true", "false"].includes(accountStreamDelta)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED must be true or false");
   const accountStreamLive = env.CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED?.trim().toLowerCase();
   if (accountStreamLive && !["true", "false"].includes(accountStreamLive)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED must be true or false");
+  const accountStreamWakes = env.CLOUD_V2_ACCOUNT_STREAM_WAKES?.trim().toLowerCase();
+  if (accountStreamWakes && !["off", "shadow"].includes(accountStreamWakes)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_WAKES must be off or shadow");
   const accountStreamRenew = env.CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED?.trim().toLowerCase();
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
@@ -486,6 +491,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamDelta: accountStreamDelta === "true",
     accountStreamLive: accountStreamLive === "true",
     accountStreamRenew: accountStreamRenew === "true",
+    accountStreamWakes: accountStreamWakes === "shadow" ? "shadow" : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",
     checkoutUpstream: checkoutUpstream === "true",

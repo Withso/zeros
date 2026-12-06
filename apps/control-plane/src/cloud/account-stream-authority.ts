@@ -11,7 +11,55 @@ import { CLOUD_V2_CREATOR_ACCESS_SQL } from "./workspace-access.js";
 
 /** The socket's own session, as the account events stream checks it, and the stored client kind the resolver bound. */
 const SESSION_SQL = `SELECT ${SECURITY_STREAM_AUTHORITY} AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM auth_sessions bound
-  WHERE bound.provider='workos' AND bound.provider_session_id=$5 AND bound.client_kind::text IN ($7,'unknown'))) AS live`;
+  WHERE bound.provider='workos' AND bound.provider_session_id=$5 AND bound.client_kind::text IN ($7,'unknown'))) AS live,
+  (SELECT (extract(epoch FROM ends.provider_session_expires_at)*1000)::float8 FROM auth_sessions ends
+    WHERE ends.provider='workos' AND ends.provider_session_id=$5) AS session_ends_at`;
+
+/** Every table AccountStreamStore.read touches, and how a change to it reaches the stream (A2). The guard test
+ * (account-stream-wakes.integration.test.ts) measures the tables the read touches, Personal and team, and fails on any
+ * not listed; it pins the triggers behind each way.
+ * - sign_in: notify_sign_in_verdict on zeros_sign_in, `u:` the person.
+ * - scope: notify_security_stream_scope on zeros_security_stream_scope, the person.
+ * - authorization: notify_cloud_v2_authorization (or 0297's account fan-out) on zeros_cloud_v2_authorization.
+ * - age: a clock edge with no write (a hold window, a Pro end, a session end), bounded by the age limit or, for the
+ *   session's own end, the deadline the read returns.
+ * - content / selected: chat revisions a baseline names, or a value the team read selects without filtering on it. */
+export const ACCOUNT_STREAM_INPUTS = {
+  users: ["sign_in", "authorization"],
+  user_identities: ["sign_in"],
+  auth_sessions: ["sign_in", "age"],
+  organization_members: ["scope", "authorization"],
+  organization_member_seat_periods: ["authorization", "age"],
+  organizations: ["authorization"],
+  account_entitlements: ["authorization", "age"],
+  staff_pro_benefits: ["authorization", "age"],
+  cloud_v2_workspaces: ["authorization"],
+  cloud_v2_github_sources: ["authorization"],
+  cloud_v2_workspace_presence: ["selected"],
+  cloud_v2_history_cache: ["content"],
+  cloud_v2_prompt_cache: ["content"],
+  cloud_v2_chat_live: ["content"],
+} as const satisfies Record<string, readonly ("sign_in" | "scope" | "authorization" | "age" | "content" | "selected")[]>;
+
+/** Which current facts would refuse this person, session or workspace, for a shadow mismatch's log line. `hold` and
+ * `pro` are clock edges the age limit bounds; any other is a change that should have woken the stream. */
+const DIAGNOSE_SQL = `SELECT
+  coalesce((SELECT u.auth_status<>'active' OR u.deleted_at IS NOT NULL OR u.auth_revision<>$4 FROM users u WHERE u.id=$1), true) AS account,
+  NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=$1 AND i.provider=$2 AND i.provider_sub=$3 AND i.status='active') AS identity,
+  $5::text IS NOT NULL AND NOT EXISTS (SELECT 1 FROM auth_sessions s WHERE s.provider='workos' AND s.provider_session_id=$5
+    AND s.user_id=$1 AND s.status='active' AND s.revoked_at IS NULL) AS session,
+  $5::text IS NOT NULL AND EXISTS (SELECT 1 FROM auth_sessions s WHERE s.provider='workos' AND s.provider_session_id=$5
+    AND s.provider_session_expires_at<=now()) AS session_expiry,
+  coalesce(w.state IN ('deleting','deleted'), $6::uuid IS NOT NULL) AS workspace,
+  coalesce(o.deleted_at IS NOT NULL OR (NOT o.is_personal AND NOT public.cloud_organization_enabled(o)), false) AS organization,
+  coalesce(o.is_personal AND NOT public.account_pro_active(o.created_by), false) AS pro,
+  coalesce(w.creator_user_id<>$1 AND NOT EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=w.org_id AND m.user_id=$1), false) AS membership,
+  coalesce(NOT EXISTS (SELECT 1 FROM organization_members m JOIN users c ON c.id=m.user_id WHERE m.org_id=w.org_id AND m.user_id=w.creator_user_id
+    AND c.auth_status='active' AND c.deleted_at IS NULL), false) AS creator,
+  coalesce(public.organization_member_on_hold(w.org_id, $1, 10, 5) OR public.organization_member_on_hold(w.org_id, w.creator_user_id, 10, 5), false) AS hold,
+  coalesce(w.private_owner_user_id IS NOT NULL AND w.private_owner_user_id<>$1, false) AS private_owner,
+  coalesce(w.source_pending AND w.creator_user_id<>$1, false) AS source_pending
+  FROM (SELECT $6::uuid AS id) target LEFT JOIN cloud_v2_workspaces w ON w.id=target.id LEFT JOIN organizations o ON o.id=w.org_id`;
 
 /** The creator history route (store.ts `ownedRow`). */
 const CREATOR_HISTORY = `w.creator_user_id=$2 AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}`;
@@ -27,7 +75,9 @@ export class AccountStreamStore implements AccountStreamAuthority {
 
   read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead> {
     return withSystemTx(this.pool, async tx => {
-      const live = (await tx.query<{ live: boolean }>(SESSION_SQL, [...securityStreamParameters(user), user.authentication.clientKind])).rows[0]?.live === true;
+      const session = (await tx.query<{ live: boolean; session_ends_at: number | null }>(SESSION_SQL,
+        [...securityStreamParameters(user), user.authentication.clientKind])).rows[0];
+      const live = session?.live === true, sessionEndsAt = session?.session_ends_at ?? null;
       const workspaces = new Map<string, AccountStreamGrant>();
       if (!live) return { session: false, workspaces };
       if (workspaceIds.length) {
@@ -41,9 +91,16 @@ export class AccountStreamStore implements AccountStreamAuthority {
           if (history || receipts) workspaces.set(row.id, { organizationId: row.org_id, history, receipts, senders: shared.has(row.id) });
         }
       }
-      if (!baseline) return { session: true, workspaces };
-      return { session: true, workspaces, chats: await chats(tx, workspaces, baseline.chats, this.options.live === true && baseline.live === true) };
+      if (!baseline) return { session: true, sessionEndsAt, workspaces };
+      return { session: true, sessionEndsAt, workspaces, chats: await chats(tx, workspaces, baseline.chats, this.options.live === true && baseline.live === true) };
     }, { consistentRead: true });
+  }
+
+  /** The facts that refuse this person now (diagnosis only, for a shadow mismatch): names such as `session`, `hold`. */
+  async diagnose(user: AuthedUser, workspaceId: string | null): Promise<string[]> {
+    const row = await withSystemTx(this.pool, async tx => (await tx.query<Record<string, boolean>>(DIAGNOSE_SQL, [user.id, user.identity.provider,
+      user.identity.subject, user.accountRevision, user.authentication.sessionId ?? null, workspaceId])).rows[0]);
+    return Object.entries(row ?? {}).filter(([, value]) => value === true).map(([name]) => name).sort();
   }
 
   /** The team history route, which also answers its creator; one workspace it cannot describe does not refuse the others. */

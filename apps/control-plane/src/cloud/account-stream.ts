@@ -20,6 +20,8 @@ export type AccountStreamRead = {
   session: boolean;
   /** Workspaces either read answers; absent ones are refused. */
   workspaces: Map<string, AccountStreamGrant>;
+  /** Wall ms when the socket's provider session ends, if it has an end: no proof of it outlives that. */
+  sessionEndsAt?: number | null;
   /** With a baseline only: each admitted workspace's chats, null where the answer's limit is reached. */
   chats?: Map<string, AccountStreamChatRevision[] | null>;
 };
@@ -27,6 +29,8 @@ export interface AccountStreamAuthority {
   /** One transaction: the socket's session and every named workspace, with their chats when a baseline is asked for. */
   /** `baseline.live`: name the chats' live states (live-v1). */
   read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead>;
+  /** Shadow wakes only: the current facts that refuse this person or workspace, for a mismatch's log line. */
+  diagnose?(user: AuthedUser, workspaceId: string | null): Promise<string[]>;
 }
 /** A committed change that may end access, as its notification names it. */
 export type AccountStreamScope = { all: true } | { userId: string } | { organizationId: string } | { workspaceId: string };
@@ -50,12 +54,21 @@ export type AccountStreamDeps = {
   /** renew-v1, while its flag is on: the upgrade's own bearer authentication, for an `Authorization` value built from
    * a `renew` frame's token. */
   renew?(authorization: string): Promise<{ user: AuthedUser } | { status: number }>;
+  /** A2 wake coverage (CLOUD_V2_ACCOUNT_STREAM_WAKES). off: today's 5 s window. shadow: still the 5 s window, and the
+   * stream also listens on ACCOUNT_STREAM_WAKE_CHANNELS and, for every recheck the longer proof would have skipped,
+   * compares the real answer with what it would have released, counting hits, loads and mismatches. */
+  wakes?: "off" | "shadow";
 };
 
 /** The relay's legacy authority window (relay.ts LEGACY_AUTHORITY_WINDOW_MS). */
 export const ACCOUNT_STREAM_AUTHORITY_WINDOW_MS = 5_000;
 /** The LISTEN channels the stream needs on the replica's shared session. */
 export const ACCOUNT_STREAM_CHANNELS = [CLOUD_V2_HISTORY_CHANNEL, CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, "zeros_security_event", "zeros_cloud_v2_authorization"];
+/** A2: the channels that announce the read's other inputs (account-stream-authority.ts ACCOUNT_STREAM_INPUTS), listened
+ * to only while wakes are not off. Payloads: `u:<user>` on zeros_sign_in, a bare user id on the scope channel. */
+export const ACCOUNT_STREAM_WAKE_CHANNELS = ["zeros_sign_in", "zeros_security_stream_scope"];
+/** A2: how long a proof no wake has named may release notices; only clock edges with no write wait this long. */
+export const ACCOUNT_STREAM_PROOF_MAX_AGE_MS = 60_000;
 /** A token renewal is a clean reconnect before the token ends, as the account events stream does. */
 const TOKEN_END_MARGIN_MS = 2_000;
 /** renew-v1: `expiring` goes this long before the close, so a client has time to refresh its token first. */
@@ -74,7 +87,9 @@ type Notice = Extract<AccountStreamServerFrame, { type: "messages" | "receipt" |
 type AckEntry = { workspaceId: string; history: boolean; receipts: boolean; chats: AccountStreamChatRevision[] | null };
 
 /** An authority read: when it started, and the wake count then. `at` is -Infinity once a wake names it. */
-type Proof = { at: number; wake: number };
+/** `read`: when the read began (A2 shadow; never -Infinity). `ends`: the session proof's provider session end, wall ms or
+ * null for none; absent on a proof that came from authentication rather than the authority read. */
+type Proof = { at: number; wake: number; read?: number; ends?: number | null };
 type Standing = Proof & AccountStreamGrant;
 type Stream = {
   ws: WebSocket; user: AuthedUser; person: Person;
@@ -126,6 +141,9 @@ export class AccountStream {
   private readonly admissions = new Map<string, number[]>();
   private readonly followers = new Map<string, Set<Stream>>();
   private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0 };
+  /** A2 shadow: rechecks the longer proof would have skipped (hits) or still needed (loads); skipped answers narrower than
+   * what was held, by a change that should have woken the stream (mismatches) or a clock edge the age limit bounds (aged). */
+  private readonly wakeCensus = { hits: 0, loads: 0, mismatches: 0, aged: 0 };
   private readonly deltaCensus = { watches: 0, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 };
   private readonly deltaLimits: typeof ACCOUNT_STREAM_DELTA_LIMITS;
   private readonly readers = new Map<string, Reader>();
@@ -175,6 +193,15 @@ export class AccountStream {
   notice(channel: string, payload: string | undefined): void {
     if (this.closed) return;
     if (channel === "zeros_security_event") { this.wake({ all: true }); return; }
+    if (channel === "zeros_sign_in" || channel === "zeros_security_stream_scope") {
+      if (this.deps.wakes !== "shadow") return;
+      // An empty sign-in payload is a row with no person (an unbound session, a browser session): no stream's session
+      // proof rests on one, since the read requires the session bound to the account. Anything unreadable names everyone.
+      if (channel === "zeros_sign_in" && payload === "") return;
+      const id = channel === "zeros_sign_in" ? /^u:([0-9a-f-]{36})$/.exec(payload ?? "")?.[1] : /^[0-9a-f-]{36}$/.test(payload ?? "") ? payload : undefined;
+      this.wake(id ? { userId: id } : { all: true });
+      return;
+    }
     if (channel === "zeros_cloud_v2_authorization") {
       const hint = authorizationHint(channel, payload);
       this.wake(hint === "flush" || hint === "ignore" ? { all: true } : hint as AccountStreamScope);
@@ -234,7 +261,7 @@ export class AccountStream {
    * installs the answer, then `done()`.
    */
   private async read<T>(run: () => Promise<T>) {
-    const token = {}, proof: Proof = { at: this.now(), wake: this.wakes };
+    const now = this.now(), token = {}, proof: Proof = { at: now, wake: this.wakes, read: now };
     this.reads.set(token, proof.wake);
     let answer: T;
     try { answer = await run(); } catch (error) { this.settle(token); throw error; }
@@ -258,17 +285,21 @@ export class AccountStream {
    * Whether a proof may release a notice now: the read behind it started at
    * most 5 s ago and no wake has named it since (the relay's legacy rule).
    *
-   * Wakes come only from `zeros_security_event` and `zeros_cloud_v2_authorization`
-   * (a workspace's private owner or organization changing hints it: 0287).
-   * These end access without either, so they wait out the window (C1c):
-   * - a bare auth session delete or reassignment;
-   * - an identity-only status change;
-   * - an entitlement shortened in a system transaction;
-   * - an epoch- or mode-only change on a stopped workspace;
-   * - Personal Pro's `valid_until` passing.
+   * Wakes come from `zeros_security_event` and `zeros_cloud_v2_authorization`
+   * (0287, widened by 0297 to every write ACCOUNT_STREAM_INPUTS names) and, unless
+   * wakes are off, ACCOUNT_STREAM_WAKE_CHANNELS. Only clock edges end access with
+   * no write: a seat hold period starting, Personal Pro's `valid_until` passing
+   * and the provider session's end, which the session proof carries as `ends`.
    */
   private fresh(proof: Proof | undefined): boolean {
     return !!proof && this.now() - proof.at <= ACCOUNT_STREAM_AUTHORITY_WINDOW_MS;
+  }
+
+  /** A2 shadow only: whether the longer proof would release. A proof without `read` or, for a session, without `ends`
+   * came from authentication rather than the authority read, and proves nothing past the window. */
+  private shadowFresh(proof: Proof | undefined, session = false): boolean {
+    if (!proof || proof.at === -Infinity || proof.read === undefined || session && proof.ends === undefined) return false;
+    return this.now() - proof.read <= ACCOUNT_STREAM_PROOF_MAX_AGE_MS && (proof.ends == null || this.wall() < proof.ends);
   }
 
   private async admit(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -491,7 +522,7 @@ export class AccountStream {
           // may be stale or miss a change, so read it again.
           if (!this.fresh(proof) || listener !== this.listener || woken(stream.person.id) ||
             asked.some(workspaceId => woken(stream.person.id, workspaceId, answer.workspaces.get(workspaceId)?.organizationId))) continue;
-          stream.session = proof;
+          stream.session = { ...proof, ends: answer.sessionEndsAt ?? null };
           const entries: AckEntry[] = [];
           for (const workspaceId of asked) {
             const grant = answer.workspaces.get(workspaceId);
@@ -696,16 +727,55 @@ export class AccountStream {
     }
     stream.queue = keep;
     if (!held.size) return;
+    const queued = [...held];
     // Workspaces with notices this window are read too, so a steady flow costs one read per window.
     const now = this.now();
     for (const [workspaceId, at] of stream.active) {
       if (now - at > ACCOUNT_STREAM_AUTHORITY_WINDOW_MS) stream.active.delete(workspaceId);
       else if (stream.followed.has(workspaceId) && !this.fresh(stream.person.workspaces.get(workspaceId))) held.add(workspaceId);
     }
-    void this.recheck(stream, [...held]);
+    let shadow: Map<string, Standing> | undefined;
+    if (this.deps.wakes === "shadow") {
+      if (this.shadowFresh(stream.session, true) && queued.every(id => this.shadowFresh(stream.person.workspaces.get(id)))) {
+        this.wakeCensus.hits++;
+        shadow = new Map(queued.map(id => [id, { ...stream.person.workspaces.get(id)! }]));
+      } else this.wakeCensus.loads++;
+    }
+    void this.recheck(stream, [...held], shadow);
   }
 
-  private async recheck(stream: Stream, ids: string[]): Promise<void> {
+  /** A2 shadow: a recheck the longer proof would have skipped must answer at least what was held, unless a wake
+   * overlapping the read already names the change. Anything narrower is a coverage gap, logged with what refuses it. */
+  private compareShadow(stream: Stream, before: Map<string, Standing>, answer: AccountStreamRead,
+    woken: (userId: string, workspaceId?: string, organizationId?: string) => boolean): void {
+    const person = stream.person, session = stream.session;
+    const narrowed: { workspaceId: string | null; read: number }[] = [];
+    // A refused session answers no workspaces: the session alone is the narrowing.
+    if (!answer.session) { if (!woken(person.id)) narrowed.push({ workspaceId: null, read: session.read ?? 0 }); }
+    else for (const [workspaceId, held] of before) {
+      const grant = answer.workspaces.get(workspaceId);
+      if (woken(person.id, workspaceId, held.organizationId)) continue;
+      if (!grant || grant.organizationId !== held.organizationId || held.history && !grant.history ||
+        held.receipts && !grant.receipts || held.senders === true && grant.senders !== true) {
+        narrowed.push({ workspaceId, read: Math.min(held.read ?? 0, session.read ?? 0) });
+      }
+    }
+    const now = this.now();
+    for (const { workspaceId, read } of narrowed) {
+      const kind = workspaceId ? "workspace" : "session", age = Math.round(now - read);
+      const settle = (inputs: string[]) => {
+        // Seat holds and Pro ends are billing clock edges with no write: the age limit bounds them (approved, not a gap).
+        const aged = inputs.length > 0 && inputs.every(input => input === "hold" || input === "pro");
+        if (aged) this.wakeCensus.aged++; else this.wakeCensus.mismatches++;
+        this.deps.log?.(`[account-stream] shadow ${aged ? "aged" : "mismatch"} kind=${kind} age_ms=${age} inputs=${inputs.join(",") || "unknown"}`);
+      };
+      const diagnose = this.deps.authority.diagnose;
+      if (!diagnose) { settle([]); continue; }
+      diagnose.call(this.deps.authority, stream.user, workspaceId).then(settle, () => settle([]));
+    }
+  }
+
+  private async recheck(stream: Stream, ids: string[], shadow?: Map<string, Standing>): Promise<void> {
     stream.reading = true;
     const person = stream.person;
     try {
@@ -714,12 +784,13 @@ export class AccountStream {
       if ([...person.streams].some(other => other !== stream && other.ws.readyState === WebSocket.OPEN)) this.census.rechecksShared++;
       const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, ids));
       try {
+        if (shadow) this.compareShadow(stream, shadow, answer, woken);
         if (stream.ws.readyState !== WebSocket.OPEN) return;
         // A refusal is final whatever overlapped it; an answer a wake overlapped proves nothing.
         if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
         // An answer already older than the window proves nothing either, and reading again could repeat forever.
         if (!this.fresh(proof)) { stream.ws.close(1013, "verification_unavailable"); return; }
-        if (!woken(person.id)) stream.session = proof;
+        if (!woken(person.id)) stream.session = { ...proof, ends: answer.sessionEndsAt ?? null };
         for (const workspaceId of ids) {
           const grant = answer.workspaces.get(workspaceId);
           if (!grant) { this.remove(person, workspaceId); continue; }
@@ -832,10 +903,13 @@ export class AccountStream {
       ` delta_skipped_size=${delta.skippedSize} delta_skipped_pressure=${delta.skippedPressure} delta_not_applicable=${delta.notApplicable}` +
       ` delta_timed_out=${delta.timedOut}` : "";
     const renewPart = this.deps.renew ? ` renewals=${renewals} renew_refusals=${renewRefusals}` : "";
+    const wake = this.wakeCensus;
+    const wakePart = this.deps.wakes === "shadow" ? ` wakes=shadow hits=${wake.hits} loads=${wake.loads} mismatches=${wake.mismatches} aged=${wake.aged}` : "";
     if (connections || notices || rechecks || resyncs || this.deps.delta && (watching || delta.reads))
-      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared}`);
+      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared}`);
     this.census.connections = open; this.census.people = people; this.census.notices = 0; this.census.rechecks = 0; this.census.rechecksShared = 0; this.census.resyncs = 0;
     this.census.renewals = 0; this.census.renewRefusals = 0;
+    Object.assign(this.wakeCensus, { hits: 0, loads: 0, mismatches: 0, aged: 0 });
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }
 }

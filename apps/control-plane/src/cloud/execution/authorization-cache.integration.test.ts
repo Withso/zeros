@@ -187,6 +187,10 @@ database("in-memory execution token verdicts", () => {
 
 // The fence, context and hint triggers on the token check's inputs, as `pg_get_triggerdef` prints them after 0255.
 const PINNED_TRIGGERS = [
+  // 0297: account-stream wakes. Each also drops execution-token verdicts for its scope early, which only costs a reload.
+  "CREATE TRIGGER zz_cloud_v2_authorization AFTER UPDATE OF deleted_at, cloud_workspaces_allowed ON organizations FOR EACH ROW WHEN (((old.deleted_at IS DISTINCT FROM new.deleted_at) OR (old.cloud_workspaces_allowed IS DISTINCT FROM new.cloud_workspaces_allowed))) EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'id')",
+  "CREATE TRIGGER zz_cloud_v2_authorization AFTER DELETE OR UPDATE OF org_id, user_id ON organization_members FOR EACH ROW EXECUTE FUNCTION notify_cloud_v2_authorization('o', 'org_id')",
+  "CREATE TRIGGER zz_cloud_v2_authorization_standing AFTER UPDATE OF state, creator_user_id, execution_mode ON cloud_v2_workspaces FOR EACH ROW WHEN ((((new.state = ANY (ARRAY['deleting'::text, 'deleted'::text])) AND (old.state <> ALL (ARRAY['deleting'::text, 'deleted'::text]))) OR (old.creator_user_id IS DISTINCT FROM new.creator_user_id) OR (old.execution_mode IS DISTINCT FROM new.execution_mode))) EXECUTE FUNCTION notify_cloud_v2_authorization('w', 'id')",
   "CREATE TRIGGER execution_session_fence AFTER INSERT OR UPDATE OF status, revoked_at ON auth_sessions FOR EACH ROW EXECUTE FUNCTION fence_cloud_execution_authority()",
   "CREATE TRIGGER zz_cloud_v2_authorization AFTER UPDATE OF provider_session_expires_at ON auth_sessions FOR EACH ROW WHEN (((new.provider_session_expires_at IS NOT NULL) AND ((old.provider_session_expires_at IS NULL) OR (new.provider_session_expires_at < old.provider_session_expires_at)))) EXECUTE FUNCTION notify_cloud_v2_authorization('u', 'user_id')",
   "CREATE TRIGGER execution_credential_delete BEFORE DELETE ON cloud_agent_credentials FOR EACH ROW EXECUTE FUNCTION fence_cloud_execution_authority()",

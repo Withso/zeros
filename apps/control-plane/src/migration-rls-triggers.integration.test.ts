@@ -21,17 +21,19 @@ const url = process.env.TEST_DATABASE_URL, d = url ? describe : describe.skip;
 /** Every non-internal trigger on a table with a policy that admits a
  * non-system write, as of this suite's cases. */
 const COVERED_TRIGGERS: Record<string, readonly string[]> = {
+  // zz_cloud_v2_authorization*: functions that only pg_notify the account stream (0297); the account fan-out is a
+  // definer function that reads every membership of the changed account.
   // authority_recheck_*: definer functions that only mark running R2 workspaces for re-evaluation (0253).
   organizations: ["organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
-    "authority_recheck_organization"],
+    "authority_recheck_organization", "zz_cloud_v2_authorization"],
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
   // them to that member on return, skipping held rows and never failing the membership write (0263).
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
     "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
-    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete"],
+    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization"],
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
   users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
-    "sign_in_verdict_account", "sign_in_verdict_account_delete"],
+    "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account"],
   user_identities: ["sign_in_verdict_identity"],
 };
 
@@ -123,6 +125,12 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       expect(changed.rows).toEqual([{ is_personal: false }]);
       await expect(asUser(fixture.userId, "UPDATE organizations SET is_personal=true WHERE id=$1", [fixture.organizationId]))
         .rejects.toMatchObject({ code: "23514" });
+    });
+
+    it("organizations: an owner turning cloud workspaces off notifies the account stream under tenant RLS", async () => {
+      const changed = await asUser(fixture.userId, "UPDATE organizations SET cloud_workspaces_allowed=NOT cloud_workspaces_allowed WHERE id=$1",
+        [fixture.organizationId]);
+      expect(changed.rowCount).toBe(1);
     });
 
     it("organizations: local-command settings succeed when invoker RLS filters workspace cleanup", async () => {

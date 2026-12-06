@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0297_cloud_v2_account_stream_wakes.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_account_organizations() FROM PUBLIC;"],
+  },
   "0295_cloud_v2_start_failed_paths.sql": {
     "prompt-fence-start-failed-paths": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER

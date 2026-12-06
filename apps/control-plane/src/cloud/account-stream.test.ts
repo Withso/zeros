@@ -32,6 +32,15 @@ class FakeAuthority implements AccountStreamAuthority {
   during: (() => void) | null = null;
   /** Runs at the end of every read, as it answers. */
   after: (() => void) | null = null;
+  /** The provider session's end each read answers (A2). */
+  endsAt: number | null = null;
+  /** What `diagnose` names (A2 shadow), and what it was asked. */
+  diagnosis: string[] = ["membership"];
+  diagnosed: Array<string | null> = [];
+  async diagnose(_reader: AuthedUser, workspaceId: string | null): Promise<string[]> {
+    this.diagnosed.push(workspaceId);
+    return this.diagnosis;
+  }
   async read(reader: AuthedUser, ids: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead> {
     this.calls.push({ session: reader.authentication.sessionId, ids: [...ids].sort(), baseline: !!baseline });
     if (baseline) this.lives.push(baseline.live === true);
@@ -40,9 +49,9 @@ class FakeAuthority implements AccountStreamAuthority {
     this.after?.();
     if (this.revoked.has(reader.authentication.sessionId!)) return { session: false, workspaces: new Map() };
     const workspaces = new Map(ids.flatMap(id => this.grants.has(id) ? [[id, this.grants.get(id)!] as const] : []));
-    if (!baseline) return { session: true, workspaces };
+    if (!baseline) return { session: true, sessionEndsAt: this.endsAt, workspaces };
     let named = 0;
-    return { session: true, workspaces, chats: new Map([...workspaces.keys()].sort().map(id => {
+    return { session: true, sessionEndsAt: this.endsAt, workspaces, chats: new Map([...workspaces.keys()].sort().map(id => {
       const chats = this.chats.get(id) ?? [];
       named += chats.length;
       return [id, named <= baseline.chats ? chats : null];
@@ -1189,6 +1198,119 @@ describe("account stream", () => {
       const results = await Promise.all(attempts);
       expect(results.filter(result => result === "status 503")).toHaveLength(1);
       expect(authentications).toBe(64);
+    });
+  });
+  describe("A2 wake coverage", () => {
+    const shadow = async () => { await stop(); await start(undefined, { wakes: "shadow" }); };
+    const census = () => { stream.close(); return log.filter(line => line.startsWith("[account-stream] minute")).at(-1); };
+    const notify = async (client: Client, revision: number) => {
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", revision));
+      await vi.waitFor(() => expect(messages(client).some(value => (value as { revision: number }).revision === revision)).toBe(true));
+    };
+
+    it("ignores the sign-in and scope channels while off, and its census line is unchanged", async () => {
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      stream.notice("zeros_sign_in", `u:${PERSON}`);
+      stream.notice("zeros_security_stream_scope", PERSON);
+      await notify(client, 2);
+      expect(authority.calls).toHaveLength(1);
+      expect(census()).not.toContain("wakes=");
+    });
+
+    it("still releases on the 5 s proof, and counts what a 60 s proof would have skipped", async () => {
+      await shadow();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      clock += 5_001;
+      await notify(client, 2);
+      clock += 5_001;
+      await notify(client, 3);
+      // The second read's proof is 5 s old here but the subscribe read's is past 60 s for neither: both are hits.
+      clock += 60_001;
+      await notify(client, 4);
+      expect(authority.calls).toHaveLength(4);
+      expect(log.filter(line => line.includes("shadow mismatch"))).toEqual([]);
+      expect(census()).toContain(" wakes=shadow hits=2 loads=1 mismatches=0 aged=0 ");
+    });
+
+    it("wakes on the sign-in and scope channels: the next notice waits for a read even inside 5 s, and is a load", async () => {
+      await shadow();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      stream.notice("zeros_sign_in", `u:${PERSON}`);
+      await notify(client, 2);
+      stream.notice("zeros_security_stream_scope", PERSON);
+      await notify(client, 3);
+      // Another person's change and a row with no person name no one here; a payload it cannot read names everyone.
+      stream.notice("zeros_sign_in", "u:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+      stream.notice("zeros_sign_in", "");
+      await notify(client, 4);
+      expect(authority.calls).toHaveLength(3);
+      stream.notice("zeros_sign_in", "u:not-a-person");
+      await notify(client, 5);
+      stream.notice("zeros_security_stream_scope", "not-a-person");
+      await notify(client, 6);
+      expect(authority.calls).toHaveLength(5);
+      expect(census()).toContain(" hits=0 loads=4 mismatches=0 ");
+    });
+
+    it("logs a mismatch with its inputs when a skipped read would have narrowed access without a wake", async () => {
+      await shadow();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      clock += 5_001;
+      authority.grants.set(W1, { organizationId: ORG, history: false, receipts: true });
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect(log).toContain("[account-stream] shadow mismatch kind=workspace age_ms=5001 inputs=membership"));
+      // The live rule read, so nothing the grant no longer allows went out.
+      expect(messages(client)).toEqual([]);
+      expect(authority.diagnosed).toEqual([W1]);
+      expect(census()).toContain(" hits=1 loads=0 mismatches=1 aged=0 ");
+    });
+
+    it("counts a narrowing that only a seat hold or Pro end explains as aged, and a revoked session as kind=session", async () => {
+      await shadow();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      clock += 5_001;
+      authority.diagnosis = ["hold"];
+      authority.grants.delete(W1);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await vi.waitFor(() => expect(log).toContain("[account-stream] shadow aged kind=workspace age_ms=5001 inputs=hold"));
+      const other = await open("mac-b");
+      await subscribe(other, [W2]);
+      clock += 5_001;
+      authority.diagnosis = ["session"];
+      authority.revoked.add("mac-b");
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+      expect(await other.closed).toMatchObject({ code: 4001 });
+      await vi.waitFor(() => expect(log).toContain("[account-stream] shadow mismatch kind=session age_ms=5001 inputs=session"));
+      expect(census()).toContain(" mismatches=1 aged=1 ");
+    });
+
+    it("is not a mismatch when a wake overlapping the read names the change", async () => {
+      await shadow();
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      clock += 5_001;
+      authority.during = () => { authority.grants.delete(W1); stream.notice("zeros_cloud_v2_authorization", `w:${W1}`); };
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "removed");
+      expect(log.filter(line => line.includes("shadow "))).toEqual([]);
+      expect(census()).toContain(" hits=1 loads=0 mismatches=0 aged=0 ");
+    });
+
+    it("treats the provider session's end as a deadline: a proof past it is a load", async () => {
+      await shadow();
+      authority.endsAt = wall + 10_000;
+      const client = await open("mac-a");
+      await subscribe(client, [W1]);
+      clock += 5_001;
+      await notify(client, 2);
+      clock += 5_001; wall += 10_000;
+      await notify(client, 3);
+      expect(census()).toContain(" hits=1 loads=1 ");
     });
   });
 });
