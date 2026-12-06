@@ -31,6 +31,7 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
 };
 const ALLOWED_MIGRATIONS: Record<string, { count: number; reason: string }> = {
   "0262_cloud_organization_enabled.sql": { count: 3, reason: "the function itself and its header" },
+  "0297_cloud_v2_account_stream_wakes.sql": { count: 3, reason: "the account stream's wake trigger fires when the column changes (UPDATE OF and its WHEN); it decides nothing" },
 };
 
 it("never tests an organization's cloud with the old expression; every query calls cloud_organization_enabled", () => {

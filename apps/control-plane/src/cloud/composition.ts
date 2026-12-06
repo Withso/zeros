@@ -55,7 +55,7 @@ import { activeRuntimeQualification } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { CloudV2Relay } from "./relay.js";
-import { ACCOUNT_STREAM_CHANNELS } from "./account-stream.js";
+import { ACCOUNT_STREAM_CHANNELS, ACCOUNT_STREAM_WAKE_CHANNELS } from "./account-stream.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
 import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
@@ -672,9 +672,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
-      renew: v2.accountStreamRenew === true }, startSignInVerdicts(config.signInCache, listenerPool)?.verdicts) : null;
+      renew: v2.accountStreamRenew === true, wakes: v2.accountStreamWakes ?? "off" }, startSignInVerdicts(config.signInCache, listenerPool)?.verdicts) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
-    channels: v2.accountStreamLive && v2.promptOutbox ? [...ACCOUNT_STREAM_CHANNELS, CLOUD_V2_LIVE_CHANNEL] : ACCOUNT_STREAM_CHANNELS,
+    channels: [...ACCOUNT_STREAM_CHANNELS, ...v2.accountStreamLive && v2.promptOutbox ? [CLOUD_V2_LIVE_CHANNEL] : [],
+      ...v2.accountStreamWakes === "shadow" ? ACCOUNT_STREAM_WAKE_CHANNELS : []],
     onReady: () => accountStream.notifications(true),
     onDisconnect: () => accountStream.notifications(false),
     onNotification: notice => accountStream.notice(notice.channel, notice.payload),
