@@ -34,7 +34,7 @@ describe("live Run stream placement", () => {
     expect(row).not.toContain("RunStream");
     expect(row).toContain("useAnyRunActionRunning(workspace.path)");
     expect(row).toMatch(/workspaceTabDescription\(\{\s*label,\s*runActionRunning,/);
-    expect(sidebar).toContain("useWorkspaceRunActivitySync(realWorkspaces)");
+    expect(sidebar).toContain("useWorkspaceRunActivitySync(realWorkspaces, activeFolder)");
     expect(row).not.toContain("useRunStatuses");
   });
 
@@ -45,6 +45,8 @@ describe("live Run stream placement", () => {
     expect(row).toMatch(
       /useWorkspaceChangeLines\(\s*localFolder \? null : workspace,/,
     );
+    // An unselected cloud row keeps its last confirmed pair instead of connecting to its VM.
+    expect(row).toContain("surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null)");
     expect(row).not.toContain("<WorkspaceChangeCounts");
     expect(row).toContain("changeLines={changeLines}");
   });

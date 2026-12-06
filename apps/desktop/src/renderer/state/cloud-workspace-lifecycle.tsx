@@ -266,11 +266,16 @@ function ActiveCloudWorkspaceLifecycle() {
           pending.owner !== cloudWorkspaceOwnerGeneration(pending.target) ||
           pending.stopVersion !== cloudWorkspaceStopVersion(pending.target) || !canOpenCloudWorkspace(pending.target))) cancel();
     };
+    // Only the selected workspace of a focused window starts (Conductor's keep-alive rule): an open that arrives
+    // unfocused, such as a link handled in the background, waits for focus and lapses if the view changes first.
+    let deferred: string | undefined;
     const off = subscribeCloudWorkspaceOpens((target, wakeIntent, reason) => {
       changed();
       const key = cloudWorkspaceKey(target), bridge = runtime();
       if (!bridge || !ownsView(key) || pending?.key === key || !hasCloudWorkspaceAccountAccess(target.organizationId) ||
           !canOpenCloudWorkspace(target)) return;
+      if (document.hasFocus?.() === false) { deferred = key; return; }
+      deferred = undefined;
       cancel();
       const intent = { key, target, account: cloudCatalogGeneration(), owner: cloudWorkspaceOwnerGeneration(target),
         stopVersion: cloudWorkspaceStopVersion(target), controller: new AbortController() };
@@ -286,6 +291,12 @@ function ActiveCloudWorkspaceLifecycle() {
       const key = event.target.closest("[data-cloud-workspace-surface]")?.getAttribute("data-cloud-workspace-surface");
       if (key && ownsView(key)) requestCloudWorkspaceOpen(key, "interaction");
     };
+    const focused = () => {
+      const key = deferred;
+      deferred = undefined;
+      if (key && ownsView(key)) requestCloudWorkspaceOpen(key);
+    };
+    window.addEventListener("focus", focused);
     const offSelection = useWorkspaceStore.subscribe(changed);
     const offCatalog = subscribeCloudWorkspaces(changed);
     document.addEventListener("visibilitychange", changed);
@@ -293,6 +304,7 @@ function ActiveCloudWorkspaceLifecycle() {
     document.addEventListener("keydown", interact, { capture: true, passive: true });
     return () => {
       cancel(); off(); offSelection(); offCatalog();
+      window.removeEventListener("focus", focused);
       document.removeEventListener("visibilitychange", changed);
       document.removeEventListener("pointerdown", interact, true);
       document.removeEventListener("keydown", interact, true);
