@@ -13,6 +13,7 @@ const transport = vi.hoisted(() => ({
   reconnect: undefined as (() => void) | undefined,
   direct: true,
   id: "",
+  views: [] as string[],
 }));
 
 vi.mock("@xterm/xterm", async () => {
@@ -43,6 +44,10 @@ vi.mock("../../../platform/pty", () => ({
 vi.mock("../../../platform/bridge/direct-terminals", () => ({
   isDirectPty: () => transport.direct,
   onDirectPtyReconnected: (_folder: string, handler: () => void) => { transport.reconnect = handler; return () => {}; },
+  watchCloudTerminalView: (folder: string, shown: boolean) => {
+    transport.views.push(`${folder === cloud ? "cloud" : folder} ${shown ? "shown" : "hidden"}`);
+    return () => { transport.views.push(`${folder === cloud ? "cloud" : folder} gone`); };
+  },
 }));
 vi.mock("../../../features/agent/renderers/syntax", () => ({
   ensureThemeColors: async () => undefined,
@@ -83,7 +88,7 @@ async function reconnect(reply: Record<string, unknown>) {
 }
 
 beforeEach(() => {
-  transport.create.mockReset(); transport.direct = true; transport.reconnect = undefined;
+  transport.create.mockReset(); transport.direct = true; transport.reconnect = undefined; transport.views = [];
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -126,5 +131,13 @@ describe("a direct cloud terminal reattaching after its socket dropped", () => {
     transport.data?.({ sessionId: currentId, data: "one\r\n" });
     await reconnect({ replay: "snapshot" });
     expect(transport.create.mock.calls[1]![0]).not.toHaveProperty("resumeFrom");
+  });
+
+  // Main renews the workspace's terminal grant only while a view of it is shown.
+  it("reports whether it is shown, for the grant renewal", async () => {
+    await mount();
+    flushSync(() => root?.render(h(TerminalSessionView, { sessionId: currentId, cwd: cloud, visible: false, onTerminalReady: () => {} })));
+    flushSync(() => root?.unmount()); root = undefined;
+    expect(transport.views).toEqual(["cloud shown", "cloud gone", "cloud hidden", "cloud gone"]);
   });
 });

@@ -26,7 +26,7 @@ import {
   ptyWrite,
   type PtyOutputPosition,
 } from "../../platform/pty";
-import { isDirectPty, onDirectPtyReconnected } from "../../platform/bridge/direct-terminals";
+import { isDirectPty, onDirectPtyReconnected, watchCloudTerminalView } from "../../platform/bridge/direct-terminals";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
@@ -876,6 +876,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     // The pending connection and current terminal are read from refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, resumePending]);
+
+  // Main renews a cloud workspace's direct terminal grant only while a view of it is shown.
+  useEffect(() => watchCloudTerminalView(cwd, visible), [cwd, visible]);
 
   useEffect(() => {
     if (!visible || !isCloudWorkspace(cwd)) return;

@@ -36,7 +36,8 @@ vi.mock("../../../platform/pty", () => ({
   onPtyExit: async () => () => {},
   onPtyData: async () => () => {},
 }));
-vi.mock("../../../platform/bridge/direct-terminals", () => ({ isDirectPty: () => false, onDirectPtyReconnected: () => () => {} }));
+vi.mock("../../../platform/bridge/direct-terminals", () => ({ isDirectPty: () => false, onDirectPtyReconnected: () => () => {},
+  watchCloudTerminalView: () => () => {} }));
 vi.mock("../../../features/agent/renderers/syntax", () => ({ ensureThemeColors: async () => undefined, getThemeColorsSync: () => undefined }));
 
 const folderB = "/Users/me/b";

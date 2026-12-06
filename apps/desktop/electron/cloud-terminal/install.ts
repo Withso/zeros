@@ -15,6 +15,7 @@ const sessionId = z.string().min(1).max(256);
 const OpenSchema = z.object({ workspaceId: uuid, sessionId, revision: z.string().max(128).optional() }).strict();
 const SendSchema = z.object({ workspaceId: uuid, frame: z.record(z.string(), z.unknown()) }).strict();
 const DetachSchema = z.object({ workspaceId: uuid, sessionId }).strict();
+const ViewsSchema = z.object({ workspaceId: uuid, viewing: z.boolean() }).strict();
 
 /** P3 in main: a cloud terminal's direct socket to its VM. The renderer asks which transport a terminal uses and
  * exchanges PTY frames; the grant, Boat's port token and the worker URL stay here. */
@@ -71,6 +72,12 @@ export function installDirectTerminals(local: { control: DeviceControl; device()
     requireMainFrame(event);
     const input = DetachSchema.parse(args);
     terminals.detach(input.workspaceId, input.sessionId);
+    return true;
+  });
+  setCommand("cloud_terminal_views", (args, event) => {
+    requireMainFrame(event);
+    const input = ViewsSchema.parse(args);
+    terminals.setViewing(input.workspaceId, input.viewing);
     return true;
   });
   return { dispose: () => { offSession(); terminals.reset(); } };

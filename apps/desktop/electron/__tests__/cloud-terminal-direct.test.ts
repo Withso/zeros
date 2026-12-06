@@ -397,3 +397,60 @@ describe("the network coming back", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+// The grant is renewed only while a terminal view of the workspace is shown.
+describe("renewing only while a terminal view is shown", () => {
+  it("skips renewals with no view, and leaves the socket dormant when the worker closes it at its deadline", async () => {
+    const network = { up: true };
+    const f = fixture({ network });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.direct.setViewing(W, false);
+    await vi.advanceTimersByTimeAsync(3 * TERMINAL_LIMITS.renewEveryMs);
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    f.sockets[0]!.drop(4001);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.sockets).toHaveLength(1);
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    expect(f.frames).toEqual([]);
+    expect(f.reconnected).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("redials and reattaches when a view comes back, and a new terminal joins that dial", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.direct.setViewing(W, false);
+    f.sockets[0]!.drop(4001);
+    f.direct.setViewing(W, true);
+    await expect(f.direct.open({ workspaceId: W, sessionId: "t2" })).resolves.toEqual({ direct: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    expect(f.sockets).toHaveLength(2);
+    expect(f.reconnected).toEqual([W]);
+    expect(f.direct.send(W, { type: "PTY_WRITE", id: "m1", sessionId: "t1", data: "x" })).toBe(true);
+  });
+
+  it("renews at once when a view returns before the socket closed", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.direct.setViewing(W, false);
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs);
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    f.direct.setViewing(W, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    expect(f.sockets[0]!.sent.map(raw => JSON.parse(raw).t)).toEqual(["renew"]);
+  });
+
+  it("detaching a dormant workspace's last terminal forgets it", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.direct.setViewing(W, false);
+    f.sockets[0]!.drop(4001);
+    f.direct.detach(W, "t1");
+    f.direct.setViewing(W, true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.sockets).toHaveLength(1);
+    expect(f.reconnected).toEqual([]);
+  });
+});
