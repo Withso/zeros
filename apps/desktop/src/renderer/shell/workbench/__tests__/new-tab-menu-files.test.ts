@@ -17,7 +17,11 @@ const fixture = vi.hoisted(() => ({
   load: vi.fn(),
 }));
 
-vi.mock("../../use-chat-cwd", () => ({ useChatCwd: () => fixture.folder }));
+// The menu's folder is the workbench scope's owner.
+vi.mock("../../../state/store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../state/store")>(),
+  selectActiveFolder: () => fixture.folder,
+}));
 vi.mock("../../../state/use-active-workspace", () => ({ useActiveWorkspace: () => ({ workspace: null }) }));
 vi.mock("../../../features/settings/use-settings", () => ({ prefetchSettingsForRepo: () => {} }));
 vi.mock("../../../features/settings/agent-control-rollout", () => ({ useAgentControlFeatureActive: () => false }));

@@ -26,6 +26,8 @@ import {
   useWorkbenchTabs,
   useRecentWorkbenchBrowsers,
   useWorkspaceDispatch,
+  selectActiveFolder,
+  useWorkspaceStore,
 } from "@/renderer/state/store";
 import { FileTypeIcon } from "@/renderer/features/agent/composer-editor/file-type-icon";
 import {
@@ -41,7 +43,6 @@ import {
 import { createBrowserTab, createEmptyFilesTab, createSimulatorTab } from "./tab-model";
 import { buildDirectFileOpenAction } from "./direct-file-open";
 import { searchRecentBrowsers, searchWorkspaceFiles } from "./quick-open";
-import { useChatCwd } from "../use-chat-cwd";
 import { useWorkspaceFileListScope } from "../use-workspace-file-list-scope";
 import {
   loadWorkspaceFiles,
@@ -69,7 +70,8 @@ export function WorkbenchNewTabMenu({
   const tabs = useWorkbenchTabs();
   const activeId = useActiveWorkbenchTabId();
   const recentBrowsers = useRecentWorkbenchBrowsers();
-  const cwd = useChatCwd();
+  // The workspace whose scope this menu adds tabs to, not a lingering new-agent folder.
+  const cwd = useWorkspaceStore(selectActiveFolder) ?? undefined;
   const { workspace } = useActiveWorkspace();
   const simulatorsActive = useAgentControlFeatureActive("simulators");
   const menuRef = useRef<HTMLDivElement | null>(null);
