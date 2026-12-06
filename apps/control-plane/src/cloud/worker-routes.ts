@@ -37,6 +37,7 @@ import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecove
   type CloudRecoveryHint, type CloudRecoveryRequest, type CloudRecoveryReply } from "./recovery-quiesce-contract.js";
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
+import { heldOpen } from "../request-timing.js";
 
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ActorBusy, ExecutionInactive, executionWorkerRequired } from "./execution/errors.js";
@@ -685,7 +686,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     try {
       let updates = first ?? await reload.read(workspace, known);
-      if (!updates.length && waiter) { await waiter.wait; updates = await reload.read(workspace, known); }
+      if (!updates.length && waiter) { await heldOpen(waiter.wait); updates = await reload.read(workspace, known); }
       if (updates.length) {
         await deps.continueSource?.(workspace, workspace);
         const current = await currentSession(deps, token, bootId, c.req.header("x-zeros-runtime-handoff"));
@@ -860,7 +861,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       try {
         const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
-        await waiter.wait;
+        await heldOpen(waiter.wait);
         if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
         if (!fold) auth = await session(c, deps);
         return await reply(await pull("due"));
