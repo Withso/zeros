@@ -28,13 +28,13 @@
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
-/** The Diff view's line-number rule (Pierre's own) on the editor's surface, so
- *  switching Diff view on or off leaves the gutter the same color. */
 /** The source editor's text metrics, shared with the Files cold-read skeleton so its rows sit on the editor's lines. */
 export const EDITOR_FONT_SIZE_PX = 12;
 export const EDITOR_LINE_HEIGHT = 1.6;
 export const EDITOR_CONTENT_PAD_TOP_PX = 12;
 
+/** The Diff view's line-number rule (Pierre's own) on the editor's surface, so
+ *  switching Diff view on or off leaves the gutter the same color. */
 export function editorLineNumberColor(baseFg: string | null): string {
   return `color-mix(in lab, ${baseFg ?? "var(--fg1)"} 65%, var(--bg1))`;
 }
