@@ -456,7 +456,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     [liveVisibleWorkspaces, sectionOf, sharing],
   );
   const activeAtByWorkspaceId = useSidebarWorkspaceActivity(filterOwner, realWorkspaces, chats, !hidden);
-  useWorkspaceRunActivitySync(realWorkspaces);
+  useWorkspaceRunActivitySync(realWorkspaces, activeFolder);
 
   // File indexes are the most visible cold-workspace waterfall. Warm a bounded
   // window only after the repository list settles and the browser is idle;

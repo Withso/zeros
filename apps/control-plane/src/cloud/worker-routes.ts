@@ -730,7 +730,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     } catch (error) {
       const failure = cloudGithubFailure(error);
       if (auth.workspace.executionMode === "active" && failure.kind !== "http") throw error;
-      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", failure);
+      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", { workspaceId: auth.workspace.id.slice(0, 8), ...failure });
       return c.json({ error: { code: "github_token_unavailable", reason: failure.reason } }, 409);
     }
     if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();

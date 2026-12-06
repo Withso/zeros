@@ -93,7 +93,7 @@ describe("app shell navigation", () => {
       "useSyncProjectsToEngine();",
       "usePrefetchSettings(projectRepoRoots);",
       "useNativeRuntimeNotice();",
-      "useWorkspaceRunActivitySync(realWorkspaces);",
+      "useWorkspaceRunActivitySync(realWorkspaces, activeFolder);",
       'dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder: activeFolder });',
     ]) {
       expect(SIDEBAR).toContain(keeper);

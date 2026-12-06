@@ -109,6 +109,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "../shared/ui/primitives/
 import { SidebarWorkspaceHoverCard } from "./sidebar-workspace-hover-card";
 import { useSidebarWorkspacePreview } from "./use-sidebar-workspace-preview";
 import { pullRequestTarget } from "../state/workspace-repositories";
+import { readsWorkspaceMachine } from "./workspace-machine-reads";
 
 // --- CONSTANTS ---
 
@@ -307,7 +308,7 @@ export function SidebarWorkspaceRow({
   const localFolder = isLocalMainWorkspace(workspace);
   const changeLines = useWorkspaceChangeLines(
     localFolder ? null : workspace,
-    surfaceActive,
+    surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
   );
   const label = distinctUntitledLabel(workspaceLabel(workspace), workspace.number);
   const hasDraft = useAnyChatHasDraft(draftChatIds);

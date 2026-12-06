@@ -515,6 +515,8 @@ it.each([
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: { code: "github_token_unavailable", reason } });
   expect(logger.warn).toHaveBeenCalledOnce();
+  // The 8-character workspace prefix ties a failure to its workspace, as the checkout-failed line does.
+  expect(logger.warn.mock.calls[0]![1]).toMatchObject({ workspaceId: expect.stringMatching(/^.{8}$/) });
   expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("PRIVATE_PROVIDER_DETAIL");
   expect(JSON.stringify(logger.warn.mock.calls)).toContain(code);
 });
