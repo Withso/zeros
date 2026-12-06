@@ -41,6 +41,17 @@ describe("app shell navigation", () => {
     expect(SIDEBAR).not.toContain("features/update");
   });
 
+  // Owner decision, 6 Dec 2026: an untitled workspace's row reads "Untitled". Its number belongs to the column header.
+  it("names a workspace row without its number", () => {
+    expect(ROW).toContain("const label = workspaceLabel(workspace);");
+    expect(between(SIDEBAR, "<PendingSidebarWorkspaceRow", "active={active}")).toContain(
+      "item.pending.label ?? (item.pending.branch",
+    );
+    expect(source("apps/desktop/src/renderer/shared/lib/workspace-name.ts")).not.toContain(
+      "distinctUntitledLabel",
+    );
+  });
+
   it("replaces the top bar and Home rail with one always-mounted sidebar", () => {
     expect(SHELL).toContain(
       "<AppSidebar hidden={settingsActive || sidebarCollapsed} />",
