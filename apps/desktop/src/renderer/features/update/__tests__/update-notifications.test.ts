@@ -139,7 +139,6 @@ vi.mock("../required-update-state", () => ({
 }));
 
 import { UpdateNotifications } from "../update-notifications";
-import { currentUpdatePrompt, holdUpdatePromptHost, resetUpdatePromptHostsForTests, setUpdatePrompt } from "../update-prompt";
 
 function render() {
   do {
@@ -181,8 +180,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const effect of fixture.effects) effect.cleanup?.();
-  setUpdatePrompt(null);
-  resetUpdatePromptHostsForTests();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -384,40 +381,6 @@ describe("optional automatic update restarts", () => {
     expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
       activity: "Agents running",
     }));
-  });
-
-  // Regression (U8): the standing toast sat over the composer and the terminal.
-  it("hands the staged update to a shown sidebar instead of the toast, and returns to the toast when it hides", () => {
-    const release = holdUpdatePromptHost();
-    ready();
-    expect(fixture.showToast).not.toHaveBeenCalled();
-    expect(currentUpdatePrompt()).toMatchObject({ version: "1.2.3", restartLabel: "Restart" });
-    expect(currentUpdatePrompt()?.onRestartWhenIdle).toBeUndefined();
-    fixture.working = true;
-    render();
-    expect(currentUpdatePrompt()).toMatchObject({ activity: "Agents running", onRestartWhenIdle: expect.any(Function) });
-    expect(fixture.showToast).not.toHaveBeenCalled();
-    release();
-    render();
-    expect(fixture.showToast).toHaveBeenCalledWith(expect.objectContaining({ title: "New update available", activity: "Agents running" }));
-    holdUpdatePromptHost();
-    fixture.dismissToast.mockClear();
-    render();
-    expect(fixture.dismissToast).toHaveBeenCalled();
-  });
-
-  it("withdraws the sidebar prompt when the update is no longer ready or is hidden for now", () => {
-    holdUpdatePromptHost();
-    ready();
-    expect(currentUpdatePrompt()).not.toBeNull();
-    fixture.status = { kind: "idle", revision: fixture.status.revision + 1 };
-    render();
-    expect(currentUpdatePrompt()).toBeNull();
-    ready();
-    currentUpdatePrompt()!.onDismiss();
-    render();
-    expect(currentUpdatePrompt()).toBeNull();
-    expect(fixture.showToast).not.toHaveBeenCalled();
   });
 
   it("keeps the existing ready toast and never auto-restarts by default", async () => {

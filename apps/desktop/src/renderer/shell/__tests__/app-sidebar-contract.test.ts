@@ -36,6 +36,11 @@ function between(src: string, start: string, end: string): string {
 }
 
 describe("app shell navigation", () => {
+  // Owner decision, 6 Dec 2026: a staged update is announced by the app-level toast, never by a sidebar row.
+  it("leaves the staged-update prompt to the update toast", () => {
+    expect(SIDEBAR).not.toContain("features/update");
+  });
+
   it("replaces the top bar and Home rail with one always-mounted sidebar", () => {
     expect(SHELL).toContain(
       "<AppSidebar hidden={settingsActive || sidebarCollapsed} />",

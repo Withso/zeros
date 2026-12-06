@@ -7,12 +7,11 @@
 // Checking/downloading is main-process-owned and continues with no window.
 // useAnyAgentRunning reads a global zustand store, so no provider is needed:
 //
-//   • A standing prompt (See changes · [Restart when idle] · Restart) only
-//     after the platform installer confirms staging: a row in a shown sidebar
-//     (sidebar-update-row.tsx), else the persistent "New update available" toast.
+//   • A persistent "New update available" toast (See changes · [Restart when
+//     idle] · Restart) only after the platform installer confirms staging.
 //     Deferred restarts wait for agents and Local setup.
 //     The General preference can arm this automatically for staged updates.
-//   • Dismissing (× or "Hide for now") suppresses it and re-surfaces it after
+//   • Dismissing (×) suppresses the toast and re-surfaces it after
 //     RESHOW_INTERVAL_MS. An update installs only from Restart (or the
 //     automatic preference), never on an ordinary quit.
 //   • The macOS "Check for Updates" menu item (menu-check-for-updates event)
@@ -49,7 +48,6 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
-import { setUpdatePrompt, useUpdatePromptHosted, type UpdatePrompt } from "./update-prompt";
 import { readLocalSetupRunning, useLocalSetupRunning } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
 
@@ -186,27 +184,9 @@ export function UpdateNotifications(): ReactElement | null {
     setSuppressedUntil(Date.now() + RESHOW_INTERVAL_MS);
   }, []);
 
-  // ── Show / update / hide the standing prompt ──
-  // A shown sidebar hosts it as a row; the persistent toast is for screens without one, since it sits over the
-  // composer and the terminal.
-  const hosted = useUpdatePromptHosted();
+  // ── Show / update / hide the persistent toast ──
   useEffect(() => {
     if (!showReadyToast) {
-      dismissUpdateToast();
-      setUpdatePrompt(null);
-      return;
-    }
-    const prompt: UpdatePrompt = {
-      version,
-      activity,
-      restartLabel: setupWaitExpired ? "Restart anyway" : "Restart",
-      onSeeChanges: openChangelog,
-      onRestart: handleRestart,
-      onRestartWhenIdle: activity && (!setupWaitExpired || anyAgentRunning) ? handleRestartWhenIdle : undefined,
-      onDismiss: handleDismiss,
-    };
-    setUpdatePrompt(prompt);
-    if (hosted) {
       dismissUpdateToast();
       return;
     }
@@ -215,16 +195,15 @@ export function UpdateNotifications(): ReactElement | null {
       description: version
         ? `Version ${version} is ready.`
         : "A new version is ready.",
-      onSeeChanges: prompt.onSeeChanges,
-      onRestart: prompt.onRestart,
+      onSeeChanges: openChangelog,
+      onRestart: handleRestart,
       activity,
       restartLabel: setupWaitExpired ? "Restart anyway" : undefined,
-      onRestartWhenIdle: prompt.onRestartWhenIdle,
-      onDismiss: prompt.onDismiss,
+      onRestartWhenIdle: activity && (!setupWaitExpired || anyAgentRunning) ? handleRestartWhenIdle : undefined,
+      onDismiss: handleDismiss,
     });
   }, [
     showReadyToast,
-    hosted,
     version,
     activity,
     anyAgentRunning,
@@ -233,7 +212,6 @@ export function UpdateNotifications(): ReactElement | null {
     handleRestartWhenIdle,
     handleDismiss,
   ]);
-  useEffect(() => () => setUpdatePrompt(null), []);
 
   // ── Surface persistent, actionable update failures (e.g. disk full) ──
   useEffect(() => {
