@@ -50,6 +50,10 @@ describe("the Files editor on a cold read", () => {
     expect(cold.skeletonRows).toBeGreaterThan(0);
     expect(cold.hiddenSkeleton).toBe(true);
     expect(cold.source).toBeNull();
+    // Its rows are the editor's line boxes under its top inset (code-editor/theme.ts), each bar centred in one.
+    const skeleton = document.querySelector<HTMLElement>("[data-testid='files-viewer-skeleton']")!;
+    expect([skeleton.style.paddingTop, skeleton.style.fontSize]).toEqual(["12px", "12px"]);
+    expect([...skeleton.children].map(row => (row as HTMLElement).style.height)).toEqual(Array(8).fill("1.6em"));
 
     const loaded = show({ data: { kind: "text", path: "README.md", content: "# hello" } });
     expect(loaded).toMatchObject({ busy: null, skeletonRows: 0, source: "# hello" });

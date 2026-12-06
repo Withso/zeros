@@ -57,6 +57,7 @@ import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { SourceEditor } from "./code-editor/source-editor";
+import { EDITOR_CONTENT_PAD_TOP_PX, EDITOR_FONT_SIZE_PX, EDITOR_LINE_HEIGHT } from "./code-editor/theme";
 import { AddToChatPopup } from "./add-to-chat-popup";
 import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
@@ -1112,12 +1113,19 @@ function ReadOnlySource({
 
 const SOURCE_SKELETON_WIDTHS = ["w-1/3", "w-3/5", "w-1/2", "w-2/3", "w-2/5", "w-1/2", "w-3/4", "w-1/4"];
 
-/** The cold-read placeholder at the source editor's geometry: rows on its 12px top inset and line pitch,
- *  right of the line-number gutter. Static, no timer; the body carries aria-busy. */
+/** The cold-read placeholder on the source editor's lines (code-editor/theme.ts): its top inset, then one
+ *  row per line box (font size × line height) with the bar centred in it, about where text starts past
+ *  the line-number gutter. Static, no timer; the body carries aria-busy. */
+const SOURCE_SKELETON_INSET = { paddingTop: EDITOR_CONTENT_PAD_TOP_PX, fontSize: EDITOR_FONT_SIZE_PX };
+const SOURCE_SKELETON_LINE = { height: `${EDITOR_LINE_HEIGHT}em` };
 function SourceSkeleton() {
   return (
-    <div aria-hidden className="flex flex-col gap-3 pt-4 pl-10" data-testid="files-viewer-skeleton">
-      {SOURCE_SKELETON_WIDTHS.map((width, row) => <SkeletonLine key={row} className={width} />)}
+    <div aria-hidden className="flex flex-col pl-10" style={SOURCE_SKELETON_INSET} data-testid="files-viewer-skeleton">
+      {SOURCE_SKELETON_WIDTHS.map((width, row) => (
+        <div key={row} className="flex items-center" style={SOURCE_SKELETON_LINE}>
+          <SkeletonLine className={width} />
+        </div>
+      ))}
     </div>
   );
 }
