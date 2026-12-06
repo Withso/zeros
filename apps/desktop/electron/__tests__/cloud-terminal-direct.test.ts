@@ -21,9 +21,13 @@ class FakeSocket implements TerminalSocket {
   send(data: string) { this.sent.push(data); }
   close(code?: number) { this.closed.push(code ?? 1000); this.readyState = 3; }
   terminate() { this.terminated = true; this.readyState = 3; }
+  pings = 0;
+  /** A socket whose TCP path died answers nothing, and closes only at the worker's deadline. */
+  answers = true;
+  ping() { this.pings++; if (this.answers) queueMicrotask(() => this.emit("pong")); }
 }
 
-function fixture(options: { autoOpen?: boolean } = {}) {
+function fixture(options: { autoOpen?: boolean; network?: { up: boolean } } = {}) {
   const sockets: FakeSocket[] = [];
   let mints = 0;
   const grant = vi.fn(async (_workspaceId: string) => reply(mints++));
@@ -41,6 +45,7 @@ function fixture(options: { autoOpen?: boolean } = {}) {
     reconnected: workspaceId => reconnected.push(workspaceId),
     census: outcome => census.push(outcome),
     log: line => logs.push(line),
+    ...(options.network ? { online: () => options.network!.up } : {}),
   });
   return { direct, grant, sockets, frames, reconnected, census, logs };
 }
@@ -323,4 +328,72 @@ it("logs and counts only fixed reason codes", async () => {
   const text = [...f.logs, ...f.census].join("\n");
   expect(text).not.toMatch(/secret|worker-abc|_port_auth|https?:|wss:/);
   for (const line of f.logs) expect(line).toMatch(/^[a-z_]+(?: [a-z_]+=[a-z0-9_.]+)*$/);
+});
+
+// Run 7: renew_refused at 06:44:14, network back at 06:44:15, but the redial waited for the dead socket to close (06:44:54).
+describe("the network coming back", () => {
+  it("redials within a few seconds of the network returning after a refused renewal", async () => {
+    const network = { up: true };
+    const f = fixture({ network });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    const dead = f.sockets[0]!;
+    network.up = false; dead.answers = false;
+    f.grant.mockRejectedValue(new Error("network down"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs + 20_000);
+    expect(f.logs).toContain("renew_refused reason=grant_failed");
+    expect(dead.pings).toBe(0);
+    network.up = true;
+    f.grant.mockImplementation(async () => reply(9));
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(dead.terminated).toBe(true);
+    expect(f.sockets).toHaveLength(2);
+    expect(f.reconnected).toEqual([W]);
+    expect(f.direct.send(W, { type: "PTY_WRITE", id: "m1", sessionId: "t1", data: "x" })).toBe(true);
+  });
+
+  it("checks the socket when the Mac comes back online between renewals", async () => {
+    const network = { up: true };
+    const f = fixture({ network });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    const dead = f.sockets[0]!;
+    network.up = false; dead.answers = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    network.up = true;
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(f.sockets).toHaveLength(2);
+    expect(f.reconnected).toEqual([W]);
+  });
+
+  it("keeps a socket that still answers, and renews it at once after a refused renewal", async () => {
+    const network = { up: true };
+    const f = fixture({ network });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    network.up = false;
+    f.grant.mockRejectedValue(new Error("network down"));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs + 20_000);
+    network.up = true;
+    f.grant.mockImplementation(async () => reply(9));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.sockets).toHaveLength(1);
+    expect(f.sockets[0]!.terminated).toBe(false);
+    expect(f.sockets[0]!.sent.map(raw => JSON.parse(raw).t)).toEqual(["renew"]);
+    // Healthy again: no further pings or mints until the next renewal.
+    const pings = f.sockets[0]!.pings, mints = f.grant.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(f.sockets[0]!.pings).toBe(pings);
+    expect(f.grant.mock.calls.length).toBe(mints);
+  });
+
+  it("stops checking once the workspace's last terminal detaches", async () => {
+    const network = { up: true };
+    const f = fixture({ network });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.direct.detach(W, "t1");
+    network.up = false;
+    await vi.advanceTimersByTimeAsync(4_000);
+    network.up = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.sockets[0]!.pings).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

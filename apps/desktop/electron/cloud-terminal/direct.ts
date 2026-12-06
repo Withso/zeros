@@ -11,6 +11,10 @@ const RETRY_AFTER_MS = 60_000;
 /** A failed renewal is tried again this long after its tick, well inside the worker's 90 s deadline. */
 const RENEW_RETRY_AT_MS = [5_000, 10_000, 20_000];
 const MAX_FRAME_CHARS = 4 * 1024 * 1024;
+/** While a socket is open, how often main reads whether the Mac is online. */
+const NETWORK_CHECK_MS = 2_000;
+/** A socket that answers no ping in this time is dead: a changed network leaves it open until the worker's deadline. */
+const PROBE_TIMEOUT_MS = 3_000;
 
 /** Why a terminal uses the relay (closed names: the log and census carry nothing else). */
 export type DirectTerminalReason = "route_missing" | "workspace_unsupported" | "update_required" | "not_running" | "not_connected"
@@ -50,6 +54,8 @@ export interface TerminalSocket {
   on(event: "open" | "error", listener: () => void): unknown;
   on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
   on(event: "close", listener: (code?: number) => void): unknown;
+  on(event: "pong", listener: () => void): unknown;
+  ping?(): void;
 }
 export interface DirectTerminalDeps {
   /** A fresh single-use terminal grant (POST …/terminal/grant with this Mac's device headers); throws the route's refusal. */
@@ -61,6 +67,8 @@ export interface DirectTerminalDeps {
   reconnected(workspaceId: string): void;
   census(outcome: DirectTerminalOutcome): void;
   log(line: string): void;
+  /** Whether the Mac has a network; without it, a socket is only checked by its own close. */
+  online?(): boolean;
 }
 
 interface Link {
@@ -71,6 +79,11 @@ interface Link {
   renew?: ReturnType<typeof setInterval>;
   renewRetry?: ReturnType<typeof setTimeout>;
   redial?: ReturnType<typeof setTimeout>;
+  probe?: ReturnType<typeof setTimeout>;
+  /** A renewal failed since the last one that passed. */
+  suspect?: boolean;
+  /** Every retry of the last renewal failed: renew as soon as the socket proves alive. */
+  renewDue?: boolean;
   attempt: number;
   ended: boolean;
 }
@@ -83,6 +96,8 @@ export class DirectTerminals {
   /** A grant has succeeded in this app run, so the route exists and a later 404 is one workspace's refusal. */
   private granted = false;
   private readonly held = new Map<string, { reason: DirectTerminalReason; revision?: string; until: number }>();
+  private network?: ReturnType<typeof setInterval>;
+  private wasOnline = true;
   constructor(private readonly deps: DirectTerminalDeps) {}
 
   isOpen(workspaceId: string): boolean { return this.links.get(workspaceId)?.socket?.readyState === 1; }
@@ -200,22 +215,64 @@ export class DirectTerminals {
     link.socket = socket; link.attempt = 0;
     socket.on("message", (data, binary) => { if (!binary && link.socket === socket) this.receive(link, String(data)); });
     socket.on("close", () => { if (link.socket === socket) this.dropped(link); });
+    socket.on("pong", () => { if (link.socket === socket) this.answered(link, socket); });
     clearInterval(link.renew);
     link.renew = setInterval(() => { clearTimeout(link.renewRetry); this.renew(link, socket, Date.now(), 0); }, TERMINAL_LIMITS.renewEveryMs);
     link.renew.unref?.();
+    this.watchNetwork();
     this.deps.log("direct_open");
+  }
+
+  private watchNetwork(): void {
+    const online = this.deps.online;
+    if (!online || this.network) return;
+    this.wasOnline = online();
+    this.network = setInterval(() => {
+      if (this.links.size === 0) { clearInterval(this.network); this.network = undefined; return; }
+      const up = online(), back = up && !this.wasOnline;
+      this.wasOnline = up;
+      if (!up) return;
+      for (const link of this.links.values()) if (back || link.suspect) this.probe(link);
+    }, NETWORK_CHECK_MS);
+    this.network.unref?.();
+  }
+  private probe(link: Link): void {
+    const socket = link.socket;
+    if (!socket?.ping || socket.readyState !== 1 || link.probe) return;
+    link.probe = setTimeout(() => {
+      link.probe = undefined;
+      if (link.socket !== socket) return;
+      this.deps.log("probe_timeout");
+      socket.terminate();
+      this.dropped(link);
+    }, PROBE_TIMEOUT_MS);
+    link.probe.unref?.();
+    try { socket.ping(); } catch { /* Closing already: its close event redials. */ }
+  }
+  private answered(link: Link, socket: TerminalSocket): void {
+    clearTimeout(link.probe); link.probe = undefined;
+    if (!link.renewDue || link.ended) return;
+    link.renewDue = false;
+    clearTimeout(link.renewRetry);
+    this.renew(link, socket, Date.now(), 0);
   }
 
   private renew(link: Link, socket: TerminalSocket, tickAt: number, attempt: number): void {
     void this.deps.grant(link.workspaceId).then(next => {
       this.granted = true;
+      if (link.socket === socket) { link.suspect = false; link.renewDue = false; }
       if (link.socket === socket && socket.readyState === 1) socket.send(JSON.stringify({ t: "renew", grant: next.grant }));
     }, error => {
       const reason = this.grantReason(error);
       if (link.socket !== socket) return;
+      link.suspect = true;
       const retryAt = RENEW_RETRY_AT_MS[attempt];
       // A permanent refusal (or the last retry): the worker closes the socket at its deadline, and the drop decides what follows.
-      if (PERMANENT.has(reason) || retryAt === undefined) { this.deps.log(`renew_refused reason=${reason}`); return; }
+      if (PERMANENT.has(reason) || retryAt === undefined) {
+        link.renewDue = !PERMANENT.has(reason);
+        this.deps.log(`renew_refused reason=${reason}`);
+        return;
+      }
       this.deps.log(`renew_retry attempt=${attempt + 1} reason=${reason}`);
       link.renewRetry = setTimeout(() => {
         link.renewRetry = undefined;
@@ -235,7 +292,9 @@ export class DirectTerminals {
   }
 
   private dropped(link: Link): void {
-    clearInterval(link.renew); clearTimeout(link.renewRetry); link.renew = undefined; link.renewRetry = undefined; link.socket = undefined;
+    clearInterval(link.renew); clearTimeout(link.renewRetry); clearTimeout(link.probe);
+    link.renew = undefined; link.renewRetry = undefined; link.probe = undefined; link.socket = undefined;
+    link.suspect = false; link.renewDue = false;
     if (link.ended) return;
     if (link.sessions.size === 0) { this.close(link); return; }
     this.scheduleRedial(link);
@@ -273,11 +332,12 @@ export class DirectTerminals {
 
   private close(link: Link): void {
     link.ended = true;
-    clearInterval(link.renew); clearTimeout(link.redial); clearTimeout(link.renewRetry);
-    link.renew = undefined; link.redial = undefined; link.renewRetry = undefined;
+    clearInterval(link.renew); clearTimeout(link.redial); clearTimeout(link.renewRetry); clearTimeout(link.probe);
+    link.renew = undefined; link.redial = undefined; link.renewRetry = undefined; link.probe = undefined;
     const socket = link.socket;
     link.socket = undefined; link.sessions.clear();
     if (socket && socket.readyState < 2) socket.close(1000);
     if (this.links.get(link.workspaceId) === link) this.links.delete(link.workspaceId);
+    if (this.links.size === 0) { clearInterval(this.network); this.network = undefined; }
   }
 }
