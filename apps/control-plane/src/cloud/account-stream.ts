@@ -125,7 +125,7 @@ export class AccountStream {
   private readonly people = new Map<string, Person>();
   private readonly admissions = new Map<string, number[]>();
   private readonly followers = new Map<string, Set<Stream>>();
-  private readonly census = { connections: 0, notices: 0, rechecks: 0, resyncs: 0, renewals: 0, renewRefusals: 0 };
+  private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0 };
   private readonly deltaCensus = { watches: 0, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 };
   private readonly deltaLimits: typeof ACCOUNT_STREAM_DELTA_LIMITS;
   private readonly readers = new Map<string, Reader>();
@@ -312,6 +312,7 @@ export class AccountStream {
       watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [] };
     person.streams.add(stream);
     this.census.connections = Math.max(this.census.connections, this.connections());
+    this.census.people = Math.max(this.census.people, this.streamingPeople());
     this.expiry(stream);
     ws.on("pong", () => { stream.alive = true; });
     ws.on("error", () => {});
@@ -709,6 +710,8 @@ export class AccountStream {
     const person = stream.person;
     try {
       this.census.rechecks++;
+      // A person's other open streams re-check their own sessions: this counts what one shared read per person would save.
+      if ([...person.streams].some(other => other !== stream && other.ws.readyState === WebSocket.OPEN)) this.census.rechecksShared++;
       const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, ids));
       try {
         if (stream.ws.readyState !== WebSocket.OPEN) return;
@@ -813,17 +816,25 @@ export class AccountStream {
     return { watches, readers: this.readers.size };
   }
 
+  /** People with an open stream on this replica. */
+  private streamingPeople(): number {
+    let count = 0;
+    for (const person of this.people.values()) if ([...person.streams].some(stream => stream.ws.readyState === WebSocket.OPEN)) count++;
+    return count;
+  }
+
   private report(): void {
-    const { connections, notices, rechecks, resyncs, renewals, renewRefusals } = this.census;
+    const { connections, notices, rechecks, rechecksShared, resyncs, renewals, renewRefusals } = this.census;
     const open = this.connections(), delta = this.deltaCensus;
+    const people = this.streamingPeople();
     const watching = Math.max(delta.watches, this.deltaState().watches);
     const deltaPart = this.deps.delta ? ` watches=${watching} delta_reads=${delta.reads} deltas=${delta.deltas} delta_bytes=${delta.bytes}` +
       ` delta_skipped_size=${delta.skippedSize} delta_skipped_pressure=${delta.skippedPressure} delta_not_applicable=${delta.notApplicable}` +
       ` delta_timed_out=${delta.timedOut}` : "";
     const renewPart = this.deps.renew ? ` renewals=${renewals} renew_refusals=${renewRefusals}` : "";
     if (connections || notices || rechecks || resyncs || this.deps.delta && (watching || delta.reads))
-      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}`);
-    this.census.connections = open; this.census.notices = 0; this.census.rechecks = 0; this.census.resyncs = 0;
+      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared}`);
+    this.census.connections = open; this.census.people = people; this.census.notices = 0; this.census.rechecks = 0; this.census.rechecksShared = 0; this.census.resyncs = 0;
     this.census.renewals = 0; this.census.renewRefusals = 0;
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }

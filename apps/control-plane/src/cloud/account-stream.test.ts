@@ -456,6 +456,18 @@ describe("account stream", () => {
       expect(messages(client)).toEqual([]);
     });
 
+    it("counts the re-checks a person's second stream repeats, and the people streaming", async () => {
+      const mac = await open("mac-a"), other = await open("mac-b");
+      await subscribe(mac, [W1]); await subscribe(other, [W1]);
+      clock += 5_001;
+      const before = authority.calls.length;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(mac, "messages"); await frame(other, "messages");
+      expect(authority.calls.length - before).toBe(2);
+      stream.close();
+      expect(log.at(-1)).toMatch(/ rechecks=2 .* people=1 rechecks_shared=2$/);
+    });
+
     it("counts connections, notices, re-checks and resyncs once a minute, and logs nothing for an idle minute", async () => {
       vi.useFakeTimers({ toFake: ["setInterval"] });
       try {
@@ -470,7 +482,7 @@ describe("account stream", () => {
       stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
       await frame(client, "messages");
       stream.close();
-      expect(log.at(-1)).toBe("[account-stream] minute connections=1 notices=1 rechecks=1 resyncs=0");
+      expect(log.at(-1)).toBe("[account-stream] minute connections=1 notices=1 rechecks=1 resyncs=0 people=1 rechecks_shared=0");
     });
   });
 
@@ -863,7 +875,7 @@ describe("account stream", () => {
         await frame(client, "messages");
         vi.advanceTimersByTime(60_000);
         const bytes = Buffer.byteLength(JSON.stringify(sent));
-        expect(log.at(-1)).toBe(`[account-stream] minute connections=1 notices=2 rechecks=0 resyncs=0 watches=1 delta_reads=2 deltas=1 delta_bytes=${bytes} delta_skipped_size=1 delta_skipped_pressure=0 delta_not_applicable=0 delta_timed_out=0`);
+        expect(log.at(-1)).toBe(`[account-stream] minute connections=1 notices=2 rechecks=0 resyncs=0 watches=1 delta_reads=2 deltas=1 delta_bytes=${bytes} delta_skipped_size=1 delta_skipped_pressure=0 delta_not_applicable=0 delta_timed_out=0 people=1 rechecks_shared=0`);
       } finally { vi.useRealTimers(); }
     });
   });
