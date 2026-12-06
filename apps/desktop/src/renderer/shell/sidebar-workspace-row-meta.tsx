@@ -9,6 +9,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import { formatCompactAge } from "../features/agent/format-age";
+import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 import {
@@ -275,6 +276,7 @@ export function SidebarWorkspaceRowMeta({
   cloud,
   cloudStatus,
   updatedAt,
+  active = true,
 }: {
   workspace: Pick<Workspace, "id">;
   pulls: readonly SidebarPullRequest[];
@@ -282,10 +284,12 @@ export function SidebarWorkspaceRowMeta({
   cloud: boolean;
   cloudStatus: string | null;
   updatedAt: number;
+  /** The sidebar is shown: only then does the time age on the display clock. */
+  active?: boolean;
 }) {
   const [ref, width] = useWidth<HTMLSpanElement>();
   const groups = prMarkGroups(pulls);
-  const time = formatCompactAge(updatedAt);
+  const time = useSidebarRowAge(updatedAt, active);
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);
@@ -306,4 +310,14 @@ export function SidebarWorkspaceRowMeta({
       )}
     </span>
   );
+}
+
+/** A row's age label, aged by the shared display clock while the sidebar is shown; a row re-renders when its label
+ * changes, not on every tick. */
+export function useSidebarRowAge(updatedAt: number, active: boolean): string {
+  return useVisibleClockValue(now => formatCompactAge(updatedAt, now), active);
+}
+
+export function SidebarRowAge({ updatedAt, active, className }: { updatedAt: number; active: boolean; className?: string }) {
+  return <span className={className}>{useSidebarRowAge(updatedAt, active)}</span>;
 }
