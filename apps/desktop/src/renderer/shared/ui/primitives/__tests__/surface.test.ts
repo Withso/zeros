@@ -123,7 +123,7 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_WORKSPACE_ROW_CLS",
       tag: "div",
       original:
-        "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-nav-bg-hover focus-within:bg-nav-bg-hover data-[active=true]:bg-nav-bg-hover data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent",
+        "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-nav-bg-hover has-focus-visible:bg-nav-bg-hover data-[active=true]:bg-nav-bg-hover data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent",
       icon: false,
     },
     // shell/sidebar-workspace-row.tsx pending workspace
@@ -133,7 +133,7 @@ describe("Surface markup equivalence", () => {
       constant: "SIDEBAR_WORKSPACE_ROW_CLS",
       tag: "div",
       original:
-        "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-nav-bg-hover focus-within:bg-nav-bg-hover data-[active=true]:bg-nav-bg-hover data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent",
+        "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-nav-bg-hover has-focus-visible:bg-nav-bg-hover data-[active=true]:bg-nav-bg-hover data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent",
       icon: false,
     },
   ];
