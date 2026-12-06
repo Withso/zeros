@@ -91,3 +91,30 @@ it("coalesces a GitHub write and its filesystem observation into one ref hint", 
   await service.flush();
   expect(refFrames(frames)).toHaveLength(1);
 });
+
+it("reports a push that moves only the upstream, so the control plane can tell every Mac", async () => {
+  const { directory, scope, state, git } = await repositoryFixture();
+  const remote = `${directory}/remote.git`;
+  await git("init", "--bare", remote); await git("remote", "add", "origin", remote);
+  await git("push", "-u", "origin", "workspace/fixture");
+  const reports = (send: ReturnType<typeof vi.fn>) => send.mock.calls.map(([value]) => value as { headSha: string; upstreamSha?: string | null });
+  const open = async (reportUpstream: boolean) => {
+    const send = vi.fn(async () => {});
+    const service = await WorkspaceService.open(scope, state, { watch: false, reportGithubCheckout: send, ...(reportUpstream ? { reportUpstream } : {}) });
+    services.push(service); await service.flush();
+    return { send, service };
+  };
+  const upstream = await open(true), legacy = await open(false);
+  await git("commit", "--allow-empty", "-m", "agent work");
+  await upstream.service.poll(); await legacy.service.poll();
+  const head = await git("rev-parse", "HEAD");
+  expect(reports(upstream.send).at(-1)).toMatchObject({ headSha: head, upstreamSha: expect.not.stringMatching(head) });
+  const [withUpstream, without] = [upstream.send.mock.calls.length, legacy.send.mock.calls.length];
+
+  await git("push");
+  await upstream.service.poll(); await legacy.service.poll();
+  expect(reports(upstream.send).slice(withUpstream)).toEqual([expect.objectContaining({ headSha: head, upstreamSha: head })]);
+  // Without it a push changes nothing the control plane hears.
+  expect(legacy.send).toHaveBeenCalledTimes(without);
+  expect(reports(legacy.send).every(report => !("upstreamSha" in report))).toBe(true);
+});

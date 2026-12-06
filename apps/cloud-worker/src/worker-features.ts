@@ -1,4 +1,4 @@
-import { CHECKOUT_FAILURE_CAUSE_FEATURE, DEV_FIXTURE_GIT_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DEV_FIXTURE_GIT_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
@@ -46,5 +46,7 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   LIVE_WAITING_FEATURE,
   /** A failed checkout names its Git step and a closed reason on checkout-failed (with config.checkoutFailureCause). */
   CHECKOUT_FAILURE_CAUSE_FEATURE,
+  /** Checkout reports carry the branch's upstream head (with config.checkoutUpstream). */
+  CHECKOUT_UPSTREAM_FEATURE,
   /** Accepts a Mac's terminal grant on its own path, for `PTY_*` frames only (inert until the control plane mints one). */
   DIRECT_TERMINALS_FEATURE].join(",");

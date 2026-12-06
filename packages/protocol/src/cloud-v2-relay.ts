@@ -129,6 +129,9 @@ export const BOOT_TIMINGS_FEATURE = "boot-timings-v1";
 /** checkout-failure-cause-v1: a failed checkout names its Git step and a closed reason (never Git's output) on the
  * checkout-failed route, sent only with config.checkoutFailureCause. */
 export const CHECKOUT_FAILURE_CAUSE_FEATURE = "checkout-failure-cause-v1";
+/** checkout-upstream-v1: checkout reports carry the branch's upstream head, sent only with config.checkoutUpstream,
+ * so a push the worker sees reaches every Mac as a catalog hint. */
+export const CHECKOUT_UPSTREAM_FEATURE = "checkout-upstream-v1";
 export const CloudV2CheckoutFailureSchema = z.object({
   step: z.enum(["clone", "fetch", "switch", "merge", "show-ref", "symbolic-ref", "rev-parse", "for-each-ref", "update-ref",
     "check-ref-format", "ls-remote", "cat-file", "status", "config", "merge-base", "other", "prepare"]),
@@ -318,6 +321,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     bootTimings: z.literal(1).optional(),
     /** checkout-failure-cause-v1: the checkout-failed route accepts CloudV2CheckoutFailureSchema. */
     checkoutFailureCause: z.literal(1).optional(),
+    /** checkout-upstream-v1: the github-checkout route accepts upstreamSha. */
+    checkoutUpstream: z.literal(1).optional(),
     gitIdentity: CloudV2GitIdentitySchema.nullable().optional(),
     /** creator-commit-identity-v1 only: "creator" = gitIdentity is the current Creator's (null: none stored, commits refuse);
      * "actor" = no Creator, each context commits as its own person. Absent: N−1 behaviour. */

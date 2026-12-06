@@ -41,6 +41,8 @@ export interface WorkspaceServiceOptions {
   watch?: boolean;
   historyDiff?: (params: Record<string, unknown>) => Promise<unknown>;
   reportGithubCheckout?: ReportGithubCheckout;
+  /** checkout-upstream-v1: checkout reports carry the upstream head, so a push reaches the control plane. */
+  reportUpstream?: boolean;
   nextCheckoutSequence?: () => number;
   codeReview?: WorkerCodeReview;
   pollingAllowed?(): boolean;
@@ -107,8 +109,10 @@ export class WorkspaceService {
     if (options.reportGithubCheckout) this.githubCheckout = new GithubCheckoutReporter(async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const branch = await this.git.branch(), headSha = await this.git.head(), baseBranch = this.state.baseBranch;
+        const upstream = options.reportUpstream ? await this.git.upstreamHead() : undefined;
+        const upstreamSha = upstream === undefined ? undefined : upstream && /^[a-f0-9]{40}$/.test(upstream) ? upstream : null;
         if (branch === await this.git.branch() && headSha === await this.git.head() && baseBranch === this.state.baseBranch)
-          return { branch: branch === "HEAD" ? null : branch, headSha, baseBranch };
+          return { branch: branch === "HEAD" ? null : branch, headSha, baseBranch, ...(upstreamSha !== undefined ? { upstreamSha } : {}) };
       }
       throw new WorkspaceError("GIT_STATE_CHANGED", "The checkout changed while confirming its branch.");
     }, options.reportGithubCheckout, options.nextCheckoutSequence);

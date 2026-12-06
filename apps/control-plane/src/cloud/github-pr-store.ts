@@ -26,6 +26,7 @@ type Metadata = {
   branch: string | null;
   base_branch: string | null;
   head_sha: string | null;
+  upstream_sha?: string | null;
   pr_number: number | null;
   pr_state: "draft" | "ready" | "merged" | "closed" | null;
   pr_url: string | null;
@@ -263,11 +264,12 @@ export class CloudGithubPrStore {
         previous?.branch === input.branch &&
         previous?.base_branch === input.baseBranch &&
         previous?.head_sha === input.headSha;
+      const sameUpstream = input.upstreamSha === undefined || previous?.upstream_sha === input.upstreamSha;
       if (
         previous?.checkout_boot_id === bootId &&
         input.sequence <= Number(previous.checkout_sequence)
       ) {
-        if (input.sequence === Number(previous.checkout_sequence) && !same)
+        if (input.sequence === Number(previous.checkout_sequence) && !(same && sameUpstream))
           throw new HttpError(
             409,
             "github_checkout_conflict",
@@ -276,8 +278,9 @@ export class CloudGithubPrStore {
         return;
       }
       await tx.query(
-        `INSERT INTO cloud_v2_github_workspaces(workspace_id,checkout_boot_id,checkout_sequence,checkout_revision,branch,base_branch,head_sha)
-        VALUES($1,$2,$3,1,$4,$5,$6) ON CONFLICT(workspace_id) DO UPDATE SET checkout_boot_id=EXCLUDED.checkout_boot_id,
+        `INSERT INTO cloud_v2_github_workspaces(workspace_id,checkout_boot_id,checkout_sequence,checkout_revision,branch,base_branch,head_sha,upstream_sha)
+        VALUES($1,$2,$3,1,$4,$5,$6,$9) ON CONFLICT(workspace_id) DO UPDATE SET checkout_boot_id=EXCLUDED.checkout_boot_id,
+          upstream_sha=CASE WHEN $10 THEN EXCLUDED.upstream_sha ELSE cloud_v2_github_workspaces.upstream_sha END,
           checkout_sequence=EXCLUDED.checkout_sequence,
           checkout_revision=cloud_v2_github_workspaces.checkout_revision+CASE WHEN $7 THEN 0 ELSE 1 END,
           branch=EXCLUDED.branch,base_branch=EXCLUDED.base_branch,head_sha=EXCLUDED.head_sha,
@@ -296,6 +299,8 @@ export class CloudGithubPrStore {
           same && previous?.checkout_boot_id === bootId,
           previous?.branch === input.branch &&
             previous?.base_branch === input.baseBranch,
+          input.upstreamSha ?? null,
+          input.upstreamSha !== undefined,
         ],
       );
     });
@@ -313,15 +318,17 @@ export class CloudGithubPrStore {
     const previous = (await tx.query<Metadata>("SELECT * FROM cloud_v2_github_workspace_repositories WHERE workspace_id=$1 AND repository_id=$2 FOR UPDATE",
       [workspaceId, target.repository_id])).rows[0];
     const same = previous?.branch === input.branch && previous?.base_branch === input.baseBranch && previous?.head_sha === input.headSha;
+    const sameUpstream = input.upstreamSha === undefined || previous?.upstream_sha === input.upstreamSha;
     if (previous?.checkout_boot_id === bootId && input.sequence <= Number(previous.checkout_sequence)) {
-      if (input.sequence === Number(previous.checkout_sequence) && !same)
+      if (input.sequence === Number(previous.checkout_sequence) && !(same && sameUpstream))
         throw new HttpError(409, "github_checkout_conflict", "Checkout report sequence was already used.");
       return;
     }
     const keep = same && previous?.checkout_boot_id === bootId, keepPr = previous?.branch === input.branch && previous?.base_branch === input.baseBranch;
     await tx.query(`INSERT INTO cloud_v2_github_workspace_repositories(workspace_id,repository_id,canonical_repository,checkout_boot_id,checkout_sequence,checkout_revision,
-        branch,base_branch,head_sha) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8)
+        branch,base_branch,head_sha,upstream_sha) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$11)
       ON CONFLICT(workspace_id,repository_id) DO UPDATE SET checkout_boot_id=EXCLUDED.checkout_boot_id, checkout_sequence=EXCLUDED.checkout_sequence,
+        upstream_sha=CASE WHEN $12 THEN EXCLUDED.upstream_sha ELSE cloud_v2_github_workspace_repositories.upstream_sha END,
         checkout_revision=cloud_v2_github_workspace_repositories.checkout_revision+CASE WHEN $9 THEN 0 ELSE 1 END,
         branch=EXCLUDED.branch, base_branch=EXCLUDED.base_branch, head_sha=EXCLUDED.head_sha,
         pr_number=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_number END,
@@ -330,7 +337,7 @@ export class CloudGithubPrStore {
         pr_connection_generation=CASE WHEN $10 THEN cloud_v2_github_workspace_repositories.pr_connection_generation END,
         updated_at=CASE WHEN $9 THEN cloud_v2_github_workspace_repositories.updated_at ELSE clock_timestamp() END`,
       [workspaceId, target.repository_id, previous?.canonical_repository ?? target.repository, bootId, input.sequence, input.branch, input.baseBranch,
-        input.headSha, keep, keepPr]);
+        input.headSha, keep, keepPr, input.upstreamSha ?? null, input.upstreamSha !== undefined]);
   }
 
   recordPr(
