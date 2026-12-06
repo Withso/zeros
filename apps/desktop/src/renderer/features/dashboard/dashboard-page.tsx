@@ -124,6 +124,7 @@ import {
 import { useSidebarWorkspaceActivity } from "../../shell/sidebar-workspace-activity";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { reconcileExternalMerges } from "./merge-reconciliation";
 import { prefetchWorkspaceSurface } from "../../shell/prefetch-workspace-surface";
 import {
   restoreWorkspaceWithFeedback,
@@ -133,7 +134,6 @@ import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
   ghPrMergeDefault,
-  ghPrSync,
   workspaceDeleteSnapshot,
   type Workspace,
 } from "../../platform/git";
@@ -331,33 +331,9 @@ export function DashboardPage() {
   const showArchived = preferences.archive !== "active";
   const revealArchived = () => updateDashboardPreferences({ archive: "all" });
 
-  // Reconcile external merges: a workspace whose PR was merged on github.com (not
-  // via our Merge button) is still recorded "in-review". ghPrSync now detects a
-  // merged PR and flips it to "done". Do it once per id per mount so the board is
-  // accurate without hammering the API on every refetch.
   const syncedRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!active) return;
-    const liveIds = new Set(workspaces.map((workspace) => workspace.id));
-    for (const id of syncedRef.current)
-      if (!liveIds.has(id)) syncedRef.current.delete(id);
-    for (const w of workspaces) {
-      if (
-        !isCloudWorkspace(w.path) &&
-        w.status === "in-review" &&
-        w.prNumber != null &&
-        !syncedRef.current.has(w.id)
-      ) {
-        syncedRef.current.add(w.id);
-        void ghPrSync(w.id)
-          .then((pr) => {
-            if (pr?.state === "merged") notifyWorkspacesChanged(w.repoSlug);
-          })
-          .catch(() => {
-            syncedRef.current.delete(w.id);
-          });
-      }
-    }
+    if (active) reconcileExternalMerges(workspaces, syncedRef.current);
   }, [workspaces, active]);
 
   const historyWorkspaces = useMemo(
