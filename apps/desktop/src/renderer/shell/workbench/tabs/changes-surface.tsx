@@ -43,7 +43,7 @@ import React, {
 } from "react";
 import { FileDiff, Folders, Search } from "lucide-react";
 
-import { useWorkspaceDispatch } from "@/renderer/state/store";
+import { selectActiveFolder, useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store";
 import { useActiveWorkspace } from "@/renderer/state/use-active-workspace";
 import { useGithubReview } from "@/renderer/features/code-review/use-github-review";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
@@ -53,7 +53,6 @@ import { Input, Tooltip } from "@/renderer/shared/ui/primitives";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { EmptyState as SharedEmptyState } from "@/renderer/shared/ui/layout/empty-state";
 import { cn } from "@/renderer/shared/ui/cn";
-import { useChatCwd } from "../../use-chat-cwd";
 import { triggerGitRefresh, useGitRefreshKey } from "../../use-git-refresh-key";
 import { useOpenFileInWorkbench, type OpenFileOpts } from "../use-open-file";
 import { type WorkbenchTab } from "../tab-model";
@@ -108,7 +107,8 @@ interface TabBodyProps {
 // changes; context hooks below still see live updates.
 export const ChangesWorkbenchSurface = React.memo(
   function ChangesWorkbenchSurface({ tab, active, scope }: TabBodyProps) {
-    const cwd = useChatCwd();
+    // The same owner as useSourceTarget and the scope, not a lingering new-agent folder.
+    const cwd = useWorkspaceStore(selectActiveFolder) ?? undefined;
     const { workspace, isLocalMain, changesTarget } = useSourceTarget();
     const { project } = useActiveWorkspace();
     // The same live refresh bus as the File tabs: agent turn-end / git
