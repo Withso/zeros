@@ -1,0 +1,438 @@
+import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS,
+  type ReadGrantReply } from "@zeros/protocol/cloud-v2-reads";
+import { MAC_DIRECT_READ_OPS, type CloudReadDialReply, type CloudReadRelayReason, type CloudReadRequestReply } from "../../shared/cloud-reads";
+
+/** Grant, dial and the worker's ENGINE_READY; past it the workspace keeps reading over the relay. */
+const DIAL_BUDGET_MS = 10_000;
+/** A request is not sent this close to the socket's deadline: it would only be resent when the socket closes. */
+const EXPIRY_MARGIN_MS = 5_000;
+/** A request unanswered this long makes main ping the socket; no pong in PROBE_TIMEOUT_MS ends it, and its requests
+ * go over the relay. A changed network otherwise leaves a dead socket open until its deadline. */
+const STALL_MS = 5_000;
+const PROBE_TIMEOUT_MS = 3_000;
+/** A refused renewal is tried again this long after each failure, then given up: the socket closes at its deadline. */
+const RENEW_RETRY_MS = [5_000, 10_000];
+/** Main ends a socket this long past its deadline when the worker's close never arrived (a sleep or network change). */
+const DEADLINE_GRACE_MS = 3_000;
+/** Close codes main records for sockets it ends itself. */
+const PROBE_TIMEOUT_CLOSE = 4900, DEADLINE_CLOSE = 4901;
+/** Refusals that say this workspace (or, before any grant passed, this control plane) has no direct reads. */
+const LONG_HOLD_MS = 30 * 60_000;
+/** Passing failures (401, 429, 5xx, a failed dial) back off from this, doubling, to MAX_HOLD_MS. */
+const FIRST_HOLD_MS = 60_000;
+const MAX_HOLD_MS = 15 * 60_000;
+const CENSUS_MS = 60_000;
+const MAX_FRAME_CHARS = 1024 * 1024;
+/** Codes the census and hold log may carry; anything else is its HTTP status. */
+const CODE = /^[a-z_]{1,48}$/;
+
+export interface ReadSocket {
+  readonly readyState: number; send(data: string): void; close(code?: number): void; terminate(): void;
+  on(event: "open" | "error" | "pong", listener: () => void): unknown;
+  on(event: "message", listener: (data: unknown, binary: boolean) => void): unknown;
+  on(event: "close", listener: (code?: number) => void): unknown;
+  ping?(): void;
+}
+export interface DirectReadDeps {
+  /** A fresh single-use read grant (POST …/read/grant with this Mac's device headers); throws the route's refusal. */
+  grant(workspaceId: string): Promise<ReadGrantReply>;
+  dial(url: string, protocol: string, headers: Record<string, string>): ReadSocket;
+  /** The socket closed: the renderer's next read for this workspace goes over the relay. */
+  closed(workspaceId: string): void;
+  log(line: string): void;
+  now?(): number;
+}
+
+interface Link {
+  workspaceId: string;
+  /** The workspace revision it was dialled for: a refusal while it is open holds against that revision. */
+  revision?: string;
+  socket?: ReadSocket;
+  /** The worker's ENGINE_READY instance: the renderer uses the socket only while its relay peer names the same one. */
+  instanceId?: string;
+  connecting?: Promise<CloudReadDialReply>;
+  pending: Map<string, (reply: CloudReadRequestReply) => void>;
+  sentAt: Map<string, number>;
+  /** When the newest grant was received; the worker's deadline is READ_LIMITS.renewMs after it was signed. */
+  grantedAt: number;
+  /** A kept request was sent since the newest grant: the only thing that renews. */
+  requested: boolean;
+  renewing: boolean;
+  /** The earliest the next renewal may be tried: renewEveryMs after a grant, or a retry step after a refusal. */
+  renewNextAt: number;
+  /** Refused renewals in a row; past the last retry step the socket is left to its deadline. */
+  renewFailures: number;
+  renewGaveUp: boolean;
+  renewTimer?: ReturnType<typeof setTimeout>;
+  deadline?: ReturnType<typeof setTimeout>;
+  stall?: ReturnType<typeof setTimeout>;
+  probe?: ReturnType<typeof setTimeout>;
+  /** The last pong: a stall is measured from it as well as from the oldest unanswered request. */
+  lastPong: number;
+  /** No longer the workspace's socket (it was about to expire); kept only until its own requests are answered. */
+  retired?: boolean;
+  ended: boolean;
+}
+interface Hold { until: number; revision?: string; untilChanged: boolean; failures: number }
+
+/** Electron main's direct read sockets: at most one per cloud workspace, dialled for the selected visible workspace and
+ * left to close at its deadline once reads stop. The renderer sees replies and closures, never a grant, port token or URL. */
+export class DirectReads {
+  private readonly links = new Map<string, Link>();
+  private readonly holds = new Map<string, Hold>();
+  /** A 404 before any grant passed for two different workspaces: this control plane has no read route (or its flag
+   * is off). One alone may be a workspace the route cannot find; both answer the same `not_found`. */
+  private routeMissingUntil = 0;
+  private readonly notFound = new Set<string>();
+  /** Every unanswered request's socket, including a retired one's, so a cancel finds it. */
+  private readonly byRequest = new Map<string, Link>();
+  private granted = false;
+  private census = emptyCensus();
+  private censusTimer?: ReturnType<typeof setInterval>;
+  constructor(private readonly deps: DirectReadDeps) {}
+
+  private now(): number { return this.deps.now?.() ?? Date.now(); }
+
+  /** Open (or reuse) this workspace's read socket. Never throws: a refusal holds the workspace and answers closed. */
+  dial(input: { workspaceId: string; revision?: string }): Promise<CloudReadDialReply> {
+    const { workspaceId, revision } = input;
+    const link = this.links.get(workspaceId);
+    if (link?.socket && link.instanceId) return Promise.resolve({ open: true, instanceId: link.instanceId });
+    if (link?.connecting) return link.connecting;
+    if (this.held(workspaceId, revision)) return Promise.resolve({ open: false });
+    const next: Link = { workspaceId, ...(revision !== undefined ? { revision } : {}), pending: new Map(), sentAt: new Map(), grantedAt: 0,
+      requested: false, renewing: false, renewNextAt: 0, renewFailures: 0, renewGaveUp: false, lastPong: 0, ended: false };
+    this.links.set(workspaceId, next);
+    next.connecting = this.connect(next).finally(() => { next.connecting = undefined; });
+    return next.connecting;
+  }
+
+  /** Send one read on the open socket. Resolves with the worker's reply, or the reason it must go over the relay. */
+  request(input: { workspaceId: string; instanceId: string; frame: Record<string, unknown>; keep: boolean }): Promise<CloudReadRequestReply> {
+    const { workspaceId, frame } = input;
+    const relay = (reason: CloudReadRelayReason) => Promise.resolve({ relay: reason } as const);
+    const id = frame.id;
+    if (typeof id !== "string" || !MAC_DIRECT_READ_OPS.has(String(frame.op)) || !isDirectReadFrame(frame)) return relay("invalid");
+    const link = this.links.get(workspaceId), socket = link?.socket;
+    if (!link || !socket || socket.readyState !== 1 || !link.instanceId) return relay("not_open");
+    if (link.instanceId !== input.instanceId) return relay("instance");
+    if (this.now() >= link.grantedAt + READ_LIMITS.renewMs - EXPIRY_MARGIN_MS && !link.renewing) { this.retire(link); return relay("expiring"); }
+    if (link.pending.has(id)) return relay("invalid");
+    const raw = JSON.stringify(frame);
+    if (raw.length > MAX_FRAME_CHARS) return relay("invalid");
+    return new Promise<CloudReadRequestReply>(resolve => {
+      link.pending.set(id, resolve);
+      this.byRequest.set(requestKey(workspaceId, id), link);
+      link.sentAt.set(id, this.now());
+      try { socket.send(raw); } catch {
+        this.settle(link, id, { relay: "closed" });
+        return;
+      }
+      this.watchStall(link);
+      if (input.keep) { link.requested = true; this.maybeRenew(link); }
+    });
+  }
+
+  /** The renderer stopped waiting (its timeout or abort): forget the request, so it neither keeps the socket probing
+   * nor is delivered late. */
+  cancel(input: { workspaceId: string; id: string }): void {
+    const link = this.byRequest.get(requestKey(input.workspaceId, input.id));
+    if (link) this.settle(link, input.id, { relay: "closed" });
+  }
+
+  /** The renderer's reads of eligible operations that went over the relay, for the census. */
+  relayed(count: number): void {
+    if (!Number.isSafeInteger(count) || count <= 0) return;
+    this.bump(); this.census.relay += Math.min(count, 100_000);
+  }
+
+  /** Sign-out, account switch or a reloaded renderer: close every socket and forget every hold. */
+  reset(): void {
+    for (const link of [...this.links.values()]) this.end(link, undefined);
+    this.holds.clear(); this.notFound.clear(); this.routeMissingUntil = 0; this.granted = false;
+  }
+
+  dispose(): void {
+    this.reset();
+    this.flushCensus();
+    clearInterval(this.censusTimer); this.censusTimer = undefined;
+  }
+
+  private held(workspaceId: string, revision: string | undefined): boolean {
+    const now = this.now();
+    if (now < this.routeMissingUntil) return true;
+    const hold = this.holds.get(workspaceId);
+    if (!hold || now >= hold.until || (hold.untilChanged && hold.revision !== revision)) return false;
+    return true;
+  }
+
+  private hold(workspaceId: string, reason: string, revision: string | undefined, status?: number): void {
+    const now = this.now();
+    if (status === 404 && !this.granted) {
+      this.notFound.add(workspaceId);
+      if (this.notFound.size >= 2) {
+        this.routeMissingUntil = now + LONG_HOLD_MS;
+        this.deps.log(`hold all reason=${reason} ms=${LONG_HOLD_MS}`);
+        return;
+      }
+    }
+    const previous = this.holds.get(workspaceId);
+    const untilChanged = reason === "direct_reads_unavailable" || reason === "worker_update_required" || reason === "cloud_workspace_not_running";
+    const failures = (previous?.failures ?? 0) + 1;
+    const ms = status === 404 || untilChanged || reason === "protocol" ? LONG_HOLD_MS
+      : Math.min(MAX_HOLD_MS, FIRST_HOLD_MS * 2 ** (failures - 1));
+    this.holds.set(workspaceId, { until: now + ms, revision, untilChanged, failures });
+    this.deps.log(`hold ws=${workspaceId.slice(0, 8)} reason=${reason} ms=${ms}`);
+  }
+
+  private async connect(link: Link): Promise<CloudReadDialReply> {
+    let socket: ReadSocket | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<"timeout">(resolve => { timer = setTimeout(() => resolve("timeout"), DIAL_BUDGET_MS); });
+    const attempt = (async (): Promise<{ instanceId: string } | { reason: string; status?: number }> => {
+      let grant: ReadGrantReply;
+      try { grant = await this.deps.grant(link.workspaceId); }
+      catch (error) { const refusal = grantRefusal(error); this.countGrantRefused(refusal.code); return { reason: refusal.code, status: refusal.status }; }
+      this.passed(); this.countGrant();
+      if (link.ended) return { reason: "ended" };
+      const url = new URL(grant.url); url.protocol = "wss:"; url.pathname = READ_BRIDGE_PATH;
+      link.grantedAt = this.now();
+      const opened = this.deps.dial(url.toString(), READ_BRIDGE_PROTOCOL, { Cookie: `_port_auth=${grant.portAuth}`, "X-Zeros-Worker-Auth": grant.grant });
+      socket = opened;
+      return new Promise(resolve => {
+        opened.on("message", (data, binary) => {
+          if (binary || link.instanceId) return;
+          const ready = readyInstance(String(data));
+          if (ready) { link.instanceId = ready; resolve({ instanceId: ready }); }
+        });
+        opened.on("error", () => resolve({ reason: "dial_failed" }));
+        opened.on("close", code => resolve({ reason: code === 4003 ? "protocol" : "dial_failed" }));
+      });
+    })();
+    const result = await Promise.race([attempt, budget]);
+    clearTimeout(timer);
+    if (result === "timeout" || "reason" in result || link.ended || this.links.get(link.workspaceId) !== link) {
+      socket?.terminate();
+      link.instanceId = undefined;
+      if (this.links.get(link.workspaceId) === link) this.links.delete(link.workspaceId);
+      if (!link.ended) {
+        const failed = result === "timeout" ? { reason: "dial_timeout" } : "reason" in result ? result : { reason: "ended" };
+        if (failed.reason !== "ended") this.hold(link.workspaceId, failed.reason, link.revision, "status" in failed ? failed.status : undefined);
+      }
+      link.ended = true;
+      return { open: false };
+    }
+    this.holds.delete(link.workspaceId);
+    this.attach(link, socket!);
+    return { open: true, instanceId: result.instanceId };
+  }
+
+  private attach(link: Link, socket: ReadSocket): void {
+    link.socket = socket;
+    socket.on("message", (data, binary) => { if (!binary && link.socket === socket) this.receive(link, String(data)); });
+    socket.on("close", code => { if (link.socket === socket) this.closed(link, code); });
+    socket.on("pong", () => {
+      if (link.socket !== socket) return;
+      clearTimeout(link.probe); link.probe = undefined;
+      link.lastPong = this.now();
+      this.watchStall(link);
+    });
+    link.renewNextAt = link.grantedAt + READ_LIMITS.renewEveryMs;
+    this.armRenew(link);
+    this.armDeadline(link);
+  }
+
+  private receive(link: Link, raw: string): void {
+    let frame: Record<string, unknown>;
+    try { frame = JSON.parse(raw); } catch { return; }
+    if (!frame || typeof frame !== "object") return;
+    if (frame.type === "ENGINE_READY") {
+      if (typeof frame.instanceId === "string" && frame.instanceId) link.instanceId = frame.instanceId;
+      return;
+    }
+    if (frame.type === "CONNECTION_REJECTED") {
+      this.hold(link.workspaceId, "protocol", link.revision);
+      link.socket?.close(1000);
+      return;
+    }
+    if (frame.type !== "WORKSPACE_RESPONSE" && frame.type !== "WORKSPACE_ERROR") return;
+    const id = frame.requestId;
+    if (typeof id !== "string" || !link.pending.has(id)) return;
+    this.bump();
+    if (frame.type === "WORKSPACE_ERROR" && frame.code === DIRECT_READ_REFUSED_CODE) { this.census.refused++; this.settle(link, id, { relay: "refused" }); }
+    else { this.census.direct++; this.settle(link, id, { frame }); }
+  }
+
+  /** Deliver one request's outcome once; a retired socket ends with its last request. */
+  private settle(link: Link, id: string, reply: CloudReadRequestReply): void {
+    const resolve = link.pending.get(id);
+    if (!resolve) return;
+    link.pending.delete(id); link.sentAt.delete(id);
+    this.byRequest.delete(requestKey(link.workspaceId, id));
+    resolve(reply);
+    if (link.pending.size) return;
+    clearTimeout(link.stall); clearTimeout(link.probe); link.stall = undefined; link.probe = undefined;
+    if (link.retired) this.end(link, undefined);
+  }
+
+  /** About to expire with no renewal coming: no longer the workspace's socket, so the next dial opens a fresh one. */
+  private retire(link: Link): void {
+    if (this.links.get(link.workspaceId) === link) this.links.delete(link.workspaceId);
+    link.retired = true;
+    if (!link.pending.size) this.end(link, undefined);
+  }
+
+  private armDeadline(link: Link): void {
+    clearTimeout(link.deadline);
+    link.deadline = setTimeout(() => {
+      link.deadline = undefined;
+      const socket = link.socket;
+      if (!socket) return;
+      this.deps.log(`deadline_passed ws=${link.workspaceId.slice(0, 8)}`);
+      socket.terminate();
+      this.closed(link, DEADLINE_CLOSE);
+    }, Math.max(0, link.grantedAt + READ_LIMITS.renewMs + DEADLINE_GRACE_MS - this.now()));
+    link.deadline.unref?.();
+  }
+
+  /** Renew at most once per renewEveryMs, and only after a kept request since the newest grant; an idle socket is left
+   * to close at its deadline (4001). A refused renewal is retried on RENEW_RETRY_MS, never once per read. */
+  private armRenew(link: Link): void {
+    clearTimeout(link.renewTimer);
+    link.renewTimer = setTimeout(() => { link.renewTimer = undefined; this.maybeRenew(link); }, Math.max(0, link.renewNextAt - this.now()));
+    link.renewTimer.unref?.();
+  }
+  private maybeRenew(link: Link): void {
+    const socket = link.socket;
+    if (!socket || link.ended || link.retired || link.renewing || link.renewGaveUp || !link.requested || this.now() < link.renewNextAt) return;
+    link.renewing = true; link.requested = false;
+    void this.deps.grant(link.workspaceId).then(next => {
+      this.passed(); this.countGrant();
+      link.renewing = false;
+      if (link.socket !== socket || socket.readyState !== 1) return;
+      socket.send(JSON.stringify({ t: "renew", grant: next.grant }));
+      link.grantedAt = this.now(); link.renewFailures = 0;
+      link.renewNextAt = link.grantedAt + READ_LIMITS.renewEveryMs;
+      this.holds.delete(link.workspaceId);
+      this.armRenew(link);
+      this.armDeadline(link);
+    }, error => {
+      link.renewing = false;
+      const refusal = grantRefusal(error);
+      this.countGrantRefused(refusal.code);
+      if (link.socket !== socket) return;
+      // The reads since the last grant still want one.
+      link.requested = true;
+      const retry = PERMANENT_RENEWAL_REFUSALS.has(refusal.code) || refusal.status === 404 || refusal.status === 401
+        ? undefined : RENEW_RETRY_MS[link.renewFailures];
+      link.renewFailures++;
+      if (retry === undefined) {
+        // The socket closes at its deadline; the next dial waits out this refusal.
+        link.renewGaveUp = true;
+        this.hold(link.workspaceId, refusal.code, link.revision, refusal.status);
+        return;
+      }
+      link.renewNextAt = this.now() + retry;
+      this.armRenew(link);
+    });
+  }
+
+  /** A grant passed: the read route exists, so a later 404 is one workspace's. */
+  private passed(): void { this.granted = true; this.notFound.clear(); }
+
+  /** Measured from the oldest unanswered request or the last pong, whichever is later: a slow read on a live socket
+   * is pinged once per STALL_MS, not once per round trip. */
+  private stallFrom(link: Link): number { return Math.max(Math.min(...link.sentAt.values()), link.lastPong); }
+  private watchStall(link: Link): void {
+    if (link.stall || link.probe || !link.pending.size) return;
+    link.stall = setTimeout(() => {
+      link.stall = undefined;
+      const socket = link.socket;
+      if (!socket || !link.pending.size) return;
+      if (this.now() - this.stallFrom(link) < STALL_MS) { this.watchStall(link); return; }
+      if (!socket.ping) return;
+      link.probe = setTimeout(() => {
+        link.probe = undefined;
+        if (link.socket !== socket) return;
+        this.deps.log(`probe_timeout ws=${link.workspaceId.slice(0, 8)}`);
+        socket.terminate();
+        this.closed(link, PROBE_TIMEOUT_CLOSE);
+      }, PROBE_TIMEOUT_MS);
+      link.probe.unref?.();
+      try { socket.ping(); } catch { /* Closing already: its close event resends. */ }
+    }, Math.max(0, this.stallFrom(link) + STALL_MS - this.now()));
+    link.stall.unref?.();
+  }
+
+  private closed(link: Link, code: number | undefined): void {
+    this.bump();
+    const name = String(code ?? 1005);
+    this.census.closes[name] = (this.census.closes[name] ?? 0) + 1;
+    // 4001 is an idle socket at its deadline, 1001 a stopping worker and DEADLINE_CLOSE the same deadline whose close
+    // never arrived: none is a failure. A retired socket's close says nothing about its successor.
+    if (link.retired) { /* no hold */ }
+    else if (code === 4003) this.hold(link.workspaceId, "protocol", link.revision);
+    else if (code !== 4001 && code !== 1001 && code !== 1000 && code !== DEADLINE_CLOSE) this.hold(link.workspaceId, "closed", link.revision);
+    this.end(link, code);
+  }
+
+  private end(link: Link, code: number | undefined): void {
+    if (link.ended && !link.socket) return;
+    link.ended = true;
+    clearTimeout(link.renewTimer); clearTimeout(link.deadline); clearTimeout(link.stall); clearTimeout(link.probe);
+    link.renewTimer = undefined; link.deadline = undefined; link.stall = undefined; link.probe = undefined;
+    const socket = link.socket;
+    link.socket = undefined; link.instanceId = undefined;
+    if (socket && code === undefined && socket.readyState < 2) socket.close(1000);
+    const current = this.links.get(link.workspaceId) === link;
+    if (current) this.links.delete(link.workspaceId);
+    const pending = [...link.pending.values()];
+    for (const id of link.pending.keys()) this.byRequest.delete(requestKey(link.workspaceId, id));
+    link.pending.clear(); link.sentAt.clear();
+    for (const resolve of pending) resolve({ relay: "closed" });
+    if (socket && current) this.deps.closed(link.workspaceId);
+  }
+
+  private countGrant(): void { this.bump(); this.census.grants++; }
+  private countGrantRefused(code: string): void {
+    this.bump(); this.census.grantRefused[code] = (this.census.grantRefused[code] ?? 0) + 1;
+  }
+  private bump(): void {
+    if (this.censusTimer) return;
+    this.censusTimer = setInterval(() => { if (!this.flushCensus()) { clearInterval(this.censusTimer); this.censusTimer = undefined; } }, CENSUS_MS);
+    this.censusTimer.unref?.();
+  }
+  /** One line for the minute just ended; false when nothing happened in it. */
+  private flushCensus(): boolean {
+    const census = this.census;
+    this.census = emptyCensus();
+    if (!census.direct && !census.relay && !census.refused && !census.grants && !Object.keys(census.grantRefused).length &&
+      !Object.keys(census.closes).length) return false;
+    const list = (counts: Record<string, number>) => Object.entries(counts).map(([name, count]) => `${name}:${count}`).join(",") || "-";
+    this.deps.log(`direct=${census.direct} relay=${census.relay} refused=${census.refused} grants=${census.grants} ` +
+      `grant_refused=${list(census.grantRefused)} closes=${list(census.closes)}`);
+    return true;
+  }
+}
+
+/** Renewal refusals that will not pass on a retry. */
+const PERMANENT_RENEWAL_REFUSALS: ReadonlySet<string> = new Set(["direct_reads_unavailable", "worker_update_required",
+  "cloud_workspace_not_running", "session_revoked", "device_registration_changed"]);
+const requestKey = (workspaceId: string, id: string) => `${workspaceId}\u0000${id}`;
+
+interface Census { direct: number; relay: number; refused: number; grants: number; grantRefused: Record<string, number>; closes: Record<string, number> }
+function emptyCensus(): Census { return { direct: 0, relay: 0, refused: 0, grants: 0, grantRefused: {}, closes: {} }; }
+
+/** The grant route's refusal as a closed name (its error code, else its HTTP status) and status. */
+function grantRefusal(error: unknown): { code: string; status?: number } {
+  const refusal = error as { status?: unknown; code?: unknown } | null;
+  const status = typeof refusal?.status === "number" ? refusal.status : undefined;
+  const code = typeof refusal?.code === "string" && CODE.test(refusal.code) ? refusal.code : status !== undefined ? String(status) : "error";
+  return { code, ...(status !== undefined ? { status } : {}) };
+}
+
+function readyInstance(raw: string): string | undefined {
+  try {
+    const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown };
+    return frame?.type === "ENGINE_READY" && typeof frame.instanceId === "string" && frame.instanceId ? frame.instanceId : undefined;
+  } catch { return undefined; }
+}
