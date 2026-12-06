@@ -23,6 +23,7 @@ import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { hasCloudWorkspaceAccountAccess, useCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen } from "./cloud-workspace-open-intent";
+import { requestNavigationFocus } from "../shared/ui/navigation-focus";
 
 interface OpenWorkspaceOptions {
   /** Publish a repository-filter change with the workspace destination in the
@@ -51,6 +52,7 @@ export function useOpenWorkspace(): (
   const cloudComputerV2 = useCloudWorkspaceAccountAccess();
   return useCallback(
     (workspace: WorkspaceNavigationTarget, options?: OpenWorkspaceOptions) => {
+      requestNavigationFocus();
       // A teammate's workspace this account only reads opens like history: no
       // warm-up, wake or new chat. So does one whose archive is in flight.
       const historyOnly = workspaceIsReadOnly(workspace) ||

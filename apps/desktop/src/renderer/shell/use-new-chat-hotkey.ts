@@ -7,6 +7,7 @@
 
 import { useEffect } from "react";
 import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
+import { requestNavigationFocus } from "../shared/ui/navigation-focus";
 
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { useExperimentalFeature } from "../features/settings/experimental-features";
@@ -53,6 +54,7 @@ export function useNewTabHotkeys(agentTabsEnabled = true): void {
       if (!folder) return;
 
       event.preventDefault();
+      requestNavigationFocus();
       if (shortcut === "terminal") {
         spawnTerminalTab({ folder, dispatch });
         return;
