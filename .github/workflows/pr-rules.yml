@@ -1,0 +1,44 @@
+name: PR rules
+
+# Checks a pull request's title, description and commit messages against
+# RULES.md §9 (format and safe public text). It runs again whenever the title
+# or description is edited. The trigger is unfiltered and merge-queue SHAs get
+# a skipped run, so the check can be a required ruleset context without
+# leaving any PR waiting for a status that never arrives.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-rules:
+    name: pr rules
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/pr-rules.mjs
+            scripts/secret-rules.mjs
+          sparse-checkout-cone-mode: false
+      - name: Read the commit messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api --paginate --slurp "repos/$REPOSITORY/pulls/$NUMBER/commits" > "$RUNNER_TEMP/commits.json"
+      - name: Check the title, description and commits
+        run: node scripts/ci/pr-rules.mjs --event "$GITHUB_EVENT_PATH" --commits "$RUNNER_TEMP/commits.json"

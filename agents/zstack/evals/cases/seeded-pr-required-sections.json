@@ -3,7 +3,7 @@
   "kind": "seeded",
   "area": "scripts-ci",
   "fixedBy": "pr:774",
-  "symptom": "A human or agent PR can be armed without the engineering receipt or Local and cloud impact sections when the body gate is bypassed.",
-  "rule": "RULES.md section 8 requires both placement impacts; zstack requires Why, What changes, Tests and Rollout. agent-merge checks visible Markdown headings and exempts only GitHub-confirmed bot authors.",
-  "check": "pnpm test:git scripts/__tests__/agent-merge.test.ts scripts/__tests__/agent-merge-immediate.test.ts"
+  "symptom": "A human or agent PR could merge without the engineering receipt or Local and cloud impact sections when the body check is bypassed.",
+  "rule": "RULES.md §9 requires Why, What changes, Tests, Rollout and both placement impacts. The pr rules check reads visible Markdown headings and exempts only listed repository automation that GitHub confirms as a bot.",
+  "check": "pnpm test:git scripts/__tests__/pr-rules.test.ts"
 }

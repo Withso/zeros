@@ -1,5 +1,5 @@
 {
-  "file": "scripts/agent-merge.mjs",
-  "before": "const missing = botAuthor ? [] : missingPrSections(pr.body);",
+  "file": "scripts/ci/pr-rules.mjs",
+  "before": "const missing = automationAuthor ? [] : missingPrSections(body);",
   "after": "const missing = [];"
 }
