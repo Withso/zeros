@@ -1001,7 +1001,8 @@ export class CloudWorker {
         pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
         activity: () => this.runtimeGate.activity(),
         ...(config.githubPullRequests === 1 && this.options.transport.reportGithubCheckout
-          ? { reportGithubCheckout: this.options.transport.reportGithubCheckout.bind(this.options.transport) } : {}),
+          ? { reportGithubCheckout: this.options.transport.reportGithubCheckout.bind(this.options.transport),
+            ...(config.checkoutUpstream === 1 ? { reportUpstream: true } : {}) } : {}),
         nextCheckoutSequence: () => ++this.checkoutSequence,
         run: async (program, args, options) => {
           if (options?.readOnly !== true) { await refresh?.touch(); this.assertCheckoutActive(); }
@@ -1010,7 +1011,7 @@ export class CloudWorker {
         publish: (frame) => { if (workspace && this.workspace === workspace) void this.broadcast(frame); },
       }), timing);
       if (this.disposed || this.stopping) return false;
-      const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1);
+      const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1, config.checkoutUpstream === 1);
       for (const entry of scope.repositories.slice(1)) if (!this.acting && entry.environment) application.protectMaterial(entry.environment);
       // Agents start in the project folder; it names each repository's own instruction files.
       await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
@@ -1344,7 +1345,7 @@ export class CloudWorker {
   /** The repositories after the first: each checkout prepared on its branch, its own
    * workspace service (state, Git, files, remote fix-up) and setup. One that cannot be
    * prepared stays unavailable without failing the workspace. */
-  private async openRepositories(scope: WorkspaceScope, asStarter: <T>(work: () => T) => T, timing?: StartupTimingObserver, pullRequests = false): Promise<Map<string, RepositoryRuntime>> {
+  private async openRepositories(scope: WorkspaceScope, asStarter: <T>(work: () => T) => T, timing?: StartupTimingObserver, pullRequests = false, reportUpstream = false): Promise<Map<string, RepositoryRuntime>> {
     const opened = this.pendingRepositories = new Map<string, RepositoryRuntime>();
     for (const [position, entry] of scope.repositories.entries()) {
       if (!position || this.disposed || this.stopping) continue;
@@ -1376,7 +1377,8 @@ export class CloudWorker {
           historyDiff: params => this.agents ? this.agents.turns.historyDiff(params, relative(scope.workspaceRoot, entry.checkoutPath)) : unsupported(),
           // Its own checkout report, so its pull request follows its branch.
           ...(pullRequests && this.options.transport.reportGithubCheckout && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(entry.repository)
-            ? { reportGithubCheckout: value => this.options.transport.reportGithubCheckout!({ ...value, repository: entry.repository }) } : {}),
+            ? { reportGithubCheckout: value => this.options.transport.reportGithubCheckout!({ ...value, repository: entry.repository }),
+              ...(reportUpstream ? { reportUpstream: true } : {}) } : {}),
         });
         const reportRepositorySetup = this.options.transport.reportRepositorySetup?.bind(this.options.transport);
         if (!this.acting && entry.environment)

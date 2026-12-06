@@ -278,6 +278,9 @@ export type CloudV2Config = {
   /** direct-terminals-v1: hello records terminal-capable boots, and POST /workspaces/:id/terminal/grant mints a Mac's
    * terminal grant. CLOUD_V2_DIRECT_TERMINALS_ENABLED=true; default off. */
   directTerminals?: boolean;
+  /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
+   * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
+  checkoutUpstream?: boolean;
   /** R2 for new active boots that advertise it; off only with CLOUD_V2_MESSAGE_AUTHORITY_ENABLED=false. */
   messageAuthority?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
@@ -385,6 +388,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
+  const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
+  if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
@@ -477,6 +482,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamLive: accountStreamLive === "true",
     accountStreamRenew: accountStreamRenew === "true",
     directTerminals: directTerminals === "true",
+    checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
     failedHeal: failedHeal !== "false",

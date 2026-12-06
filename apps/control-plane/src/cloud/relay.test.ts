@@ -461,6 +461,14 @@ describe("cloud v2 relay", () => {
       expect(appFrames).toEqual([]);
     });
 
+    it.each([{ features: "", served: true }, { features: "checkout-upstream-v1", served: false }, { features: "checkout-upstream-v1", served: true }])(
+      "offers checkout upstream reports on the dial only when served and advertised: $features, served=$served", async ({ features, served }) => {
+        const frames = enable(features); deps.checkoutUpstream = served;
+        await worker();
+        await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+        expect(frames.find(frame => frame.t === "config").checkoutUpstream).toBe(features && served ? 1 : undefined);
+      });
+
     it.each([{ features: "", served: true }, { features: "live-waiting-v1", served: false }, { features: "live-waiting-v1", served: true }])(
       "passes and confirms the waiting set only once offered, and otherwise ignores it without closing: $features, served=$served", async ({ features, served }) => {
         const frames = enable(features); deps.liveWaiting = served;

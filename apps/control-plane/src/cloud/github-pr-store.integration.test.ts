@@ -123,6 +123,25 @@ database("cloud GitHub checkout metadata", () => {
     ).rejects.toMatchObject({ code: "github_checkout_conflict" });
   });
 
+  it("hints every Mac when a report moves only the upstream, and keeps it when a report omits it", async () => {
+    const { workspace, token, boot } = await fixture();
+    const hints = async () => Number((await pool.query<{ count: string }>(
+      `SELECT count(*) FROM security_events WHERE kind='organization.data_changed'
+        AND payload->>'workspaceId'=$1 AND payload->>'change'='pull_request'`, [workspace.id])).rows[0]!.count);
+    await github.checkout(token, boot, { ...initial, upstreamSha: null });
+    const first = await github.context(workspace.id, creatorUserId), before = await hints();
+    // A push: HEAD and branch unchanged, the upstream now at HEAD.
+    await github.checkout(token, boot, { ...initial, sequence: 2, upstreamSha: initial.headSha });
+    expect(await hints()).toBe(before + 1);
+    // The checkout revision fences pull request actions; a push leaves it alone.
+    expect((await github.context(workspace.id, creatorUserId)).revision).toBe(first.revision);
+    await github.checkout(token, boot, { ...initial, sequence: 3 });
+    expect(await hints()).toBe(before + 1);
+    expect((await pool.query("SELECT upstream_sha FROM cloud_v2_github_workspaces WHERE workspace_id=$1", [workspace.id])).rows[0])
+      .toEqual({ upstream_sha: initial.headSha });
+    await expect(github.checkout(token, boot, { ...initial, sequence: 3, upstreamSha: "c".repeat(40) }))
+      .rejects.toMatchObject({ code: "github_checkout_conflict" });
+  });
   it("never rolls a canonical name back when an older successful permission refresh arrives late", async () => {
     const { workspace, token, boot } = await fixture();
     await github.checkout(token, boot, initial);

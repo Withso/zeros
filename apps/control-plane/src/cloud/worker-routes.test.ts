@@ -410,6 +410,14 @@ it.each(["", "checkout-failure-cause-v10", "checkout-failure-cause-v1"])("offers
     if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
   }
 });
+it.each([[false, "checkout-upstream-v1"], [true, ""], [true, "checkout-upstream-v1"]] as const)("offers checkout upstream reports only when enabled (%s) and advertised (%s)", async (enabled, feature) => {
+  const f = fixture();
+  if (enabled) f.deps.checkoutUpstream = true;
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const body = await (await f.request(path, input, { "x-zeros-worker-features": feature })).json();
+    expect(body.config.checkoutUpstream).toBe(enabled && feature ? 1 : undefined);
+  }
+});
 it("reports the first hello from its prior lifecycle state and accepts bounded optional timings without activity", async () => {
   const f = fixture(), original = await f.deps.store.acceptWorkerHello(f.token, f.bootId);
   f.deps.timing = vi.fn();
