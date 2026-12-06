@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { resortSidebarSession } from "../shell/sidebar-session-order";
 import type { WorkspaceStatus } from "../platform/git";
 import { getSetting, setSetting } from "../platform/settings";
 import { LIFECYCLE_STATUSES } from "../shared/lib/workspace-status";
@@ -233,6 +234,7 @@ function write(next: SidebarListPreferences): void {
 export function setSidebarWorkspaceSort(sort: SidebarWorkspaceSort): void {
   const current = getSidebarListPreferences();
   if (current.sort !== sort && (sort === "created" || sort === "updated" || sort === "name")) {
+    resortSidebarSession();
     write({ ...current, sort });
   }
 }

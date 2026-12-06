@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resortSidebarSession } from "../../shell/sidebar-session-order";
 import {
   archiveWorkspaceWithFeedback,
   deleteWorkspacePermanently,
@@ -123,6 +124,8 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  // Each case paints its rows as a fresh launch ranks them.
+  resortSidebarSession();
   setSidebarRepositoryIds("local", []);
   setSidebarWorkspaceSort("updated");
   vi.clearAllMocks();

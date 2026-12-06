@@ -23,6 +23,7 @@
 // A collapsed repository keeps its active row visible, so the selection never
 // disappears from the navigation while the rest of the group is folded away.
 
+import { sessionUpdatedAt } from "./sidebar-session-order";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { PendingWorkspaceCreate } from "../state/pending-workspaces";
@@ -321,8 +322,8 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
   const orderWorkspaces = (rows: readonly Workspace[]) => [...rows].sort(args.compare ?? ((a, b) => {
     const timestamp = (workspace: Workspace) => sort === "created"
       ? finiteTimestamp(workspace.createdAt)
-      : Math.max(finiteTimestamp(workspace.createdAt), finiteTimestamp(workspace.lastActiveAt),
-        finiteTimestamp(activity?.activeAtByWorkspaceId?.get(workspace.id)));
+      : sessionUpdatedAt(workspace, Math.max(finiteTimestamp(workspace.createdAt), finiteTimestamp(workspace.lastActiveAt),
+        finiteTimestamp(activity?.activeAtByWorkspaceId?.get(workspace.id))));
     return timestamp(b) - timestamp(a);
   }));
   const pendingByProject = new Map<string, PendingWorkspaceCreate[]>();
