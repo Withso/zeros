@@ -120,7 +120,7 @@ import { readsWorkspaceMachine } from "./workspace-machine-reads";
 // 16px icon column. `transition-none` keeps a switch from cross-fading the old
 // and new selection.
 export const SIDEBAR_WORKSPACE_ROW_CLS =
-  "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) focus-within:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
+  "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) has-focus-visible:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
 // Compact rows keep the one 32px line; the default row is two lines (name,
 // then placement · status · PRs · time) and an optional third for the project.
 export const SIDEBAR_WORKSPACE_COMPACT_ROW_CLS = "h-8";

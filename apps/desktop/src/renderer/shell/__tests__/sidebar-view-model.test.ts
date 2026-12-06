@@ -283,9 +283,10 @@ describe("sidebar row time", () => {
     expect(meta).toEqual(expect.arrayContaining([
       "text-fg3",
       "group-hover/workspace:text-fg2",
-      "group-focus-within/workspace:text-fg2",
+      "group-has-focus-visible/workspace:text-fg2",
       "group-data-[active=true]/workspace:text-fg2",
     ]));
+    expect(meta).not.toContain("group-focus-within/workspace:text-fg2");
   });
 });
 
