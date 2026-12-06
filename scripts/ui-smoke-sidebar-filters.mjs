@@ -37,26 +37,36 @@ export async function runSidebarWorkspaceFilters({ page, check, harnessBase }) {
   await expectFilterIndicator(false);
   await selectGroup("None");
   const createdOrder = await order();
+  // Rows hold their place while the app is open; choosing a sort re-ranks them.
+  const painted = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.evaluate(() =>
     window.appSidebarRecordActivity("ws-new-york", Date.now()),
   );
-  await expect.poll(async () => (await order())[0]).toBe("ws-new-york");
+  await painted();
+  expect(await order()).toEqual(createdOrder);
   await row("ws-atlanta")
     .getByRole("button", { name: /^Open workspace/ })
     .click();
-  expect((await order())[0]).toBe("ws-new-york");
+  expect(await order()).toEqual(createdOrder);
   await selectSort("Created");
   expect(await order()).toEqual(createdOrder);
   await page.evaluate(() => window.appSidebarUpdateChat("ws-seville"));
+  await painted();
   expect(await order()).toEqual(createdOrder);
   await selectSort("Last updated");
   await expect.poll(async () => (await order())[0]).toBe("ws-seville");
+  const updatedOrder = await order();
+  expect(updatedOrder[1]).toBe("ws-new-york");
   await page.evaluate(() =>
     window.appSidebarUpdateWorkspace("ws-new-york", { status: "done" }),
   );
+  await painted();
+  expect(await order()).toEqual(updatedOrder);
+  await selectSort("Created");
+  await selectSort("Last updated");
   await expect.poll(async () => (await order())[0]).toBe("ws-new-york");
   check(
-    "Updated follows actions, chats and confirmed status changes; Created and navigation stay fixed",
+    "Activity, chats and status changes keep the open order; choosing Updated re-ranks by them, and Created stays fixed",
     true,
   );
 
