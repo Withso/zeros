@@ -119,6 +119,7 @@ const RETRYABLE = new Set(["checkpoint_restore_failed", "checkpoint_download_fai
  * ran, the code's own copy stands. */
 const RECOVER_ERRORS: Record<string, string> = {
   worker_boot_timeout: "The workspace computer did not start in time. Start it to try again.",
+  cloud_source_checkout_failed: "The checkout couldn't be prepared and your files were kept. Start it to try again.",
 };
 const RECOVER_ERROR = "This workspace couldn't start. Start it to try again.";
 const cloudV2Recoverable = (workspace: CloudV2Workspace) =>
