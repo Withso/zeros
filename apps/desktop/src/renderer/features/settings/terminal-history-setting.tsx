@@ -30,9 +30,9 @@ export function TerminalHistorySetting({ surfaceActive }: { surfaceActive: boole
 
   return (
     <Dialog open={retainedDialogOpen(surfaceActive, open)} onOpenChange={value => { if (!clearing) setOpen(value); }}>
-      <SettingsRow label="Saved terminal history" hint="Clears saved terminal history on this Mac.">
+      <SettingsRow label="Terminal history" hint="Saved output on this Mac.">
         <DialogTrigger asChild>
-          <Button variant="secondary">Clear terminal history</Button>
+          <Button variant="secondary" aria-label="Clear terminal history">Clear</Button>
         </DialogTrigger>
       </SettingsRow>
       <DialogContent size="sm" showCloseButton={!clearing} onEscapeKeyDown={event => { if (clearing) event.preventDefault(); }}>

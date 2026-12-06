@@ -14,8 +14,8 @@ export function AgentNotificationsSetting() {
     <SettingsRow
       label="Agent notifications"
       hint={error?.message ?? (permission === "denied"
-        ? "Notifications are off for Zeros in macOS System Settings"
-        : "Get a Mac notification when an agent finishes or needs your approval.")}
+        ? "Off for Zeros in macOS System Settings."
+        : "When an agent finishes or needs approval.")}
       htmlFor={id}
     >
       {error ? (

@@ -141,6 +141,7 @@ export function ComputerUseSettingsSection({
       surfaceActive={surfaceActive}
       computerUse={computerUse}
       withPermissions={withPermissions}
+      device={device}
       title={device ? undefined : "Computer use"}
     />
   );
@@ -150,11 +151,13 @@ function LocalComputerUseSettings({
   surfaceActive,
   computerUse,
   withPermissions,
+  device,
   title,
 }: {
   surfaceActive: boolean;
   computerUse: boolean;
   withPermissions: boolean;
+  device: boolean;
   title?: string;
 }) {
   const resolved = useResolvedSettings();
@@ -372,7 +375,7 @@ function LocalComputerUseSettings({
             hint="Needs macOS and the Zeros app."
           />
         ) : null}
-        {withPermissions ? <ComputerPermissionRows surfaceActive={surfaceActive} /> : null}
+        {withPermissions ? <ComputerPermissionRows surfaceActive={surfaceActive} device={device} /> : null}
         {switchRow("show_agent_cursor", COMPUTER_USE_SETTINGS_ROWS.show_agent_cursor)}
       </SettingsGroup>
 

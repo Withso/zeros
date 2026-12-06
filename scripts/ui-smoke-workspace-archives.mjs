@@ -150,7 +150,7 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   await page.getByRole("tab", { name: "General", exact: true }).click();
   await page
     .getByRole("switch", {
-      name: "Show hidden workspaces in dashboard",
+      name: "Hidden workspaces",
       exact: true,
     })
     .click();
