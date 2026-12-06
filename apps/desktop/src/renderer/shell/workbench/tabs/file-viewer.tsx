@@ -55,6 +55,7 @@ import { conflictRowsStyle } from "@/renderer/features/code-review/merge-conflic
 import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conflict-rows";
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { SourceEditor } from "./code-editor/source-editor";
 import { AddToChatPopup } from "./add-to-chat-popup";
 import { forgetEditorDraft } from "./code-editor/draft-journal";
@@ -592,6 +593,8 @@ export function FileViewer({
     mode === "diff" &&
     diffAvailable;
   const previewShown = isText && mode === "preview" && isMarkdown;
+  // No same-key content yet, including the render before the read starts: the body would otherwise stay blank.
+  const coldRead = !result && !readFailed && !!cwd && !diffShown && missingDisposition !== "show-missing";
   const sourceShown = isText && !diffShown && !previewShown;
 
   // ── Viewed + Discard (header review actions) ──
@@ -877,8 +880,9 @@ export function FileViewer({
             ref={setBodyElement}
             data-testid="files-viewer-body"
             className="min-h-0 min-w-0 flex-1 overflow-hidden"
-            aria-busy={readLoading || diffLoading || undefined}
+            aria-busy={readLoading || coldRead || diffLoading || undefined}
           >
+            {coldRead && <SourceSkeleton />}
             {readFailed && !diffShown && <WorkbenchEmptyState type="files" message="Retry to load this file." />}
             {result?.kind === "binary" && !isDocument && !diffShown && (
               <Placeholder
@@ -1105,6 +1109,18 @@ function ReadOnlySource({
 }
 
 // ── Shared placeholder ─────────────────────────────────────
+
+const SOURCE_SKELETON_WIDTHS = ["w-1/3", "w-3/5", "w-1/2", "w-2/3", "w-2/5", "w-1/2", "w-3/4", "w-1/4"];
+
+/** The cold-read placeholder at the source editor's geometry: rows on its 12px top inset and line pitch,
+ *  right of the line-number gutter. Static, no timer; the body carries aria-busy. */
+function SourceSkeleton() {
+  return (
+    <div aria-hidden className="flex flex-col gap-3 pt-4 pl-10" data-testid="files-viewer-skeleton">
+      {SOURCE_SKELETON_WIDTHS.map((width, row) => <SkeletonLine key={row} className={width} />)}
+    </div>
+  );
+}
 
 /** Couldn't load, No preview and the rest: the one shared empty state. */
 function Placeholder({
