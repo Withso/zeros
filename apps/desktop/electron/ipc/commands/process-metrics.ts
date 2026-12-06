@@ -76,6 +76,7 @@ function parseRequest(args: Record<string, unknown>): MetricsRequest {
 const rendererMemory = new RendererMemorySteps({
   request: step => emitEvent(RENDERER_MEMORY_COUNTS_REQUEST_EVENT, { step }),
   log: line => { try { console.log(line); } catch { /* Closed log sink. */ } },
+  footprint: async pid => { await refreshFootprint(); return footprint?.bytesByPid.get(pid); },
 });
 
 function electronDescriptors(log = true): ElectronProcessDescriptor[] {

@@ -1,6 +1,6 @@
 import { RENDERER_MEMORY_COUNTS_REQUEST_EVENT, type RendererMemoryCounts } from "../../../shared/renderer-memory";
 import { useSessionsStore } from "../features/agent/sessions-store";
-import { isElectron, nativeInvoke, nativeListen } from "../platform/runtime";
+import { isElectron, nativeInvoke, nativeListen, nativeMemoryBreakdown } from "../platform/runtime";
 import { cloudTranscriptCache, localTranscriptCache } from "../state/local-transcript-cache";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { useTerminalStore } from "./terminal/terminal-store";
@@ -12,8 +12,10 @@ export function collectRendererMemoryCounts(doc: Document = document): RendererM
   // A hidden retained surface is an inert subtree; count the outermost ones only.
   const hidden = [...doc.querySelectorAll("[inert]")].filter(element => !element.parentElement?.closest("[inert]")).length;
   const heap = (performance as Performance & { memory?: { usedJSHeapSize?: unknown } }).memory?.usedJSHeapSize;
+  const canvases = [...doc.getElementsByTagName("canvas")];
   return {
     jsHeapBytes: typeof heap === "number" && Number.isSafeInteger(heap) && heap >= 0 ? heap : 0,
+    ...nativeMemoryBreakdown(),
     domNodes: doc.getElementsByTagName("*").length,
     chats: useWorkspaceStore.getState().chats.length,
     agentSessions: slots.length,
@@ -25,6 +27,8 @@ export function collectRendererMemoryCounts(doc: Document = document): RendererM
     terminalViews: doc.querySelectorAll(".xterm").length,
     editors: doc.querySelectorAll(".cm-editor").length,
     iframes: doc.getElementsByTagName("iframe").length,
+    canvases: canvases.length,
+    canvasPixels: canvases.reduce((total, canvas) => total + canvas.width * canvas.height, 0),
     hiddenRetainedSurfaces: hidden,
   };
 }

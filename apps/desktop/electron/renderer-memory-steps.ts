@@ -6,9 +6,14 @@ import { RENDERER_MEMORY_STEP_BYTES, parseRendererMemoryCounts, rendererMemoryLi
 export class RendererMemorySteps {
   private pid: number | null = null;
   private reported = 0;
-  private pending: { step: number; workingSetBytes: number } | null = null;
+  private pending: { pid: number; step: number; workingSetBytes: number } | null = null;
 
-  constructor(private readonly deps: { request(step: number): void; log(line: string): void }) {}
+  constructor(private readonly deps: {
+    request(step: number): void;
+    log(line: string): void;
+    /** A fresh read of the renderer's footprint, where the platform has one. */
+    footprint?(pid: number): Promise<number | undefined>;
+  }) {}
 
   observe(pid: number | null, workingSetBytes: number | undefined): void {
     if (pid === null || workingSetBytes === undefined || !Number.isFinite(workingSetBytes)) return;
@@ -16,7 +21,7 @@ export class RendererMemorySteps {
     const step = Math.floor(workingSetBytes / RENDERER_MEMORY_STEP_BYTES);
     if (step <= this.reported) return;
     this.reported = step;
-    this.pending = { step, workingSetBytes };
+    this.pending = { pid, step, workingSetBytes };
     this.deps.request(step);
   }
 
@@ -26,7 +31,10 @@ export class RendererMemorySteps {
     const parsed = parseRendererMemoryCounts(counts);
     if (!pending || step !== pending.step || !parsed) return false;
     this.pending = null;
-    this.deps.log(rendererMemoryLine(pending.step * RENDERER_MEMORY_STEP_BYTES, pending.workingSetBytes, parsed));
+    const log = (footprint: number | undefined) => this.deps.log(rendererMemoryLine(
+      pending.step * RENDERER_MEMORY_STEP_BYTES, pending.workingSetBytes, parsed, footprint));
+    if (!this.deps.footprint) log(undefined);
+    else void this.deps.footprint(pending.pid).catch(() => undefined).then(log);
     return true;
   }
 }
