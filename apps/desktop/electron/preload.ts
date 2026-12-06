@@ -11,8 +11,9 @@
 //   zeros:event    — main → renderer fan-out ({name, payload} envelope)
 // ──────────────────────────────────────────────────────────
 
-import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import { isAppearanceMode } from "./appearance-mode";
+import type { RendererNativeMemory } from "../shared/renderer-memory";
 
 const INVOKE_CHANNEL = "zeros:invoke";
 const EVENT_CHANNEL = "zeros:event";
@@ -297,6 +298,17 @@ const bridge = {
     return path
       ? ipcRenderer.invoke("zeros:attachment-source", { path, size: file.size, id })
       : Promise.resolve(null);
+  },
+  /** Numbers only, for the `[Zeros rendermem]` line: this renderer's native
+   *  memory that the page's JS heap figure leaves out. */
+  memoryBreakdown(): RendererNativeMemory {
+    const heap = process.getHeapStatistics();
+    return {
+      jsHeapTotalBytes: heap.totalHeapSize * 1024,
+      v8MallocedBytes: heap.mallocedMemory * 1024,
+      blinkBytes: process.getBlinkMemoryInfo().allocated * 1024,
+      imageCacheBytes: webFrame.getResourceUsage().images.size,
+    };
   },
   /** Call a main-process command. Args is passed through as the single
    *  object payload the handler receives (mirrors the native invoke shape).

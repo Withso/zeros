@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RENDERER_MEMORY_COUNT_FIELDS, RENDERER_MEMORY_STEP_BYTES, type RendererMemoryCounts } from "../../shared/renderer-memory";
 import { RendererMemorySteps } from "../renderer-memory-steps";
 
@@ -41,9 +41,29 @@ describe("renderer working-set steps", () => {
     f.steps.observe(10, 1_034 * MB);
     expect(f.steps.report(4, counts({ jsHeapBytes: 300 * MB, transcriptCacheBytes: 12 * MB, messages: 4_000 }))).toBe(true);
     expect(f.lines).toEqual([`[Zeros rendermem] step=${(4 * RENDERER_MEMORY_STEP_BYTES) / MB}MB workingSet=1034MB jsHeapBytes=300MB ` +
+      "jsHeapTotalBytes=0MB v8MallocedBytes=0MB blinkBytes=0MB imageCacheBytes=0MB " +
       "domNodes=1 chats=1 agentSessions=1 residentTranscripts=1 messages=4000 transcriptCacheEntries=1 transcriptCacheBytes=12MB " +
-      "terminals=1 terminalViews=1 editors=1 iframes=1 hiddenRetainedSurfaces=1"]);
+      "terminals=1 terminalViews=1 editors=1 iframes=1 canvases=1 canvasPixels=1 hiddenRetainedSurfaces=1"]);
     expect(f.steps.report(4, counts())).toBe(false);
+  });
+
+  it("adds the renderer's fresh footprint after workingSet, and logs without it when the read fails", async () => {
+    const lines: string[] = [];
+    const footprint = vi.fn(async (pid: number) => (pid === 10 ? 820 * MB : undefined));
+    const steps = new RendererMemorySteps({ request: () => {}, log: line => lines.push(line), footprint });
+    steps.observe(10, 1_267 * MB);
+    expect(steps.report(4, counts({ blinkBytes: 30 * MB, canvasPixels: 2_000_000 }))).toBe(true);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(footprint).toHaveBeenCalledWith(10);
+    expect(lines[0]).toMatch(/^\[Zeros rendermem\] step=1024MB workingSet=1267MB footprint=820MB jsHeapBytes=0MB /);
+    expect(lines[0]).toContain(" blinkBytes=30MB ");
+    expect(lines[0]).toContain(" canvasPixels=2000000 ");
+
+    footprint.mockRejectedValueOnce(new Error("top failed"));
+    steps.observe(10, 1_300 * MB + RENDERER_MEMORY_STEP_BYTES);
+    expect(steps.report(6, counts())).toBe(true);
+    await vi.waitFor(() => expect(lines).toHaveLength(2));
+    expect(lines[1]).toMatch(/workingSet=\d+MB jsHeapBytes=/);
   });
 
   it("rejects an unrequested step and anything but whole counts for the known fields", () => {
