@@ -308,6 +308,14 @@ export function refreshGitAfterAgentTurns(cwds: readonly (string | null)[]): voi
   publishRefreshForCwds([...cwds, ...cloud]);
 }
 
+/** A cloud workspace's pull_request catalog hint: the refresh a relay peer's `gitRefsChanged` gives, for a Mac with
+ * no peer for it. It starts no read itself; background readers keep their machine gate (`readsWorkspaceMachine`). */
+export function refreshCloudWorkspaceGitRefs(workspaceKey: string): void {
+  invalidateWorkspacePrRefs([workspaceKey]);
+  invalidateExternalGitRefCaches([workspaceKey]);
+  publishRefreshForWorkspaceIds([workspaceKey]);
+}
+
 function publishRefreshForWorkspaceIds(
   changedWorkspaceIds: readonly unknown[],
 ): void {

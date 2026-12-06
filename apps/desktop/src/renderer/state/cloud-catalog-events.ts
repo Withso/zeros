@@ -22,6 +22,8 @@ export function watchCloudCatalogEvents(listen: Listen, on: {
   refresh(): Promise<void> | void;
   /** Reads only these workspaces' documents. Without it, every burst reads the whole catalog. */
   workspaces?(targets: CatalogHintTarget[]): Promise<void> | void;
+  /** A pull_request hint: the workspace's commit, branch or upstream moved, so its Git refs may have too. */
+  gitRefs?(target: CatalogHintTarget): void;
   modeChanged(): void;
 },
   /** The current state, asked once: main announces it only on change, so a renderer that subscribed later would never learn it. */
@@ -77,8 +79,10 @@ export function watchCloudCatalogEvents(listen: Listen, on: {
   void query?.().then(state => { if (!stopped && !announced) apply(state); }, () => {});
   subscribe("cloud-catalog-changed", payload => {
     const change = payload as { organizationId?: unknown; workspaceId?: unknown; change?: unknown } | null;
-    if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string")
-      hint({ organizationId: change.organizationId, workspaceId: change.workspaceId }, typeof change.change === "string" ? change.change : "");
+    if (!active || typeof change?.organizationId !== "string" || typeof change.workspaceId !== "string") return;
+    const target = { organizationId: change.organizationId, workspaceId: change.workspaceId };
+    hint(target, typeof change.change === "string" ? change.change : "");
+    if (change.change === "pull_request" && !stopped) on.gitRefs?.(target);
   });
   return { active: () => active, catchUp: now, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
 }

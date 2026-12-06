@@ -205,3 +205,24 @@ describe("catalog hints read only the workspaces they name", () => {
     watch.stop();
   });
 });
+
+// #1742: a push that moves only the upstream reaches every Mac as a pull_request hint, with or without a relay peer.
+it("refreshes the hinted workspace's Git refs on each pull_request hint, and only while the stream is active", async () => {
+  vi.useFakeTimers();
+  const f = fakeListen(), gitRefs = vi.fn(), workspaces = vi.fn(async () => {});
+  const watch = watchCloudCatalogEvents(f.listen, { refresh: async () => {}, workspaces, gitRefs, modeChanged: () => {} });
+  await vi.advanceTimersByTimeAsync(0);
+  f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change: "pull_request" });
+  expect(gitRefs).not.toHaveBeenCalled();
+  f.emit("cloud-catalog-stream", { catalogEvents: true });
+  await vi.advanceTimersByTimeAsync(0);
+  for (const change of ["document", "lifecycle", "created"])
+    f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change });
+  expect(gitRefs).not.toHaveBeenCalled();
+  f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change: "pull_request" });
+  expect(gitRefs.mock.calls).toEqual([[{ organizationId: "org", workspaceId: "ws" }]]);
+  // The document read still follows the burst.
+  await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+  expect(workspaces).toHaveBeenCalledWith([{ organizationId: "org", workspaceId: "ws" }]);
+  watch.stop();
+});
