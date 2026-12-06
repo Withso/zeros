@@ -50,7 +50,6 @@ import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
-import { formatCompactAge } from "../features/agent/format-age";
 import {
   prMarkGroups,
   prMarkLayout,
@@ -61,6 +60,7 @@ import {
   SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
   SidebarPrMarks,
+  SidebarRowAge,
   SidebarWorkspaceRowMeta,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
@@ -520,7 +520,7 @@ export function SidebarWorkspaceRow({
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
               </span>
             ) : compact && sidebarCompactShowsTime({ working, statusDot: !!statusDot }) ? (
-              <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")}>{formatCompactAge(updatedAt)}</span>
+              <SidebarRowAge updatedAt={updatedAt} active={surfaceActive} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")} />
             ) : null}
           </span>
         </span>
@@ -533,6 +533,7 @@ export function SidebarWorkspaceRow({
             cloud={cloudRow}
             cloudStatus={cloudStatus}
             updatedAt={updatedAt}
+            active={surfaceActive}
           />
         )}
         {projectName && (
