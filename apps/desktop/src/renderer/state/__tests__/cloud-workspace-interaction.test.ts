@@ -45,6 +45,7 @@ beforeAll(async () => {
       export const subscribeCloudWorkspaces = cb => { f.catalog.add(cb); return () => f.catalog.delete(cb); };
       export const subscribeCloudWorkspaceRows = () => () => {};
       export const cloudWorkspaceCatalogConfirmed = () => true;
+      export const subscribeCloudWorkspaceRefresh = () => () => {};
       export const cloudCatalogNeedsFastRefresh = () => false;
       export const refreshCloudWorkspaceCatalog = async () => {};
       export const refreshCloudWorkspaceStreamSnapshot = async () => ({ complete: true });

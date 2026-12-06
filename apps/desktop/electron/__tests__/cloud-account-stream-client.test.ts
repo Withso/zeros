@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
+import { ACCOUNT_STREAM_PROOF_WAIT_MS, ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
 import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
   type AccountStreamState } from "../../shared/cloud-account-stream";
 
@@ -517,6 +517,36 @@ describe("account stream client in main", () => {
       expect(await h.client.proven(target("c", W3))).toBeUndefined();
       h.socket().frame({ type: "state", state: "paused" });
       expect(await h.client.proven(target("a"))).toBeUndefined();
+    });
+    it("a dial that never opens settles every waiting refresh within the proof wait", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      let settled: number | undefined | "pending" = "pending";
+      void h.client.proven(target("a")).then(value => { settled = value; });
+      await h.advance(ACCOUNT_STREAM_PROOF_WAIT_MS - 1);
+      expect(settled).toBe("pending");
+      await h.advance(1);
+      expect(settled).toBeUndefined();
+      expect(h.socket().readyState).toBe(0);
+    });
+    it("an answer that never comes settles every waiting refresh, though pings keep the socket open", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.flush(); h.socket().accept();
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      expect(h.socket().subscribes()).toHaveLength(1);
+      let settled: number | undefined | "pending" = "pending";
+      void h.client.proven(target("a")).then(value => { settled = value; });
+      for (let elapsed = 0; elapsed < ACCOUNT_STREAM_PROOF_WAIT_MS; elapsed += 2_000) { h.socket().emit("ping"); await h.advance(2_000); }
+      expect(settled).toBeUndefined();
+      expect(h.sockets).toHaveLength(1);
+      // The answer still proves later reads.
+      const request = h.socket().subscribes()[0]!;
+      h.socket().frame({ type: "subscribed", id: request.id, workspaces: [{ workspaceId: W1, history: true, receipts: true,
+        chats: [{ chatId: "a", revision: 3, queueRevision: null }] }], refused: [], more: false });
+      expect(await h.client.proven(target("a"))).toBe(3);
     });
     it("without an offer, proves nothing and never waits", async () => {
       const h = harness();

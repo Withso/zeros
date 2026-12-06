@@ -47,6 +47,10 @@ const STABLE_MS = 60_000;
 export const ACCOUNT_STREAM_SILENCE_MS = 70_000;
 /** History notices for one chat that land together cause one read, at the highest revision. */
 export const ACCOUNT_STREAM_COALESCE_MS = 250;
+/** The longest a cache refresh waits for a proof (`proven`). A dial is bounded by its 15 s handshake (install.ts) and the
+ * silence watchdog, but an open socket whose server pings it can leave a subscribe unanswered, and a renderer whose
+ * catalog never confirms never sends a follow set: past this the refresh reads as before. */
+export const ACCOUNT_STREAM_PROOF_WAIT_MS = 10_000;
 /** Follow-set changes are sent at most this often: the server closes a stream past 30 requests a minute. */
 const FOLLOW_SPACING_MS = 3_000;
 /** Below the server's 30 subscribe and unsubscribe requests per stream per minute, with room for a resync. */
@@ -115,7 +119,7 @@ export class AccountStreamClient {
   /** A renderer follow set arrived since this client was made. Before one, a chat's workspace may still join it. */
   private followed = false;
   /** Cache refreshes waiting for a workspace's answer (`proven`). */
-  private readonly waiting = new Set<{ target: AccountStreamTarget & { chatId: string }; resolve(revision: number | undefined): void }>();
+  private readonly waiting = new Set<{ target: AccountStreamTarget & { chatId: string }; resolve(revision: number | undefined): void; timer: Timer }>();
   /** See `AccountStreamState.generation`. */
   private proofGeneration = 0;
   /** When each request on this socket was sent, within the last minute. */
@@ -209,7 +213,10 @@ export class AccountStreamClient {
     const now = this.provenNow(target);
     if (now !== "due") return Promise.resolve(now);
     if (this.waiting.size >= 4096) return Promise.resolve(undefined);
-    return new Promise(resolve => { this.waiting.add({ target, resolve }); });
+    return new Promise(resolve => {
+      const entry = { target, resolve, timer: this.set(() => { if (this.waiting.delete(entry)) resolve(undefined); }, ACCOUNT_STREAM_PROOF_WAIT_MS) };
+      this.waiting.add(entry);
+    });
   }
   private provenNow(target: AccountStreamTarget & { chatId: string }): number | undefined | "due" {
     const workspaceId = target.workspaceId.toLowerCase();
@@ -226,7 +233,7 @@ export class AccountStreamClient {
     for (const entry of [...this.waiting]) {
       const now = this.provenNow(entry.target);
       if (now === "due") continue;
-      this.waiting.delete(entry); entry.resolve(now);
+      this.waiting.delete(entry); this.clear(entry.timer); entry.resolve(now);
     }
   }
 
@@ -298,7 +305,7 @@ export class AccountStreamClient {
     if (changed) this.publish();
     this.publishLive();
     // A reconnect may take a while: a refresh waiting on this socket's answer reads as before instead.
-    for (const entry of this.waiting) entry.resolve(undefined);
+    for (const entry of this.waiting) { this.clear(entry.timer); entry.resolve(undefined); }
     this.waiting.clear();
   }
 

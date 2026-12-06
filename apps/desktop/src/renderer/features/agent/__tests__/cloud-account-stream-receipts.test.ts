@@ -13,7 +13,8 @@ vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: () => 
   getTeamStoreState: () => ({ me: { user: { id: "account" } } }), subscribeOrganizationSnapshots: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); } }));
 vi.mock("../../team/cloud-workspace-account-access", () => ({ hasCloudWorkspaceAccountAccess: () => true }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({ cloudCatalogGeneration: () => 1, cloudWorkspaceOwnerGeneration: () => 1,
-  cloudWorkspaceDocument: () => f.doc, subscribeCloudWorkspaces: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); } }));
+  cloudWorkspaceDocument: () => f.doc, subscribeCloudWorkspaces: (cb: () => void) => { f.listeners.add(cb); return () => f.listeners.delete(cb); },
+  cloudWorkspaceCatalogConfirmed: () => true, subscribeCloudWorkspaceRefresh: () => () => {} }));
 vi.mock("../../../state/workspace-store", () => ({ useWorkspaceStore: { getState: () => f.workspace, subscribe: () => () => {} } }));
 // The relay is disconnected unless a test connects it; it never pushes receipts, so only the account stream retires a poll.
 vi.mock("../../../platform/bridge/active-bridge", () => ({ getActiveBridge: () => ({ statusForWorkspace: () => f.relay,

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-vi.mock("../../state/cloud-workspace-catalog", () => ({ canReadCloudWorkspace: () => true, getCloudWorkspaceDocuments: () => [], subscribeCloudWorkspaces: () => () => {} }));
+vi.mock("../../state/cloud-workspace-catalog", () => ({ canReadCloudWorkspace: () => true, getCloudWorkspaceDocuments: () => [], subscribeCloudWorkspaces: () => () => {},
+  cloudWorkspaceCatalogConfirmed: () => true, subscribeCloudWorkspaceRefresh: () => () => {} }));
 import { startAccountStream } from "../../state/cloud-account-stream";
 import type { AccountStreamLiveSnapshot } from "../../../../shared/cloud-account-stream";
 import { cloudLiveTurnOf } from "../sidebar-cloud-live";
