@@ -112,7 +112,8 @@ describe("running composer submit controls", () => {
       .toEqual({ primary: "send", stop: false });
   });
 
-  it("keeps Send right-most with Stop immediately left of it, each named with a tooltip", () => {
+  // Owner decision, 6 Dec 2026: Stop shows its glyph alone. "Stop agent" is its accessible name, never a hover label.
+  it("keeps Send right-most with Stop immediately left of it, and no hover label on Stop", () => {
     const send = jsxElement("PromptInputSubmit", "aria-label");
     const stop = jsxElement("IconButton", 'label="Stop agent"');
     const sendSlot = toolbarSlot(send), stopSlot = toolbarSlot(stop);
@@ -120,10 +121,10 @@ describe("running composer submit controls", () => {
     const slots = row.children.filter(child => !ts.isJsxText(child) || child.getText(agentChatAst).trim() !== "");
     expect(slots.at(-1)).toBe(sendSlot);
     expect(slots.at(-2)).toBe(stopSlot);
-    for (const control of [send, stop]) {
-      const tooltip = control.parent;
-      expect(tooltip && ts.isJsxElement(tooltip) && jsxName(tooltip)).toBe("Tooltip");
-    }
+    const sendTooltip = send.parent;
+    expect(sendTooltip && ts.isJsxElement(sendTooltip) && jsxName(sendTooltip)).toBe("Tooltip");
+    expect(stopSlot.getText(agentChatAst)).not.toContain("<Tooltip");
+    expect(agentChat).not.toContain('<Tooltip label="Stop agent"');
     expect(send.getText(agentChatAst)).not.toContain("Stop agent");
     expect(send.getText(agentChatAst)).not.toContain("<Square");
   });

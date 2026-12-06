@@ -5522,16 +5522,14 @@ function AgentChatBody({
                         </Button>
                       )}
                       {composerSubmit.stop && (
-                        <Tooltip label="Stop agent">
-                          <IconButton
-                            type="button"
-                            size="compact"
-                            label="Stop agent"
-                            onClick={() => void session.cancel()}
-                          >
-                            <Square className="size-3" />
-                          </IconButton>
-                        </Tooltip>
+                        <IconButton
+                          type="button"
+                          size="compact"
+                          label="Stop agent"
+                          onClick={() => void session.cancel()}
+                        >
+                          <Square className="size-3" />
+                        </IconButton>
                       )}
                       <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
                         <PromptInputSubmit
