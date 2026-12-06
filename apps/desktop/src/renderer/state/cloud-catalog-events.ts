@@ -9,8 +9,11 @@ type Listen = (name: string, handler: (payload: unknown) => void) => Promise<() 
 /** At most one catalog read per burst of change hints: the first hint waits this long to gather the burst; hints that
  * arrive while a read is in flight give one trailing read this long after it ends. */
 export const CATALOG_HINT_COALESCE_MS = 1_000;
-/** A burst naming more workspaces than this (one project rename names each of its workspaces) reads the whole list. */
-export const CATALOG_HINT_DETAIL_LIMIT = 8;
+/** A burst naming more workspaces than this reads the whole list instead, so its detail reads never cost more than the
+ * list read they replace. Measured on the control plane (team-sharing header, 2–20 workspaces): one organization's list
+ * and one workspace's detail each cost 2 transactions (13 and 8 queries), whatever the workspace count, and the whole
+ * read lists each organization once. For the testers' one-organization accounts that allows one detail read. */
+export const CATALOG_HINT_DETAIL_LIMIT = 1;
 
 type CatalogHintTarget = { organizationId: string; workspaceId: string };
 

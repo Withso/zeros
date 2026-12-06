@@ -151,13 +151,16 @@ describe("catalog hints read only the workspaces they name", () => {
     return { f, watch, refresh, workspaces, hint };
   }
 
-  it("a burst naming a few workspaces reads each of them once, never the whole list", async () => {
+  it("a burst about one workspace reads it once, never the whole list", async () => {
     const { refresh, workspaces, hint, watch } = await watching();
-    hint("a"); hint("b", "pull_request"); hint("a", "document"); hint("c", "created");
+    hint("a"); hint("a", "pull_request"); hint("a", "document");
     await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
     expect(refresh).not.toHaveBeenCalled();
-    expect(workspaces).toHaveBeenCalledExactlyOnceWith([
-      { organizationId: "org", workspaceId: "a" }, { organizationId: "org", workspaceId: "b" }, { organizationId: "org", workspaceId: "c" }]);
+    expect(workspaces).toHaveBeenCalledExactlyOnceWith([{ organizationId: "org", workspaceId: "a" }]);
+    hint("new", "created");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(workspaces).toHaveBeenLastCalledWith([{ organizationId: "org", workspaceId: "new" }]);
+    expect(refresh).not.toHaveBeenCalled();
     watch.stop();
   });
 
