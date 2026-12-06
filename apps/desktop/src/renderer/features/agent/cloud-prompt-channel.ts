@@ -98,6 +98,9 @@ export class CloudPromptChannel {
   /** Queue revisions, in memory only: `covered` by the last complete status read, and the highest pushed frame `seen`. */
   private covered?: number;
   private seen?: number;
+  /** Cancellations without a cause this channel already re-read once. In memory, so a relaunch (after a control-plane
+   * backfill, say) asks once more. */
+  private readonly causeReread = new Set<string>();
   private receipts: Promise<unknown> = Promise.resolve();
   constructor(readonly owner: CloudPromptOwner, private readonly journal: CloudPromptJournal, private readonly api: CloudPromptApi,
     private readonly current: () => boolean, private readonly changed: (record: PromptJournalRecord) => void,
@@ -289,13 +292,20 @@ export class CloudPromptChannel {
   private async readStatus(includePayload: boolean | "cursor", cause: CloudPromptReadCause): Promise<void> {
     await this.load(); this.assertOwner();
     const outstanding = this.snapshot.entries.filter(entry => entry.receipt && !promptTerminal(entry.state)).map(entry => BigInt(entry.receipt!.sequence) - 1n);
-    let after = includePayload === true ? "0" : outstanding.reduce((min, value) => value < min ? value : min, BigInt(this.snapshot.cursor)).toString();
+    const floor = outstanding.reduce((min, value) => value < min ? value : min, BigInt(this.snapshot.cursor));
+    // The cursor is past a cancellation already settled without its cause (pushed receipts carry none, and the control
+    // plane may record it later). Reach back for each one once; below the floor a row only names an entry's cause.
+    const uncaused = includePayload === false ? this.snapshot.entries.filter(entry => entry.receipt && entry.state === "cancelled" &&
+      !entry.startFailed && !this.causeReread.has(entry.payload.userMessageId)) : [];
+    const rereadOnly = (row: CloudV2PromptStatus) => includePayload !== true && BigInt(row.receipt.sequence) <= floor;
+    let after = includePayload === true ? "0" : uncaused.map(entry => BigInt(entry.receipt!.sequence) - 1n)
+      .reduce((min, value) => value < min ? value : min, floor).toString();
     let covered: number | undefined;
     for (let pages = 0; pages < 100; pages++) {
       this.assertOwner(); this.metrics?.read(cause); let page = await this.api.list(after, !!includePayload); this.assertOwner();
       // Another device may have sent while this one was open. Fetch its bytes
       // once; routine pending-state polls never retransmit attachment bodies.
-      if (!includePayload && page.items.some(row => row.state !== "completed" && !this.snapshot.entries.some(entry => entry.payload.userMessageId === row.receipt.userMessageId))) {
+      if (!includePayload && page.items.some(row => row.state !== "completed" && !rereadOnly(row) && !this.snapshot.entries.some(entry => entry.payload.userMessageId === row.receipt.userMessageId))) {
         this.metrics?.read("foreignPayload");
         page = await this.api.list(after, true); this.assertOwner();
       }
@@ -312,7 +322,7 @@ export class CloudPromptChannel {
           if (BigInt(row.receipt.sequence) > BigInt(cursor)) cursor = row.receipt.sequence;
           // Completed native history is not retry storage. Importing it can
           // consume the private quota before a newer pending receipt is read.
-          if (!previous && row.state === "completed") continue;
+          if (!previous && (row.state === "completed" || rereadOnly(row))) continue;
           const payload = previous?.payload ?? row.payload; if (!payload) continue;
           // A pushed receipt carries no cause, so a read may still name the cause of a cancellation it already applied.
           if (previous && row.startFailed && previous.state === "cancelled" && !previous.startFailed) {
@@ -328,6 +338,7 @@ export class CloudPromptChannel {
       });
       if (!page.nextAfter) {
         if (covered !== undefined) this.covered = Math.max(this.covered ?? 0, covered);
+        for (const entry of uncaused) this.causeReread.add(entry.payload.userMessageId);
         return;
       }
       if (BigInt(page.nextAfter) <= BigInt(after)) throw new Error("Invalid cloud receipt cursor.");
