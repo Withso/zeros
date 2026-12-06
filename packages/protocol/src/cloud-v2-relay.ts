@@ -283,6 +283,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     device: z.string().uuid().optional(),
     /** The worker's own inbound bridge only: a Mac's direct terminal socket, limited to `PTY_*` frames. */
     terminal: z.literal(true).optional(),
+    /** The worker's own inbound bridge only: a Mac's direct read socket, limited to the read list (direct-reads-v1). */
+    reader: z.literal(true).optional(),
     /** The worker's own inbound bridge only: the control plane's id for this client, its lease authority, kept beside the per-carrier local routing id. */
     authorityClientId: clientId.optional(),
     /** Activated acting-user-v1 only: the CP-authored person and client context; a worker never trusts a client's claim. */

@@ -18,7 +18,7 @@ import { EXECUTION_MINIMUM_LIFETIME_MS, assertExecutionLifetime, withExecutionLi
 export type ExecutionConnectAuthority = VersionedExecutionAuthority & { signature: string; stopGeneration: string; tokenEnd: number; clientInstanceId?: string };
 const record = z.object({ type: z.string(), id: CloudV2PromptIdSchema.optional(), op: z.string().optional(),
   sessionId: CloudV2PromptIdSchema.optional(), params: z.unknown().optional() }).passthrough();
-const READ_OPERATIONS: ReadonlySet<string> = new Set([
+export const READ_OPERATIONS: ReadonlySet<string> = new Set([
   "workspace.list", "workspace.get", "workspace.resources", "skills.list",
   "file.read", "file.readRange", "file.tree", "file.ignored", "fs.listDir",
   "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.changes", "messages.windowOlder", "messages.windowPart", "messages.rowPart", "messages.search",

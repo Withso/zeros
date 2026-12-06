@@ -36,7 +36,14 @@ export class WorkerTokenVerifier {
     return result?.scope === "terminal" ? { sub: result.sub!, dev: result.dev!, iat: result.iat, ...(result.ctx ? { ctx: result.ctx } : {}) } : null;
   }
 
-  private verify(token: unknown): { scope: "control" | "sync" | "terminal"; iat: number; sub?: string; dev?: string; ctx?: string } | null {
+  /** direct-reads-v1: the terminal grant's claims with scope "read", and never a client handle (activated workspaces
+   * keep their reads on the relay); it opens only the read path. */
+  acceptRead(token: unknown): { sub: string; dev: string; iat: number } | null {
+    const result = this.verify(token);
+    return result?.scope === "read" && result.ctx === undefined ? { sub: result.sub!, dev: result.dev!, iat: result.iat } : null;
+  }
+
+  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read"; iat: number; sub?: string; dev?: string; ctx?: string } | null {
     if (typeof token !== "string" || token.length > 4096) return null;
     const parts = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token);
     if (!parts) return null;
@@ -55,7 +62,7 @@ export class WorkerTokenVerifier {
       if (iss !== "zeros-cp" || aud !== this.options.workspaceId || boot !== this.options.bootId ||
           !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat < 0 || exp <= iat || exp - iat > 60 ||
           typeof jti !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(jti)) return null;
-      if (sync && ((claims.scope !== "sync" && claims.scope !== "terminal") || typeof claims.sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.sub)
+      if (sync && ((claims.scope !== "sync" && claims.scope !== "terminal" && claims.scope !== "read") || typeof claims.sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.sub)
         || typeof claims.dev !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.dev))) return null;
       if (scoped && (typeof claims.ctx !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(claims.ctx))) return null;
       const now = Math.floor((this.options.now?.() ?? Date.now()) / 1000);
@@ -63,7 +70,7 @@ export class WorkerTokenVerifier {
       for (const [id, expires] of this.used) if (expires < now) this.used.delete(id);
       if (this.used.has(jti) || this.used.size >= (this.options.capacity ?? 4096)) return null;
       this.used.set(jti, exp + SKEW_SECONDS);
-      return sync ? { scope: claims.scope as "sync" | "terminal", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}) } : { scope: "control", iat };
+      return sync ? { scope: claims.scope as "sync" | "terminal" | "read", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}) } : { scope: "control", iat };
     } catch { return null; }
   }
 }
