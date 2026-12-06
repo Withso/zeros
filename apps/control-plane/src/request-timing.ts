@@ -20,7 +20,7 @@ function clockUs(): number | null {
 }
 
 type RequestTimingState = { transactions: number; heldMs: number; waitMs: number; closed: boolean; cost?: DatabaseCostState;
-  spans?: DatabaseTimingSpan[]; started: number; droppedSpans: number; operation?: string };
+  spans?: DatabaseTimingSpan[]; started: number; droppedSpans: number; operation?: string; heldOpenMs?: number };
 
 /** Application-issued queries only. Encoded producer payload bytes are not
  * disk/WAL bytes or billing. null means missing coverage, never zero cost. */
@@ -520,6 +520,15 @@ export function labelRequestOperation(operation: unknown, allowed: ReadonlySet<s
   if (timing && !timing.closed && typeof operation === "string" && allowed.has(operation)) timing.operation = operation;
 }
 
+/** Await a long poll's intended wait (a worker's prompt or environment poll). The slow-request line leaves this time
+ * out, so a poll that waited as designed is not reported as slow; time spent beyond it still is. */
+export async function heldOpen<T>(wait: Promise<T>): Promise<T> {
+  const timing = active.getStore(), started = performance.now();
+  try { return await wait; } finally {
+    if (timing && !timing.closed) timing.heldOpenMs = (timing.heldOpenMs ?? 0) + performance.now() - started;
+  }
+}
+
 export function recordTransactionTiming(waitMs: number, totalMs: number): void {
   recordScopedTransactionTiming(waitMs, totalMs);
   const timing = active.getStore();
@@ -621,12 +630,13 @@ export function requestTiming(options: {
         emit(operation ? Object.freeze({ ...summary, operation }) : summary);
       }
       const ms = performance.now() - started;
-      if (ms >= options.slowMs) {
+      if (ms - (timing.heldOpenMs ?? 0) >= options.slowMs) {
         const method = /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER";
         const status = !failed && c.finalized ? String(c.res.status) : "error";
         log(
           `[http] slow ${method} ${route}${operation ? `#${operation}` : ""} ${status} ${Math.round(ms)}ms ` +
-            `tx=${timing.transactions} txMs=${Math.round(timing.heldMs)} waitMs=${Math.round(timing.waitMs)} client=${client}`,
+            `tx=${timing.transactions} txMs=${Math.round(timing.heldMs)} waitMs=${Math.round(timing.waitMs)} client=${client}` +
+            (timing.heldOpenMs ? ` heldOpenMs=${Math.round(timing.heldOpenMs)}` : ""),
         );
       }
     }

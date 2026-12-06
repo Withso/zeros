@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type pg from "pg";
 
 import { withSystemTx } from "./db.js";
-import { recordPoolWait, recordTransactionTiming, labelRequestOperation, requestTiming, observeTransactionTiming } from "./request-timing.js";
+import { recordPoolWait, recordTransactionTiming, labelRequestOperation, requestTiming, observeTransactionTiming, heldOpen } from "./request-timing.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -42,6 +42,24 @@ describe("request timing", () => {
     await app.request("/v1/items/b?op=syntheticSecret", { method: "POST" });
     expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/items\/:item#gh\.prSync 200 /);
     expect(lines()[1]).toMatch(/^\[http\] slow POST \/v1\/items\/:item 200 /);
+  });
+
+  it("leaves a long poll's intended wait out of the slow-request line", async () => {
+    const { app, lines } = timedApp(30);
+    app.post("/v1/poll", async (c) => {
+      await heldOpen(delay(60));
+      return c.json({});
+    });
+    app.post("/v1/slow-poll", async (c) => {
+      await heldOpen(delay(60));
+      await delay(40);
+      return c.json({});
+    });
+    expect((await app.request("/v1/poll", { method: "POST" })).status).toBe(200);
+    expect(lines()).toHaveLength(0);
+    await app.request("/v1/slow-poll", { method: "POST" });
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/slow-poll 200 \d+ms tx=0 txMs=0 waitMs=0 client=other heldOpenMs=\d+$/);
   });
 
   it("does not log requests under the threshold", async () => {
