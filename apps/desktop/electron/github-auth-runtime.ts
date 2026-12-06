@@ -36,6 +36,7 @@ import {
   migrateLegacyGithubCredential,
 } from "./github-credential-store";
 import { githubCredentialForEngine } from "./github-engine-credential";
+import { isGithubAppRejected, markGithubAppRejected, withoutRejectedGithubApp } from "./github-app-rejection";
 import { getProductAccountIdForMain } from "./ipc/commands/auth-session";
 
 interface GithubSettingsTable {
@@ -126,7 +127,7 @@ export async function replaceGithubAppCredentialIfCurrent(
 async function selectedWorkingCredential(): Promise<GithubCredential | null> {
   const selected = await githubCredentialStore.getSelectedCredential();
   if(hostedDevGithubReferencesEnabled()&&selected?.method==='github-app')return null;
-  return githubCredentialForEngine(selected, getProductAccountIdForMain());
+  return githubCredentialForEngine(withoutRejectedGithubApp(selected), getProductAccountIdForMain());
 }
 
 export const githubSelectedTokenStore: TokenStore = {
@@ -147,6 +148,7 @@ export const githubSelectedTokenStore: TokenStore = {
   async refreshAfterRejection(rejectedToken) {
     const method = await githubCredentialStore.getSelectedMethod();
     if (method !== "github-app") return undefined;
+    if (isGithubAppRejected(await githubCredentialStore.get("github-app"))) return null;
     const current = await selectedWorkingCredential();
     if (
       current?.method === "github-app" &&
@@ -186,27 +188,15 @@ export const githubSelectedTokenStore: TokenStore = {
       // what a GitHub incident looks like. Settings re-verifies the token on
       // open and shows "GitHub revoked this connection. Reconnect to continue.",
       // so a genuinely dead token is still surfaced; a transient one survives.
-      // (github-app is re-mintable, so it keeps the destructive path below.)
       return false;
     }
-    const account = GITHUB_APP_ACCOUNT;
-    const raw = getSecret(account);
-    if (!raw) return false;
-    let current: GithubCredential | null;
-    try {
-      current = sanitizeGithubCredential(JSON.parse(raw));
-    } catch {
-      return false;
+    // The App connection is kept for the same reason, and only the browser can
+    // re-make it. The rejected token is marked instead (github-app-rejection).
+    const current = await githubCredentialStore.get("github-app");
+    if (current?.method === "github-app" && current.accessToken === rejectedToken) {
+      markGithubAppRejected(rejectedToken);
     }
-    if (
-      current?.method !== method ||
-      githubCredentialToken(current) !== rejectedToken
-    ) {
-      return false;
-    }
-    const removed = replaceSecretIfUnchanged(account, raw, null);
-    if (removed) console.warn("[github-app] removed this Mac's connection: rejected_twice");
-    return removed;
+    return false;
   },
   async set(token) {
     const owner = getProductAccountIdForMain();

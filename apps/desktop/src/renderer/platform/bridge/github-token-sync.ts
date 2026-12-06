@@ -11,7 +11,7 @@ export function wireGithubCredentialWriteback(
     if (!isNativeRuntime()) return;
     const change = message as {
       method: "gh-cli" | "github-app" | "pat";
-      reason: "credential-invalid";
+      reason: "credential-invalid" | "credential-rejected";
     };
     ghAuthStatusCache.invalidateAll();
     void nativeInvoke("gh_credential_clear", {

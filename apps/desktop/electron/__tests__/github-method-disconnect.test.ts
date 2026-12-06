@@ -7,6 +7,9 @@ const mocks = vi.hoisted(() => ({
   disconnectApp: vi.fn(),
   get: vi.fn(),
   getSelectedMethod: vi.fn(),
+  isGitError: vi.fn((_error: unknown) => false),
+  sessionUser: null as { sub: string } | null,
+  account: null as string | null,
   isExplicitlyDisconnected: vi.fn(),
   markExplicitlyDisconnected: vi.fn(),
   pushToEngine: vi.fn(),
@@ -42,12 +45,13 @@ vi.mock("../sidecar", () => ({
 
 vi.mock("../../src/engine/git", () => ({
   detectGhCli: mocks.detectGhCli,
-  isGitError: vi.fn(() => false),
+  isGitError: mocks.isGitError,
   verifyGithubToken: mocks.verifyGithubToken,
 }));
 
 vi.mock("../ipc/commands/auth-session", () => ({
-  getSessionUserForMain: vi.fn(() => null),
+  getSessionUserForMain: vi.fn(() => mocks.sessionUser),
+  getProductAccountIdForMain: vi.fn(() => mocks.account),
 }));
 
 import {
@@ -57,6 +61,7 @@ import {
   ghMethodDisconnect,
   ghMethodSelect,
 } from "../ipc/commands/github";
+import { resetGithubAppRejectionForTests } from "../github-app-rejection";
 
 const patCredential = {
   method: "pat",
@@ -238,5 +243,60 @@ describe("engine-originated GitHub credential rejection", () => {
     await ghAuthSnapshot({}, {} as never);
 
     expect(mocks.pushToEngine).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Owner decision (6 Dec): keep the App connection after GitHub rejects the refreshed token, as the PAT path does.
+describe("a GitHub App connection the engine's retry rejected", () => {
+  const appCredential = (accessToken: string) => ({
+    method: "github-app", accessToken, refreshToken: "ghr_secret", login: "octocat", gitHost: "github.com",
+    gitHttpUsername: "x-access-token", ownerSub: "account-1", expiresAtMs: 4_102_444_800_000,
+  }) as const;
+  let durable: ReturnType<typeof appCredential>;
+  const forcedRefreshes = () => mocks.refreshApp.mock.calls.filter(([options]) => options?.force === true).length;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetGithubAppRejectionForTests();
+    let minted = 1;
+    durable = appCredential("ghu_1");
+    mocks.sessionUser = { sub: "account-1" };
+    mocks.account = "account-1";
+    mocks.detectGhCli.mockResolvedValue({ available: true, authenticated: false, configured: false, health: "not-connected" });
+    mocks.get.mockImplementation(async (method: string) => method === "github-app" ? durable : null);
+    mocks.getSelectedMethod.mockResolvedValue("github-app");
+    mocks.pushToEngine.mockResolvedValue(undefined);
+    mocks.refreshApp.mockImplementation(async (options?: { force?: boolean }) => {
+      if (options?.force) durable = appCredential(`ghu_${++minted}`);
+      return durable;
+    });
+    mocks.isGitError.mockImplementation((error: unknown) => (error as { code?: string })?.code === "NOT_AUTHENTICATED");
+    mocks.verifyGithubToken.mockRejectedValue(Object.assign(new Error("Bad credentials"), { code: "NOT_AUTHENTICATED" }));
+  });
+  afterEach(() => { mocks.sessionUser = null; mocks.account = null; mocks.isGitError.mockImplementation(() => false); });
+
+  it("keeps it without refreshing it again, reports it rejected, and heals after a verify succeeds", async () => {
+    await ghCredentialClear({ method: "github-app", reason: "credential-invalid" }, {} as never);
+    expect(forcedRefreshes()).toBe(1);
+
+    await ghCredentialClear({ method: "github-app", reason: "credential-rejected" }, {} as never);
+    // A later push re-seeded the engine and it was rejected once more: still no refresh.
+    await ghCredentialClear({ method: "github-app", reason: "credential-invalid" }, {} as never);
+    expect(forcedRefreshes()).toBe(1);
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.disconnectApp).not.toHaveBeenCalled();
+
+    const rejected = await ghAuthSnapshot({}, {} as never) as { methods: Record<string, { health: string; configured: boolean }> };
+    expect(rejected.methods["github-app"]).toMatchObject({ health: "invalid", configured: true });
+    expect(forcedRefreshes()).toBe(1);
+
+    // The incident is over: the kept token verifies, so the engine gets it back and rejections refresh again.
+    mocks.verifyGithubToken.mockResolvedValue({ login: "octocat" });
+    mocks.pushToEngine.mockClear();
+    const healed = await ghAuthSnapshot({}, {} as never) as { methods: Record<string, { health: string }> };
+    expect(healed.methods["github-app"]).toMatchObject({ health: "connected" });
+    expect(mocks.pushToEngine).toHaveBeenCalledTimes(1);
+    await ghCredentialClear({ method: "github-app", reason: "credential-invalid" }, {} as never);
+    expect(forcedRefreshes()).toBe(2);
   });
 });
