@@ -93,6 +93,7 @@ const commandTable: Record<string, CommandHandler> = {
   cloud_terminal_open: notImpl("cloud_terminal_open", 1),
   cloud_terminal_send: notImpl("cloud_terminal_send", 1),
   cloud_terminal_detach: notImpl("cloud_terminal_detach", 1),
+  cloud_terminal_views: notImpl("cloud_terminal_views", 1),
   workspace_sync_open_terminal: notImpl("workspace_sync_open_terminal", 1),
   workspace_sync_enable: notImpl("workspace_sync_enable", 1),
   workspace_sync_reveal: notImpl("workspace_sync_reveal", 1),

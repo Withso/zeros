@@ -176,7 +176,43 @@ export function onDirectPtyReconnected(folder: string, handler: () => void): () 
   return () => { reconnectHandlers.delete(listener); };
 }
 
+/** Shown terminal views per cloud workspace, and what main last heard. Main renews a workspace's direct terminal grant
+ * only while it is shown; changes in one turn (a tab handing over to another) send at most one update. */
+const views = new Map<string, { mounted: number; shown: number }>();
+const toldMain = new Map<string, boolean>();
+let viewsQueued = false;
+
+function tellMainViews(): void {
+  viewsQueued = false;
+  for (const [workspaceId, count] of [...views]) {
+    const viewing = count.shown > 0;
+    if (toldMain.get(workspaceId) !== viewing) void nativeInvoke("cloud_terminal_views", { workspaceId, viewing }).catch(() => {});
+    toldMain.set(workspaceId, viewing);
+    if (count.mounted === 0) { views.delete(workspaceId); toldMain.delete(workspaceId); }
+  }
+}
+
+/** A terminal view of this folder is mounted, shown or not; the disposer unmounts it. */
+export function watchCloudTerminalView(folder: string, shown: boolean): () => void {
+  const target = parseCloudWorkspaceKey(folder);
+  if (!target || !isElectron()) return () => {};
+  const workspaceId = target.workspaceId;
+  const change = (by: number) => {
+    const count = views.get(workspaceId) ?? { mounted: 0, shown: 0 };
+    views.set(workspaceId, { mounted: count.mounted + by, shown: count.shown + (shown ? by : 0) });
+    if (!viewsQueued) { viewsQueued = true; queueMicrotask(tellMainViews); }
+  };
+  change(1);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    change(-1);
+  };
+}
+
 export function resetDirectTerminalsForTests(): void {
+  views.clear(); toldMain.clear(); viewsQueued = false;
   transports.clear(); direct.clear(); byNative.clear(); creates.clear();
   dataHandlers.clear(); exitHandlers.clear(); reconnectHandlers.clear(); listening = null;
 }

@@ -84,6 +84,10 @@ interface Link {
   suspect?: boolean;
   /** Every retry of the last renewal failed: renew as soon as the socket proves alive. */
   renewDue?: boolean;
+  /** A renewal tick passed with no view shown; a returning view renews at once. */
+  renewSkipped?: boolean;
+  /** The worker closed the socket while no view was shown: no redial until a view returns. */
+  dormant?: boolean;
   attempt: number;
   ended: boolean;
 }
@@ -98,6 +102,8 @@ export class DirectTerminals {
   private readonly held = new Map<string, { reason: DirectTerminalReason; revision?: string; until: number }>();
   private network?: ReturnType<typeof setInterval>;
   private wasOnline = true;
+  /** Whether the renderer shows a terminal view of the workspace. Unreported counts as shown. */
+  private readonly viewing = new Map<string, boolean>();
   constructor(private readonly deps: DirectTerminalDeps) {}
 
   isOpen(workspaceId: string): boolean { return this.links.get(workspaceId)?.socket?.readyState === 1; }
@@ -141,6 +147,21 @@ export class DirectTerminals {
     return true;
   }
 
+  /** The grant is renewed only while a terminal view of the workspace is shown. Without one the worker closes the
+   * socket at its deadline and the link waits; a returning view renews at once, or redials and reattaches. */
+  setViewing(workspaceId: string, viewing: boolean): void {
+    this.viewing.set(workspaceId, viewing);
+    const link = this.links.get(workspaceId);
+    if (!viewing || !link || link.ended) return;
+    if (link.dormant) { this.wake(link); return; }
+    if (link.renewSkipped && link.socket?.readyState === 1) {
+      link.renewSkipped = false;
+      clearTimeout(link.renewRetry);
+      this.renew(link, link.socket, Date.now(), 0);
+    }
+  }
+  private viewed(workspaceId: string): boolean { return this.viewing.get(workspaceId) !== false; }
+
   detach(workspaceId: string, sessionId: string): void {
     const link = this.links.get(workspaceId);
     if (!link) return;
@@ -155,7 +176,7 @@ export class DirectTerminals {
       this.close(link);
       for (const sessionId of sessions) this.lost(link.workspaceId, sessionId);
     }
-    this.held.clear(); this.routeMissing = false; this.granted = false;
+    this.held.clear(); this.viewing.clear(); this.routeMissing = false; this.granted = false;
   }
 
   private refusal(workspaceId: string, revision: string | undefined): DirectTerminalReason | null {
@@ -217,7 +238,10 @@ export class DirectTerminals {
     socket.on("close", () => { if (link.socket === socket) this.dropped(link); });
     socket.on("pong", () => { if (link.socket === socket) this.answered(link, socket); });
     clearInterval(link.renew);
-    link.renew = setInterval(() => { clearTimeout(link.renewRetry); this.renew(link, socket, Date.now(), 0); }, TERMINAL_LIMITS.renewEveryMs);
+    link.renew = setInterval(() => {
+      if (!this.viewed(link.workspaceId)) { link.renewSkipped = true; return; }
+      clearTimeout(link.renewRetry); this.renew(link, socket, Date.now(), 0);
+    }, TERMINAL_LIMITS.renewEveryMs);
     link.renew.unref?.();
     this.watchNetwork();
     this.deps.log("direct_open");
@@ -228,7 +252,7 @@ export class DirectTerminals {
     if (!online || this.network) return;
     this.wasOnline = online();
     this.network = setInterval(() => {
-      if (this.links.size === 0) { clearInterval(this.network); this.network = undefined; return; }
+      if (![...this.links.values()].some(link => link.socket)) { clearInterval(this.network); this.network = undefined; return; }
       const up = online(), back = up && !this.wasOnline;
       this.wasOnline = up;
       if (!up) return;
@@ -294,10 +318,16 @@ export class DirectTerminals {
   private dropped(link: Link): void {
     clearInterval(link.renew); clearTimeout(link.renewRetry); clearTimeout(link.probe);
     link.renew = undefined; link.renewRetry = undefined; link.probe = undefined; link.socket = undefined;
-    link.suspect = false; link.renewDue = false;
+    link.suspect = false; link.renewDue = false; link.renewSkipped = false;
     if (link.ended) return;
     if (link.sessions.size === 0) { this.close(link); return; }
+    if (!this.viewed(link.workspaceId)) { link.dormant = true; this.deps.log("dormant"); return; }
     this.scheduleRedial(link);
+  }
+  /** A view came back to a dormant link: dial at once (new terminals join this dial), then reattach. */
+  private wake(link: Link): void {
+    link.dormant = false; link.attempt = 0;
+    this.redialNow(link);
   }
   private scheduleRedial(link: Link): void {
     const delay = REDIAL_DELAYS_MS[link.attempt];
@@ -306,16 +336,18 @@ export class DirectTerminals {
     this.deps.log(`redial attempt=${link.attempt}`);
     link.redial = setTimeout(() => {
       link.redial = undefined;
-      if (link.ended) return;
-      link.connecting = this.connect(link, REDIAL_BUDGET_MS).finally(() => { link.connecting = undefined; });
-      void link.connecting.then(failed => {
-        if (link.ended) return;
-        if (link.sessions.size === 0) { this.close(link); return; }
-        if (!failed) { this.deps.reconnected(link.workspaceId); return; }
-        if (PERMANENT.has(failed)) this.end(link, failed);
-        else this.scheduleRedial(link);
-      });
+      if (!link.ended) this.redialNow(link);
     }, delay);
+  }
+  private redialNow(link: Link): void {
+    link.connecting = this.connect(link, REDIAL_BUDGET_MS).finally(() => { link.connecting = undefined; });
+    void link.connecting.then(failed => {
+      if (link.ended) return;
+      if (link.sessions.size === 0) { this.close(link); return; }
+      if (!failed) { this.deps.reconnected(link.workspaceId); return; }
+      if (PERMANENT.has(failed)) this.end(link, failed);
+      else this.scheduleRedial(link);
+    });
   }
 
   /** The direct socket is gone for good: its terminals end as a lost host, as when the relay drops one. */

@@ -72,6 +72,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_terminal_open",
   "cloud_terminal_send",
   "cloud_terminal_detach",
+  "cloud_terminal_views",
   "workspace_sync_stop",
   "workspace_sync_open_terminal",
   "workspace_sync_enable",

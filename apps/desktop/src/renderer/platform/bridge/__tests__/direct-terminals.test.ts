@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CLOUD_TERMINAL_FRAME_EVENT, CLOUD_TERMINAL_RECONNECTED_EVENT } from "../../../../../shared/cloud-terminal";
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
-import { isDirectPty, onDirectPtyReconnected, resetDirectTerminalsForTests } from "../direct-terminals";
+import { isDirectPty, onDirectPtyReconnected, resetDirectTerminalsForTests, watchCloudTerminalView } from "../direct-terminals";
 import { bridgePtyCreate, bridgePtyKill, bridgePtyResize, bridgePtyWrite } from "../pty-bridge";
 import { onPtyData, onPtyExit } from "../../pty";
 import type { RuntimeClient } from "../ws-client";
@@ -197,6 +197,36 @@ describe("a direct terminal's output", () => {
     listeners.get(CLOUD_TERMINAL_RECONNECTED_EVENT)?.({ workspaceId: "33333333-3333-4333-8333-333333333333" });
     listeners.get(CLOUD_TERMINAL_RECONNECTED_EVENT)?.({ workspaceId: WS });
     expect(seen).toEqual(["reattach"]);
+    off();
+  });
+});
+
+// Main renews a workspace's terminal grant only while a view of it is shown.
+describe("which cloud workspaces show a terminal view", () => {
+  const settle = () => new Promise<void>(resolve => queueMicrotask(resolve));
+  it("tells main once per change, counting every view of the workspace", async () => {
+    const one = watchCloudTerminalView(folder, true), two = watchCloudTerminalView(`${folder}/packages/app`, false);
+    await settle();
+    expect(calls("cloud_terminal_views")).toEqual([{ workspaceId: WS, viewing: true }]);
+    one(); await settle();
+    expect(calls("cloud_terminal_views")).toEqual([{ workspaceId: WS, viewing: true }, { workspaceId: WS, viewing: false }]);
+    two(); await settle();
+    expect(calls("cloud_terminal_views")).toHaveLength(2);
+  });
+
+  it("sends nothing when one view of the workspace hands over to another in the same turn", async () => {
+    const first = watchCloudTerminalView(folder, true);
+    await settle(); invoke.mockClear();
+    first(); const second = watchCloudTerminalView(folder, true);
+    await settle();
+    expect(calls("cloud_terminal_views")).toEqual([]);
+    second();
+  });
+
+  it("ignores Local folders", async () => {
+    const off = watchCloudTerminalView("/Users/me/repo", true);
+    await settle();
+    expect(calls("cloud_terminal_views")).toEqual([]);
     off();
   });
 });
