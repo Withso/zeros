@@ -51,8 +51,7 @@ describe("chat composer responsive contract", () => {
       "hasPendingLocalTurn: pendingLocalTurnId !== null",
     );
     expect(agentChat).toContain("composerShowsStopControl({");
-    expect(agentChat).toContain('if (composerSubmit.primary === "stop") {');
-    expect(agentChat).toContain("{composerSubmit.separateStop && (");
+    expect(agentChat).toContain("{composerSubmit.stop && (");
     expect(agentChat).toContain('label="Stop agent"');
     expect(agentChat).toContain('<Square className="size-3" />');
   });

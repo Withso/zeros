@@ -64,7 +64,7 @@ export async function checkCloudTurnFeedback({ page, check, harnessBase, screens
             composerEmpty: editor?.textContent.trim() === "",
             stopped: document.body.textContent.includes("STOPPED BY USER"),
             send: submit?.getAttribute("aria-label") === "Send message",
-            stop: submit?.getAttribute("data-status") === "streaming",
+            stop: [...document.querySelectorAll('[aria-label="Stop agent"]')].some(button => button.getClientRects().length > 0),
             footer: !!document.querySelector('[aria-label="Copy output"]'),
             duration: document.querySelector('[aria-label^="Turn usage,"]')?.getAttribute("aria-label") ?? null };
         };
@@ -88,13 +88,13 @@ export async function checkCloudTurnFeedback({ page, check, harnessBase, screens
       await page.evaluate(() => window.composerSendFailureFixture.refreshCloud());
       await expect.poll(async () => Object.values(await page.evaluate(() => window.composerSendFailureFixture.cloudSession.cloudOutbox.states))).toEqual(["accepted"]);
 
-      const submit = page.locator('[data-slot="prompt-input-submit"]:visible');
-      await submit.evaluate(button => {
+      const stopButton = page.getByRole("button", { name: "Stop agent", exact: true });
+      await stopButton.evaluate(button => {
         button.addEventListener("click", () => {
           requestAnimationFrame(() => { window.feedbackStopFrame = window.feedbackCapture(); });
         }, { once: true, capture: true });
       });
-      await submit.click();
+      await stopButton.click();
       await expect.poll(() => page.evaluate(() => window.feedbackStopFrame)).toBeTruthy();
       const stopped = await page.evaluate(() => window.feedbackStopFrame);
       expect(stopped).toMatchObject({ bubble: true, working: false, stop: false, send: true, stopped: true, footer: true });
