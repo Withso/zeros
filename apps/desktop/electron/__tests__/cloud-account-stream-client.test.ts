@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
+import { ACCOUNT_STREAM_PROOF_WAIT_MS, ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
 import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
   type AccountStreamState } from "../../shared/cloud-account-stream";
 
@@ -468,6 +468,96 @@ describe("account stream client in main", () => {
       const h = await setup([]);
       h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 9, state: "working" });
       expect(h.lives.every(snapshot => Object.keys(snapshot).length === 0)).toBe(true);
+    });
+  });
+
+  describe("proves a chat's history revision for the cache, waiting only while its answer is due", () => {
+    const URL = "wss://api.example.test/v2/cloud/account-stream";
+    const target = (chatId: string, workspaceId = W1) => ({ organizationId: ORG, workspaceId, chatId });
+    it("answers from the complete baseline, raised by a later notice", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      const early = h.client.proven(target("a"));
+      await h.connect({ [W1]: [{ chatId: "a", revision: 4, queueRevision: null }] });
+      expect(await early).toBe(4);
+      h.socket().frame({ type: "messages", workspaceId: W1, chatId: "a", revision: 6 });
+      expect(await h.client.proven(target("a"))).toBe(6);
+      // A chat the answer did not name, and another organization's copy of the workspace, prove nothing.
+      expect(await h.client.proven(target("unnamed"))).toBeUndefined();
+      expect(await h.client.proven({ ...target("a"), organizationId: "88888888-8888-4888-8888-888888888888" })).toBeUndefined();
+    });
+    it("a notice that lands while the answer is being paged is not lost to the older answer", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.flush(); h.socket().accept();
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      const request = h.socket().subscribes()[0]!;
+      h.socket().frame({ type: "messages", workspaceId: W1, chatId: "a", revision: 7 });
+      h.socket().frame({ type: "subscribed", id: request.id, workspaces: [{ workspaceId: W1, history: true, receipts: true,
+        chats: [{ chatId: "a", revision: 5, queueRevision: null }] }], refused: [], more: false });
+      expect(await h.client.proven(target("a"))).toBe(7);
+    });
+    it("proves nothing without history, while paused, for an unfollowed workspace, or once the socket ends", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }, { organizationId: ORG, workspaceId: W2 }]);
+      h.client.start(URL);
+      const waiting = h.client.proven(target("a"));
+      await h.flush(); h.socket().accept();
+      h.socket().end(1006);
+      expect(await waiting).toBeUndefined();
+      // Waiting out the reconnect backoff would hold the read for nothing.
+      expect(await h.client.proven(target("a"))).toBeUndefined();
+      await h.advance(60_000);
+      await h.connect({ [W1]: [{ chatId: "a", revision: 4, queueRevision: null }], [W2]: [{ chatId: "b", revision: 2, queueRevision: null }] },
+        { [W2]: { history: false, receipts: true } });
+      expect(await h.client.proven(target("a"))).toBe(4);
+      expect(await h.client.proven(target("b", W2))).toBeUndefined();
+      expect(await h.client.proven(target("c", W3))).toBeUndefined();
+      h.socket().frame({ type: "state", state: "paused" });
+      expect(await h.client.proven(target("a"))).toBeUndefined();
+    });
+    it("a dial that never opens settles every waiting refresh within the proof wait", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      let settled: number | undefined | "pending" = "pending";
+      void h.client.proven(target("a")).then(value => { settled = value; });
+      await h.advance(ACCOUNT_STREAM_PROOF_WAIT_MS - 1);
+      expect(settled).toBe("pending");
+      await h.advance(1);
+      expect(settled).toBeUndefined();
+      expect(h.socket().readyState).toBe(0);
+    });
+    it("an answer that never comes settles every waiting refresh, though pings keep the socket open", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.flush(); h.socket().accept();
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      expect(h.socket().subscribes()).toHaveLength(1);
+      let settled: number | undefined | "pending" = "pending";
+      void h.client.proven(target("a")).then(value => { settled = value; });
+      for (let elapsed = 0; elapsed < ACCOUNT_STREAM_PROOF_WAIT_MS; elapsed += 2_000) { h.socket().emit("ping"); await h.advance(2_000); }
+      expect(settled).toBeUndefined();
+      expect(h.sockets).toHaveLength(1);
+      // The answer still proves later reads.
+      const request = h.socket().subscribes()[0]!;
+      h.socket().frame({ type: "subscribed", id: request.id, workspaces: [{ workspaceId: W1, history: true, receipts: true,
+        chats: [{ chatId: "a", revision: 3, queueRevision: null }] }], refused: [], more: false });
+      expect(await h.client.proven(target("a"))).toBe(3);
+    });
+    it("without an offer, proves nothing and never waits", async () => {
+      const h = harness();
+      expect(await h.client.proven(target("a"))).toBeUndefined();
+    });
+    it("a wait before the renderer's first follow set ends when that set leaves the workspace out", async () => {
+      const h = harness();
+      h.client.start(URL);
+      const waiting = h.client.proven(target("a"));
+      h.client.follow([{ organizationId: ORG, workspaceId: W2 }]);
+      expect(await waiting).toBeUndefined();
     });
   });
 });

@@ -1,7 +1,8 @@
 import { ACCOUNT_STREAM_IDLE, ACCOUNT_STREAM_LIVE_EVENT, ACCOUNT_STREAM_LIVE_IDLE, ACCOUNT_STREAM_NOTICE_EVENT, ACCOUNT_STREAM_STATE_EVENT,
   accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
   type AccountStreamState } from "../../../shared/cloud-account-stream";
-import { canReadCloudWorkspace, getCloudWorkspaceDocuments, subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
+import { canReadCloudWorkspace, cloudWorkspaceCatalogConfirmed, getCloudWorkspaceDocuments, subscribeCloudWorkspaceRefresh,
+  subscribeCloudWorkspaces } from "./cloud-workspace-catalog";
 
 /** Follow-set changes reach main at most this often; main spaces its own requests further. */
 export const ACCOUNT_STREAM_FOLLOW_DEBOUNCE_MS = 1_000;
@@ -92,13 +93,18 @@ function publishLive(snapshot: AccountStreamLiveSnapshot, began?: Native["began"
 }
 
 /** Listens to main's stream and keeps its follow set equal to the catalog. Returns a stop function. */
-export function startAccountStream(bound: Native, follow: () => Workspaces = accountStreamFollowSet): () => void {
+export function startAccountStream(bound: Native, follow: () => Workspaces = accountStreamFollowSet,
+  confirmed: () => boolean = cloudWorkspaceCatalogConfirmed): () => void {
   native = bound;
-  let alive = true, timer: ReturnType<typeof setTimeout> | undefined, sent = "";
+  let alive = true, timer: ReturnType<typeof setTimeout> | undefined, sent = "", ready = false;
   const organizations = new Map<string, string>();
   const offs: Array<() => void> = [];
   const send = () => {
     timer = undefined;
+    // Main's cache waits for a follow set before proving a restored chat current. Until the first list read confirms
+    // it, the catalog is empty or partial, and a set sent from it would tell main to prove nothing. Later clears
+    // (sign-out) still send, so main stops following the previous account's workspaces.
+    if (!ready && !(ready = confirmed())) return;
     const workspaces = follow(), key = JSON.stringify(workspaces);
     organizations.clear();
     for (const { organizationId, workspaceId } of workspaces) organizations.set(workspaceId.toLowerCase(), organizationId);
@@ -122,6 +128,7 @@ export function startAccountStream(bound: Native, follow: () => Workspaces = acc
   // Turns already running when this renderer started are not new activity: the startup reply sets no recency.
   void bound.live?.().then(snapshot => { if (alive && !liveAnnounced && snapshot) publishLive(snapshot); }).catch(() => {});
   offs.push(subscribeCloudWorkspaces(schedule));
+  offs.push(subscribeCloudWorkspaceRefresh((_organizations, catalogConfirmed) => { if (catalogConfirmed) schedule(); }));
   send();
   return () => {
     alive = false;

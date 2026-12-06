@@ -47,6 +47,10 @@ const STABLE_MS = 60_000;
 export const ACCOUNT_STREAM_SILENCE_MS = 70_000;
 /** History notices for one chat that land together cause one read, at the highest revision. */
 export const ACCOUNT_STREAM_COALESCE_MS = 250;
+/** The longest a cache refresh waits for a proof (`proven`). A dial is bounded by its 15 s handshake (install.ts) and the
+ * silence watchdog, but an open socket whose server pings it can leave a subscribe unanswered, and a renderer whose
+ * catalog never confirms never sends a follow set: past this the refresh reads as before. */
+export const ACCOUNT_STREAM_PROOF_WAIT_MS = 10_000;
 /** Follow-set changes are sent at most this often: the server closes a stream past 30 requests a minute. */
 const FOLLOW_SPACING_MS = 3_000;
 /** Below the server's 30 subscribe and unsubscribe requests per stream per minute, with room for a resync. */
@@ -107,8 +111,15 @@ export class AccountStreamClient {
   private requests = 0;
   /** From the last answer: each workspace's grants and named queue revisions, or null when it could not name its chats. */
   private readonly baseline = new Map<string, AccountStreamWorkspaceProof | null>();
-  /** Each followed workspace's history revisions, as its last complete answer named them (history granted only). */
+  /** Each followed workspace's history revisions, as its last complete answer named them (history granted only),
+   * raised by every later notice. */
   private readonly revisions = new Map<string, Map<string, number>>();
+  /** History notices heard on this socket before their workspace's answer completed: the answer may be older. */
+  private readonly noticed = new Map<string, Map<string, number>>();
+  /** A renderer follow set arrived since this client was made. Before one, a chat's workspace may still join it. */
+  private followed = false;
+  /** Cache refreshes waiting for a workspace's answer (`proven`). */
+  private readonly waiting = new Set<{ target: AccountStreamTarget & { chatId: string }; resolve(revision: number | undefined): void; timer: Timer }>();
   /** See `AccountStreamState.generation`. */
   private proofGeneration = 0;
   /** When each request on this socket was sent, within the last minute. */
@@ -173,10 +184,13 @@ export class AccountStreamClient {
       next.set(workspaceId.toLowerCase(), organizationId.toLowerCase());
     }
     const same = next.size === this.wanted.size && [...next].every(([id, org]) => this.wanted.get(id) === org);
-    if (same) return;
+    const first = !this.followed;
+    this.followed = true;
+    if (same) { if (first) this.settle(); return; }
     for (const [id, org] of this.wanted) if (next.get(id) !== org) this.forget(id);
     this.wanted = next; this.excluded.clear();
     this.scheduleFollow();
+    this.settle();
   }
 
   /** The last complete answer names a history for this chat above revision 0, and this Mac's cache stores none. Main
@@ -186,6 +200,41 @@ export class AccountStreamClient {
     if (!this.open || !this.live || !this.baseline.get(workspaceId)?.history) return false;
     const revision = this.revisions.get(workspaceId)?.get(target.chatId) ?? 0;
     return revision > 0 && this.deps.stored({ ...target, workspaceId })?.revision == null;
+  }
+
+  /**
+   * The history revision this stream proves current for a chat: its workspace's last complete answer, raised by every
+   * later notice, while the socket is open and live. A relaunched Mac's cache compares it with what it stores, so only
+   * chats that changed are read. While the workspace's answer is still due (connecting, or asked), this waits for it;
+   * anything that ends that wait (an answer, a refusal, a closed or paused socket, a follow set without the workspace)
+   * settles it. Undefined: nothing proven, read as before.
+   */
+  proven(target: AccountStreamTarget & { chatId: string }): Promise<number | undefined> {
+    const now = this.provenNow(target);
+    if (now !== "due") return Promise.resolve(now);
+    if (this.waiting.size >= 4096) return Promise.resolve(undefined);
+    return new Promise(resolve => {
+      const entry = { target, resolve, timer: this.set(() => { if (this.waiting.delete(entry)) resolve(undefined); }, ACCOUNT_STREAM_PROOF_WAIT_MS) };
+      this.waiting.add(entry);
+    });
+  }
+  private provenNow(target: AccountStreamTarget & { chatId: string }): number | undefined | "due" {
+    const workspaceId = target.workspaceId.toLowerCase();
+    // Waiting out a reconnect backoff would hold a read for nothing: only a socket being dialled or open is waited for.
+    if (!this.url || this.halted || !this.socket && this.reconnectTimer !== null) return undefined;
+    const organizationId = this.wanted.get(workspaceId);
+    if (!organizationId) return this.followed ? undefined : "due";
+    if (organizationId !== target.organizationId.toLowerCase() || this.excluded.has(workspaceId)) return undefined;
+    if (!this.baseline.has(workspaceId)) return this.ready && !this.live ? undefined : "due";
+    if (!this.open || !this.live || !this.baseline.get(workspaceId)?.history) return undefined;
+    return this.revisions.get(workspaceId)?.get(target.chatId);
+  }
+  private settle(): void {
+    for (const entry of [...this.waiting]) {
+      const now = this.provenNow(entry.target);
+      if (now === "due") continue;
+      this.waiting.delete(entry); this.clear(entry.timer); entry.resolve(now);
+    }
   }
 
   snapshot(): AccountStreamState {
@@ -203,7 +252,7 @@ export class AccountStreamClient {
     if (generation !== this.generation || this.url !== url) return;
     this.rejected = undefined;
     // Signed out: nothing to do until the account events stream starts the client again.
-    if (!token) { this.url = null; return; }
+    if (!token) { this.url = null; this.settle(); return; }
     this.token = token;
     let socket: AccountStreamSocket;
     try { socket = this.deps.dial(url, token); } catch { this.retry(); return; }
@@ -222,7 +271,7 @@ export class AccountStreamClient {
     this.open = true; this.proofGeneration++; this.heard();
     this.clear(this.stableTimer);
     this.stableTimer = this.set(() => { this.attempt = 0; this.revoked = 0; }, STABLE_MS);
-    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.sentAt.length = 0;
+    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.noticed.clear(); this.sentAt.length = 0;
     this.ready = false; this.liveOffered = false; this.renewOffered = false; this.renewing = null; this.liveChats.clear();
     this.lastSent = -Infinity;
     this.publish(); this.publishLive();
@@ -252,9 +301,12 @@ export class AccountStreamClient {
     this.coalesced.clear();
     const changed = this.open || this.live || this.baseline.size > 0;
     this.open = false; this.live = false; this.ready = false; this.liveOffered = false; this.renewOffered = false; this.renewing = null; this.proofGeneration++;
-    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.liveChats.clear();
+    this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.noticed.clear(); this.liveChats.clear();
     if (changed) this.publish();
     this.publishLive();
+    // A reconnect may take a while: a refresh waiting on this socket's answer reads as before instead.
+    for (const entry of this.waiting) { this.clear(entry.timer); entry.resolve(undefined); }
+    this.waiting.clear();
   }
 
   private ended(code: number, refused: boolean, silent = false): void {
@@ -263,6 +315,7 @@ export class AccountStreamClient {
     if (refused && code === 400) {
       // A malformed upgrade will not succeed by retrying: wait for the next offer.
       this.halted = true;
+      this.settle();
       this.deps.log("[account-stream-client] refused status=400; waiting for the next offer");
       return;
     }
@@ -301,14 +354,14 @@ export class AccountStreamClient {
         this.liveOffered = frame.features?.includes(ACCOUNT_STREAM_LIVE_FEATURE) === true;
         this.renewOffered = frame.features?.includes(ACCOUNT_STREAM_RENEW_FEATURE) === true;
         if (!this.ready) { this.ready = true; this.sendFollow(); }
-        this.publish(); this.publishLive(); return;
+        this.publish(); this.publishLive(); this.settle(); return;
       case "state":
         this.proofGeneration++;
-        if (frame.state === "paused") { this.live = false; this.publish(); this.publishLive(); return; }
+        if (frame.state === "paused") { this.live = false; this.publish(); this.publishLive(); this.settle(); return; }
         this.live = true;
         if (frame.state === "resync") {
           // Complete again from here: read the whole baseline again; until it answers, nothing is proven.
-          this.baseline.clear(); this.revisions.clear(); this.asked.clear(); this.pages.clear(); this.liveChats.clear();
+          this.baseline.clear(); this.revisions.clear(); this.noticed.clear(); this.asked.clear(); this.pages.clear(); this.liveChats.clear();
           this.lastSent = -Infinity; this.sendFollow();
         }
         this.publish(); this.publishLive(); return;
@@ -369,8 +422,12 @@ export class AccountStreamClient {
         if (history) this.compare({ organizationId, workspaceId, chatId: chat.chatId }, chat);
       }
       this.baseline.set(workspaceId, { history, receipts, queues });
-      if (history) this.revisions.set(workspaceId, new Map(chats.map(chat => [chat.chatId, chat.revision])));
-      else this.revisions.delete(workspaceId);
+      if (history) {
+        const named = new Map(chats.map(chat => [chat.chatId, chat.revision]));
+        for (const [chatId, revision] of this.noticed.get(workspaceId) ?? []) if (revision > (named.get(chatId) ?? 0)) named.set(chatId, revision);
+        this.revisions.set(workspaceId, named);
+      } else this.revisions.delete(workspaceId);
+      this.noticed.delete(workspaceId);
       if (this.liveOffered) {
         // The answer is complete for this workspace: a chat it does not name is idle. A live frame that arrived while
         // it was paged can be newer than the answer, so the higher revision wins.
@@ -380,7 +437,7 @@ export class AccountStreamClient {
         this.liveChats.set(workspaceId, next);
       }
     }
-    this.publish(); this.publishLive();
+    this.publish(); this.publishLive(); this.settle();
   }
 
   private liveFrame(frame: Extract<AccountStreamServerFrame, { type: "live" }>): void {
@@ -426,6 +483,9 @@ export class AccountStreamClient {
     const workspaceId = frame.workspaceId.toLowerCase(), organizationId = this.wanted.get(workspaceId);
     if (!organizationId || !this.asked.has(workspaceId) || this.excluded.has(workspaceId)) return;
     this.census.notices++;
+    const known = this.revisions.get(workspaceId) ?? (this.baseline.has(workspaceId) ? undefined : this.noticed.get(workspaceId) ??
+      this.noticed.set(workspaceId, new Map()).get(workspaceId));
+    if (known && frame.revision > (known.get(frame.chatId) ?? 0)) known.set(frame.chatId, frame.revision);
     const target = { organizationId, workspaceId, chatId: frame.chatId };
     const stored = this.deps.stored(target);
     if (stored?.revision != null && stored.revision >= frame.revision) { this.census.avoided++; return; }
@@ -454,10 +514,11 @@ export class AccountStreamClient {
   /** No longer followed on this socket. The workspace's local data stays; its polls resume from the published state. */
   private exclude(workspaceId: string): void {
     this.excluded.add(workspaceId); this.asked.delete(workspaceId); this.forget(workspaceId);
+    this.settle();
   }
 
   private forget(workspaceId: string): void {
-    this.baseline.delete(workspaceId); this.revisions.delete(workspaceId);
+    this.baseline.delete(workspaceId); this.revisions.delete(workspaceId); this.noticed.delete(workspaceId);
     if (this.liveChats.delete(workspaceId)) this.publishLive();
     for (const key of [...this.coalesced.keys()]) if (key.startsWith(`${workspaceId}\0`)) { this.clear(this.coalesced.get(key)!.timer); this.coalesced.delete(key); }
   }
