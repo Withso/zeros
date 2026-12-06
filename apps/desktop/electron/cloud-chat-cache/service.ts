@@ -53,6 +53,9 @@ export class CloudChatCacheService {
     identity(): { owner: string; session: string } | null;
     /** A revision hint either started a read (true) or was answered by a stored or in-flight one (false). */
     hinted?(caused: boolean): void;
+    /** The history revision the account stream proves current for a chat (its subscribe answer, raised by later
+     * notices), waiting while that answer is due; undefined when it cannot prove one. */
+    proven?(key: CloudCacheKey): Promise<number | undefined>;
   }) {}
 
   bind(window: number, owner: string, client: string): string {
@@ -161,6 +164,23 @@ export class CloudChatCacheService {
         if (cached?.revision === known.revision) { this.count("served"); return Promise.resolve({ range: cached, replaced: false, cached: true }); }
       }
     } catch (error) { return Promise.reject(error); }
+    // With no hint that reaches the stored copy (a relaunched renderer warming its restored chats), the account stream's
+    // baseline can still prove it current, so only chats that changed are read. A list revision above the stored one
+    // always reads.
+    if (this.deps.proven) {
+      let key: CloudCacheKey;
+      try { key = this.key(this.binding(window, lease), target); } catch (error) { return Promise.reject(error); }
+      const saved = this.deps.store.metadata(key);
+      if (saved && (!known || known.revision <= saved.revision)) {
+        return this.deps.proven(key).catch(() => undefined).then(revision => revision !== undefined && revision >= (known?.revision ?? 0)
+          ? this.refreshAtLeast(window, lease, target, limit, revision, false)
+          : this.refreshRead(window, lease, target, limit, known));
+      }
+    }
+    return this.refreshRead(window, lease, target, limit, known);
+  }
+
+  private refreshRead(window: number, lease: string, target: CloudCacheTarget, limit: number, known?: CloudCacheKnown): Promise<Refresh> {
     const variant = known ? `${limit}:known:${known.revision}:${known.messageCount}` : String(limit);
     // A newer known revision never completes from an observation started for older metadata, and never cancels it:
     // it waits for that flight, then continues from what it stored.
@@ -195,7 +215,7 @@ export class CloudChatCacheService {
    * its answer is checked against `atLeast` too. Only a revision no read has reached starts one, as the same variant
    * a relay-driven read uses, so that read joins it: one messages.since per change whichever path announces it first.
    */
-  private refreshAtLeast(window: number, lease: string, target: CloudCacheTarget, limit: number, atLeast: number): Promise<Refresh> {
+  private refreshAtLeast(window: number, lease: string, target: CloudCacheTarget, limit: number, atLeast: number, hint = true): Promise<Refresh> {
     if (!Number.isSafeInteger(atLeast) || atLeast < 0) return Promise.reject(unavailable());
     let id: string;
     try {
@@ -203,7 +223,7 @@ export class CloudChatCacheService {
       if (saved && saved.revision >= atLeast) {
         const cached = this.deps.store.readRange(key, Math.max(0, saved.messageCount - limit), saved.messageCount);
         if (cached?.revision === saved.revision) {
-          this.count("served"); this.deps.hinted?.(false);
+          this.count("served"); if (hint) this.deps.hinted?.(false);
           return Promise.resolve({ range: cached, replaced: false, cached: true });
         }
       }
@@ -219,10 +239,10 @@ export class CloudChatCacheService {
       });
       return waiting.then(() => {
         if (this.generation(id) !== generation) throw changed();
-        return this.refreshAtLeast(window, lease, target, limit, atLeast);
+        return this.refreshAtLeast(window, lease, target, limit, atLeast, hint);
       });
     }
-    this.deps.hinted?.(true);
+    if (hint) this.deps.hinted?.(true);
     return this.start(window, lease, target, this.flights, String(limit), (key, context) => this.update(key, limit, context));
   }
 

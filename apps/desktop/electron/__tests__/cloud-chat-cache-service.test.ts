@@ -24,7 +24,7 @@ function held<T>() {
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
-function fixture() {
+function fixture(proven?: (key: { owner: string; organizationId: string; workspaceId: string; chatId: string }) => Promise<number | undefined>) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-chat-cache-service-"));
   const store = new CloudChatCacheStore(directory);
   let identity: { owner: string; session: string } | null = { owner, session: "a" };
@@ -34,7 +34,7 @@ function fixture() {
     since: vi.fn(async (_target, revision) => ({ resync: false, fromRevision: revision, revision, messageCount: 1, rows: [] })),
     pending: vi.fn(async () => receipts()),
   };
-  const service = new CloudChatCacheService({ store, source, identity: () => identity });
+  const service = new CloudChatCacheService({ store, source, identity: () => identity, ...(proven ? { proven } : {}) });
   cleanups.push(() => { service.close(); store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   const binding = service.bind(1, owner, "renderer-1");
   return { store, service, source, binding,
@@ -612,5 +612,43 @@ describe("one history read per change, whichever path announces it", () => {
       ({ resync: false, fromRevision: revision, revision: 3, messageCount: 3, rows: [row(2)] }));
     expect((await f.service.refresh(1, f.binding, target, 200, undefined, 3)).range.revision).toBe(3);
     expect(f.source.since).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a relaunch reads only the chats the account stream says changed", () => {
+  const chat = (index: number) => ({ ...target, chatId: `chat-${index}` });
+  it("an unchanged cache answers every chat's refresh with zero history requests", async () => {
+    const revisions = new Map(Array.from({ length: 50 }, (_, index) => [`chat-${index}`, 4]));
+    const f = fixture(async key => revisions.get(key.chatId));
+    for (let index = 0; index < 50; index++) f.store.putRange({ owner, ...chat(index) }, page(4));
+    const refreshed = await Promise.all(Array.from({ length: 50 }, (_, index) => f.service.refresh(1, f.binding, chat(index), 200)));
+    expect(refreshed.every(result => result.cached === true && result.range.revision === 4)).toBe(true);
+    expect(f.source.since).not.toHaveBeenCalled();
+    expect(f.source.range).not.toHaveBeenCalled();
+    expect(f.service.outcomes().get("without_known")).toBeUndefined();
+  });
+  it("a chat the stream names newer reads once; one it cannot prove reads as before", async () => {
+    const f = fixture(async key => key.chatId === "chat-0" ? 5 : undefined);
+    f.store.putRange({ owner, ...chat(0) }, page(4));
+    f.store.putRange({ owner, ...chat(1) }, page(4));
+    vi.mocked(f.source.since).mockImplementation(async (_target, revision) =>
+      ({ resync: false, fromRevision: revision, revision: 5, messageCount: 2, rows: [row(1)] }));
+    expect((await f.service.refresh(1, f.binding, chat(0), 200)).range.revision).toBe(5);
+    expect((await f.service.refresh(1, f.binding, chat(1), 200)).range.revision).toBe(5);
+    expect(f.source.since).toHaveBeenCalledTimes(2);
+  });
+  it("a restored chats.list revision older than the cache does not force a read the stream proves unneeded", async () => {
+    const f = fixture(async () => 4);
+    f.store.putRange({ owner, ...chat(0) }, page(4));
+    expect(await f.service.refresh(1, f.binding, chat(0), 200, { revision: 3, messageCount: 1 })).toMatchObject({ cached: true });
+    expect(f.source.since).not.toHaveBeenCalled();
+  });
+  it("a chats.list revision newer than the cache still reads, whatever the stream says", async () => {
+    const f = fixture(async () => 4);
+    f.store.putRange({ owner, ...chat(0) }, page(4));
+    vi.mocked(f.source.since).mockImplementation(async (_target, revision) =>
+      ({ resync: false, fromRevision: revision, revision: 6, messageCount: 2, rows: [row(1)] }));
+    expect((await f.service.refresh(1, f.binding, chat(0), 200, { revision: 6, messageCount: 2 })).range.revision).toBe(6);
+    expect(f.source.since).toHaveBeenCalledTimes(1);
   });
 });

@@ -45,6 +45,10 @@ export function accountStreamOffer(url: string | null): void {
 /** A different account or session: what the socket proved belonged to the previous one. */
 export function accountStreamSessionChanged(): void { client?.stop(); }
 export function accountStreamResumed(): void { client?.resumed(); }
+/** The history revision the stream proves current for a chat of the signed-in account, for the cache's refresh. */
+export function accountStreamProven(target: AccountStreamTarget & { chatId: string }): Promise<number | undefined> {
+  return client ? client.proven(target) : Promise.resolve(undefined);
+}
 /** The cache service answered a stream revision hint: it read (caused) or found it stored or in flight. */
 export function accountStreamHinted(caused: boolean): void { client?.noteRead(caused); }
 
