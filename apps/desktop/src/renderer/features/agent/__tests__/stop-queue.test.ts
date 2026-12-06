@@ -55,25 +55,84 @@ function evaluateCallback(callback: ts.Expression, globals: Record<string, unkno
   return (globals as Record<string, unknown>).callback as (...args: unknown[]) => void;
 }
 
+function jsxName(node: ts.JsxElement | ts.JsxSelfClosingElement): string {
+  return (ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName).getText(agentChatAst);
+}
+
+function jsxElement(tagName: string, nodeIncludes: string): ts.JsxElement | ts.JsxSelfClosingElement {
+  let found: ts.JsxElement | ts.JsxSelfClosingElement | undefined;
+  function visit(node: ts.Node): void {
+    if ((ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) && jsxName(node) === tagName &&
+      node.getText(agentChatAst).includes(nodeIncludes)) found = node;
+    if (!found) ts.forEachChild(node, visit);
+  }
+  visit(agentChatAst);
+  if (!found) throw new Error(`Missing ${tagName}`);
+  return found;
+}
+
+/** The toolbar child that holds a control: itself, its Tooltip, or the `cond && (...)` around it. */
+function toolbarSlot(node: ts.Node): ts.Node {
+  let slot = node;
+  while (slot.parent && !(ts.isJsxElement(slot.parent) && jsxName(slot.parent) === "div")) slot = slot.parent;
+  return slot;
+}
+
+const runningStates = [
+  { hasDraft: false, editingQueuedMessage: false, followUpPolicy: undefined },
+  { hasDraft: true, editingQueuedMessage: false, followUpPolicy: undefined },
+  { hasDraft: true, editingQueuedMessage: false, followUpPolicy: "steer" as const },
+  { hasDraft: false, editingQueuedMessage: false, followUpPolicy: "steer" as const },
+  { hasDraft: true, editingQueuedMessage: true, followUpPolicy: undefined },
+];
+
 describe("running composer submit controls", () => {
-  it("queues a draft from the primary control and exposes Stop separately", () => {
+  it("queues a draft from Send and exposes Stop in its own slot", () => {
     expect(composerSubmitState({
       streaming: true,
       hasDraft: true,
       editingQueuedMessage: false,
     })).toEqual({
       primary: "queue",
-      separateStop: true,
+      stop: true,
       followUpBehaviorOverride: "queue",
     });
   });
 
-  it("cancels a pending first turn with no draft and keeps Queue separate from Stop with a draft", () => {
-    const pendingFirstTurn = true;
+  it.each(runningStates)("never turns Send into Stop while a turn runs (%o)", (state) => {
+    const submit = composerSubmitState({ streaming: true, ...state });
+    expect(submit.primary).not.toBe("stop");
+    expect(submit.stop).toBe(true);
+  });
+
+  it("shows Stop only while a turn runs", () => {
+    expect(composerSubmitState({ streaming: false, hasDraft: true, editingQueuedMessage: false }))
+      .toEqual({ primary: "send", stop: false });
+    expect(composerSubmitState({ streaming: false, hasDraft: false, editingQueuedMessage: false }))
+      .toEqual({ primary: "send", stop: false });
+  });
+
+  it("keeps Send right-most with Stop immediately left of it, each named with a tooltip", () => {
+    const send = jsxElement("PromptInputSubmit", "aria-label");
+    const stop = jsxElement("IconButton", 'label="Stop agent"');
+    const sendSlot = toolbarSlot(send), stopSlot = toolbarSlot(stop);
+    const row = sendSlot.parent as ts.JsxElement;
+    const slots = row.children.filter(child => !ts.isJsxText(child) || child.getText(agentChatAst).trim() !== "");
+    expect(slots.at(-1)).toBe(sendSlot);
+    expect(slots.at(-2)).toBe(stopSlot);
+    for (const control of [send, stop]) {
+      const tooltip = control.parent;
+      expect(tooltip && ts.isJsxElement(tooltip) && jsxName(tooltip)).toBe("Tooltip");
+    }
+    expect(send.getText(agentChatAst)).not.toContain("Stop agent");
+    expect(send.getText(agentChatAst)).not.toContain("<Square");
+  });
+
+  it("submits a draft and never cancels from Send; Stop cancels", () => {
     const submit = callbackFromAgentChat(
       "PromptInput",
       "onSubmit",
-      "composerSubmit.primary === \"stop\"",
+      "composerSubmit.primary === \"save\"",
     );
     const stopClick = callbackFromAgentChat(
       "IconButton",
@@ -81,64 +140,33 @@ describe("running composer submit controls", () => {
       'label="Stop agent"',
     );
 
-    const emptyState = composerSubmitState({
-      streaming: pendingFirstTurn,
-      hasDraft: false,
-      editingQueuedMessage: false,
-    });
-    const emptyCancel = vi.fn(() => Promise.resolve());
-    const emptySubmit = vi.fn();
-    const emptyHandler = evaluateCallback(submit, {
-      composerSubmit: emptyState,
-      session: { cancel: emptyCancel },
-      submitComposer: emptySubmit,
-      saveQueuedEdit: vi.fn(),
-    });
-    const emptyEvent = { preventDefault: vi.fn() };
-    emptyHandler(emptyEvent);
-    expect(emptyEvent.preventDefault).toHaveBeenCalledOnce();
-    expect(emptyCancel).toHaveBeenCalledOnce();
-    expect(emptySubmit).not.toHaveBeenCalled();
+    for (const hasDraft of [false, true]) {
+      const state = composerSubmitState({ streaming: true, hasDraft, editingQueuedMessage: false });
+      const cancel = vi.fn(() => Promise.resolve());
+      const submitComposer = vi.fn();
+      const event = { preventDefault: vi.fn() };
+      evaluateCallback(submit, {
+        composerSubmit: state,
+        session: { cancel },
+        submitComposer,
+        saveQueuedEdit: vi.fn(),
+      })(event);
+      expect(event.preventDefault).toHaveBeenCalledOnce();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(submitComposer).toHaveBeenCalledWith({ followUpBehavior: "queue" });
+    }
 
-    const draftState = composerSubmitState({
-      streaming: pendingFirstTurn,
-      hasDraft: true,
-      editingQueuedMessage: false,
-    });
-    const draftCancel = vi.fn(() => Promise.resolve());
-    const draftSubmit = vi.fn();
-    const draftHandler = evaluateCallback(submit, {
-      composerSubmit: draftState,
-      session: { cancel: draftCancel },
-      submitComposer: draftSubmit,
-      saveQueuedEdit: vi.fn(),
-    });
-    draftHandler({ preventDefault: vi.fn() });
-    expect(draftSubmit).toHaveBeenCalledOnce();
-    expect(draftSubmit.mock.calls[0]?.[0]).toMatchObject({
-      followUpBehavior: "queue",
-    });
-    expect(draftCancel).not.toHaveBeenCalled();
-    expect(draftState.separateStop).toBe(true);
-
-    evaluateCallback(stopClick, { session: { cancel: draftCancel } })();
-    expect(draftCancel).toHaveBeenCalledOnce();
+    const cancel = vi.fn(() => Promise.resolve());
+    evaluateCallback(stopClick, { session: { cancel } })();
+    expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("keeps Stop as the primary action when a running composer is empty", () => {
-    expect(composerSubmitState({
-      streaming: true,
-      hasDraft: false,
-      editingQueuedMessage: false,
-    })).toEqual({ primary: "stop", separateStop: false });
-  });
-
-  it("does not turn an edited queued message into a new draft while running", () => {
+  it("saves an edited queued message from Send while running, with Stop beside it", () => {
     expect(composerSubmitState({
       streaming: true,
       hasDraft: true,
       editingQueuedMessage: true,
-    })).toEqual({ primary: "stop", separateStop: false });
+    })).toEqual({ primary: "save", stop: true });
   });
 });
 

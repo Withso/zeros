@@ -3638,6 +3638,15 @@ function AgentChatBody({
     editingQueuedMessage: Boolean(editingQueuedId),
     followUpPolicy,
   });
+  const composerSendLabel =
+    composerSubmit.primary === "save"
+      ? "Save message"
+      : sendPreparing
+        ? "Submitting"
+        : composerSubmit.primary === "queue"
+          ? "Queue message"
+          : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message";
+  const composerSendShortcut = composerSubmit.primary === "queue" || sendPreparing ? undefined : "Enter";
 
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
@@ -5385,10 +5394,6 @@ function AgentChatBody({
                 onSubmit={(e) => {
                   e.preventDefault();
                   // Enter is handled by the editor keymap; this is the visible action.
-                  if (composerSubmit.primary === "stop") {
-                    void session.cancel();
-                    return;
-                  }
                   if (composerSubmit.primary === "save") {
                     void saveQueuedEdit();
                     return;
@@ -5501,70 +5506,9 @@ function AgentChatBody({
                         }
                         compactDisabled={composerStreaming || session.status !== "ready" || !session.sessionId}
                       />
-                      {/* Running drafts queue from Send; Stop remains separate. */}
-                      <PromptInputSubmit
-                        aria-label={
-                          composerSubmit.primary === "stop"
-                            ? "Stop agent"
-                            : composerSubmit.primary === "save"
-                              ? "Save message"
-                              : sendPreparing
-                                ? "Submitting"
-                                : composerSubmit.primary === "queue"
-                                  ? "Queue message"
-                                  : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message"
-                        }
-                        aria-keyshortcuts={
-                          composerSubmit.primary === "stop" ||
-                          composerSubmit.primary === "queue" ||
-                          sendPreparing
-                            ? undefined
-                            : "Enter"
-                        }
-                        // submitted: parked on a cold read or a rebuild with the text still in the
-                        // composer. Without the spinner the button looked dead and people kept
-                        // pressing Enter.
-                        status={
-                          isErrorState
-                            ? "error"
-                            : composerSubmit.primary === "stop"
-                              ? "streaming"
-                              : sendPreparing
-                                ? "submitted"
-                                : "ready"
-                        }
-                        disabled={
-                          composerSubmit.primary === "stop"
-                            ? false
-                            : sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
-                              ? true
-                              : composerSubmit.primary === "save"
-                                ? !queuedEditHasContent
-                                : composerSubmit.primary === "queue"
-                                  ? false
-                                  : !canSend
-                        }
-                        className={COMPOSER_SEND_CLS}
-                      >
-                        {composerSubmit.primary === "stop" ? (
-                          <Square className="size-3" />
-                        ) : undefined}
-                      </PromptInputSubmit>
-                      {composerSubmit.separateStop && (
-                        <IconButton
-                          type="button"
-                          size="compact"
-                          label="Stop agent"
-                          onClick={() => void session.cancel()}
-                        >
-                          <Square className="size-3" />
-                        </IconButton>
-                      )}
-                      {/* Queued-edit save tick — sits beside Stop while the
-                    agent runs (the screenshot-spec layout), so saving the
-                    edit and stopping the turn stay separate, unambiguous
-                    targets. When idle the main submit doubles as Save; the
-                    tick stays for a consistent affordance. */}
+                      {/* Queued-edit save tick. Send doubles as Save while editing;
+                    the tick stays for a consistent affordance, left of Stop so
+                    Send keeps the right-most slot. */}
                       {editingQueuedId && (
                         <Button
                           type="button"
@@ -5577,6 +5521,38 @@ function AgentChatBody({
                           <Check className="size-4" />
                         </Button>
                       )}
+                      {composerSubmit.stop && (
+                        <Tooltip label="Stop agent">
+                          <IconButton
+                            type="button"
+                            size="compact"
+                            label="Stop agent"
+                            onClick={() => void session.cancel()}
+                          >
+                            <Square className="size-3" />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                      <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
+                        <PromptInputSubmit
+                          aria-label={composerSendLabel}
+                          aria-keyshortcuts={composerSendShortcut}
+                          // submitted: parked on a cold read or a rebuild with the text still in the
+                          // composer. Without the spinner the button looked dead and people kept
+                          // pressing Enter.
+                          status={isErrorState ? "error" : sendPreparing ? "submitted" : "ready"}
+                          disabled={
+                            sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
+                              ? true
+                              : composerSubmit.primary === "save"
+                                ? !queuedEditHasContent
+                                : composerSubmit.primary === "queue"
+                                  ? composerEmpty
+                                  : !canSend
+                          }
+                          className={COMPOSER_SEND_CLS}
+                        />
+                      </Tooltip>
                     </div>
                   </PromptInputToolbar>
                 </PromptInputBody>

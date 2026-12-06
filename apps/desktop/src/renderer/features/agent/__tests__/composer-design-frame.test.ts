@@ -199,9 +199,9 @@ describe("composer selection at send", () => {
     expect(source.slice(enterStart, enterEnd)).toContain("submitComposer(undefined, recordActivity)");
 
     const buttonStart = source.indexOf("<PromptInputSubmit", clickStart);
-    const shortcutStart = source.indexOf("aria-keyshortcuts={", buttonStart);
-    const shortcutEnd = source.indexOf("// submitted:", shortcutStart);
-    expect(source.slice(shortcutStart, shortcutEnd)).toContain('composerSubmit.primary === "queue"');
+    expect(source.slice(buttonStart, source.indexOf("// submitted:", buttonStart))).toContain("aria-keyshortcuts={composerSendShortcut}");
+    const shortcut = source.slice(source.indexOf("const composerSendShortcut ="), source.indexOf("\n", source.indexOf("const composerSendShortcut =")));
+    expect(shortcut).toContain('composerSubmit.primary === "queue"');
   });
 
   it("uses the same submitted context for queue and steer, without a manual pin", () => {
