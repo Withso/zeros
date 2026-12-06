@@ -56,6 +56,10 @@ function fixture(method: "pat" | "github-app" = "pat") {
     patSaveGuard: vi.fn(async () => async () => {}),
     fingerprint: vi.fn(async () => "g1"),
     status: vi.fn(),
+    statusCredential: vi.fn(async (scope: unknown) => {
+      const status = await store.status(scope);
+      return { status, credential: status?.selectedMethod ? snapshot : null };
+    }),
     beginOauth: vi.fn(async () => "g2"),
     consumeOauth: vi.fn(),
     cancelOauth: vi.fn(),

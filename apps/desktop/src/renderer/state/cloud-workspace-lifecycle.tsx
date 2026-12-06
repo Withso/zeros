@@ -20,6 +20,7 @@ import {
   cloudCatalogGeneration,
   cloudWorkspaceOwnerGeneration,
   cloudWorkspaceStopVersion,
+  refreshCloudWorkspace,
   refreshCloudWorkspaceCatalog,
   refreshCloudWorkspaceStreamSnapshot,
   subscribeCloudWorkspaces,
@@ -70,7 +71,13 @@ function ActiveCloudWorkspaceLifecycle() {
       repairPending = true;
       return refresh();
     };
-    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, modeChanged: () => schedule() },
+    // A hint names its workspace: read that document. The whole list stays the repair for gaps, deletions and wide bursts.
+    // A hint that cannot read now (hidden window, signed out) leaves the repair pending for the window's return.
+    const readHinted = async (targets: Array<{ organizationId: string; workspaceId: string }>) => {
+      if (!canRefresh()) return requestRepair();
+      await Promise.all(targets.map(target => refreshCloudWorkspace(target, "catalog_hint")));
+    };
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, workspaces: readHinted, modeChanged: () => schedule() },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
     // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
     const stopAccountStream = startAccountStream({ listen: nativeListen,

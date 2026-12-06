@@ -1,6 +1,6 @@
 /** Why a desktop caller read one cloud workspace's details. Closed names: never an id, path or value. */
 export type CloudWorkspaceDetailReason =
-  | "chat_cache" | "access_confirm" | "access_ended" | "by_number" | "events" | "github_pr" | "harness" | "lifecycle" | "link"
+  | "catalog_hint" | "chat_cache" | "access_confirm" | "access_ended" | "by_number" | "events" | "github_pr" | "harness" | "lifecycle" | "link"
   | "local_command_archive" | "local_command_git_scope" | "no_creator" | "not_running" | "pr_reader" | "read_only" | "reassign"
   | "retention" | "runtime_open" | "title" | "wake";
 

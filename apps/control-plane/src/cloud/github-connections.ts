@@ -178,9 +178,10 @@ export class CloudGithubConnections {
       refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
     };
   }
-  async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string, options: { refresh?: false } = {}) {
+  async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string,
+    options: { refresh?: false; initial?: CloudGithubCredentialSnapshot } = {}) {
     const refresh = (credential: AppCredential, account: CloudGithubAccount) => this.refresh(credential, account);
-    let snapshot = await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
+    let snapshot = options.initial ?? await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
       identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);
@@ -379,12 +380,15 @@ export class CloudGithubConnections {
     }
   }
   async status(scope: CloudGithubConnectionScope) {
-    const status = await this.store.status(scope);
+    const { status, credential } = await this.store.statusCredential(scope);
     let health: CloudGithubConnectionHealth | undefined;
     let login: string | undefined, githubUserId: string | undefined;
     if (status.selectedMethod) {
       try {
-        const access = await this.access(scope);
+        // Status releases nothing before its final fence below, so its GitHub reads skip the per-request
+        // fences: one read and one fence instead of up to eight transactions, polled by every idle Mac.
+        const access = await this.access(scope, undefined,
+          credential ? { initial: { ...credential, assertCurrent: async () => {} } } : {});
         if (access.generation !== status.generation) throw changed();
         login = access.identity.login;
         githubUserId = String(access.identity.id);

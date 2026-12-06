@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CATALOG_FOCUS_REFRESH_MS, CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents } from "../cloud-catalog-events";
+import { CATALOG_FOCUS_REFRESH_MS, CATALOG_HINT_COALESCE_MS, CATALOG_HINT_DETAIL_LIMIT, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents } from "../cloud-catalog-events";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -135,5 +135,73 @@ describe("launch: catalog refresh triggers", () => {
     expect(catalogFocusRefreshDue(true, undefined, 0)).toBe(false);
     expect(catalogFocusRefreshDue(true, 1_000, 1_000 + CATALOG_FOCUS_REFRESH_MS - 1)).toBe(false);
     expect(catalogFocusRefreshDue(true, 1_000, 1_000 + CATALOG_FOCUS_REFRESH_MS)).toBe(true);
+  });
+});
+
+describe("catalog hints read only the workspaces they name", () => {
+  async function watching() {
+    vi.useFakeTimers();
+    const f = fakeListen(), refresh = vi.fn(async () => {}), workspaces = vi.fn(async (_targets: Array<{ organizationId: string; workspaceId: string }>) => {});
+    const watch = watchCloudCatalogEvents(f.listen, { refresh, workspaces, modeChanged: () => {} });
+    await vi.advanceTimersByTimeAsync(0);
+    f.emit("cloud-catalog-stream", { catalogEvents: true });
+    await vi.advanceTimersByTimeAsync(0);
+    refresh.mockClear();
+    const hint = (workspaceId: string, change = "lifecycle") => f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId, change });
+    return { f, watch, refresh, workspaces, hint };
+  }
+
+  it("a burst about one workspace reads it once, never the whole list", async () => {
+    const { refresh, workspaces, hint, watch } = await watching();
+    hint("a"); hint("a", "pull_request"); hint("a", "document");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(workspaces).toHaveBeenCalledExactlyOnceWith([{ organizationId: "org", workspaceId: "a" }]);
+    hint("new", "created");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(workspaces).toHaveBeenLastCalledWith([{ organizationId: "org", workspaceId: "new" }]);
+    expect(refresh).not.toHaveBeenCalled();
+    watch.stop();
+  });
+
+  it("reads the whole list for a deletion, a burst wider than the detail limit, or a detail read that fails", async () => {
+    const { refresh, workspaces, hint, watch } = await watching();
+    hint("a"); hint("gone", "deleted");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(refresh).toHaveBeenCalledTimes(1); expect(workspaces).not.toHaveBeenCalled();
+    for (let i = 0; i <= CATALOG_HINT_DETAIL_LIMIT; i++) hint(String(i), "document");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(refresh).toHaveBeenCalledTimes(2); expect(workspaces).not.toHaveBeenCalled();
+    workspaces.mockRejectedValueOnce(new Error("404"));
+    hint("hidden");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(workspaces).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledTimes(3);
+    watch.stop();
+  });
+
+  it("hints that arrive during a detail read give one trailing read of only those workspaces", async () => {
+    const { refresh, workspaces, hint, watch } = await watching();
+    let release!: () => void;
+    workspaces.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    hint("a");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    hint("b"); hint("b");
+    await vi.advanceTimersByTimeAsync(5 * CATALOG_HINT_COALESCE_MS);
+    expect(workspaces).toHaveBeenCalledTimes(1);
+    release(); await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(workspaces).toHaveBeenCalledTimes(2);
+    expect(workspaces).toHaveBeenLastCalledWith([{ organizationId: "org", workspaceId: "b" }]);
+    expect(refresh).not.toHaveBeenCalled();
+    watch.stop();
+  });
+
+  it("a stream ready (a possible gap) still reads the whole list and settles the pending hints with it", async () => {
+    const { f, refresh, workspaces, hint, watch } = await watching();
+    hint("a");
+    f.emit("cloud-catalog-stream", { catalogEvents: false });
+    f.emit("cloud-catalog-stream", { catalogEvents: true });
+    await vi.advanceTimersByTimeAsync(5 * CATALOG_HINT_COALESCE_MS);
+    expect(refresh).toHaveBeenCalledTimes(1); expect(workspaces).not.toHaveBeenCalled();
+    watch.stop();
   });
 });
