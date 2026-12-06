@@ -16,8 +16,31 @@ const failed = (errorCode: string, extra: Record<string, unknown> = {}) => cloud
 const card = (workspace: ReturnType<typeof cloudV2Document>) => renderToStaticMarkup(createElement(CloudWorkspaceDetailsCard,
   { workspace, statusLabel: "Failed", resources: null, changing: false, onChange: vi.fn() }));
 
+const IDLE_HINT = "Sleeps after 15 minutes without agent activity. Servers and terminals stop.";
+
 it("explains idle sleep in Cloud status", () => {
-  expect(card(failed(""))).toContain("Sleeps after 15 minutes without agent activity. Servers and terminals stop.");
+  expect(card({ ...failed(""), status: "stopped", error: null })).toContain(IDLE_HINT);
+});
+
+// w-33: a wake whose checkout failed showed the idle hint under "Needs attention" and nothing about why.
+describe("a failed cloud workspace's status line", () => {
+  it("says why it failed and that Start tries again, when the server marks it recoverable", () => {
+    const html = card(failed("cloud_source_checkout_failed", { recoverable: true }));
+    expect(html).toContain("The checkout couldn&#x27;t be prepared and your files were kept. Start it to try again.");
+    expect(html).not.toContain(IDLE_HINT);
+    expect(html).toContain("Start workspace");
+  });
+
+  it("keeps the create wording and offers no Start when it is not recoverable", () => {
+    const html = card(failed("cloud_source_checkout_failed"));
+    expect(html).toContain("Check repository access and the base branch before creating a new workspace.");
+    expect(html).not.toContain(IDLE_HINT);
+    expect(html).not.toContain("Start workspace");
+  });
+
+  it("shows no idle hint for a failure without a reason", () => {
+    expect(card(failed(""))).not.toContain(IDLE_HINT);
+  });
 });
 
 it("warns when the Cloud disk reaches 90 percent used", () => {
