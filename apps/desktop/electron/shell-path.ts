@@ -34,6 +34,7 @@ export async function hydrateShellPath(options: {
   loadShellPath?: () => void | Promise<void>;
 }): Promise<void> {
   const env = options.env ?? process.env;
+  const started = performance.now();
   try {
     if (options.loadShellPath) await options.loadShellPath();
     else {
@@ -65,6 +66,6 @@ export async function hydrateShellPath(options: {
     if (options.development) restoreDevNodePath(env);
   }
   console.log(
-    `[Zeros] shell PATH hydrated (${(env.PATH ?? "").split(path.delimiter).length} entries)`,
+    `[Zeros] shell PATH hydrated (${(env.PATH ?? "").split(path.delimiter).length} entries) in ${Math.round(performance.now() - started)}ms`,
   );
 }

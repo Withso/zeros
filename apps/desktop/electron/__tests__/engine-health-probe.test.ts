@@ -2,6 +2,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import { EventEmitter, once } from "node:events";
 import { afterEach, expect, it } from "vitest";
 import {
+  confirmSpawnResponses,
   engineResponsive,
   ownedEngineResponsive,
 } from "../engine-health-probe";
@@ -132,4 +133,54 @@ it("does not mistake an answering sibling for an exited owned child", async () =
   });
   expect(await ownedEngineResponsive(child, port, "current")).toBe(false);
   expect(await ownedEngineResponsive(null, port, "current")).toBe(false);
+});
+
+function confirmation(results: boolean[], current = () => true, probeMs = 5) {
+  const sleeps: number[] = [];
+  let clock = 0;
+  let probes = 0;
+  const outcome = confirmSpawnResponses({
+    probe: async () => { clock += probeMs; return results[probes++] ?? false; },
+    current,
+    sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+    now: () => clock,
+  });
+  return { outcome, sleeps, probes: () => probes, elapsed: () => clock };
+}
+
+it("confirms a new engine after three consecutive answers within a quarter second", async () => {
+  const run = confirmation([true, true, true]);
+  await expect(run.outcome).resolves.toBe("confirmed");
+  expect(run.probes()).toBe(3);
+  expect(run.sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(250);
+});
+
+it("restarts the consecutive count after a missed answer", async () => {
+  const run = confirmation([true, true, false, true, true, true]);
+  await expect(run.outcome).resolves.toBe("confirmed");
+  expect(run.probes()).toBe(6);
+});
+
+it("keeps at least two seconds of retries before declaring an engine unreachable", async () => {
+  const run = confirmation([]);
+  await expect(run.outcome).resolves.toBe("unreachable");
+  expect(run.elapsed()).toBeGreaterThanOrEqual(2_000);
+});
+
+it("stops confirming a spawn that was superseded", async () => {
+  let current = true;
+  const run = confirmation([true, true, true], () => {
+    const value = current;
+    current = false;
+    return value;
+  });
+  await expect(run.outcome).resolves.toBe("superseded");
+  expect(run.probes()).toBe(1);
+});
+
+it("bounds confirmation when every probe waits for its full timeout", async () => {
+  const run = confirmation([], () => true, 1_500);
+  await expect(run.outcome).resolves.toBe("unreachable");
+  expect(run.probes()).toBe(5);
+  expect(run.elapsed()).toBeLessThanOrEqual(9_500);
 });

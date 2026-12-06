@@ -22,7 +22,7 @@
 
 import { useCallback, useEffect } from "react";
 
-import { ghPrSync, type Workspace } from "../../platform/git";
+import { ghPrSync, onGithubCredentialStoreChanged, type Workspace } from "../../platform/git";
 import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useGitRefreshKey } from "../use-git-refresh-key";
@@ -40,7 +40,7 @@ import type { CloudPrLookupReason } from "../../../../shared/cloud-request-censu
  *  effect with an unchanged refresh generation — pure navigation, so a recent
  *  identical probe already answered it. Local refresh-key changes probe
  *  immediately; cloud ref hints bypass healthy reuse but preserve error backoff. */
-type Probe = { refreshKey: number; at: number; failures?: number; retryAt?: number; refsVersion?: number; turnVersion?: number; key?: string; retired?: boolean };
+type Probe = { refreshKey: number; at: number; failures?: number; retryAt?: number; awaitingCredential?: boolean; refsVersion?: number; turnVersion?: number; key?: string; retired?: boolean };
 const lastProbe = new Map<string, Probe>();
 const PROBE_FRESH_MS = 60_000;
 /** Idle is quiet: a PR opened only on github.com is found within 5 min in a cloud workspace (its pushes and Zeros' own
@@ -48,6 +48,19 @@ const PROBE_FRESH_MS = 60_000;
 const CLOUD_PR_DISCOVERY_POLL_MS = 300_000;
 export const prDiscoveryPollMs = (local: boolean): number => local ? PROBE_FRESH_MS : CLOUD_PR_DISCOVERY_POLL_MS;
 const RESUME_PROBE_FRESH_MS = 2_000;
+/** Local file and Git events do not change the GitHub credential, so a sign-in
+ * failure waits for a credential change, a manual retry or this interval. */
+const LOCAL_SIGN_IN_RETRY_MS = 300_000;
+let credentialWatch: Promise<unknown> | null = null;
+function retryWhenCredentialChanges(): void {
+  credentialWatch ??= onGithubCredentialStoreChanged(() => {
+    for (const probe of lastProbe.values()) {
+      if (!probe.awaitingCredential) continue;
+      probe.awaitingCredential = false;
+      probe.retryAt = undefined;
+    }
+  }).catch(() => { credentialWatch = null; });
+}
 const MAX_PR_PROBE_WORKSPACES = 128;
 type ProbeReason = "refresh" | "resume" | "poll" | "manual";
 type ProbeConsumer = (reason: ProbeReason) => Promise<unknown> | undefined;
@@ -214,7 +227,7 @@ export function useWorkspacePrSync(workspace: Workspace | null): void {
       const now = Date.now();
       // Ordinary file events arrive for every agent write; reserve immediate
       // discovery for refs and turn completion, and preserve error backoff.
-      if (reason !== "manual" && !contextChanged && !local && previous && (now < (previous.retryAt ?? 0) || !activity && now - previous.at < 30_000)) return;
+      if (reason !== "manual" && !contextChanged && previous && (now < (previous.retryAt ?? 0) || !local && !activity && now - previous.at < 30_000)) return;
       if (reason !== "manual" && !contextChanged && !activity && !shouldProbeWorkspacePr(previous, refreshKey, now, reason)) {
         return;
       }
@@ -250,6 +263,10 @@ export function useWorkspacePrSync(workspace: Workspace | null): void {
           if (!local) {
             probe.failures = Math.min(4, (probe.failures ?? 0) + 1);
             probe.retryAt = Date.now() + Math.min(300_000, 60_000 * 2 ** (probe.failures - 1));
+          } else if ((error as { code?: unknown } | null)?.code === "NOT_AUTHENTICATED") {
+            probe.awaitingCredential = true;
+            probe.retryAt = Date.now() + LOCAL_SIGN_IN_RETRY_MS;
+            retryWhenCredentialChanges();
           }
         })
         .finally(() => {

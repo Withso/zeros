@@ -44,6 +44,8 @@ vi.mock("../design/workspace-lock", async original => ({ ...await original<objec
   legacyDesignAclCleanupDue: maintenance.cleanupDue }));
 
 import { ZerosEngine } from "../zeros-engine";
+import { McpGateway } from "../agents/gateway/server";
+import * as registry from "../agents/mcp-registry";
 import { RoutingExecutionBoundary } from "../agents/containment/routing-boundary";
 import * as mutations from "../git/mutation-lock";
 
@@ -56,7 +58,7 @@ function fixture() {
     setupHostControlChannel: vi.fn(), setupParentDeathWatchdog: vi.fn(),
     local, transports: [local], setup: { reconcileStaleRuns: vi.fn() },
     activityHeartbeat: { start: vi.fn(), stop: vi.fn() },
-    startGateway: vi.fn(), writePortFile: vi.fn(),
+    startGateway: vi.fn(), writePortFile: vi.fn(), gatewayReloadChain: Promise.resolve(),
     scopedMcpGateways: { stop: vi.fn() }, mcpCallback: { stop: vi.fn() },
     mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
     launchedMcp: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
@@ -364,6 +366,49 @@ describe("engine startup readiness", () => {
     await expect(engine.start()).rejects.toThrow("unretired process");
     expect(engine.local.start).not.toHaveBeenCalled();
     expect(engine.running).toBe(false);
+  });
+
+  it("publishes readiness while an MCP gateway backend is still connecting", async () => {
+    const engine = fixture();
+    let release = () => {};
+    engine.startGateway = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
+    try {
+      await engine.start();
+      await vi.waitFor(() => expect(engine.startGateway).toHaveBeenCalledOnce());
+      expect(engine.writePortFile).toHaveBeenCalledWith(39393);
+      expect(engine.running).toBe(true);
+    } finally {
+      release();
+      await engine.stop();
+    }
+  });
+
+  it("retires a gateway whose backends finish connecting after shutdown", async () => {
+    const backend = { name: "remote", url: "https://mcp.example.test", auth: "oauth" as const, source: "user" as const };
+    const resolve = vi.spyOn(registry, "resolveMcpServers").mockReturnValue({ servers: [], sources: [], gatewayBackends: [backend], unavailable: [], warnings: [] });
+    let connected = () => {};
+    const start = vi.spyOn(McpGateway.prototype, "start").mockImplementation(() => new Promise<void>((done) => { connected = done; }));
+    const stop = vi.spyOn(McpGateway.prototype, "stop").mockResolvedValue(undefined);
+    const engine = Object.assign(fixture(), {
+      startGateway: ZerosEngine.prototype["startGateway" as keyof ZerosEngine],
+      ensureMcpCallback: vi.fn(() => ({})), ensureMcpVault: vi.fn(() => ({})), mcpClientOrigin: vi.fn(() => undefined),
+      agents: { revokeSessionTools: vi.fn(), dispose: vi.fn(), setGatewayServer: vi.fn() },
+    });
+    try {
+      await engine.start();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await engine.stop();
+      connected();
+      await engine.gatewayReloadChain;
+      expect(stop).toHaveBeenCalled();
+      expect(engine.mcpGateway).toBeNull();
+      expect(engine.agents.setGatewayServer).not.toHaveBeenCalled();
+    } finally {
+      connected();
+      resolve.mockRestore();
+      start.mockRestore();
+      stop.mockRestore();
+    }
   });
 
   it.each(["Personal", "organization"])("starts and stops %s Local", async () => {

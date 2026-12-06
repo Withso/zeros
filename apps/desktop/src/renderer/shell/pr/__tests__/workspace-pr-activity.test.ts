@@ -3,14 +3,15 @@ import type { Workspace } from "../../../platform/git";
 
 const fixture = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
-  refreshKey: 1, probe: vi.fn(), changed: vi.fn(),
+  refreshKey: 1, probe: vi.fn(), changed: vi.fn(), credentialChanged: () => {},
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (callback: unknown) => callback,
   useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
   useEffect: (effect: () => void | (() => void)) => { fixture.effects.push(effect); },
 }));
-vi.mock("../../../platform/git", () => ({ ghPrSync: fixture.probe }));
+vi.mock("../../../platform/git", () => ({ ghPrSync: fixture.probe,
+  onGithubCredentialStoreChanged: (handler: () => void) => { fixture.credentialChanged = handler; return Promise.resolve(() => {}); } }));
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: fixture.changed }));
 vi.mock("../../use-git-refresh-key", () => ({ useGitRefreshKey: () => fixture.refreshKey }));
 
@@ -205,6 +206,23 @@ describe("Local workspace PR discovery activity", () => {
     expect(snapshot("local-a")).toMatchObject({ pending: false, checked: false, error });
     expect(snapshot("local-b").error).toBeNull();
     unmount(); fixture.refreshKey++; Fixture(); await vi.advanceTimersByTimeAsync(0);
+    expect(snapshot("local-a")).toEqual({ pending: false, checked: true, error: null });
+  });
+
+  it("holds Local discovery after a GitHub sign-in failure until a credential changes or the person retries", async () => {
+    const { retryWorkspacePrDiscovery } = await import("../use-workspace-pr-sync");
+    fixture.probe.mockRejectedValue(Object.assign(new Error("Sign in to GitHub"), { code: "NOT_AUTHENTICATED" }));
+    for (let index = 0; index < 30; index++) {
+      fixture.refreshKey++; Fixture();
+      await vi.advanceTimersByTimeAsync(1_000); unmount();
+    }
+    expect(fixture.probe).toHaveBeenCalledOnce();
+    Fixture(); await retryWorkspacePrDiscovery("local-a"); unmount();
+    expect(fixture.probe).toHaveBeenCalledTimes(2);
+    fixture.probe.mockResolvedValue(null);
+    fixture.credentialChanged();
+    fixture.refreshKey++; Fixture(); await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.probe).toHaveBeenCalledTimes(3);
     expect(snapshot("local-a")).toEqual({ pending: false, checked: true, error: null });
   });
 
