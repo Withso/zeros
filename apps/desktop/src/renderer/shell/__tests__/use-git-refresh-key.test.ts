@@ -26,6 +26,7 @@ import {
   finishedStreamingChatIds,
   refreshGitAfterAgentTurns,
   getGitRefreshKeyForTests,
+  refreshCloudWorkspaceGitRefs,
   resetGitRefreshKeysForTests,
   subscribeGitRefreshForTests,
   triggerGitRefresh,
@@ -129,6 +130,22 @@ describe("git refresh scope generations", () => {
     triggerGitRefreshForWorkspaceIdsForTests([a], { gitRefsChanged: true });
     expect(workspacePrRefVersion(a)).toBeGreaterThan(beforeA);
     expect(workspacePrRefVersion(b)).toBe(beforeB);
+  });
+  // #1742: the same refresh a relay peer's gitRefsChanged gives, for a cloud workspace with no peer.
+  it("refreshes one cloud workspace's PR refs and Git generation from its pull_request hint", () => {
+    const root = "cloud://11111111-1111-4111-8111-111111111111/44444444-4444-4444-8444-444444444444";
+    const other = "cloud://11111111-1111-4111-8111-111111111111/55555555-5555-4555-8555-555555555555";
+    const beforeRefs = workspacePrRefVersion(root), beforeOther = workspacePrRefVersion(other);
+    const observed = vi.fn(), unrelated = vi.fn();
+    // A cloud workspace's id and path are both its key (cloud-workspace-catalog), as its Git consumers subscribe.
+    const off = subscribeGitRefreshForTests(root, observed, root), offOther = subscribeGitRefreshForTests(other, unrelated, other);
+    try {
+      refreshCloudWorkspaceGitRefs(root);
+      expect(workspacePrRefVersion(root)).toBeGreaterThan(beforeRefs);
+      expect(observed).toHaveBeenCalledOnce();
+      expect(workspacePrRefVersion(other)).toBe(beforeOther);
+      expect(unrelated).not.toHaveBeenCalled();
+    } finally { off(); offOther(); }
   });
   it("advances only the changed cwd and normalizes trailing separators", () => {
     const beforeA = getGitRefreshKeyForTests("/repo/a");

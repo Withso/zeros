@@ -33,6 +33,7 @@ import { useSessionsStore } from "../features/agent/sessions-store";
 import { warmCloudWorkspaceDestination } from "./cloud-workspace-warmup";
 import { attachSelectedCloudWorkspace } from "./selected-cloud-workspace-attach";
 import { clearWorkbenchConnectionFailure, recordWorkbenchConnectionFailure } from "./workbench-availability";
+import { refreshCloudGitRefsFromHint } from "./cloud-git-refs-hint";
 import {
   CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents,
 } from "./cloud-catalog-events";
@@ -77,7 +78,8 @@ function ActiveCloudWorkspaceLifecycle() {
       if (!canRefresh()) return requestRepair();
       await Promise.all(targets.map(target => refreshCloudWorkspace(target, "catalog_hint")));
     };
-    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, workspaces: readHinted, modeChanged: () => schedule() },
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, workspaces: readHinted,
+      gitRefs: target => refreshCloudGitRefsFromHint(cloudWorkspaceKey(target)), modeChanged: () => schedule() },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
     // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
     const stopAccountStream = startAccountStream({ listen: nativeListen,
