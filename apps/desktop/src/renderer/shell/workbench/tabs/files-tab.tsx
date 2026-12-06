@@ -37,11 +37,10 @@ import { fileStatusesForFolder } from "./file-status";
 import { isLocalMainWorkspace } from "@/renderer/state/local-main-workspace";
 import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
 import { repositoryForPath } from "@/renderer/state/workspace-repositories";
-import { useWorkspaceDispatch } from "@/renderer/state/store";
+import { selectActiveFolder, useWorkspaceDispatch, useWorkspaceStore } from "@/renderer/state/store";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { EmptyState } from "@/renderer/shared/ui/layout/empty-state";
-import { useChatCwd } from "../../use-chat-cwd";
 import { useGitRefreshKey } from "../../use-git-refresh-key";
 import { useOpenFileInWorkbench } from "../use-open-file";
 import { createFilesTab, type WorkbenchTab } from "../tab-model";
@@ -69,6 +68,10 @@ import { treeSelectionMirrorTarget } from "./tree-paths";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { WorkbenchTabToolbar } from "../tab-status";
 
+// The workspace whose workbench scope holds this tab. The active chat's row can lag its id (an unloaded cloud chat)
+// while a previous new-agent folder lingers; reading that folder showed another workspace's tree and file.
+const useTabOwnerFolder = () => useWorkspaceStore(selectActiveFolder) ?? undefined;
+
 interface TabBodyProps {
   tab: WorkbenchTab;
   active: boolean;
@@ -84,7 +87,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   active,
   scope,
 }: TabBodyProps) {
-  const cwd = useChatCwd();
+  const cwd = useTabOwnerFolder();
   // The git target for the Diff view: a real worktree diffs by its id; the
   // read-only Local-main trunk diffs by its repoRoot (matches useSourceTarget).
   const { workspace, project } = useActiveWorkspace();
@@ -483,7 +486,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
 });
 
 function SkillFileTab({ tab, active, scope }: TabBodyProps) {
-  const cwd = useChatCwd();
+  const cwd = useTabOwnerFolder();
   const dispatch = useWorkspaceDispatch();
   return <FileViewer tabId={tab.id} active={active} cwd={cwd}
     path={tab.skillSource!.path} workspaceId={null} refreshKey={0} readOnly
