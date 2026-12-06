@@ -104,3 +104,14 @@ reproduce each candidate against the base.
 List findings most severe first. Each one gets a one-line claim, the evidence
 and a concrete failure scenario. Then list what was verified as correct, so the
 integrator knows the review's scope.
+
+## Public output
+
+Findings posted to a PR, issue or commit are public and permanent, and GitHub
+keeps edit history. Before posting, check the text against RULES.md §9:
+- Report security findings privately to the owner or in a draft advisory. On
+  the PR, say at most that a security finding was reported privately.
+- Quote only the lines a finding needs. For a credential in a diff, give the
+  line and say to rotate it; never repeat the value.
+- No exploit steps, payloads, personal or organization data, agent session
+  links, attribution footers, or products and brands Zeros does not use.

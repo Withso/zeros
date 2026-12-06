@@ -8,6 +8,12 @@ where it is encoded.
 - One source-first router; opt-in delegation and host-default models.
 - Verification receipts can carry source anchors alongside executed checks.
 - Archived the corpus receipt integrity fragment in Git history; the corpus tests and eval skill retain its checks.
+- **PR rules replace the merge wrapper.** Titles had no type, descriptions
+  grew long, and agent trailers, footers and session links reached `main`
+  through the squash message. RULES.md §9 now sets the title, sections and
+  safe public text; the `pr rules` CI check (`scripts/ci/pr-rules.mjs`)
+  enforces them, and agents merge with `gh pr merge --squash`. Encoded in
+  `zstack`, `integrate-pr.md` and `zstack-review`.
 
 ## 0.3.5
 

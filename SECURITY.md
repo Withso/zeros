@@ -35,7 +35,9 @@ and produces a CVE and a published advisory at the end if one is warranted.
 
 Please do **not** open a public issue, post to social media, or use the in-app
 feedback form for a vulnerability — the feedback form is a low-sensitivity
-support pipe and is not an appropriate place for exploit detail.
+support pipe and is not an appropriate place for exploit detail. Fixes land in
+public pull requests with neutral titles and descriptions; the detail stays in
+the private advisory.
 
 A useful report includes:
 

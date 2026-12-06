@@ -119,8 +119,10 @@ snapshots/diff/
 
 # Claude Code runtime artifacts (locks, scheduled-task state). The exceptions
 # are the generated, team-shared skills (scripts/design-system/build-design-docs.mjs
-# writes zeros-ui and zeros-workspaces from agents/skills/).
+# writes zeros-ui and zeros-workspaces from agents/skills/) and settings.json,
+# which only turns off commit and PR attribution (RULES.md §9).
 .claude/*
+!.claude/settings.json
 !.claude/skills/
 .claude/skills/*
 !.claude/skills/zeros-ui/

@@ -187,7 +187,7 @@ revision in the same checkout and compare failing test names.
   (`@cursor/sdk`) loads project rules and skills, but resolves no `@rule` or
   `/skill` mention in message text.
 - `gh pr ready` starts a new CI run and cancels the draft's run. Until the new
-  run finishes, `pnpm agent:merge` refuses because of the cancelled checks.
+  run finishes, the cancelled required checks block the merge.
   Mark a PR ready
   before its final push, not after its CI is already green.
 - Long local batches die with the agent session unless detached. Run them with

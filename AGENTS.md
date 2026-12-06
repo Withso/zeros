@@ -151,16 +151,18 @@ to the renderer. For `zeros local`, start with its shipped skill and CLI help.
   one it points to the MCP. Never print, log, commit or echo a credential
   value, including in command arguments and test output.
 - Commits and pull requests use the workspace's own Git and GitHub identity,
-  so authorship stays with whoever is working; the `Co-Authored-By` trailer
-  records the agent. Never author a commit as `zeros-agent[bot]`.
-- Agents arm merges only through `pnpm agent:merge <pr-number>`, using the
-  workspace's own `gh` identity. Preview with `--dry-run`. Never bypass the
-  wrapper with `gh pr merge` or `pnpm agent:gh pr merge`. Agents may merge PRs
-  that change CI-definition paths through the same wrapper; the required-check
-  list stays in GitHub rules and the wrapper still refuses failed or cancelled
-  required checks. `main` has no merge queue: every PR runs full CI and
-  several PRs may be armed at once, so `main` can occasionally go red; the
-  "main is red at <sha>" issue tracks it until a fix lands.
+  so authorship stays with whoever is working. Never author a commit as
+  `zeros-agent[bot]`. Titles, descriptions, commit messages and comments
+  follow [RULES.md §9](RULES.md#9-pull-requests): no `Co-Authored-By`
+  trailer, attribution footer or agent session link.
+- Any agent may merge a PR that follows RULES.md §9 with
+  `gh pr merge <n> --squash` (add `--auto` to wait for checks), using the
+  workspace's own `gh` login, never the bot. GitHub is the only gate: merge
+  access is limited to maintainers, `main` accepts squash merges built from
+  the PR title and description, and required checks must pass. `main` has no
+  merge queue: every PR runs full CI and several PRs may be armed at once, so
+  `main` can occasionally go red; the "main is red at <sha>" issue tracks it
+  until a fix lands.
 - Use the bot only for automation that is not a person's work: cutting a release
   branch
   (`pnpm agent:git push origin <sha>:refs/heads/release/X.Y.Z`), and
@@ -199,4 +201,4 @@ Never claim a platform-only check passed when it was not run on that platform.
 
 Run `pnpm ci:plan` to preview the path-selected lanes, and add any extra `ci:*`
 labels before the final push. Labels only add checks; they cannot remove path
-floors. Labels and fallback rules live in `scripts/ci/scope-rules.json`. CI-definition PRs merge through `pnpm agent:merge` like any other PR.
+floors. Labels and fallback rules live in `scripts/ci/scope-rules.json`.
