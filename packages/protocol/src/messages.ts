@@ -270,7 +270,9 @@ export interface GithubTokenChangedMessage extends BaseMessage {
 export interface GithubCredentialChangedMessage extends BaseMessage {
   type: "GITHUB_CREDENTIAL_CHANGED";
   method: "gh-cli" | "github-app" | "pat";
-  reason: "credential-invalid";
+  /** `credential-rejected`: GitHub rejected the credential again on the retry after a refresh. Older hosts treat it
+   * as `credential-invalid`. */
+  reason: "credential-invalid" | "credential-rejected";
 }
 
 /** Engine → browser: a caught, non-fatal engine error relayed for PostHog (the

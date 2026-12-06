@@ -37,6 +37,7 @@ import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import { McpControlClient, MCP_CONTROL_MAX_BYTES, persistMcpVaultControl } from "./mcp-control-client";
 import { githubCredentialForEngine } from "./github-engine-credential";
+import { withoutRejectedGithubApp } from "./github-app-rejection";
 import {
   EngineAppliedSync,
   ProviderCredentialSync,
@@ -1685,7 +1686,7 @@ export async function pushGithubCredentialToEngine(): Promise<void> {
   let selectedMethod = "gh-cli";
   try {
     selectedMethod = await githubCredentialStore.getSelectedMethod();
-    credential = await githubCredentialStore.getSelectedCredential();
+    credential = withoutRejectedGithubApp(await githubCredentialStore.getSelectedCredential());
   } catch {
     credential = null;
   }

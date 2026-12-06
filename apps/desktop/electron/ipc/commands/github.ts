@@ -37,6 +37,11 @@ import {
   getSessionUserForMain,
 } from "./auth-session";
 import { pushGithubCredentialToEngine } from "../../sidecar";
+import {
+  clearGithubAppRejection,
+  isGithubAppRejected,
+  markGithubAppRejected,
+} from "../../github-app-rejection";
 import type { CommandHandler } from "../router";
 
 const patUndoStore = new GithubPatUndoStore();
@@ -162,7 +167,9 @@ async function storedMethodSummary(
     if (
       credential.method !== "github-app" ||
       !isGitError(error) ||
-      error.code !== "NOT_AUTHENTICATED"
+      error.code !== "NOT_AUTHENTICATED" ||
+      // Already refreshed once and rejected again: report it, do not refresh again.
+      isGithubAppRejected(credential)
     ) {
       return errorSummary(method, error, credential.login);
     }
@@ -174,6 +181,9 @@ async function storedMethodSummary(
     } catch (refreshError) {
       return errorSummary(method, refreshError, credential.login);
     }
+  }
+  if (credential.method === "github-app" && clearGithubAppRejection(credential.accessToken)) {
+    await pushGithubCredentialToEngine();
   }
   {
     const { login } = verified;
@@ -356,6 +366,7 @@ export const ghMethodSelect: CommandHandler = async (args) => {
   await githubCredentialStore.setSelectedMethod(method);
   methodSelectionRevision += 1;
   if (method === "pat") rejectedPatToken = null;
+  if (credential.method === "github-app") clearGithubAppRejection(credential.accessToken);
   await pushGithubCredentialToEngine();
   return getGithubAuthSnapshot(false, args.userId);
 };
@@ -618,6 +629,19 @@ export const ghPatRestore: CommandHandler = async (args) => {
 export const ghCredentialClear: CommandHandler = async (args) => {
   const method = requireMethod(args, "gh_credential_clear");
   if (method === "github-app") {
+    const current = await githubCredentialStore.get("github-app");
+    if (args.reason === "credential-rejected" && current?.method === "github-app") {
+      // The engine's retry after this handler's refresh was rejected too. Keep the
+      // connection, as for a PAT, and stop refreshing it on each background read.
+      markGithubAppRejected(current.accessToken);
+      return null;
+    }
+    if (isGithubAppRejected(current)) {
+      // Something re-seeded the engine with it. The push withholds it, which also
+      // ends the engine's wait for a replacement.
+      await pushGithubCredentialToEngine();
+      return null;
+    }
     try {
       const refreshed = await refreshGithubAppCredential({ force: true });
       if (refreshed) await pushGithubCredentialToEngine();

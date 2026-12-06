@@ -17,7 +17,7 @@ import { forgetGithubLogin, type TokenStore } from "./github";
 
 export interface GithubCredentialChange {
   method: GithubAuthMethod;
-  reason: "credential-invalid";
+  reason: "credential-invalid" | "credential-rejected";
 }
 
 let credential: GithubCredential | null = null;
@@ -185,7 +185,7 @@ export const engineGithubTokenStore: TokenStore = {
       clearTimeout(pending.timer);
       pending.resolve(null);
     }
-    onChange?.({ method, reason: "credential-invalid" });
+    onChange?.({ method, reason: "credential-rejected" });
     return true;
   },
   async set(token: string) {
