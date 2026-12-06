@@ -53,15 +53,18 @@ suite("direct terminal grants (direct-terminals-v1) through the production compo
     expect((await terminalGrant(fixture, mac.headers)).status).toBe(409);
   });
 
-  it("refuses another person, device or organization, a Mac that is not connected, and a stopped workspace", async () => {
+  it("refuses another person, device or organization, and a stopped workspace", async () => {
     const fixture = await setup();
     expect((await fixture.hello("sync-v1,direct-terminals-v1")).status).toBe(200);
     const mac = await connected(fixture), theirs = await fixture.register(randomUUID(), fixture.other);
     expect((await terminalGrant(fixture, theirs.headers)).status).toBe(404);
     expect((await terminalGrant(fixture, { ...mac.headers, "x-zeros-device-id": theirs.device.deviceId })).status).toBe(404);
     expect((await terminalGrant(fixture, { ...mac.headers, "x-zeros-device-registration": randomUUID() })).status).toBe(409);
+    // A connected-Mac row is created by the same session and device registration this grant already checks, so it
+    // adds no factor for a terminal: the creator's signed-in registered device is enough. Sync still requires it.
     const idle = await fixture.register();
-    const notConnected = await terminalGrant(fixture, idle.headers);
+    expect((await terminalGrant(fixture, idle.headers)).status).toBe(200);
+    const notConnected = await fixture.grant(idle.headers);
     expect(notConnected.status).toBe(403);
     expect((await notConnected.json()).error.code).toBe("mac_not_connected");
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped' WHERE id=$1", [fixture.workspaceId]);

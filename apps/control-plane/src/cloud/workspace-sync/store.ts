@@ -66,7 +66,9 @@ export class CloudWorkspaceSync {
       if (!row) throw notFound();
       if (!row.session_current) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
       if (!row.device_current) throw new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
-      if (!row.connected) throw new HttpError(403, "mac_not_connected", kind === "sync" ? "Connect this Mac to the workspace before syncing" : "Connect this Mac to the workspace first");
+      // A connected-Mac row is written by this same session and device registration (devices.ts connectRow), so for a
+      // terminal it adds no factor beyond the checks above. Sync writes to this Mac and keeps requiring the link.
+      if (!row.connected && kind === "sync") throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
       if (kind === "terminal" && (row.folder || row.execution_mode === "active")) throw terminalsUnavailable();
       // Sync covers one checkout; a workspace of several repositories would sync only its first.
       if (row.folder) throw new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
@@ -81,7 +83,7 @@ export class CloudWorkspaceSync {
   }
 
   /** A terminal grant (direct-terminals-v1), creator-only workspaces only: the creator's live access and membership, the
-   * current session and device registration, a connected Mac, and a running boot that advertises the feature. */
+   * current session and device registration, and a running boot that advertises the feature. */
   async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: DirectGrantKind = "sync"): Promise<SyncGrantReply> {
     workspaceId = workspaceId.toLowerCase();
     if (kind === "terminal") {
