@@ -28,6 +28,11 @@
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
+/** The source editor's text metrics, shared with the Files cold-read skeleton so its rows sit on the editor's lines. */
+export const EDITOR_FONT_SIZE_PX = 12;
+export const EDITOR_LINE_HEIGHT = 1.6;
+export const EDITOR_CONTENT_PAD_TOP_PX = 12;
+
 /** The Diff view's line-number rule (Pierre's own) on the editor's surface, so
  *  switching Diff view on or off leaves the gutter the same color. */
 export function editorLineNumberColor(baseFg: string | null): string {
@@ -41,15 +46,15 @@ const chrome = (dark: boolean, baseFg: string | null): Extension =>
         backgroundColor: "var(--bg1)",
         color: baseFg ?? "var(--fg1)",
         height: "100%",
-        fontSize: "12px",
+        fontSize: `${EDITOR_FONT_SIZE_PX}px`,
       },
       ".cm-scroller": {
         fontFamily: "var(--font-mono)",
-        lineHeight: "1.6",
+        lineHeight: String(EDITOR_LINE_HEIGHT),
         overflow: "auto",
       },
       // Read-only editors use contenteditable=false but remain copyable.
-      ".cm-content": { padding: "12px 0", caretColor: "var(--fg1)", userSelect: "text" },
+      ".cm-content": { padding: `${EDITOR_CONTENT_PAD_TOP_PX}px 0`, caretColor: "var(--fg1)", userSelect: "text" },
       // Code starts 4px past the gutter, as in the Files Diff view, so toggling it moves no text.
       ".cm-line": { padding: "0 6px 0 4px" },
       "&.cm-focused": { outline: "none" },
