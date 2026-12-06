@@ -1,4 +1,4 @@
-import type { IpcMainInvokeEvent, WebContents } from "electron";
+import { net, type IpcMainInvokeEvent, type WebContents } from "electron";
 import WebSocket from "ws";
 import { z } from "zod";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
@@ -32,6 +32,7 @@ export function installDirectTerminals(local: { control: DeviceControl; device()
     reconnected: workspaceId => emitEvent(CLOUD_TERMINAL_RECONNECTED_EVENT, { workspaceId }),
     census: outcome => mainCloudRequestCensus.terminal(outcome),
     log: line => console.info(`[cloud-terminal] ${line}`),
+    online: () => net.isOnline(),
   });
   // Another account or session closes every socket; a token refresh for the same session does not.
   const identity = () => { const user = getSessionUserForMain(); return user ? `${user.accountId}\u0000${user.sessionId}` : null; };
