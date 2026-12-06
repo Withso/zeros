@@ -103,11 +103,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../shared/ui/primitives/select";
-import { useAppearance } from "../../shared/theme/provider";
-import { CHAT_WIDTH_OPTIONS, type ChatWidth, type ThemeMode } from "../../shared/theme/prefs";
-import { codeThemesForVariant } from "../../shared/theme/code-themes";
-import { useThemeVariant } from "../../shared/theme/use-theme-variant";
-import { CodeThemePreview } from "./code-theme-preview";
+import { AppearancePanel } from "./appearance-panel";
 import { useOrganizationProjects } from "../../state/use-organization-projects";
 import { ProvidersPanel } from "./providers-panel";
 import { BrowserUsePanel } from "./browser-use-panel";
@@ -1957,93 +1953,6 @@ function InternalPanel() {
           ))}
         </SettingsGroup>
       ) : null}
-    </div>
-  );
-}
-
-
-const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
-
-function AppearancePanel() {
-  const { prefs, setPrefs } = useAppearance();
-  // Match code themes to the active background; each variant remembers its own choice.
-  const variant = useThemeVariant();
-  const codeThemes = codeThemesForVariant(variant);
-
-  return (
-    <div className="flex flex-col gap-8">
-      <SettingsGroup>
-        <SettingsRow
-          label="Theme"
-          hint="System follows macOS."
-        >
-          <Select
-            value={prefs.mode}
-            onValueChange={(v) => setPrefs({ mode: v as ThemeMode })}
-          >
-            <SelectTrigger width="fixed">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {THEME_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <SettingsRow
-          label="Chat width"
-          hint="How wide conversations grow in a wide pane."
-        >
-          <Select
-            value={prefs.chatWidth}
-            onValueChange={(v) => setPrefs({ chatWidth: v as ChatWidth })}
-          >
-            <SelectTrigger width="fixed" aria-label="Chat width">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {CHAT_WIDTH_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-      </SettingsGroup>
-
-      <SettingsGroup title="Code">
-        <SettingsRow
-          label="Code theme"
-          hint="For code, diffs and the terminal."
-        >
-          <Select
-            value={prefs.codeTheme}
-            onValueChange={(v) => setPrefs({ codeTheme: v })}
-          >
-            <SelectTrigger width="fixed">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {codeThemes.map((opt) => (
-                <SelectItem key={opt.id} value={opt.id}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <div>
-          <CodeThemePreview />
-        </div>
-      </SettingsGroup>
     </div>
   );
 }
