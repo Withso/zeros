@@ -24,6 +24,7 @@ export { Label } from "./label";
 export { Checkbox, type CheckboxProps, type CheckedState } from "./checkbox";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
 export { RadioGroup, RadioGroupItem } from "./radio-group";
+export { ChoiceGroup, ChoiceTile, ChoiceSwatch, ChoiceChip } from "./choice-group";
 export { Separator } from "./separator";
 export { ButtonShortcut, Kbd } from "./kbd";
 export { Tile } from "./tile";

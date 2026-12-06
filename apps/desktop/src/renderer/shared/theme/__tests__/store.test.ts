@@ -13,6 +13,8 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const CACHED_DARK = "hsl(220 10% 8%)"; // check:ui ignore-line -- test data: a cached generated token value
+
 const KEY = "zeros.appearance.v2";
 
 function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
@@ -72,6 +74,14 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
      *  the media query but delivers no change event. */
     flipSystemWhileHidden(dark: boolean) {
       mql.matches = dark;
+    },
+    /** Another window wrote `key`. */
+    fireStorage(key: string) {
+      for (const listener of pageListeners) {
+        if (listener.type === "storage") {
+          (listener.fn as (e: { key: string; newValue: string | null }) => void)({ key, newValue: storage.get(key) ?? null });
+        }
+      }
     },
     /** The window shows or takes focus again. */
     fire(type: "visibilitychange" | "focus") {
@@ -392,5 +402,91 @@ describe("generated colour theme requests", () => {
     // check:ui ignore-next -- test input: a chosen accent equal to status red, not UI colour.
     const moved = await store.setColorTheme({ base: { hue: 250, intensity: 0 }, accent: "#e5484d", contrast: 0.5 });
     expect(moved.adjusted).toContain("accent");
+  });
+});
+
+describe("saved colour theme", () => {
+  const THEME_KEY = "zeros.appearance.theme.v1";
+  const ocean = { base: { hue: 220, intensity: 60 }, accent: "auto" as const, contrast: 0.5 };
+  const readSaved = (dom: ReturnType<typeof installDom>) => JSON.parse(dom.storage.get(THEME_KEY) ?? "null");
+
+  it("saves on this Mac, outside the synced prefs, with each variant's values", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme(ocean);
+    const { generateTheme } = await import("../theme-generator");
+    const dark = generateTheme(ocean, "dark").vars;
+    expect(readSaved(dom)).toEqual({ theme: ocean, vars: { dark } });
+    expect(Object.fromEntries(dom.style)).toEqual(dark);
+    expect(JSON.parse(dom.storage.get(KEY) ?? "{}")).not.toHaveProperty("theme");
+    store.setPrefs({ mode: "light" });
+    expect(readSaved(dom).vars).toEqual({ dark, light: generateTheme(ocean, "light").vars });
+  });
+
+  describe("before the generator loads", () => {
+    beforeEach(() => {
+      vi.doMock("../theme-generator", () => new Promise(() => {}));
+      return () => vi.doUnmock("../theme-generator");
+    });
+
+    it("paints the cached values at load", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK } } }));
+      const store = await freshStore();
+      expect(Object.fromEntries(dom.style)).toEqual({ "--nav-bg": CACHED_DARK });
+      expect(store.getColorThemeState().theme).toEqual(ocean);
+    });
+
+    it("drops a cache holding anything but plain colours", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      dom.storage.set(
+        THEME_KEY,
+        JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK, "--bg1": "url(x)" } } }),
+      );
+      await freshStore();
+      expect(dom.style.size).toBe(0);
+    });
+  });
+
+  it("keeps a session theme out of storage and goes back to the saved one", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme(ocean);
+    const saved = Object.fromEntries(dom.style);
+    await store.setColorTheme({ base: { hue: 30, intensity: 90 }, accent: "auto", contrast: 0.5 });
+    expect(readSaved(dom).theme).toEqual(ocean);
+    expect(store.getColorThemeState().saved).toBe(false);
+    expect(Object.fromEntries(dom.style)).not.toEqual(saved);
+    await store.setColorTheme(null);
+    expect(Object.fromEntries(dom.style)).toEqual(saved);
+    expect(store.getColorThemeState().saved).toBe(true);
+  });
+
+  it("resets to the shipped palette but remembers the custom look", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme(ocean, { custom: ocean });
+    await store.saveColorTheme(null);
+    expect(dom.style.size).toBe(0);
+    expect(store.getColorThemeState().custom).toEqual(ocean);
+    expect(readSaved(dom).custom).toEqual(ocean);
+  });
+
+  it("keeps the hue at Intensity 0 without painting anything", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme({ base: { hue: 30, intensity: 0 }, accent: "auto", contrast: 0.5 });
+    expect(dom.style.size).toBe(0);
+    expect(store.getColorThemeState().theme.base.hue).toBe(30);
+  });
+
+  it("follows a theme another window saved", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await import("../theme-generator");
+    dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: {} }));
+    dom.fireStorage(THEME_KEY);
+    await vi.waitFor(() => expect(store.getColorThemeState().theme).toEqual(ocean));
+    await vi.waitFor(() => expect(dom.style.size).toBeGreaterThan(0));
   });
 });

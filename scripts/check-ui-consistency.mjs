@@ -53,6 +53,9 @@ const ALLOWLIST = new Set([
   // it extends. The highlighter, its worker and xterm need concrete colours,
   // not custom properties.
   "apps/desktop/src/renderer/shared/theme/default-code-theme.ts",
+  // Appearance's accent choices: theme INPUT the generator turns into tokens
+  // (ThemeV1.accent is a #rrggbb by schema), not colours the UI paints.
+  "apps/desktop/src/renderer/shared/theme/theme-presets.ts",
   // Portable design-document boundary. This module emits an authored
   // `Zeros Design/tokens.css` seed whose palette cannot consume app-chrome
   // custom properties (the resulting files also render outside Zeros).

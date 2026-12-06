@@ -66,4 +66,11 @@ describe("native window background", () => {
     applyTheme(prefs, { systemPrefersDark: true, overrides: { "--bg1": bg1 } });
     expect(backgroundCalls().at(-1)).toEqual(["window_set_background", { color: TINTED_DARK, persist: false }]);
   });
+
+  it("saves a saved theme's background for the next launch", async () => {
+    const { applyTheme } = await freshDerive();
+    bg1 = TINTED_DARK;
+    applyTheme(prefs, { systemPrefersDark: true, overrides: { "--bg1": bg1 }, persistBackground: true });
+    expect(backgroundCalls().at(-1)).toEqual(["window_set_background", { color: TINTED_DARK }]);
+  });
 });

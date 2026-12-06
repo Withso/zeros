@@ -39,9 +39,9 @@ export async function runChatWidthSmoke({ page, check, harnessBase }) {
   const pick = async (label) => {
     await page.evaluate(() => window.appSidebarNavigate("settings"));
     await page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Appearance", exact: true }).click();
-    await page.getByRole("combobox", { name: "Chat width", exact: true }).click();
-    await page.getByRole("option", { name: label, exact: true }).click();
-    await expect(page.getByRole("combobox", { name: "Chat width", exact: true })).toHaveText(label);
+    const choice = page.getByRole("tablist", { name: "Chat width", exact: true }).getByRole("tab", { name: label, exact: true });
+    await choice.click();
+    await expect(choice).toHaveAttribute("aria-selected", "true");
     await page.keyboard.press("Meta+Digit1");
     await expect(page.locator(".zeros-agent-messages").filter({ visible: true })).toHaveCount(1);
   };

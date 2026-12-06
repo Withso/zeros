@@ -26,12 +26,22 @@ export interface ApplyThemeContext {
   /** Generated token values (`--name` → CSS colour) painted over the shipped
    *  palette for the current variant. */
   overrides?: Record<string, string>;
+  /** Whether the main process may save this paint's background for the next
+   *  launch's first frame. Defaults to only the shipped palette. */
+  persistBackground?: boolean;
 }
 
 /** Overrides are inline custom properties on <html>: they beat both the
  *  :root and [data-theme="light"] blocks, and the Design scenes already
  *  repaint on the element's style mutations. */
-let appliedOverrides: string[] = [];
+let appliedOverrides: string[] = prepaintedOverrides();
+function prepaintedOverrides(): string[] {
+  // index.html paints the saved theme's cached values before the bundle loads;
+  // listing them here lets the first applyTheme remove any it doesn't repeat.
+  if (typeof window === "undefined") return [];
+  const names = (window as { __ZEROS_PREPAINT_VARS__?: unknown }).__ZEROS_PREPAINT_VARS__;
+  return Array.isArray(names) ? names.filter((n): n is string => typeof n === "string") : [];
+}
 let appliedOverridesKey = "{}";
 function applyOverrides(root: HTMLElement, overrides: Record<string, string>): void {
   for (const name of appliedOverrides) {
@@ -79,9 +89,9 @@ export function applyTheme(
   lastThemeId = themeId;
 
   // The native background follows every paint so resize edges match. The main
-  // process also saves it for the next launch's first frame, but a generated
-  // theme is session-only, so only the shipped palette is saved.
-  syncNativeWindowBackground(Object.keys(overrides).length === 0);
+  // process also saves it for the next launch's first frame, which paints the
+  // saved theme, so a session-only theme is not saved.
+  syncNativeWindowBackground(ctx.persistBackground ?? Object.keys(overrides).length === 0);
   syncNativeThemeMode(prefs.mode);
 }
 
