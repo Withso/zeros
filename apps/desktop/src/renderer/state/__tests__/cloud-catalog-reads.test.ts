@@ -18,6 +18,14 @@ function doc(generation = 1): CloudWorkspaceDocument {
 function deferred<T>() { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 beforeEach(() => { clearCloudWorkspaceCatalog(); api.read.mockReset(); });
 describe("cloud catalog detail reads", () => {
+  it("a created hint's detail read adds a workspace this window has never listed", async () => {
+    const { cloudWorkspaceDocument, getCloudWorkspaceRows } = await import("../cloud-workspace-catalog");
+    expect(cloudWorkspaceDocument(target)).toBeUndefined();
+    api.read.mockResolvedValue(doc());
+    await refreshCloudWorkspace(target, "catalog_hint");
+    expect(cloudWorkspaceDocument(target)).toMatchObject({ id: target.workspaceId, organizationId: target.organizationId });
+    expect(getCloudWorkspaceRows().some(row => row.path === `cloud://${target.organizationId}/${target.workspaceId}`)).toBe(true);
+  });
   it("coalesces concurrent exact-owner detail reads without caching admission", async () => {
     const read = deferred<CloudWorkspaceDocument>(); api.read.mockReturnValue(read.promise);
     acceptCloudWorkspaceDocument(doc());
