@@ -878,5 +878,7 @@ describe("GitHub App desktop controller", () => {
     );
     expect(h.credential()).toBeNull();
     expect(h.after).toHaveBeenCalledWith(null);
+    expect(h.events.filter(event => event.name === "log").map(event => event.payload))
+      .toEqual(["[github-app] removed this Mac's connection: disconnected"]);
   });
 });

@@ -719,7 +719,10 @@ export class GithubAppController {
         }
       }
       const removed = await this.deps.compareAndSetCredential(current, null);
-      if (removed) await this.deps.afterCredentialChange(null);
+      if (removed) {
+        (this.deps.log ?? console).warn("[github-app] removed this Mac's connection: disconnected");
+        await this.deps.afterCredentialChange(null);
+      }
       return removed;
     });
   }

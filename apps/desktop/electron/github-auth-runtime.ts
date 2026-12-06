@@ -22,6 +22,7 @@ import {
   deleteSecret,
   getSecret,
   hasSecret,
+  readSecretAccountNames,
   readSecretValues,
   replaceSecretIfUnchanged,
   setSecret,
@@ -203,7 +204,9 @@ export const githubSelectedTokenStore: TokenStore = {
     ) {
       return false;
     }
-    return replaceSecretIfUnchanged(account, raw, null);
+    const removed = replaceSecretIfUnchanged(account, raw, null);
+    if (removed) console.warn("[github-app] removed this Mac's connection: rejected_twice");
+    return removed;
   },
   async set(token) {
     const owner = getProductAccountIdForMain();
@@ -289,16 +292,17 @@ export async function initializeGithubCredentialStore(): Promise<void> {
  * an update says whether its selection, its slot or its owner went missing. */
 export function logGithubLaunchState(log: { info(line: string): void } = console): void {
   const owner = getProductAccountIdForMain();
-  let slots: string, pat: string;
+  let slots: string, pat: string, entries: string;
   try {
     slots = describeGithubAppSlots(readSecretValues([GITHUB_APP_ACCOUNT, GITHUB_APP_PARKED_ACCOUNT]), owner);
     pat = hasSecret(owner ? `${GITHUB_PAT_ACCOUNT}.${owner}` : GITHUB_PAT_ACCOUNT) ? "present" : "absent";
+    entries = String(readSecretAccountNames("").length);
   } catch {
-    slots = "app=store_unreadable"; pat = "store_unreadable";
+    slots = "app=store_unreadable"; pat = "store_unreadable"; entries = "store_unreadable";
   }
   let selected: string;
   try { selected = readSelectedMethod() ?? "unset"; } catch { selected = "settings_unreadable"; }
-  log.info(`[github] local at launch: selected=${selected} ${slots} pat=${pat} signed_in=${owner ? "yes" : "no"}`);
+  log.info(`[github] local at launch: selected=${selected} ${slots} pat=${pat} signed_in=${owner ? "yes" : "no"} store_entries=${entries}`);
 }
 
 export function hostedDevGithubReferencesEnabled(){
