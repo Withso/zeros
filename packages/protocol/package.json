@@ -89,7 +89,8 @@
     "./notify-user": "./src/notify-user.ts",
     "./ios-push": "./src/ios-push.ts",
     "./workspace-sync": "./src/workspace-sync.ts",
-    "./cloud-v2-terminal": "./src/cloud-v2-terminal.ts"
+    "./cloud-v2-terminal": "./src/cloud-v2-terminal.ts",
+    "./cloud-v2-reads": "./src/cloud-v2-reads.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

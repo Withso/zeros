@@ -369,6 +369,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const workspaceSync = new CloudWorkspaceSync(pool, localDevices, store, keys, signer, continueSource);
   workspaceSync.terminals = v2.directTerminals === true;
+  workspaceSync.reads = v2.directReads === true;
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token);
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);
@@ -771,8 +772,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }, 60_000);
     authorizationReport.unref();
   }
+  // direct-reads-v1: grants minted and refused by code, per minute, while the flag is on (log only).
+  const readReport = workspaceSync.reads ? setInterval(() => {
+    const census = workspaceSync.takeReadCensus();
+    if (census) console.log(`[cloud-v2] direct-reads ${JSON.stringify(census)}`);
+  }, 60_000) : undefined;
+  readReport?.unref();
   const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start()]); }, stop: async () => {
-    executionClosing = true; clearInterval(authorizationReport); await Promise.all([loginListener.stop(), authorizationListener?.stop()]);
+    executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport); await Promise.all([loginListener.stop(), authorizationListener?.stop()]);
     await Promise.all([...executionHints.values()].map(value => value.flight));
   } };
   void loginChanges?.start().catch(() => {}); // The shared listener retries and re-reads onReady.

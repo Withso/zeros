@@ -42,6 +42,7 @@ import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
+import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
 import { ContextCommitIdentities, reviewRequesterName } from "./sharing/identity";
 import { PersonalEnvironments, unexportedLine } from "./sharing/personal-env";
@@ -118,6 +119,8 @@ interface WorkerOptions {
 interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
   /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
   terminal?: true;
+  /** direct-reads-v1: a Mac's direct read socket; read-list requests only. */
+  reader?: true;
   /** Activated acting-user-v1: the control plane's person and client context for this connection. */
   userId?: string; contextId?: string;
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
@@ -606,7 +609,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}),
+      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
@@ -626,6 +629,12 @@ export class CloudWorker {
     const frame = safeParseClientBridgeMessage(message.frame);
     if (!frame) return;
     if (client.terminal && !TERMINAL_CLIENT_TYPES.has(frame.type)) return;
+    if (client.reader && frame.type !== "CONNECTED" && frame.type !== "HEARTBEAT" && !isDirectReadFrame(frame)) {
+      // Anything outside the read list goes over the relay instead; the socket stays open.
+      if (frame.type === "WORKSPACE_REQUEST")
+        await client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code: DIRECT_READ_REFUSED_CODE, message: "This request goes over the relay." }));
+      return;
+    }
     if (client.passive && (frame.type !== "WORKSPACE_REQUEST" || !SyncService.ops.has(frame.op))) {
       // Passivity is self-declared: a passive client may ONLY call sync.snapshot and sync.read.
       if (frame.type === "WORKSPACE_REQUEST")

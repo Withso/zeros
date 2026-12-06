@@ -29,7 +29,7 @@ export class CloudV2WorkerSigner {
     return `${body}.${sign(null, Buffer.from(body), this.key).toString("base64url")}`;
   }
 
-  mintSync(workspaceId: string, bootId: string, userId: string, deviceId: string, iat: number, contextId?: string, scope: "sync" | "terminal" = "sync"): string {
+  mintSync(workspaceId: string, bootId: string, userId: string, deviceId: string, iat: number, contextId?: string, scope: "sync" | "terminal" | "read" = "sync"): string {
     if (![workspaceId, bootId, userId, deviceId, ...(contextId === undefined ? [] : [contextId])]
       .every(value => /^[a-f0-9-]{36}$/i.test(value)) || !Number.isSafeInteger(iat) || iat < 0)
       throw new Error("Invalid sync grant identity");
