@@ -11,13 +11,14 @@ export const CLOUD_V2_RECOVERABLE_FAILURES: ReadonlySet<string> = new Set([
 ]);
 
 type FailureRow = {
-  state: string; error_code: string | null; running_at?: Date | null; boat_sandbox_id: string | null;
+  state: string; error_code: string | null; running_at?: Date | null; stopped_at?: Date | null; boat_sandbox_id: string | null;
   checkpoint_object?: string | null;
 };
 
 /** Failed for a recoverable reason after it had run (a create that never reached running may lack its checkout and
- * setup), with its machine or a backup to restore left. Pure: callers decide on a row they hold locked. */
-export function cloudV2RecoverableFailure(row: FailureRow): boolean {
+ * setup), with its machine or a backup to restore left. The heal scan's rule. Pure: callers decide on a row they hold
+ * locked. */
+export function cloudV2HealableFailure(row: FailureRow): boolean {
   // running_at, not activity: queueing a create's first message sets active_at before any worker starts.
   if (row.state !== "failed" || !row.error_code || !CLOUD_V2_RECOVERABLE_FAILURES.has(row.error_code) || !row.running_at) return false;
   const backup = !!row.checkpoint_object;
@@ -27,18 +28,28 @@ export function cloudV2RecoverableFailure(row: FailureRow): boolean {
   return !!row.boat_sandbox_id || backup;
 }
 
+/** What a person's Start (recover) may restart: everything the heal scan would, and a checkout that failed on a wake.
+ * The checkout is only a person's: unattended wakes (an app frame, a queued send) would fail the same checkout again
+ * after every heal. stopped_at, not running_at, tells a wake from a create: a hello sets running_at before the
+ * checkout runs, while only a completed stop sets stopped_at. */
+export function cloudV2RecoverableFailure(row: FailureRow): boolean {
+  if (cloudV2HealableFailure(row)) return true;
+  return row.state === "failed" && row.error_code === "cloud_source_checkout_failed" && !!row.running_at && !!row.stopped_at
+    && (!!row.boat_sandbox_id || !!row.checkpoint_object);
+}
+
 const CODES = [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => { if (!/^[a-z0-9_]+$/.test(code)) throw new Error("Invalid failure code"); return `'${code}'`; }).join(", ");
 
-/** cloudV2RecoverableFailure as an SQL condition on the cloud_v2_workspaces row `alias`, for scans that must apply it
+/** cloudV2HealableFailure as an SQL condition on the cloud_v2_workspaces row `alias`, for scans that must apply it
  * before their LIMIT (failure-retry.integration.test.ts holds the two to the same answers). */
-export function cloudV2RecoverableFailureSql(alias: string): string {
+export function cloudV2HealableFailureSql(alias: string): string {
   if (!/^[a-z_]+$/.test(alias)) throw new Error("Invalid alias");
   const w = alias;
   return `coalesce(${w}.state='failed' AND ${w}.error_code IN (${CODES}) AND ${w}.running_at IS NOT NULL
     AND (${w}.checkpoint_object IS NOT NULL OR (${w}.error_code<>'checkpoint_restore_failed' AND ${w}.boat_sandbox_id IS NOT NULL)), false)`;
 }
 
-/** cloudV2RecoverableFailureSql("w") as a fragment (the sweep probe's heal term); the same text. */
-export const CLOUD_V2_RECOVERABLE_FAILURE_W = sql`coalesce(w.state='failed' AND w.error_code IN (${SqlFragment.list(
+/** cloudV2HealableFailureSql("w") as a fragment (the sweep probe's heal term); the same text. */
+export const CLOUD_V2_HEALABLE_FAILURE_W = sql`coalesce(w.state='failed' AND w.error_code IN (${SqlFragment.list(
   [...CLOUD_V2_RECOVERABLE_FAILURES].map(code => SqlFragment.text(code, /^[a-z0-9_]+$/)))}) AND w.running_at IS NOT NULL
     AND (w.checkpoint_object IS NOT NULL OR (w.error_code<>'checkpoint_restore_failed' AND w.boat_sandbox_id IS NOT NULL)), false)`;

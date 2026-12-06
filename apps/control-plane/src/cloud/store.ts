@@ -42,7 +42,7 @@ import { RUNTIME_HANDOFF_SESSION } from "./runtime-handoff-store.js";
 import { notifyCloudV2WorkerBoot, notifyCloudV2WorkerReady } from "./worker-ready.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import { insertWorkspaceSubmodules, type WorkspaceSubmoduleRow } from "./workspace-submodules.js";
-import { CLOUD_V2_RECOVERABLE_FAILURE_W, cloudV2RecoverableFailure, cloudV2RecoverableFailureSql } from "./failure-retry.js";
+import { CLOUD_V2_HEALABLE_FAILURE_W, cloudV2HealableFailure, cloudV2RecoverableFailure } from "./failure-retry.js";
 
 export type CloudV2WorkspaceState =
   | "creating" | "running" | "stopping" | "stopped" | "starting" | "deleting" | "deleted" | "failed";
@@ -120,7 +120,7 @@ export const cloudV2IdleWorkspaces = (before: SqlFragment) => sql`FROM cloud_v2_
 export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_workspaces WHERE state='running' AND boat_sandbox_id IS NOT NULL
        AND (lease_renewed_at IS NULL OR lease_renewed_at<${before})`;
 /** Recoverable failed workspaces that failed before `before` and nothing else holds (CloudV2Store.healCandidates). */
-export const cloudV2HealCandidates = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_RECOVERABLE_FAILURE_W} AND updated_at < ${before}
+export const cloudV2HealCandidates = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_HEALABLE_FAILURE_W} AND updated_at < ${before}
          AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL`;
 /** Milliseconds until the next lifecycle step or activation is due, as a scalar subquery (CloudV2Store.nextLifecycleDue
  * and the sweep probe's statement). */
@@ -1213,7 +1213,7 @@ export class CloudV2Store {
            AND e.stop_generation<w.stop_generation) AS interrupted_stop
        ${cloudV2HealCandidates(sql`$1`).text}
        ORDER BY updated_at, id LIMIT $2`, [before, limit]));
-    return rows.filter(row => cloudV2RecoverableFailure(row)).map(row => ({ id: row.id, stopGeneration: row.stop_generation,
+    return rows.filter(row => cloudV2HealableFailure(row)).map(row => ({ id: row.id, stopGeneration: row.stop_generation,
       fence: row.fence.toISOString(), ran: row.ran, boatSandboxId: row.boat_sandbox_id, restorePending: row.restore_pending,
       interruptedStop: row.interrupted_stop }));
   }
@@ -1228,7 +1228,7 @@ export class CloudV2Store {
     const row = (await tx.query<LifecycleRow>(`SELECT ${LIFECYCLE_COLUMNS} FROM cloud_v2_workspaces w WHERE id=$1 AND state='failed' AND stop_generation=$2::bigint
       AND date_trunc('milliseconds', updated_at)=$3::timestamptz AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL
       AND execution_transition_id IS NULL${lock ? " FOR UPDATE" : ""}`, [candidate.id, candidate.stopGeneration, candidate.fence])).rows[0];
-    return row && cloudV2RecoverableFailure(row) ? row : null;
+    return row && cloudV2HealableFailure(row) ? row : null;
   }
 
   /** Auto-heal's one write, fenced on the candidate as read. `stopping` is the ordinary stop of a run (a new
