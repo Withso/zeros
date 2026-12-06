@@ -122,9 +122,6 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     await expect(row(ids[4])).toHaveAttribute("data-active", "true");
   }
   await page.evaluate(() => window.appSidebarRecordActivity("ws-new-york", Date.now()));
-  // Activity re-ranks Updated only when that sort is chosen again.
-  await selectSort("Created");
-  await selectSort("Last updated");
   await expect.poll(async () => (await order())[0]).toBe("ws-new-york");
   await page.keyboard.press("Meta+Digit1");
   await expect(row("ws-new-york")).toHaveAttribute("data-active", "true");
