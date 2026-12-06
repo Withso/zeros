@@ -206,7 +206,10 @@ describe("sidebar workspace rows", () => {
     expect(cls).toMatch(/\bw-full\b/);
     expect(classConstant(ROW, "SIDEBAR_WORKSPACE_COMPACT_ROW_CLS")).toMatch(/\bh-8\b/);
     expect(cls).toContain("hover:bg-(--surface-hover)");
-    expect(cls).toContain("focus-within:bg-(--surface-hover)");
+    // Run 7: a row focused by a click kept the selected fill after a deep link selected another row. Only keyboard
+    // focus fills a row that is not selected.
+    expect(cls).toContain("has-focus-visible:bg-(--surface-hover)");
+    expect(cls).not.toMatch(/(^|\s)focus-within:bg-/);
     // Step 2: selected shares the sidebar's own hover fill.
     expect(cls).toContain("data-[active=true]:bg-(--surface-hover)");
     expect(cls).not.toContain("selected-bg");

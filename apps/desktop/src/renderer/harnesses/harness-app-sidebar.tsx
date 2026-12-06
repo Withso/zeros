@@ -740,6 +740,12 @@ Object.assign(window, {
     rows[index] = { ...rows[index], ...patch };
     notifyWorkspacesChanged(rows[index].repoSlug);
   },
+  // A deep link selects a workspace without moving focus.
+  appSidebarOpenWorkspace: (id: string) => {
+    const row = rows.find(row => row.id === id);
+    if (!row) throw new Error("Unknown fixture workspace");
+    useWorkspaceStore.getState().dispatch({ type: "OPEN_WORKSPACE", folder: row.path, repoRoot: row.repoRoot, chatId: null });
+  },
   appSidebarRecordActivity: (id: string, at: number) => {
     const row = rows.find(row => row.id === id);
     if (row) useWorkspaceStore.getState().dispatch({ type: "RECORD_WORKSPACE_ACTIVITY", folder: row.path, at });
