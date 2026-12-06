@@ -209,16 +209,45 @@ describe("requests", () => {
     expect(socket.terminated).toBe(false);
   });
 
-  it("a read its caller gave up on is dropped, and stops the stall pings", async () => {
+  it("a read its caller gave up on is dropped, and costs one ping, not a stall loop", async () => {
     const f = fixture();
     const socket = await opened(f);
     const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("gone"), keep: false });
     f.reads.cancel({ workspaceId: W, id: "gone" });
     await expect(pending).resolves.toEqual({ relay: "closed" });
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(socket.pings).toBe(0);
+    expect(socket.pings).toBe(1);
     socket.message({ type: "WORKSPACE_RESPONSE", requestId: "gone", result: {} });
     expect(f.logs.filter(line => line.startsWith("direct=1"))).toEqual([]);
+  });
+
+  it("a dead socket whose reads all timed out is still ended, and the next dial opens a new one", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    socket.answers = false;
+    for (const id of ["a", "b", "c"]) void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read(id), keep: true });
+    await vi.advanceTimersByTimeAsync(4_999);
+    for (const id of ["a", "b", "c"]) f.reads.cancel({ workspaceId: W, id });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.terminated).toBe(true);
+    expect(f.closed).toEqual([W]);
+    // Never handed back as open: the dead socket's close holds the workspace like any failed close, then a new one dials.
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await opened(f);
+    expect(f.sockets).toHaveLength(2);
+  });
+
+  it("a read cancelled on a live socket only costs a ping", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    f.reads.cancel({ workspaceId: W, id: "a" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.pings).toBe(1);
+    expect(socket.terminated).toBe(false);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+    expect(f.sockets).toHaveLength(1);
   });
 
   it("only file and Git reads the worker would answer are sent", async () => {
@@ -377,6 +406,17 @@ describe("census", () => {
 });
 
 describe("reset", () => {
+  it("also ends a retired socket still finishing its own reads", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const early = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("early"), keep: false });
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs - 5_000);
+    await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("late"), keep: true })).resolves.toEqual({ relay: "expiring" });
+    f.reads.reset();
+    expect(socket.closed).toEqual([1000]);
+    await expect(early).resolves.toEqual({ relay: "closed" });
+  });
+
   it("closes every socket, resends its requests and forgets every hold", async () => {
     const f = fixture();
     const socket = await opened(f);

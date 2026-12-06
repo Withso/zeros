@@ -86,6 +86,8 @@ export class DirectReads {
   private readonly notFound = new Set<string>();
   /** Every unanswered request's socket, including a retired one's, so a cancel finds it. */
   private readonly byRequest = new Map<string, Link>();
+  /** Retired sockets still finishing their own reads: out of `links`, but a reset must end them too. */
+  private readonly retiredLinks = new Set<Link>();
   private granted = false;
   private census = emptyCensus();
   private censusTimer?: ReturnType<typeof setInterval>;
@@ -137,7 +139,10 @@ export class DirectReads {
    * nor is delivered late. */
   cancel(input: { workspaceId: string; id: string }): void {
     const link = this.byRequest.get(requestKey(input.workspaceId, input.id));
-    if (link) this.settle(link, input.id, { relay: "closed" });
+    if (!link) return;
+    this.settle(link, input.id, { relay: "closed" });
+    // A read its caller gave up on is itself a sign of silence: prove the socket alive before it is used again.
+    this.probe(link);
   }
 
   /** The renderer's reads of eligible operations that went over the relay, for the census. */
@@ -148,7 +153,7 @@ export class DirectReads {
 
   /** Sign-out, account switch or a reloaded renderer: close every socket and forget every hold. */
   reset(): void {
-    for (const link of [...this.links.values()]) this.end(link, undefined);
+    for (const link of [...this.links.values(), ...this.retiredLinks]) this.end(link, undefined);
     this.holds.clear(); this.notFound.clear(); this.routeMissingUntil = 0; this.granted = false;
   }
 
@@ -270,7 +275,7 @@ export class DirectReads {
     this.byRequest.delete(requestKey(link.workspaceId, id));
     resolve(reply);
     if (link.pending.size) return;
-    clearTimeout(link.stall); clearTimeout(link.probe); link.stall = undefined; link.probe = undefined;
+    clearTimeout(link.stall); link.stall = undefined;
     if (link.retired) this.end(link, undefined);
   }
 
@@ -278,6 +283,7 @@ export class DirectReads {
   private retire(link: Link): void {
     if (this.links.get(link.workspaceId) === link) this.links.delete(link.workspaceId);
     link.retired = true;
+    this.retiredLinks.add(link);
     if (!link.pending.size) this.end(link, undefined);
   }
 
@@ -349,18 +355,24 @@ export class DirectReads {
       const socket = link.socket;
       if (!socket || !link.pending.size) return;
       if (this.now() - this.stallFrom(link) < STALL_MS) { this.watchStall(link); return; }
-      if (!socket.ping) return;
-      link.probe = setTimeout(() => {
-        link.probe = undefined;
-        if (link.socket !== socket) return;
-        this.deps.log(`probe_timeout ws=${link.workspaceId.slice(0, 8)}`);
-        socket.terminate();
-        this.closed(link, PROBE_TIMEOUT_CLOSE);
-      }, PROBE_TIMEOUT_MS);
-      link.probe.unref?.();
-      try { socket.ping(); } catch { /* Closing already: its close event resends. */ }
+      this.probe(link);
     }, Math.max(0, this.stallFrom(link) + STALL_MS - this.now()));
     link.stall.unref?.();
+  }
+  /** Ping once; no pong in PROBE_TIMEOUT_MS ends the socket. It runs to its end even when the reads that started it are
+   * answered or cancelled, so a socket that went silent is never handed back as open. */
+  private probe(link: Link): void {
+    const socket = link.socket;
+    if (!socket?.ping || link.probe) return;
+    link.probe = setTimeout(() => {
+      link.probe = undefined;
+      if (link.socket !== socket) return;
+      this.deps.log(`probe_timeout ws=${link.workspaceId.slice(0, 8)}`);
+      socket.terminate();
+      this.closed(link, PROBE_TIMEOUT_CLOSE);
+    }, PROBE_TIMEOUT_MS);
+    link.probe.unref?.();
+    try { socket.ping(); } catch { /* Closing already: its close event resends. */ }
   }
 
   private closed(link: Link, code: number | undefined): void {
@@ -378,6 +390,7 @@ export class DirectReads {
   private end(link: Link, code: number | undefined): void {
     if (link.ended && !link.socket) return;
     link.ended = true;
+    this.retiredLinks.delete(link);
     clearTimeout(link.renewTimer); clearTimeout(link.deadline); clearTimeout(link.stall); clearTimeout(link.probe);
     link.renewTimer = undefined; link.deadline = undefined; link.stall = undefined; link.probe = undefined;
     const socket = link.socket;
