@@ -250,6 +250,22 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   // xterm's concrete bg/fg values never go stale.
   const themeRevision = useAppThemeRevision();
 
+  // A hidden terminal never holds or takes focus. Chromium releases focus from a subtree hidden in place
+  // (inert, visibility:hidden) only at its next rendering update, so until then the hidden textarea still
+  // takes keys and reads as an engaged input to the composer's focus guard. A layout effect, so it runs
+  // before the passive effects that hand focus to the destination.
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (visible || !host) return;
+    const active = host.ownerDocument.activeElement;
+    if (active instanceof HTMLElement && host.contains(active)) active.blur();
+    const refuse = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) event.target.blur();
+    };
+    host.addEventListener("focusin", refuse);
+    return () => host.removeEventListener("focusin", refuse);
+  }, [visible]);
+
   // Mount xterm once and defer the PTY spawn until the host reports a real size
   // (see the header).
   useLayoutEffect(() => {
@@ -445,6 +461,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       }
       const source = userInput;
       userInput = undefined;
+      // A hidden terminal takes no typing: keys that reach it before its focus is released would run in a
+      // workspace the person is no longer looking at. Parser replies (no user source) still flow.
+      if (!visibleRef.current && (inputSource === "user" || source)) return;
       if (exitedRef.current) {
         // Run-action terminals don't key-restart — respawning here would give
         // a plain shell under the run id; their Rerun button re-runs the

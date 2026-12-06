@@ -101,6 +101,9 @@ export function isFocusHeldElsewhere(params: {
   paneRoot: Element | null | undefined;
 }): boolean {
   const { activeElement, paneRoot } = params;
+  // Focus left behind in a hidden retained surface (a terminal hidden in place keeps it until the next
+  // rendering update) is not where the person is.
+  if (typeof activeElement?.closest === "function" && activeElement.closest("[inert], [hidden]")) return false;
   if (isFocusEngaged(activeElement)) return true;
   if (!activeElement) return false;
   const tag = (activeElement as { tagName?: string }).tagName;
