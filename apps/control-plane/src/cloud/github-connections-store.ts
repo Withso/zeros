@@ -237,7 +237,18 @@ export class CloudGithubConnectionStore {
   async status(
     scope: CloudGithubConnectionScope,
   ): Promise<CloudGithubConnectionStatus> {
+    return this.summary(await this.read(scope));
+  }
+  /** One read: the summary and, when it needs no renewal, the selected credential (else null). */
+  async statusCredential(
+    scope: CloudGithubConnectionScope,
+  ): Promise<{ status: CloudGithubConnectionStatus; credential: CloudGithubCredentialSnapshot | null }> {
     const value = await this.read(scope);
+    let credential: CloudGithubCredentialSnapshot | null = null;
+    try { if (value.actor.selected_method) credential = this.usable(scope, value); } catch { /* The full credential path answers it. */ }
+    return { status: this.summary(value), credential };
+  }
+  private summary(value: Snapshot): CloudGithubConnectionStatus {
     const method = (kind: CloudGithubMethod) => {
       const row = value.rows.find((row) => row.method === kind);
       return row
@@ -508,7 +519,10 @@ export class CloudGithubConnectionStore {
   /** The caller owns a live source/context fence in this same transaction.
    * Renewal stays outside it so no database connection waits for GitHub. */
   async currentCredential(tx: Tx, scope: CloudGithubConnectionScope): Promise<CloudGithubCredentialSnapshot | null> {
-    const value = await this.snapshot(tx, scope), { row, material } = this.selectedCredential(value);
+    return this.usable(scope, await this.snapshot(tx, scope));
+  }
+  private usable(scope: CloudGithubConnectionScope, value: Snapshot): CloudGithubCredentialSnapshot | null {
+    const { row, material } = this.selectedCredential(value);
     if ((material.expiresAt !== null && material.expiresAt <= Date.now() + 60_000) ||
       (row.expires_at !== null && row.expires_at.getTime() <= Date.now() + 60_000) || row.refresh_lease !== null) return null;
     return { material, identity: { id: row.github_user_id, login: row.github_login }, generation: value.generation,
