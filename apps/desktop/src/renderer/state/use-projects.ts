@@ -56,7 +56,9 @@ import {
 } from "../shared/lib/keyed-async-cache";
 import {
   forgetPersistedWorkspaceList,
+  loadPersistedArchivedWorkspaces,
   loadPersistedWorkspaceLists,
+  persistArchivedWorkspaces,
   persistWorkspaceList,
 } from "./workspace-list-persistence";
 
@@ -297,6 +299,19 @@ for (const [repoSlug, rows] of loadPersistedWorkspaceLists()) {
     }
   }
 }
+// The cross-repo archive list paints the same way. It stays incomplete
+// (localComplete: false) and stale until the engine confirms it, so surfaces
+// that need a complete list still wait for that answer.
+{
+  const archived = loadPersistedArchivedWorkspaces();
+  if (archived) {
+    const key = archivedWorkspacesKey(undefined);
+    workspaceCollectionCache.setData(key, {
+      workspaces: archived, localComplete: false, cloudComplete: false, cloudGeneration: cloudCatalogGeneration(),
+    });
+    workspaceCollectionCache.invalidate(key);
+  }
+}
 
 function sameWorkspace(a: Workspace, b: Workspace): boolean {
   const left = a as unknown as Record<string, unknown>;
@@ -442,10 +457,14 @@ function loadCachedWorkspaceCollection(
             (prior?.cloudGeneration === cloudGeneration && prior.cloudComplete),
           cloudGeneration,
         };
-        return prior && prior.workspaces === next.workspaces &&
+        if (prior && prior.workspaces === next.workspaces &&
           prior.localComplete === next.localComplete &&
           prior.cloudComplete === next.cloudComplete &&
-          prior.cloudGeneration === next.cloudGeneration ? prior : next;
+          prior.cloudGeneration === next.cloudGeneration) return prior;
+        // Save the confirmed cross-repo Local archive for the next cold launch.
+        if (snapshot.confirmedLocalWorkspaces && key === archivedWorkspacesKey(undefined))
+          persistArchivedWorkspaces(next.workspaces);
+        return next;
       },
       { force, maxAgeMs },
     )
