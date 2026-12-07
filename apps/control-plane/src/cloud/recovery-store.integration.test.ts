@@ -277,4 +277,25 @@ suite("checkpoint recovery fences with PostgreSQL", () => {
     expect(await f.recovery.read(a.id)).toBeNull();
     expect((await f.store.get(f.workspace.id, f.user)).boatSandboxId).toBe("bx_replacementfixture");
   });
+
+  // Event scheduling lets the scan at rest wait the safety interval while LISTEN is up: every change that makes an
+  // attempt due sooner must notify, and a lease (which only delays it) is a deadline the scan reads.
+  it("notifies each new attempt and each move of its next attempt, and the scan reads a lease's end", async () => {
+    const f = await fixture();
+    const session = await pool.connect(), notices: string[] = [];
+    session.on("notification", notice => { if (notice.channel === "zeros_cloud_v2_recovery") notices.push(notice.payload ?? ""); });
+    await session.query("LISTEN zeros_cloud_v2_recovery");
+    try {
+      const a = (await f.recovery.begin(f.route))!;
+      await vi.waitFor(() => expect(notices).toEqual([f.workspace.id]));
+      const claimed = (await f.recovery.claim(a.id, 30_000))!;
+      expect((await f.recovery.due()).find(row => row.id === a.id)?.delay).toBeGreaterThan(25_000);
+      await f.recovery.defer(a.id, claimed.lease_id!, 5_000);
+      await vi.waitFor(() => expect(notices).toEqual([f.workspace.id, f.workspace.id]));
+      const delay = (await f.recovery.due()).find(row => row.id === a.id)?.delay;
+      expect(delay).toBeGreaterThan(0); expect(delay).toBeLessThanOrEqual(5_000);
+    } finally {
+      await session.query("UNLISTEN *"); session.release();
+    }
+  });
 });
