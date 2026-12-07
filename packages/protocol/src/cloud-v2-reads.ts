@@ -69,6 +69,12 @@ export const ReadRenewFrameSchema = z.object({ t: z.literal("renew"), grant: Rea
  *   plane's configuration turns it on. A client sends DIRECT_GITHUB_PR_OPERATION only on a socket that listed it.
  * - The request names the repository the client expects (`expected`); a worker whose checkout has another repository
  *   or branch refuses the whole request with DIRECT_READ_REFUSED_CODE, as it refuses any read it will not answer.
+ * - The PR must be the workspace branch's own, as the control-plane route requires (github-api.ts validatePull): its
+ *   number, its base and head repository the checkout's repository, and its head branch the checkout's branch. The
+ *   worker answers no part of another PR (a fork's, or one left by a branch change) and names the PR it read in `pull`;
+ *   the client checks that too before using any part.
+ * - Workspaces of several repositories keep their reads on the relay (the read grant refuses them), so a request names
+ *   no repository folder; a later capability adds one.
  * - A part the worker cannot show exactly as the control-plane route would is listed in `declined` and read through
  *   that route; the other parts are still answered.
  * - Each answered part is the value the control-plane route returns for the same PR: `status` carries `pr`
@@ -88,8 +94,6 @@ const parts = z.array(z.enum(DIRECT_GITHUB_PR_PARTS)).min(1).max(DIRECT_GITHUB_P
 
 /** WORKSPACE_REQUEST `github.prRead` params. */
 export const DirectGithubPrReadParamsSchema = z.object({
-  /** A repository after the first of a workspace of several (workspace-repositories-v1): its folder. */
-  folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => value !== "." && value !== "..").optional(),
   prNumber: z.number().int().positive().max(2_147_483_647),
   parts,
   /** The client's pin for the repository. It never selects one: the worker reads only its own checkout's. */
@@ -102,6 +106,9 @@ export type DirectGithubPrReadParams = z.infer<typeof DirectGithubPrReadParamsSc
 export const DirectGithubPrReadResultSchema = z.object({
   /** What the worker read: its checkout's repository and branch when it answered. */
   target: z.object({ repository, repositoryId: githubId, branch, baseBranch: branch, headSha: sha.nullable() }).strict(),
+  /** The PR the parts describe, as GitHub reported it; null when every asked part is declined. */
+  pull: z.object({ number: z.number().int().positive().max(2_147_483_647), baseRepositoryId: githubId, headRepositoryId: githubId,
+    headBranch: branch }).strict().nullable(),
   pr: z.unknown().optional(),
   checks: z.unknown().optional(),
   commits: z.unknown().optional(),
@@ -122,10 +129,14 @@ export function isDirectGithubFrame(frame: unknown): boolean {
 }
 
 /** The parts a reply leaves to the control plane: the declined ones, any asked part it did not answer (`status`
- * needs both `pr` and `checks`), and every part when the reply does not parse or names another repository or branch. */
+ * needs both `pr` and `checks`), and every part when the reply does not parse, names another repository or branch, or
+ * describes a PR that is not this number on the pinned branch of the pinned repository (validatePull's rule). */
 export function directGithubPrUnanswered(params: DirectGithubPrReadParams, result: unknown): DirectGithubPrPart[] {
   const parsed = DirectGithubPrReadResultSchema.safeParse(result);
-  if (!parsed.success || parsed.data.target.repositoryId !== params.expected.repositoryId || parsed.data.target.branch !== params.expected.branch)
+  if (!parsed.success) return [...params.parts];
+  const { target, pull } = parsed.data, { repositoryId, branch: pinned } = params.expected;
+  if (target.repositoryId !== repositoryId || target.branch !== pinned || !pull || pull.number !== params.prNumber
+    || pull.baseRepositoryId !== repositoryId || pull.headRepositoryId !== repositoryId || pull.headBranch !== pinned)
     return [...params.parts];
   const reply = parsed.data, declined = new Set(reply.declined);
   return params.parts.filter(part => declined.has(part)
