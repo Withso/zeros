@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
+import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
 import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS } from "@zeros/protocol/cloud-v2-reads";
 import { DirectReads, type ReadSocket } from "../cloud-reads/direct";
 
@@ -29,7 +29,9 @@ class FakeSocket implements ReadSocket {
   emit(event: string, ...args: unknown[]) { for (const listener of this.listeners.get(event) ?? []) listener(...args); }
   open() { this.readyState = 1; this.emit("open"); }
   message(frame: Record<string, unknown>) { this.emit("message", JSON.stringify(frame), false); }
-  ready(instanceId = INSTANCE) { this.message({ type: "ENGINE_READY", source: "engine", instanceId }); }
+  ready(instanceId = INSTANCE, capabilities?: string[]) {
+    this.message({ type: "ENGINE_READY", source: "engine", instanceId, ...(capabilities ? { capabilities } : {}) });
+  }
   drop(code = 1006) { this.readyState = 3; this.emit("close", code); }
   send(data: string) { this.sent.push(data); }
   close(code?: number) { this.closed.push(code ?? 1000); this.readyState = 3; }
@@ -39,7 +41,7 @@ class FakeSocket implements ReadSocket {
   renewals() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.t === "renew"); }
 }
 
-function fixture(options: { ready?: boolean } & Life = {}) {
+function fixture(options: { ready?: boolean; capabilities?: string[] } & Life = {}) {
   const sockets: FakeSocket[] = [];
   let mints = 0;
   const grant = vi.fn(async (_workspaceId: string) => reply(mints++, options));
@@ -49,7 +51,7 @@ function fixture(options: { ready?: boolean } & Life = {}) {
     dial: (url, protocol, headers) => {
       const socket = new FakeSocket(url, protocol, headers);
       sockets.push(socket);
-      queueMicrotask(() => { socket.open(); if (options.ready !== false) socket.ready(); });
+      queueMicrotask(() => { socket.open(); if (options.ready !== false) socket.ready(INSTANCE, options.capabilities); });
       return socket;
     },
     closed: workspaceId => closed.push(workspaceId),
@@ -423,6 +425,109 @@ describe("renewal", () => {
     await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs - 5_000);
     await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true })).resolves.toEqual({ relay: "expiring" });
     expect(socket.requests()).toEqual([]);
+  });
+});
+
+describe("github.prRead (direct-github-v1)", () => {
+  const params: DirectGithubPrReadParams = { prNumber: 7, parts: ["status", "commits"], expected: { repositoryId: "42", branch: "feature/a" } };
+  const sentGithub = (socket: FakeSocket) => socket.sent.map(raw => JSON.parse(raw)).filter(frame => frame.op === DIRECT_GITHUB_PR_OPERATION);
+  const answer = (socket: FakeSocket, result: unknown) => {
+    const [frame] = sentGithub(socket).slice(-1);
+    socket.message({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: DIRECT_GITHUB_PR_OPERATION, result });
+  };
+
+  it("on a socket whose ENGINE_READY listed the capability, sends one read and returns the worker's result", async () => {
+    const f = fixture({ capabilities: ["direct-reads-v1", DIRECT_GITHUB_CAPABILITY] });
+    const socket = await opened(f);
+    const pending = f.reads.github(W, params);
+    expect(sentGithub(socket)).toEqual([expect.objectContaining({ type: "WORKSPACE_REQUEST", op: DIRECT_GITHUB_PR_OPERATION, params })]);
+    answer(socket, { answered: true });
+    await expect(pending).resolves.toEqual({ result: { answered: true } });
+    // Review alone never renews the socket: a GitHub read is not kept.
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewEveryMs);
+    expect(socket.renewals()).toEqual([]);
+  });
+
+  it("an older worker (no capability) is never sent the operation, and no socket is dialled for it", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    await expect(f.reads.github(W, params)).resolves.toBeNull();
+    expect(sentGithub(socket)).toEqual([]);
+    await expect(f.reads.github(W2, params)).resolves.toBeNull();
+    expect(f.grant).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal, an error or a silent worker answers null; a late reply is not delivered", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY] });
+    const socket = await opened(f);
+    const refused = f.reads.github(W, params);
+    const [first] = sentGithub(socket);
+    socket.message({ type: "WORKSPACE_ERROR", requestId: first.id, op: DIRECT_GITHUB_PR_OPERATION, code: DIRECT_READ_REFUSED_CODE, message: "no" });
+    await expect(refused).resolves.toBeNull();
+    const failed = f.reads.github(W, params);
+    socket.message({ type: "WORKSPACE_ERROR", requestId: sentGithub(socket)[1].id, op: DIRECT_GITHUB_PR_OPERATION, code: "GITHUB_API_ERROR", message: "x" });
+    await expect(failed).resolves.toBeNull();
+    const silent = f.reads.github(W, params, 1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(silent).resolves.toBeNull();
+    answer(socket, { late: true });
+    expect(f.logs.join("\n")).not.toContain("late");
+  });
+
+  it("an expiring socket is not used or retired by a GitHub read: the renderer's next file read retires it", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY] });
+    const socket = await opened(f);
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs - 4_000);
+    await expect(f.reads.github(W, params)).resolves.toBeNull();
+    expect(sentGithub(socket)).toEqual([]);
+    expect(socket.closed).toEqual([]);
+    await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true })).resolves.toEqual({ relay: "expiring" });
+  });
+
+  it("on a socket with a granted deadline, a GitHub read goes to the VM until that deadline nears, not 60 s", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY], deadline: 270_000 });
+    const socket = await opened(f);
+    await vi.advanceTimersByTimeAsync(120_000);
+    const pending = f.reads.github(W, params);
+    expect(sentGithub(socket)).toHaveLength(1);
+    answer(socket, { later: true });
+    await expect(pending).resolves.toEqual({ result: { later: true } });
+    await vi.advanceTimersByTimeAsync(270_000 - 4_000 - 120_000);
+    await expect(f.reads.github(W, params)).resolves.toBeNull();
+    expect(sentGithub(socket)).toHaveLength(1);
+  });
+
+  it("an invalid request is not sent", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY] });
+    const socket = await opened(f);
+    await expect(f.reads.github(W, { ...params, parts: [] } as never)).resolves.toBeNull();
+    expect(sentGithub(socket)).toEqual([]);
+  });
+
+  it("each workspace's socket answers only its own reads, and an account switch (reset) ends them", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY] });
+    const a = await opened(f, W);
+    const b = await opened(f, W2);
+    const fromA = f.reads.github(W, params), fromB = f.reads.github(W2, params);
+    expect(sentGithub(a)).toHaveLength(1);
+    expect(sentGithub(b)).toHaveLength(1);
+    answer(b, { owner: "b" }); answer(a, { owner: "a" });
+    await expect(fromA).resolves.toEqual({ result: { owner: "a" } });
+    await expect(fromB).resolves.toEqual({ result: { owner: "b" } });
+    const pending = f.reads.github(W, params);
+    f.reads.reset();
+    await expect(pending).resolves.toBeNull();
+    await expect(f.reads.github(W, params)).resolves.toBeNull();
+  });
+
+  it("counts answered GitHub reads in the census line", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY] });
+    const socket = await opened(f);
+    const pending = f.reads.github(W, params);
+    answer(socket, {});
+    await pending;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.logs.find(line => line.startsWith("direct="))).toMatch(/ github=1$/);
   });
 });
 

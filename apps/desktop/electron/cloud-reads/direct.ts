@@ -1,4 +1,6 @@
-import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS } from "@zeros/protocol/cloud-v2-reads";
+import { randomUUID } from "node:crypto";
+import { DIRECT_GITHUB_CAPABILITY, DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, isDirectGithubFrame, isDirectReadFrame,
+  READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
 import type { DirectGrantLifeReply } from "@zeros/protocol/workspace-sync";
 import { directGrantLifeMs, RENEW_UNDER_MS } from "../direct-grant-life";
 import { MAC_DIRECT_READ_OPS, type CloudReadDialReply, type CloudReadRelayReason, type CloudReadRequestReply } from "../../shared/cloud-reads";
@@ -10,6 +12,8 @@ const EXPIRY_MARGIN_MS = 5_000;
 /** A request unanswered this long makes main ping the socket; no pong in PROBE_TIMEOUT_MS ends it, and its requests
  * go over the relay. A changed network otherwise leaves a dead socket open until its deadline. */
 const STALL_MS = 5_000;
+/** A GitHub PR read on the VM unanswered this long is dropped, and its parts read the way they did before. */
+export const DIRECT_GITHUB_TIMEOUT_MS = 8_000;
 const PROBE_TIMEOUT_MS = 3_000;
 /** A refused renewal is tried again this long after each failure, then given up: the socket closes at its deadline. */
 const RENEW_RETRY_MS = [5_000, 10_000];
@@ -56,6 +60,8 @@ interface Link {
   socket?: ReadSocket;
   /** The worker's ENGINE_READY instance: the renderer uses the socket only while its relay peer names the same one. */
   instanceId?: string;
+  /** Its ENGINE_READY listed DIRECT_GITHUB_CAPABILITY: the worker answers github.prRead on it. */
+  github?: boolean;
   connecting?: Promise<CloudReadDialReply>;
   pending: Map<string, (reply: CloudReadRequestReply) => void>;
   sentAt: Map<string, number>;
@@ -125,20 +131,52 @@ export class DirectReads {
     const link = this.links.get(workspaceId), socket = link?.socket;
     if (!link || !socket || socket.readyState !== 1 || !link.instanceId) return relay("not_open");
     if (link.instanceId !== input.instanceId) return relay("instance");
+    return this.send(link, socket, id, frame, input.keep);
+  }
+
+  /** A cloud PR's parts read by the workspace's VM (direct-github-v1) over its open read socket, as the result frame's
+   * `result`; null when the socket is not open, did not list the capability, refused or stayed silent past
+   * `timeoutMs`, so the caller reads the way it did before. It never dials, and never renews the socket: Review alone
+   * keeps no socket open. */
+  async github(workspaceId: string, params: DirectGithubPrReadParams, timeoutMs = DIRECT_GITHUB_TIMEOUT_MS): Promise<{ result: unknown } | null> {
+    const link = this.links.get(workspaceId), socket = link?.socket;
+    if (!link || !socket || socket.readyState !== 1 || !link.instanceId || !link.github) return null;
+    // An expiring socket is left for the renderer's next file read to retire (it learns of it from that reply).
+    if (this.now() >= link.deadlineAt - EXPIRY_MARGIN_MS && !link.renewing) return null;
+    const id = randomUUID();
+    const frame = { type: "WORKSPACE_REQUEST", source: "browser", timestamp: this.now(), id, op: DIRECT_GITHUB_PR_OPERATION, params };
+    if (!isDirectGithubFrame(frame)) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sent = this.send(link, socket, id, frame, false);
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => { this.cancel({ workspaceId, id }); resolve(null); }, timeoutMs);
+      timer.unref?.();
+    });
+    const reply = await Promise.race([sent, timeout]);
+    clearTimeout(timer);
+    if (!reply || !("frame" in reply)) return null;
+    const answer = reply.frame as { type?: unknown; result?: unknown };
+    if (answer.type !== "WORKSPACE_RESPONSE") return null;
+    this.census.github++;
+    return { result: answer.result };
+  }
+
+  private send(link: Link, socket: ReadSocket, id: string, frame: Record<string, unknown>, keep: boolean): Promise<CloudReadRequestReply> {
+    const relay = (reason: CloudReadRelayReason) => Promise.resolve({ relay: reason } as const);
     if (this.now() >= link.deadlineAt - EXPIRY_MARGIN_MS && !link.renewing) { this.retire(link); return relay("expiring"); }
     if (link.pending.has(id)) return relay("invalid");
     const raw = JSON.stringify(frame);
     if (raw.length > MAX_FRAME_CHARS) return relay("invalid");
     return new Promise<CloudReadRequestReply>(resolve => {
       link.pending.set(id, resolve);
-      this.byRequest.set(requestKey(workspaceId, id), link);
+      this.byRequest.set(requestKey(link.workspaceId, id), link);
       link.sentAt.set(id, this.now());
       try { socket.send(raw); } catch {
         this.settle(link, id, { relay: "closed" });
         return;
       }
       this.watchStall(link);
-      if (input.keep) { link.requested = true; this.maybeRenew(link); }
+      if (keep) { link.requested = true; this.maybeRenew(link); }
     });
   }
 
@@ -213,8 +251,8 @@ export class DirectReads {
       return new Promise(resolve => {
         opened.on("message", (data, binary) => {
           if (binary || link.instanceId) return;
-          const ready = readyInstance(String(data));
-          if (ready) { link.instanceId = ready; resolve({ instanceId: ready }); }
+          const ready = readyFrame(String(data));
+          if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; resolve({ instanceId: ready.instanceId }); }
         });
         opened.on("error", () => resolve({ reason: "dial_failed" }));
         opened.on("close", code => resolve({ reason: code === 4003 ? "protocol" : "dial_failed" }));
@@ -258,7 +296,8 @@ export class DirectReads {
     try { frame = JSON.parse(raw); } catch { return; }
     if (!frame || typeof frame !== "object") return;
     if (frame.type === "ENGINE_READY") {
-      if (typeof frame.instanceId === "string" && frame.instanceId) link.instanceId = frame.instanceId;
+      const ready = readyFrame(raw);
+      if (ready) { link.instanceId = ready.instanceId; link.github = ready.github; }
       return;
     }
     if (frame.type === "CONNECTION_REJECTED") {
@@ -402,7 +441,7 @@ export class DirectReads {
     clearTimeout(link.renewTimer); clearTimeout(link.deadline); clearTimeout(link.stall); clearTimeout(link.probe);
     link.renewTimer = undefined; link.deadline = undefined; link.stall = undefined; link.probe = undefined;
     const socket = link.socket;
-    link.socket = undefined; link.instanceId = undefined;
+    link.socket = undefined; link.instanceId = undefined; link.github = false;
     if (socket && code === undefined && socket.readyState < 2) socket.close(1000);
     const current = this.links.get(link.workspaceId) === link;
     if (current) this.links.delete(link.workspaceId);
@@ -426,11 +465,11 @@ export class DirectReads {
   private flushCensus(): boolean {
     const census = this.census;
     this.census = emptyCensus();
-    if (!census.direct && !census.relay && !census.refused && !census.grants && !Object.keys(census.grantRefused).length &&
+    if (!census.direct && !census.relay && !census.refused && !census.grants && !census.github && !Object.keys(census.grantRefused).length &&
       !Object.keys(census.closes).length) return false;
     const list = (counts: Record<string, number>) => Object.entries(counts).map(([name, count]) => `${name}:${count}`).join(",") || "-";
     this.deps.log(`direct=${census.direct} relay=${census.relay} refused=${census.refused} grants=${census.grants} ` +
-      `grant_refused=${list(census.grantRefused)} closes=${list(census.closes)}`);
+      `grant_refused=${list(census.grantRefused)} closes=${list(census.closes)}${census.github ? ` github=${census.github}` : ""}`);
     return true;
   }
 }
@@ -440,8 +479,9 @@ const PERMANENT_RENEWAL_REFUSALS: ReadonlySet<string> = new Set(["direct_reads_u
   "cloud_workspace_not_running", "session_revoked", "device_registration_changed"]);
 const requestKey = (workspaceId: string, id: string) => `${workspaceId}\u0000${id}`;
 
-interface Census { direct: number; relay: number; refused: number; grants: number; grantRefused: Record<string, number>; closes: Record<string, number> }
-function emptyCensus(): Census { return { direct: 0, relay: 0, refused: 0, grants: 0, grantRefused: {}, closes: {} }; }
+/** `github`: PR reads the VM answered (also counted in `direct`). */
+interface Census { direct: number; relay: number; refused: number; grants: number; github: number; grantRefused: Record<string, number>; closes: Record<string, number> }
+function emptyCensus(): Census { return { direct: 0, relay: 0, refused: 0, grants: 0, github: 0, grantRefused: {}, closes: {} }; }
 
 /** The grant route's refusal as a closed name (its error code, else its HTTP status) and status. */
 function grantRefusal(error: unknown): { code: string; status?: number } {
@@ -451,9 +491,10 @@ function grantRefusal(error: unknown): { code: string; status?: number } {
   return { code, ...(status !== undefined ? { status } : {}) };
 }
 
-function readyInstance(raw: string): string | undefined {
+function readyFrame(raw: string): { instanceId: string; github: boolean } | undefined {
   try {
-    const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown };
-    return frame?.type === "ENGINE_READY" && typeof frame.instanceId === "string" && frame.instanceId ? frame.instanceId : undefined;
+    const frame = JSON.parse(raw) as { type?: unknown; instanceId?: unknown; capabilities?: unknown };
+    if (frame?.type !== "ENGINE_READY" || typeof frame.instanceId !== "string" || !frame.instanceId) return undefined;
+    return { instanceId: frame.instanceId, github: Array.isArray(frame.capabilities) && frame.capabilities.includes(DIRECT_GITHUB_CAPABILITY) };
   } catch { return undefined; }
 }

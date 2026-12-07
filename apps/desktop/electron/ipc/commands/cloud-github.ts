@@ -8,6 +8,7 @@ import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../../src/engine/cloud-workspace-capability";
 import { mainCloudRequestCensus } from "../../cloud-request-census";
+import { readCloudPrStatus } from "../../cloud-reads/github";
 import { getValidSessionForMain, onMainAuthSessionChanged, onMainAuthSessionRetired } from "./auth-session";
 import type { CommandHandler } from "../router";
 
@@ -63,8 +64,12 @@ function readOnMac<T, D>(read: (reader: ReturnType<typeof createCloudPrReader>) 
     throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
   });
 }
-export const cloudPrStatus: CommandHandler = (args) =>
+const readStatusOnMac = (args: unknown) =>
   readOnMac(reader => reader.read(args), { declined: ["status", "commits", "timeline", "inline"] satisfies CloudPrPart[] });
+/** The workspace's VM answers first when its read socket offers it; whatever it leaves reads as before. Hosted Dev
+ * references keep reading through Zeros. */
+export const cloudPrStatus: CommandHandler = (args) =>
+  !cloudWorkspaceDesktopCapabilityEnabled() || hostedDevGithubReferencesEnabled() ? readStatusOnMac(args) : readCloudPrStatus(args, readStatusOnMac);
 /** The PR for a cloud workspace repository's branch, found on this Mac as the control plane's lookup would. */
 export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args), { declined: true } as const);
 /** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. */
