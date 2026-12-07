@@ -1312,5 +1312,105 @@ describe("account stream", () => {
       await notify(client, 3);
       expect(census()).toContain(" hits=1 loads=1 ");
     });
+
+    describe("on", () => {
+      const on = async () => { await stop(); await start(undefined, { wakes: "on" }); };
+      /** A notice whose release needs a read: it waits until the read answers. */
+      const held = async (client: Client, revision: number) => {
+        const before = authority.calls.length;
+        await notify(client, revision);
+        expect(authority.calls.length).toBe(before + 1);
+      };
+
+      it("releases under a proof up to 60 s old with no read, counting what the 5 s window would have held", async () => {
+        await on();
+        const client = await open("mac-a");
+        await subscribe(client, [W1]);
+        clock += 30_000;
+        await notify(client, 2);
+        clock += 30_000;
+        await notify(client, 3);
+        expect(authority.calls).toHaveLength(1);
+        clock += 1;
+        await held(client, 4);
+        expect(census()).toContain(" wakes=on extended=2 ");
+      });
+
+      it("reads before the next notice after any wake that names the person, the workspace or its organization", async () => {
+        await on();
+        const client = await open("mac-a");
+        await subscribe(client, [W1]);
+        clock += 10_000;
+        let revision = 1;
+        for (const [channel, payload] of [["zeros_sign_in", `u:${PERSON}`], ["zeros_security_stream_scope", PERSON],
+          ["zeros_cloud_v2_authorization", `u:${PERSON}`], ["zeros_cloud_v2_authorization", `w:${W1}`],
+          ["zeros_cloud_v2_authorization", `o:${ORG}`], ["zeros_security_event", "7"]] as const) {
+          stream.notice(channel, payload);
+          await held(client, ++revision);
+        }
+        // A wake for someone else, another workspace or another organization reads nothing.
+        for (const [channel, payload] of [["zeros_sign_in", "u:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"],
+          ["zeros_cloud_v2_authorization", `w:${W2}`], ["zeros_cloud_v2_authorization", "o:cccccccc-cccc-4ccc-8ccc-cccccccccccc"]] as const) {
+          const before = authority.calls.length;
+          stream.notice(channel, payload);
+          await notify(client, ++revision);
+          expect(authority.calls.length, `${channel} ${payload}`).toBe(before);
+        }
+      });
+
+      it("removes the workspace, or closes the socket, on the read a wake forces: nothing is released first", async () => {
+        await on();
+        const client = await open("mac-a");
+        await subscribe(client, [W1, W2]);
+        clock += 10_000;
+        authority.grants.delete(W1);
+        stream.notice("zeros_cloud_v2_authorization", `o:${ORG}`);
+        stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+        await frame(client, "removed");
+        expect(messages(client)).toEqual([]);
+        authority.revoked.add("mac-a");
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W2, "a", 2));
+        expect(await client.closed).toMatchObject({ code: 4001 });
+        expect(messages(client)).toEqual([]);
+      });
+
+      it("reads past the provider session's end, after a renewal, and after the LISTEN session was lost", async () => {
+        await stop(); await start(undefined, { wakes: "on", renew: async () => ({ user: { ...user("mac-a"),
+          authentication: { ...user("mac-a").authentication, tokenExpiresAt: Math.floor(wall / 1000) + 7_200 } } }) });
+        authority.endsAt = wall + 20_000;
+        const client = await open("mac-a");
+        await subscribe(client, [W1]);
+        clock += 10_000; wall += 20_000;
+        await held(client, 2);
+        authority.endsAt = null;
+        await notify(client, 3);
+        // The renewal's proof carries no session end: the next notice reads.
+        client.ws.send(JSON.stringify({ type: "renew", id: "r", token: "t" }));
+        await frame(client, "renewed");
+        clock += 10_000;
+        await held(client, 4);
+        stream.notifications(false); stream.notifications(true);
+        await frame(client, "state");
+      });
+
+      it("drops a delta read whose proof a wake named while it was in flight, as the window does", async () => {
+        await stop(); await start(undefined, { wakes: "on", delta: { read: (...args) => delta.read(...args) } });
+        const client = await open("mac-a");
+        await subscribe(client, [W1]);
+        client.ws.send(JSON.stringify({ type: "watch", id: "w", workspaceId: W1, chatId: "a", revision: 1 }));
+        await vi.waitFor(() => expect(client.frames.some(value => value.type === "watched")).toBe(true));
+        clock += 10_000;
+        let release!: () => void;
+        delta.gate = new Promise(resolve => { release = resolve; });
+        stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+        await vi.waitFor(() => expect(delta.calls).toHaveLength(1));
+        authority.grants.delete(W1);
+        stream.notice("zeros_cloud_v2_authorization", `w:${W1}`);
+        delta.gate = null; release();
+        await frame(client, "removed");
+        expect(client.frames.filter(value => value.type === "delta" || value.type === "messages")).toEqual([]);
+      });
+    });
   });
 });
