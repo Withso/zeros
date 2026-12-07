@@ -9,6 +9,7 @@ import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import type { DeviceControl } from "../local-commands/control";
 import { DirectReads, type ReadSocket } from "./direct";
+import { provideDirectGithub } from "./github";
 
 const uuid = z.string().uuid();
 const DialSchema = z.object({ workspaceId: uuid, revision: z.string().max(128).optional() }).strict();
@@ -73,5 +74,6 @@ export function installDirectReads(local: { control: DeviceControl; device(): Lo
     reads.relayed(RelayedSchema.parse(args).count);
     return true;
   });
-  return { dispose: () => { offSession(); reads.dispose(); } };
+  const withdrawGithub = provideDirectGithub(reads);
+  return { dispose: () => { withdrawGithub(); offSession(); reads.dispose(); } };
 }
