@@ -341,14 +341,39 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               onStopWorkflow={shared.transcriptReadOnly ? undefined : actions.stopWorkflow}
               ctx={eventCtx}
               footer={
-                // Cached rows have no native turn/usage authority. Do not
-                // mount turn metadata reads or reset/fork controls until the
-                // transcript has validated.
-                !shared.provisionalTranscript &&
+                // Cached rows have no native turn/usage authority: a
+                // provisional footer paints only cached turn metadata, inert
+                // and without reset/fork controls, so validation never shifts
+                // the transcript by inserting the row.
                 (!authState || terminalAuthCard) &&
                 turn.recordedTurnId &&
                 shared.chatId &&
                 ownsProviderFooter && (!durablePrompt || presentation || promptTerminal(receiptState) || prompt?.recoveryFailure) ? (
+                  shared.provisionalTranscript ? (
+                    <TurnFooter
+                      provisional
+                      readOnly={shared.readOnly}
+                      surfaceActive={shared.surfaceActive}
+                      chatId={shared.chatId}
+                      turnId={turn.recordedTurnId}
+                      threadTailKey={threadTailKey}
+                      folder={shared.folder}
+                      recordedSummary={turn.recordedSummary}
+                      provider={shared.signInAgentId}
+                      providerName={shared.agentDisplayName}
+                      failure={tail?.failure ?? null}
+                      recoveryFailure={prompt?.recoveryFailure}
+                      durablePrompt={durablePrompt}
+                      receiptState={receiptState}
+                      presentation={presentation}
+                      events={turn.providerEvents}
+                      startedAt={turn.recordedStartedAt}
+                      live={isActivityTail && turnInFlight}
+                      fallbackStopReason={presentation ? presentation.stopReason ?? null : receiptState === "cancelled" ? "cancelled" : tail && !tail.sessionStreaming ? tail.lastStopReason : null}
+                      fallbackStatusLabel={tail && !tail.sessionStreaming ? turnFooterFailureLabel(tail.failure) : null}
+                      isLastTurn={isVisualTail}
+                    />
+                  ) :
                   <TurnFooter
                     readOnly={shared.readOnly}
                     surfaceActive={shared.surfaceActive}

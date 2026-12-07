@@ -47,13 +47,13 @@ import {
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { openTurnChanges, warmTurnChanges } from "@/renderer/shell/workbench/open-turn-changes";
 import {
-  turnGet,
   turnReset,
   turnUndoReset,
   type TurnInfo,
 } from "@/renderer/platform/turns";
 import {
   invalidateTurnRows,
+  readTurnRow,
   turnRowCache,
   turnRowKey,
 } from "@/renderer/state/read-caches";
@@ -93,6 +93,10 @@ const COLLAPSED_FILE_COUNT = 4;
  *  catch out-of-band edits (another device, retention nulling an old snapshot
  *  oid) without making the common case pay for them. */
 const TURN_ROW_MAX_AGE_MS = 30_000;
+/** React 18 types omit `inert`; the DOM attribute is what makes the row inert. */
+// Presentation only: inert and out of the accessibility tree until the engine
+// copy confirms the turn, so a cached row exposes no usage or action controls.
+const PROVISIONAL_FOOTER_ATTRIBUTES = { inert: "", "aria-hidden": "true", "data-turn-footer-provisional": "true" } as Record<string, string>;
 
 export function isInterruptedTurn(
   turn: Pick<TurnInfo, "status" | "stopReason"> | null,
@@ -423,6 +427,9 @@ export const TurnChangesCard = memo(function TurnChangesCard({
 });
 
 interface TurnFooterProps {
+  /** Painted from a cached, not yet validated transcript: shows only cached
+   * turn metadata, reads nothing, and is inert. */
+  provisional?: boolean;
   folder?: string | null;
   recordedSummary?: TurnSummary;
   /** Archived/missing workspaces expose saved metadata and copy only. */
@@ -477,6 +484,7 @@ interface TurnFooterProps {
 }
 
 export const TurnFooter = memo(function TurnFooter({
+  provisional = false,
   readOnly = false,
   surfaceActive = true,
   chatId,
@@ -541,8 +549,8 @@ export const TurnFooter = memo(function TurnFooter({
   const turnRead = useCachedRead(
     turnRowCache,
     turnId && checkpoints ? turnRowKey(chatId, turnId) : null,
-    () => turnGet(chatId, turnId),
-    { maxAgeMs: TURN_ROW_MAX_AGE_MS, enabled: !live && surfaceActive && checkpoints },
+    () => readTurnRow(chatId, turnId),
+    { maxAgeMs: TURN_ROW_MAX_AGE_MS, enabled: !live && surfaceActive && checkpoints && !provisional },
   );
   // Sleeping cloud history already contains this summary. Never mount a turn
   // read that would connect to or wake its worker just to paint the footer.
@@ -767,7 +775,7 @@ export const TurnFooter = memo(function TurnFooter({
     !readOnly && isLastTurn && onContinue
       ? continuableStopReason(turn, fallbackStopReason)
       : null;
-  return (
+  const footer = (
     <>
       {settledFailure.card && (
         <TurnFailureCard
@@ -796,7 +804,7 @@ export const TurnFooter = memo(function TurnFooter({
         )}
         <TurnUsageCard agentId={turn?.agentId} usage={turn?.usage}
           startedAt={durationStart} endedAt={durationStart + durationMs}
-          durationMs={durationMs} enabled={surfaceActive} />
+          durationMs={durationMs} enabled={surfaceActive && !provisional} />
         <Tooltip label={copied ? "Copied" : "Copy output"}>
           <IconButton
             type="button"
@@ -962,4 +970,8 @@ export const TurnFooter = memo(function TurnFooter({
       )}
     </>
   );
+  // `contents` keeps the cached row in the same layout as the live one.
+  return provisional ? (
+    <div className="contents" {...PROVISIONAL_FOOTER_ATTRIBUTES}>{footer}</div>
+  ) : footer;
 });

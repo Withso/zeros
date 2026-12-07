@@ -138,8 +138,9 @@ describe("design workspace agent isolation", () => {
     expect(appShell).not.toContain("DesignModeDisabledPanel");
     expect(appShell).not.toContain("designWorkspaceBlocked");
     expect(appShell).toContain(
-      "useWorkspacePrSync(workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null)",
+      "const prSyncWorkspace = workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null;",
     );
+    expect(appShell).toContain("<WorkspacePrSync workspace={prSyncWorkspace} />");
     expect(appShell).toContain("<ConversationPane");
     expect(appShell).not.toContain("WorkspaceHistoryView");
     expect(appShell).toContain("workspaceToolsAvailable && <WorkbenchPane");

@@ -351,7 +351,8 @@ describe("a workspace of several repositories", () => {
     expect(fixture.probe).toHaveBeenCalledTimes(2);
     // The shell mounts discovery on the current repository's view.
     const { readFileSync } = await import("node:fs");
-    expect(readFileSync(new URL("../../../app-shell.tsx", import.meta.url), "utf8"))
-      .toContain("useWorkspacePrSync(workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null)");
+    const shell = readFileSync(new URL("../../../app-shell.tsx", import.meta.url), "utf8");
+    expect(shell).toContain("const prSyncWorkspace = workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null;");
+    expect(shell).toContain("<WorkspacePrSync workspace={prSyncWorkspace} />");
   });
 });

@@ -45,11 +45,12 @@ export function parseBenchmarkOptions(argv) {
     else if (flag === "--build-label") options.buildLabel = value;
     else if (flag === "--runs") options.runs = Number(value);
     else if (flag === "--timeout-ms") options.timeoutMs = Number(value);
+    else if (flag === "--scroll-back-step") options.scrollBackStepPx = Number(value);
     else throw new Error(`Unknown option: ${flag}`);
   }
   if (options.help) return options;
   if (!options.executable || !options.dataDir || !options.expectedChatId || !options.expectedWorkspaceId || !options.sourceRevision || !options.buildLabel) {
-    throw new Error("Usage: node scripts/benchmark-local-transcript-paint.mjs --executable <Electron app binary> --data-dir <existing isolated data root> --expected-chat-id <opaque chat id> --expected-workspace-id <opaque workspace id> --source-revision <sha> --build-label <label> [--runs 5] [--switch-chat-id <id>] [--switch-workspace-id <id>]");
+    throw new Error("Usage: node scripts/benchmark-local-transcript-paint.mjs --executable <Electron app binary> --data-dir <existing isolated data root> --expected-chat-id <opaque chat id> --expected-workspace-id <opaque workspace id> --source-revision <sha> --build-label <label> [--runs 5] [--switch-chat-id <id>] [--switch-workspace-id <id>] [--scroll-back-step <px per frame>]");
   }
   if (!Number.isInteger(options.runs) || options.runs < MINIMUM_RUNS) {
     throw new Error(`--runs must be an integer of at least ${MINIMUM_RUNS}`);
@@ -66,6 +67,10 @@ export function parseBenchmarkOptions(argv) {
   }
   if (options.switchTargets.some((target) => target.kind === "workspace" && target.id === options.expectedWorkspaceId)) {
     throw new Error("A switch workspace must differ from --expected-workspace-id");
+  }
+  if (options.scrollBackStepPx !== undefined &&
+      (!Number.isInteger(options.scrollBackStepPx) || options.scrollBackStepPx < 1 || options.scrollBackStepPx > 4000)) {
+    throw new Error("--scroll-back-step must be an integer from 1 to 4000 pixels per frame");
   }
   if (!/^[A-Za-z0-9._:+-]{1,80}$/.test(options.sourceRevision) || !/^[A-Za-z0-9._:+-]{1,64}$/.test(options.buildLabel)) {
     throw new Error("--source-revision and --build-label must be safe ASCII labels");
@@ -131,6 +136,70 @@ export function summarizeSwitchSamples(samples) {
       ...summarizeBenchmarkRuns(group.samples.map((value) => ({ clickToDestinationFrameMs: value }))),
     };
   });
+}
+
+/** Scroll the expected chat from its bottom to its first message at a fixed
+ * speed, one step per frame. Older history pages in on the way; `topWaitMs`
+ * is time spent at the top before the next page grew the transcript (the
+ * final settle window is excluded). A blank frame is one where three probe
+ * points down the viewport's centre all hit an unrendered turn box. */
+export async function measureScrollBack(page, chatId, stepPx, timeoutMs) {
+  return page.evaluate(async ({ chatId, stepPx, timeoutMs, settleMs }) => {
+    const root = Array.from(document.querySelectorAll(".zeros-agent-messages[data-local-transcript-benchmark-chat-id]"))
+      .find((candidate) => candidate.getAttribute("data-local-transcript-benchmark-chat-id") === chatId && candidate.checkVisibility());
+    const scroller = root?.closest(".zeros-agent-body");
+    if (!root || !scroller) return { status: "scroller-missing" };
+    scroller.scrollTop = scroller.scrollHeight;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await frame();
+    const box = scroller.getBoundingClientRect();
+    const deltas = [];
+    let blankFrames = 0, pages = 0, topWaitMs = 0, height = scroller.scrollHeight, idleSince = null;
+    const start = performance.now();
+    let last = start;
+    while (performance.now() - start < timeoutMs) {
+      if (scroller.scrollTop > 0) { scroller.scrollTop -= stepPx; idleSince = null; }
+      await frame();
+      const now = performance.now(), delta = now - last;
+      last = now;
+      deltas.push(delta);
+      if (scroller.scrollHeight !== height) { pages += 1; height = scroller.scrollHeight; idleSince = null; }
+      if (scroller.scrollTop <= 0) {
+        idleSince ??= now;
+        if (now - idleSince > settleMs) break;
+        topWaitMs += delta;
+      }
+      const unrendered = [0.25, 0.5, 0.75].filter((fraction) => {
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height * fraction);
+        return !!hit && (hit.classList.contains("zeros-agent-turn") || hit === scroller || hit === root);
+      }).length;
+      if (unrendered === 3) blankFrames += 1;
+    }
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const at = (fraction) => Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))].toFixed(1));
+    return {
+      status: scroller.scrollTop <= 0 ? "complete" : "timeout",
+      stepPx, frames: deltas.length, heightPx: height, heightChanges: pages,
+      topWaitMs: Math.round(Math.max(0, topWaitMs - settleMs)), blankFrames,
+      frameP50Ms: at(0.5), frameP95Ms: at(0.95), frameMaxMs: at(1), framesOver33Ms: deltas.filter((delta) => delta > 33).length,
+    };
+  }, { chatId, stepPx, timeoutMs, settleMs: 1_500 });
+}
+
+export function summarizeScrollBackSamples(samples) {
+  const complete = samples.filter((sample) => sample?.status === "complete");
+  const median = (values) => {
+    const sorted = [...values].sort((a, b) => a - b), middle = Math.floor(sorted.length / 2);
+    return sorted.length === 0 ? null : sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  };
+  return {
+    runs: samples.length,
+    completeRuns: complete.length,
+    medians: Object.fromEntries(["topWaitMs", "blankFrames", "frameP95Ms", "frameMaxMs"]
+      .map((name) => [name, median(complete.map((sample) => sample[name]))])),
+    maxBlankFrames: complete.length ? Math.max(...complete.map((sample) => sample.blankFrames)) : null,
+  };
 }
 
 async function verifyInputs(options) {
@@ -486,6 +555,9 @@ async function measureRun(options, inputs) {
       .slice(startupProbeEventCount)
       .map((entry) => entry.detail ?? {});
     await restoreExpectedLocation(page, options);
+    const scrollBack = options.scrollBackStepPx
+      ? await measureScrollBack(page, options.expectedChatId, options.scrollBackStepPx, options.timeoutMs)
+      : null;
     const result = deriveRun(
       launchRequestEpochMs,
       renderer,
@@ -498,6 +570,7 @@ async function measureRun(options, inputs) {
     result.metrics.hostObservedLaunchToAuthoritativePaintMs = observedToPaintMs;
     result.authoritativePaintObserved = authoritativePaintObserved;
     result.hostTimeOriginEpochMs = performance.timeOrigin;
+    if (scrollBack) result.scrollBack = scrollBack;
     return result;
   } finally {
     await application?.close();
@@ -542,6 +615,7 @@ async function main() {
     runs: summarizeBenchmarkRuns(runs.map((run) => run.metrics)),
     switchSamples,
     switchSummaries,
+    ...(options.scrollBackStepPx ? { scrollBack: summarizeScrollBackSamples(runs.map((run) => run.scrollBack)) } : {}),
   }));
 }
 

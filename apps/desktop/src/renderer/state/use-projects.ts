@@ -1,7 +1,7 @@
 import { cloudCatalogGeneration, cloudProjectForFolder, isCloudWorkspaceCatalogOnlyRow, subscribeCloudWorkspaceRefresh } from "./cloud-workspace-catalog";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
-import { useReadRecovery } from "./use-read-recovery";
+import { useReadRecovery, useReadRecoveryRetry } from "./use-read-recovery";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 // React bindings for the persisted projects registry and per-project workspace
@@ -56,7 +56,9 @@ import {
 } from "../shared/lib/keyed-async-cache";
 import {
   forgetPersistedWorkspaceList,
+  loadPersistedArchivedWorkspaces,
   loadPersistedWorkspaceLists,
+  persistArchivedWorkspaces,
   persistWorkspaceList,
 } from "./workspace-list-persistence";
 
@@ -297,6 +299,19 @@ for (const [repoSlug, rows] of loadPersistedWorkspaceLists()) {
     }
   }
 }
+// The cross-repo archive list paints the same way. It stays incomplete
+// (localComplete: false) and stale until the engine confirms it, so surfaces
+// that need a complete list still wait for that answer.
+{
+  const archived = loadPersistedArchivedWorkspaces();
+  if (archived) {
+    const key = archivedWorkspacesKey(undefined);
+    workspaceCollectionCache.setData(key, {
+      workspaces: archived, localComplete: false, cloudComplete: false, cloudGeneration: cloudCatalogGeneration(),
+    });
+    workspaceCollectionCache.invalidate(key);
+  }
+}
 
 function sameWorkspace(a: Workspace, b: Workspace): boolean {
   const left = a as unknown as Record<string, unknown>;
@@ -442,10 +457,14 @@ function loadCachedWorkspaceCollection(
             (prior?.cloudGeneration === cloudGeneration && prior.cloudComplete),
           cloudGeneration,
         };
-        return prior && prior.workspaces === next.workspaces &&
+        if (prior && prior.workspaces === next.workspaces &&
           prior.localComplete === next.localComplete &&
           prior.cloudComplete === next.cloudComplete &&
-          prior.cloudGeneration === next.cloudGeneration ? prior : next;
+          prior.cloudGeneration === next.cloudGeneration) return prior;
+        // Save the confirmed cross-repo Local archive for the next cold launch.
+        if (snapshot.confirmedLocalWorkspaces && key === archivedWorkspacesKey(undefined))
+          persistArchivedWorkspaces(next.workspaces);
+        return next;
       },
       { force, maxAgeMs },
     )
@@ -1154,37 +1173,9 @@ export function notifyWorkspacesChangedForIds(ids: readonly string[]): void {
     notifyWorkspacesChanged(slug, workspaceIds.every(isCloudWorkspace) ? workspaceIds : undefined);
 }
 
-/** Live workspace list for one project. Refetches via IPC on mount,
- *  and again whenever `notifyWorkspacesChanged()` fires for matching
- *  slug. */
-export function useWorkspacesFor(repoSlug: string | null): {
-  workspaces: Workspace[];
-  resolved: boolean;
-  loading: boolean;
-  refreshing: boolean;
-  error: Error | null;
-  refresh: () => void;
-} {
-  // Stable key-scoped functions keep useSyncExternalStore from resubscribing on
-  // unrelated renders while still switching atomically to another repo entry.
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      repoSlug ? workspaceCache.subscribe(repoSlug, listener) : () => {},
-    [repoSlug],
-  );
-  const getSnapshot = useCallback(
-    () =>
-      repoSlug ? workspaceCache.getSnapshot(repoSlug) : NO_WORKSPACE_SNAPSHOT,
-    [repoSlug],
-  );
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-
-  // Explicit refreshes bypass freshness but keep the last complete list on
-  // screen until the replacement array commits in one notification.
-  const refresh = useCallback(() => {
-    if (repoSlug) loadCachedWorkspaces(repoSlug, true);
-  }, [repoSlug]);
-
+/** Keeps one project's live workspace list fresh: on mount, bridge (re)connect
+ *  and matching `notifyWorkspacesChanged()` events. */
+function useWorkspaceListRevalidation(repoSlug: string | null): void {
   const revalidate = useCallback(() => {
     if (repoSlug) loadCachedWorkspaces(repoSlug, false, -1);
   }, [repoSlug]);
@@ -1210,6 +1201,43 @@ export function useWorkspacesFor(repoSlug: string | null): {
       else loadCachedWorkspaces(repoSlug, false, -1);
     });
   }, [repoSlug]);
+}
+
+function useWorkspaceListSubscription(repoSlug: string | null) {
+  // Stable key-scoped functions keep useSyncExternalStore from resubscribing on
+  // unrelated renders while still switching atomically to another repo entry.
+  return useCallback(
+    (listener: () => void) =>
+      repoSlug ? workspaceCache.subscribe(repoSlug, listener) : () => {},
+    [repoSlug],
+  );
+}
+
+/** Live workspace list for one project. Refetches via IPC on mount,
+ *  and again whenever `notifyWorkspacesChanged()` fires for matching
+ *  slug. Surfaces that only read the rows use `useWorkspaceRowsFor`. */
+export function useWorkspacesFor(repoSlug: string | null): {
+  workspaces: Workspace[];
+  resolved: boolean;
+  loading: boolean;
+  refreshing: boolean;
+  error: Error | null;
+  refresh: () => void;
+} {
+  const subscribe = useWorkspaceListSubscription(repoSlug);
+  const getSnapshot = useCallback(
+    () =>
+      repoSlug ? workspaceCache.getSnapshot(repoSlug) : NO_WORKSPACE_SNAPSHOT,
+    [repoSlug],
+  );
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
+  // Explicit refreshes bypass freshness but keep the last complete list on
+  // screen until the replacement array commits in one notification.
+  const refresh = useCallback(() => {
+    if (repoSlug) loadCachedWorkspaces(repoSlug, true);
+  }, [repoSlug]);
+  useWorkspaceListRevalidation(repoSlug);
 
   return {
     workspaces: snapshot.data ?? EMPTY_WORKSPACES,
@@ -1221,30 +1249,34 @@ export function useWorkspacesFor(repoSlug: string | null): {
   };
 }
 
-/** Live list of ARCHIVED workspaces. With no `repoSlug` this is the Dashboard's
- *  flat cross-repo source; passing a slug keeps compact surfaces such as the
- *  top-bar archive browser server-scoped to one repository. Refetches on mount,
- *  bridge (re)connect, and relevant workspace-bus notifications. */
-export function useArchivedWorkspaces(repoSlug?: string): {
+/** The confirmed rows of `useWorkspacesFor`, kept fresh the same way. The
+ *  rows keep their identity across a revalidation that confirms them, so a
+ *  consumer re-renders only when they change, not on each background read's
+ *  refreshing and timestamp transitions. */
+export function useWorkspaceRowsFor(repoSlug: string | null): {
   workspaces: Workspace[];
   resolved: boolean;
-  localComplete: boolean;
-  cloudComplete: boolean;
-  loading: boolean;
-  error: Error | null;
-  refresh: () => void;
 } {
-  const key = JSON.stringify(["archived", repoSlug ?? null]);
-  const subscribe = useCallback(
-    (listener: () => void) => workspaceCollectionCache.subscribe(key, listener),
-    [key],
+  const subscribe = useWorkspaceListSubscription(repoSlug);
+  const getRows = useCallback(
+    () => repoSlug ? workspaceCache.getSnapshot(repoSlug).data : EMPTY_WORKSPACES,
+    [repoSlug],
   );
-  const getSnapshot = useCallback(
-    () => workspaceCollectionCache.getSnapshot(key),
-    [key],
+  const rows = useSyncExternalStore(subscribe, getRows, getRows);
+  useWorkspaceListRevalidation(repoSlug);
+  return useMemo(
+    () => ({ workspaces: rows ?? EMPTY_WORKSPACES, resolved: rows !== undefined }),
+    [rows],
   );
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
 
+function archivedWorkspacesKey(repoSlug: string | undefined): string {
+  return JSON.stringify(["archived", repoSlug ?? null]);
+}
+
+/** Keeps one archived collection fresh: on mount, bridge (re)connect and
+ *  relevant workspace-bus notifications. Returns its forced reload. */
+function useArchivedWorkspaceRevalidation(key: string, repoSlug: string | undefined): () => void {
   const refresh = useCallback(() => {
     loadCachedWorkspaceCollection(
       key,
@@ -1296,6 +1328,39 @@ export function useArchivedWorkspaces(repoSlug?: string): {
     );
   }, [revalidate]);
 
+  return refresh;
+}
+
+function useArchivedWorkspaceSubscription(key: string) {
+  return useCallback(
+    (listener: () => void) => workspaceCollectionCache.subscribe(key, listener),
+    [key],
+  );
+}
+
+/** Live list of ARCHIVED workspaces. With no `repoSlug` this is the Dashboard's
+ *  flat cross-repo source; passing a slug keeps compact surfaces such as the
+ *  top-bar archive browser server-scoped to one repository. Refetches on mount,
+ *  bridge (re)connect, and relevant workspace-bus notifications. Surfaces that
+ *  only read the rows use `useArchivedWorkspaceRows`. */
+export function useArchivedWorkspaces(repoSlug?: string): {
+  workspaces: Workspace[];
+  resolved: boolean;
+  localComplete: boolean;
+  cloudComplete: boolean;
+  loading: boolean;
+  error: Error | null;
+  refresh: () => void;
+} {
+  const key = archivedWorkspacesKey(repoSlug);
+  const subscribe = useArchivedWorkspaceSubscription(key);
+  const getSnapshot = useCallback(
+    () => workspaceCollectionCache.getSnapshot(key),
+    [key],
+  );
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const refresh = useArchivedWorkspaceRevalidation(key, repoSlug);
+
   const connected = useBridgeStatus() === "connected";
   const recovery = useReadRecovery(`workspace-archives:${key}`, {
     error: snapshot.error, pending: snapshot.loading || snapshot.refreshing,
@@ -1311,6 +1376,44 @@ export function useArchivedWorkspaces(repoSlug?: string): {
     error: recovery.error,
     refresh,
   };
+}
+
+/** The confirmed rows of `useArchivedWorkspaces`, kept fresh the same way.
+ *  Before the first rows arrive it follows only whether the read is pending or
+ *  failed, so a failed cold read still gets its one recovery retry; afterwards
+ *  it re-renders only when the confirmed collection changes. */
+export function useArchivedWorkspaceRows(repoSlug?: string): {
+  workspaces: Workspace[];
+  resolved: boolean;
+} {
+  const key = archivedWorkspacesKey(repoSlug);
+  const subscribe = useArchivedWorkspaceSubscription(key);
+  // Invalidations republish an unchanged cold read; keep one object per
+  // pending/error state so they do not re-render the reader.
+  const getRead = useMemo(() => {
+    let cold: { pending: boolean; error: Error | null } | null = null;
+    return (): WorkspaceCollectionData | { pending: boolean; error: Error | null } => {
+      const snapshot = workspaceCollectionCache.getSnapshot(key);
+      if (snapshot.data) return snapshot.data;
+      const pending = snapshot.loading || snapshot.refreshing;
+      if (cold?.pending !== pending || cold.error !== snapshot.error)
+        cold = { pending, error: snapshot.error };
+      return cold;
+    };
+  }, [key]);
+  const read = useSyncExternalStore(subscribe, getRead, getRead);
+  const refresh = useArchivedWorkspaceRevalidation(key, repoSlug);
+  const cold = "pending" in read ? read : null;
+  const connected = useBridgeStatus() === "connected";
+  useReadRecoveryRetry(`workspace-archives:${key}`, {
+    error: cold?.error ?? null,
+    pending: cold?.pending ?? false,
+    hasContent: cold === null, retry: refresh, connected,
+  });
+  return useMemo(
+    () => ({ workspaces: "pending" in read ? EMPTY_WORKSPACES : read.workspaces, resolved: !("pending" in read) }),
+    [read],
+  );
 }
 
 /** The flat cross-repo list of non-archived workspaces (Dashboard board,

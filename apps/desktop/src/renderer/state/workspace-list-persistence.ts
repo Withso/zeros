@@ -89,6 +89,20 @@ export function sanitizePersistedWorkspace(
   const prUrl = nullableString(raw.prUrl);
   const agentId = nullableString(raw.agentId);
   const lastActiveAt = nullableNumber(raw.lastActiveAt);
+  // Display identity: an omitted title paints the branch, so dropping it would
+  // relabel every row on a cold launch until the engine answers.
+  const optional = <T>(key: string, read: (value: unknown) => T | undefined): { ok: boolean; value?: T } =>
+    !(key in raw) || raw[key] === undefined ? { ok: true } : (() => {
+      const value = read(raw[key]);
+      return value === undefined ? { ok: false } : { ok: true, value };
+    })();
+  const kind = optional("kind", value => value === "code" || value === "design" ? value : undefined);
+  const organizationId = optional("organizationId", nullableString);
+  const placement = optional("placement", value => value === "local" ? value : undefined);
+  const number = optional("number", nullableNumber);
+  const title = optional("title", nullableString);
+  const parentWorkspaceId = optional("parentWorkspaceId", nullableString);
+  if (![kind, organizationId, placement, number, title, parentWorkspaceId].every(field => field.ok)) return null;
   if (
     !id ||
     rowRepoSlug !== repoSlug ||
@@ -124,6 +138,11 @@ export function sanitizePersistedWorkspace(
 
   return {
     id,
+    ...(kind.value !== undefined ? { kind: kind.value } : {}),
+    ...(organizationId.value !== undefined ? { organizationId: organizationId.value } : {}),
+    ...(placement.value !== undefined ? { placement: placement.value } : {}),
+    ...(number.value !== undefined ? { number: number.value } : {}),
+    ...(title.value !== undefined ? { title: title.value } : {}),
     repoSlug,
     repoRoot,
     branch,
@@ -147,6 +166,7 @@ export function sanitizePersistedWorkspace(
     ...(typeof raw.hasChanges === "boolean"
       ? { hasChanges: raw.hasChanges }
       : {}),
+    ...(parentWorkspaceId.value !== undefined ? { parentWorkspaceId: parentWorkspaceId.value } : {}),
   };
 }
 
@@ -236,4 +256,65 @@ export const workspaceListPersistenceLimits = Object.freeze({
   repositories: MAX_REPOSITORIES,
   rowsPerRepository: MAX_ROWS_PER_REPOSITORY,
   serializedChars: MAX_SERIALIZED_CHARS,
+});
+
+// ──────────────────────────────────────────────────────────
+// Last-confirmed cross-repository Local archive list
+// ──────────────────────────────────────────────────────────
+//
+// The active workspace resolves an archived folder, and tells a Local main
+// checkout from a nested archived one, only once the archive list is known.
+// Without a saved copy a cold launch painted an empty workspace area for those
+// folders until the engine answered. Complete or nothing: a partial list would
+// misattribute a folder.
+
+const ARCHIVED_STORAGE_KEY = "workspace-archives:v1";
+const MAX_ARCHIVED_ROWS = 512;
+const MAX_ARCHIVED_CHARS = 600_000;
+
+interface PersistedArchivedWorkspaces {
+  version: 1;
+  savedAt: number;
+  rows: Workspace[];
+}
+
+function sanitizeArchivedRows(value: unknown): Workspace[] | null {
+  if (!Array.isArray(value) || value.length > MAX_ARCHIVED_ROWS) return null;
+  const rows: Workspace[] = [];
+  const ids = new Set<string>();
+  for (const valueRow of value) {
+    const repoSlug = valueRow && typeof valueRow === "object" ? string((valueRow as Record<string, unknown>).repoSlug) : null;
+    const row = repoSlug ? sanitizePersistedWorkspace(valueRow, repoSlug) : null;
+    if (!row || row.archivedAt === null || ids.has(row.id)) return null;
+    ids.add(row.id);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** The saved Local archive rows, or null when there is no usable copy. */
+export function loadPersistedArchivedWorkspaces(): Workspace[] | null {
+  const raw = getSetting<unknown>(ARCHIVED_STORAGE_KEY, null);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (record.version !== 1) return null;
+  return sanitizeArchivedRows(record.rows);
+}
+
+/** Save the confirmed Local archive rows. Cloud rows belong to their account
+ * and are never saved. A list too large to save clears the old copy, so a
+ * later launch waits for the engine instead of trusting a stale subset. */
+export function persistArchivedWorkspaces(rows: Workspace[]): void {
+  const local = sanitizeArchivedRows(rows.filter(row => !isCloudWorkspace(row.path) && row.placement !== "cloud"));
+  const payload: PersistedArchivedWorkspaces | null = local ? { version: 1, savedAt: Date.now(), rows: local } : null;
+  if (!payload || JSON.stringify(payload).length > MAX_ARCHIVED_CHARS) {
+    removeSetting(ARCHIVED_STORAGE_KEY);
+    return;
+  }
+  setSetting(ARCHIVED_STORAGE_KEY, payload);
+}
+
+export const archivedWorkspacePersistenceLimits = Object.freeze({
+  rows: MAX_ARCHIVED_ROWS,
+  serializedChars: MAX_ARCHIVED_CHARS,
 });

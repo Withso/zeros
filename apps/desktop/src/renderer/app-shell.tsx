@@ -775,6 +775,29 @@ function ShellRouter() {
   );
 }
 
+// Background coordinators render nothing. Each keeps its subscriptions (Git
+// refresh keys, streaming chats) in its own leaf so they never re-render the shell.
+
+/** One renderer-wide observer catches agent completions even while Workbench is
+ *  collapsed, Home is visible, or read-only history replaces the workspace
+ *  shell. Consumers remain ordinary key subscriptions. */
+function GitRefreshCoordinator(): null {
+  useGitRefreshCoordinator();
+  return null;
+}
+
+/** Reveal a PR opened outside the engine (agent `gh pr create` / terminal): if
+ *  the active workspace has no recorded prNumber, detect + backfill it so the
+ *  Workbench PR-status island appears and the header "Create PR" button hides.
+ *  A workspace of several repositories passes its current repository's
+ *  workspace, under that repository's key and with its own pull request (the
+ *  workspace's mark is non-null once any one has a pull request, which would
+ *  stop discovery for the rest). */
+function WorkspacePrSync({ workspace }: { workspace: Parameters<typeof useWorkspacePrSync>[0] }): null {
+  useWorkspacePrSync(workspace);
+  return null;
+}
+
 // History retains chats while keeping workspace tools and agent admission unmounted.
 function MainShellBody({
   workbenchCollapsed,
@@ -785,10 +808,6 @@ function MainShellBody({
   toggleWorkbench: () => void;
   revealWorkbench: () => void;
 }) {
-  // One renderer-wide observer catches agent completions even while Workbench
-  // is collapsed, Home is visible, or read-only history replaces the
-  // workspace shell. Consumers remain ordinary key subscriptions.
-  useGitRefreshCoordinator();
   useProjectCapabilitiesRefresh();
   const activePage = useActivePage();
   const activeRepoId = useActiveRepoId();
@@ -818,13 +837,7 @@ function MainShellBody({
     `${activePage}:${activeWorkspace?.id ?? activeRepoId ?? activeProject?.id ?? "none"}`,
     shellSurfaceRef,
   );
-  // Reveal a PR opened outside the engine (agent `gh pr create` / terminal): if
-  // the active workspace has no recorded prNumber, detect + backfill it so the
-  // Workbench PR-status island appears and the header "Create PR" button hides.
-  // A workspace of several repositories: its current repository's, under that
-  // repository's key and with its own pull request (the workspace's mark is non-null
-  // once any one has a pull request, which would stop discovery for the rest).
-  useWorkspacePrSync(workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null);
+  const prSyncWorkspace = workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null;
   const { projects } = useProjects();
   useWarmAutomaticRepositoryIcons(projects);
   // ⌘T opens a chat; ⌘⇧T opens a terminal-agent tab when that feature is
@@ -907,6 +920,8 @@ function MainShellBody({
       ref={shellSurfaceRef}
       className="relative flex min-h-0 min-w-0 flex-1 flex-row"
     >
+      <GitRefreshCoordinator />
+      <WorkspacePrSync workspace={prSyncWorkspace} />
       {/* Always mounted: the sidebar also owns app-wide navigation keepers
           (project sync, run activity, workspace validation). Collapsing it or
           opening Settings (which shows its own section nav in its place) only

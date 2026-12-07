@@ -13,6 +13,7 @@ import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/brid
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
 import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
+import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
@@ -58,6 +59,7 @@ const names = new Set([
   "restoreLocalQueue",
   "discardLocalQueue",
   "persistAuthPrompt",
+  "drainAfterTranscript",
 ]);
 const callbacks: string[] = [];
 function collect(node: ts.Node): void {
@@ -130,6 +132,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
     providerFollowUpPolicy,
     sessionOptionsBlockSend,
+    acceptsProvisionalLocalSend,
     localQueueJournal: () => journal,
     localQueuedPrompt,
     restoredLocalQueue,
@@ -1154,5 +1157,52 @@ describe("Local queued follow-ups across a restart", () => {
     await h.actions.restoreLocalQueue("chat");
     await Promise.resolve();
     expect(await journal.read("chat")).toEqual([]);
+  });
+});
+
+// After a restart a Local chat paints its cached window before the engine
+// answers. A send typed over that paint shows at once as the active turn and
+// waits; it goes out only after the engine's own window is resident.
+describe.each(["/personal/repo", "/organization/repo"])("a send over a cached Local transcript in %s", (cwd) => {
+  const cached = () => {
+    const h = setup("claude", "idle");
+    h.queue.delete("chat");
+    Object.assign(h.store.sessions.chat, {
+      cwd, sessionId: null, executionId: null, status: "idle",
+      transcriptState: "loading", transcriptPresentation: { source: "cache" },
+      messages: [{ id: "A", kind: "text", role: "agent", text: "Earlier reply", createdAt: 1 }],
+    });
+    return h;
+  };
+
+  it("shows the prompt at once and sends it once the engine window is resident", async () => {
+    const h = cached();
+    await h.actions.sendPrompt("chat", "Next step");
+    expect(h.sent).toEqual([]);
+    const bubble = h.store.sessions.chat.messages.at(-1);
+    expect(bubble).toMatchObject({ role: "user", text: "Next step", queued: true, queuedPresentation: "active-turn" });
+    expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual([bubble.id]);
+
+    // Nothing drains it while the rows on screen are still the cached copy.
+    h.store.sessions.chat.status = "ready";
+    h.actions.drainNextQueued("chat");
+    h.actions.drainAfterTranscript("chat");
+    expect(h.sent).toEqual([]);
+
+    h.store.sessions.chat.status = "idle";
+    Object.assign(h.store.sessions.chat, { transcriptState: "resident", transcriptPresentation: null });
+    h.actions.drainAfterTranscript("chat");
+    await vi.waitFor(() => expect(h.sent.map(args => args[1])).toEqual(["Next step"]));
+    expect(h.dispatches.map(dispatch => dispatch.bubbleId)).toEqual([bubble.id]);
+    expect(h.queue.get("chat")).toBeUndefined();
+  });
+
+  it("leaves a resident chat's ordinary queue to its own drain", async () => {
+    const h = setup("claude", "streaming");
+    Object.assign(h.store.sessions.chat, { cwd, transcriptState: "resident" });
+    h.actions.drainAfterTranscript("chat");
+    await Promise.resolve();
+    expect(h.sent).toEqual([]);
+    expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
   });
 });

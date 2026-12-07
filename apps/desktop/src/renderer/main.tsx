@@ -16,6 +16,8 @@ import { AppShell } from "./app-shell";
 import { ErrorBoundary } from "./shared/ui/error-boundary";
 import { dismissStartupLoader } from "./shared/ui/startup-loader";
 import { initRendererLogCapture } from "./platform/observability/logging/renderer-log";
+import { bootTimeline } from "./platform/observability/boot-timeline";
+import { onActiveBridgeConnected } from "./platform/bridge/active-bridge";
 import { applyBootLayoutVars } from "./shell/boot-layout-vars";
 import { installResizeGestureFreeze } from "./shell/resize-gesture-freeze";
 import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
@@ -35,6 +37,8 @@ if (window.__ZEROS_TRANSCRIPT_PAINT_BENCHMARK__ === true) {
 // (React warnings, bridge chatter, agent lifecycle) lands in the shared
 // app.jsonl store that feedback submissions can attach. No-op outside Electron.
 initRendererLogCapture();
+// Launch milestone (platform/observability/boot-timeline.ts); reconnects are ignored.
+onActiveBridgeConnected(() => bootTimeline.mark("engine-connected"));
 
 // Persisted panel sizes must be on <html> BEFORE the first render, or the
 // first style resolution uses the CSS fallbacks and the columns visibly

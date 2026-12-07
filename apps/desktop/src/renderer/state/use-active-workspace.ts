@@ -32,8 +32,8 @@ import { selectActiveFolder, useWorkspaceStore } from "./store";
 import { usePresentedWorkspace } from "./pending-workspaces";
 import {
   useProjectForFolder,
-  useWorkspacesFor,
-  useArchivedWorkspaces,
+  useWorkspaceRowsFor,
+  useArchivedWorkspaceRows,
   useProjects,
 } from "./use-projects";
 
@@ -62,7 +62,9 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
   // Resolve the owning project from the same list the sidebar uses.
   const inferredProject = useProjectForFolder(folder);
   const { projects } = useProjects();
-  const archives = useArchivedWorkspaces();
+  // Rows only: the whole shell resolves through this hook, so a background
+  // revalidation that confirms the same rows must not re-render it.
+  const archives = useArchivedWorkspaceRows();
   const archived = folder
     ? findWorkspaceForFolder(folder, archives.workspaces)
     : null;
@@ -79,7 +81,7 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
       ? (projects.find((row) => row.repoSlug === archived.repoSlug) ?? null)
       : null);
 
-  const { workspaces, resolved } = useWorkspacesFor(project?.repoSlug ?? null);
+  const { workspaces, resolved } = useWorkspaceRowsFor(project?.repoSlug ?? null);
 
   const resolvedWorkspace = useMemo<Workspace | null>(() => {
     if (!folder || !project) return null;

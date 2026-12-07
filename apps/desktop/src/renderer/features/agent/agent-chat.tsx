@@ -128,8 +128,7 @@ import { readParkedCloudPlan } from "./cloud-plan-review";
 import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
 import { useProjects } from "../../state/use-projects";
-import { turnGet } from "../../platform/turns";
-import { turnRowCache, turnRowKey } from "../../state/read-caches";
+import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
 import { Bot, Square, ArrowLeft, Check, GitBranch } from "lucide-react";
@@ -334,6 +333,8 @@ import {
   usePendingLocalTurnId,
   useSessionsStore,
 } from "./sessions-store";
+import { acceptsProvisionalLocalSend } from "./local-transcript-presentation";
+import { bootTimeline } from "../../platform/observability/boot-timeline";
 import {
   AGENT_REGISTRY_VERIFICATION_DELAY_MS,
   canVerifyAgentRegistryInBackground,
@@ -3300,7 +3301,7 @@ function AgentChatBody({
       : null,
     (key) => {
       const [ownerChatId, turnId] = key.split("\u0000");
-      return turnGet(ownerChatId, turnId);
+      return readTurnRow(ownerChatId, turnId);
     },
     { maxAgeMs: 30_000, enabled: surfaceActive },
   );
@@ -3628,9 +3629,19 @@ function AgentChatBody({
 
   // failed and auth-required do not disable Send: sending is the retry, one
   // rebuild per explicit send. The button keeps its error tint.
-  const canSend =
-    (session.transcriptState === "resident" || cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) &&
-    !composerEmpty;
+  // A cold Local chat accepts a send over its cached paint: the prompt shows
+  // at once and waits for the engine window (see acceptsProvisionalLocalSend).
+  const provisionalLocalSend = !!chatId && acceptsProvisionalLocalSend(chatId, session, chatThread?.folder);
+  const sendAvailable = session.transcriptState === "resident" || provisionalLocalSend ||
+    cloudComputerV2 && isCloudWorkspace(chatThread?.folder);
+  const canSend = sendAvailable && !composerEmpty;
+  // Launch milestones for the chat on screen (platform/observability/boot-timeline.ts).
+  const transcriptOnScreen = session.messages.length > 0 || emptyStateReady;
+  useLayoutEffect(() => {
+    if (!transcriptActive || readOnly) return;
+    if (transcriptOnScreen) bootTimeline.markPainted("transcript");
+    if (sendAvailable) bootTimeline.markPainted("send-ready");
+  }, [transcriptActive, readOnly, transcriptOnScreen, sendAvailable]);
   const optionsBlockSend = !!session.pendingConfigOption || !!session.rejectedConfigOption;
   const composerSubmit = composerSubmitState({
     streaming: composerStreaming,
@@ -3754,7 +3765,8 @@ function AgentChatBody({
     // single-flight guard makes that await safe.
     const cloudSubmission = cloudComputerV2 && !!chatId && isCloudWorkspace(chatThread?.folder);
     const sendGeneration = chatId ? agentSessions.getSendGeneration(chatId) : undefined;
-    const hydrateNeeded = !cloudSubmission && session.transcriptState !== "resident";
+    const hydrateNeeded = !cloudSubmission && session.transcriptState !== "resident" &&
+      !(chatId && acceptsProvisionalLocalSend(chatId, useSessionsStore.getState().sessions[chatId], chatThread?.folder));
     const forkAttachmentPending = chatId
       ? hasPendingTextAttachmentDelivery(chatId)
       : false;
@@ -3782,13 +3794,13 @@ function AgentChatBody({
     // other unreadable state parks the send for the reconnect drain instead of
     // silently doing nothing.
     {
-      const storeTranscriptState = chatId
-        ? useSessionsStore.getState().sessions[chatId]?.transcriptState
-        : "resident";
+      const storeSlot = chatId ? useSessionsStore.getState().sessions[chatId] : undefined;
+      const storeTranscriptState = chatId ? storeSlot?.transcriptState : "resident";
       if (
         chatId &&
         !cloudSubmission &&
         storeTranscriptState !== "resident" &&
+        !acceptsProvisionalLocalSend(chatId, storeSlot, chatThread?.folder) &&
         !(storeTranscriptState === undefined && workspaceProvisioning)
       ) {
         parkUnreadableTranscriptSend(chatId, override);

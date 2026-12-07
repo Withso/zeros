@@ -1,3 +1,4 @@
+import { bootTimeline } from "../platform/observability/boot-timeline";
 import { useOrganizationProjects } from "../state/use-organization-projects";
 import { projectGroupLookup } from "../state/project-identity";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -316,6 +317,10 @@ function nestedWorkspaceRow(
 }
 
 export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
+  // Launch milestone (platform/observability/boot-timeline.ts).
+  useLayoutEffect(() => {
+    if (!hidden) bootTimeline.markPainted("sidebar");
+  }, [hidden]);
   const activeResolution = useActiveWorkspace();
   const chats = useChats();
   const activePage = useActivePage();

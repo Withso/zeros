@@ -83,6 +83,7 @@ function harness(connected = true, benchmarkEnabled = false) {
     bumpCancelGeneration, clearPrebindGoalSnapshotsForChat, forgetFreshLocalChat,
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } },
     restoreLocalQueueRef: { current: vi.fn(async () => {}) },
+    drainAfterTranscript: vi.fn(),
     discardLocalQueueRef: { current: vi.fn() },
     localTranscriptPerformance: performanceTracker,
   };
@@ -106,6 +107,7 @@ function harness(connected = true, benchmarkEnabled = false) {
   return {
     hydrate: context.hydrate as (chatId: string) => Promise<void>, read, resolve, pendingHydrates,
     restoreLocalQueue: (context.restoreLocalQueueRef as { current: ReturnType<typeof vi.fn> }).current,
+    drainAfterTranscript: context.drainAfterTranscript as ReturnType<typeof vi.fn>,
     reconcile: context.reconcile as (chatId: string) => Promise<void>,
     subscribeToCache: context.subscribeToCache as () => () => void,
     resetContext: context.resetContext as (chatId: string) => void,
@@ -565,4 +567,33 @@ describe("transcript refreshes during an in-flight read", () => {
       expect(h.rerun).toHaveBeenCalledWith("chat-f");
     } finally { vi.useRealTimers(); }
   });
+});
+
+// A send typed over the cached paint is queued as the active turn. The engine
+// window replaces the cached rows, never that prompt, and then releases it.
+it.each(["/personal/repo", "/organization/repo"])("keeps a send made over the cached paint when the engine window lands in %s", async cwd => {
+  localTranscriptCache.remember("chat-1", cwd, { messages: [user("u1")], leadingPrompt: null });
+  useSessionsStore.getState().setSession("chat-1", { ...BLANK, cwd, transcriptState: "cold", hasTranscript: true });
+  const h = harness();
+  const flight = h.hydrate("chat-1");
+  expect(slot("chat-1")?.transcriptPresentation).toBeTruthy();
+  const pending: AgentTextMessage = { ...user("queued-1"), queued: true, queuedPresentation: "active-turn" };
+  useSessionsStore.getState().patchSession("chat-1", { messages: [...slot("chat-1")!.messages, pending] });
+  h.refs.sendQueueRef.current.set("chat-1", [{ bubbleId: "queued-1", awaitingTranscript: true }]);
+  h.resolve({ messages: [user("u1"), agent("a1")], source: "local" });
+  await flight;
+  expect(slot("chat-1")?.transcriptState).toBe("resident");
+  expect(slot("chat-1")?.messages.map(message => message.id)).toEqual(["u1", "a1", "queued-1"]);
+  expect(h.drainAfterTranscript).toHaveBeenCalledWith("chat-1");
+});
+
+it("does not keep a stale queued row the send queue no longer owns", async () => {
+  localTranscriptCache.remember("chat-1", "/repo", { messages: [user("u0")], leadingPrompt: null });
+  useSessionsStore.getState().setSession("chat-1", { ...BLANK, cwd: "/repo", transcriptState: "cold", hasTranscript: true });
+  const h = harness();
+  const flight = h.hydrate("chat-1");
+  useSessionsStore.getState().patchSession("chat-1", { messages: [...slot("chat-1")!.messages, { ...user("orphan"), queued: true }] });
+  h.resolve({ messages: [user("u1")], source: "local" });
+  await flight;
+  expect(slot("chat-1")?.messages.map(message => message.id)).toEqual(["u1"]);
 });

@@ -4,6 +4,7 @@ import {
   commonStartIntervalIntersectionMs,
   measureSwitch,
   parseBenchmarkOptions,
+  summarizeScrollBackSamples,
   restoreExpectedLocation,
   snapshotStartupTimelines,
   summarizeBenchmarkRuns,
@@ -360,4 +361,19 @@ describe("local transcript benchmark summary", () => {
       },
     ]);
   });
+
+  it("validates and summarizes the optional scroll-back pass", () => {
+    expect(parseBenchmarkOptions(validOptions).scrollBackStepPx).toBeUndefined();
+    expect(parseBenchmarkOptions([...validOptions, "--scroll-back-step", "80"]).scrollBackStepPx).toBe(80);
+    for (const step of ["0", "1.5", "5000"])
+      expect(() => parseBenchmarkOptions([...validOptions, "--scroll-back-step", step])).toThrow(/scroll-back-step/);
+    const sample = (topWaitMs: number, blankFrames: number) => ({ status: "complete", topWaitMs, blankFrames, frameP95Ms: 18, frameMaxMs: 34 });
+    expect(summarizeScrollBackSamples([sample(17, 0), sample(33, 2), sample(18, 0), { status: "timeout" }])).toEqual({
+      runs: 4,
+      completeRuns: 3,
+      medians: { topWaitMs: 18, blankFrames: 0, frameP95Ms: 18, frameMaxMs: 34 },
+      maxBlankFrames: 2,
+    });
+  });
 });
+

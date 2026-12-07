@@ -27,7 +27,8 @@ import type {
   AgentProviderQuota,
 } from "@zeros/protocol/agent-events";
 import type { FilesToCopyPreviewWire } from "../platform/bridge/workspace-bridge";
-import type { TurnInfo } from "../platform/turns";
+import { turnGet, type TurnInfo } from "../platform/turns";
+import { forgetPersistedTurnRows, loadPersistedTurnRow, rememberTurnRow } from "./turn-row-persistence";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
 import type { CloudSourcePr } from "../platform/cloud-source-direct";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
@@ -293,7 +294,18 @@ export const filesToCopyPreviewCache =
  *  retained deck holds several chats — a tighter bound would just make two long
  *  chats evict each other's rows and reintroduce the blank first paint. Rows are
  *  small (a file list and a usage record). */
-export const turnRowCache = new KeyedAsyncCache<TurnInfo | null>(512);
+export const turnRowCache = new KeyedAsyncCache<TurnInfo | null>({
+  maxEntries: 512,
+  // A restart paints the last confirmed Local row, then the mount confirms it.
+  initialSnapshot: loadPersistedTurnRow,
+});
+
+/** Read a recorded turn row and keep the engine's answer for the next launch. */
+export async function readTurnRow(chatId: string, turnId: string): Promise<TurnInfo | null> {
+  const row = await turnGet(chatId, turnId);
+  rememberTurnRow(turnRowKey(chatId, turnId), row);
+  return row;
+}
 
 export function turnRowKey(chatId: string, turnId: string): string {
   return `${chatId}\u0000${turnId}`;
@@ -314,6 +326,7 @@ export function refreshChatTurnRows(chatId: string, runningOnly = false): void {
 /** A reset (or its undo) rewrites the target turn's row AND removes/restores
  *  every later one, so no single key describes the change. */
 export function invalidateTurnRows(): void {
+  forgetPersistedTurnRows();
   turnRowCache.invalidateAll();
 }
 

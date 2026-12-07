@@ -757,15 +757,20 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       if (patch.messages !== undefined) {
         const hasTranscript =
           existing.hasTranscript || hasDurableMessages(patch.messages);
+        // A send typed over a cached Local paint appends its waiting prompt
+        // to the provisional rows. Only the engine window (an explicit
+        // transcriptState) may make that slot resident.
+        const provisional = patch.transcriptState === undefined && existing.transcriptState === "loading" &&
+          !!existing.transcriptPresentation;
         normalizedPatch = {
           ...patch,
           hasTranscript,
           // Message mutations made by local UI actions operate on a complete
           // transcript. Bridge deltas for cold/loading slots are handled in
           // applyBridgeUpdate and never reach this path with message arrays.
-          transcriptState: patch.transcriptState ?? "resident",
-          transcriptPresentation: patch.transcriptPresentation ?? null,
-          transcriptDirty: patch.transcriptDirty ?? false,
+          transcriptState: patch.transcriptState ?? (provisional ? "loading" : "resident"),
+          transcriptPresentation: patch.transcriptPresentation ?? (provisional ? existing.transcriptPresentation : null),
+          transcriptDirty: patch.transcriptDirty ?? (provisional ? existing.transcriptDirty : false),
         };
       }
       let updated = { ...existing, ...normalizedPatch };

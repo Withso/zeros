@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { Workspace } from "../../platform/git";
 import {
+  archivedWorkspacePersistenceLimits,
   forgetPersistedWorkspaceList,
+  loadPersistedArchivedWorkspaces,
+  persistArchivedWorkspaces,
   loadPersistedWorkspaceLists,
   persistWorkspaceList,
   sanitizePersistedWorkspace,
@@ -55,6 +58,24 @@ describe("workspace-list persistence", () => {
 
     expect(loadPersistedWorkspaceLists().get("owner/repo")).toEqual([row]);
     expect(loadPersistedWorkspaceLists().get("other/repo")).toBeUndefined();
+  });
+
+  // The sidebar labels a row by its title, and an omitted title falls back to
+  // the branch. Dropping it here painted every Local workspace by branch on a
+  // cold launch until the engine answered, then swapped in the real name.
+  it("keeps the display identity a cold launch paints from", () => {
+    const titled: Workspace = {
+      ...workspace("owner/repo"), kind: "design", organizationId: "org_1", placement: "local",
+      number: 7, title: "Text field options update", parentWorkspaceId: "workspace-0",
+    };
+    const untitled: Workspace = { ...workspace("owner/repo", "workspace-2"), title: null, number: null, organizationId: null };
+    persistWorkspaceList("owner/repo", [titled, untitled]);
+    expect(loadPersistedWorkspaceLists().get("owner/repo")).toEqual([titled, untitled]);
+  });
+
+  it("rejects malformed display identity instead of painting it", () => {
+    for (const bad of [{ title: 1 }, { kind: "slides" }, { number: "7" }, { organizationId: 3 }, { parentWorkspaceId: {} }])
+      expect(sanitizePersistedWorkspace({ ...workspace("owner/repo"), ...bad }, "owner/repo")).toBeNull();
   });
 
   it("rejects a row whose embedded owner differs from the storage key", () => {
@@ -116,5 +137,32 @@ describe("workspace-list persistence", () => {
     const restored = loadPersistedWorkspaceLists();
     expect(restored.has("owner/a")).toBe(false);
     expect(restored.has("owner/b")).toBe(true);
+  });
+});
+
+// The active workspace tells an archived or Local main-checkout folder apart
+// only once the archive list is known. A cold launch had none, so those
+// folders painted an empty workspace area until the engine answered.
+describe("archived workspace persistence", () => {
+  const archived = (repoSlug: string, id: string): Workspace => ({ ...workspace(repoSlug, id), archivedAt: 300 });
+
+  it("round-trips Local archive rows across repositories and drops cloud rows", () => {
+    const rows = [archived("owner/a", "one"), archived("owner/b", "two")];
+    persistArchivedWorkspaces([...rows, { ...archived("owner/a", "cloud"), placement: "cloud", path: "cloud://account/ws" }]);
+    expect(loadPersistedArchivedWorkspaces()).toEqual(rows);
+  });
+
+  it("saves complete lists only and clears a copy it can no longer replace", () => {
+    persistArchivedWorkspaces([archived("owner/a", "one")]);
+    persistArchivedWorkspaces(Array.from({ length: archivedWorkspacePersistenceLimits.rows + 1 }, (_, index) =>
+      archived("owner/a", `w-${index}`)));
+    expect(loadPersistedArchivedWorkspaces()).toBeNull();
+  });
+
+  it("rejects corrupt storage and rows that are not archived", () => {
+    persistArchivedWorkspaces([workspace("owner/a", "live")]);
+    expect(loadPersistedArchivedWorkspaces()).toBeNull();
+    localStorage.setItem("zeros-workspace-archives:v1", JSON.stringify({ version: 1, rows: [{ id: 3 }] }));
+    expect(loadPersistedArchivedWorkspaces()).toBeNull();
   });
 });
