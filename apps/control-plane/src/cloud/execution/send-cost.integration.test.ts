@@ -18,8 +18,8 @@ database("an active-mode prompt send's transactions", () => {
     return { status: response.status, transactions };
   };
 
-  it("reads the execution mode once per request: mode, admission, enqueue", async () => {
+  it("reads the execution mode once per request, then admits and enqueues in one transaction", async () => {
     expect((await f.send()).status).toBe(201);
-    expect(await counted(() => f.send())).toEqual({ status: 201, transactions: 3 });
+    expect(await counted(() => f.send())).toEqual({ status: 201, transactions: 2 });
   });
 });

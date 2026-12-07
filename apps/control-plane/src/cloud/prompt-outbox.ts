@@ -155,8 +155,11 @@ export class CloudV2PromptOutbox {
     const payload = parsed.data, encoded = JSON.stringify(payload), bytes = Buffer.byteLength(encoded);
     if (bytes > CLOUD_V2_MAX_PROMPT_BYTES) throw new HttpError(413, "payload_too_large", "Message is too large");
     const hash = options?.requestHash ?? createHash("sha256").update(encoded).digest("hex");
-    const executionAdmission = options?.executionAdmission ?? (!options?.tx ? await this.execution?.preflightPrompt(id, userId, payload, authority) : undefined);
+    let executionAdmission = options?.executionAdmission;
     const write = async (tx: Tx) => {
+      // Admission reads come first, before the workspace lock below: they take no locks, so sharing this transaction
+      // saves one without lengthening the lock, and assertPrompt still re-validates them under it.
+      if (!executionAdmission && !options?.tx) executionAdmission = await this.execution?.preflightPrompt(id, userId, payload, authority, tx);
       const workspace = await this.owned(tx, id, userId, true, payload.userMessageId);
       await assertNoExecutionTransition(tx, id);
       await options?.authorize?.(tx);
