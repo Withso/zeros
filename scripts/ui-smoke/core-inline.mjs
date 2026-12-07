@@ -410,13 +410,14 @@ export async function runModelMenuSmoke({
     (await dockRow().count()) === 0 &&
       (await page.getByText("Options", { exact: true }).count()) === 0,
   );
+  // Pairs split by an agent heading belong to different groups.
   const searchItemGaps = await page
-    .locator("[cmdk-item]")
-    .evaluateAll((items) =>
-      items.slice(1).map((item, index) => {
-        const previous = items[index].getBoundingClientRect();
-        const current = item.getBoundingClientRect();
-        return current.top - previous.bottom;
+    .locator("[cmdk-item], [data-model-section-heading]")
+    .evaluateAll((nodes) =>
+      nodes.slice(1).flatMap((node, index) => {
+        const previous = nodes[index];
+        if (!node.matches("[cmdk-item]") || !previous.matches("[cmdk-item]")) return [];
+        return [node.getBoundingClientRect().top - previous.getBoundingClientRect().bottom];
       }),
     );
   check(
@@ -612,18 +613,20 @@ export async function runModelMenuSmoke({
   );
   await pill.click();
   check("menu re-opens after a selection", await waitFor(menuOpen, "reopen"));
-  await dockRow().getByRole("button", { name: /^Opus 5\.5\b/ }).click().catch(async () => {
-    await searchInput.fill("Opus 5.5");
-    await modelRow("Opus 5.5").click({ position: { x: 8, y: 8 } });
-  });
-  await waitFor(async () => !(await menuOpen()), "close-second-selection");
+  const opusTile = dockRow().getByRole("button", { name: /^Opus 5\.5\b/ });
+  check("the seeded Opus tile stays in the Dock", (await opusTile.count()) === 1);
+  await opusTile.click();
+  check(
+    "picking a Dock model closes the menu",
+    await waitFor(async () => !(await menuOpen()), "close-second-selection"),
+  );
   check(
     "returning to the first model restores Max Fast",
     await waitFor(async () => (await pillText()) === "Opus 5.5 Max Fast", "restored-model-pill"),
     await pillText(),
   );
   await pill.click();
-  await waitFor(menuOpen, "reopen-restored-model");
+  check("menu re-opens on the restored model", await waitFor(menuOpen, "reopen-restored-model"));
   // Wait for Radix's focus scope before Escape, mirroring a user key press.
   await waitFor(
     () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),

@@ -201,6 +201,8 @@ export function useClaudeOutputStyle(): [
   useEffect(() => {
     const sync = () => setValue(getClaudeOutputStyle());
     listeners.add(sync);
+    // Settings hydration can write the style between render and subscribe.
+    sync();
     return () => {
       listeners.delete(sync);
     };

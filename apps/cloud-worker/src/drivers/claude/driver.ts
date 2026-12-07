@@ -76,6 +76,7 @@ export class ClaudeDriver implements Driver {
   private modeId: "plan" | "bypass" = "bypass";
   private effort?: string;
   private fast = false;
+  private outputStyle?: string;
   private pendingRestart = false;
   private configRevision = 0;
   private modeRevision = 0;
@@ -103,7 +104,7 @@ export class ClaudeDriver implements Driver {
     if (this.input || this.disposed) throw new Error("Claude driver has already been opened.");
     this.input = input; this.nativeSessionId = input.nativeSessionId && !fresh ? input.nativeSessionId : randomUUID();
     this.resumed = !!input.nativeSessionId && !fresh; this.model = input.model;
-    this.effort = input.effort; this.fast = input.fast === true;
+    this.effort = input.effort; this.fast = input.fast === true; this.outputStyle = input.outputStyle;
     if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
     this.modeId = input.modeId ?? "bypass";
     this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
@@ -290,7 +291,7 @@ export class ClaudeDriver implements Driver {
     const options: Options = {
       cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
-      settings: claudeSettings(this.effort, this.fast),
+      settings: { ...claudeSettings(this.effort, this.fast), ...(this.outputStyle ? { outputStyle: this.outputStyle } : {}) },
       ...(this.effort?.trim() === "max" ? { effort: "max" as const } : {}),
       ...(this.resumed ? { resume: this.nativeSessionId } : { sessionId: this.nativeSessionId }),
       env: this.childEnvironment(session),

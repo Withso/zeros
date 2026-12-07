@@ -93,9 +93,11 @@ function DockTile({
   isDefault,
   iconUrl,
   justAdded,
+  count,
 }: {
   entry: DockEntry;
   index: number;
+  count: number;
   label: string;
   isDefault: boolean;
   iconUrl: string | null | undefined;
@@ -134,16 +136,20 @@ function DockTile({
           <DropdownMenuItem disabled={isDefault || !canBeDefault(entry)} onSelect={() => makeDefault(index)}>
             Make default
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => removeFromDock(index)}>Remove from dock</DropdownMenuItem>
+          <DropdownMenuItem disabled={index === 0} onSelect={() => moveInDock(index, index - 1)}>Move left</DropdownMenuItem>
+          <DropdownMenuItem disabled={index === count - 1} onSelect={() => moveInDock(index, index + 1)}>Move right</DropdownMenuItem>
+          <DropdownMenuItem disabled={count <= 1} onSelect={() => removeFromDock(index)}>Remove from dock</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <IconButton
-        label={`Remove ${label}`}
-        onClick={() => removeFromDock(index)}
-        className="bg-bg2 border-border2 absolute top-0 right-1 size-4 rounded-full opacity-0 group-hover/tile:opacity-100 focus-visible:opacity-100 [&_svg]:size-2.5"
-      >
-        <X aria-hidden />
-      </IconButton>
+      {count > 1 && (
+        <IconButton
+          label={`Remove ${label}`}
+          onClick={() => removeFromDock(index)}
+          className="bg-bg2 border-border2 absolute top-0 right-1 size-4 rounded-full opacity-0 group-hover/tile:opacity-100 focus-visible:opacity-100 [&_svg]:size-2.5"
+        >
+          <X aria-hidden />
+        </IconButton>
+      )}
       {isDefault && (
         <span
           draggable
@@ -198,7 +204,7 @@ export function ModelDockSection({ providers }: { providers: readonly ProviderMo
           return (
             <div role="listitem" key={`${entry.agentId}:${entry.model}`}>
               <DockTile entry={entry} index={index} label={modelLabel(providers, entry)} isDefault={index === dock.defaultIndex}
-                iconUrl={provider?.agent.icon} justAdded={index === added} />
+                iconUrl={provider?.agent.icon} justAdded={index === added} count={dock.entries.length} />
             </div>
           );
         })}

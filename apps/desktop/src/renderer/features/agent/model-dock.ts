@@ -10,7 +10,7 @@
 import { useSyncExternalStore } from "react";
 
 import { getSetting, setSetting } from "../../platform/settings";
-import { agentFamily, effectiveFavoriteModel, getFavoriteSelection } from "./model-catalog";
+import { agentFamily, effectiveFavoriteModel, getFavoriteSelection, resolveModelOption } from "./model-catalog";
 import { subscribeFavoriteSelection } from "./model-favorites";
 import { starFavoriteModel } from "./new-chat-defaults";
 
@@ -51,10 +51,18 @@ function sanitize(value: unknown): DockEntry[] | null {
 }
 
 /** The entry today's default model makes: the first tile, with the stamp. */
+/** The saved default may be an alias ("opus"). The Dock holds the catalog
+ *  value it resolves to so it matches picker rows; the saved default is left
+ *  as written. */
+function favoriteDockModel(agentId: string): string | null {
+  const model = effectiveFavoriteModel(agentId);
+  return model ? (resolveModelOption(agentId, model, null)?.value ?? model) : null;
+}
+
 function defaultEntry(): DockEntry | null {
   const selection = getFavoriteSelection();
   if (!selection) return null;
-  const model = effectiveFavoriteModel(selection.agentId);
+  const model = favoriteDockModel(selection.agentId);
   return model ? { agentId: selection.agentId, model } : null;
 }
 
@@ -81,7 +89,7 @@ function defaultIndexOf(entries: readonly DockEntry[]): number {
   const selection = getFavoriteSelection();
   const implicit = implicitDefault;
   if (!selection) return implicit ? entries.findIndex((e) => sameEntry(e, implicit)) : -1;
-  const model = effectiveFavoriteModel(selection.agentId);
+  const model = favoriteDockModel(selection.agentId);
   return entries.findIndex((e) => agentFamily(e.agentId) === selection.agentId && e.model === model);
 }
 
@@ -119,15 +127,15 @@ export function canBeDefault(entry: DockEntry): boolean {
 }
 
 /** Add a model at `index` (an empty spot), or the first empty spot. A full
- *  Dock or a model already in it changes nothing. The first model added to an
- *  empty Dock also takes the stamp. Returns whether it was added. */
+ *  Dock or a model already in it changes nothing. When no default was ever
+ *  chosen, the first model added takes the stamp. Returns whether it was added. */
 export function addToDock(entry: DockEntry, index?: number): boolean {
   const { entries } = getModelDock();
   if (entries.length >= MODEL_DOCK_SIZE || entries.some((e) => sameEntry(e, entry))) return false;
   const next = [...entries];
   next.splice(index === undefined ? next.length : Math.max(0, Math.min(index, next.length)), 0, entry);
   write(next);
-  if (getModelDock().defaultIndex === -1 && canBeDefault(entry)) makeDefault(next.indexOf(entry));
+  if (!getFavoriteSelection() && canBeDefault(entry)) makeDefault(next.indexOf(entry));
   return true;
 }
 

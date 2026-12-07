@@ -1,3 +1,4 @@
+import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
@@ -41,6 +42,8 @@ export interface AppClient { id: string; userId?: string; send(frame: BridgeMess
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
+  /** Claude's output style (ZEROS_CLAUDE_OUTPUT_STYLE) when this chat's route opened; not persisted. */
+  outputStyle?: ClaudeOutputStyle;
   /** The model's context size (ZEROS_MODEL_CONTEXT); carried by every open and update, not persisted. */
   modelContext?: string;
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
@@ -828,6 +831,7 @@ export class Agents {
         }, () => this.assertCurrent(selected));
         selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
         selected.modelContext = modelContext(message.env);
+        selected.outputStyle = agentId === "claude" ? claudeOutputStyle(message.env) : undefined;
         selected.commitCredit = cursorCommitCreditFromEnv(message.env);
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
@@ -1038,7 +1042,7 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}),
+        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
@@ -1712,6 +1716,12 @@ export class Agents {
 
 /** A context-size selection: the provider's own short value, validated by
  *  the driver against the model's advertised values. */
+/** A valid non-Default style; Default sends nothing so the user's own Claude config applies, as on Local. */
+function claudeOutputStyle(env: Readonly<Record<string, string>> | undefined): ClaudeOutputStyle | undefined {
+  const style = env?.[CLAUDE_OUTPUT_STYLE_ENV_VAR];
+  return isClaudeOutputStyle(style) && style !== DEFAULT_CLAUDE_OUTPUT_STYLE ? style : undefined;
+}
+
 function modelContext(env: Readonly<Record<string, string>> | undefined): string | undefined {
   const value = env?.ZEROS_MODEL_CONTEXT?.trim();
   return value && value.length <= 64 && !/\s/.test(value) ? value : undefined;

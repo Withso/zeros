@@ -38,6 +38,25 @@ describe("model dock", () => {
     expect(getModelDock()).toEqual({ entries: [opus], defaultIndex: 0 });
   });
 
+  it("docks the catalog model a saved alias resolves to and keeps the saved alias", async () => {
+    values.set("zeros-default-model-selection", JSON.stringify({ agentId: "claude", model: "opus" }));
+    const { getModelDock, getFavoriteSelection } = await fresh();
+    const { resolveModelOption } = await import("../model-catalog");
+    const resolved = resolveModelOption("claude", "opus", null)?.value;
+    expect(resolved).toMatch(/^claude-opus-/);
+    expect(getModelDock()).toEqual({ entries: [{ agentId: "claude", model: resolved }], defaultIndex: 0 });
+    expect(getFavoriteSelection()).toEqual({ agentId: "claude", model: "opus" });
+  });
+
+  it("keeps a default that sits outside the Dock when a model is added", async () => {
+    values.set("zeros-model-dock", JSON.stringify({ v: 1, entries: [opus] }));
+    values.set("zeros-default-model-selection", JSON.stringify({ agentId: "cursor", model: "grok-4.7" }));
+    const { addToDock, getModelDock, getFavoriteSelection } = await fresh();
+    expect(addToDock(sol)).toBe(true);
+    expect(getFavoriteSelection()).toEqual({ agentId: "cursor", model: "grok-4.7" });
+    expect(getModelDock()).toEqual({ entries: [opus, sol], defaultIndex: -1 });
+  });
+
   it("starts empty with no stamp when nothing was ever chosen", async () => {
     const { getModelDock } = await fresh();
     expect(getModelDock()).toEqual({ entries: [], defaultIndex: -1 });

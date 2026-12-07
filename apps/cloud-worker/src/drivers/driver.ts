@@ -1,3 +1,4 @@
+import type { ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import type { SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
@@ -23,6 +24,8 @@ interface DriverSession {
   speed?: ChatSpeed;
   /** The model's context-size value (Cursor's `context` parameter). */
   context?: string;
+  /** Claude's output style, applied when its process starts; absent = the user's own config. */
+  outputStyle?: ClaudeOutputStyle;
   /** Cursor's commit and PR credit, as this person's Mac last confirmed it. */
   commitCredit?: boolean;
   nativeSessionId?: string;

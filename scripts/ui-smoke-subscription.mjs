@@ -14,8 +14,13 @@ export async function runSubscriptionSmoke({ page, check }) {
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
   const search = page.getByPlaceholder("Search all models");
+  const claudeSection = page.locator("[data-model-section-title]").filter({ hasText: /^Claude Code$/ });
   await search.fill("opus");
   await expect(page.getByRole("option")).toHaveCount(0);
+  for (const query of ["sonnet", "haiku", "fable"]) {
+    await search.fill(query);
+    await expect(claudeSection).toHaveCount(0);
+  }
   await search.fill("gpt");
   await expect(
     page.locator("[data-model-section-title]").filter({ hasText: /^Codex$/ }),
@@ -29,6 +34,14 @@ export async function runSubscriptionSmoke({ page, check }) {
     page.getByText("No models match.", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("option")).toHaveCount(0);
+  await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
+  await page.getByRole("button", { name: /^Model:/ }).click();
+  for (const query of ["sonnet", "haiku", "fable"]) {
+    await page.getByPlaceholder("Search all models").fill(query);
+    await expect(
+      page.locator("[data-model-section-title]").filter({ hasText: /^Claude Code$/ }),
+    ).toBeVisible();
+  }
   check(
     "Disconnected providers never reappear as fallback composer models",
     true,
