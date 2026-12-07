@@ -19,6 +19,8 @@ import { teamSharingFixture } from "../team-sharing/test-fixture.js";
 import { executionIntentAuthority } from "./authority.js";
 
 export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean;
+  /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
+  listenerPool?: pg.Pool;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
   sharedBase?: boolean } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
@@ -43,7 +45,7 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
       workerSigningKey: signing.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
   } as Config;
-  const cp = createCloudV2(config, pool, { relay: options.relay ?? false, lifecycle: options.lifecycle ?? false })!;
+  const cp = createCloudV2(config, pool, { relay: options.relay ?? false, lifecycle: options.lifecycle ?? false }, undefined, options.listenerPool ?? pool)!;
   const app = new Hono();
   const assembled = createApp({ ...config, auth: workosTestAuth(), workos: null }, pool, { from: null, apiKey: null } as never);
   app.onError((assembled as unknown as { errorHandler: ErrorHandler }).errorHandler);

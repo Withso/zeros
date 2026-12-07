@@ -77,13 +77,18 @@ suite("worker route transaction costs (legacy workspace)", () => {
 });
 
 suite("environment reload long poll cost (legacy workspace)", () => {
-  let pool: pg.Pool, f: ExecutionFixture;
+  let pool: pg.Pool, listeners: pg.Pool, f: ExecutionFixture;
   const features = () => `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},workspace-environment-reload-v1`;
-  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
-  afterAll(async () => pool.end());
+  // This suite's LISTEN session is named, so ending it never touches another file's session in the shared database.
+  const listenerName = `environment-reload-cost-${randomUUID().slice(0, 8)}`;
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 });
+    listeners = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4, application_name: listenerName });
+  });
+  afterAll(async () => { await pool.end(); await listeners.end(); });
   afterEach(async () => { await f?.close(); });
   const setup = async (environmentReloadQuiet: boolean) => {
-    f = await executionFixture(pool, { teamOwnership: true, environmentReloadQuiet });
+    f = await executionFixture(pool, { teamOwnership: true, environmentReloadQuiet, listenerPool: listeners });
     await f.cp.loginChanges.start();
     expect((await f.hello(features())).status).toBe(200);
   };
@@ -122,8 +127,11 @@ suite("environment reload long poll cost (legacy workspace)", () => {
   it("reads again when the LISTEN session is lost during the wait, or was not listening", async () => {
     await setup(true);
     // A lost connection, as the database or network would end it: the session's disconnect wakes the held poll.
-    const lose = () => pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-      WHERE datname=current_database() AND pid<>pg_backend_pid() AND query ILIKE '%LISTEN %zeros_cloud_environment_reload%'`).then(() => {});
+    const lose = async () => {
+      const ended = await pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name=$1 AND query ILIKE '%LISTEN %zeros_cloud_environment_reload%'`, [listenerName]);
+      expect(ended.rowCount).toBe(1);
+    };
     const started = Date.now();
     expect(await held(20_000, lose)).toBe(2);
     expect(Date.now() - started).toBeLessThan(10_000);
