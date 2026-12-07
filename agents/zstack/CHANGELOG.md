@@ -8,6 +8,18 @@ where it is encoded.
 - One source-first router; opt-in delegation and host-default models.
 - Verification receipts can carry source anchors alongside executed checks.
 - Archived the corpus receipt integrity fragment in Git history; the corpus tests and eval skill retain its checks.
+- **Cloud backend and database cost rules.**
+  - Symptom: in a busy hour with five cloud agents, Alpha's database ran at
+    51% CPU over a 13% idle floor, about 90 transactions a minute per agent.
+  - Cause: per-request authority transactions, a recheck per stream notice,
+    a GitHub proxy of 6–10 transactions per read, and idle polling.
+  - Rule (owner direction): the database records durable changes only;
+    authority, liveness and delivery come from tokens, revision caches and
+    pushes; workspace reads go between Mac and VM; every busy agent and idle
+    client has a transaction budget.
+  - Encoded in `playbooks/cloud-cost.md`, principle 8 and `zstack-review`;
+    the baseline is in `records/cloud-cost-measurements.md`. A per-user
+    budget check is planned.
 - **PR rules replace the merge wrapper.** Titles had no type, descriptions
   grew long, and agent trailers, footers and session links reached `main`
   through the squash message. RULES.md §9 now sets the title, sections and
