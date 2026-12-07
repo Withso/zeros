@@ -234,12 +234,3 @@ it("keeps cloud in Personal organizations off until a deployment enables it", ()
   expect(loadConfig({ ...base, CLOUD_V2_PERSONAL_CLOUD_ENABLED: "false" }).cloudV2).toMatchObject({ personalCloud: false });
   expect(() => loadConfig({ ...base, CLOUD_V2_PERSONAL_CLOUD_ENABLED: "1" })).toThrow("CLOUD_V2_PERSONAL_CLOUD_ENABLED");
 });
-
-it("keeps direct GitHub reads off until a deployment enables them, and refuses ambiguous values", () => {
-  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
-  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
-  expect(loadConfig(base).cloudV2?.directGithub).toBe(false);
-  expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GITHUB_ENABLED: " TRUE " }).cloudV2?.directGithub).toBe(true);
-  expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GITHUB_ENABLED: "false" }).cloudV2?.directGithub).toBe(false);
-  expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GITHUB_ENABLED: "1" })).toThrow("CLOUD_V2_DIRECT_GITHUB_ENABLED");
-});

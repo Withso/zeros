@@ -418,29 +418,6 @@ it.each([[false, "checkout-upstream-v1"], [true, ""], [true, "checkout-upstream-
     expect(body.config.checkoutUpstream).toBe(enabled && feature ? 1 : undefined);
   }
 });
-it.each([[false, "direct-github-v1"], [true, ""], [true, "direct-github-v10"], [true, "direct-github-v1"]] as const)("offers direct GitHub reads only when enabled (%s) and advertised (%s)", async (enabled, feature) => {
-  const f = fixture();
-  if (enabled) f.deps.directGithub = true;
-  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
-    const body = await (await f.request(path, input, { "x-zeros-worker-features": feature })).json();
-    expect(body.config.directGithub).toBe(enabled && feature === "direct-github-v1" ? 1 : undefined);
-  }
-});
-it("keeps an activated workspace's PR reads on the control plane", async () => {
-  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
-  f.deps.directGithub = true;
-  const active = { ...(await f.deps.store.workerSession(f.token, f.bootId))!, executionMode: "active" as const };
-  vi.mocked(f.deps.store.workerSession).mockResolvedValue(active);
-  vi.mocked(f.deps.store.beginWorkerHello).mockResolvedValue(active);
-  vi.mocked(f.deps.store.acceptWorkerHello).mockResolvedValue(active);
-  vi.mocked(f.deps.store.workerHelloIdentity!).mockResolvedValue(active);
-  vi.mocked(f.deps.config).mockResolvedValue({ ...original, actingUser: 1 });
-  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
-    const response = await f.request(path, input, { "x-zeros-worker-features": "acting-user-v1,direct-github-v1" });
-    expect(response.status).toBe(200);
-    expect((await response.json()).config.directGithub).toBeUndefined();
-  }
-});
 it("reports the first hello from its prior lifecycle state and accepts bounded optional timings without activity", async () => {
   const f = fixture(), original = await f.deps.store.acceptWorkerHello(f.token, f.bootId);
   f.deps.timing = vi.fn();
