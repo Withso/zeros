@@ -5,6 +5,7 @@ import { HttpError } from "../../authz.js";
 import type { LocalDeviceBinding } from "./contract.js";
 import type { NotificationHint } from "../notify-user/store.js";
 import { LocalCommandTerminalDiagnostics } from "./diagnostics.js";
+import { SIGN_IN_HINT_CHANNEL } from "../../sign-in-verdicts.js";
 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f-]{36}$/.test(value);
 export const deviceSignal = (userId: string, deviceId: string) => `device:${userId}:${deviceId}`;
@@ -19,15 +20,22 @@ export class CloudLocalCommandSignals {
   private readonly notificationListeners = new Map<string,Set<{ binding: LocalDeviceBinding; notify: (hint: NotificationHint) => void }>>();
   private readonly listener: PostgresNotificationSubscription;
   private readonly diagnostics: LocalCommandTerminalDiagnostics;
-  constructor(pool: pg.Pool) {
+  /** `signIn` (device pushes): a stream no longer rereads its session authority every minute, so a change to it
+   * (zeros_sign_in, 0293: the account, its identities, a session) wakes that person's streams. */
+  constructor(pool: pg.Pool, options: { signIn?: boolean } = {}) {
     this.diagnostics = new LocalCommandTerminalDiagnostics(pool);
     this.listener = postgresNotificationSubscription(pool, {
-      channels: ["zeros_local_commands", "zeros_security_event"],
+      channels: ["zeros_local_commands", "zeros_security_event", ...(options.signIn ? [SIGN_IN_HINT_CHANNEL] : [])],
       onReady: () => {
         for (const listeners of this.deviceListeners.values()) for (const notify of listeners) notify();
         this.signals.wakeAll(); for (const notify of this.changes) notify();
       }, onDisconnect: () => this.signals.wakeAll(),
       onNotification: notification => {
+        if (notification.channel === SIGN_IN_HINT_CHANNEL) {
+          const person = notification.payload?.startsWith("u:") ? notification.payload.slice(2) : "";
+          if (uuid(person)) this.signals.wakePrefix(`device:${person}:`); else this.signals.wakeAll();
+          return;
+        }
         for (const notify of this.changes) notify();
         if (notification.channel === "zeros_security_event") { this.signals.wakeAll(); return; }
         try {

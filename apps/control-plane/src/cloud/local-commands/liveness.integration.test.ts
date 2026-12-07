@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { localCommandsFixture, localDeviceStream, type LocalCommandsFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
-database("negotiated device stream liveness", () => {
+database.each([false, true])("negotiated device stream liveness (pushes %s)", push => {
   let pool: pg.Pool, f: LocalCommandsFixture;
   const streams: Awaited<ReturnType<typeof localDeviceStream>>[] = [];
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8, statement_timeout: 4000 }); });
-  beforeEach(async () => { f = await localCommandsFixture(pool); });
+  beforeEach(async () => { f = await localCommandsFixture(pool, { push }); });
   afterEach(async () => { for (const stream of streams.splice(0)) await stream.close(); await f?.signals.close(); });
   afterAll(() => pool.end());
 
@@ -103,6 +103,36 @@ database("negotiated device stream liveness", () => {
     const ready = await (await open(next)).event("ready");
     expect(ready.heartbeatIntervalMs).toBe(25_000); expect(ready.features).toBeUndefined();
   });
+
+  // Each input of the stream's session authority: with pushes, its change must reach the stream as a hint (zeros_sign_in),
+  // not wait for the safety interval. Without them the stream rereads every minute, so these are registered only with
+  // pushes rather than skipped: CI refuses skipped database tests.
+  if (push) {
+    it.each([
+      ["the account is suspended", "UPDATE users SET auth_status='suspended' WHERE id=$1"],
+      ["the account is deleted", "UPDATE users SET deleted_at=clock_timestamp() WHERE id=$1"],
+      ["the account revision moves", "UPDATE users SET auth_revision=auth_revision+1 WHERE id=$1"],
+      ["the identity is revoked", "UPDATE user_identities SET status='revoked' WHERE user_id=$1"],
+      ["the session is revoked", "UPDATE auth_sessions SET status='revoked',revoked_at=clock_timestamp() WHERE user_id=$1"],
+    ])("ends a stream when %s", async (_name, statement) => {
+      const mac = await register(); await connect(mac);
+      const stream = await open(mac); await stream.event("ready");
+      await pool.query(statement, [f.owner.id]);
+      expect(await stream.event("revoked")).toEqual({ code: "session_revoked" });
+    });
+
+    it("rereads only the changed person's streams on a sign-in hint", async () => {
+      const mac = await register(); await connect(mac);
+      const stream = await open(mac); await stream.event("ready");
+      const snapshot = vi.spyOn(f.devices, "snapshot");
+      await pool.query("UPDATE users SET display_name='Someone else' WHERE id=$1", [f.other.id]);
+      await pool.query("UPDATE users SET display_name='Owner' WHERE id=$1", [f.owner.id]);
+      await expect.poll(() => snapshot.mock.calls.length).toBe(1);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(snapshot).toHaveBeenCalledOnce();
+      snapshot.mockRestore();
+    });
+  }
 
   it("ends the bound stream and clears reachability after session revocation", async () => {
     const mac = await register(); await connect(mac);

@@ -182,7 +182,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, previewScope);
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
-  const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool);
+  const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
@@ -560,7 +560,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(runtimeCanary ? { runtimeCanary, runtimeCanaryStatus: (userId: string, grantId: string) => readRuntimeCanary(pool, runtimeCanary.policy, userId, grantId) } : {}),
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,
-    localDevices: { devices: localDevices, signals: localCommandSignals, requests: localCommands, notifications },
+    localDevices: { devices: localDevices, signals: localCommandSignals, requests: localCommands, notifications,
+      ...(v2.deviceEventsPush ? { push: true } : {}) },
     workspaceSync,
     workspaceGithubReadTokens,
   };
