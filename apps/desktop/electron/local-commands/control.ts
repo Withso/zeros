@@ -5,9 +5,8 @@ import {
   LocalCommandNoticeSchema, LocalCommandPresenceSchema, LocalCommandRegistrationReplySchema, LocalCommandResultReplySchema, WorkspaceSyncFlagReplySchema,
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
-import { DeviceSyncConnectionsReplySchema, SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
-import { TerminalGrantReplySchema } from "@zeros/protocol/cloud-v2-terminal";
-import { ReadGrantReplySchema } from "@zeros/protocol/cloud-v2-reads";
+import { DeviceSyncConnectionsReplySchema, DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE, DirectGrantLifeReplySchema,
+  SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 import type { CloudControlRoute } from "../../shared/cloud-request-census";
@@ -46,7 +45,7 @@ export class DeviceControl {
   constructor(private readonly deps: { fetch: typeof fetch; baseUrl(): string; token(): Promise<string | null> }) {}
 
   /** `route`: its census name; null where the caller counts it (a workspace detail read, by reason). */
-  private async send<T>(method: string, path: string, options: { route: CloudControlRoute | null; device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null }): Promise<T> {
+  private async send<T>(method: string, path: string, options: { route: CloudControlRoute | null; device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null; grantLife?: true }): Promise<T> {
     const token = await this.deps.token();
     if (!token) throw new DeviceControlError(401, "unauthorized");
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(options.accept ? { accept: options.accept } : {}) };
@@ -57,6 +56,8 @@ export class DeviceControl {
     // 12.z: syncWanted has its own opt-in beside the Order 3 syncing field; both always travel together here.
     if (options.syncField) { headers["x-zeros-sync"] = "1"; headers["x-zeros-sync-wanted"] = "1"; }
     if (options.teamSharing) { headers["x-zeros-team-sharing"] = "1"; headers["x-zeros-team-ownership"] = "1"; }
+    // direct-grant-life-v1: only then may a terminal or read grant reply carry deadlineAt.
+    if (options.grantLife) headers[DIRECT_GRANT_LIFE_HEADER] = DIRECT_GRANT_LIFE_HEADER_VALUE;
     if (options.device) Object.assign(headers, {
       [LOCAL_COMMAND_DEVICE_HEADERS.deviceId]: options.device.deviceId,
       [LOCAL_COMMAND_DEVICE_HEADERS.registrationId]: options.device.registrationId,
@@ -155,11 +156,11 @@ export class DeviceControl {
   }
   /** P3: a single-use grant for this Mac's direct terminal socket (one per workspace, renewed every minute). */
   terminalGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { route: "terminal_grant", device, body: {}, schema: TerminalGrantReplySchema });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { route: "terminal_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
   }
   /** Direct reads: a single-use grant for this Mac's read socket, renewed only while it reads. */
   readGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { route: "read_grant", device, body: {}, schema: ReadGrantReplySchema });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { route: "read_grant", device, body: {}, grantLife: true, schema: DirectGrantLifeReplySchema });
   }
   async workspaceGitScope(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
     mainCloudRequestCensus.detail("local_command_git_scope");
