@@ -36,3 +36,7 @@ Example for A, using the separately built comparison revision and a private copy
       --switch-workspace-id ws_95966e-cardinal
 
 For B, use chat-mx7gtyvp-hp1t, workspace ws_95966e-cardinal, a separate copy, and switch to ws_5012c8-vandyke. Do not run the benchmark until the replacement comparison revision is handed off and the Mac owner is cleared to proceed.
+
+## Scroll-back
+
+Add `--scroll-back-step <px per frame>` to also scroll the expected chat from its bottom to its first message after each run's switches, one step per animation frame. Each run reports `scrollBack` (frame times, `topWaitMs` spent at the top waiting for an older page, and `blankFrames` where the viewport centre showed no rendered turn); the summary line reports medians across complete runs. Use `80` (about 4,800 px/s, a fast human scroll) for comparisons and a large step only as a stress test. The chat must hold more than one page (200 messages) to exercise older-history paging.
