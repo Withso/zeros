@@ -329,6 +329,20 @@ function initial(file: ChangedFile) {
   return data;
 }
 
+type InlineReviewOptions = ReturnType<typeof useInlineReview>["options"];
+
+/** Pierre rebuilds every rendered item when its options change. A retained
+ * viewer is inert while hidden, so its line-selection controls cannot be used
+ * there; keep the options it last showed, and hand Pierre a new object only
+ * when a visible viewer's options actually differ. */
+function useRetainedReviewOptions(options: InlineReviewOptions, active: boolean): InlineReviewOptions {
+  const retained = useRef(options);
+  const current = retained.current;
+  if (active && current !== options && (Object.keys(options) as (keyof InlineReviewOptions)[])
+    .some((key) => current[key] !== options[key])) retained.current = options;
+  return retained.current;
+}
+
 /** One Pierre virtualizer owns all visible files and lines. Switching to one
  * file changes its items, not the comparison or the per-file folding state. */
 export function ChangesDiffViewer({
@@ -663,7 +677,9 @@ export function ChangesDiffViewer({
       }
       if (!completed) return;
       return handleChangesDiffConflictItemRendered(path, {
-        active,
+        // Read at render completion; a dependency would hand Pierre new
+        // options (and a full rebuild) on every Workbench hide or show.
+        active: activeRef.current,
         isLocal: !isCloudWorkspace(cwd),
         scroller,
         isCollapsed: collapsed,
@@ -688,7 +704,6 @@ export function ChangesDiffViewer({
       });
     },
     [
-      active,
       baseDiffOptions,
       collapsed,
       cwd,
@@ -699,7 +714,7 @@ export function ChangesDiffViewer({
   );
   const measureConflictViewport = useCallback(
     (root: ParentNode) => {
-      if (!active || !scroller || isCloudWorkspace(cwd)) return;
+      if (!activeRef.current || !scroller || isCloudWorkspace(cwd)) return;
       const lineHeight =
         renderedDiffLineHeight(root) ||
         baseDiffOptions.itemMetrics?.lineHeight ||
@@ -711,7 +726,7 @@ export function ChangesDiffViewer({
       );
       setConflictViewportLines((current) => (current === rows ? current : rows));
     },
-    [active, cwd, scroller, baseDiffOptions],
+    [cwd, scroller, baseDiffOptions],
   );
   // Pierre rows live in open shadow roots; CodeView's metric covers its async first render.
   useLayoutEffect(() => {
@@ -839,7 +854,10 @@ export function ChangesDiffViewer({
                   ),
             )
           : "";
-        const versionIdentity = `${revision}:${active}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`;
+        // Only review annotations render differently while inactive. Keying
+        // every diff to `active` rebuilt and re-measured each visible file
+        // whenever a retained Workbench was hidden or shown (a workspace switch).
+        const versionIdentity = `${revision}:${annotations?.length ? active : ""}:${collapsed(file.path)}:${annotations ? reviewAnnotationVersion(annotations) : ""}`;
         const common = {
           id: file.path,
           collapsed: collapsed(file.path),
@@ -1194,6 +1212,7 @@ export function ChangesDiffViewer({
     },
     [byPath, queryForFile, refreshKey, cwd, publish],
   );
+  const reviewOptions = useRetainedReviewOptions(inlineReview.options, active);
   const options = useMemo(() => {
     const shared = sharedDiffOptions;
     const onPostRender = createChangesDiffPostRenderHandler({
@@ -1209,7 +1228,7 @@ export function ChangesDiffViewer({
     });
     return {
       ...shared,
-      ...changesReviewOptions(inlineReview.options),
+      ...changesReviewOptions(reviewOptions),
       unsafeCSS: `${shared.unsafeCSS ?? ""}\n${REVIEW_GUTTER_CSS}`,
       onPostRender,
       stickyHeaders: true,
@@ -1219,7 +1238,7 @@ export function ChangesDiffViewer({
   }, [
     byPath,
     cwd,
-    inlineReview.options,
+    reviewOptions,
     loadDiffFiles,
     measureConflictViewport,
     onConflictItemRendered,
