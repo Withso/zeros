@@ -109,6 +109,10 @@ export async function cleanupExpiredGithubOauth(pool: pg.Pool): Promise<void> {
   });
 }
 
+/** WORKER_EVENT_SCHEDULING: expired rows are at-rest hygiene. Every consumer's DELETE refuses `expires_at <= now()`,
+ * and each new flow clears its owner's expired rows. */
+export const GITHUB_OAUTH_CLEANUP_EVENT_MS = 10 * 60_000;
+
 export function startGithubOauthCleanup(
   pool: pg.Pool,
   intervalMs = 60_000,

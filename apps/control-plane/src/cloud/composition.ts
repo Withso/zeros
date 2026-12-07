@@ -185,7 +185,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }), undefined, undefined, previewScope);
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
-    securityScopes: config.securityEventScopedWakes === true, ...(v2.deviceEventsPush ? { deliveryProof: { pool } } : {}) });
+    securityScopes: config.securityEventScopedWakes === true,
+    // Device pushes and event-scheduled maintenance both trust silence on this session.
+    ...(v2.deviceEventsPush || config.workerEventScheduling ? { deliveryProof: { pool } } : {}) });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
@@ -1046,7 +1048,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: () => {
       if (!roles.lifecycle) return async () => {};
-      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications);
+      const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true);
       const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); });
       return async () => { await Promise.all([local(), acting()]); };
     } };

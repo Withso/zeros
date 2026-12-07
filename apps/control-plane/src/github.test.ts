@@ -24,6 +24,7 @@ import {
   createGithubRoutes,
   createGithubUnconfiguredRoutes,
   GITHUB_HANDOFF_TTL_MS,
+  GITHUB_OAUTH_CLEANUP_EVENT_MS,
   createGithubAppJwt,
   githubCompletionUrl,
   resolveGithubOauthFlowKind,
@@ -52,6 +53,18 @@ describe("GitHub routes without a registered App", () => {
       expect(log).toHaveBeenCalledExactlyOnceWith("[github] OAuth cleanup failed");
       expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
     } finally { stop(); log.mockRestore(); }
+  });
+
+  it("cleans up at the event-scheduling interval when given it, not each minute", async () => {
+    vi.useFakeTimers();
+    const pool = { connect: vi.fn().mockRejectedValue(new Error("unavailable")) } as unknown as pg.Pool;
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const stop = startGithubOauthCleanup(pool, GITHUB_OAUTH_CLEANUP_EVENT_MS);
+    try {
+      await vi.advanceTimersByTimeAsync(0); expect(pool.connect).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(GITHUB_OAUTH_CLEANUP_EVENT_MS - 1); expect(pool.connect).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1); expect(pool.connect).toHaveBeenCalledTimes(2);
+    } finally { stop(); log.mockRestore(); vi.useRealTimers(); }
   });
 
   it("answers every /v1/github route with github_not_configured", async () => {

@@ -11,7 +11,7 @@ import { createServerPools } from "./server-pools.js";
 import { assertHostedDatabaseOwnership, PREVIEW_LEASE_HEADER, previewLeaseAccepted } from "./development-environment.js";
 import { runServiceBootMigrations, verifyMigrations, type ServiceBootMigrationResult } from "./migrate.js";
 import { loadEmailConfig } from "./email.js";
-import { startGithubOauthCleanup } from "./github.js";
+import { GITHUB_OAUTH_CLEANUP_EVENT_MS, startGithubOauthCleanup } from "./github.js";
 import { createApp } from "./app.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
@@ -65,7 +65,7 @@ if (migrationResult.status.state === "controlled_migration_pending") {
   );
 }
 const stopGithubCleanup = config.github && workerPool && !config.databaseMaintenanceMode
-  ? startGithubOauthCleanup(workerPool) : () => {};
+  ? startGithubOauthCleanup(workerPool, config.workerEventScheduling ? GITHUB_OAUTH_CLEANUP_EVENT_MS : undefined) : () => {};
 // Event scheduling: the shared worker LISTEN session (startWorkerNotifications) reports its health here. Until it
 // attaches and connects, every worker keeps its one-minute fallback.
 const workerWakes = config.workerEventScheduling ? new WorkerWakeSource() : undefined;

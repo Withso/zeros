@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startLocalCommandMaintenance } from "./maintenance.js";
+import { WORKER_SAFETY_POLL_MS } from "../../worker-scheduler.js";
 import type { CloudLocalCommands } from "./requests.js";
 import type { CloudLocalCommandSignals } from "./signals.js";
 import { NOTIFICATION_DUE_AT, type CloudNotifyUser } from "../notify-user/store.js";
@@ -40,5 +41,26 @@ it("reads the next local command and notification deadline in one statement per 
     expect(notifications.nextDue).not.toHaveBeenCalled();
     expect(requests.sweep).not.toHaveBeenCalled();
     expect(notifications.sweep).not.toHaveBeenCalled();
+  } finally { await stop(); }
+});
+
+it("with event scheduling, reads at rest only at the safety interval while LISTEN is up, and each minute once it is lost", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  let notify = () => {}, session = () => {}, healthy = true;
+  const requests = { nextDue: vi.fn(async () => null), sweep: vi.fn(async () => 0) };
+  const signals = { start: vi.fn(async () => {}), subscribe: (listener: () => void) => { notify = listener; return () => {}; },
+    delivering: () => healthy, sessionChanged: (changed: () => void) => { session = changed; return () => {}; } };
+  const stop = startLocalCommandMaintenance(requests as unknown as CloudLocalCommands, signals as unknown as CloudLocalCommandSignals,
+    console, undefined, true);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(WORKER_SAFETY_POLL_MS - 1);
+    expect(requests.nextDue).toHaveBeenCalledOnce();
+    notify(); await vi.advanceTimersByTimeAsync(0);
+    expect(requests.nextDue).toHaveBeenCalledTimes(2);
+    healthy = false; session(); await vi.advanceTimersByTimeAsync(0);
+    expect(requests.nextDue).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests.nextDue).toHaveBeenCalledTimes(4);
   } finally { await stop(); }
 });
