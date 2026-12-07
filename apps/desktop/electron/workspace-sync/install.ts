@@ -15,6 +15,7 @@ import { deviceIdFor } from "../local-commands/device-identity";
 import { SyncEngine, SyncRootError } from "./engine";
 import { SyncManager } from "./manager";
 import { CloudContextArchiver } from "./archive";
+import { cloudCatalogLive, onCloudCatalogSignal } from "../cloud-catalog-signals";
 import { CloudGitMirror } from "./cloud-git";
 import { maintainSharedGitStores } from "./shared-git";
 import WebSocket from "ws";
@@ -77,6 +78,10 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
       return local.control.archiveWorkspaceState(device, workspaceId);
     },
     manager, channel: syncChannelFolder(zerosWorkspacesRoot()),
+  });
+  archives.catalogStream(cloudCatalogLive());
+  const stopCatalog = onCloudCatalogSignal(signal => {
+    if (signal.kind === "hint") archives.catalogHint(signal.workspaceId); else archives.catalogStream(signal.live);
   });
   // 12.z: main follows what the person wants synced on this Mac, whatever the renderer shows.
   const follower = new SyncWantedFollower({
@@ -192,7 +197,7 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
   });
   return { dispose: async () => {
     setCloudItemFolderResolver(undefined);
-    stopSessionWatch(); stopSignOut(); stopHints(); follower.stop();
+    stopSessionWatch(); stopSignOut(); stopHints(); stopCatalog(); follower.stop();
     clearInterval(maintenanceTimer); maintenanceStop.abort();
     await Promise.all([manager.stop(), maintenance]);
   } };

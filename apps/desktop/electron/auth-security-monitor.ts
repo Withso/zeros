@@ -1,5 +1,7 @@
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { logSignedOut, type SignedOutReason } from "./auth-signed-out-log";
+import { publishCloudCatalogSignal } from "./cloud-catalog-signals";
+import { mainCloudRequestCensus } from "./cloud-request-census";
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const SECURITY_SILENCE_MS = 60_000;
 const SSE_WATCHDOG_MS = 150_000; // Two one-minute heartbeats plus scheduling slack.
@@ -585,6 +587,7 @@ export class WorkOSDesktopSecurityMonitor {
     const timer = timeout(SNAPSHOT_TIMEOUT_MS, () => controller.abort());
     let response: Response;
     try {
+      mainCloudRequestCensus.route("auth_snapshot");
       response = await this.fetchImpl(`${this.baseUrl}/v1/auth/snapshot`, {
         headers: {
           accept: "application/json",
@@ -727,6 +730,7 @@ export class WorkOSDesktopSecurityMonitor {
     controller: AbortController,
     armWatchdog: () => void,
   ): Promise<void> {
+    mainCloudRequestCensus.route("auth_events");
     const response = await this.fetchImpl(
       `${this.baseUrl}/v1/auth/events?after=${encodeURIComponent(String(after))}`,
       {
@@ -777,7 +781,11 @@ export class WorkOSDesktopSecurityMonitor {
       this.cursor = Math.max(this.cursor, event.sequence);
       // A cloud workspace change on a catalog-events-v1 stream refreshes that organization's catalog, not /v1/me.
       const catalog = this.catalogEvents ? cloudCatalogChange(event) : null;
-      if (catalog) { this.options.emit("cloud-catalog-changed", catalog); return; }
+      if (catalog) {
+        this.options.emit("cloud-catalog-changed", catalog);
+        publishCloudCatalogSignal({ kind: "hint", workspaceId: catalog.workspaceId });
+        return;
+      }
       const action = desktopSecurityEventAction(event.kind);
       if (action === "sign_out") {
         this.terminate(binding, event.kind);
@@ -795,6 +803,7 @@ export class WorkOSDesktopSecurityMonitor {
     if (on === this.catalogEvents) return;
     this.catalogEvents = on;
     this.options.emit("cloud-catalog-stream", { catalogEvents: on });
+    publishCloudCatalogSignal({ kind: "stream", live: on });
   }
 
   private scheduleReconnect(): void {

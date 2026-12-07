@@ -10,6 +10,7 @@ import { TerminalGrantReplySchema } from "@zeros/protocol/cloud-v2-terminal";
 import { ReadGrantReplySchema } from "@zeros/protocol/cloud-v2-reads";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
+import type { CloudControlRoute } from "../../shared/cloud-request-census";
 
 /** A control-plane refusal or an unusable reply. Never carries a body beyond its closed code. */
 export class DeviceControlError extends Error {
@@ -44,7 +45,8 @@ async function bounded(response: Response, limit: number): Promise<string> {
 export class DeviceControl {
   constructor(private readonly deps: { fetch: typeof fetch; baseUrl(): string; token(): Promise<string | null> }) {}
 
-  private async send<T>(method: string, path: string, options: { device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null }): Promise<T> {
+  /** `route`: its census name; null where the caller counts it (a workspace detail read, by reason). */
+  private async send<T>(method: string, path: string, options: { route: CloudControlRoute | null; device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null }): Promise<T> {
     const token = await this.deps.token();
     if (!token) throw new DeviceControlError(401, "unauthorized");
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(options.accept ? { accept: options.accept } : {}) };
@@ -60,6 +62,7 @@ export class DeviceControl {
       [LOCAL_COMMAND_DEVICE_HEADERS.registrationId]: options.device.registrationId,
       [LOCAL_COMMAND_DEVICE_HEADERS.instanceId]: options.device.instanceId,
     });
+    if (options.route) mainCloudRequestCensus.route(options.route);
     const timeout = AbortSignal.timeout(options.timeoutMs ?? 20_000);
     const response = await this.deps.fetch(`${this.deps.baseUrl()}${path}`, { method, redirect: "error", headers,
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout, ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }) });
@@ -85,15 +88,16 @@ export class DeviceControl {
   /** One PUT with exactly the capabilities given. A request id is idempotent only for its exact body, so the
    * caller (LocalCommandService) owns the id and the set, and changes them together. */
   register(deviceId: string, input: { requestId: string; name: string; capabilities: readonly string[] }, machineId?: string | null) {
-    return this.send("PUT", this.device(deviceId), { body: { requestId: input.requestId, name: input.name, capabilities: [...input.capabilities] }, schema: LocalCommandRegistrationReplySchema, machineId });
+    return this.send("PUT", this.device(deviceId), { route: "device_register", body: { requestId: input.requestId, name: input.name, capabilities: [...input.capabilities] }, schema: LocalCommandRegistrationReplySchema, machineId });
   }
-  unregister(device: LocalCommandDevice) { return this.send<void>("DELETE", this.device(device.deviceId), { device, timeoutMs: 5_000 }); }
-  heartbeat(device: LocalCommandDevice) { return this.send("POST", `${this.device(device.deviceId)}/heartbeat`, { device, body: {}, schema: LocalCommandPresenceSchema }); }
+  unregister(device: LocalCommandDevice) { return this.send<void>("DELETE", this.device(device.deviceId), { route: "device_unregister", device, timeoutMs: 5_000 }); }
+  heartbeat(device: LocalCommandDevice) { return this.send("POST", `${this.device(device.deviceId)}/heartbeat`, { route: "device_heartbeat", device, body: {}, schema: LocalCommandPresenceSchema }); }
 
   /** The account-level stream; read with parseEventStream. */
   async events(device: LocalCommandDevice, signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
     const token = await this.deps.token();
     if (!token) throw new DeviceControlError(401, "unauthorized");
+    mainCloudRequestCensus.route("device_events");
     const response = await this.deps.fetch(`${this.deps.baseUrl()}${this.device(device.deviceId)}/events`, { method: "GET", redirect: "error", signal,
       headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", [LOCAL_COMMAND_DEVICE_HEADERS.deviceId]: device.deviceId,
         [LOCAL_COMMAND_DEVICE_HEADERS.registrationId]: device.registrationId, [LOCAL_COMMAND_DEVICE_HEADERS.instanceId]: device.instanceId,
@@ -107,68 +111,68 @@ export class DeviceControl {
     return response.body;
   }
 
-  get(device: LocalCommandDevice, requestId: string) { return this.send("GET", this.request(device, requestId), { device, schema: LocalCommandNoticeSchema }); }
-  received(device: LocalCommandDevice, requestId: string) { return this.send("POST", this.request(device, requestId, "received"), { device, body: {}, schema: LocalCommandNoticeSchema }); }
+  get(device: LocalCommandDevice, requestId: string) { return this.send("GET", this.request(device, requestId), { route: "command_get", device, schema: LocalCommandNoticeSchema }); }
+  received(device: LocalCommandDevice, requestId: string) { return this.send("POST", this.request(device, requestId, "received"), { route: "command_received", device, body: {}, schema: LocalCommandNoticeSchema }); }
   claim(device: LocalCommandDevice, requestId: string, decision: "approve" | "deny") {
-    return this.send("POST", this.request(device, requestId, "claim"), { device, body: { decision }, schema: LocalCommandNoticeSchema });
+    return this.send("POST", this.request(device, requestId, "claim"), { route: "command_claim", device, body: { decision }, schema: LocalCommandNoticeSchema });
   }
   result(device: LocalCommandDevice, requestId: string, result: LocalCommandMacResult) {
-    return this.send("POST", this.request(device, requestId, "result"), { device, body: { result }, schema: LocalCommandResultReplySchema, timeoutMs: 60_000 });
+    return this.send("POST", this.request(device, requestId, "result"), { route: "command_result", device, body: { result }, schema: LocalCommandResultReplySchema, timeoutMs: 60_000 });
   }
-  ack(device: LocalCommandDevice, requestId: string) { return this.send<void>("POST", this.request(device, requestId, "ack"), { device, body: {} }); }
+  ack(device: LocalCommandDevice, requestId: string) { return this.send<void>("POST", this.request(device, requestId, "ack"), { route: "command_ack", device, body: {} }); }
 
   connect(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(device.deviceId)}/connect`, { device, body: {}, schema: LocalCommandConnectReplySchema , syncField: true });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(device.deviceId)}/connect`, { route: "mac_connect", device, body: {}, schema: LocalCommandConnectReplySchema , syncField: true });
   }
   /** Order 3: this Mac's syncing flag on its connected-Macs row. The one place the route is named. */
   setSyncing(device: LocalCommandDevice, workspaceId: string, syncing: boolean) {
     // This Mac's own switch: what it does (syncing) and what the person wants (wanted) move together.
     // A control plane without 12.z refuses the unknown field (400): keep the Order 3 flag there.
     const path = `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(device.deviceId)}/sync`;
-    return this.send("PUT", path, { device, body: { syncing, wanted: syncing }, schema: WorkspaceSyncFlagReplySchema, syncField: true })
+    return this.send("PUT", path, { route: "sync_flag", device, body: { syncing, wanted: syncing }, schema: WorkspaceSyncFlagReplySchema, syncField: true })
       .catch(error => {
         if (!(error instanceof DeviceControlError) || error.status !== 400) throw error;
-        return this.send("PUT", path, { device, body: { syncing }, schema: WorkspaceSyncFlagReplySchema, syncField: true });
+        return this.send("PUT", path, { route: "sync_flag", device, body: { syncing }, schema: WorkspaceSyncFlagReplySchema, syncField: true });
       });
   }
   /** 12.z: this registration's live connections and what the person wants synced here; one keyset page. */
   syncConnections(device: LocalCommandDevice, cursor?: string) {
     return this.send("GET", `${this.device(device.deviceId)}/connections${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
-      { device, schema: DeviceSyncConnectionsReplySchema, syncField: true });
+      { route: "device_connections", device, schema: DeviceSyncConnectionsReplySchema, syncField: true });
   }
 
   archiveWorkspaceState(device: LocalCommandDevice, workspaceId: string) {
     mainCloudRequestCensus.detail("local_command_archive");
-    return this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}`, { device, schema: ArchiveWorkspaceReplySchema, teamSharing: true });
+    return this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}`, { route: null, device, schema: ArchiveWorkspaceReplySchema, teamSharing: true });
   }
   /** 12.z: another of this person's Macs should (not) sync this workspace; that Mac follows it. */
   setSyncWanted(device: LocalCommandDevice, workspaceId: string, targetDeviceId: string, wanted: boolean) {
-    return this.send("PUT", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(targetDeviceId)}/sync`, { device, body: { wanted }, schema: WorkspaceSyncFlagReplySchema, syncField: true });
+    return this.send("PUT", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(targetDeviceId)}/sync`, { route: "sync_wanted", device, body: { wanted }, schema: WorkspaceSyncFlagReplySchema, syncField: true });
   }
   /** Order 3: a single-use grant for this Mac's direct sync socket (never wakes the VM). */
   syncGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`, { device, body: {}, schema: SyncGrantReplySchema });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`, { route: "sync_grant", device, body: {}, schema: SyncGrantReplySchema });
   }
   /** P3: a single-use grant for this Mac's direct terminal socket (one per workspace, renewed every minute). */
   terminalGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { device, body: {}, schema: TerminalGrantReplySchema });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { route: "terminal_grant", device, body: {}, schema: TerminalGrantReplySchema });
   }
   /** Direct reads: a single-use grant for this Mac's read socket, renewed only while it reads. */
   readGrant(device: LocalCommandDevice, workspaceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { device, body: {}, schema: ReadGrantReplySchema });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { route: "read_grant", device, body: {}, schema: ReadGrantReplySchema });
   }
   async workspaceGitScope(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
     mainCloudRequestCensus.detail("local_command_git_scope");
-    const { workspace } = await this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}`, { device, schema: gitScopeReply, syncField: true, teamSharing: true, signal });
+    const { workspace } = await this.send("GET", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}`, { route: null, device, schema: gitScopeReply, syncField: true, teamSharing: true, signal });
     if (workspace.id !== workspaceId) throw new DeviceControlError(200, "invalid_response");
     return { organizationId: workspace.organizationId, repository: workspace.repository };
   }
   githubReadToken(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/github-read-token`, { device, body: {}, schema: githubReadTokenReply, syncField: true, signal });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/github-read-token`, { route: "github_read_token", device, body: {}, schema: githubReadTokenReply, syncField: true, signal });
   }
   /** May name another of this person's Macs; H identifies the Mac asking. */
   disconnect(device: LocalCommandDevice, workspaceId: string, targetDeviceId: string) {
-    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(targetDeviceId)}/disconnect`, { device, body: {}, schema: LocalCommandDisconnectReplySchema , syncField: true });
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/macs/${encodeURIComponent(targetDeviceId)}/disconnect`, { route: "mac_disconnect", device, body: {}, schema: LocalCommandDisconnectReplySchema , syncField: true });
   }
 }
 

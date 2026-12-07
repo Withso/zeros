@@ -367,6 +367,19 @@ describe("catalog continuity at bearer renewal", () => {
       expect(f.emit.mock.calls.filter(([name]) => name === "cloud-catalog-changed")).toHaveLength(scenario === "advanced" ? 2 : 1);
     } finally { await f.monitor.stop(); }
   });
+  it("hands main's own consumers the same hints and stream state the renderer receives", async () => {
+    const { onCloudCatalogSignal, cloudCatalogLive } = await import("../cloud-catalog-signals");
+    const signals: unknown[] = [];
+    const off = onCloudCatalogSignal(signal => signals.push(signal));
+    const f = await fixture();
+    try {
+      expect(cloudCatalogLive()).toBe(true);
+      f.event("organization.data_changed", 5);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals).toEqual([{ kind: "stream", live: true }, { kind: "hint", workspaceId: "ws" }]);
+    } finally { off(); await f.monitor.stop(); }
+    expect(cloudCatalogLive()).toBe(false);
+  });
   it("reconnects a valid session after an unsequenced authentication change", async () => {
     const f = await fixture();
     try {

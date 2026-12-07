@@ -704,6 +704,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   };
   /** The organization's cloud connection: its selected App account when connected, and its generation. */
   const loadAccount = (organizationId: string) => async (): Promise<Account> => {
+    mainCloudRequestCensus.route("github_connection");
     const status = ConnectionReply.safeParse(await deps.controlPlane(
       `/v1/cloud-v2/github/connection?organizationId=${organizationId}`));
     const app = status.success ? status.data.methods["github-app"] : undefined;

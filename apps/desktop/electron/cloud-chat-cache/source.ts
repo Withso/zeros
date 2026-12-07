@@ -158,6 +158,7 @@ export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
       check(context);
       const query = new URLSearchParams({ chatId: key.chatId, after, limit: "100", includePayload: "true" });
       if (revision !== undefined) query.set("queueRevision", String(revision));
+      mainCloudRequestCensus.route("chat_cache_prompts");
       const reply = parse(pendingReply, await this.request(key, `/prompts?${query}`, context, undefined, true));
       if (revision === undefined && reply.queueRevision === undefined) return null;
       if (revision === undefined) { revision = reply.queueRevision; epoch = reply.epoch; workspace = JSON.stringify(reply.workspace ?? null); }

@@ -22,6 +22,14 @@ export type CloudPrReadFallback = `${CloudPrReadPart}.${CloudPrLookupReason}`;
 export type CloudPrDeclineReason = "no_session" | "not_app_connection" | "no_pin" | "other_pin" | "no_credential" | "other_account"
   | "unauthorized" | "forbidden" | "inexact" | "changed" | "invalid_request" | "hosted_dev";
 
+/** One of main's other control-plane requests (device channel, commands, connected Macs, grants, tokens, the account
+ * security stream). Closed names. */
+export type CloudControlRoute =
+  | "device_register" | "device_unregister" | "device_heartbeat" | "device_events" | "device_connections"
+  | "command_get" | "command_received" | "command_claim" | "command_result" | "command_ack"
+  | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "terminal_grant" | "read_grant"
+  | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events";
+
 export const CLOUD_REQUEST_WINDOW_MS = 60_000;
 export interface CloudRequestWindow {
   windowMs: number;
@@ -41,6 +49,8 @@ export interface CloudRequestWindow {
   /** Cloud terminal opens by transport: `direct` (this Mac's socket to the VM) or `relay.<reason>`; present only in a
    * window that has one. */
   terminals?: Record<string, number>;
+  /** Main's other control-plane requests, by route; present only in a window that has one. */
+  routes?: Partial<Record<CloudControlRoute, number>>;
 }
 const OPERATION = /^[a-z][A-Za-z]{0,31}\.[a-z][A-Za-z]{0,31}$/;
 const TERMINAL_OUTCOME = /^(?:direct|relay\.[a-z_]{1,32})$/;
@@ -56,6 +66,7 @@ export class CloudRequestCensus {
   private prReads: Partial<Record<CloudPrReadFallback, number>> = {};
   private prDeclines: Partial<Record<CloudPrDeclineReason, number>> = {};
   private terminalOpens: Record<string, number> = {};
+  private routes: Partial<Record<CloudControlRoute, number>> = {};
   constructor(private readonly sink: (window: CloudRequestWindow) => void, private readonly now: () => number = () => Date.now()) {}
 
   static line(window: CloudRequestWindow): string {
@@ -63,7 +74,7 @@ export class CloudRequestCensus {
     return `window ms=${window.windowMs} details=${list(window.details)} history=${list(window.history)}` +
       (window.prLookups ? ` pr=${list(window.prLookups)}` : "") + (window.github ? ` github=${list(window.github)}` : "") +
       (window.prReads ? ` reads=${list(window.prReads)}` : "") + (window.prDeclines ? ` declines=${list(window.prDeclines)}` : "") +
-      (window.terminals ? ` terminals=${list(window.terminals)}` : "");
+      (window.terminals ? ` terminals=${list(window.terminals)}` : "") + (window.routes ? ` routes=${list(window.routes)}` : "");
   }
   detail(reason: CloudWorkspaceDetailReason): void { this.tick(); this.details[reason] = (this.details[reason] ?? 0) + 1; }
   prLookup(reason: CloudPrLookupReason): void { this.tick(); this.prLookups[reason] = (this.prLookups[reason] ?? 0) + 1; }
@@ -78,6 +89,7 @@ export class CloudRequestCensus {
     this.tick(); const name = TERMINAL_OUTCOME.test(outcome) ? outcome : "other";
     this.terminalOpens[name] = (this.terminalOpens[name] ?? 0) + 1;
   }
+  route(name: CloudControlRoute): void { this.tick(); this.routes[name] = (this.routes[name] ?? 0) + 1; }
   flush(): void {
     if (this.start === null) return;
     const window: CloudRequestWindow = { windowMs: Math.round(this.now() - this.start), details: this.details, history: this.reads,
@@ -85,9 +97,10 @@ export class CloudRequestCensus {
       ...(Object.keys(this.githubOps).length ? { github: this.githubOps } : {}),
       ...(Object.keys(this.prReads).length ? { prReads: this.prReads } : {}),
       ...(Object.keys(this.prDeclines).length ? { prDeclines: this.prDeclines } : {}),
-      ...(Object.keys(this.terminalOpens).length ? { terminals: this.terminalOpens } : {}) };
+      ...(Object.keys(this.terminalOpens).length ? { terminals: this.terminalOpens } : {}),
+      ...(Object.keys(this.routes).length ? { routes: this.routes } : {}) };
     this.start = null; this.details = {}; this.reads = {}; this.prLookups = {}; this.githubOps = {}; this.prReads = {};
-    this.prDeclines = {}; this.terminalOpens = {};
+    this.prDeclines = {}; this.terminalOpens = {}; this.routes = {};
     try { this.sink(window); } catch { /* Observability never affects a request. */ }
   }
   /** Call after `tick`, which may start a new window's maps. */

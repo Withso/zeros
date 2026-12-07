@@ -97,6 +97,76 @@ describe("cloud archive through the passive workspace read and native sync manag
     } finally { await f.manager.stop(); }
   });
 
+  it("while catalog hints are live, an unarchived answer holds until a hint names the workspace", async () => {
+    const f = await fixture(), other = "88888888-8888-4888-8888-888888888888";
+    try {
+      f.archiver.catalogStream(true);
+      expect(await f.archiver.inspect(workspaceId)).toBe(false);
+      // An idle hour of device hints and five-minute follower passes reads nothing.
+      for (let pass = 0; pass < 12; pass++) { f.advance(5 * 60_000); expect(await f.archiver.inspect(workspaceId)).toBe(false); }
+      expect(f.requests).toHaveLength(1);
+      // Another workspace's hint changes nothing here.
+      f.archiver.catalogHint(other);
+      expect(await f.archiver.inspect(workspaceId)).toBe(false);
+      expect(f.requests).toHaveLength(1);
+      // Archiving changes archived_at, which the catalog hints: the next pass reads it.
+      f.mark(); f.archiver.catalogHint(workspaceId);
+      expect(await f.archiver.inspect(workspaceId)).toBe(true);
+      expect(f.requests).toHaveLength(2);
+    } finally { await f.manager.stop(); }
+  });
+
+  it("a hint that arrives while the read is in flight is not covered by that read's answer", async () => {
+    const f = await fixture();
+    try {
+      f.archiver.catalogStream(true);
+      let release!: () => void;
+      f.hold(new Promise(resolve => { release = resolve; }));
+      const pending = f.archiver.inspect(workspaceId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.archiver.catalogHint(workspaceId);
+      release();
+      expect(await pending).toBe(false);
+      f.hold(Promise.resolve()); f.mark();
+      expect(await f.archiver.inspect(workspaceId)).toBe(true);
+      expect(f.requests).toHaveLength(2);
+    } finally { await f.manager.stop(); }
+  });
+
+  it("when the catalog stream drops, held answers fall back to the five-minute reuse, without a burst of reads", async () => {
+    const f = await fixture();
+    try {
+      f.archiver.catalogStream(true);
+      expect(await f.archiver.inspect(workspaceId)).toBe(false);
+      f.advance(60 * 60_000);
+      f.archiver.catalogStream(false);
+      expect(await f.archiver.inspect(workspaceId)).toBe(false);
+      f.advance(4 * 60_000);
+      expect(await f.archiver.inspect(workspaceId)).toBe(false);
+      expect(f.requests).toHaveLength(1);
+      f.mark(); f.advance(60_000 + 1);
+      expect(await f.archiver.inspect(workspaceId)).toBe(true);
+      expect(f.requests).toHaveLength(2);
+    } finally { await f.manager.stop(); }
+  });
+
+  it("a read that began before the stream dropped keeps only the five-minute reuse", async () => {
+    const f = await fixture();
+    try {
+      f.archiver.catalogStream(true);
+      let release!: () => void;
+      f.hold(new Promise(resolve => { release = resolve; }));
+      const pending = f.archiver.inspect(workspaceId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.archiver.catalogStream(false); f.archiver.catalogStream(true);
+      release();
+      expect(await pending).toBe(false);
+      f.hold(Promise.resolve()); f.advance(5 * 60_000 + 1);
+      expect(await f.archiver.inspect(workspaceId)).toBe(false);
+      expect(f.requests).toHaveLength(2);
+    } finally { await f.manager.stop(); }
+  });
+
   it("backs off an invisible workspace for five minutes despite 25-second hints, then checks visibility again", async () => {
     const f = await fixture({ viewerId: memberId });
     try {
