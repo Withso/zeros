@@ -9,7 +9,7 @@ import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
 import { withSystemTx, type Tx } from "./db.js";
 import { sql, type SqlFragment } from "./sql-fragment.js";
-import { CloudWorkerScheduler } from "./worker-scheduler.js";
+import { CloudWorkerScheduler, type WorkerWakes } from "./worker-scheduler.js";
 
 /** Account-stream scope hints (payload: the affected user id): a membership change or a shortened provider session
  * makes that person's streams re-read their organizations and session end. Only the account-stream broker listens;
@@ -85,14 +85,14 @@ END AS delay_ms`;
 export class SecurityEventPublisher {
   private readonly scheduler: CloudWorkerScheduler;
   private stopped = false;
-  constructor(pool: pg.Pool, logger: Pick<Console, "error"> = console, options: { intervalMs?: number } = {}) {
+  constructor(pool: pg.Pool, logger: Pick<Console, "error"> = console, options: { intervalMs?: number; wakes?: WorkerWakes } = {}) {
     this.scheduler = new CloudWorkerScheduler(options.intervalMs ?? 60_000, async () => {
       for (let batch = 0; batch < 20 && !this.stopped; batch++) if (!await publishPendingSecurityEvents(pool)) break;
     }, () => logger.error("[security-events] publication failed"), () => withSystemTx(pool, async tx => {
       const row = (await tx.query<{ delay_ms: string | null }>(SECURITY_EVENT_DELAY_SQL)).rows[0];
       return row?.delay_ms == null ? null : Number(row.delay_ms);
     }, { consistentRead: true }),
-    { readBeforeRun: true });
+    { readBeforeRun: true, ...(options.wakes ? { wakes: options.wakes } : {}) });
   }
 
   notify(): void { this.scheduler.notify(); }

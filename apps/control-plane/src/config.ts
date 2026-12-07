@@ -18,7 +18,7 @@ import { previewStorageCredentials, type CloudStorage, type PreviewCloudStorage 
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
 import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
-import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
+import { loadWorkerEventScheduling, loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { type ClientVersion, validateIosMinimumVersion, validateReleaseLedgerUrl } from "./client-compatibility.js";
 import { readCloudTeamOwnership } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
@@ -216,6 +216,8 @@ export type Config = {
   /** SIGTERM drain window for WebSocket sessions; 0 closes them at once. */
   shutdownDrainMs?: number;
   workerPollIntervalsMs?: WorkerPollIntervals;
+  /** WORKER_EVENT_SCHEDULING: background workers poll at the safety interval while their LISTEN session is up. */
+  workerEventScheduling?: boolean;
   /** Requests at least this slow are logged once by route template. */
   slowRequestLogMs?: number;
   signInCache?: "off" | "shadow" | "on";
@@ -1234,6 +1236,7 @@ export function loadConfig(
     processRole: e.CONTROL_PLANE_PROCESS_ROLE,
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),
+    workerEventScheduling: loadWorkerEventScheduling(env),
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
     signInCache: e.AUTH_SIGN_IN_CACHE,
     ...(tracesUrl ? { tracesUrl } : {}),

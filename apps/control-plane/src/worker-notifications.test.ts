@@ -3,16 +3,17 @@ import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startWorkerNotifications } from "./worker-notifications.js";
 import { PROTOCOL_DATABASE_CONTEXT } from "./db-context.js";
+import { WorkerWakeSource } from "./worker-scheduler.js";
 
 function client() {
   return Object.assign(new EventEmitter(), { query: vi.fn().mockResolvedValue({}), release: vi.fn() });
 }
-function fixture() {
+function fixture(wakes?: WorkerWakeSource) {
   vi.useFakeTimers();
   const first = client(), second = client();
   const connect = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(second);
   const workos = vi.fn(), security = vi.fn(), warn = vi.fn();
-  const stop = startWorkerNotifications({ connect } as unknown as pg.Pool, { workos, security }, { warn });
+  const stop = startWorkerNotifications({ connect } as unknown as pg.Pool, { workos, security }, { warn }, wakes);
   return { first, second, connect, workos, security, warn, stop };
 }
 afterEach(() => { vi.useRealTimers(); });
@@ -133,5 +134,21 @@ describe("shared account queue wakes", () => {
     });
     expect(workos).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports its health to event scheduling and runs every worker when LISTEN connects or drops", async () => {
+    const wakes = new WorkerWakeSource(), changed = vi.fn();
+    wakes.register({ listenerChanged: changed });
+    const { first, second, stop } = fixture(wakes);
+    expect(wakes.healthy()).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wakes.healthy()).toBe(true); expect(changed).toHaveBeenCalledOnce();
+    first.emit("end");
+    expect(wakes.healthy()).toBe(false); expect(changed).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(second.query).toHaveBeenCalledOnce();
+    expect(wakes.healthy()).toBe(true); expect(changed).toHaveBeenCalledTimes(3);
+    await stop();
+    expect(wakes.healthy()).toBe(false);
   });
 });

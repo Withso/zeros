@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CloudWorkerScheduler } from "./worker-scheduler.js";
+import { CloudWorkerScheduler, WORKER_SAFETY_POLL_MS, WorkerWakeSource } from "./worker-scheduler.js";
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { vi.useRealTimers(); });
@@ -130,5 +130,57 @@ describe("cloud worker durable deadlines", () => {
     const stopping = worker.stop(); finish(250); await stopping;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(run).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("event scheduling (WORKER_EVENT_SCHEDULING)", () => {
+  const wakes = () => { const source = new WorkerWakeSource(); let up = true; source.attach({ healthy: () => up }); return { source, set: (value: boolean) => { up = value; } }; };
+
+  it("reads an idle worker's deadline only at the safety interval while its LISTEN is up, and runs a hint at once", async () => {
+    const { source } = wakes();
+    const run = vi.fn().mockResolvedValue(undefined), deadline = vi.fn().mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, run, vi.fn(), deadline, { readBeforeRun: true, wakes: source });
+    worker.start(); await vi.advanceTimersByTimeAsync(0);
+    expect(deadline).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(WORKER_SAFETY_POLL_MS - 1); expect(deadline).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1); expect(deadline).toHaveBeenCalledTimes(2);
+    deadline.mockResolvedValueOnce(0); worker.notify(); await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledOnce();
+    await worker.stop();
+  });
+
+  it("still wakes at a durable deadline inside the safety interval", async () => {
+    const { source } = wakes();
+    const run = vi.fn().mockResolvedValue(undefined), deadline = vi.fn().mockResolvedValueOnce(90_000).mockResolvedValueOnce(0).mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, run, vi.fn(), deadline, { readBeforeRun: true, wakes: source });
+    worker.start(); await vi.advanceTimersByTimeAsync(89_999); expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1); expect(run).toHaveBeenCalledOnce();
+    await worker.stop();
+  });
+
+  it("runs every worker when LISTEN drops and polls each minute until it is back", async () => {
+    const { source, set } = wakes();
+    const deadlines = [vi.fn().mockResolvedValue(null), vi.fn().mockResolvedValue(null)];
+    const workers = deadlines.map(deadline => new CloudWorkerScheduler(60_000, vi.fn().mockResolvedValue(undefined), vi.fn(), deadline,
+      { readBeforeRun: true, wakes: source }));
+    for (const worker of workers) worker.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    set(false); source.changed(); await vi.advanceTimersByTimeAsync(0);
+    for (const deadline of deadlines) expect(deadline).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    for (const deadline of deadlines) expect(deadline).toHaveBeenCalledTimes(3);
+    set(true); source.changed(); await vi.advanceTimersByTimeAsync(0);
+    for (const deadline of deadlines) expect(deadline).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(WORKER_SAFETY_POLL_MS - 1);
+    for (const deadline of deadlines) expect(deadline).toHaveBeenCalledTimes(4);
+    for (const worker of workers) await worker.stop();
+  });
+
+  it("keeps the one-minute fallback without a wake source", async () => {
+    const deadline = vi.fn().mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, vi.fn(), vi.fn(), deadline, { readBeforeRun: true });
+    worker.start(); await vi.advanceTimersByTimeAsync(60_000);
+    expect(deadline).toHaveBeenCalledTimes(2);
+    await worker.stop();
   });
 });

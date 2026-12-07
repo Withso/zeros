@@ -13,6 +13,13 @@ export function loadWorkerPollIntervals(env: NodeJS.ProcessEnv): WorkerPollInter
   } catch { throw new Error("Invalid worker polling intervals"); }
 }
 
+/** WORKER_EVENT_SCHEDULING (off | on, default off): event-driven background workers (worker-scheduler.ts WorkerWakes). */
+export function loadWorkerEventScheduling(env: NodeJS.ProcessEnv): boolean {
+  const value = env.WORKER_EVENT_SCHEDULING?.trim().toLowerCase() || "off";
+  if (value !== "off" && value !== "on") throw new Error("Invalid environment: WORKER_EVENT_SCHEDULING must be off or on");
+  return value === "on";
+}
+
 export function workerPollingOptions(intervals: WorkerPollIntervals | undefined, name: keyof WorkerPollIntervals): { intervalMs?: number } {
   const intervalMs = intervals?.[name];
   return intervalMs === undefined ? {} : { intervalMs };

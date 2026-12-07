@@ -1,3 +1,19 @@
+/** Event scheduling (WORKER_EVENT_SCHEDULING): the LISTEN session that carries a worker's hints. While it is up, every
+ * write that makes the worker's work due, or due sooner, notifies, so the fallback poll can wait `safetyMs`; the durable
+ * deadline read still wakes the worker on time. A LISTEN change runs every registered worker at once. */
+export type WorkerWakes = { healthy(): boolean; readonly safetyMs: number; register(worker: { listenerChanged(): void }): void };
+export const WORKER_SAFETY_POLL_MS = 10 * 60_000;
+
+export class WorkerWakeSource implements WorkerWakes {
+  readonly safetyMs = WORKER_SAFETY_POLL_MS;
+  private source: { healthy(): boolean } | undefined;
+  private readonly workers = new Set<{ listenerChanged(): void }>();
+  attach(source: { healthy(): boolean }): void { this.source = source; }
+  healthy(): boolean { return this.source?.healthy() === true; }
+  register(worker: { listenerChanged(): void }): void { this.workers.add(worker); }
+  changed(): void { for (const worker of this.workers) worker.listenerChanged(); }
+}
+
 /** Notifications and durable deadlines are hints to claim work. Keep a separate poll deadline
  * so hints cannot postpone retries/maintenance, and retain one pending hint
  * while a tick is active so work committed during that tick is not lost. */
@@ -15,13 +31,21 @@ export class CloudWorkerScheduler {
     private readonly run: (periodic: boolean) => Promise<void>,
     private readonly onError: () => void,
     private readonly readNextDelayMs?: () => Promise<number | null>,
-    private readonly options: { readBeforeRun?: boolean; jitter?: boolean } = {},
-  ) {}
+    private readonly options: { readBeforeRun?: boolean; jitter?: boolean; wakes?: WorkerWakes } = {},
+  ) { options.wakes?.register(this); }
 
   start(): void {
     if (this.started || this.stopped) return;
     this.started = true;
     this.execute();
+  }
+
+  /** The LISTEN session connected or dropped: run a periodic pass now, which also sets the next fallback for the new
+   * state (`safetyMs` only while healthy). */
+  listenerChanged(): void {
+    if (!this.started || this.stopped) return;
+    this.pollAt = 0;
+    this.notify();
   }
 
   notify(): void {
@@ -55,8 +79,10 @@ export class CloudWorkerScheduler {
         }
         await this.run(periodic);
       } finally {
-        if (periodic) this.pollAt = Date.now() + (this.options.jitter
-          ? this.intervalMs * (0.5 + Math.random() * 0.5) : this.intervalMs);
+        if (periodic) {
+          const interval = this.options.wakes?.healthy() ? Math.max(this.intervalMs, this.options.wakes.safetyMs) : this.intervalMs;
+          this.pollAt = Date.now() + (this.options.jitter ? interval * (0.5 + Math.random() * 0.5) : interval);
+        }
       }
       if (this.stopped || !this.readNextDelayMs) return;
       const delay = await this.readNextDelayMs();
