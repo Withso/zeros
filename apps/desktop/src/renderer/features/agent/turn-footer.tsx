@@ -47,13 +47,13 @@ import {
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { openTurnChanges, warmTurnChanges } from "@/renderer/shell/workbench/open-turn-changes";
 import {
-  turnGet,
   turnReset,
   turnUndoReset,
   type TurnInfo,
 } from "@/renderer/platform/turns";
 import {
   invalidateTurnRows,
+  readTurnRow,
   turnRowCache,
   turnRowKey,
 } from "@/renderer/state/read-caches";
@@ -541,7 +541,7 @@ export const TurnFooter = memo(function TurnFooter({
   const turnRead = useCachedRead(
     turnRowCache,
     turnId && checkpoints ? turnRowKey(chatId, turnId) : null,
-    () => turnGet(chatId, turnId),
+    () => readTurnRow(chatId, turnId),
     { maxAgeMs: TURN_ROW_MAX_AGE_MS, enabled: !live && surfaceActive && checkpoints },
   );
   // Sleeping cloud history already contains this summary. Never mount a turn

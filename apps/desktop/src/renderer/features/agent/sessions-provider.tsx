@@ -123,6 +123,7 @@ import {
 import { agentAppliesConfigLive } from "./live-config-support";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { providerQuotaCache } from "../../state/read-caches";
+import { flushPersistedTurnRows } from "../../state/turn-row-persistence";
 import { requestUserSettingsSection } from "../settings/settings-navigation";
 import { shellOpenUrl } from "../../platform/app";
 import { externalUrlsForQuestionResponse } from "./question-external-actions";
@@ -7152,11 +7153,13 @@ export function AgentSessionsProvider({
   useEffect(() => {
     const flush = () => {
       flushPersistedTranscriptSummaries();
+      flushPersistedTurnRows();
       void localTranscriptCache.flush();
       void cloudTranscriptCache.flush();
     };
     const stopQuit = onNativeBeforeQuit(() => {
       flushPersistedTranscriptSummaries();
+      flushPersistedTurnRows();
       return Promise.all([localTranscriptCache.flush(), cloudTranscriptCache.flush()]).then(() => {});
     });
     window.addEventListener("pagehide", flush);

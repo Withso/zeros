@@ -128,8 +128,7 @@ import { readParkedCloudPlan } from "./cloud-plan-review";
 import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
 import { useProjects } from "../../state/use-projects";
-import { turnGet } from "../../platform/turns";
-import { turnRowCache, turnRowKey } from "../../state/read-caches";
+import { readTurnRow, turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
 import { Bot, Square, ArrowLeft, Check, GitBranch } from "lucide-react";
@@ -3300,7 +3299,7 @@ function AgentChatBody({
       : null,
     (key) => {
       const [ownerChatId, turnId] = key.split("\u0000");
-      return turnGet(ownerChatId, turnId);
+      return readTurnRow(ownerChatId, turnId);
     },
     { maxAgeMs: 30_000, enabled: surfaceActive },
   );
