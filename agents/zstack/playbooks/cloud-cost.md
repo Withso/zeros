@@ -52,7 +52,9 @@ revocation or recovery for cost. Apply principles 8 and 9.
 | Idle client or hidden surface | Zero transactions |
 
 A new recurring transaction gets a named budget line, or the change is not
-ready.
+ready. Per-call ceilings live in `apps/control-plane/src/cloud/db-budget.json`,
+enforced by `db-budget.integration.test.ts`: a new recurring cloud call adds
+its line there, and a saving lowers its ceiling.
 
 ## Measure
 

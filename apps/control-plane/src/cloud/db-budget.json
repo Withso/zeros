@@ -1,0 +1,16 @@
+{
+  "actions": {
+    "mac.send": 3,
+    "worker.prompts/pull": 1,
+    "worker.prompts/ack": 1,
+    "worker.prompts/begin": 1,
+    "worker.turn-lease": 4,
+    "worker.history/batch(first)": 1,
+    "worker.history/batch": 1,
+    "worker.history/batch(outcome)": 1,
+    "worker.prompts/pull(idle)": 1,
+    "worker.environment-reload": 1,
+    "worker.activity": 2
+  },
+  "turn": 18
+}
