@@ -161,4 +161,12 @@ export default [
       "@typescript-eslint/no-require-imports": "off",
     },
   },
+  {
+    // Generated, byte-identical copies of control-plane source (apps/cloud-worker/scripts/sync-github-reads.mjs).
+    // Their path check matches control characters on purpose; the copy cannot carry a disable comment.
+    files: ["apps/cloud-worker/src/github/vendor/**/*.ts"],
+    rules: {
+      "no-control-regex": "off",
+    },
+  },
 ];

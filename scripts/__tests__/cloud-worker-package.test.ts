@@ -1,10 +1,11 @@
 import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { build } from "esbuild";
+import { join, relative, resolve, sep } from "node:path";
+import { build, type Plugin } from "esbuild";
 import { afterEach, expect, it } from "vitest";
 import { dockerRuntimeInvocation, runtimeSourceIdentity, runtimeSourcePaths, stageRuntimeSource } from "../../apps/cloud-worker/scripts/package-runtime.mjs";
+import { WORKER_ENTRY_POINTS } from "../../apps/cloud-worker/scripts/entries.mjs";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -104,3 +105,28 @@ it("hashes and stages Git's file modes, independent of the checkout's umask", as
   await stageRuntimeSource(root, join(root, "staged"), [file]);
   expect((await stat(join(root, "staged", file))).mode & 0o777).toBe(0o644);
 });
+
+it("bundles every runtime entry point from the staged source alone, so the Docker build can resolve each import", async () => {
+  // The Docker build sees only the staged copy: a relative import that leaves it (another app's source) cannot resolve
+  // there, even though a bundle from the full checkout succeeds. Packages come from the lockfile install, so a bare
+  // specifier stays external here; @zeros/protocol is workspace source and must resolve inside the staged copy.
+  const repository = resolve(import.meta.dirname, "../.."), root = await mkdtemp(join(tmpdir(), "cloud-worker-package-")); roots.push(root);
+  const staged = join(root, "staged");
+  const tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repository, encoding: "utf8" }).split("\0");
+  await stageRuntimeSource(repository, staged, tracked);
+  const protocol = JSON.parse(await readFile(join(staged, "packages/protocol/package.json"), "utf8")) as { exports: Record<string, string | Record<string, string>> };
+  const stagedOnly: Plugin = { name: "staged-runtime-source", setup(bundle) {
+    bundle.onResolve({ filter: /^[^./]/ }, args => {
+      if (args.path !== "@zeros/protocol" && !args.path.startsWith("@zeros/protocol/")) return { path: args.path, external: true };
+      const target = protocol.exports[args.path === "@zeros/protocol" ? "." : `./${args.path.slice("@zeros/protocol/".length)}`];
+      const file = typeof target === "string" ? target : target?.import ?? target?.default;
+      return file ? { path: join(staged, "packages/protocol", file) } : { errors: [{ text: `${args.path} is not exported by the staged protocol` }] };
+    });
+  } };
+  const result = await build({ absWorkingDir: join(staged, "apps/cloud-worker"), entryPoints: { ...WORKER_ENTRY_POINTS }, bundle: true, write: false,
+    platform: "node", format: "esm", target: "node24", outdir: join(root, "out"), metafile: true, logLevel: "silent", plugins: [stagedOnly] });
+  const outside = Object.keys(result.metafile.inputs).map(input => resolve(staged, "apps/cloud-worker", input))
+    .filter(input => input !== staged && !input.startsWith(staged + sep)).map(input => relative(staged, input));
+  expect(outside).toEqual([]);
+  expect(Object.keys(result.metafile.inputs).some(input => input.endsWith("src/main.ts"))).toBe(true);
+}, 120_000);

@@ -277,6 +277,15 @@ export class WorkspaceService {
   get uploading(): boolean { return this.attachments.busy; }
   stopAttachmentTransfers(): Promise<void> { return this.attachments.dispose(); }
   githubChanged(): void { this.invalidate(true); }
+  /** The checkout as one consistent reading: branch (null when detached), head and base. */
+  async currentCheckout(): Promise<{ repositoryId: string | null; branch: string | null; headSha: string | null; baseBranch: string }> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const branch = await this.git.branch(), headSha = await this.git.head(), baseBranch = this.state.baseBranch;
+      if (branch === await this.git.branch() && headSha === await this.git.head() && baseBranch === this.state.baseBranch)
+        return { repositoryId: this.scope.workspace.github?.repositoryId ?? null, branch: branch === "HEAD" ? null : branch, headSha, baseBranch };
+    }
+    throw new WorkspaceError("GIT_STATE_CHANGED", "The checkout changed while reading its branch.");
+  }
   /** Whether this checkout reports its branch to the control plane, once the current one is acknowledged. */
   async confirmGithubCheckout(): Promise<boolean> {
     if (!this.githubCheckout) return false;

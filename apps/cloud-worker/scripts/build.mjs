@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { WORKER_ENTRY_POINTS } from "./entries.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const repository = resolve(root, "../..");
@@ -107,7 +108,7 @@ async function workerCapabilities() {
 }
 
 try {
-  await build({ absWorkingDir: root, entryPoints: { worker: "src/main.ts", "cursor-host": "src/drivers/cursor/host-entry.ts", "git-askpass": "src/credentials/askpass-entry.ts", "git-credential": "src/credentials/git-credential-entry.ts", gh: "src/credentials/gh-entry.ts", zeros: "src/cli/zeros-entry.ts" },
+  await build({ absWorkingDir: root, entryPoints: { ...WORKER_ENTRY_POINTS },
     outdir: staging, outExtension: { ".js": ".mjs" }, bundle: true, platform: "node", target: "node24", format: "esm", external,
     banner: { js: 'import { createRequire as createRuntimeRequire } from "node:module"; const require = createRuntimeRequire(import.meta.url);' },
     legalComments: "linked", sourcemap: false, logLevel: "warning",
