@@ -7165,7 +7165,9 @@ export function AgentSessionsProvider({
         return;
       }
       rememberLocalTranscript(chat.id, slot, chat.folder ?? slot.cwd);
-      localTranscriptCache.saveBootSnapshot(chat.id);
+      localTranscriptCache.saveBootSnapshot(chat.id, {
+        allowTail: useSessionsStore.getState().scrollPositions[chat.id]?.atBottom !== false,
+      });
     };
     const flush = () => {
       saveBootTranscript();

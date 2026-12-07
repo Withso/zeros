@@ -587,12 +587,15 @@ export class LocalTranscriptCache {
   }
 
   /** At quit: keep the active Local chat's confirmed window for the next
-   * launch's first render, or clear the slot. */
-  saveBootSnapshot(chatId: string | null | undefined): void {
+   * launch's first render, or clear the slot. `allowTail` keeps the newest
+   * rows that fit when the reader was at the bottom: older rows then fill in
+   * above a bottom-pinned view. A position mid-history needs the whole window. */
+  saveBootSnapshot(chatId: string | null | undefined, options: { allowTail?: boolean } = {}): void {
     if (this.namespace !== "local") return;
     const entry = chatId && this.eligible(chatId) ? this.memory.get(chatId) ?? this.pending.get(chatId) : undefined;
     const encoded = entry ? encodeLocalTranscriptWindow(entry.window, LOCAL_TRANSCRIPT_BOOT_BYTES) : null;
-    if (!chatId || !entry || !encoded || encoded.kept < entry.window.messages.length) {
+    if (!chatId || !entry || !encoded || encoded.kept === 0 ||
+        (!options.allowTail && encoded.kept < entry.window.messages.length)) {
       writePreferenceCache(BOOT_SNAPSHOT_KEY, null);
       return;
     }

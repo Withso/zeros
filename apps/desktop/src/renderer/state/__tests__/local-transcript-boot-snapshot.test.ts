@@ -46,6 +46,12 @@ it("keeps no snapshot for a cloud chat, a window that does not fit, or a forgott
   cache.remember("chat-big", "/repo/ws", win([user("u"), ...Array.from({ length: 150 }, (_, index) => agent(`a${index}`, "x".repeat(3 * 1024)))]));
   cache.saveBootSnapshot("chat-big");
   expect(launch().peek("chat-big")).toBeNull();
+  // At the bottom, the newest rows that fit paint first; older rows fill in above.
+  cache.saveBootSnapshot("chat-big", { allowTail: true });
+  const tail = launch().peek("chat-big")?.messages ?? [];
+  expect(tail.length).toBeGreaterThan(0);
+  expect(tail.length).toBeLessThan(151);
+  expect(tail.at(-1)?.id).toBe("a149");
 
   cache.saveBootSnapshot("cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:chat");
   expect(values.size).toBe(0);
