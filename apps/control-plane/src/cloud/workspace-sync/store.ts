@@ -15,7 +15,7 @@ import { openPortToken } from "../worker-port-token.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import { EXECUTION_MINIMUM_LIFETIME_MS, assertExecutionLifetime, withExecutionLifetimeRetry } from "../execution/lifetime.js";
-import { SyncGrantReplySchema, type SyncGrantReply } from "./contract.js";
+import { DIRECT_GRANT_LIFE, DirectGrantLifeReplySchema, SyncGrantReplySchema, type SyncGrantReply } from "./contract.js";
 
 const notRunning = () => new HttpError(409, "cloud_workspace_not_running", "The cloud workspace is not running");
 const unavailable = () => new HttpError(503, "cloud_sync_unavailable", "Workspace sync is temporarily unavailable");
@@ -26,6 +26,8 @@ export type DirectGrantKind = "sync" | "terminal" | "read";
 type Route = { access_epoch: string; login_revision: string; stop_generation: string; worker_boot_id: string | null;
   boat_sandbox_id: string | null; worker_route_url: string | null; worker_port_token: unknown; worker_token_hash: string | null;
   state: string; archived: boolean; source_pending: boolean; capable: boolean | null; context_capable: boolean; terminal_capable: boolean | null; blocked: boolean;
+  /** Read only with CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED, for a terminal or read grant: the boot advertised direct-grant-life-v1. */
+  life_capable?: boolean | null;
   connected: boolean; connected_at: string | null; device_current: boolean; session_current: boolean; execution_mode: string;
   /** Set for a workspace of several repositories. */
   folder: string | null };
@@ -36,6 +38,9 @@ export class CloudWorkspaceSync {
   terminals = false;
   /** CLOUD_V2_DIRECT_READS_ENABLED: hello records which boots accept read grants, and the read route mints them. */
   reads = false;
+  /** CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: hello records which boots honour a grant's `life`, and a terminal or read grant
+   * request that asks for one gets it. */
+  grantLife = false;
   /** direct-reads-v1 per-minute census (log only): grants minted, and refused by code. */
   readCensus = { minted: 0, refused: {} as Record<string, number> };
   constructor(private readonly pool: pg.Pool, private readonly devices: CloudLocalDevices,
@@ -53,6 +58,7 @@ export class CloudWorkspaceSync {
         w.state,w.execution_mode,w.archived_at IS NOT NULL AS archived,w.source_pending,w.worker_boot_id=ANY(w.sync_boot_ids) AS capable,
         w.worker_boot_id=ANY(w.sync_context_boot_ids) AND w.worker_boot_id=ANY(w.acting_user_boot_ids) AS context_capable,
         ${kind === "terminal" ? "w.worker_boot_id=ANY(w.terminal_boot_ids)" : kind === "read" ? "w.worker_boot_id=ANY(w.read_boot_ids)" : "false"} AS terminal_capable,
+        ${kind !== "sync" && this.grantLife ? "w.worker_boot_id=ANY(w.grant_life_boot_ids) AS life_capable," : ""}
         EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs h WHERE h.workspace_id=w.id
           AND h.token_hash=w.worker_token_hash AND h.sandbox_id=w.boat_sandbox_id AND h.state IN ('committed','activating','rolling_back')) AS blocked,
         coalesce(c.disconnected_at IS NULL AND c.registration_id=d.registration_id
@@ -90,9 +96,9 @@ export class CloudWorkspaceSync {
   /** A sync grant; or a terminal (direct-terminals-v1) or read (direct-reads-v1) grant, creator-only workspaces only:
    * the creator's live access and membership, the current session and device registration, and a running boot that
    * advertises the feature. */
-  async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: DirectGrantKind = "sync"): Promise<SyncGrantReply> {
+  async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: DirectGrantKind = "sync", life = false): Promise<SyncGrantReply> {
     workspaceId = workspaceId.toLowerCase();
-    if (kind !== "sync") return this.directGrant(workspaceId, user, binding, kind);
+    if (kind !== "sync") return this.directGrant(workspaceId, user, binding, kind, life);
     const before = await this.read(workspaceId, user, binding);
     if (before.execution_mode === "active") return this.activeGrant(workspaceId, user, binding, before);
     const { workspace, proof } = await this.store.promptContext(workspaceId, user.id);
@@ -141,15 +147,21 @@ export class CloudWorkspaceSync {
 
   /** A terminal or read grant: creator-only workspaces only, minted by one read-only transaction (session, device,
    * route row) with no write. A terminal socket renews every 60 s; a read socket only while it reads. */
-  private async directGrant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: "terminal" | "read"): Promise<SyncGrantReply> {
+  private async directGrant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: "terminal" | "read", wantsLife = false): Promise<SyncGrantReply> {
     if (!(kind === "terminal" ? this.terminals : this.reads)) throw kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
     // iat is taken before the read, so the socket deadline never outlasts what the read checked.
     const iat = Math.floor(Date.now() / 1000), expiresAt = (iat + 60) * 1000;
     const row = await this.read(workspaceId, user, binding, undefined, kind);
     if (Date.now() >= expiresAt) throw unavailable();
+    // direct-grant-life-v1: a `life` claim only for a Mac that asked and a boot that advertised it. The reply carries
+    // deadlineAt only then; a Mac that did not ask gets exactly today's reply.
+    const life = wantsLife && this.grantLife && row.life_capable === true ? DIRECT_GRANT_LIFE.lifeSeconds : undefined;
     try {
-      return SyncGrantReplySchema.parse({ url: row.worker_route_url, portAuth: openPortToken(row.worker_port_token, workspaceId, this.keys),
-        grant: this.signer.mintSync(workspaceId, row.worker_boot_id!, user.id, binding.deviceId, iat, undefined, kind), expiresAt: new Date(expiresAt).toISOString() });
+      const reply = { url: row.worker_route_url, portAuth: openPortToken(row.worker_port_token, workspaceId, this.keys),
+        grant: this.signer.mintSync(workspaceId, row.worker_boot_id!, user.id, binding.deviceId, iat, undefined, kind, life), expiresAt: new Date(expiresAt).toISOString() };
+      if (!wantsLife) return SyncGrantReplySchema.parse(reply);
+      return DirectGrantLifeReplySchema.parse({ ...reply,
+        ...(life !== undefined ? { deadlineAt: new Date((iat + life - DIRECT_GRANT_LIFE.skewSeconds) * 1000).toISOString() } : {}) });
     } catch { throw unavailable(); }
   }
 
@@ -168,8 +180,8 @@ export class CloudWorkspaceSync {
   }
 
   async advertise(token: string, bootId: string, supported: boolean, handoff?: string, contextSupported = false, transaction?: Tx,
-    terminalSupported = false, readSupported = false): Promise<boolean> {
-    const bootIdsFor = (column: "sync_boot_ids" | "sync_context_boot_ids" | "terminal_boot_ids" | "read_boot_ids", supported: string) => `ARRAY(
+    terminalSupported = false, readSupported = false, lifeSupported = false): Promise<boolean> {
+    const bootIdsFor = (column: "sync_boot_ids" | "sync_context_boot_ids" | "terminal_boot_ids" | "read_boot_ids" | "grant_life_boot_ids", supported: string) => `ARRAY(
       SELECT DISTINCT id FROM unnest(${column} || CASE WHEN ${supported} THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END) AS boots(id)
       WHERE (id=w.worker_boot_id OR id=$2::uuid OR ($3::uuid IS NULL AND id=(
         SELECT CASE WHEN h.state='rolling_back' THEN h.rollback_boot_id ELSE h.next_boot_id END
@@ -178,8 +190,9 @@ export class CloudWorkspaceSync {
       ORDER BY id)`;
     const bootIds = bootIdsFor("sync_boot_ids", "$5"), contextBootIds = bootIdsFor("sync_context_boot_ids", "$6");
     const parameters: unknown[] = [hashCloudV2Token(token), bootId, handoff ?? null, null, supported, supported && contextSupported];
-    // Only with its flag on does hello read or write terminal_boot_ids or read_boot_ids.
-    const optional = ([["terminal_boot_ids", this.terminals, terminalSupported], ["read_boot_ids", this.reads, readSupported]] as const)
+    // Only with its flag on does hello read or write terminal_boot_ids, read_boot_ids or grant_life_boot_ids.
+    const optional = ([["terminal_boot_ids", this.terminals, terminalSupported], ["read_boot_ids", this.reads, readSupported],
+      ["grant_life_boot_ids", this.grantLife, lifeSupported]] as const)
       .filter(([, enabled]) => enabled).map(([column, , advertised]) => { parameters.push(advertised); return { column, ids: bootIdsFor(column, `$${parameters.length}`) }; });
     const authority = `worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS}
       AND (($3::uuid IS NULL AND worker_boot_id=$2) OR ($3::uuid IS NOT NULL AND ${RUNTIME_HANDOFF_SESSION}))`;

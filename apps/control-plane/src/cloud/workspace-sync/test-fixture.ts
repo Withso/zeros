@@ -10,7 +10,7 @@ import { createCloudV2WorkerRoutes } from "../worker-routes.js";
 import { sealPortToken } from "../worker-port-token.js";
 import { localCommandsFixture } from "../local-commands/test-fixture.js";
 
-export async function syncFixture(pool: pg.Pool, options: { directTerminals?: boolean; directReads?: boolean } = {}) {
+export async function syncFixture(pool: pg.Pool, options: { directTerminals?: boolean; directReads?: boolean; directGrantLife?: boolean } = {}) {
   const f = await localCommandsFixture(pool), signing = generateKeyPairSync("ed25519");
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 7).toString("base64url") } };
   const fetcher = vi.fn<typeof fetch>(async value => {
@@ -30,6 +30,7 @@ export async function syncFixture(pool: pg.Pool, options: { directTerminals?: bo
     cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: true,
       ...(options.directTerminals ? { directTerminals: true } : {}),
       ...(options.directReads ? { directReads: true } : {}),
+      ...(options.directGrantLife ? { directGrantLife: true } : {}),
       workerSigningKey: signing.privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
       runtime: { sha256: "b".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
   } as Config;

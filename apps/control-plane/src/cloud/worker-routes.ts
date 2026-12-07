@@ -36,7 +36,7 @@ import type { RepositorySetupReport } from "./workspace-repository-setup.js";
 import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecoveryReplySchema,
   type CloudRecoveryHint, type CloudRecoveryRequest, type CloudRecoveryReply } from "./recovery-quiesce-contract.js";
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
-import { DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
+import { DIRECT_GRANT_LIFE_FEATURE, DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
 import { heldOpen } from "../request-timing.js";
 
 import type { CloudExecutionContexts } from "./execution/store.js";
@@ -451,7 +451,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const advertise = async (handoff?: string, tx?: Tx) => {
       if (deps.workspaceSync && !await deps.workspaceSync.advertise(token, input.bootId, features.has(SYNC_FEATURE), handoff,
         features.has(SYNC_CONTEXT_FEATURE) && features.has(ACTING_USER_FEATURE), tx, features.has(DIRECT_TERMINALS_FEATURE),
-        features.has(DIRECT_READS_FEATURE))) throw unauthorized();
+        features.has(DIRECT_READS_FEATURE), features.has(DIRECT_GRANT_LIFE_FEATURE))) throw unauthorized();
       if (deps.store.chatEdits && !await deps.store.chatEdits.advertise(token, input.bootId, features.has("chat-edit-v1"), handoff, tx)) throw unauthorized();
       if (deps.localCommands && features.has(LOCAL_COMMANDS_FEATURE)
         && !await deps.localCommands.requests.advertise(token, input.bootId, true, handoff, tx)) throw unauthorized();

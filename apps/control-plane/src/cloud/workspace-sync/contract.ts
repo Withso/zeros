@@ -7,6 +7,11 @@ export const SYNC_CONTEXT_FEATURE = "sync-context-v1";
 export const DIRECT_TERMINALS_FEATURE = "direct-terminals-v1";
 // Mirrored from packages/protocol/src/cloud-v2-reads.ts.
 export const DIRECT_READS_FEATURE = "direct-reads-v1";
+// Mirrored from packages/protocol/src/workspace-sync.ts (direct-grant-life-v1).
+export const DIRECT_GRANT_LIFE_FEATURE = "direct-grant-life-v1";
+export const DIRECT_GRANT_LIFE_HEADER = "x-zeros-grant-life";
+export const DIRECT_GRANT_LIFE_HEADER_VALUE = "v1";
+export const DIRECT_GRANT_LIFE = { lifeSeconds: 300, skewSeconds: 30 } as const;
 export const SYNC_HEADER = "x-zeros-sync";
 export const SYNC_WANTED_HEADER = "x-zeros-sync-wanted";
 export const SyncFlagSchema = z.object({ syncing: z.boolean() }).strict();
@@ -25,6 +30,8 @@ export const SyncGrantReplySchema = z.object({
   expiresAt: z.string().datetime(),
 }).strict();
 export type SyncGrantReply = z.infer<typeof SyncGrantReplySchema>;
+/** A terminal or read grant reply to a request that sent DIRECT_GRANT_LIFE_HEADER: `deadlineAt` only with a `life` claim. */
+export const DirectGrantLifeReplySchema = SyncGrantReplySchema.extend({ deadlineAt: z.string().datetime().optional() }).strict();
 
 export const DeviceSyncConnectionSchema = z.object({
   workspaceId: z.string().uuid(),

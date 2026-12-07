@@ -4,6 +4,7 @@ import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FE
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { DIRECT_TERMINALS_FEATURE } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_READS_FEATURE } from "@zeros/protocol/cloud-v2-reads";
+import { DIRECT_GRANT_LIFE_FEATURE } from "@zeros/protocol/workspace-sync";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
  * each configuration on the list it saw, so the two must be identical. */
@@ -52,4 +53,6 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   /** Accepts a Mac's terminal grant on its own path, for `PTY_*` frames only (inert until the control plane mints one). */
   DIRECT_TERMINALS_FEATURE,
   /** Accepts a Mac's read grant on its own path, for read-list requests only (inert until the control plane mints one). */
-  DIRECT_READS_FEATURE].join(",");
+  DIRECT_READS_FEATURE,
+  /** Keeps a terminal or read socket for its grant's `life` claim, at most 300 s (inert until the control plane mints one). */
+  DIRECT_GRANT_LIFE_FEATURE].join(",");

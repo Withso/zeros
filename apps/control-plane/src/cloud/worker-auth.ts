@@ -29,14 +29,17 @@ export class CloudV2WorkerSigner {
     return `${body}.${sign(null, Buffer.from(body), this.key).toString("base64url")}`;
   }
 
-  mintSync(workspaceId: string, bootId: string, userId: string, deviceId: string, iat: number, contextId?: string, scope: "sync" | "terminal" | "read" = "sync"): string {
+  mintSync(workspaceId: string, bootId: string, userId: string, deviceId: string, iat: number, contextId?: string, scope: "sync" | "terminal" | "read" = "sync",
+    life?: number): string {
     if (![workspaceId, bootId, userId, deviceId, ...(contextId === undefined ? [] : [contextId])]
       .every(value => /^[a-f0-9-]{36}$/i.test(value)) || !Number.isSafeInteger(iat) || iat < 0)
       throw new Error("Invalid sync grant identity");
+    // direct-grant-life-v1: only a terminal or read grant, for a boot that advertised it, names its socket's life.
+    if (life !== undefined && (scope === "sync" || !Number.isSafeInteger(life) || life < 60 || life > 300)) throw new Error("Invalid grant life");
     // The socket deadline uses this observation time; signing after a wait
     // must not extend the authority that the database actually checked.
     const body = `v1.${Buffer.from(JSON.stringify({ iss: "zeros-cp", aud: workspaceId, boot: bootId, iat, exp: iat + 60,
-      jti: randomUUID(), scope, sub: userId, dev: deviceId, ...(contextId ? { ctx: contextId } : {}) })).toString("base64url")}`;
+      jti: randomUUID(), scope, sub: userId, dev: deviceId, ...(contextId ? { ctx: contextId } : {}), ...(life !== undefined ? { life } : {}) })).toString("base64url")}`;
     return `${body}.${sign(null, Buffer.from(body), this.key).toString("base64url")}`;
   }
 }

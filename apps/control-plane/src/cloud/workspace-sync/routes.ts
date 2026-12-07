@@ -4,6 +4,7 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "../local-commands/routes.js";
+import { DIRECT_GRANT_LIFE_HEADER, DIRECT_GRANT_LIFE_HEADER_VALUE } from "./contract.js";
 import type { CloudWorkspaceSync, DirectGrantKind } from "./store.js";
 
 export function createCloudWorkspaceSyncRoutes(sync: CloudWorkspaceSync): Hono {
@@ -22,7 +23,9 @@ export function createCloudWorkspaceSyncRoutes(sync: CloudWorkspaceSync): Hono {
       rateLimit(`cloud-${bucket}-grant-device`, 12, 60_000, c => `${c.get("user").id}:${localUuid(c.req.param("id")!).toLowerCase()}:${localDeviceHeaders(c)!.deviceId.toLowerCase()}`),
       async c => {
         await localBody(c, z.object({}).strict(), true);
-        return c.json(await sync.grant(localUuid(c.req.param("id")!), c.get("user"), localDeviceHeaders(c)!, kind));
+        // direct-grant-life-v1: only a Mac that asks gets a `life` grant and the reply's deadlineAt.
+        const life = kind !== "sync" && c.req.header(DIRECT_GRANT_LIFE_HEADER) === DIRECT_GRANT_LIFE_HEADER_VALUE;
+        return c.json(await sync.grant(localUuid(c.req.param("id")!), c.get("user"), localDeviceHeaders(c)!, kind, life));
       });
   };
   grantRoute("sync", "sync");
