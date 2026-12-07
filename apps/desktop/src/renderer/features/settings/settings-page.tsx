@@ -97,13 +97,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../shared/ui/primitives/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../../shared/ui/primitives/select";
 import { AppearancePanel } from "./appearance-panel";
 import { useOrganizationProjects } from "../../state/use-organization-projects";
 import { ProvidersPanel } from "./providers-panel";

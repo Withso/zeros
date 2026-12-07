@@ -117,8 +117,7 @@
     },
     "numeric-z": {
       "apps/desktop/src/renderer/features/agent/agent-model-menu.tsx": {
-        "z-10": 3,
-        "z-20": 1
+        "z-10": 1
       },
       "apps/desktop/src/renderer/features/agent/jump-pills.tsx": {
         "z-10": 1

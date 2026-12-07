@@ -7,6 +7,7 @@ import { Plus } from "lucide-react";
 import { cn } from "../../shared/ui/cn";
 import { MENU_ITEM_RADIUS } from "../../shared/ui/menu-surface";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
+import { Button } from "@/renderer/shared/ui/primitives/button";
 import { AgentIcon } from "./agent-icon";
 import { MODEL_DOCK_SIZE } from "./model-dock";
 
@@ -37,18 +38,18 @@ export function ModelDockRow({
         if (!button) {
           if (index !== buttons.length) return <span key={`spot-${index}`} aria-hidden className="flex-1" />;
           return (
-            <button key="add" type="button" onClick={onAdd} className={cn(DOCK_BUTTON, "text-fg3 hover:text-fg2")}>
+            <Button key="add" variant="ghost" onClick={onAdd} className={cn(DOCK_BUTTON, "text-fg3 hover:text-fg2")}>
               <span className="border-border3 flex size-5 items-center justify-center rounded-md border border-dashed [&_svg]:size-3">
                 <Plus aria-hidden />
               </span>
               <span>Add</span>
-            </button>
+            </Button>
           );
         }
         return (
           <Tooltip key={button.key} label={button.unavailable ?? ""} disabled={!button.unavailable}>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
               aria-label={`${button.label}${button.active ? ", current" : ""}`}
               aria-current={button.active || undefined}
               aria-disabled={button.unavailable ? true : undefined}
@@ -59,7 +60,9 @@ export function ModelDockRow({
               className={cn(
                 DOCK_BUTTON,
                 button.active ? "bg-selected-bg text-fg1" : "text-fg2",
-                button.unavailable ? "text-fg3 cursor-default [&_[data-dock-icon]]:opacity-40" : "hover:bg-bg3-hover hover:text-fg1",
+                button.unavailable
+                  ? "text-fg3 hover:text-fg3 aria-disabled:cursor-default aria-disabled:opacity-100 hover:bg-transparent [&_[data-dock-icon]]:opacity-40"
+                  : "hover:text-fg1",
               )}
             >
               <span data-dock-icon className="flex">
@@ -67,7 +70,7 @@ export function ModelDockRow({
               </span>
               <span className="max-w-full truncate px-1">{button.label}</span>
               <span aria-hidden className="text-fg3 absolute top-1 right-1.5 text-3xxs leading-3 tabular-nums">{index + 1}</span>
-            </button>
+            </Button>
           </Tooltip>
         );
       })}
@@ -76,7 +79,6 @@ export function ModelDockRow({
 }
 
 const DOCK_BUTTON = cn(
-  "relative flex h-13.5 min-w-0 flex-1 flex-col items-center justify-center gap-1.5 text-3xxs leading-4 whitespace-nowrap outline-none",
-  "focus-visible:bg-bg3-hover transition-colors duration-fast ease-out",
+  "relative flex h-13.5 w-auto min-w-0 flex-1 flex-col items-center justify-center gap-1.5 p-0 text-3xxs leading-4 font-normal whitespace-nowrap",
   MENU_ITEM_RADIUS,
 );

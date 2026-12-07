@@ -13,6 +13,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/renderer/shared/ui/primitives/dropdown-menu";
+import { Button } from "@/renderer/shared/ui/primitives/button";
+import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Input } from "@/renderer/shared/ui/primitives/input";
 import { Pill } from "@/renderer/shared/ui/primitives/pill";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
@@ -109,13 +111,13 @@ function DockTile({
     <div className="group/tile relative flex w-24 flex-col items-center gap-1.5" {...drop.props}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             draggable
             onDragStart={(event) => startDrag(event, { kind: "tile", index })}
             aria-label={`${label}${isDefault ? ", default" : ""}`}
             className={cn(
-              "hover:bg-bg1-hover focus-visible:border-accent data-[state=open]:bg-selected-bg flex w-full flex-col items-center gap-1 rounded-lg border border-transparent px-1 pt-2 pb-1.5 transition-colors duration-fast ease-out focus-visible:outline-none",
+              "flex h-auto w-full flex-col items-center gap-1 rounded-lg px-1 pt-2 pb-1.5 font-normal whitespace-normal",
               drop.over && "bg-selected-bg",
             )}
           >
@@ -126,7 +128,7 @@ function DockTile({
             </span>
             <span className="text-fg1 w-full truncate text-center text-xs leading-4.5">{label}</span>
             <span className="text-fg3 text-3xxs leading-4">{effortLabel(entry.agentId, effort)}</span>
-          </button>
+          </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="center">
           <DropdownMenuItem disabled={isDefault || !canBeDefault(entry)} onSelect={() => makeDefault(index)}>
@@ -135,20 +137,19 @@ function DockTile({
           <DropdownMenuItem onSelect={() => removeFromDock(index)}>Remove from dock</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-      <button
-        type="button"
-        aria-label={`Remove ${label}`}
+      <IconButton
+        label={`Remove ${label}`}
         onClick={() => removeFromDock(index)}
-        className="bg-bg2 border-border2 text-fg2 hover:text-fg1 absolute top-0 right-1 flex size-4 items-center justify-center rounded-full border opacity-0 transition-opacity duration-fast group-hover/tile:opacity-100 focus-visible:opacity-100 [&_svg]:size-2.5"
+        className="bg-bg2 border-border2 absolute top-0 right-1 size-4 rounded-full opacity-0 group-hover/tile:opacity-100 focus-visible:opacity-100 [&_svg]:size-2.5"
       >
         <X aria-hidden />
-      </button>
+      </IconButton>
       {isDefault && (
         <span
           draggable
           onDragStart={(event) => startDrag(event, { kind: "stamp" })}
           title="Drag onto another model to make it the default"
-          className="border-accent-text/30 bg-accent-bg text-accent-text cursor-grab rounded-sm border px-1 font-mono text-3xxs leading-4 tracking-wider uppercase"
+          className="border-accent-text/30 bg-accent-bg text-accent-on-bg cursor-grab rounded-sm border px-1 font-mono text-3xxs leading-4 tracking-wider uppercase"
         >
           Default
         </span>
