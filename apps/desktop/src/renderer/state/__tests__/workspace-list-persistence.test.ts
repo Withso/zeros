@@ -57,6 +57,24 @@ describe("workspace-list persistence", () => {
     expect(loadPersistedWorkspaceLists().get("other/repo")).toBeUndefined();
   });
 
+  // The sidebar labels a row by its title, and an omitted title falls back to
+  // the branch. Dropping it here painted every Local workspace by branch on a
+  // cold launch until the engine answered, then swapped in the real name.
+  it("keeps the display identity a cold launch paints from", () => {
+    const titled: Workspace = {
+      ...workspace("owner/repo"), kind: "design", organizationId: "org_1", placement: "local",
+      number: 7, title: "Text field options update", parentWorkspaceId: "workspace-0",
+    };
+    const untitled: Workspace = { ...workspace("owner/repo", "workspace-2"), title: null, number: null, organizationId: null };
+    persistWorkspaceList("owner/repo", [titled, untitled]);
+    expect(loadPersistedWorkspaceLists().get("owner/repo")).toEqual([titled, untitled]);
+  });
+
+  it("rejects malformed display identity instead of painting it", () => {
+    for (const bad of [{ title: 1 }, { kind: "slides" }, { number: "7" }, { organizationId: 3 }, { parentWorkspaceId: {} }])
+      expect(sanitizePersistedWorkspace({ ...workspace("owner/repo"), ...bad }, "owner/repo")).toBeNull();
+  });
+
   it("rejects a row whose embedded owner differs from the storage key", () => {
     expect(
       sanitizePersistedWorkspace(workspace("owner/repo"), "other/repo"),

@@ -89,6 +89,20 @@ export function sanitizePersistedWorkspace(
   const prUrl = nullableString(raw.prUrl);
   const agentId = nullableString(raw.agentId);
   const lastActiveAt = nullableNumber(raw.lastActiveAt);
+  // Display identity: an omitted title paints the branch, so dropping it would
+  // relabel every row on a cold launch until the engine answers.
+  const optional = <T>(key: string, read: (value: unknown) => T | undefined): { ok: boolean; value?: T } =>
+    !(key in raw) || raw[key] === undefined ? { ok: true } : (() => {
+      const value = read(raw[key]);
+      return value === undefined ? { ok: false } : { ok: true, value };
+    })();
+  const kind = optional("kind", value => value === "code" || value === "design" ? value : undefined);
+  const organizationId = optional("organizationId", nullableString);
+  const placement = optional("placement", value => value === "local" ? value : undefined);
+  const number = optional("number", nullableNumber);
+  const title = optional("title", nullableString);
+  const parentWorkspaceId = optional("parentWorkspaceId", nullableString);
+  if (![kind, organizationId, placement, number, title, parentWorkspaceId].every(field => field.ok)) return null;
   if (
     !id ||
     rowRepoSlug !== repoSlug ||
@@ -124,6 +138,11 @@ export function sanitizePersistedWorkspace(
 
   return {
     id,
+    ...(kind.value !== undefined ? { kind: kind.value } : {}),
+    ...(organizationId.value !== undefined ? { organizationId: organizationId.value } : {}),
+    ...(placement.value !== undefined ? { placement: placement.value } : {}),
+    ...(number.value !== undefined ? { number: number.value } : {}),
+    ...(title.value !== undefined ? { title: title.value } : {}),
     repoSlug,
     repoRoot,
     branch,
@@ -147,6 +166,7 @@ export function sanitizePersistedWorkspace(
     ...(typeof raw.hasChanges === "boolean"
       ? { hasChanges: raw.hasChanges }
       : {}),
+    ...(parentWorkspaceId.value !== undefined ? { parentWorkspaceId: parentWorkspaceId.value } : {}),
   };
 }
 
