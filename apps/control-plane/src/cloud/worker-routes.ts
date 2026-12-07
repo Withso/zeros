@@ -8,7 +8,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, CloudV2CheckoutFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DIRECT_GITHUB_FEATURE, CloudV2CheckoutFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
 import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE } from "./contract.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
@@ -73,6 +73,8 @@ export type CloudV2WorkerRouteDeps = {
   /** live-waiting-v1: activity reports may name the chats waiting for a person (live flag and prompt outbox). */
   liveWaiting?: boolean;
   checkoutUpstream?: boolean;
+  /** CLOUD_V2_DIRECT_GITHUB_ENABLED: config.directGithub for a creator-only workspace's worker that advertises direct-github-v1. */
+  directGithub?: boolean;
   localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals };
   notifications?: CloudNotifyUser;
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
@@ -244,6 +246,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
         ...(features.has(CHECKOUT_FAILURE_CAUSE_FEATURE) ? { checkoutFailureCause: 1 } : {}),
         ...(deps.checkoutUpstream && features.has(CHECKOUT_UPSTREAM_FEATURE) ? { checkoutUpstream: 1 } : {}),
+        ...(!active && deps.directGithub && features.has(DIRECT_GITHUB_FEATURE) ? { directGithub: 1 } : {}),
         ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),

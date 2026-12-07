@@ -279,7 +279,7 @@
     },
     {
       "id": "cloud-worker-backend",
-      "include": ["apps/control-plane/src/cloud/**"],
+      "include": ["apps/control-plane/src/cloud/**", "apps/control-plane/src/authz.ts", "apps/control-plane/src/github-availability.ts"],
       "lanes": ["cloud-runtime"]
     },
     {

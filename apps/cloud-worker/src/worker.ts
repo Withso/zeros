@@ -42,7 +42,8 @@ import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople } from "./terminals/service";
 import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
-import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
+import { DIRECT_GITHUB_CAPABILITY, DIRECT_READ_REFUSED_CODE, DirectGithubPrReadParamsSchema, isDirectGithubFrame, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
+import { readDirectGithubPr } from "./github/direct-pr-read.js";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
 import { ContextCommitIdentities, reviewRequesterName } from "./sharing/identity";
 import { PersonalEnvironments, unexportedLine } from "./sharing/personal-env";
@@ -256,6 +257,8 @@ export class CloudWorker {
   private readonly environmentUpdates = new Map<string, string>();
   private readonly environmentFileRetries = new Map<string, string>();
   private environmentReloadEnabled = false;
+  /** direct-github-v1: a creator-path workspace's read socket answers github.prRead (with config.directGithub). */
+  private directGithubEnabled = false;
   private environmentPolling = false;
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
@@ -629,6 +632,10 @@ export class CloudWorker {
     const frame = safeParseClientBridgeMessage(message.frame);
     if (!frame) return;
     if (client.terminal && !TERMINAL_CLIENT_TYPES.has(frame.type)) return;
+    if (client.reader && this.directGithubEnabled && frame.type === "WORKSPACE_REQUEST" && isDirectGithubFrame(frame)) {
+      await this.directGithubRead(client, frame);
+      return;
+    }
     if (client.reader && frame.type !== "CONNECTED" && frame.type !== "HEARTBEAT" && !isDirectReadFrame(frame)) {
       // Anything outside the read list goes over the relay instead; the socket stays open.
       if (frame.type === "WORKSPACE_REQUEST")
@@ -743,6 +750,8 @@ export class CloudWorker {
     if (this.acceptedConfigurationRevision !== undefined && revision < this.acceptedConfigurationRevision) return;
     this.acting = config.actingUser === 1;
     this.environmentReloadEnabled = !this.acting && config.environmentReload === 1 && !!this.options.transport.environmentUpdates;
+    // The Dev fixture's GitHub is its assigned broker, not api.github.com: its PR reads stay on the relay.
+    this.directGithubEnabled = !this.acting && config.directGithub === 1 && !config.workspace.devFixture;
     if (this.acting && this.contexts) {
       await this.environmentMutation?.catch(() => {});
       const sweep = this.options.bootClean, workspaceRoot = config.workspace.checkoutPath;
@@ -1488,6 +1497,29 @@ export class CloudWorker {
     return env;
   }
 
+  /** github.prRead on a read socket, with the workspace owner's token on this VM. A request for another checkout, or one
+   * this worker cannot place, is refused so the client reads through the control plane; GitHub failures decline parts. */
+  private async directGithubRead(client: Client, frame: { id: string; op: string; params?: unknown }): Promise<void> {
+    const refuse = () => client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op,
+      code: DIRECT_READ_REFUSED_CODE, message: "This request goes over the relay." }));
+    const workspace = this.workspace, scope = this.scope;
+    if (!workspace || !scope || scope.repositories.length !== 1) return void await refuse();
+    try {
+      const checkout = await workspace.currentCheckout();
+      if (!checkout.repositoryId || !checkout.branch) return void await refuse();
+      const result = await readDirectGithubPr(DirectGithubPrReadParamsSchema.parse(frame.params), {
+        workspaceId: scope.workspace.id, repository: scope.workspace.repository, repositoryId: checkout.repositoryId,
+        branch: checkout.branch, baseBranch: checkout.baseBranch, headSha: checkout.headSha,
+      }, { token: async () => (await this.githubCredentials.get("gh")).token, ...(this.options.githubFetch ? { fetch: this.options.githubFetch } : {}) });
+      // Disabled or reconfigured while GitHub answered: this boot no longer serves the read.
+      if (!this.directGithubEnabled || this.clients.get(client.id) !== client) return void await refuse();
+      await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
+    } catch {
+      // DirectGithubRefused (another checkout) or a checkout changing under the read.
+      await refuse();
+    }
+  }
+
   private broadcast(frame: BridgeMessage): Promise<void> { return this.send({ t: "frame", clientId: "*", frame }).then(() => {}); }
   private readyFrame(): BridgeMessage {
     const ready = this.baseReadyFrame();
@@ -1498,7 +1530,8 @@ export class CloudWorker {
   private baseReadyFrame() {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
-      capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY] });
+      capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY,
+        ...(this.directGithubEnabled ? [DIRECT_GITHUB_CAPABILITY] : [])] });
   }
   private async touchCheckout(): Promise<void> {
     await this.checkoutRefresh?.touch();
