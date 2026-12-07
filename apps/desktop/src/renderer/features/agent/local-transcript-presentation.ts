@@ -10,8 +10,9 @@
 //     new tab);
 //   • a cold Local chat paints its last confirmed window as a provisional
 //     `transcriptPresentation` while the authoritative engine window loads.
-//     Provisional rows are read-only and never authorize a send, queue drain,
-//     edit or completion; the engine window replaces them;
+//     Provisional rows are read-only and never authorize a queue drain, edit
+//     or completion; the engine window replaces them. A send typed over them
+//     shows at once and waits in the queue until that window is resident;
 //   • a cold Local chat known to be empty paints its empty state the same
 //     provisional way (`empty: true`), e.g. after a restart.
 // ──────────────────────────────────────────────────────────
@@ -101,6 +102,18 @@ export function presentCachedTranscript(chatId: string, window: LocalTranscriptW
   if (slot) store.patchSession(chatId, patch);
   else store.setSession(chatId, { ...BLANK, ...patch });
   return true;
+}
+
+/** A cold Local chat painting its cached window (or its known-empty state)
+ * may accept a send. The send path queues it as the active turn and releases
+ * it once the engine window is resident. */
+export function acceptsProvisionalLocalSend(
+  chatId: string,
+  slot: Pick<AgentSessionState, "transcriptState" | "transcriptPresentation" | "cwd"> | undefined,
+  folder?: string | null,
+): boolean {
+  return !!slot && slot.transcriptState === "loading" && !!slot.transcriptPresentation &&
+    isLocalTranscriptChat(chatId, folder ?? slot.cwd);
 }
 
 /** A Local chat known to be empty (see fresh-local-chats.ts) paints its

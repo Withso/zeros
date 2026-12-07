@@ -27,6 +27,7 @@ import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presen
 import { hasDesignFrameAttachmentSelection } from "../design-frame-selection";
 import { providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
+import { acceptsProvisionalLocalSend } from "../local-transcript-presentation";
 
 const encoding = vi.hoisted(() => ({ run: vi.fn() }));
 const mocks = vi.hoisted(() => ({ failureToast: vi.fn() }));
@@ -128,7 +129,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     notifyAgentSendFailure: failureNotice,
     redactLogSecrets: (s: string) => s, crypto: { randomUUID: () => `message-${++sequence}` },
     capUserAppend: (messages: unknown[], message: unknown) => [...messages, message], evictUnretainedTranscripts: vi.fn(),
-    hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, drainOrDropQueue: vi.fn(), persistAuthPrompt: vi.fn(),
+    hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, drainOrDropQueue: vi.fn(), drainAfterTranscript: vi.fn(), acceptsProvisionalLocalSend, persistAuthPrompt: vi.fn(),
     HYDRATE_WINDOW: 100, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
     transcriptRereadsRef: { current: new TranscriptRereads() }, cloudRetryAfterMs, retryableCloudRequest,
     takeFreshLocalChat: () => false, consumeFreshCloudChat: () => false, localTranscriptCache: { peek: () => null, read: async () => null },

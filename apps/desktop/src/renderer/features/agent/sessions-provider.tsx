@@ -221,6 +221,7 @@ import {
 } from "./message-persistence-tracker";
 import { localTranscriptCache, cloudTranscriptCache, transcriptCacheFor } from "../../state/local-transcript-cache";
 import {
+  acceptsProvisionalLocalSend,
   forgetFreshLocalChat,
   presentCachedTranscript,
   presentKnownEmptyLocalTranscript,
@@ -1356,6 +1357,9 @@ export function AgentSessionsProvider({
       backgroundRestartExecution?: string;
       /** Toast identity survives explicit renewal of a refused delivery ID. */
       queueEntryId?: string;
+      /** Sent over a cached Local paint: waits until the engine window is
+       * resident, then drainAfterTranscript releases it. */
+      awaitingTranscript?: boolean;
       /** Id of the greyed placeholder bubble shown while this send waits. */
       bubbleId: string;
     }>(),
@@ -1824,6 +1828,7 @@ export function AgentSessionsProvider({
       if (sessionOptionsBlockSend(slot) || backgroundBlocksPrompt(slot)) return;
       const q = sendQueueRef.current.get(chatId);
       if (!q || q.length === 0) return;
+      if (q[0]?.awaitingTranscript && slot?.transcriptState !== "resident") return;
       if (q[0]?.backgroundRestartExecution &&
           q[0].backgroundRestartExecution === (slot?.executionId ?? slot?.sessionId)) return;
       if (q[0]?.cloud && !q[0].prepared) {
@@ -1849,6 +1854,9 @@ export function AgentSessionsProvider({
       const queued = sendQueueRef.current.get(chatId);
       if (!queued || queued.length === 0 || !sendQueueRef.current.canDrain(chatId)) return;
       const settled = getStore().sessions[chatId];
+      // A send over a cached paint is released by drainAfterTranscript, never
+      // dropped by a session settle that raced the history read.
+      if (queued[0]?.awaitingTranscript && settled?.transcriptState !== "resident") return;
       if (settled?.status === "ready" && backgroundBlocksPrompt(settled)) return;
       // An admitted cloud send waits in the editable FIFO. Readiness failures
       // belong to its bounded editable wait, never the Local drop path.
@@ -1997,6 +2005,27 @@ export function AgentSessionsProvider({
       }
     },
     [getStore, drainNextQueued, persistAuthPrompt],
+  );
+  /** Release sends made over a cached Local paint once the engine window is
+   *  resident. A ready session drains normally; any other settled state sends
+   *  the head the way a direct send would (admission, rebuild or sign-in). */
+  const drainAfterTranscript = useCallback(
+    (chatId: string): void => {
+      const queued = sendQueueRef.current.get(chatId);
+      if (!queued?.some((entry) => entry.awaitingTranscript)) return;
+      const slot = getStore().sessions[chatId];
+      if (slot?.transcriptState !== "resident" || slot.transcriptPresentation) return;
+      for (const entry of queued) delete entry.awaitingTranscript;
+      if (slot.status === "ready") {
+        drainNextQueued(chatId);
+        return;
+      }
+      if (slot.status === "streaming" || slot.status === "warming" ||
+          sendingChatsRef.current.has(chatId) || queueHeldRef.current.has(chatId) ||
+          !sendQueueRef.current.canDrain(chatId)) return;
+      void flushQueuedPrompt(chatId, queued[0]!);
+    },
+    [drainNextQueued, flushQueuedPrompt, getStore],
   );
   releaseQueueRef.current = drainOrDropQueue;
 
@@ -2629,6 +2658,12 @@ export function AgentSessionsProvider({
       // and editing callbacks cannot restart stopped work.
       const resumingQueue = !flushBubbleId && resumeQueue(chatId);
       const entryStatus = getStore().sessions[chatId]?.status ?? "idle";
+      // A cold Local chat paints its cached window before the engine answers.
+      // A send made over it shows now as the active turn and waits for the
+      // engine window (drainAfterTranscript), so it never reaches the engine
+      // ahead of the history it follows.
+      const awaitingTranscript = !flushBubbleId && !cloudSend &&
+        acceptsProvisionalLocalSend(chatId, getStore().sessions[chatId]);
       const queueFacts = {
         hasLocalSend: sendingChatsRef.current.has(chatId),
         hasQueuedSends: !resumingQueue && (sendQueueRef.current.get(chatId)?.length ?? 0) > 0,
@@ -2639,6 +2674,7 @@ export function AgentSessionsProvider({
       // order instead of dropping it. The engine only ever sees one turn; queued
       // sends render in the composer's queue card.
       if (
+        awaitingTranscript ||
         shouldQueuePrompt({
           status: entryStatus,
           hasBackgroundWork: backgroundBlocksPrompt(getStore().sessions[chatId]),
@@ -2649,7 +2685,7 @@ export function AgentSessionsProvider({
           .toString(36)
           .slice(2, 8)}`;
         const presentation = cloudSend ? "follow-up" : queuedPromptPresentation({
-          reason: entryStatus === "warming" ? "admission" : "busy-turn",
+          reason: entryStatus === "warming" || awaitingTranscript && entryStatus !== "streaming" ? "admission" : "busy-turn",
           ...queueFacts,
         });
         const queuedMsg: AgentTextMessage = {
@@ -2701,6 +2737,7 @@ export function AgentSessionsProvider({
             autoAction,
           ],
           bubbleId,
+          ...(awaitingTranscript ? { awaitingTranscript: true } : {}),
         });
         sendQueueRef.current.set(chatId, q);
         onAccepted?.();
@@ -5920,9 +5957,15 @@ export function AgentSessionsProvider({
           const history = !localChat && page.complete === false && !historyReplaced ? mergeWindowedTail(
             fresh.messages.filter(message => message.kind !== "text" || !message.queued), deduped,
           ) : deduped;
+          // A Local send made over the cached paint is still queued here; the
+          // engine window must not hide it.
+          const waiting = localChat ? new Set((sendQueueRef.current.get(chatId) ?? []).map(entry => entry.bubbleId)) : undefined;
           const next = cloudComputerV2 && isCloudWorkspace(fresh.cwd)
             ? [...history, ...fresh.messages.filter(message => message.kind === "text" && message.queued && !history.some(saved => saved.id === message.id))]
-            : history;
+            : waiting?.size
+              ? [...history, ...fresh.messages.filter(message => message.kind === "text" && message.queued && waiting.has(message.id) &&
+                  !history.some(saved => saved.id === message.id))]
+              : history;
           if (localChat) {
             localTranscriptPerformance.rememberAuthoritativeWindow(chatId, [
               ...deduped.map((message) => message.id),
@@ -5956,7 +5999,10 @@ export function AgentSessionsProvider({
           // Re-window once more rather than trying to merge raw deltas into a
           // partial transcript. The in-flight reconcile map dedupes nudges.
           if (changedWhileLoading) void reconcileChatMessages(chatId);
-          if (localChat) void restoreLocalQueueRef.current(chatId);
+          if (localChat) {
+            drainAfterTranscript(chatId);
+            void restoreLocalQueueRef.current(chatId);
+          }
         } catch (err) {
           if (cache?.epoch !== cacheEpoch) return;
           if (
@@ -5999,7 +6045,7 @@ export function AgentSessionsProvider({
       hydrateInFlightRef.current.set(chatId, request);
       return request;
     },
-    [bridge, getStore, reconcileChatMessages, cloudComputerV2],
+    [bridge, getStore, reconcileChatMessages, cloudComputerV2, drainAfterTranscript],
   );
   hydrateCloudSendRef.current = hydrateChat;
 
