@@ -117,4 +117,4 @@ keeps edit history. Before posting, check the text against RULES.md §9:
 - Quote only the lines a finding needs. For a credential in a diff, give the
   line and say to rotate it; never repeat the value.
 - No exploit steps, payloads, personal or organization data, agent session
-  links, attribution footers, or products and brands Zeros does not use.
+  links, or products and brands Zeros does not use.

@@ -25,7 +25,7 @@ session itself.
    work staged.
 5. **Open the PR** with a RULES.md §9 title and the Why, What changes,
    Tests, Rollout, Local workspace impact and Cloud workspace impact sections
-   (Screenshots only when required), with no footer. Add lane labels the
+   (Screenshots only when required). Add lane labels the
    paths need, for example `ci:ui-smoke`. The `pr rules` check verifies the
    format and safe text; fix its findings before merging. Mark a draft ready
    before waiting on CI: a draft runs only the merge gate.

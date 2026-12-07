@@ -38,7 +38,6 @@ const SKIP_MARKER =
 const SIGNED_LINK =
   /https?:\/\/[^\s)>"']*(?:presigned|[?&](?:token|sig|signature|x-amz-signature|x-goog-signature|access_token)=)/i;
 const CO_AUTHOR = /^[ \t>]*co-authored-by[ \t]*:/im;
-const GENERATED_FOOTER = /generated (?:with|by) \[[^\]]+\]\(https?:\/\//i;
 const SESSION_LINK =
   /https?:\/\/(?:app|static)\.devin\.ai\/|https?:\/\/claude\.ai\/code\b|\bconductor:\/\/|https?:\/\/(?:app\.)?conductor\.build\/(?:sessions?|chats?|workspaces?)\//i;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g;
@@ -92,7 +91,6 @@ function textProblems(where, text) {
   const problems = [];
   const add = (rule) => problems.push(`${where}: ${rule}`);
   if (CO_AUTHOR.test(text)) add("remove the Co-Authored-By trailer");
-  if (GENERATED_FOOTER.test(text)) add('remove the "Generated with" footer');
   if (SESSION_LINK.test(text)) add("remove the agent session link");
   if (SIGNED_LINK.test(text)) add("remove the signed or token-bearing link");
   if (SKIP_MARKER.test(text)) add("remove the CI skip marker");

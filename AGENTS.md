@@ -154,7 +154,7 @@ to the renderer. For `zeros local`, start with its shipped skill and CLI help.
   so authorship stays with whoever is working. Never author a commit as
   `zeros-agent[bot]`. Titles, descriptions, commit messages and comments
   follow [RULES.md §9](RULES.md#9-pull-requests): no `Co-Authored-By`
-  trailer, attribution footer or agent session link.
+  trailer or agent session link.
 - Any agent may merge a PR that follows RULES.md §9 with
   `gh pr merge <n> --squash` (add `--auto` to wait for checks), using the
   workspace's own `gh` login, never the bot. GitHub is the only gate: merge
