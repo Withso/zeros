@@ -275,9 +275,10 @@ export type CloudV2Config = {
   /** renew-v1 on the account stream: in-band re-authentication before the token ends instead of a 4002 reconnect.
    * CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED=true; default off. */
   accountStreamRenew?: boolean;
-  /** A2 wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow; default off. shadow listens on
-   * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s. */
-  accountStreamWakes?: "off" | "shadow";
+  /** Wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow|on; default off. shadow listens on
+   * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s; on
+   * releases under that proof, so a notice no wake has named needs no recheck transaction. */
+  accountStreamWakes?: "off" | "shadow" | "on";
   /** direct-terminals-v1: hello records terminal-capable boots, and POST /workspaces/:id/terminal/grant mints a Mac's
    * terminal grant. CLOUD_V2_DIRECT_TERMINALS_ENABLED=true; default off. */
   directTerminals?: boolean;
@@ -391,7 +392,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const accountStreamLive = env.CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED?.trim().toLowerCase();
   if (accountStreamLive && !["true", "false"].includes(accountStreamLive)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED must be true or false");
   const accountStreamWakes = env.CLOUD_V2_ACCOUNT_STREAM_WAKES?.trim().toLowerCase();
-  if (accountStreamWakes && !["off", "shadow"].includes(accountStreamWakes)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_WAKES must be off or shadow");
+  if (accountStreamWakes && !["off", "shadow", "on"].includes(accountStreamWakes)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_WAKES must be off, shadow or on");
   const accountStreamRenew = env.CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED?.trim().toLowerCase();
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
@@ -491,7 +492,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamDelta: accountStreamDelta === "true",
     accountStreamLive: accountStreamLive === "true",
     accountStreamRenew: accountStreamRenew === "true",
-    accountStreamWakes: accountStreamWakes === "shadow" ? "shadow" : "off",
+    accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",
     checkoutUpstream: checkoutUpstream === "true",

@@ -675,7 +675,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       renew: v2.accountStreamRenew === true, wakes: v2.accountStreamWakes ?? "off" }, startSignInVerdicts(config.signInCache, listenerPool)?.verdicts) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
     channels: [...ACCOUNT_STREAM_CHANNELS, ...v2.accountStreamLive && v2.promptOutbox ? [CLOUD_V2_LIVE_CHANNEL] : [],
-      ...v2.accountStreamWakes === "shadow" ? ACCOUNT_STREAM_WAKE_CHANNELS : []],
+      ...(v2.accountStreamWakes ?? "off") !== "off" ? ACCOUNT_STREAM_WAKE_CHANNELS : []],
     onReady: () => accountStream.notifications(true),
     onDisconnect: () => accountStream.notifications(false),
     onNotification: notice => accountStream.notice(notice.channel, notice.payload),
