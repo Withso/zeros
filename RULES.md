@@ -330,9 +330,9 @@ commit message, and runs again when the title or description is edited.
   credentials or signed links; personal or organization data such as email
   addresses, user IDs, internal hostnames or paths with usernames;
   unredacted logs or stack traces; exploit steps, payloads, proof-of-concept
-  code or vulnerable snippets; `Co-Authored-By` trailers, attribution footers
-  or agent session links; or names of products and brands that Zeros does
-  not integrate or use.
+  code or vulnerable snippets; `Co-Authored-By` trailers or agent session
+  links; or names of products and brands that Zeros does not integrate or
+  use.
 - Security fixes use a neutral title and description, without vulnerability,
   exploit or severity wording. Details, reproduction and severity go in a
   private GitHub security advisory (`SECURITY.md`); the description says only

@@ -84,7 +84,6 @@ describe("pr rules: safe public text", () => {
   it.each([
     ["Co-Authored-By: Agent <agent@example.com>", "Co-Authored-By"],
     ["co-authored-by: Someone <someone@example.com>", "Co-Authored-By"],
-    ["🤖 Generated with [Tool](https://tool.example/x)", "Generated with"],
     ["See https://app.devin.ai/sessions/0123abcd", "session link"],
     ["![badge](https://static.devin.ai/assets/review.svg)", "session link"],
     ["Ran in https://claude.ai/code/session_0123", "session link"],
@@ -99,6 +98,12 @@ describe("pr rules: safe public text", () => {
     const commit = checkPullRequest(pr({ commits: [{ sha: "b".repeat(40), message: `fix: x\n\n${text}` }] }));
     expect(commit.join("\n")).toContain(`commit ${"b".repeat(9)}: `);
     expect(commit.join("\n")).toContain(problem);
+  });
+
+  it("allows an agent's generated-with footer in the description and commit messages", () => {
+    const footer = "🤖 Generated with [Claude Code](https://claude.com/claude-code)";
+    expect(checkPullRequest(pr({ body: body(`\n${footer}\n`) }))).toEqual([]);
+    expect(checkPullRequest(pr({ commits: [{ sha: "c".repeat(40), message: `fix: x\n\n${footer}` }] }))).toEqual([]);
   });
 
   it("applies the safety rules to automation too", () => {
