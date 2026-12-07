@@ -20,7 +20,9 @@ function clockUs(): number | null {
 }
 
 type RequestTimingState = { transactions: number; heldMs: number; waitMs: number; closed: boolean; cost?: DatabaseCostState;
-  spans?: DatabaseTimingSpan[]; started: number; droppedSpans: number; operation?: string; heldOpenMs?: number };
+  spans?: DatabaseTimingSpan[]; started: number; droppedSpans: number; operation?: string; heldOpenMs?: number;
+  /** Set when the request closes, so work that outlives it is still attributed to its route. */
+  closedRoute?: string };
 
 /** Application-issued queries only. Encoded producer payload bytes are not
  * disk/WAL bytes or billing. null means missing coverage, never zero cost. */
@@ -508,10 +510,6 @@ function recordScopedTransactionTiming(waitMs: number, totalMs?: number): void {
   }
 }
 
-/** Attribute one shared-helper transaction to the request being served: its
- * pool wait, and the remaining time it held the connection. Work outside a
- * request (background loops) and work that outlives the logged request
- * (detached stream callbacks, timers) is not counted. */
 /** A route that multiplexes fixed operations (the cloud PR route's `gh.*`) names the one this request runs, so timing
  * and slow-request logs attribute cost by operation. Only a member of the route's own fixed set is accepted, never
  * request data. The route template itself is unchanged everywhere. */
@@ -529,10 +527,69 @@ export async function heldOpen<T>(wait: Promise<T>): Promise<T> {
   }
 }
 
-export function recordTransactionTiming(waitMs: number, totalMs: number): void {
+let backgroundObserver: ((timing: RequestDatabaseTiming) => void) | undefined;
+
+/** Receive database work done outside an open request: background loops, timers, LISTEN handlers and work that
+ * outlives its request (stream callbacks). One observer at a time; the returned function removes it. */
+export function observeBackgroundDatabaseTiming(observer: (timing: RequestDatabaseTiming) => void): () => void {
+  backgroundObserver = observer;
+  return () => { if (backgroundObserver === observer) backgroundObserver = undefined; };
+}
+
+const HELPER_FILE = /(?:^|\/)(?:db|db-retry|request-timing)$/;
+const ORIGIN_PART = /^[A-Za-z0-9_$.<>-]{1,96}$/;
+/** Reduce a stack to the first frame outside the database helpers, as `<module path>:<function>`. Only static code
+ * locations from this package's source or build tree are kept; never arguments, data or other packages' paths. */
+export function databaseWorkOrigin(stack: string | undefined): string {
+  for (const line of (stack ?? "").split("\n").slice(1)) {
+    const frame = /^\s*at (?:async )?(?:(.+?) \()?(?:file:\/\/)?([^()]+?):\d+:\d+\)?$/.exec(line);
+    if (!frame) continue;
+    const file = frame[2]!.replaceAll("\\", "/");
+    if (file.startsWith("node:") || file.includes("/node_modules/")) continue;
+    const root = Math.max(file.lastIndexOf("/dist/") + 6, file.lastIndexOf("/src/") + 5);
+    if (root < 6) continue;
+    const module = file.slice(root).replace(/\.[cm]?[jt]sx?$/, "");
+    if (HELPER_FILE.test(module)) continue;
+    const name = frame[1]?.replace(/^new /, "") ?? "anonymous";
+    if (!ORIGIN_PART.test(module.replaceAll("/", "_"))) return "unknown";
+    return `${module}:${ORIGIN_PART.test(name) ? name : "anonymous"}`;
+  }
+  return "unknown";
+}
+
+/** Capture where a helper transaction came from, only when no open request will account for it. */
+export function backgroundDatabaseOrigin(): string | undefined {
+  const timing = active.getStore();
+  if ((timing && !timing.closed) || !backgroundObserver) return undefined;
+  const limit = Error.stackTraceLimit;
+  let stack: string | undefined;
+  try { Error.stackTraceLimit = 24; stack = new Error().stack; } catch { stack = undefined; } finally { Error.stackTraceLimit = limit; }
+  return databaseWorkOrigin(stack);
+}
+
+function recordBackgroundTiming(origin: string | undefined, spans: DatabaseTimingSpan[]): void {
+  const observer = backgroundObserver;
+  if (!observer || origin === undefined) return;
+  const timing = active.getStore(), detached = timing?.closedRoute;
+  try {
+    observer(Object.freeze({ version: 1, scope: "transaction-helpers-and-provider-locks",
+      method: detached ? "DETACHED" : "BACKGROUND", route: detached ?? origin, ...(detached ? { operation: origin } : {}),
+      status: "background", client: "other", spans: Object.freeze(spans.map(span => Object.freeze(span))), droppedSpans: 0 }));
+  } catch { /* Telemetry cannot change a transaction's outcome. */ }
+}
+
+/** Attribute one shared-helper transaction to the request being served: its pool wait, and the remaining time it
+ * held the connection. Work outside a request, or after it closed, goes to the background observer by `origin`. */
+export function recordTransactionTiming(waitMs: number, totalMs: number, origin?: string): void {
   recordScopedTransactionTiming(waitMs, totalMs);
   const timing = active.getStore();
-  if (!timing || timing.closed) return;
+  if (!timing || timing.closed) {
+    if (Number.isFinite(waitMs) && Number.isFinite(totalMs)) recordBackgroundTiming(origin, [
+      { kind: "pool-wait", offsetMs: 0, durationMs: Math.max(0, waitMs), purpose: null, failed: false },
+      { kind: "transaction", offsetMs: Math.max(0, waitMs), durationMs: Math.max(0, totalMs - waitMs), purpose: null, failed: null },
+    ]);
+    return;
+  }
   timing.transactions += 1;
   timing.waitMs += waitMs;
   timing.heldMs += Math.max(0, totalMs - waitMs);
@@ -543,10 +600,13 @@ export function recordTransactionTiming(waitMs: number, totalMs: number): void {
 
 /** Attribute an acquire outside the transaction helper. By default it ended
  * without a connection; manual lock owners also record successful acquires. */
-export function recordPoolWait(waitMs: number, failed = true): void {
+export function recordPoolWait(waitMs: number, failed = true, origin?: string): void {
   recordScopedTransactionTiming(waitMs);
   const timing = active.getStore();
-  if (!timing || timing.closed) return;
+  if (!timing || timing.closed) {
+    if (Number.isFinite(waitMs)) recordBackgroundTiming(origin, [{ kind: "pool-wait", offsetMs: 0, durationMs: Math.max(0, waitMs), purpose: null, failed }]);
+    return;
+  }
   timing.waitMs += waitMs;
   appendSpan(timing, { kind: "pool-wait", offsetMs: Math.max(0, performance.now() - timing.started - waitMs),
     durationMs: Math.max(0, waitMs), purpose: null, failed });
@@ -619,6 +679,7 @@ export function requestTiming(options: {
     } finally {
       timing.closed = true;
       const route = routePath(c) || "unmatched", operation = timing.operation;
+      timing.closedRoute = route;
       const client = requestClient(c.get("user" as never), c.req.header("X-Zeros-Client"));
       if (timing.spans) emitTiming(Object.freeze({ version: 1, scope: "transaction-helpers-and-provider-locks",
         method: /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER", route, ...(operation ? { operation } : {}),

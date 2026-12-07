@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withSystemTx } from "./db.js";
-import { recordPoolWait, requestTiming } from "./request-timing.js";
+import { databaseWorkOrigin, observeBackgroundDatabaseTiming, recordPoolWait, requestTiming } from "./request-timing.js";
 import { withWorkOSProviderLocks } from "./workos-provider-locks.js";
 import { advisoryLockPurpose, createDatabaseTimingReporter, type RequestDatabaseTiming } from "./database-timing.js";
 
@@ -229,4 +229,65 @@ it("keeps one series per operation of a multiplexed route, under the same route 
     expect.objectContaining({ route: "/v1/x/:id/github", operation: "gh.prSync", count: 2 }),
     expect.objectContaining({ route: "/v1/x/:id/github", operation: "gh.prChecks", count: 1 }),
   ]);
+});
+
+describe("database work outside an open request", () => {
+  const fakePool = () => {
+    const client = Object.assign(new EventEmitter(), { query: vi.fn(async () => ({ rows: [] })), release: vi.fn() });
+    return { connect: async () => client } as unknown as pg.Pool;
+  };
+  async function backgroundJobWithPrivateData(pool: pg.Pool) {
+    return withSystemTx(pool, tx => tx.query("SELECT $1", ["private-owner"]));
+  }
+
+  it("attributes a background transaction to its calling code location, never to data", async () => {
+    const observed: RequestDatabaseTiming[] = [];
+    const stop = observeBackgroundDatabaseTiming(value => { observed.push(value); });
+    try { await backgroundJobWithPrivateData(fakePool()); } finally { stop(); }
+    expect(observed).toEqual([expect.objectContaining({ method: "BACKGROUND", route: "database-timing.test:backgroundJobWithPrivateData",
+      status: "background", client: "other", droppedSpans: 0,
+      spans: [expect.objectContaining({ kind: "pool-wait" }), expect.objectContaining({ kind: "transaction" })] })]);
+    expect(JSON.stringify(observed)).not.toContain("private-owner");
+  });
+
+  it("attributes work that outlives its request to that request's route and calling code", async () => {
+    const observed: RequestDatabaseTiming[] = [], requests: RequestDatabaseTiming[] = [], pool = fakePool(), app = new Hono();
+    let detached: Promise<unknown> | undefined;
+    app.use("*", requestTiming({ slowMs: 60_000, timingObserver: value => { requests.push(value); } }));
+    app.get("/v1/streams/:id", c => {
+      detached = new Promise(resolve => setImmediate(resolve)).then(() => backgroundJobWithPrivateData(pool));
+      return c.text("ok");
+    });
+    const stop = observeBackgroundDatabaseTiming(value => { observed.push(value); });
+    try {
+      expect((await app.request("/v1/streams/private-stream")).status).toBe(200);
+      await detached;
+    } finally { stop(); }
+    expect(requests.flatMap(request => request.spans)).toEqual([]);
+    expect(observed).toEqual([expect.objectContaining({ method: "DETACHED", route: "/v1/streams/:id",
+      operation: "database-timing.test:backgroundJobWithPrivateData", status: "background" })]);
+    expect(JSON.stringify(observed)).not.toContain("private");
+  });
+
+  it("keeps request transactions on the request and away from the background observer", async () => {
+    const observed: RequestDatabaseTiming[] = [], pool = fakePool(), app = new Hono();
+    app.use("*", requestTiming({ slowMs: 60_000, timingObserver: () => {} }));
+    app.get("/v1/items", async c => { await backgroundJobWithPrivateData(pool); return c.text("ok"); });
+    const stop = observeBackgroundDatabaseTiming(value => { observed.push(value); });
+    try { expect((await app.request("/v1/items")).status).toBe(200); } finally { stop(); }
+    expect(observed).toEqual([]);
+  });
+
+  it("reduces a stack to the first frame outside the database helpers", () => {
+    expect(databaseWorkOrigin([
+      "Error",
+      "    at backgroundDatabaseOrigin (file:///app/apps/control-plane/dist/request-timing.js:10:5)",
+      "    at withSystemTx (file:///app/apps/control-plane/dist/db.js:300:18)",
+      "    at withDbRetry (file:///app/apps/control-plane/dist/db-retry.js:20:3)",
+      "    at async WorkerReady.sweep (file:///app/apps/control-plane/dist/cloud/worker-ready.js:88:7)",
+    ].join("\n"))).toBe("cloud/worker-ready:WorkerReady.sweep");
+    expect(databaseWorkOrigin("Error\n    at file:///app/apps/control-plane/dist/cloud/composition.js:5:1")).toBe("cloud/composition:anonymous");
+    expect(databaseWorkOrigin("Error\n    at run (node:internal/timers:1:1)")).toBe("unknown");
+    expect(databaseWorkOrigin(undefined)).toBe("unknown");
+  });
 });

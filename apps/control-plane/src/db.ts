@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import pg from "pg";
 import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
-import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
+import { backgroundDatabaseOrigin, observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
 import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, iosPushRegistrationContext, userContextWithLiteral } from "./db-context.js";
 
@@ -239,12 +239,13 @@ export async function withUserTx<T>(
   fn: (tx: Tx) => Promise<T>,
 ): Promise<T> {
   assertWorkOSProviderLockHeld();
+  const origin = backgroundDatabaseOrigin();
   const started = performance.now();
   let client: pg.PoolClient;
   try {
     client = await pool.connect();
   } catch (error) {
-    recordPoolWait(performance.now() - started);
+    recordPoolWait(performance.now() - started, true, origin);
     throw acquireError(error);
   }
   const acquired = performance.now();
@@ -281,7 +282,7 @@ export async function withUserTx<T>(
   } finally {
     stopObserving?.();
     connection.release(discard);
-    recordTransactionTiming(acquired - started, performance.now() - started);
+    recordTransactionTiming(acquired - started, performance.now() - started, origin);
   }
 }
 
@@ -300,12 +301,13 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
   if (statement.text.includes(";")) throw new Error("system_statement_must_be_single");
   const timeout = options.timeoutMs;
   if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1)) throw new Error("system_statement_timeout_invalid");
+  const origin = backgroundDatabaseOrigin();
   const started = performance.now();
   let client: pg.PoolClient;
   try {
     client = await pool.connect();
   } catch (error) {
-    recordPoolWait(performance.now() - started);
+    recordPoolWait(performance.now() - started, true, origin);
     throw acquireError(error);
   }
   const acquired = performance.now();
@@ -335,7 +337,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
   } finally {
     stopObserving?.();
     connection.release(discard);
-    recordTransactionTiming(acquired - started, performance.now() - started);
+    recordTransactionTiming(acquired - started, performance.now() - started, origin);
   }
 }
 
@@ -346,12 +348,13 @@ export async function withSystemTx<T>(
   options: { consistentRead?: boolean; serializable?: boolean; iosPushRegistrationOwner?: string; iosPushDestinationBuckets?: readonly number[] } = {},
 ): Promise<T> {
   assertWorkOSProviderLockHeld();
+  const origin = backgroundDatabaseOrigin();
   const started = performance.now();
   let client: pg.PoolClient;
   try {
     client = await pool.connect();
   } catch (error) {
-    recordPoolWait(performance.now() - started);
+    recordPoolWait(performance.now() - started, true, origin);
     throw acquireError(error);
   }
   const acquired = performance.now();
@@ -384,6 +387,6 @@ export async function withSystemTx<T>(
   } finally {
     stopObserving?.();
     connection.release(discard);
-    recordTransactionTiming(acquired - started, performance.now() - started);
+    recordTransactionTiming(acquired - started, performance.now() - started, origin);
   }
 }

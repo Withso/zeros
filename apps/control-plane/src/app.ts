@@ -62,7 +62,7 @@ import {
 } from "./security-events.js";
 import { createWorkOSManagementEventRoutes } from "./workos-sync-events.js";
 import type { MigrationStatus } from "./migrate.js";
-import { DEFAULT_SLOW_REQUEST_LOG_MS, requestTiming, type RequestCostObserverStatus, type RequestDatabaseCost } from "./request-timing.js";
+import { DEFAULT_SLOW_REQUEST_LOG_MS, observeBackgroundDatabaseTiming, requestTiming, type RequestCostObserverStatus, type RequestDatabaseCost } from "./request-timing.js";
 import { createDatabaseTimingReporter } from "./database-timing.js";
 import { observeDatabaseTiming, tracingMiddleware } from "./tracing.js";
 import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
@@ -120,6 +120,8 @@ export function createApp(
   configureCloudPersonal(pool, config.cloudV2?.personalCloud === true);
   const app: ControlPlaneApp = new Hono();
   const databaseTimingReporter = createDatabaseTimingReporter();
+  // Background loops, timers and stream callbacks report beside requests, so every transaction has an owner.
+  observeBackgroundDatabaseTiming(summary => databaseTimingReporter.observe(summary));
   const timing = requestTiming({ slowMs: config.slowRequestLogMs ?? DEFAULT_SLOW_REQUEST_LOG_MS,
     timingObserver: summary => { databaseTimingReporter.observe(summary); observeDatabaseTiming(summary); },
     ...(dependencies.requestCostObserver ? { costObserver: dependencies.requestCostObserver, databasePool: pool } : {}) });
