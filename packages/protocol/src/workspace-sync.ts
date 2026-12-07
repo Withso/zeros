@@ -48,6 +48,25 @@ export const SyncGrantReplySchema = z.object({
   expiresAt: z.string().datetime(),
 }).strict();
 export type SyncGrantReply = z.infer<typeof SyncGrantReplySchema>;
+/** direct-grant-life-v1: a terminal or read grant that keeps its socket DIRECT_GRANT_LIFE.lifeSeconds, not the
+ * kind's fixed renewMs. Negotiated both ways, and minted only while the control plane's configuration allows it:
+ * - The worker advertises the feature on hello; the control plane mints a `life` claim only for a boot that did.
+ * - The Mac asks with DIRECT_GRANT_LIFE_HEADER on each terminal or read grant request; only then does the reply carry
+ *   `deadlineAt` (DirectGrantLifeReplySchema). An older Mac sends no header, so it gets today's grant and reply.
+ * - The worker closes the socket at the newest grant's signing (or its own acceptance, if its clock is earlier) plus
+ *   `life`, less 30 s of skew, and still checks that deadline on every frame. `deadlineAt` is that instant by the
+ *   control plane's clock: the Mac renews in-band once less than renewUnderMs remains, and only while it uses the
+ *   socket. */
+export const DIRECT_GRANT_LIFE_FEATURE = "direct-grant-life-v1";
+export const DIRECT_GRANT_LIFE_HEADER = "x-zeros-grant-life";
+export const DIRECT_GRANT_LIFE_HEADER_VALUE = "v1";
+export const DIRECT_GRANT_LIFE = { lifeSeconds: 300, renewUnderMs: 60_000, skewSeconds: 30 } as const;
+/** A terminal or read grant reply to a request that sent DIRECT_GRANT_LIFE_HEADER. */
+export const DirectGrantLifeReplySchema = SyncGrantReplySchema.extend({
+  /** When the worker closes the socket unless it is renewed first; absent when the grant has no `life` claim. */
+  deadlineAt: z.string().datetime().optional(),
+}).strict();
+export type DirectGrantLifeReply = z.infer<typeof DirectGrantLifeReplySchema>;
 /** The only frame on the sync socket that is not a bridge message: a fresh grant for the same user and device. */
 export const SyncRenewFrameSchema = z.object({ t: z.literal("renew"), grant: SyncGrantReplySchema.shape.grant }).strict();
 

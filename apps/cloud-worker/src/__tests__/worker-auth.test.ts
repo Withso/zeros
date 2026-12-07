@@ -63,3 +63,18 @@ it("keeps sync, terminal and control grants to their own paths, in both directio
   expect(verify.acceptTerminal(token({ scope: "terminals", ...person }))).toBeNull();
   expect(verify.acceptTerminal(token({ scope: "terminal", sub: person.sub }))).toBeNull();
 });
+
+it("direct-grant-life-v1: accepts a life of 60 to 300 s on a terminal or read grant only", () => {
+  const verify = verifier(), person = { sub: "p1", dev: "22222222-2222-4222-8222-222222222222" };
+  expect(verify.acceptRead(token({ scope: "read", ...person, life: 300 }))).toEqual({ sub: "p1", dev: person.dev, iat: now, life: 300 });
+  expect(verify.acceptTerminal(token({ scope: "terminal", ...person, life: 60 }))).toEqual({ sub: "p1", dev: person.dev, iat: now, life: 60 });
+  expect(verify.acceptTerminal(token({ scope: "terminal", ...person, ctx: "66666666-6666-4666-8666-666666666666", life: 300 })))
+    .toMatchObject({ ctx: "66666666-6666-4666-8666-666666666666", life: 300 });
+  // Without the claim, a grant is today's: no life.
+  expect(verify.acceptRead(token({ scope: "read", ...person }))).toEqual({ sub: "p1", dev: person.dev, iat: now });
+  for (const life of [59, 301, 120.5, "300", null, -1]) expect(verify.acceptRead(token({ scope: "read", ...person, life })), String(life)).toBeNull();
+  expect(verify.acceptSync(token({ scope: "sync", ...person, life: 300 }))).toBeNull();
+  expect(verify.accept(token({ life: 300 }))).toBe(false);
+  // The acceptance window is unchanged: a life never lengthens exp.
+  expect(verify.acceptRead(token({ scope: "read", ...person, life: 300, exp: now + 61 }))).toBeNull();
+});

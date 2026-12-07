@@ -6,7 +6,7 @@ import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CLOUD_V2_WORKER_PORT,
   CloudV2ControlFrameSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
-import { SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
+import { DIRECT_GRANT_LIFE, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
 import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_TYPES, TERMINAL_LIMITS, TERMINAL_SERVER_FRAME_TYPES,
   TerminalRenewFrameSchema } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, READ_OPERATIONS, ReadRenewFrameSchema } from "@zeros/protocol/cloud-v2-reads";
@@ -50,7 +50,7 @@ interface SyncConnection { kind: DirectKind; socket: WebSocket; clientId: string
   /** A read socket's requests not yet answered: a deadline close with none is the ordinary end of an idle socket. */
   inFlight?: number }
 type DirectKind = "sync" | "terminal" | "read";
-type DirectIdentity = { sub: string; dev: string; iat: number; ctx?: string };
+type DirectIdentity = { sub: string; dev: string; iat: number; ctx?: string; life?: number };
 /** Sync backpressure: replies wait while more than this is buffered, for at most SYNC_STALL_MS. */
 const SYNC_LOW_WATER_BYTES = 1024 * 1024, SYNC_STALL_MS = 120_000;
 /** A sync socket lives until the newest accepted grant's SIGNED iat + 10 minutes, less the 30 s skew allowance. */
@@ -268,8 +268,10 @@ export class InboundBridge {
   private now(): number { return this.options.now?.() ?? Date.now(); }
 
   /** A read socket lives READ_LIMITS.renewMs past its newest grant's signing, or past its acceptance if this clock is
-   * earlier, so a grant signed ahead of this clock cannot stretch it. */
-  private deadline(kind: DirectKind, iat: number): number {
+   * earlier, so a grant signed ahead of this clock cannot stretch it. A terminal or read grant with a `life` claim
+   * (direct-grant-life-v1, at most DIRECT_GRANT_LIFE.lifeSeconds) lives that long from the same instant, less the skew. */
+  private deadline(kind: DirectKind, iat: number, life?: number): number {
+    if (life !== undefined && kind !== "sync") return Math.min(iat * 1000, this.now()) + (life - DIRECT_GRANT_LIFE.skewSeconds) * 1000;
     return kind === "sync" ? syncDeadline(iat) : kind === "terminal" ? terminalDeadline(iat) : Math.min(iat * 1000, this.now()) + READ_LIMITS.renewMs;
   }
 
@@ -278,7 +280,7 @@ export class InboundBridge {
     // A read grant never carries a handle (acceptRead), so only sync and terminal sockets are kept by context.
     const byContext = kind === "sync" ? this.syncByContext : this.terminalByContext;
     const sync: SyncConnection = { kind, socket, clientId: randomUUID(), sub: identity.sub, dev: identity.dev, ...(identity.ctx ? { ctx: identity.ctx } : {}),
-      alive: true, deadline: this.deadline(kind, identity.iat), queue: Promise.resolve() };
+      alive: true, deadline: this.deadline(kind, identity.iat, identity.life), queue: Promise.resolve() };
     const contexts = identity.ctx ? this.options.syncContexts : undefined;
     // One live socket per handle: a new one replaces its predecessor (which then releases nothing).
     if (sync.ctx) {
@@ -324,7 +326,7 @@ export class InboundBridge {
         const next = renew.success ? this.accept(kind, renew.data.grant) : null;
         if (!next || next.sub !== sync.sub || next.dev !== sync.dev || next.ctx !== sync.ctx) { socket.close(4001); return; }
         // A held grant (older iat) cannot extend the deadline; only a newer signature moves it.
-        sync.deadline = Math.max(sync.deadline, this.deadline(kind, next.iat));
+        sync.deadline = Math.max(sync.deadline, this.deadline(kind, next.iat, next.life));
         arm(); return;
       }
       if (!value || typeof value !== "object" || Array.isArray(value)) { socket.close(4003); return; }

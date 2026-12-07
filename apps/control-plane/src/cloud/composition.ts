@@ -370,6 +370,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const workspaceSync = new CloudWorkspaceSync(pool, localDevices, store, keys, signer, continueSource);
   workspaceSync.terminals = v2.directTerminals === true;
   workspaceSync.reads = v2.directReads === true;
+  workspaceSync.grantLife = v2.directGrantLife === true;
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token);
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);

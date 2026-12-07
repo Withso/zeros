@@ -1,9 +1,12 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
+import { DIRECT_GRANT_LIFE } from "@zeros/protocol/workspace-sync";
 
 export const WORKER_AUTH_FILE = "/opt/zeros/worker-auth.json";
 const SKEW_SECONDS = 30;
+/** A `life` claim shorter than this would close the socket within its own skew allowance. */
+const MIN_LIFE_SECONDS = 60;
 type Options = { workspaceId: string; bootId: string; publicKeys: readonly string[]; now?: () => number; capacity?: number };
 
 /** A replay entry lives through the allowed expiry skew. At capacity we refuse
@@ -31,19 +34,21 @@ export class WorkerTokenVerifier {
   }
 
   /** direct-terminals-v1: the sync grant's claims with scope "terminal"; it opens only the terminal path. */
-  acceptTerminal(token: unknown): { sub: string; dev: string; iat: number; ctx?: string } | null {
+  acceptTerminal(token: unknown): { sub: string; dev: string; iat: number; ctx?: string; life?: number } | null {
     const result = this.verify(token);
-    return result?.scope === "terminal" ? { sub: result.sub!, dev: result.dev!, iat: result.iat, ...(result.ctx ? { ctx: result.ctx } : {}) } : null;
+    return result?.scope === "terminal" ? { sub: result.sub!, dev: result.dev!, iat: result.iat, ...(result.ctx ? { ctx: result.ctx } : {}),
+      ...(result.life ? { life: result.life } : {}) } : null;
   }
 
   /** direct-reads-v1: the terminal grant's claims with scope "read", and never a client handle (activated workspaces
    * keep their reads on the relay); it opens only the read path. */
-  acceptRead(token: unknown): { sub: string; dev: string; iat: number } | null {
+  acceptRead(token: unknown): { sub: string; dev: string; iat: number; life?: number } | null {
     const result = this.verify(token);
-    return result?.scope === "read" && result.ctx === undefined ? { sub: result.sub!, dev: result.dev!, iat: result.iat } : null;
+    return result?.scope === "read" && result.ctx === undefined ? { sub: result.sub!, dev: result.dev!, iat: result.iat,
+      ...(result.life ? { life: result.life } : {}) } : null;
   }
 
-  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read"; iat: number; sub?: string; dev?: string; ctx?: string } | null {
+  private verify(token: unknown): { scope: "control" | "sync" | "terminal" | "read"; iat: number; sub?: string; dev?: string; ctx?: string; life?: number } | null {
     if (typeof token !== "string" || token.length > 4096) return null;
     const parts = /^v1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(token);
     if (!parts) return null;
@@ -53,7 +58,9 @@ export class WorkerTokenVerifier {
       if (!this.keys.some(key => verify(null, Buffer.from(`v1.${parts[1]}`), key, signature))) return null;
       const claims = JSON.parse(payload.toString("utf8"));
       if (!claims || typeof claims !== "object") return null;
-      const keys = Object.keys(claims).sort().join(",");
+      // direct-grant-life-v1: a terminal or read grant may name its socket's life in seconds.
+      const life: unknown = claims.life;
+      const keys = Object.keys(claims).filter(key => key !== "life").sort().join(",");
       // sync-context-v1 (team sharing 3A): an activated workspace's grant also names its client handle, ctx.
       const scoped = keys === "aud,boot,ctx,dev,exp,iat,iss,jti,scope,sub";
       const sync = scoped || keys === "aud,boot,dev,exp,iat,iss,jti,scope,sub";
@@ -64,13 +71,16 @@ export class WorkerTokenVerifier {
           typeof jti !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(jti)) return null;
       if (sync && ((claims.scope !== "sync" && claims.scope !== "terminal" && claims.scope !== "read") || typeof claims.sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(claims.sub)
         || typeof claims.dev !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(claims.dev))) return null;
+      if (life !== undefined && (!sync || (claims.scope !== "terminal" && claims.scope !== "read") || !Number.isSafeInteger(life)
+        || (life as number) < MIN_LIFE_SECONDS || (life as number) > DIRECT_GRANT_LIFE.lifeSeconds)) return null;
       if (scoped && (typeof claims.ctx !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(claims.ctx))) return null;
       const now = Math.floor((this.options.now?.() ?? Date.now()) / 1000);
       if (iat > now + SKEW_SECONDS || exp < now - SKEW_SECONDS) return null;
       for (const [id, expires] of this.used) if (expires < now) this.used.delete(id);
       if (this.used.has(jti) || this.used.size >= (this.options.capacity ?? 4096)) return null;
       this.used.set(jti, exp + SKEW_SECONDS);
-      return sync ? { scope: claims.scope as "sync" | "terminal" | "read", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}) } : { scope: "control", iat };
+      return sync ? { scope: claims.scope as "sync" | "terminal" | "read", iat, sub: claims.sub, dev: claims.dev.toLowerCase(), ...(scoped ? { ctx: claims.ctx } : {}),
+        ...(life !== undefined ? { life: life as number } : {}) } : { scope: "control", iat };
     } catch { return null; }
   }
 }

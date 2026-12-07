@@ -84,6 +84,9 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(loadConfig(base).cloudV2?.accountStreamRenew).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED: "true" }).cloudV2?.accountStreamRenew).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED: "yes" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED");
+  expect(loadConfig(base).cloudV2?.directGrantLife).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: " TRUE " }).cloudV2?.directGrantLife).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: "300" })).toThrow("CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED");
   expect(loadConfig(base).cloudV2?.accountStreamWakes).toBe("off");
   expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_WAKES: " Shadow " }).cloudV2?.accountStreamWakes).toBe("shadow");
   // Only off and shadow exist until the release that serves on the longer proof.

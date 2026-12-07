@@ -284,6 +284,10 @@ export type CloudV2Config = {
   /** direct-reads-v1: hello records read-capable boots, and POST /workspaces/:id/read/grant mints a Mac's read grant.
    * CLOUD_V2_DIRECT_READS_ENABLED=true; default off. */
   directReads?: boolean;
+  /** direct-grant-life-v1: hello records boots that keep a socket for its grant's `life`, and a terminal or read grant
+   * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED=true;
+   * default off. */
+  directGrantLife?: boolean;
   /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
    * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
   checkoutUpstream?: boolean;
@@ -398,6 +402,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
   const directReads = env.CLOUD_V2_DIRECT_READS_ENABLED?.trim().toLowerCase();
   if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
+  const directGrantLife = env.CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED?.trim().toLowerCase();
+  if (directGrantLife && !["true", "false"].includes(directGrantLife)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED must be true or false");
   const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
   if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -494,6 +500,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamWakes: accountStreamWakes === "shadow" ? "shadow" : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",
+    directGrantLife: directGrantLife === "true",
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
