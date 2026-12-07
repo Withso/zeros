@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { workerSourceConfiguration } from "./worker-source.js";
 import { withSystemTx, type Tx } from "../db.js";
+import type { WorkerWakes } from "../worker-scheduler.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import { startSignInVerdicts } from "../sign-in-verdicts.js";
 import type { Config } from "../config.js";
@@ -1056,10 +1057,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
-    startLocalCommands: () => {
+    startLocalCommands: (wakes?: WorkerWakes) => {
       if (!roles.lifecycle) return async () => {};
       const local = startLocalCommandMaintenance(localCommands,localCommandSignals,console,notifications,config.workerEventScheduling === true);
-      const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); });
+      const acting = execution.maintenance.start(async (id, frames) => { await connections?.revokeContexts(id, frames); }, console, wakes);
       return async () => { await Promise.all([local(), acting()]); };
     } };
 }

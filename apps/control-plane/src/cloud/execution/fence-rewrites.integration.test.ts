@@ -14,6 +14,7 @@ const SAFE_COLUMN_LISTS: Record<string, string> = {
   "cloud_v2_connected_macs.execution_sync_connection": "the BEFORE trigger rewrites only sync_wanted",
   "cloud_v2_execution_contexts.execution_context_revoked": "the state rewrite needs an UPDATE naming user_id, which it watches",
   "cloud_v2_execution_contexts.zz_cloud_v2_authorization": "sender_ended_at; no BEFORE trigger assigns it",
+  "cloud_v2_execution_contexts.zz_cloud_v2_execution_due_sooner": "expires_at; no BEFORE trigger assigns it, and a state rewrite only ends hints",
   "cloud_v2_prompt_outbox.zz_cloud_v2_chat_live_update": "the BEFORE trigger rewrites only the legacy authority basis",
   "cloud_v2_prompt_outbox.zz_cloud_v2_lifecycle_prompt_wake": "the BEFORE trigger rewrites only the legacy authority basis",
   "cloud_v2_workspaces.catalog_workspace_project": "project_id; no BEFORE trigger assigns it",

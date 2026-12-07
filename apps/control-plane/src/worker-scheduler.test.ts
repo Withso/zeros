@@ -183,4 +183,40 @@ describe("event scheduling (WORKER_EVENT_SCHEDULING)", () => {
     expect(deadline).toHaveBeenCalledTimes(2);
     await worker.stop();
   });
+
+  it("reads at a hinted deadline without reading when the hint arrives", async () => {
+    const { source } = wakes();
+    const run = vi.fn().mockResolvedValue(undefined), deadline = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(0).mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, run, vi.fn(), deadline, { readBeforeRun: true, wakes: source });
+    worker.start(); await vi.advanceTimersByTimeAsync(0);
+    worker.notifyAt(Date.now() + 30_000); await vi.advanceTimersByTimeAsync(29_999);
+    expect(deadline).toHaveBeenCalledOnce();
+    // The read before the sweep finds it due, and the read after it finds nothing.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledOnce(); expect(deadline).toHaveBeenCalledTimes(3);
+    await worker.stop();
+  });
+
+  it("ignores a hint later than a known deadline", async () => {
+    const { source } = wakes();
+    const deadline = vi.fn().mockResolvedValueOnce(20_000).mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, vi.fn().mockResolvedValue(undefined), vi.fn(), deadline, { readBeforeRun: true, wakes: source });
+    worker.start(); await vi.advanceTimersByTimeAsync(0);
+    worker.notifyAt(Date.now() + 40_000); worker.notifyAt(Number.NaN);
+    await vi.advanceTimersByTimeAsync(20_000); expect(deadline).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(20_000); expect(deadline).toHaveBeenCalledTimes(2);
+    await worker.stop();
+  });
+
+  it("keeps a hint that arrives while a read is in flight", async () => {
+    const { source } = wakes();
+    let release!: (value: number | null) => void;
+    const deadline = vi.fn().mockReturnValueOnce(new Promise<number | null>(resolve => { release = resolve; })).mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, vi.fn().mockResolvedValue(undefined), vi.fn(), deadline, { readBeforeRun: true, wakes: source });
+    worker.start(); await vi.advanceTimersByTimeAsync(0);
+    // The read started before the deadline was written, so it answers with a later one.
+    worker.notifyAt(Date.now() + 10_000); release(5 * 60_000); await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(10_000); expect(deadline).toHaveBeenCalledTimes(2);
+    await worker.stop();
+  });
 });

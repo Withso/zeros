@@ -58,6 +58,9 @@ BEGIN
 END;
 $$;`],
   },
+  "0302_cloud_v2_execution_due_hints.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
+  },
   "0299_cloud_fence_before_rewrites.sql": {
     "fence-before-rewrites": [
       `CREATE OR REPLACE TRIGGER execution_workspace_fence AFTER UPDATE ON cloud_v2_workspaces

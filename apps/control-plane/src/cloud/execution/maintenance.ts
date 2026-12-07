@@ -2,7 +2,7 @@ import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
 import { cloudTeamOwnershipEnabled } from "../../db-context.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
-import { CloudWorkerScheduler } from "../../worker-scheduler.js";
+import { CloudWorkerScheduler, type WorkerWakes } from "../../worker-scheduler.js";
 import type { CloudV2ContextReason } from "../contract.js";
 import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
 import { continuationPrincipal, senderContinuable, senderEnded, type CloudExecutionContexts, type ExecutionContext } from "./store.js";
@@ -35,7 +35,11 @@ const STALE_CONTEXTS = `FROM cloud_v2_execution_contexts c WHERE c.state='retire
           WHERE w.id=c.workspace_id AND w.worker_boot_id=c.worker_boot_id AND w.execution_intent_id=c.intent_id))`;
 
 export class CloudExecutionMaintenance {
+  private scheduler: CloudWorkerScheduler | undefined;
   constructor(readonly contexts: CloudExecutionContexts) {}
+
+  /** A deadline hint (0302, epoch ms) for the running sweep: read no later than then. */
+  dueAt(at: number): void { this.scheduler?.notifyAt(at); }
 
   async workspace(id: string): Promise<Revocation[]> {
     return withSystemTx(this.contexts.pool, async tx => {
@@ -220,7 +224,9 @@ export class CloudExecutionMaintenance {
     });
   }
 
-  start(push: (id: string, frames: Revocation[]) => void | Promise<void>, logger: Pick<Console,"error"> = console) {
+  /** wakes (WORKER_EVENT_SCHEDULING): while LISTEN is healthy the read at rest runs every 10 minutes, and deadlines
+   * written sooner arrive through dueAt. Lost Creators found only by a Hold edge and stale contexts wait for that read. */
+  start(push: (id: string, frames: Revocation[]) => void | Promise<void>, logger: Pick<Console,"error"> = console, wakes?: WorkerWakes) {
     // The scheduler reads before each tick (one statement at rest) and again after a sweep.
     let swept = false;
     const scheduler = new CloudWorkerScheduler(60_000, async () => { await this.sweep(push); swept = true; },
@@ -229,8 +235,9 @@ export class CloudExecutionMaintenance {
         const after = swept; swept = false;
         // A failed read before the sweep runs it anyway: expiry and revocation never wait for the next tick.
         return after ? this.nextDelayMs(false) : this.nextDelayMs().catch(() => 0);
-      }, { readBeforeRun: true });
+      }, { readBeforeRun: true, ...(wakes ? { wakes } : {}) });
+    this.scheduler = scheduler;
     scheduler.start();
-    return () => scheduler.stop();
+    return async () => { await scheduler.stop(); if (this.scheduler === scheduler) this.scheduler = undefined; };
   }
 }
