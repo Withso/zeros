@@ -4,14 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { fixPath } = vi.hoisted(() => ({ fixPath: vi.fn() }));
-vi.mock("fix-path", () => ({ default: fixPath }));
-
 import { hydrateShellPath } from "../shell-path";
 
 const directories: string[] = [];
 beforeEach(() => {
-  fixPath.mockReset();
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -54,38 +50,63 @@ function fixture() {
 describe.skipIf(process.platform === "win32")(
   "desktop shell PATH hydration",
   () => {
+    function fakeShell(body: string) {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-login-shell-"));
+      directories.push(directory);
+      const shell = path.join(directory, "shell");
+      fs.writeFileSync(shell, `#!/bin/sh\n${body}\n`, { mode: 0o700 });
+      return shell;
+    }
+    const printPath = (value: string) =>
+      `printf '_SHELL_ENV_DELIMITER_\\033[32mHOME=/h\\033[0m\\nPATH=${value}\\033(B\\n_SHELL_ENV_DELIMITER_'`;
+
+    it("reads the login shell PATH without blocking the main thread", async () => {
+      const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+      const shell = fakeShell(`sleep 0.3; ${printPath("/opt/tools/bin:/usr/bin")}`);
+      let ticked = false;
+      setTimeout(() => { ticked = true; }, 20);
+      const hydrated = hydrateShellPath({ development: false, env, shells: [shell] });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(ticked).toBe(true);
+      await hydrated;
+      expect(env.PATH).toBe("/opt/tools/bin:/usr/bin");
+    });
+
     it.each([false, true])(
-      "uses fix-path with the same PATH semantics (Local=%s)",
+      "keeps Local admission out of the login shell without changing the process (Local=%s)",
       async (local) => {
         vi.stubEnv("ZEROS_LOCAL_DEVELOPMENT", "1");
-        vi.stubEnv("PATH", process.env.PATH);
-        let inherited: string | undefined;
-        fixPath.mockImplementation(() => {
-          inherited = execFileSync(
-            "/bin/sh",
-            ["-c", 'printf "%s" "$ZEROS_LOCAL_DEVELOPMENT"'],
-            { encoding: "utf8" },
-          );
-          process.env.PATH = "/fix-path-result";
-        });
-        await hydrateShellPath({ development: false, localDevelopment: local });
-        expect(fixPath).toHaveBeenCalledOnce();
-        expect(inherited).toBe(local ? "" : "1");
-        expect(process.env.PATH).toBe("/fix-path-result");
+        const env: NodeJS.ProcessEnv = { PATH: "/usr/bin", ZEROS_LOCAL_DEVELOPMENT: "1" };
+        const shell = fakeShell(`printf '_SHELL_ENV_DELIMITER_PATH=local-%s\\n_SHELL_ENV_DELIMITER_' "\${ZEROS_LOCAL_DEVELOPMENT:-none}"`);
+        await hydrateShellPath({ development: false, localDevelopment: local, env, shells: [shell] });
+        expect(env.PATH).toBe(local ? "local-none" : "local-1");
+        expect(env.ZEROS_LOCAL_DEVELOPMENT).toBe("1");
         expect(process.env.ZEROS_LOCAL_DEVELOPMENT).toBe("1");
       },
     );
 
-    it("restores Local admission when synchronous fix-path fails", async () => {
-      vi.stubEnv("ZEROS_LOCAL_DEVELOPMENT", "1");
-      fixPath.mockImplementation(() => {
-        expect(process.env.ZEROS_LOCAL_DEVELOPMENT).toBeUndefined();
-        throw new Error("synthetic shell failure");
-      });
-      await hydrateShellPath({ development: false, localDevelopment: true });
-      expect(fixPath).toHaveBeenCalledOnce();
+    it("tries the next shell when one fails, and keeps PATH when every shell fails", async () => {
+      const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+      await hydrateShellPath({ development: false, env, shells: [fakeShell("exit 3"), fakeShell(printPath("/second"))] });
+      expect(env.PATH).toBe("/second");
+      await hydrateShellPath({ development: false, env, shells: [fakeShell("exit 3"), fakeShell("exit 4")] });
+      expect(env.PATH).toBe("/second");
       expect(console.warn).toHaveBeenCalledOnce();
-      expect(process.env.ZEROS_LOCAL_DEVELOPMENT).toBe("1");
+    });
+
+    it("gives up on a login shell that never finishes", async () => {
+      const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+      await hydrateShellPath({ development: false, env, shells: [fakeShell("exec sleep 30")], timeoutMs: 200 });
+      expect(env.PATH).toBe("/usr/bin");
+      expect(console.warn).toHaveBeenCalledOnce();
+    });
+
+    it("uses the account's shell first, then zsh and bash", async () => {
+      const { loginShells } = await import("../shell-path");
+      vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), shell: "/opt/fish" });
+      expect(loginShells()).toEqual(["/opt/fish", "/bin/zsh", "/bin/bash"]);
+      vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), shell: "/bin/zsh" });
+      expect(loginShells()).toEqual(["/bin/zsh", "/bin/bash"]);
     });
 
     it("keeps the launched Dev Node ahead of a broken Node from login-shell initialization", async () => {

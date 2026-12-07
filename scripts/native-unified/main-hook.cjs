@@ -1,6 +1,6 @@
 // Loaded into the native check's Electron main process only (electron -r). It changes four things, each
 // recorded for the report:
-// - the login shell is the run's stub: main's PATH hydration (fix-path → default-shell) asks os.userInfo() for the
+// - the login shell is the run's stub: main's PATH hydration (shell-path.ts loginShells) asks os.userInfo() for the
 //   account's shell before $SHELL, and the person's real shell would load system profiles (and their PATH, with its gh);
 // - no OS-level registration: setAsDefaultProtocolClient would write this Mac's LaunchServices (zeros-dev://);
 // - no spellcheck dictionary download from Google (Linux only; macOS uses the system spellchecker);
@@ -15,7 +15,7 @@ if (process.versions.electron && process.type === "browser" && process.env.ZEROS
   const os = require("node:os"), userInfo = os.userInfo, stub = process.env.SHELL;
   if (stub) {
     os.userInfo = (...args) => ({ ...userInfo(...args), shell: stub });
-    // ESM importers (default-shell) read the builtin's named exports, which only follow after a sync.
+    // ESM importers read the builtin's named exports, which only follow after a sync.
     require("node:module").syncBuiltinESMExports();
     record({ kind: "user-shell-redirected" });
   }
