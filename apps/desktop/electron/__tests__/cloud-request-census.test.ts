@@ -76,3 +76,14 @@ it("counts cloud terminal opens by transport and closed relay reason, only in wi
   expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, terminals: { direct: 2, "relay.route_missing": 1, other: 1 } }]);
   expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- terminals=direct:2,relay.route_missing:1,other:1");
 });
+
+it("counts main's other control-plane requests by closed route name, only in windows that have them", () => {
+  const now = 0, windows: CloudRequestWindow[] = [];
+  const census = new CloudRequestCensus(window => windows.push(window), () => now);
+  census.route("device_connections"); census.route("device_connections"); census.route("read_grant");
+  census.flush();
+  expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, routes: { device_connections: 2, read_grant: 1 } }]);
+  expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- routes=device_connections:2,read_grant:1");
+  census.detail("wake"); census.flush();
+  expect(windows[1]).toEqual({ windowMs: 0, details: { wake: 1 }, history: {} });
+});

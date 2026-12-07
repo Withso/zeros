@@ -10,6 +10,7 @@ import { CloudProviderAuthController } from "../../cloud-provider-auth-controlle
 import { createSubscriptionDriver } from "../../provider-subscription-drivers";
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
 import { controlPlaneFetch } from "../../control-plane-fetch";
+import { mainCloudRequestCensus } from "../../cloud-request-census";
 import {
   getValidSessionForMain,
   onMainAuthSessionChanged,
@@ -92,6 +93,7 @@ const controller = new CloudProviderAuthController({
             },
           }),
     };
+    mainCloudRequestCensus.route("agent_credential");
     const response = await controlPlaneFetch(
       `${controlPlaneBaseUrl()}/v1/cloud-agent-credentials/${input.attemptId}${native ? "/native-codex" : ""}`,
       {
