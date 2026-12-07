@@ -72,7 +72,8 @@ One instrumented busy minute (04:16:35, about 175 transactions):
    - liveness and presence in memory
    - event-driven background jobs
 3. **Stage 3:**
-   - chat content in object storage with per-turn index rows
+   - chat content in object storage with per-turn index rows, behind the
+     same history route for desktop, iOS and web
    - live fan-out from memory
    - HA with replicas for lag-tolerant reads
    - partition and archive

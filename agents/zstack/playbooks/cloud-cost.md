@@ -20,6 +20,8 @@ revocation or recovery for cost. Apply principles 8 and 9.
    the VM verifies. A grant lives about 5 minutes and renews when under 60 s
    remain.
 4. Chat:
+   - The server is the source of truth. Desktop, iOS and web read one history
+     route, whose shape stays the same when storage changes.
    - The VM batches events, and the server appends each batch in one write.
    - Live content fans out from memory to watchers.
    - Clients keep a local copy and catch up by offset.
