@@ -48,6 +48,30 @@
               ? "light"
               : "dark";
           document.documentElement.setAttribute("data-theme", variant);
+          // The colour theme saved in Settings → Appearance, as last generated
+          // for this variant (shared/theme/store.ts owns the key). The store
+          // takes these over, and removes them, from __ZEROS_PREPAINT_VARS__.
+          try {
+            var saved = JSON.parse(
+              localStorage.getItem("zeros.appearance.theme.v1") || "null",
+            );
+            var vars = saved && saved.vars && saved.vars[variant];
+            var painted = [];
+            if (vars && typeof vars === "object") {
+              for (var name in vars) {
+                var value = vars[name];
+                if (
+                  /^--[a-z0-9-]+$/.test(name) &&
+                  typeof value === "string" &&
+                  /^hsl\([\d.\s%/]+\)$/.test(value)
+                ) {
+                  document.documentElement.style.setProperty(name, value);
+                  painted.push(name);
+                }
+              }
+            }
+            window.__ZEROS_PREPAINT_VARS__ = painted;
+          } catch (e) {}
         } catch (e) {
           document.documentElement.setAttribute("data-theme", "dark");
         }

@@ -459,3 +459,22 @@ export function generateTheme(
   if (explicit && accent && !sameRgb8(accent.rgb, explicit)) adjusted.add(accentName);
   return { vars, problems, adjusted: [...adjusted].sort() };
 }
+
+/** Resolved colours of a few tokens under a theme, for pictures of it (the
+ *  Appearance page's tiles): generated where the theme moves them, today's
+ *  palette elsewhere, so a tile never inherits the theme the app has on. */
+export function previewColors<N extends string>(
+  input: ThemeColorInput,
+  appearance: ThemeAppearance,
+  names: readonly N[],
+): Record<N, string> {
+  const palette = appPalettes()[appearance];
+  const { vars } = generateTheme(input, appearance, palette);
+  const out = {} as Record<N, string>;
+  for (const name of names) {
+    const literal = literalName(palette, name);
+    const entry = palette.get(literal);
+    out[name] = vars[`--${literal}`] ?? (entry && "rgb" in entry ? hslCss(quantize(entry.rgb), entry.alpha) : "");
+  }
+  return out;
+}

@@ -11,7 +11,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { useSyncExternalStore } from "react";
-import { getPrefs, setPrefs as storeSetPrefs, subscribe } from "./store";
+import { getColorThemeState, getPrefs, setPrefs as storeSetPrefs, subscribe, type ColorThemeState } from "./store";
 import type { AppearancePrefs } from "./prefs";
 
 export function useAppearance(): {
@@ -20,6 +20,11 @@ export function useAppearance(): {
 } {
   const prefs = useSyncExternalStore(subscribe, getPrefs, getPrefs);
   return { prefs, setPrefs: storeSetPrefs };
+}
+
+/** The colour theme on screen and what the generator had to change. */
+export function useColorTheme(): ColorThemeState {
+  return useSyncExternalStore(subscribe, getColorThemeState, getColorThemeState);
 }
 
 export function AppearanceProvider({

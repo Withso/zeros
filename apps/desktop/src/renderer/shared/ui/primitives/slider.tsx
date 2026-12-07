@@ -19,8 +19,14 @@ const Slider = React.forwardRef<
     label?: string;
     /** The value in words, e.g. "0:12 of 1:30", for values a number misreads. */
     valueText?: string;
+    /** A picture of the scale instead of the filled range (a hue or tint
+     *  ramp): painted on a 6px track with no fill. */
+    trackBackground?: string;
+    /** Values (in the slider's own scale) that get a small notch, e.g. a
+     *  default in the middle. */
+    marks?: readonly number[];
   }
->(({ className, label, valueText, ...props }, ref) => (
+>(({ className, label, valueText, trackBackground, marks, ...props }, ref) => (
   <SliderPrimitive.Root
     ref={ref}
     className={cn(
@@ -29,9 +35,24 @@ const Slider = React.forwardRef<
     )}
     {...props}
   >
-    <SliderPrimitive.Track className="bg-border3 relative h-1 w-full grow overflow-hidden rounded-full">
-      <SliderPrimitive.Range className="bg-accent absolute h-full rounded-full" />
-    </SliderPrimitive.Track>
+    {trackBackground ? (
+      <SliderPrimitive.Track
+        className="relative h-1.5 w-full grow overflow-hidden rounded-full"
+        style={{ backgroundImage: trackBackground }}
+      />
+    ) : (
+      <SliderPrimitive.Track className="bg-border3 relative h-1 w-full grow overflow-hidden rounded-full">
+        <SliderPrimitive.Range className="bg-accent absolute h-full rounded-full" />
+      </SliderPrimitive.Track>
+    )}
+    {marks?.map((mark) => (
+      <span
+        key={mark}
+        aria-hidden
+        className="bg-border4 pointer-events-none absolute h-2 w-0.5 -translate-x-1/2 rounded-full"
+        style={{ left: `${(100 * (mark - (props.min ?? 0))) / ((props.max ?? 100) - (props.min ?? 0))}%` }}
+      />
+    ))}
     {(props.value ?? props.defaultValue ?? [0]).map((_, index) => (
       <SliderPrimitive.Thumb key={index} className={THUMB} aria-label={label} aria-valuetext={valueText} />
     ))}
