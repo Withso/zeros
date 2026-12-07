@@ -27,6 +27,8 @@ export interface SyncWantedDeps {
 }
 
 const MIN_INTERVAL_MS = 10_000, PERIOD_MS = 5 * 60_000, UNSUPPORTED_MS = 30 * 60_000, MAX_PAGES = 50;
+/** How often the staleness bound is checked; a check that finds a read within PERIOD_MS reads nothing. */
+const CHECK_MS = 60_000;
 
 /** 12.z: main follows what the person wants for THIS Mac, whatever the
  * renderer shows: a workspace wanted here starts in its default folder, one
@@ -44,11 +46,12 @@ export class SyncWantedFollower {
   private generation = 0;
   constructor(private readonly deps: SyncWantedDeps) {}
 
-  /** App start or a new account: read now, then every few minutes (idempotent). */
+  /** App start or a new account: read now, then whenever PERIOD_MS passes without a read (idempotent). The device
+   * channel's pushes and its reconnects (about once per access token) read sooner, so an idle Mac's timer rarely does. */
   start(): void {
     void this.refresh();
     if (this.timer) return;
-    this.timer = setInterval(() => { void this.refresh(); }, PERIOD_MS);
+    this.timer = setInterval(() => { if (this.deps.now() - this.lastAt >= PERIOD_MS) void this.refresh(); }, CHECK_MS);
     this.timer.unref?.();
   }
   stop(): void { clearInterval(this.timer); this.timer = undefined; this.generation++; this.flight = undefined; }

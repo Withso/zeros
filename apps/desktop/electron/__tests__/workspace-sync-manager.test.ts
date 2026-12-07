@@ -5,7 +5,8 @@ import { SyncConnectError } from "../workspace-sync/connection";
 import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
 
 const WS = "11111111-1111-4111-8111-111111111111";
-function fixture(options: { connect?: SyncManagerDeps["connect"]; open?: typeof SyncEngine.open; pull?: () => Promise<{ state: "in_sync" | "retry" | "stopped"; problems: []; skipped: []; stopped?: "too_many_files" }> } = {}) {
+function fixture(options: { connect?: SyncManagerDeps["connect"]; open?: typeof SyncEngine.open; pull?: () => Promise<{ state: "in_sync" | "retry" | "stopped"; problems: []; skipped: []; stopped?: "too_many_files" }>;
+  pausedMs?: SyncManagerDeps["pausedMs"] } = {}) {
   const settings = new Map<string, string>(), flags: Array<[string, boolean]> = [], published: WorkspaceSyncStatus[][] = [];
   let account: { accountId: string; deviceId: string } | null = { accountId: "acct-a", deviceId: "22222222-2222-4222-8222-222222222222" };
   const pull = vi.fn(options.pull ?? (async () => ({ state: "in_sync" as const, problems: [] as [], skipped: [] as [] })));
@@ -21,6 +22,7 @@ function fixture(options: { connect?: SyncManagerDeps["connect"]; open?: typeof 
     open: options.open ?? (async (folder: string) => ({ root: `/real${folder}`, pull })) as unknown as typeof SyncEngine.open,
     wait: (ms, wake) => new Promise<void>(resolve => { waits.push({ ms, resolve }); void wake.promise.then(resolve); }),
     log: line => { logs.push(line); },
+    ...(options.pausedMs ? { pausedMs: options.pausedMs } : {}),
   });
   return { logs, manager, settings, flags, published, pull, closed, waits, setAccount: (next: typeof account) => { account = next; }, last: () => published.at(-1) ?? [] };
 }
@@ -256,5 +258,51 @@ describe("idle is quiet: a paused run tells the follower once", () => {
     await vi.waitFor(() => expect(attempts).toBeGreaterThan(before + 20));
     expect(unavailable).toBe(2);
     await manager.stop();
+  });
+});
+
+describe("a sleeping workspace waits for its catalog lifecycle hint", () => {
+  const OTHER = "33333333-3333-4333-8333-333333333333";
+
+  it("while catalog events are live, a paused run retries on that workspace's hint, not every minute", async () => {
+    let live = true, connects = 0, answer: Error | null = new SyncConnectError("paused");
+    const f = fixture({ pausedMs: () => live ? 10 * 60_000 : 60_000,
+      connect: async () => { connects++; if (answer) throw answer; return { snapshot: async () => { throw new Error("unused"); }, read: async () => { throw new Error("unused"); }, close: () => {} }; } });
+    await f.manager.enable(WS, "/f");
+    await vi.waitFor(() => expect(f.last()).toEqual([{ workspaceId: WS, state: "paused", problems: 0 }]));
+    expect(f.waits.at(-1)!.ms).toBe(10 * 60_000);
+    expect(connects).toBe(1);
+    // Another workspace's hint wakes nothing.
+    f.manager.catalogHint(OTHER);
+    await Promise.resolve(); await Promise.resolve();
+    expect(connects).toBe(1);
+    // This workspace's hint (it started) retries at once.
+    answer = null;
+    f.manager.catalogHint(WS);
+    await vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(1));
+    expect(connects).toBe(2);
+    // A hint for a run that is syncing, not paused, wakes no extra pull.
+    await vi.waitFor(() => expect(f.waits.at(-1)!.ms).toBe(60_000));
+    f.manager.catalogHint(WS);
+    await Promise.resolve(); await Promise.resolve();
+    expect(f.pull).toHaveBeenCalledTimes(1);
+    live = false;
+    await f.manager.stop();
+  });
+
+  it("when catalog events stop, paused runs retry at once and go back to the minute", async () => {
+    let live = true, connects = 0;
+    const f = fixture({ pausedMs: () => live ? 10 * 60_000 : 60_000, connect: async () => { connects++; throw new SyncConnectError("paused"); } });
+    await f.manager.enable(WS, "/f");
+    await vi.waitFor(() => expect(f.waits.at(-1)?.ms).toBe(10 * 60_000));
+    live = false;
+    f.manager.catalogStream(false);
+    await vi.waitFor(() => expect(connects).toBe(2));
+    await vi.waitFor(() => expect(f.waits.at(-1)!.ms).toBe(60_000));
+    // A live stream again changes nothing until the next wait.
+    f.manager.catalogStream(true);
+    await Promise.resolve(); await Promise.resolve();
+    expect(connects).toBe(2);
+    await f.manager.stop();
   });
 });

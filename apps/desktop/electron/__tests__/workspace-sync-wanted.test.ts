@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyncWantedFollower, type SyncWantedDeps } from "../workspace-sync/wanted";
 
 const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222", C = "33333333-3333-4333-8333-333333333333";
@@ -99,5 +99,33 @@ describe("following syncWanted for this Mac (12.z)", () => {
     f.advance(1_000);
     await f.follower.hint(); await f.follower.hint();
     expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the periodic read is only a staleness bound", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("reads on its timer only when no read (a device-channel hint, a reconnect's ready) happened in the last 5 minutes", async () => {
+    vi.useFakeTimers();
+    const f = fixture(Array.from({ length: 10 }, () => ({ connections: [], nextCursor: null })));
+    const list = (f.follower as unknown as { deps: SyncWantedDeps }).deps.list as ReturnType<typeof vi.fn>;
+    const step = async (ms: number) => { f.advance(ms); await vi.advanceTimersByTimeAsync(ms); };
+    f.follower.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    // The device channel's reconnect (about every token) reads at 4 minutes...
+    await step(4 * 60_000);
+    await f.follower.hint();
+    expect(list).toHaveBeenCalledTimes(2);
+    // ...so the 5-minute mark reads nothing; the next timer read is 5 minutes after that one.
+    await step(60_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    await step(4 * 60_000 - 1);
+    expect(list).toHaveBeenCalledTimes(2);
+    await step(60_000);
+    expect(list).toHaveBeenCalledTimes(3);
+    f.follower.stop();
+    await step(10 * 60_000);
+    expect(list).toHaveBeenCalledTimes(3);
   });
 });

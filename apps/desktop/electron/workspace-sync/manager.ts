@@ -17,6 +17,9 @@ export interface SyncManagerDeps {
   log?(line: string): void;
   open?: typeof SyncEngine.open;
   wait?(ms: number, wake: { promise: Promise<void> }): Promise<void>;
+  /** How long a paused (sleeping) workspace waits before asking for a grant again: longer while catalog events are
+   * live, since that workspace's lifecycle hint (catalogHint) wakes it when it starts. PAUSED_MS without it. */
+  pausedMs?(): number;
 }
 
 const IDLE_PULL_MS = 60_000, PAUSED_MS = 60_000, RETRY_MS = 1_000, ERROR_MS = 60_000, UPDATE_MS = 300_000;
@@ -90,6 +93,17 @@ export class SyncManager {
   }
 
   statuses(): WorkspaceSyncStatus[] { return [...this.runs.values()].map(run => run.status); }
+
+  /** A catalog hint for this workspace (its lifecycle may have changed): a paused run asks for a grant now. */
+  catalogHint(workspaceId: string): void {
+    const run = this.runs.get(workspaceId);
+    if (run?.status.state === "paused") run.wake();
+  }
+  /** Catalog events stopped: hints may be missed, so paused runs ask now and go back to PAUSED_MS. */
+  catalogStream(live: boolean): void {
+    if (live) return;
+    for (const run of this.runs.values()) if (run.status.state === "paused") run.wake();
+  }
   folderFor(workspaceId: string): string | undefined { return this.folders()[workspaceId]; }
   itemFolderFor(workspaceId: string): string | undefined {
     const identity = this.deps.identity(), run = this.runs.get(workspaceId);
@@ -265,7 +279,7 @@ export class SyncManager {
           }
         } catch (error) {
           if (stop.signal.aborted) break;
-          if (error instanceof SyncConnectError && error.kind === "paused") { note("paused", "workspace_stopped"); set({ state: "paused", problems: run.status.problems }); becameUnavailable("paused"); await wait(PAUSED_MS); }
+          if (error instanceof SyncConnectError && error.kind === "paused") { note("paused", "workspace_stopped"); set({ state: "paused", problems: run.status.problems }); becameUnavailable("paused"); await wait(this.deps.pausedMs?.() ?? PAUSED_MS); }
           else if (error instanceof SyncConnectError && error.kind === "signed_out") { this.log(`stopped workspace=${id} reason=signed_out`); break; }
           // This person lost access: stop for good; the folder's files stay on this Mac.
           else if (error instanceof SyncConnectError && error.kind === "access_revoked") {
