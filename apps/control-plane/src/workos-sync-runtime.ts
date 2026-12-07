@@ -14,7 +14,7 @@ import type { WorkOSManagementProvider } from "./workos-provider.js";
 import { WorkOSEventsReconciler } from "./workos-sync-events.js";
 import { DeletionLifecycleProcessor } from "./deletion-lifecycle.js";
 
-import { CloudWorkerScheduler } from "./worker-scheduler.js";
+import { CloudWorkerScheduler, type WorkerWakes } from "./worker-scheduler.js";
 import {
   readWorkOSWorkerDeadlines,
   type WorkOSWork,
@@ -30,6 +30,8 @@ export type WorkOSSyncRuntimeOptions = {
   commandIntervalMs?: number;
   /** Explicit fallback override for the shared account queue deadline read. */
   intervalMs?: number;
+  /** Event scheduling: the queue deadline read waits the safety interval while zeros_account_maintenance_work is up. */
+  wakes?: WorkerWakes;
   /** Webhooks are immediate; Events API is the ordered repair path. */
   eventIntervalMs?: number;
   notificationIntervalMs?: number;
@@ -147,6 +149,7 @@ export function startWorkOSSyncRuntime(options: WorkOSSyncRuntimeOptions): {
     },
     {
       readBeforeRun: true,
+      ...(options.wakes ? { wakes: options.wakes } : {}),
     },
   );
   const eventScheduler = new CloudWorkerScheduler(

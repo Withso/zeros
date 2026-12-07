@@ -3,6 +3,7 @@
 import { serve } from "@hono/node-server";
 import { createCloudV2 } from "./cloud/composition.js";
 import { workerPollingOptions } from "./worker-polling-config.js";
+import { WorkerWakeSource } from "./worker-scheduler.js";
 import { startWorkerNotifications } from "./worker-notifications.js";
 import { loadConfig } from "./config.js";
 import { createMigrationPool } from "./db.js";
@@ -65,12 +66,16 @@ if (migrationResult.status.state === "controlled_migration_pending") {
 }
 const stopGithubCleanup = config.github && workerPool && !config.databaseMaintenanceMode
   ? startGithubOauthCleanup(workerPool) : () => {};
+// Event scheduling: the shared worker LISTEN session (startWorkerNotifications) reports its health here. Until it
+// attaches and connects, every worker keeps its one-minute fallback.
+const workerWakes = config.workerEventScheduling ? new WorkerWakeSource() : undefined;
 const workosSync = workosProvider && workerPool && !config.databaseMaintenanceMode
   ? startWorkOSSyncRuntime({
       pool: workerPool,
       provider: workosProvider,
       email: emailConfig,
       ...workerPollingOptions(config.workerPollIntervalsMs, "workos"),
+      ...(workerWakes ? { wakes: workerWakes } : {}),
       deletionLifecycleEnabled:
         migrationResult.status.state !== "controlled_migration_pending",
     })
@@ -112,12 +117,13 @@ let stopWorkerNotifications = async () => {};
 const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { hostname: config.host } : {}) }, info => {
   if (shuttingDown) return;
   if (runtimeReady && workerPool) {
-    const publisher = new SecurityEventPublisher(workerPool, console, workerPollingOptions(config.workerPollIntervalsMs, "security"));
+    const publisher = new SecurityEventPublisher(workerPool, console, { ...workerPollingOptions(config.workerPollIntervalsMs, "security"),
+      ...(workerWakes ? { wakes: workerWakes } : {}) });
     stopSecurityEventPublisher = publisher.start();
     stopWorkerNotifications = startWorkerNotifications(listenerPool, {
       security: () => publisher.notify(),
       ...(workosSync ? { workos: () => workosSync.notify() } : {}),
-    });
+    }, console, workerWakes);
   }
   console.log(`[control-plane] listening on :${info.port}`);
 });
