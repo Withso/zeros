@@ -40,7 +40,9 @@ export type DatabaseTimingSpan = Readonly<{
 export type RequestClient = "ios" | "desktop" | "web" | "other";
 export type RequestDatabaseTiming = Readonly<{
   version: 1; scope: "transaction-helpers-and-provider-locks";
-  method: string; route: string; status: number | "error"; client: RequestClient;
+  /** BACKGROUND: work outside any request, `route` is its code origin. DETACHED: work that outlived its request,
+   * `route` is that request's template and `operation` the code origin. */
+  method: string; route: string; status: number | "error" | "background"; client: RequestClient;
   /** A multiplexed route's fixed operation (allowlisted by its route), when it named one. */
   operation?: string;
   spans: readonly DatabaseTimingSpan[]; droppedSpans: number;
