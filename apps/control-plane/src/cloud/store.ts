@@ -499,11 +499,58 @@ const DAY_MS = 24 * 60 * 60_000;
  * changed since, or this stop's retries are exhausted, or 12 days after the archive. Over alias w.
  * It reads the raw probe, not a suspect archive's marker (stop_archive_failed_generation): a backup forks that same
  * archive, so it could not add what the archive lacks, and a clean probe already found nothing off GitHub. */
-const FINAL_BACKUP_PENDING = `(w.archived_at IS NOT NULL AND w.archived_at > clock_timestamp() - interval '12 days'
+const FINAL_BACKUP_PENDING_SQL = sql`(w.archived_at IS NOT NULL AND w.archived_at > clock_timestamp() - interval '12 days'
   AND w.checkpoint_stop_generation IS DISTINCT FROM w.stop_generation
   AND NOT (w.backup_probe = 'clean' AND w.backup_probe_generation = w.stop_generation
     AND w.changed_since_stop_generation IS DISTINCT FROM w.stop_generation)
   AND NOT (w.checkpoint_retry_generation IS NOT DISTINCT FROM w.stop_generation AND w.checkpoint_retry_exhausted_at IS NOT NULL))`;
+const FINAL_BACKUP_PENDING = FINAL_BACKUP_PENDING_SQL.text;
+/** Workspaces a checkpoint retry may claim (CloudV2Store.claimCheckpointRetry), before its exclusions. `budgets` limits
+ * only a new retry, as in the claim; the sweep probe passes true, which can only widen the set. */
+export const cloudV2CheckpointRetryDue = (input: { firstDelayMs: SqlFragment; windowMs: SqlFragment; retention: SqlFragment;
+  budgets: SqlFragment }) => sql`FROM cloud_v2_workspaces w WHERE (
+           (checkpoint_retry_fork IS NOT NULL AND state NOT IN ('deleting','deleted')
+             AND coalesce(checkpoint_retry_at, '-infinity') <= clock_timestamp())
+           OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending
+             AND checkpoint_stop_generation IS DISTINCT FROM stop_generation
+             -- Retention S3: an archive's final backup counts its 12 days from the archive, and goes first.
+             AND (coalesce(stopped_at, updated_at) > clock_timestamp() - make_interval(secs => ${input.windowMs}::double precision / 1000)
+               OR (${input.retention} AND ${FINAL_BACKUP_PENDING_SQL}))
+             -- Retention S2: not while a maintenance wake has the machine running.
+             AND (maintenance_attempt IS NULL OR maintenance_started_at < clock_timestamp() - interval '10 minutes')
+             AND (checkpoint_retry_generation IS DISTINCT FROM stop_generation OR checkpoint_retry_exhausted_at IS NULL)
+             AND CASE WHEN checkpoint_retry_generation IS NOT DISTINCT FROM stop_generation THEN coalesce(checkpoint_retry_at, '-infinity')
+               WHEN ${input.retention} AND ${FINAL_BACKUP_PENDING_SQL} THEN '-infinity'
+               ELSE CASE WHEN ${input.retention} THEN greatest(coalesce(stopped_at, updated_at), coalesce(retention_started_at, '-infinity'))
+                 ELSE coalesce(stopped_at, updated_at) END + make_interval(secs => ${input.firstDelayMs}::double precision / 1000) END <= clock_timestamp()
+             AND (NOT ${input.retention} OR backup_probe IS DISTINCT FROM 'clean' OR backup_probe_generation IS DISTINCT FROM stop_generation
+               OR ${FINAL_BACKUP_PENDING_SQL})
+             AND ${input.budgets}))`;
+/** A sleeping workspace due a maintenance wake (CloudV2Store.claimMaintenanceWake), before its exclusions and budget. */
+export const cloudV2MaintenanceWakeDue = (staleMs: SqlFragment) => sql`FROM cloud_v2_workspaces w
+         WHERE w.state='stopped' AND w.boat_sandbox_id IS NOT NULL AND NOT w.restore_pending AND w.checkpoint_retry_fork IS NULL
+           AND (w.maintenance_attempt IS NULL OR w.maintenance_started_at < clock_timestamp() - make_interval(secs => ${staleMs}::double precision / 1000))
+           AND greatest(w.machine_stopped_at, w.stopped_at) IS NOT NULL
+           -- A failed wake backs off an hour, and one that found the machine gone is not repeated for this stop.
+           AND NOT EXISTS (SELECT 1 FROM cloud_v2_maintenance_wakes m WHERE m.workspace_id=w.id AND m.kind='wake'
+             AND (m.started_at > clock_timestamp() - interval '1 hour'
+               OR (m.outcome='gone' AND m.started_at > greatest(w.machine_stopped_at, w.stopped_at))))
+           AND greatest(w.machine_stopped_at, w.stopped_at) + interval '10 days' + make_interval(secs => abs(hashtext(w.id::text)) % 43200) <= clock_timestamp()
+           -- Archived: one more wake on the machine's own schedule, then none. It scrubs the machine, so it
+           -- waits for the archive's final backup, but never past 12 days since the machine's stop: then
+           -- it runs as an ordinary wake (no scrub) and the next one, 10 days later, is the archived wake.
+           AND (w.archived_at IS NULL OR w.archive_wake_done_at IS NULL OR w.archive_wake_done_at < w.archived_at)
+           AND (w.archived_at IS NULL OR NOT ${FINAL_BACKUP_PENDING_SQL}
+             OR greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp())`;
+/** Running workspaces holding a message that pull would deliver now but has not for 90 s (CloudV2Store.providerStopSuspects). */
+export const CLOUD_V2_PROVIDER_STOP_SUSPECTS = sql`FROM cloud_v2_workspaces w JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id
+       JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id
+       WHERE w.state='running' AND w.archived_at IS NULL AND w.boat_sandbox_id IS NOT NULL AND w.worker_boot_id IS NOT NULL
+         AND w.worker_token_hash IS NOT NULL AND p.state IN ('queued','inboxed') AND p.epoch=c.epoch AND p.access_epoch=w.access_epoch
+         AND NOT p.cancel_requested AND p.payload IS NOT NULL AND (p.lease_until IS NULL OR p.lease_until<=clock_timestamp())
+         AND p.updated_at<clock_timestamp()-interval '90 seconds'
+         AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox older WHERE older.workspace_id=p.workspace_id AND older.chat_id=p.chat_id
+           AND older.sequence<p.sequence AND older.state IN ('queued','inboxed','dispatching','accepted'))`;
 /** Retention S3's archive fields. Boat removes a machine about 14 days after its last stop; an archived
  * workspace still owed its one wake has it 10 days later, so 24 days from now's last stop. */
 function archiveFields(row: Row): Pick<CloudV2Workspace, "archiveReason" | "machineExpectedGoneAt" | "backupRemovalAt" | "restores"> {
@@ -1331,14 +1378,7 @@ export class CloudV2Store {
   async providerStopSuspects(limit = 16): Promise<CloudV2ProviderStopBinding[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; boat_sandbox_id: string; worker_boot_id: string; token_hash: string; access_epoch: string }>(
       `SELECT w.id,w.boat_sandbox_id,w.worker_boot_id,encode(w.worker_token_hash,'hex') AS token_hash,w.access_epoch::text,min(p.updated_at) AS waiting_since
-       FROM cloud_v2_workspaces w JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id
-       JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id
-       WHERE w.state='running' AND w.archived_at IS NULL AND w.boat_sandbox_id IS NOT NULL AND w.worker_boot_id IS NOT NULL
-         AND w.worker_token_hash IS NOT NULL AND p.state IN ('queued','inboxed') AND p.epoch=c.epoch AND p.access_epoch=w.access_epoch
-         AND NOT p.cancel_requested AND p.payload IS NOT NULL AND (p.lease_until IS NULL OR p.lease_until<=clock_timestamp())
-         AND p.updated_at<clock_timestamp()-interval '90 seconds'
-         AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox older WHERE older.workspace_id=p.workspace_id AND older.chat_id=p.chat_id
-           AND older.sequence<p.sequence AND older.state IN ('queued','inboxed','dispatching','accepted'))
+       ${CLOUD_V2_PROVIDER_STOP_SUSPECTS.text}
        GROUP BY w.id ORDER BY waiting_since LIMIT $1`, [limit]));
     return rows.map(row => ({ workspaceId: row.id, sandboxId: row.boat_sandbox_id, bootId: row.worker_boot_id, workerTokenHash: row.token_hash, accessEpoch: row.access_epoch }));
   }
@@ -1940,31 +1980,17 @@ export class CloudV2Store {
      * found nothing is never backed up, and no backup is claimed while `forksPerHour` forks began in the last hour. */
     retention?: { forksPerHour: number; maintenance?: { perHour: number; perDay: number } } }):
     Promise<(CloudV2LifecycleWorkspace & { retry: CloudV2CheckpointRetry }) | null> {
+    const retention = SqlFragment.boolean(input.retention !== undefined);
+    const due = cloudV2CheckpointRetryDue({ firstDelayMs: SqlFragment.integer(input.firstDelayMs, 0, Number.MAX_SAFE_INTEGER),
+      windowMs: SqlFragment.integer(input.windowMs, 0, Number.MAX_SAFE_INTEGER), retention,
+      budgets: sql`(NOT ${retention} OR (SELECT count(*) FROM cloud_v2_workspaces f
+               WHERE f.backup_forked_at > clock_timestamp() - interval '1 hour') < $3::integer)
+             AND ($4::integer IS NULL OR ((SELECT count(*) FROM cloud_v2_maintenance_wakes m WHERE m.started_at > clock_timestamp() - interval '1 hour') < $4::integer
+               AND (SELECT count(*) FROM cloud_v2_maintenance_wakes m WHERE m.started_at > clock_timestamp() - interval '1 day') < $5::integer))` });
     const { rows } = await withSystemTx(this.pool, tx => tx.query<RetryRow>(
       `WITH due AS MATERIALIZED (
-         SELECT w.id FROM cloud_v2_workspaces w
-         WHERE NOT (id = ANY($4::uuid[])) AND (
-           (checkpoint_retry_fork IS NOT NULL AND state NOT IN ('deleting','deleted')
-             AND coalesce(checkpoint_retry_at, '-infinity') <= clock_timestamp())
-           OR (state = 'stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending
-             AND checkpoint_stop_generation IS DISTINCT FROM stop_generation
-             -- Retention S3: an archive's final backup counts its 12 days from the archive, and goes first.
-             AND (coalesce(stopped_at, updated_at) > clock_timestamp() - make_interval(secs => $3::double precision / 1000)
-               OR ($5::boolean AND ${FINAL_BACKUP_PENDING}))
-             -- Retention S2: not while a maintenance wake has the machine running.
-             AND (maintenance_attempt IS NULL OR maintenance_started_at < clock_timestamp() - interval '10 minutes')
-             AND (checkpoint_retry_generation IS DISTINCT FROM stop_generation OR checkpoint_retry_exhausted_at IS NULL)
-             AND CASE WHEN checkpoint_retry_generation IS NOT DISTINCT FROM stop_generation THEN coalesce(checkpoint_retry_at, '-infinity')
-               WHEN $5::boolean AND ${FINAL_BACKUP_PENDING} THEN '-infinity'
-               ELSE CASE WHEN $5::boolean THEN greatest(coalesce(stopped_at, updated_at), coalesce(retention_started_at, '-infinity'))
-                 ELSE coalesce(stopped_at, updated_at) END + make_interval(secs => $2::double precision / 1000) END <= clock_timestamp()
-             AND (NOT $5::boolean OR backup_probe IS DISTINCT FROM 'clean' OR backup_probe_generation IS DISTINCT FROM stop_generation
-               OR ${FINAL_BACKUP_PENDING})
-             AND (NOT $5::boolean OR (SELECT count(*) FROM cloud_v2_workspaces f
-               WHERE f.backup_forked_at > clock_timestamp() - interval '1 hour') < $6::integer)
-             AND ($7::integer IS NULL OR ((SELECT count(*) FROM cloud_v2_maintenance_wakes m WHERE m.started_at > clock_timestamp() - interval '1 hour') < $7::integer
-               AND (SELECT count(*) FROM cloud_v2_maintenance_wakes m WHERE m.started_at > clock_timestamp() - interval '1 day') < $8::integer))))
-         ORDER BY CASE WHEN $5::boolean AND ${FINAL_BACKUP_PENDING} THEN 0 ELSE 1 END, coalesce(checkpoint_retry_at, stopped_at, updated_at)
+         SELECT w.id ${due.text} AND NOT (w.id = ANY($2::uuid[]))
+         ORDER BY CASE WHEN ${retention.text} AND ${FINAL_BACKUP_PENDING} THEN 0 ELSE 1 END, coalesce(checkpoint_retry_at, stopped_at, updated_at)
          LIMIT 1 FOR UPDATE SKIP LOCKED)
        UPDATE cloud_v2_workspaces w SET
          checkpoint_retry_attempts = CASE WHEN w.checkpoint_retry_generation IS NOT DISTINCT FROM w.stop_generation THEN w.checkpoint_retry_attempts ELSE 0 END,
@@ -1973,10 +1999,10 @@ export class CloudV2Store {
          checkpoint_retry_at = clock_timestamp() + make_interval(secs => $1::double precision / 1000)
        FROM due WHERE w.id = due.id
        RETURNING ${LIFECYCLE_COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},
-         CASE WHEN $5::boolean AND ${FINAL_BACKUP_PENDING} THEN greatest(coalesce(w.stopped_at, w.updated_at), w.archived_at)
+         CASE WHEN ${retention.text} AND ${FINAL_BACKUP_PENDING} THEN greatest(coalesce(w.stopped_at, w.updated_at), w.archived_at)
            ELSE coalesce(w.stopped_at, w.updated_at) END AS retry_stopped_at,
          w.checkpoint_retry_generation, w.checkpoint_retry_attempts, w.checkpoint_retry_exhausted_at, ${lifecycleSubmodules("w")}`,
-      [input.leaseMs, input.firstDelayMs, input.windowMs, input.excludeIds ?? [], input.retention !== undefined, input.retention?.forksPerHour ?? 0,
+      [input.leaseMs, input.excludeIds ?? [], input.retention?.forksPerHour ?? 0,
         input.retention?.maintenance?.perHour ?? null, input.retention?.maintenance?.perDay ?? null]));
     const row = rows[0];
     return row ? { ...lifecycleWorkspace(row), retry: { generation: row.checkpoint_retry_generation, attempts: row.checkpoint_retry_attempts,
@@ -2122,23 +2148,9 @@ export class CloudV2Store {
         FROM cloud_v2_maintenance_wakes WHERE started_at > clock_timestamp() - interval '1 day'`)).rows[0]!;
       if (budget.hour >= input.perHour || budget.day >= input.perDay) return null;
       const due = (await tx.query<{ id: string; maintenance_attempt: string | null }>(
-        `SELECT id, maintenance_attempt FROM cloud_v2_workspaces
-         WHERE state='stopped' AND boat_sandbox_id IS NOT NULL AND NOT restore_pending AND checkpoint_retry_fork IS NULL
-           AND NOT (id = ANY($1::uuid[]))
-           AND (maintenance_attempt IS NULL OR maintenance_started_at < clock_timestamp() - make_interval(secs => $2::double precision / 1000))
-           AND greatest(machine_stopped_at, stopped_at) IS NOT NULL
-           -- A failed wake backs off an hour; one that found the machine gone is not repeated for this stop.
-           AND NOT EXISTS (SELECT 1 FROM cloud_v2_maintenance_wakes m WHERE m.workspace_id=cloud_v2_workspaces.id AND m.kind='wake'
-             AND (m.started_at > clock_timestamp() - interval '1 hour'
-               OR (m.outcome='gone' AND m.started_at > greatest(cloud_v2_workspaces.machine_stopped_at, cloud_v2_workspaces.stopped_at))))
-           AND greatest(machine_stopped_at, stopped_at) + interval '10 days' + make_interval(secs => abs(hashtext(id::text)) % 43200) <= clock_timestamp()
-           -- Archived: one more wake on the machine's own schedule, then none. It scrubs the machine, so it
-           -- waits for the archive's final backup, but never past 12 days since the machine's stop: then
-           -- it runs as an ordinary wake (no scrub) and the next one, 10 days later, is the archived wake.
-           AND (archived_at IS NULL OR archive_wake_done_at IS NULL OR archive_wake_done_at < archived_at)
-           AND (archived_at IS NULL OR NOT ${FINAL_BACKUP_PENDING.replace(/\bw\./g, "cloud_v2_workspaces.")}
-             OR greatest(machine_stopped_at, stopped_at) + interval '12 days' <= clock_timestamp())
-         ORDER BY greatest(machine_stopped_at, stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? [], input.staleMs])).rows[0];
+        `SELECT w.id, w.maintenance_attempt ${cloudV2MaintenanceWakeDue(SqlFragment.integer(input.staleMs, 0, Number.MAX_SAFE_INTEGER)).text}
+           AND NOT (w.id = ANY($1::uuid[]))
+         ORDER BY greatest(w.machine_stopped_at, w.stopped_at) LIMIT 1 FOR UPDATE SKIP LOCKED`, [input.excludeIds ?? []])).rows[0];
       if (!due) return null;
       if (due.maintenance_attempt) await tx.query(`UPDATE cloud_v2_maintenance_wakes SET outcome='failed', finished_at=clock_timestamp()
         WHERE attempt=$1 AND finished_at IS NULL`, [due.maintenance_attempt]);

@@ -26,7 +26,8 @@ import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_EXECUTION_ACTIVATIONS_DUE } from "./execution/activation.js";
 import { CLOUD_RUNTIME_HANDOFFS_PENDING } from "./runtime-handoff-store.js";
 import { CLOUD_V2_PROMPT_WAKE_PENDING } from "./prompt-outbox.js";
-import { cloudV2ClaimableWorkspaces, cloudV2HealCandidates, cloudV2IdleWorkspaces, cloudV2LeasesDue } from "./store.js";
+import { CLOUD_V2_PROVIDER_STOP_SUSPECTS, cloudV2CheckpointRetryDue, cloudV2ClaimableWorkspaces, cloudV2HealCandidates, cloudV2IdleWorkspaces, cloudV2LeasesDue,
+  cloudV2MaintenanceWakeDue } from "./store.js";
 import { checkpointSubmodules, restoreSubmodules, submoduleOutcome, unrestoredPlace } from "./submodule-checkpoints.js";
 import { CLOUD_V2_BACKUP_PROBE_SECONDS, CLOUD_V2_CHECKPOINT_ERRORS, CLOUD_V2_CHECKPOINT_SECONDS, WORKER_OFF_COMMAND, WORKER_UNIT_CHECK, backupProbeCommand, checkpointCommand,
   cloudV2CheckpointObject, heldSubmodulesCommand, parseBackupProbe, parseCheckpointResult, parseRestoreResult, restoreCommand, workerUnitOff, type BackupProbe,
@@ -260,6 +261,9 @@ export type CloudV2LifecycleDeps = {
   executionActivations?: { tick(): Promise<void> };
   /** Gates an idle timer sweep's candidate scans (sweep-probe.ts). Without it every sweep is full. */
   sweepProbe?: Pick<CloudV2SweepProbe, "read">;
+  /** Event scheduling: the provider-stop scan, checkpoint retry and maintenance wake run only when the probe finds work
+   * for them (or on a full pass), not on every timer sweep. */
+  probeClaims?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
   /** Holds creates and wakes that fail the same way across workspaces (wake-breaker.ts) instead of failing each one,
@@ -378,6 +382,16 @@ export function cloudV2LeasesDueTerm(now: Date): SqlFragment {
 export function cloudV2HealDueTerm(now: Date): SqlFragment {
   return anyRow([cloudV2HealCandidates(SqlFragment.timestamp(new Date(now.getTime() - CLOUD_V2_HEAL_AFTER_MS)))]);
 }
+
+/** The sweep probe's terms for the three scans a timer sweep ran every minute whatever was due (event scheduling): each a
+ * superset of what its claim may take, from the claim's own source. */
+export const cloudV2ProviderStopDueTerm = (): SqlFragment => anyRow([CLOUD_V2_PROVIDER_STOP_SUSPECTS]);
+export function cloudV2CheckpointRetryDueTerm(retention: boolean): SqlFragment {
+  return anyRow([cloudV2CheckpointRetryDue({ firstDelayMs: SqlFragment.integer(retention ? CLOUD_V2_BACKUP_DELAY_MS : RETRY_FIRST_MS, 0, Number.MAX_SAFE_INTEGER),
+    windowMs: SqlFragment.integer(CLOUD_V2_CHECKPOINT_RETRY_WINDOW_MS, 0, Number.MAX_SAFE_INTEGER), retention: SqlFragment.boolean(retention), budgets: sql`true` })]);
+}
+export const cloudV2MaintenanceWakeDueTerm = (): SqlFragment =>
+  anyRow([cloudV2MaintenanceWakeDue(SqlFragment.integer(CLOUD_V2_MAINTENANCE_STALE_MS, 0, Number.MAX_SAFE_INTEGER))]);
 
 /** Whether lifecycle admission has anything to do at `now`: an activation step, a runtime handoff, a wake, an idle
  * stop or a claim. The sweep probe's expression, from the same sources those statements use. */
@@ -566,10 +580,12 @@ export class CloudV2Lifecycle {
     // A ready copy clones and sets up a whole repository; it never waits for, or holds up, a Cloud Computer build.
     if (this.deps.readyCopyBuilds && !this.copying && due.readyCopies)
       this.copying = this.deps.readyCopyBuilds.tick().catch(() => {}).finally(() => { this.copying = null; });
+    // A probe that found none of a scan's work stands for that scan, as the lease and heal scans below.
+    const probed = (category: "providerStop" | "checkpointRetry" | "maintenanceWake") => !this.deps.probeClaims || due[category];
     // Idle stop skips a workspace with pending messages; this finds the ones whose VM Boat stopped underneath them.
     if (this.deps.providerStop && !this.providerStopScan && now - this.lastProviderStopScan >= 60_000) {
       this.lastProviderStopScan = now;
-      this.providerStopScan = this.deps.providerStop.scan().catch(() => {}).finally(() => { this.providerStopScan = null; });
+      if (probed("providerStop")) this.providerStopScan = this.deps.providerStop.scan().catch(() => {}).finally(() => { this.providerStopScan = null; });
     }
     for (const idle of due.lifecycle ? await this.deps.store.idleSince(new Date(now - CLOUD_V2_IDLE_STOP_MS)) : []) {
       if (this.deps.stopIdle) await this.deps.stopIdle(idle.id, new Date(now - CLOUD_V2_IDLE_STOP_MS));
@@ -597,7 +613,7 @@ export class CloudV2Lifecycle {
     let retryStarted: Promise<void> | null = null;
     if ((this.deps.checkpointRetry || this.retention) && this.deps.checkpoints && !this.retrying && !this.maintaining && now >= this.nextRetryScan && this.inFlight.size < CONCURRENCY) {
       this.nextRetryScan = now + MAINTENANCE_SCAN_MS;
-      this.retrying = this.retryCheckpoint()
+      if (probed("checkpointRetry")) this.retrying = this.retryCheckpoint()
         // Another one may be due at once; otherwise wait for the next scan.
         .then(claimed => { if (claimed) this.nextRetryScan = -Infinity; })
         .catch(error => this.deps.logger?.warn(`[cloud-v2] checkpoint retry step failed (${errorCode(error)})`))
@@ -611,7 +627,7 @@ export class CloudV2Lifecycle {
     if (this.retention && !this.maintaining && (!this.retrying || this.retrying === retryStarted) && now >= this.nextMaintenanceScan && this.inFlight.size <= CONCURRENCY - 2) {
       this.nextMaintenanceScan = now + MAINTENANCE_SCAN_MS;
       const after = retryStarted ?? Promise.resolve();
-      this.maintaining = after.then(() => this.maintenanceWake())
+      if (probed("maintenanceWake")) this.maintaining = after.then(() => this.maintenanceWake())
         .then(claimed => { if (claimed) this.nextMaintenanceScan = -Infinity; })
         .then(() => this.reportBacklog(now))
         .catch(error => this.deps.logger?.warn(`[cloud-v2] maintenance wake step failed (${errorCode(error)})`))

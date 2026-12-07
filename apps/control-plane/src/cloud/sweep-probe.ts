@@ -2,9 +2,11 @@ import type pg from "pg";
 import { withSystemStatement } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 
-export type CloudV2SweepCategory = "lifecycle" | "computers" | "readyCopies" | "bases" | "sharedBase" | "leases" | "heal";
+export type CloudV2SweepCategory = "lifecycle" | "computers" | "readyCopies" | "bases" | "sharedBase" | "leases" | "heal"
+  | "providerStop" | "checkpointRetry" | "maintenanceWake";
 export type CloudV2SweepDue = Record<CloudV2SweepCategory, boolean>;
-const CATEGORIES: readonly CloudV2SweepCategory[] = ["lifecycle", "computers", "readyCopies", "bases", "sharedBase", "leases", "heal"];
+const CATEGORIES: readonly CloudV2SweepCategory[] = ["lifecycle", "computers", "readyCopies", "bases", "sharedBase", "leases", "heal",
+  "providerStop", "checkpointRetry", "maintenanceWake"];
 export const ALL_SWEEP_DUE: CloudV2SweepDue = Object.freeze(Object.fromEntries(CATEGORIES.map(category => [category, true])) as CloudV2SweepDue);
 
 /** Each category's due work as one boolean expression, built from the same
