@@ -45,4 +45,5 @@ export class CloudV2PromptSignals {
   }
   wake(workspaceId: string): void { for (const dispose of [...this.waiters.get(workspaceId) ?? []]) (this.wakes.get(dispose) ?? dispose)(); }
   wakeAll(): void { for (const id of [...this.waiters.keys()]) this.wake(id); }
+  wakePrefix(prefix: string): void { for (const id of [...this.waiters.keys()]) if (id.startsWith(prefix)) this.wake(id); }
 }

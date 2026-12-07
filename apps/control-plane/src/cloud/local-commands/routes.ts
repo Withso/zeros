@@ -15,7 +15,9 @@ import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
 import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
 import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema } from "../workspace-sync/contract.js";
 
-export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands; notifications?: CloudNotifyUser };
+/** `push` (CLOUD_V2_DEVICE_EVENTS_PUSH): the events stream reads the database on hints, not on every heartbeat. */
+export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands;
+  notifications?: CloudNotifyUser; push?: boolean };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
 export function localRouteError(error: Error, c: Context): Response {
   // PostgreSQL errors may include a failing row, including encrypted material
@@ -28,6 +30,9 @@ export function localRouteError(error: Error, c: Context): Response {
 }
 const TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKEW_MS = 10_000;
 const STREAM_FALLBACK_MS = 60_000;
+/** With pushes, a stream without required presence rereads at least this often, for inputs no hint covers (a
+ * connection's 12-hour window, Hold and entitlement clocks). A stream usually ends at its token's end sooner. */
+const STREAM_SAFETY_MS = 10 * 60_000;
 const empty = z.object({}).strict();
 export const localUuid = (value: string) => {
   if (!z.string().uuid().safeParse(value).success) throw new HttpError(404, "not_found", "Local command resource not found");
@@ -151,7 +156,8 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       localCommandDiagnostic({ event: "channel_opened", userId: user.id, ...identity });
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
-      let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false;
+      let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false, woken = false, beatsSinceRead = 0;
+      let snapshot: Awaited<ReturnType<CloudLocalDevices["snapshot"]>> | undefined;
       const unsubscribeDevice = c.req.header(SYNC_WANTED_HEADER) === "1"
         ? deps.signals.deviceChanges(user.id, identity.deviceId, () => { deviceChanged = true; }) : undefined;
       // An access token lives minutes and the session outlives it. The channel
@@ -174,7 +180,14 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             Math.max(0, Math.min(STREAM_FALLBACK_MS-(Date.now()-lastHeartbeat), tokenEnd-TOKEN_END_MARGIN_MS-Date.now())), signal);
           try {
             const observedChange = deviceChanged; deviceChanged = false;
-            const snapshot = await deps.devices.snapshot(user, identity, initial.streamId ?? undefined);
+            // With pushes, every input of the snapshot that a hint covers (device and session fences, connected Macs,
+            // requests, notifications, security events, a LISTEN reconnect) wakes this stream, so it reads only then.
+            // Required presence is renewed by this read, so it keeps the heartbeat cadence.
+            const read = !deps.push || !snapshot || woken || observedChange || pendingNotifications.size > 0
+              || heartbeat && (snapshot.presence.presenceRequired || ++beatsSinceRead >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS);
+            woken = false;
+            if (read) { snapshot = await deps.devices.snapshot(user, identity, initial.streamId ?? undefined); beatsSinceRead = 0; }
+            if (!snapshot) throw new Error("device_snapshot_missing");
             const encodedPresence = JSON.stringify(snapshot.presence);
             if (first) {
               await stream.writeSSE({ event: "ready", data: JSON.stringify({ ...identity, presence: snapshot.presence,
@@ -183,7 +196,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
               first = false;
             } else if (observedChange || encodedPresence !== previousPresence) await stream.writeSSE({ event: "presence", data: encodedPresence });
             previousPresence = encodedPresence;
-            if (deps.requests) {
+            if (deps.requests && read) {
               const notices = snapshot.hasRequests ? await deps.requests.notices(user,identity) : [], retained = new Set(notices.map(value => value.requestId));
               for (const [key,prior] of sent) if (!retained.has(key)) {
                 if (JSON.parse(prior).state !== "terminal") {
@@ -202,7 +215,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
                 if (sent.get(notice.requestId) === data) continue;
                 await stream.writeSSE({ event: "request", data }); sent.set(notice.requestId,data);
               }
-            } else sent.clear();
+            } else if (!deps.requests) sent.clear();
             if (deps.notifications && pendingNotifications.size) {
               const hints = [...pendingNotifications.values()]; pendingNotifications.clear();
               const notifications = await deps.notifications.read(user,identity,hints,initial.checkedAt,includeNotificationTurnKey);
@@ -213,6 +226,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             }
             if (!deps.signals.healthy()) { closeReason = "signals_unhealthy"; break; }
             await waiter.wait;
+            woken = waiter.woken();
           } finally { waiter.dispose(); }
         }
         if (stream.aborted || signal.aborted) closeReason = "client_closed";

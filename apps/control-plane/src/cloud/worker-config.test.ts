@@ -62,6 +62,14 @@ it("keeps execution token verdicts out of memory until a deployment opts in, and
   expect(loadConfig({ ...base, CLOUD_V2_EXECUTION_AUTH_CACHE: "on" }).cloudV2?.executionAuthCache).toBe("on");
   expect(() => loadConfig({ ...base, CLOUD_V2_EXECUTION_AUTH_CACHE: "true" })).toThrow("CLOUD_V2_EXECUTION_AUTH_CACHE");
 });
+it("keeps device events reading on every heartbeat until a deployment opts in, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.deviceEventsPush).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_EVENTS_PUSH: " On " }).cloudV2?.deviceEventsPush).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_EVENTS_PUSH: "off" }).cloudV2?.deviceEventsPush).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_EVENTS_PUSH: "true" })).toThrow("CLOUD_V2_DEVICE_EVENTS_PUSH");
+});
 it("keeps checkpoint retries off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

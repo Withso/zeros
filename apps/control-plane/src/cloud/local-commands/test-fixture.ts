@@ -15,9 +15,9 @@ import type { LocalDevice } from "./contract.js";
 import { CloudLocalCommands } from "./requests.js";
 import { CloudNotifyUser } from "../notify-user/store.js";
 
-export async function localCommandsFixture(pool: pg.Pool) {
+export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
-  const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(pool);
+  const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(pool, { signIn: options.push === true });
   const requests = new CloudLocalCommands(pool,{ currentKeyVersion: 1, keys: { 1: Buffer.alloc(32,23).toString("base64url") } },devices);
   const notifications = new CloudNotifyUser(pool,devices);
   async function actor(): Promise<AuthedUser> {
@@ -46,7 +46,7 @@ export async function localCommandsFixture(pool: pg.Pool) {
     throw error;
   });
   app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
-    localDevices: { devices, signals, requests, notifications }, remoteHead: async () => null,
+    localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}) }, remoteHead: async () => null,
     bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
   const call = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },

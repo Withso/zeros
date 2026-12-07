@@ -355,6 +355,9 @@ export type CloudV2Config = {
   sharedBaseOverride?: CloudV2SharedBaseOverride | null;
   /** Execution token verdicts served from memory (cloud/execution/authorization-cache.ts). Default off. */
   executionAuthCache?: "off" | "shadow" | "on";
+  /** CLOUD_V2_DEVICE_EVENTS_PUSH: a device events stream reads the database on hints, not on every heartbeat
+   * (cloud/local-commands/routes.ts). Default off. */
+  deviceEventsPush?: boolean;
   /** Finish the stop when Boat archives a running VM on its own (cloud/provider-stop.ts). Default off. */
   providerStopRecovery?: "off" | "observe" | "on";
   /** How long after start a replica waits before async creates. Defaults to
@@ -458,6 +461,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
   const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
   if (!["off", "shadow", "on"].includes(executionAuthCache)) throw new Error("Invalid environment: CLOUD_V2_EXECUTION_AUTH_CACHE must be off, shadow or on");
+  const deviceEventsPush = env.CLOUD_V2_DEVICE_EVENTS_PUSH?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(deviceEventsPush)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_EVENTS_PUSH must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
   if (!["off", "observe", "on"].includes(providerStopRecovery)) throw new Error("Invalid environment: CLOUD_V2_PROVIDER_STOP_RECOVERY must be off, observe or on");
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
@@ -530,6 +535,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     sharedBaseOverride,
     asyncCreate: asyncCreate !== "false",
     executionAuthCache: executionAuthCache as "off" | "shadow" | "on",
+    deviceEventsPush: deviceEventsPush === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     actingUserDefault: actingUserDefault === "1",
     teamOwnership,
