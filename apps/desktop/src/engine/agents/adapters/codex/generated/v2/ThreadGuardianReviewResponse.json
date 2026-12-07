@@ -59,6 +59,10 @@
     },
     "callId": {
       "type": "string"
+    },
+    "usedRootEvidence": {
+      "description": "True if Codex used the supplied root evidence.",
+      "type": "boolean"
     }
   },
   "required": [

@@ -492,6 +492,59 @@
       "title": "AccountUpdatedNotification",
       "type": "object"
     },
+    "AccountVoiceOption": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "voice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "voice"
+      ],
+      "type": "object"
+    },
+    "AccountVoiceSettingsReadResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "selected": {
+          "type": "string"
+        },
+        "voices": {
+          "items": {
+            "$ref": "#/definitions/AccountVoiceOption"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "selected",
+        "voices"
+      ],
+      "title": "AccountVoiceSettingsReadResponse",
+      "type": "object"
+    },
+    "AccountVoiceSettingsWriteParams": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "voice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "voice"
+      ],
+      "title": "AccountVoiceSettingsWriteParams",
+      "type": "object"
+    },
+    "AccountVoiceSettingsWriteResponse": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "AccountVoiceSettingsWriteResponse",
+      "type": "object"
+    },
     "ActivePermissionProfile": {
       "properties": {
         "extends": {
@@ -793,6 +846,15 @@
         },
         "moderated": {
           "type": "boolean"
+        },
+        "promptWellbeingResults": {
+          "items": {
+            "$ref": "#/definitions/PromptWellbeingResult"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -4198,7 +4260,7 @@
           "type": "object"
         },
         {
-          "description": "Review the idle thread's final injected exec_command without executing it.",
+          "description": "Assess a supplied tool call against an idle thread's history without executing it.",
           "properties": {
             "id": {
               "$ref": "#/definitions/RequestId"
@@ -6416,6 +6478,53 @@
             "method"
           ],
           "title": "Account/usage/readRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
+                "account/voiceSettings/read"
+              ],
+              "title": "Account/voiceSettings/readRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "id",
+            "method"
+          ],
+          "title": "Account/voiceSettings/readRequest",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "$ref": "#/definitions/RequestId"
+            },
+            "method": {
+              "enum": [
+                "account/voiceSettings/write"
+              ],
+              "title": "Account/voiceSettings/writeRequestMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/AccountVoiceSettingsWriteParams"
+            }
+          },
+          "required": [
+            "id",
+            "method",
+            "params"
+          ],
+          "title": "Account/voiceSettings/writeRequest",
           "type": "object"
         },
         {
@@ -9081,6 +9190,15 @@
         },
         {
           "properties": {
+            "additionalContextLimit": {
+              "description": "Approximate token threshold for spilling plaintext `additionalContext` to disk. Defaults to 2,500. For MCP hooks, `0` and values above 10,000 trigger a warning and use 10,000. Command hooks can disable spilling with `0` or set a higher threshold. The MCP ceiling mirrors the current default tool-output budget and may change in the future. Encrypted hook output has a separate byte limit.",
+              "format": "uint",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "input": {
               "additionalProperties": true,
               "type": "object"
@@ -12656,6 +12774,73 @@
       ],
       "type": "string"
     },
+    "GuardianRootEvidence": {
+      "additionalProperties": false,
+      "description": "Parent evidence is scoped to this review. Inject the worker history with thread/inject_items.",
+      "properties": {
+        "messages": {
+          "description": "Bounded parent messages in recorded order.",
+          "items": {
+            "$ref": "#/definitions/GuardianRootEvidenceMessage"
+          },
+          "type": "array"
+        },
+        "missingAssistantContext": {
+          "type": "boolean"
+        },
+        "missingUserInstructions": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "messages",
+        "missingAssistantContext",
+        "missingUserInstructions"
+      ],
+      "type": "object"
+    },
+    "GuardianRootEvidenceMessage": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "enum": [
+                "user"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "enum": [
+                "assistant"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "GuardianUserAuthorization": {
       "description": "[UNSTABLE] Authorization level assigned by approval auto-review.",
       "enum": [
@@ -12844,7 +13029,7 @@
       ],
       "properties": {
         "additionalContextLimit": {
-          "description": "Configured `additionalContext` spill threshold. `null` uses 2,500 tokens; `0` disables spilling.",
+          "description": "Configured `additionalContext` spill threshold. `null` uses 2,500 approximate tokens. Only command hooks support `0` (no spill) or values above 10,000.",
           "format": "uint",
           "minimum": 0,
           "type": [
@@ -13562,6 +13747,13 @@
     "ListMcpServerStatusParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
+        "connectorId": {
+          "description": "Return only tools whose `_meta.connector_id` or `_meta.connectorId` equals this ID. Selected servers with no matching tools still appear on the page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cursor": {
           "description": "Opaque pagination cursor returned by a previous call.",
           "type": [
@@ -14818,6 +15010,15 @@
     "McpServerStatusUpdatedNotification": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
+        "durationMs": {
+          "description": "Elapsed startup time for a measured attempt. Older servers omit this field.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "environmentId": {
           "description": "Registration scope, not necessarily the server's execution environment.",
           "type": [
@@ -18740,6 +18941,33 @@
         "project"
       ],
       "title": "ProjectUpdateResponse",
+      "type": "object"
+    },
+    "PromptWellbeingResult": {
+      "description": "Wellbeing results for a single scored input item.",
+      "properties": {
+        "inputItemId": {
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scores": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "inputItemId",
+        "labels",
+        "scores"
+      ],
       "type": "object"
     },
     "ProviderSettings": {
@@ -24840,6 +25068,16 @@
     "ThreadDeleteParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
+        "savedSideChatIds": {
+          "description": "Verified saved TUI side chats to include in the same deletion.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "threadId": {
           "type": "string"
         }
@@ -25418,14 +25656,34 @@
     },
     "ThreadGuardianReviewParams": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "Calling `thread/guardianReview` subscribes the connection to the thread. The subscription remains after the review completes, keeping the thread loaded until the client calls `thread/unsubscribe` or disconnects. Sequential calls on the same loaded thread can reuse Guardian history across direct reviews and live approvals. The reviewer keeps a separate conversation from the actor and follows the parent thread's normal persistence settings. A retry evaluates the final call again under the current policy.",
+      "description": "Calling `thread/guardianReview` subscribes the connection to the thread. The subscription remains after the review completes, keeping the thread loaded until the client calls `thread/unsubscribe` or disconnects. Sequential calls on the same loaded thread can reuse Guardian history across direct reviews and live approvals. The reviewer keeps a separate conversation from the actor and follows the parent thread's normal persistence settings. A retry evaluates the supplied call again under the current policy.",
       "properties": {
+        "rootEvidence": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GuardianRootEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Supply parent evidence for the injected worker history on an ephemeral thread."
+        },
         "threadId": {
           "type": "string"
+        },
+        "toolCall": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ResponseItem"
+            }
+          ],
+          "description": "A plaintext Responses API function_call or custom_tool_call to assess against the idle thread's history. The call is neither appended nor executed."
         }
       },
       "required": [
-        "threadId"
+        "threadId",
+        "toolCall"
       ],
       "title": "ThreadGuardianReviewParams",
       "type": "object"
@@ -25438,6 +25696,10 @@
         },
         "callId": {
           "type": "string"
+        },
+        "usedRootEvidence": {
+          "description": "True if Codex used the supplied root evidence.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -26329,6 +26591,11 @@
             },
             "id": {
               "type": "string"
+            },
+            "imageMetadata": {
+              "additionalProperties": true,
+              "description": "Per-image metadata selected by the backend for the receiving surface.",
+              "type": "object"
             },
             "inputImages": {
               "description": "Observed local inputs for a completed generation, absent on older items.",
@@ -28529,7 +28796,7 @@
               "$ref": "#/definitions/RealtimeOutputModality"
             }
           ],
-          "description": "Selects text or audio output for the realtime session. Transport and voice stay independent so clients can choose how they connect separately from what the model emits."
+          "description": "Selects text or audio output for the realtime session."
         },
         "prompt": {
           "type": [
@@ -28580,16 +28847,6 @@
             }
           ],
           "description": "Overrides the configured realtime protocol version for this session only."
-        },
-        "voice": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RealtimeVoice"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "voiceSessionId": {
           "description": "Client-generated identifier for the product voice session. This is distinct from `realtimeSessionId`.",

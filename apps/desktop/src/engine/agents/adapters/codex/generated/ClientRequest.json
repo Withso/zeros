@@ -34,6 +34,17 @@
       ],
       "type": "object"
     },
+    "AccountVoiceSettingsWriteParams": {
+      "properties": {
+        "voice": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "voice"
+      ],
+      "type": "object"
+    },
     "AddCreditsNudgeCreditType": {
       "enum": [
         "credits",
@@ -2061,6 +2072,73 @@
       },
       "type": "object"
     },
+    "GuardianRootEvidence": {
+      "additionalProperties": false,
+      "description": "Parent evidence is scoped to this review. Inject the worker history with thread/inject_items.",
+      "properties": {
+        "messages": {
+          "description": "Bounded parent messages in recorded order.",
+          "items": {
+            "$ref": "#/definitions/GuardianRootEvidenceMessage"
+          },
+          "type": "array"
+        },
+        "missingAssistantContext": {
+          "type": "boolean"
+        },
+        "missingUserInstructions": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "messages",
+        "missingAssistantContext",
+        "missingUserInstructions"
+      ],
+      "type": "object"
+    },
+    "GuardianRootEvidenceMessage": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "enum": [
+                "user"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "role": {
+              "enum": [
+                "assistant"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "role",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "HookMigration": {
       "properties": {
         "name": {
@@ -2184,6 +2262,13 @@
     },
     "ListMcpServerStatusParams": {
       "properties": {
+        "connectorId": {
+          "description": "Return only tools whose `_meta.connector_id` or `_meta.connectorId` equals this ID. Selected servers with no matching tools still appear on the page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cursor": {
           "description": "Opaque pagination cursor returned by a previous call.",
           "type": [
@@ -3893,46 +3978,6 @@
       "enum": [
         "text",
         "audio"
-      ],
-      "type": "string"
-    },
-    "RealtimeVoice": {
-      "enum": [
-        "alloy",
-        "arbor",
-        "ash",
-        "aube",
-        "ballad",
-        "breeze",
-        "bubbie",
-        "cedar",
-        "coral",
-        "cove",
-        "echo",
-        "ember",
-        "haetsal",
-        "hanul",
-        "himari",
-        "juniper",
-        "leher",
-        "maple",
-        "marin",
-        "miko",
-        "neer",
-        "porto",
-        "rindo",
-        "rio",
-        "rivage",
-        "sage",
-        "selva",
-        "shimmer",
-        "sol",
-        "sonna",
-        "spruce",
-        "tinta",
-        "vale",
-        "verse",
-        "viola"
       ],
       "type": "string"
     },
@@ -5680,6 +5725,16 @@
     },
     "ThreadDeleteParams": {
       "properties": {
+        "savedSideChatIds": {
+          "description": "Verified saved TUI side chats to include in the same deletion.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "threadId": {
           "type": "string"
         }
@@ -5947,14 +6002,34 @@
       "type": "string"
     },
     "ThreadGuardianReviewParams": {
-      "description": "Calling `thread/guardianReview` subscribes the connection to the thread. The subscription remains after the review completes, keeping the thread loaded until the client calls `thread/unsubscribe` or disconnects. Sequential calls on the same loaded thread can reuse Guardian history across direct reviews and live approvals. The reviewer keeps a separate conversation from the actor and follows the parent thread's normal persistence settings. A retry evaluates the final call again under the current policy.",
+      "description": "Calling `thread/guardianReview` subscribes the connection to the thread. The subscription remains after the review completes, keeping the thread loaded until the client calls `thread/unsubscribe` or disconnects. Sequential calls on the same loaded thread can reuse Guardian history across direct reviews and live approvals. The reviewer keeps a separate conversation from the actor and follows the parent thread's normal persistence settings. A retry evaluates the supplied call again under the current policy.",
       "properties": {
+        "rootEvidence": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GuardianRootEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Supply parent evidence for the injected worker history on an ephemeral thread."
+        },
         "threadId": {
           "type": "string"
+        },
+        "toolCall": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ResponseItem"
+            }
+          ],
+          "description": "A plaintext Responses API function_call or custom_tool_call to assess against the idle thread's history. The call is neither appended nor executed."
         }
       },
       "required": [
-        "threadId"
+        "threadId",
+        "toolCall"
       ],
       "type": "object"
     },
@@ -6992,7 +7067,7 @@
               "$ref": "#/definitions/RealtimeOutputModality"
             }
           ],
-          "description": "Selects text or audio output for the realtime session. Transport and voice stay independent so clients can choose how they connect separately from what the model emits."
+          "description": "Selects text or audio output for the realtime session."
         },
         "prompt": {
           "type": [
@@ -7043,16 +7118,6 @@
             }
           ],
           "description": "Overrides the configured realtime protocol version for this session only."
-        },
-        "voice": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/RealtimeVoice"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "voiceSessionId": {
           "description": "Client-generated identifier for the product voice session. This is distinct from `realtimeSessionId`.",
@@ -10733,7 +10798,7 @@
       "type": "object"
     },
     {
-      "description": "Review the idle thread's final injected exec_command without executing it.",
+      "description": "Assess a supplied tool call against an idle thread's history without executing it.",
       "properties": {
         "id": {
           "$ref": "#/definitions/RequestId"
@@ -12951,6 +13016,53 @@
         "method"
       ],
       "title": "Account/usage/readRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "account/voiceSettings/read"
+          ],
+          "title": "Account/voiceSettings/readRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "id",
+        "method"
+      ],
+      "title": "Account/voiceSettings/readRequest",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "account/voiceSettings/write"
+          ],
+          "title": "Account/voiceSettings/writeRequestMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/AccountVoiceSettingsWriteParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "title": "Account/voiceSettings/writeRequest",
       "type": "object"
     },
     {
