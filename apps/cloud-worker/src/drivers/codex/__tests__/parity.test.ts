@@ -162,3 +162,37 @@ describe("Codex answers moderated on completion", () => {
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
 });
+
+describe("Codex 0.174.0 optional additions", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4P9MFAAR3Ad0FpxN3AAAAAElFTkSuQmCC";
+  const wellbeing = [{ inputItemId: "input-1", scores: { distress: 0.12 }, labels: ["low"] }];
+  const frames = (added: boolean) => [
+    { method: "mcpServer/startupStatus/updated", params: { threadId: null, name: "docs", environmentId: null, status: "ready", error: null, failureReason: null, ...(added ? { durationMs: 1250 } : {}) } },
+    { method: "item/started", params: { item: { type: "agentMessage", id: "shown", text: "", phase: "final_answer",
+      moderation: { moderated: false, display: null, ...(added ? { promptWellbeingResults: wellbeing } : {}) } } } },
+    { method: "item/agentMessage/delta", params: { itemId: "shown", delta: "Visible answer" } },
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "shown", text: "Visible answer", phase: "final_answer",
+      moderation: { moderated: false, display: null, ...(added ? { promptWellbeingResults: wellbeing } : {}) } } } },
+    { method: "item/completed", params: { item: { type: "agentMessage", id: "hidden", text: "Hidden answer", phase: "final_answer",
+      moderation: { moderated: true, display: { version: 1, mode: "hide", replacement: null }, ...(added ? { promptWellbeingResults: wellbeing } : {}) } } } },
+    { method: "item/completed", params: { item: { type: "imageGeneration", id: "image", status: "completed", revisedPrompt: null, failure: null, generationId: null,
+      result: png, startedAtMs: 1000, completedAtMs: 2000, ...(added ? { imageMetadata: { surface: "chat" } } : {}) } } },
+    { method: "turn/completed", params: { turn: { status: "completed" } } },
+  ];
+
+  it.each([CodexAppServerTranslator, CodexEventMapper])("maps wellbeing scores, image metadata and MCP startup time without changing the transcript (%s)", async (Mapper) => {
+    const run = async (added: boolean) => {
+      ids.next = 0;
+      const events: SessionNotification[] = [];
+      const mapper = new Mapper({ sessionId: "execution", emit: (event: SessionNotification) => events.push(event) });
+      mapper.startTurn();
+      for (const frame of frames(added)) mapper.handle(frame.method, frame.params);
+      await mapper.flushImageReads();
+      return { events, stopReason: mapper.stopReason };
+    };
+    const baseline = await run(false);
+    expect(baseline.events.length).toBeGreaterThan(0);
+    expect(await run(true)).toEqual(baseline);
+    expect(JSON.stringify(baseline.events)).not.toContain("Hidden answer");
+  });
+});

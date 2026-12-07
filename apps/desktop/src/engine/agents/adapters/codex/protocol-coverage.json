@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "codexProtocolVersion": "0.173.0",
+  "codexProtocolVersion": "0.174.0",
   "threadItems": {
     "handled": [
       "userMessage",
@@ -216,7 +216,9 @@
       "thread/guardianReview",
       "thread/prepareApprovedPlan",
       "thread/realtime/list",
-      "account/securitySetup/read"
+      "account/securitySetup/read",
+      "account/voiceSettings/read",
+      "account/voiceSettings/write"
     ]
   },
   "serverRequests": {

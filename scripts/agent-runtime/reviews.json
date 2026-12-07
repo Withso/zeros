@@ -9016,6 +9016,241 @@
         "apps/cloud-worker/src/drivers/cursor/__tests__/sdk-1-5-deltas.test.ts",
         "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/sdk-message-coverage.test.ts"
       ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "1ab2e4355c77d05581da4851dfb6c129adb8f44b694156b0dea49cfd92971bee",
+      "disposition": "generated-only",
+      "rationale": "The aggregate client request union adds the account voice settings pair. Both are classified generated-only; no Local or cloud caller sends them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/ClientRequest.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "7d1d7bed0dcf931a19e258e6e2b2d6e51f50cf3bcd68824aee9221dc4814361c",
+      "disposition": "generated-only",
+      "rationale": "Dynamic tool calls gained an optional supported result format and structured or error replies. Zeros registers no dynamic tools; the Local host answers item/tool/call with the unchanged contentItems fallback, which remains a valid reply.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DynamicToolCallResult.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "aa001d68563a3abae0a6041b4b0da24d36f1f49196e082cc9c5942754cfe5232",
+      "disposition": "generated-only",
+      "rationale": "Dynamic tool calls gained an optional supported result format and structured or error replies. Zeros registers no dynamic tools; the Local host answers item/tool/call with the unchanged contentItems fallback, which remains a valid reply.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DynamicToolCallParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "16b7ca17aa0ca7f317083584e386c691beb98417a14b75ee8b062f2f14b41ad3",
+      "disposition": "generated-only",
+      "rationale": "Dynamic tool calls gained an optional supported result format and structured or error replies. Zeros registers no dynamic tools; the Local host answers item/tool/call with the unchanged contentItems fallback, which remains a valid reply.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DynamicToolCallResult.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "cfb747e161b003fadb11e924d4d4d71475d42f5ff93cf5771cd976592b086def",
+      "disposition": "generated-only",
+      "rationale": "Dynamic tool calls gained an optional supported result format and structured or error replies. Zeros registers no dynamic tools; the Local host answers item/tool/call with the unchanged contentItems fallback, which remains a valid reply.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/DynamicToolResultFormat.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "d2d59521d2d698d6a6f364dd44f2a1049b8d64ae03ee3b5a87777d4067ec9374",
+      "disposition": "generated-only",
+      "rationale": "Regenerated the aggregate protocol schema from the 0.174.0 binary. The individual declarations record the reviewed moderation, image, MCP status, dynamic tool, Guardian, voice and realtime changes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/.version"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "6c863350e79716ba8876979ee287ce841eacc9bc1e735fe94fca6ae767a0b153",
+      "disposition": "generated-only",
+      "rationale": "Account voice settings are a new generated-only request pair. Zeros has no voice surface in Local or cloud and never sends account/voiceSettings/read or write.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountVoiceOption.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "179f134c94668024f328eb7280bb569ddab90f9addcc9cdac52df813a77a0d76",
+      "disposition": "generated-only",
+      "rationale": "Account voice settings are a new generated-only request pair. Zeros has no voice surface in Local or cloud and never sends account/voiceSettings/read or write.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountVoiceSettingsReadResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "df2c4ef17d780ff581260c0a681caa8a9dd7b2948d2b93b3e80a133a02eef8f0",
+      "disposition": "generated-only",
+      "rationale": "Account voice settings are a new generated-only request pair. Zeros has no voice surface in Local or cloud and never sends account/voiceSettings/read or write.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountVoiceSettingsWriteParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "2d4d7d0f3d01851c1dee88445d2a14b2b276310314e81382f62ad4144a623bde",
+      "disposition": "generated-only",
+      "rationale": "Account voice settings are a new generated-only request pair. Zeros has no voice surface in Local or cloud and never sends account/voiceSettings/read or write.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/AccountVoiceSettingsWriteResponse.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "4e18466588afa5e05cb3a577a5db43b87e271ccf4add8dca297e878823cb7c44",
+      "disposition": "intentionally-deferred",
+      "rationale": "AgentMessageModeration adds optional promptWellbeingResults scores. Local and cloud keep deciding display from moderated and display only; the scores are not shown, persisted or used for routing, and transcripts are identical with or without them.",
+      "evidence": [
+        "apps/cloud-worker/src/drivers/codex/__tests__/parity.test.ts",
+        "packages/protocol/src/codex-chat.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "a9097e7b0eb81d76f49ddfdfc68efab2398619a8bb0a30f139929627b21ca190",
+      "disposition": "generated-only",
+      "rationale": "The v2 client request union adds the account voice settings pair. Both are classified generated-only; no Local or cloud caller sends them.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/ClientRequest.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "5e6ec18e36ccb6ccb289ce87cd9326a0d9865fa95119e67aae48795554ed6671",
+      "disposition": "sdk-owned",
+      "rationale": "MCP hook handlers gain an optional additionalContextLimit spill threshold. Codex applies it to its own hook configuration; Zeros neither lists nor edits hook handlers.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ConfiguredHookHandler.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b8be4157e93b12615d158d6f3ab302f84aeb01bc52fcb4bb50048030b1f7020c",
+      "disposition": "generated-only",
+      "rationale": "Explicit thread/guardianReview now carries root evidence. Zeros consumes guardian approval reviews on its existing Local and cloud paths and does not invoke this explicit review RPC.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GuardianRootEvidence.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f103559860df390752a64965b78bb71a734adb9d467dfa91807af0f27bf91672",
+      "disposition": "generated-only",
+      "rationale": "Explicit thread/guardianReview now carries root evidence. Zeros consumes guardian approval reviews on its existing Local and cloud paths and does not invoke this explicit review RPC.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/GuardianRootEvidenceMessage.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "f78216d936a433ca88af1d4a026741f8206e67b33a06f68ab8f861653820431c",
+      "disposition": "intentionally-deferred",
+      "rationale": "mcpServerStatus/list adds an optional connectorId filter. Local Tools and the cloud driver keep reading every server for the thread without it, so inventory is unchanged.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/session-tools.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ListMcpServerStatusParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e33cd535a6bc611a22bcc3118cf5db0e3ab092de35dd95c8ed74eacc4cc0e5c1",
+      "disposition": "intentionally-deferred",
+      "rationale": "MCP startup status adds an optional durationMs. Local and cloud keep treating startup notifications as background connection state; showing startup time is deferred.",
+      "evidence": [
+        "apps/cloud-worker/src/drivers/codex/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8677604230823bcba5f865ae7c8560ebd27775f4f48cbe64aa88623eb6595a1b",
+      "disposition": "intentionally-deferred",
+      "rationale": "PromptWellbeingResult is the optional per-input score record carried by moderation. Local and cloud ignore it and render moderation exactly as before.",
+      "evidence": [
+        "apps/cloud-worker/src/drivers/codex/__tests__/parity.test.ts",
+        "packages/protocol/src/codex-chat.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "13d17d34e17b081b9a5a377a00051f649bf098e9fccbadb46cffa1d44a14bc69",
+      "disposition": "sdk-owned",
+      "rationale": "thread/delete adds optional savedSideChatIds for side chats saved by the Codex terminal client. Zeros deletes only its own thread and omits the field.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadDeleteParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "963c3513523c68ca17bf606c0130dc9dec93f1e7435d27e6cc7202733dccf889",
+      "disposition": "generated-only",
+      "rationale": "Explicit thread/guardianReview now carries root evidence. Zeros consumes guardian approval reviews on its existing Local and cloud paths and does not invoke this explicit review RPC.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadGuardianReviewParams.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "ce7d1e1abfc6826509b2041a7759471d933419577af294259d355aa092d49ad7",
+      "disposition": "generated-only",
+      "rationale": "Explicit thread/guardianReview now carries root evidence. Zeros consumes guardian approval reviews on its existing Local and cloud paths and does not invoke this explicit review RPC.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadGuardianReviewResponse.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "5d4992d686b44140bd491724f2f87143ed2029ba5303168f33a5205f31918864",
+      "disposition": "preserved-generically",
+      "rationale": "Thread items gain optional image generation imageMetadata and moderation wellbeing scores. Local and cloud map image output and agent messages unchanged; the parity test proves identical transcripts with and without the fields.",
+      "evidence": [
+        "apps/cloud-worker/src/drivers/codex/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts",
+        "apps/cloud-worker/src/drivers/codex/event-mapper.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "a37e849a2881ba597d4bb1fdbc1dd5cfa14c6ac14cfadb803d515cd5e0df9776",
+      "disposition": "generated-only",
+      "rationale": "Realtime session start drops its voice selector. Zeros does not start realtime sessions in Local or cloud.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadRealtimeStartParams.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
+      ]
     }
   ]
 }
