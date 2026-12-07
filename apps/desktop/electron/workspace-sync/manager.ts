@@ -17,6 +17,10 @@ export interface SyncManagerDeps {
   log?(line: string): void;
   open?: typeof SyncEngine.open;
   wait?(ms: number, wake: { promise: Promise<void> }): Promise<void>;
+  /** How long a paused (sleeping) workspace waits before asking for a grant again: longer while catalog events are
+   * live, since that workspace's lifecycle hint (catalogHint) wakes it when it starts. PAUSED_MS without it. */
+  pausedMs?(): number;
+  now?(): number;
 }
 
 const IDLE_PULL_MS = 60_000, PAUSED_MS = 60_000, RETRY_MS = 1_000, ERROR_MS = 60_000, UPDATE_MS = 300_000;
@@ -24,8 +28,12 @@ const IDLE_PULL_MS = 60_000, PAUSED_MS = 60_000, RETRY_MS = 1_000, ERROR_MS = 60
 const UNREACHABLE_FIRST_MS = 2_000, UNREACHABLE_MAX_MS = 300_000, UNREACHABLE_ERROR_AFTER = 5;
 /** Turning sync off never waits longer than this for a run to end (a stuck pull must not keep the switch on). */
 const STOP_WAIT_MS = 250;
+/** A lifecycle hint can land before the woken VM's worker is sync-ready, so a hinted run that is still paused retries
+ * on this short schedule (then each minute) for HINT_RETRY_FOR_MS after the hint, before any longer pausedMs. */
+const HINT_RETRY_MS = [5_000, 15_000, 60_000] as const, HINT_RETRY_FOR_MS = 5 * 60_000;
 
-interface Run { stop: AbortController; wake: () => void; wakePromise: Promise<void>; status: WorkspaceSyncStatus; done: Promise<void>; folder: string; identity: { accountId: string; deviceId: string } }
+interface Run { stop: AbortController; wake: () => void; wakePromise: Promise<void>; status: WorkspaceSyncStatus; done: Promise<void>; folder: string; identity: { accountId: string; deviceId: string };
+  hinted?: { at: number; tries: number } }
 type ArchivedFolder = Omit<ArchivedSyncCleanup, "workspaceId">;
 
 /** Every workspace this Mac mirrors, each in its own loop: connect passively,
@@ -90,6 +98,25 @@ export class SyncManager {
   }
 
   statuses(): WorkspaceSyncStatus[] { return [...this.runs.values()].map(run => run.status); }
+
+  /** A catalog hint for this workspace (its lifecycle may have changed): a paused run asks for a grant now. */
+  catalogHint(workspaceId: string): void {
+    const run = this.runs.get(workspaceId);
+    if (run?.status.state !== "paused") return;
+    run.hinted = { at: this.now(), tries: 0 };
+    run.wake();
+  }
+  /** Catalog events stopped: hints may be missed, so paused runs ask now and go back to PAUSED_MS. */
+  catalogStream(live: boolean): void {
+    if (live) return;
+    for (const run of this.runs.values()) if (run.status.state === "paused") run.wake();
+  }
+  private now(): number { return this.deps.now?.() ?? Date.now(); }
+  private pausedWait(run: Run): number {
+    const long = this.deps.pausedMs?.() ?? PAUSED_MS, hinted = run.hinted;
+    if (!hinted || this.now() - hinted.at >= HINT_RETRY_FOR_MS) { run.hinted = undefined; return long; }
+    return Math.min(long, HINT_RETRY_MS[Math.min(hinted.tries++, HINT_RETRY_MS.length - 1)]!);
+  }
   folderFor(workspaceId: string): string | undefined { return this.folders()[workspaceId]; }
   itemFolderFor(workspaceId: string): string | undefined {
     const identity = this.deps.identity(), run = this.runs.get(workspaceId);
@@ -245,7 +272,7 @@ export class SyncManager {
           const opened = connection;
           stop.signal.addEventListener("abort", () => opened.close(), { once: true });
           if (stop.signal.aborted) opened.close();
-          lastState = ""; unavailable = "";
+          lastState = ""; unavailable = ""; run.hinted = undefined;
           let open = true;
           while (open && !stop.signal.aborted) {
             set({ state: "syncing", problems: run.status.problems });
@@ -265,7 +292,7 @@ export class SyncManager {
           }
         } catch (error) {
           if (stop.signal.aborted) break;
-          if (error instanceof SyncConnectError && error.kind === "paused") { note("paused", "workspace_stopped"); set({ state: "paused", problems: run.status.problems }); becameUnavailable("paused"); await wait(PAUSED_MS); }
+          if (error instanceof SyncConnectError && error.kind === "paused") { note("paused", "workspace_stopped"); set({ state: "paused", problems: run.status.problems }); becameUnavailable("paused"); await wait(this.pausedWait(run)); }
           else if (error instanceof SyncConnectError && error.kind === "signed_out") { this.log(`stopped workspace=${id} reason=signed_out`); break; }
           // This person lost access: stop for good; the folder's files stay on this Mac.
           else if (error instanceof SyncConnectError && error.kind === "access_revoked") {

@@ -24,6 +24,8 @@ import { DirectSyncConnection, SyncConnectError, syncGrantRefusal, type DirectDe
 import { WORKSPACE_SYNC_STATUS_EVENT } from "../../shared/workspace-sync";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A sleeping workspace's grant retry while catalog events are live: its lifecycle hint wakes it sooner. */
+const PAUSED_WITH_CATALOG_MS = 10 * 60_000;
 
 /** Order 3 in main: folders stay on this Mac, writes happen only here, and the
  * renderer sees statuses and this Mac's own sync folders. */
@@ -52,6 +54,7 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
     connect: (workspaceId, handlers) => DirectSyncConnection.connect({ grant: () => grantFor(workspaceId), dial }, handlers),
     setSyncing: async (workspaceId, syncing) => { const device = local.device(); if (device) await local.control.setSyncing(device, workspaceId, syncing); },
     unavailable: () => { void follower.hint(); },
+    pausedMs: () => cloudCatalogLive() ? PAUSED_WITH_CATALOG_MS : 60_000,
     publish: statuses => {
       emitEvent(WORKSPACE_SYNC_STATUS_EVENT, withFolders(statuses));
       emitEvent("workspace-sync:archived-cleanups", manager.archivedCleanups());
@@ -81,7 +84,8 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
   });
   archives.catalogStream(cloudCatalogLive());
   const stopCatalog = onCloudCatalogSignal(signal => {
-    if (signal.kind === "hint") archives.catalogHint(signal.workspaceId); else archives.catalogStream(signal.live);
+    if (signal.kind === "hint") { archives.catalogHint(signal.workspaceId); manager.catalogHint(signal.workspaceId); }
+    else { archives.catalogStream(signal.live); manager.catalogStream(signal.live); }
   });
   // 12.z: main follows what the person wants synced on this Mac, whatever the renderer shows.
   const follower = new SyncWantedFollower({
