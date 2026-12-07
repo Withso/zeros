@@ -94,7 +94,9 @@ const COLLAPSED_FILE_COUNT = 4;
  *  oid) without making the common case pay for them. */
 const TURN_ROW_MAX_AGE_MS = 30_000;
 /** React 18 types omit `inert`; the DOM attribute is what makes the row inert. */
-const PROVISIONAL_FOOTER_ATTRIBUTES = { inert: "", "data-turn-footer-provisional": "true" } as Record<string, string>;
+// Presentation only: inert and out of the accessibility tree until the engine
+// copy confirms the turn, so a cached row exposes no usage or action controls.
+const PROVISIONAL_FOOTER_ATTRIBUTES = { inert: "", "aria-hidden": "true", "data-turn-footer-provisional": "true" } as Record<string, string>;
 
 export function isInterruptedTurn(
   turn: Pick<TurnInfo, "status" | "stopReason"> | null,

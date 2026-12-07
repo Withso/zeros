@@ -72,6 +72,8 @@ it("paints the cached footer row inert while the transcript is provisional", () 
     expect(html).toContain("ui.css");
   }
   expect(provisional).toMatch(/<div[^>]*inert=""[^>]*data-turn-footer-provisional="true"|data-turn-footer-provisional="true"[^>]*inert=""/);
+  // Out of the accessibility tree too: a cached row exposes no usage control.
+  expect(provisional).toMatch(/<div[^>]*aria-hidden="true"[^>]*data-turn-footer-provisional="true"/);
   expect(validated).not.toContain("data-turn-footer-provisional");
   // Fork/reset controls stay off until validation.
   expect(provisional).not.toContain('aria-label="Side chat from here"');
