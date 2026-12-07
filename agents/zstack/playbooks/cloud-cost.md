@@ -71,6 +71,9 @@ ready.
    (`[database] timing`, stream and relay censuses) before claiming a saving.
    Unattributed load stays unverified.
 
+The baseline, attribution and stage targets are in
+`agents/zstack/records/cloud-cost-measurements.md`; add each run there.
+
 ## Review questions
 
 - Does this add a transaction, poll or recheck per request, notice, event or
