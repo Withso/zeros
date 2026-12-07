@@ -1,0 +1,342 @@
+import { createHash, randomUUID } from "node:crypto";
+import type pg from "pg";
+import { withSystemTx, type Tx } from "../db.js";
+import { postgresNotificationSubscription } from "../postgres-notifications.js";
+import { CLOUD_ENVIRONMENT_RELOAD_CHANNEL } from "./environment-store.js";
+import type { CloudV2WorkerSession } from "./store.js";
+
+// Worker session verdicts (CLOUD_V2_WORKER_SESSION_CACHE=off|shadow|on, default off).
+//
+// An entry is a successful worker session read (token hash, boot, live access) together with an environment-reload
+// read that found nothing for one `known` set, both from one transaction. While it is fresh, environment-reload
+// answers that poll with no update and no transaction. It is served only while this process's LISTEN session for
+// WORKER_SESSION_CACHE_CHANNELS has been healthy since the entry's load started: ready and disconnect both flush, and a
+// load that overlapped a flush or an invalidation of its scopes is not kept. Every write to an input notifies in its
+// own transaction (migration 0300; environment saves also notify the reload channel), so revocation takes effect at
+// the first poll after that commit's notification arrives. A clock-driven change (a Hold window, an entitlement's
+// validity) ends the entry at its next boundary, read in the same transaction. Entries also end after MAX_AGE_MS.
+// Refusals and reads that found updates are never kept. Write routes keep their own in-transaction session read.
+
+export type WorkerSessionCacheMode = "off" | "shadow" | "on";
+export const WORKER_SESSION_CHANNEL = "zeros_cloud_v2_worker_session";
+export const WORKER_SESSION_CACHE_CHANNELS = [WORKER_SESSION_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL] as const;
+export const WORKER_SESSION_MAX_AGE_MS = 300_000;
+const MAX_ENTRIES = 4_096;
+// A load slower than this stores nothing, so per-scope sequences can be pruned after it.
+const MAX_LOAD_MS = 30_000;
+const MAX_MOVED = 100_000;
+
+/** Every table the cached reads touch (the session statement, the reload read and the boundary read), the columns that
+ * can change their answer, and whether a new row can. The guard test measures the tables and columns the reads use and
+ * checks each table's 0300 trigger against this list. `cloud_environment_versions` is only LEFT JOINed for material:
+ * it never decides whether a pin is returned, so it carries no trigger. */
+export const WORKER_SESSION_CACHE_INPUTS = {
+  cloud_v2_workspaces: { columns: ["id", "worker_token_hash", "worker_boot_id", "state", "execution_mode", "access_epoch", "login_revision",
+    "org_id", "creator_user_id", "archived_at", "execution_transition_id"], insert: false },
+  cloud_workspace_environment_current_pins: { columns: "all", insert: true },
+  cloud_v2_github_sources: { columns: ["workspace_id", "source_repository", "repository_id"], insert: true },
+  organizations: { columns: ["id", "deleted_at", "cloud_workspaces_allowed", "is_personal", "created_by"], insert: false },
+  organization_members: { columns: ["org_id", "user_id"], insert: true },
+  organization_member_seat_periods: { columns: ["org_id", "user_id", "hold_periods"], insert: true },
+  users: { columns: ["id", "auth_status", "deleted_at", "staff_role"], insert: false },
+  account_entitlements: { columns: ["user_id", "plan", "cloud_workspaces_allowed", "status", "valid_from", "valid_until"], insert: true },
+  staff_pro_benefits: { columns: ["user_id", "revoked_at"], insert: true },
+  cloud_environment_versions: { columns: [], insert: false },
+} as const satisfies Record<string, { columns: readonly string[] | "all"; insert: boolean }>;
+
+/** The session fields a cached poll relies on. */
+export type CachedWorkerSession = Pick<CloudV2WorkerSession, "id" | "organizationId" | "creatorUserId" | "state" | "executionMode" |
+  "accessEpoch" | "loginRevision" | "executionTransitionId">;
+export type WorkerSessionScopes = { workspaceId: string; organizationId: string; userIds: readonly string[] };
+/** `known` is a knownDigest, or "*" for an active workspace, whose reload never reads pins. `expiresAt` is monotonic. */
+type Entry = { session: CachedWorkerSession; known: string; scopes: WorkerSessionScopes; expiresAt: number; loadedAt: number };
+type Counters = { hits: number; loads: number; stale: number; invalidations: number; flushes: number; bypasses: number; mismatches: number;
+  heartbeats: number; heartbeatsSeen: number; heartbeatFailures: number };
+
+/** The cache key: the token itself is never kept or logged. */
+export function workerSessionKey(token: string, bootId: string): string {
+  return `${createHash("sha256").update(token).digest("base64url")}:${bootId.toLowerCase()}`;
+}
+/** A worker's `known` update ids, order-insensitive. */
+export function knownDigest(known: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify([...new Set(known.map(value => value.toLowerCase()))].sort())).digest("base64url");
+}
+const CACHED_FIELDS = ["id", "organizationId", "creatorUserId", "state", "executionMode", "accessEpoch", "loginRevision",
+  "executionTransitionId"] as const satisfies readonly (keyof CachedWorkerSession)[];
+export function cachedWorkerSession(session: CloudV2WorkerSession): CachedWorkerSession {
+  return { id: session.id, organizationId: session.organizationId, creatorUserId: session.creatorUserId, state: session.state,
+    accessEpoch: session.accessEpoch, loginRevision: session.loginRevision,
+    ...(session.executionMode ? { executionMode: session.executionMode } : {}),
+    ...(session.executionTransitionId ? { executionTransitionId: session.executionTransitionId } : {}) };
+}
+
+/** Why a cached verdict differs from the live read, or null when it does not. Never includes the token. */
+export function workerSessionMismatch(cached: CachedWorkerSession, live: CloudV2WorkerSession | null, liveUpdates: number): string | null {
+  if (!live) return "refused";
+  const fields = CACHED_FIELDS.filter(field => (cached[field] ?? null) !== (live[field] ?? null));
+  if (fields.length) return `fields:${fields.sort().join(",")}`;
+  return liveUpdates ? "updates" : null;
+}
+
+/** `w:`, `o:` or `u:` and an id; a bare id on the reload channel is a workspace; `h:` a process's delivery heartbeat.
+ * Anything else (including the triggers' bare `flush`) flushes. */
+export function workerSessionHint(channel: string, payload: string | undefined):
+  Partial<Record<"workspaceId" | "organizationId" | "userId", string>> | { heartbeat: string } | "flush" {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  if (channel === CLOUD_ENVIRONMENT_RELOAD_CHANNEL) return uuid.test(payload ?? "") ? { workspaceId: payload! } : "flush";
+  if (channel !== WORKER_SESSION_CHANNEL) return "flush";
+  const heartbeat = /^h:([0-9a-f-]{36})$/.exec(payload ?? "");
+  if (heartbeat && uuid.test(heartbeat[1]!)) return { heartbeat: heartbeat[1]! };
+  const match = /^([wou]):(.+)$/.exec(payload ?? "");
+  if (!match || !uuid.test(match[2]!)) return "flush";
+  return match[1] === "w" ? { workspaceId: match[2]! } : match[1] === "o" ? { organizationId: match[2]! } : { userId: match[2]! };
+}
+
+export class WorkerSessionCache {
+  private readonly entries = new Map<string, Entry>();
+  /** Scope key (w:, o:, u:) to the entries that depend on it, so a notice touches only its own matches. */
+  private readonly byScope = new Map<string, Set<string>>();
+  /** Scopes invalidated in the last MAX_LOAD_MS, oldest first (a re-invalidated scope moves to the end). */
+  private readonly moved = new Map<string, { sequence: number; at: number }>();
+  private sequence = 0;
+  private flushedAt = 0;
+  readonly counters: Counters = { hits: 0, loads: 0, stale: 0, invalidations: 0, flushes: 0, bypasses: 0, mismatches: 0,
+    heartbeats: 0, heartbeatsSeen: 0, heartbeatFailures: 0 };
+  /** Shadow mode: mismatches by reason, for the census. */
+  readonly mismatchReasons = new Map<string, number>();
+
+  constructor(private readonly options: {
+    mode: Exclude<WorkerSessionCacheMode, "off">;
+    healthy: () => boolean;
+    maxAgeMs?: number;
+    maxEntries?: number;
+    /** Monotonic ms for ages (performance.now()). */
+    monotonic?: () => number;
+    log?: (line: string) => void;
+  }) {}
+
+  get mode() { return this.options.mode; }
+  get size() { return this.entries.size; }
+  /** This process has delivery proof: see startWorkerSessionCache. */
+  healthy(): boolean { return this.options.healthy(); }
+
+  /** A fresh entry for this key and `known` set, or undefined. A served entry must be re-checked with `still` before
+   * an answer that relied on it across a wait. */
+  peek(key: string, known: string): Entry | undefined {
+    if (!this.options.healthy()) {
+      this.counters.bypasses += 1;
+      if (this.entries.size) this.flush();
+      return undefined;
+    }
+    const entry = this.fresh(key);
+    if (!entry || (entry.known !== "*" && entry.known !== known)) return undefined;
+    this.counters.hits += 1;
+    return entry;
+  }
+
+  /** The entry served by `peek` is still the current one: nothing invalidated or flushed it, and it has not aged out. */
+  still(key: string, entry: Entry): boolean {
+    return this.options.healthy() && this.fresh(key) === entry;
+  }
+
+  /** Marks the start of a load: pass the result to `store`. */
+  begin(): { sequence: number; startedAt: number } {
+    this.counters.loads += 1;
+    return { sequence: this.sequence, startedAt: this.monotonic() };
+  }
+
+  /** Keeps a quiet read loaded since `started`, unless anything that could change it moved meanwhile. `remainingMs` is
+   * the time from the read's own database clock to its next clock boundary (null: none); measured from the load's
+   * start, it ends the entry no later than that boundary whatever the skew between the two clocks. */
+  store(key: string, started: { sequence: number; startedAt: number }, value: { session: CachedWorkerSession; known: string;
+    scopes: WorkerSessionScopes; remainingMs: number | null }): void {
+    const now = this.monotonic();
+    const expiresAt = started.startedAt + Math.min(value.remainingMs ?? Infinity, this.options.maxAgeMs ?? WORKER_SESSION_MAX_AGE_MS);
+    if (!Number.isFinite(expiresAt) || !this.options.healthy() || now - started.startedAt >= MAX_LOAD_MS || this.flushedAt > started.sequence ||
+        scopeKeys(value.scopes).some(scope => (this.moved.get(scope)?.sequence ?? 0) > started.sequence) || now >= expiresAt) {
+      this.counters.stale += 1;
+      return;
+    }
+    this.remove(key);
+    this.entries.set(key, { session: value.session, known: value.known, scopes: value.scopes, expiresAt, loadedAt: started.startedAt });
+    for (const scope of scopeKeys(value.scopes)) {
+      const keys = this.byScope.get(scope) ?? new Set<string>();
+      keys.add(key); this.byScope.set(scope, keys);
+    }
+    // Oldest first: entries are kept in load order.
+    while (this.entries.size > (this.options.maxEntries ?? MAX_ENTRIES)) this.remove(this.entries.keys().next().value!);
+  }
+
+  /** Shadow mode: the live read disagreed with a cached verdict. */
+  mismatch(workspaceId: string, reason: string): void {
+    this.counters.mismatches += 1;
+    this.mismatchReasons.set(reason, (this.mismatchReasons.get(reason) ?? 0) + 1);
+    this.options.log?.(`[cloud-v2] worker-session-cache mismatch ${JSON.stringify({ workspaceId, reason })}`);
+  }
+
+  drop(key: string): void { this.remove(key); }
+
+  invalidate(scope: Partial<Record<"workspaceId" | "organizationId" | "userId", string>>): void {
+    const now = this.monotonic();
+    const keys = [scope.workspaceId && `w:${scope.workspaceId}`, scope.organizationId && `o:${scope.organizationId}`, scope.userId && `u:${scope.userId}`]
+      .filter((value): value is string => Boolean(value));
+    if (!keys.length) return this.flush();
+    this.sequence += 1;
+    this.counters.invalidations += 1;
+    for (const key of keys) {
+      this.moved.delete(key);
+      this.moved.set(key, { sequence: this.sequence, at: now });
+      for (const entry of [...this.byScope.get(key) ?? []]) this.remove(entry);
+    }
+    // A load older than MAX_LOAD_MS stores nothing, so older marks can go; past the cap, a flush is the safe bound.
+    for (const [key, value] of this.moved) { if (now - value.at <= MAX_LOAD_MS) break; this.moved.delete(key); }
+    if (this.moved.size > MAX_MOVED) this.flush();
+  }
+
+  flush(): void {
+    this.sequence += 1;
+    this.flushedAt = this.sequence;
+    this.counters.flushes += 1;
+    this.entries.clear();
+    this.byScope.clear();
+    this.moved.clear();
+  }
+
+  private remove(key: string): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    for (const scope of scopeKeys(entry.scopes)) {
+      const keys = this.byScope.get(scope);
+      if (!keys) continue;
+      keys.delete(key);
+      if (!keys.size) this.byScope.delete(scope);
+    }
+  }
+
+  private fresh(key: string): Entry | undefined {
+    const entry = this.entries.get(key);
+    if (!entry) return undefined;
+    if (this.monotonic() >= entry.expiresAt) {
+      this.remove(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private monotonic() { return this.options.monotonic?.() ?? performance.now(); }
+}
+
+function scopeKeys(scopes: WorkerSessionScopes): string[] {
+  return [`w:${scopes.workspaceId}`, `o:${scopes.organizationId}`, ...scopes.userIds.map(id => `u:${id}`)];
+}
+
+/** Read in the session's transaction: the organization owner (whose Pro decides a Personal organization's access) and
+ * the time from this transaction's clock to the next instant a clock-driven input of the session read can flip: a Hold
+ * window of the creator's seat, or the validity of the creator's or owner's entitlement. */
+export async function workerSessionBounds(tx: Tx, session: Pick<CloudV2WorkerSession, "organizationId" | "creatorUserId">):
+  Promise<{ ownerUserId: string | null; remainingMs: number | null }> {
+  const row = (await tx.query<{ owner_user_id: string | null; remaining_ms: number | null }>(
+    `SELECT o.created_by::text AS owner_user_id, (SELECT extract(epoch FROM min(b) - now()) * 1000 FROM (
+        SELECT lower(r) AS b FROM organization_member_seat_periods p, unnest(p.hold_periods) r WHERE p.org_id=o.id AND p.user_id=$2
+        UNION ALL SELECT upper(r) FROM organization_member_seat_periods p, unnest(p.hold_periods) r WHERE p.org_id=o.id AND p.user_id=$2
+        UNION ALL SELECT e.valid_from FROM account_entitlements e WHERE e.user_id IN ($2, o.created_by)
+        UNION ALL SELECT e.valid_until FROM account_entitlements e WHERE e.user_id IN ($2, o.created_by)) bounds
+      WHERE b > now())::float8 AS remaining_ms
+     FROM organizations o WHERE o.id=$1`, [session.organizationId, session.creatorUserId])).rows[0];
+  // No organization row: the session read itself would have refused; keep nothing.
+  return row ? { ownerUserId: row.owner_user_id, remainingMs: row.remaining_ms } : { ownerUserId: null, remainingMs: 0 };
+}
+
+export const WORKER_SESSION_HEARTBEAT_MS = 15_000;
+/** The tables whose 0300 trigger the heartbeat checks before the cache may serve anything. */
+export const WORKER_SESSION_TRIGGER_TABLES: readonly string[] = Object.entries(WORKER_SESSION_CACHE_INPUTS)
+  .filter(([, input]) => input.columns === "all" || input.columns.length).map(([table]) => table);
+
+/** Proof that this process's LISTEN session hears the channel: its own heartbeat, sent through the query pool, arrived
+ * within two intervals. A heartbeat that arrives after a longer gap means notices may have been missed meanwhile. */
+export class WorkerSessionDelivery {
+  private last: number | undefined;
+  constructor(private readonly intervalMs: number, private readonly now: () => number = () => performance.now()) {}
+  reset(): void { this.last = undefined; }
+  delivered(): boolean { return this.last !== undefined && this.now() - this.last <= 2 * this.intervalMs; }
+  /** Records an arrival; true when the gap since the previous one (or a reset) requires a flush. */
+  arrived(): boolean {
+    const gap = this.last === undefined || this.now() - this.last > 2 * this.intervalMs;
+    this.last = this.now();
+    return gap;
+  }
+}
+
+export type WorkerSessionCacheRuntime = { cache: WorkerSessionCache; stop: () => Promise<void> };
+
+/** One cache, one LISTEN subscription and one heartbeat per process. Undefined when off: environment-reload runs exactly
+ * as before. The cache serves only while the subscription is up, this process's last heartbeat arrived within two
+ * intervals, and the last heartbeat's check found every 0300 trigger present, enabled and row-level; otherwise every
+ * poll reads. The heartbeat is one transaction per process per interval, counted in the census. */
+export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined, listenerPool: pg.Pool, queryPool: pg.Pool,
+  options: { logger?: Pick<Console, "log" | "error">; heartbeatMs?: number } = {}): WorkerSessionCacheRuntime | undefined {
+  if (!mode || mode === "off") return undefined;
+  const logger = options.logger ?? console, heartbeatMs = options.heartbeatMs ?? WORKER_SESSION_HEARTBEAT_MS;
+  const nonce = randomUUID(), delivery = new WorkerSessionDelivery(heartbeatMs);
+  let triggers = false, stopped = false;
+  const cache = new WorkerSessionCache({ mode, healthy: () => listener.healthy() && triggers && delivery.delivered(),
+    log: line => logger.log(line) });
+  const beat = async () => {
+    if (stopped) return;
+    try {
+      const row = (await withSystemTx(queryPool, tx => tx.query<{ triggers: number }>(
+        // Present, enabled, row-level, AFTER, unconditional and without a column list, on each table.
+        `SELECT pg_notify($1, $2) IS NULL AS sent, (SELECT count(DISTINCT c.relname)::int FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+           JOIN pg_proc p ON p.oid=t.tgfoid
+         WHERE t.tgname='zz_cloud_v2_worker_session' AND p.proname='notify_cloud_v2_worker_session' AND t.tgenabled IN ('O','A')
+           AND (t.tgtype & 1)=1 AND (t.tgtype & 66)=0 AND t.tgqual IS NULL AND cardinality(t.tgattr::int2[])=0
+           AND c.relnamespace='public'::regnamespace AND c.relname=ANY($3::text[])) AS triggers`,
+        [WORKER_SESSION_CHANNEL, `h:${nonce}`, WORKER_SESSION_TRIGGER_TABLES]))).rows[0]!;
+      cache.counters.heartbeats += 1;
+      const complete = row.triggers === WORKER_SESSION_TRIGGER_TABLES.length;
+      if (complete !== triggers) {
+        if (!complete) {
+          cache.flush();
+          logger.error(`[cloud-v2] worker-session-cache disabled: ${row.triggers} of ${WORKER_SESSION_TRIGGER_TABLES.length} worker session ` +
+            "triggers are present, enabled and row-level; every environment-reload poll reads");
+        } else logger.log("[cloud-v2] worker-session-cache triggers verified");
+        triggers = complete;
+      }
+    } catch { cache.counters.heartbeatFailures += 1; }
+  };
+  const listener = postgresNotificationSubscription(listenerPool, {
+    channels: WORKER_SESSION_CACHE_CHANNELS,
+    onReady: () => { delivery.reset(); cache.flush(); void beat(); },
+    onDisconnect: () => { delivery.reset(); cache.flush(); },
+    onNotification: notice => {
+      const hint = workerSessionHint(notice.channel, notice.payload);
+      if (hint === "flush") return cache.flush();
+      if ("heartbeat" in hint) {
+        // Another process's heartbeat proves nothing about this session.
+        if (hint.heartbeat !== nonce) return;
+        cache.counters.heartbeatsSeen += 1;
+        if (delivery.arrived()) cache.flush();
+        return;
+      }
+      cache.invalidate(hint);
+    },
+  });
+  const heartbeat = setInterval(() => void beat(), heartbeatMs);
+  heartbeat.unref();
+  const report = setInterval(() => {
+    const counters = { ...cache.counters };
+    if (!Object.values(counters).some(Boolean)) return;
+    for (const key of Object.keys(cache.counters) as (keyof typeof counters)[]) cache.counters[key] = 0;
+    const reasons = Object.fromEntries(cache.mismatchReasons);
+    cache.mismatchReasons.clear();
+    logger.log(`[cloud-v2] worker-session-cache ${JSON.stringify({ mode, entries: cache.size, healthy: cache.healthy(), triggers, ...counters,
+      ...(counters.mismatches ? { mismatchReasons: reasons } : {}) })}`);
+  }, 60_000);
+  report.unref();
+  // The shared listener retries on its own; until it is ready, and a heartbeat has arrived, every poll reads.
+  const subscription = listener;
+  void subscription.start().catch(() => {});
+  void beat();
+  return { cache, stop: async () => { stopped = true; clearInterval(heartbeat); clearInterval(report); cache.flush(); await subscription.stop(); } };
+}

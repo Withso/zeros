@@ -105,6 +105,7 @@ import { CloudExecutionAuthority } from "./execution/authority.js";
 import { AuthorityBarrier } from "./execution/authority-barrier.js";
 import { AuthorityPull } from "./execution/authority-pull.js";
 import { CloudExecutionLogins } from "./execution/logins.js";
+import { startWorkerSessionCache } from "./worker-session-cache.js";
 
 const PROXY_TOKEN_TTL_MS = 24 * 60 * 60_000;
 
@@ -625,7 +626,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
-  const workers: CloudV2WorkerRouteDeps = { store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+  // Worker session verdicts on this process's own LISTEN subscription (worker-session-cache.ts); undefined when off.
+  const workerSessions = startWorkerSessionCache(v2.workerSessionCache, listenerPool, pool,
+    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
+  const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
       readySignals.applied(id, boot);
@@ -785,7 +789,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }, 60_000) : undefined;
   readReport?.unref();
   const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start()]); }, stop: async () => {
-    executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport); await Promise.all([loginListener.stop(), authorizationListener?.stop()]);
+    executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport);
+    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop()]);
     await Promise.all([...executionHints.values()].map(value => value.flight));
   } };
   void loginChanges?.start().catch(() => {}); // The shared listener retries and re-reads onReady.

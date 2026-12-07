@@ -18,7 +18,7 @@ import { CloudV2BeginActiveReplySchema } from "../contract.js";
 import { teamSharingFixture } from "../team-sharing/test-fixture.js";
 import { executionIntentAuthority } from "./authority.js";
 
-export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean;
+export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
   /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
   listenerPool?: pg.Pool;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
@@ -37,6 +37,9 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
+      ...(options.workerSessionHeartbeatMs ? { workerSessionHeartbeatMs: options.workerSessionHeartbeatMs } : {}),
+      // TEST_WORKER_SESSION_CACHE=on measures a turn with worker session verdicts served from memory (db-cost.measure.ts).
+      ...((options.workerSessionCache ?? process.env.TEST_WORKER_SESSION_CACHE) ? { workerSessionCache: (options.workerSessionCache ?? process.env.TEST_WORKER_SESSION_CACHE) as "off" | "shadow" | "on" } : {}),
       ...(options.sharedBase ? {} : { sharedBaseOverride: { kind: "off" as const } }),
       // TEST_EXECUTION_AUTH_CACHE=on reruns every execution suite with token verdicts served from memory.
       ...((options.authCache ?? process.env.TEST_EXECUTION_AUTH_CACHE) ? { executionAuthCache: (options.authCache ?? process.env.TEST_EXECUTION_AUTH_CACHE) as "off" | "shadow" | "on" } : {}),

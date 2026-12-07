@@ -360,6 +360,10 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_EVENTS_PUSH: a device events stream reads the database on hints, not on every heartbeat
    * (cloud/local-commands/routes.ts). Default off. */
   deviceEventsPush?: boolean;
+  /** Worker session verdicts for environment-reload (cloud/worker-session-cache.ts). CLOUD_V2_WORKER_SESSION_CACHE; default off. */
+  workerSessionCache?: "off" | "shadow" | "on";
+  /** Tests only: the worker session cache's delivery heartbeat interval (default 15 s). */
+  workerSessionHeartbeatMs?: number;
   /** Finish the stop when Boat archives a running VM on its own (cloud/provider-stop.ts). Default off. */
   providerStopRecovery?: "off" | "observe" | "on";
   /** How long after start a replica waits before async creates. Defaults to
@@ -465,6 +469,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "shadow", "on"].includes(executionAuthCache)) throw new Error("Invalid environment: CLOUD_V2_EXECUTION_AUTH_CACHE must be off, shadow or on");
   const deviceEventsPush = env.CLOUD_V2_DEVICE_EVENTS_PUSH?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceEventsPush)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_EVENTS_PUSH must be off or on");
+  const workerSessionCache = env.CLOUD_V2_WORKER_SESSION_CACHE?.trim().toLowerCase() || "off";
+  if (!["off", "shadow", "on"].includes(workerSessionCache)) throw new Error("Invalid environment: CLOUD_V2_WORKER_SESSION_CACHE must be off, shadow or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
   if (!["off", "observe", "on"].includes(providerStopRecovery)) throw new Error("Invalid environment: CLOUD_V2_PROVIDER_STOP_RECOVERY must be off, observe or on");
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
@@ -538,6 +544,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     asyncCreate: asyncCreate !== "false",
     executionAuthCache: executionAuthCache as "off" | "shadow" | "on",
     deviceEventsPush: deviceEventsPush === "on",
+    workerSessionCache: workerSessionCache as "off" | "shadow" | "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     actingUserDefault: actingUserDefault === "1",
     teamOwnership,

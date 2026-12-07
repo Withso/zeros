@@ -25,15 +25,17 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   // definer function that reads every membership of the changed account.
   // authority_recheck_*: definer functions that only mark running R2 workspaces for re-evaluation (0253).
   organizations: ["organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
-    "authority_recheck_organization", "zz_cloud_v2_authorization"],
+    "authority_recheck_organization", "zz_cloud_v2_authorization", "zz_cloud_v2_worker_session"],
+  // zz_cloud_v2_worker_session: an invoker function that only pg_notifies the worker session verdicts (0300).
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
   // them to that member on return, skipping held rows and never failing the membership write (0263).
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
     "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
-    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization"],
+    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization",
+    "zz_cloud_v2_worker_session"],
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
   users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
-    "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account"],
+    "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account", "zz_cloud_v2_worker_session"],
   user_identities: ["sign_in_verdict_identity"],
 };
 
@@ -131,6 +133,25 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       const changed = await asUser(fixture.userId, "UPDATE organizations SET cloud_workspaces_allowed=NOT cloud_workspaces_allowed WHERE id=$1",
         [fixture.organizationId]);
       expect(changed.rowCount).toBe(1);
+    });
+
+    it("worker session notices: a member added, a cloud switch and an own account deleted notify under tenant RLS", async () => {
+      const listener = await pool.connect(), notices: string[] = [];
+      listener.on("notification", notice => { if (notice.channel === "zeros_cloud_v2_worker_session") notices.push(notice.payload ?? ""); });
+      try {
+        await listener.query("LISTEN zeros_cloud_v2_worker_session");
+        const joiner = await addUser("Joiner");
+        await asUser(fixture.userId, "INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [fixture.organizationId, joiner]);
+        expect((await asUser(fixture.userId, "UPDATE organizations SET cloud_workspaces_allowed=NOT cloud_workspaces_allowed WHERE id=$1",
+          [fixture.organizationId])).rowCount).toBe(1);
+        expect((await asUser(member, "UPDATE users SET deleted_at=clock_timestamp() WHERE id=$1", [member])).rowCount).toBe(1);
+        const expected = [`o:${fixture.organizationId}`, `u:${member}`];
+        for (let attempt = 0; attempt < 50 && !expected.every(value => notices.includes(value)); attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+        expect(notices).toEqual(expect.arrayContaining(expected));
+        expect(notices.filter(value => value === `o:${fixture.organizationId}`).length).toBeGreaterThanOrEqual(2);
+      } finally {
+        await listener.query("UNLISTEN *"); listener.release();
+      }
     });
 
     it("organizations: local-command settings succeed when invoker RLS filters workspace cleanup", async () => {
