@@ -224,6 +224,7 @@ import {
   forgetFreshLocalChat,
   presentCachedTranscript,
   presentKnownEmptyLocalTranscript,
+  rememberLocalTranscript,
   rememberTranscript,
   canReplaceCloudTranscript,
   takeFreshLocalChat,
@@ -7151,13 +7152,30 @@ export function AgentSessionsProvider({
 
   // Write pending cache copies before the window goes away.
   useEffect(() => {
+    // The active Local chat's settled window paints the next launch's first
+    // render. A streaming turn is left to the disk copy and the engine.
+    const saveBootTranscript = () => {
+      const workspace = useWorkspaceStore.getState();
+      const chat = workspace.activePage === "workspace"
+        ? workspace.chats.find((row) => row.id === workspace.activeChatId && row.kind !== "terminal")
+        : undefined;
+      const slot = chat ? useSessionsStore.getState().sessions[chat.id] : undefined;
+      if (!chat || !slot || slot.status === "streaming") {
+        localTranscriptCache.saveBootSnapshot(null);
+        return;
+      }
+      rememberLocalTranscript(chat.id, slot, chat.folder ?? slot.cwd);
+      localTranscriptCache.saveBootSnapshot(chat.id);
+    };
     const flush = () => {
+      saveBootTranscript();
       flushPersistedTranscriptSummaries();
       flushPersistedTurnRows();
       void localTranscriptCache.flush();
       void cloudTranscriptCache.flush();
     };
     const stopQuit = onNativeBeforeQuit(() => {
+      saveBootTranscript();
       flushPersistedTranscriptSummaries();
       flushPersistedTurnRows();
       return Promise.all([localTranscriptCache.flush(), cloudTranscriptCache.flush()]).then(() => {});

@@ -62,6 +62,11 @@ export const LOCAL_TRANSCRIPT_DISK_ENTRIES = 96;
 export const LOCAL_TRANSCRIPT_MEMORY_BYTES = 16 * 1024 * 1024;
 export const LOCAL_TRANSCRIPT_MEMORY_ENTRIES = 16;
 const WRITE_DELAY_MS = 1_000;
+/** The active Local chat's window, kept in synchronous storage at quit so the
+ * next launch paints it in its first render instead of after an IndexedDB
+ * read. Single use; a window that does not fit whole is not kept. */
+const BOOT_SNAPSHOT_KEY = "zeros:local-transcript-boot:v1";
+export const LOCAL_TRANSCRIPT_BOOT_BYTES = 256 * 1024;
 const RECORD_VERSION = 1;
 const CLOUD_OWNER_KEY = "zeros:cloud-transcripts-owner:v1";
 
@@ -544,11 +549,54 @@ export class LocalTranscriptCache {
   /** Synchronous memory hit, for a same-frame paint. Refreshes LRU order. */
   peek(chatId: string): LocalTranscriptWindow | null {
     if (!this.eligible(chatId)) return null;
-    const entry = this.memory.get(chatId);
+    const entry = this.memory.get(chatId) ?? this.takeBootSnapshot(chatId);
     if (!entry) return null;
     this.memory.delete(chatId);
     this.memory.set(chatId, entry);
     return entry.window;
+  }
+
+  private bootSnapshot: { chatId: string; folder: string; json: string } | null | undefined;
+
+  private readBootSnapshot(): { chatId: string; folder: string; json: string } | null {
+    if (this.bootSnapshot !== undefined) return this.bootSnapshot;
+    this.bootSnapshot = null;
+    if (this.namespace !== "local") return null;
+    try {
+      const raw = readPreferenceCache(BOOT_SNAPSHOT_KEY);
+      // Single use: remove it now so a crash after this launch cannot repaint
+      // an older window than the disk copy holds.
+      if (raw !== null) writePreferenceCache(BOOT_SNAPSHOT_KEY, null);
+      const saved = raw && raw.length <= LOCAL_TRANSCRIPT_BOOT_BYTES * 2 ? JSON.parse(raw) : null;
+      if (saved?.version === 1 && typeof saved.chatId === "string" && typeof saved.folder === "string" &&
+          typeof saved.json === "string" && this.eligible(saved.chatId, saved.folder)) {
+        this.bootSnapshot = { chatId: saved.chatId, folder: saved.folder, json: saved.json };
+      }
+    } catch { /* An unreadable snapshot falls back to the disk copy. */ }
+    return this.bootSnapshot;
+  }
+
+  private takeBootSnapshot(chatId: string): MemoryEntry | undefined {
+    const saved = this.readBootSnapshot();
+    if (!saved || saved.chatId !== chatId || this.forgotten.has(chatId)) return undefined;
+    this.bootSnapshot = null;
+    const window = decodeLocalTranscriptWindow(saved.json);
+    if (!window) return undefined;
+    this.putMemory(chatId, saved.folder, window, saved.json.length);
+    return this.memory.get(chatId);
+  }
+
+  /** At quit: keep the active Local chat's confirmed window for the next
+   * launch's first render, or clear the slot. */
+  saveBootSnapshot(chatId: string | null | undefined): void {
+    if (this.namespace !== "local") return;
+    const entry = chatId && this.eligible(chatId) ? this.memory.get(chatId) ?? this.pending.get(chatId) : undefined;
+    const encoded = entry ? encodeLocalTranscriptWindow(entry.window, LOCAL_TRANSCRIPT_BOOT_BYTES) : null;
+    if (!chatId || !entry || !encoded || encoded.kept < entry.window.messages.length) {
+      writePreferenceCache(BOOT_SNAPSHOT_KEY, null);
+      return;
+    }
+    writePreferenceCache(BOOT_SNAPSHOT_KEY, JSON.stringify({ version: 1, chatId, folder: entry.folder, json: encoded.json }));
   }
 
   /** Memory, else the disk copy. Concurrent reads share one flight. */
@@ -644,6 +692,7 @@ export class LocalTranscriptCache {
   /** The transcript was cleared or the chat deleted: drop every copy. */
   forget(chatId: string): void {
     if (!this.eligible(chatId)) return;
+    if (this.readBootSnapshot()?.chatId === chatId) this.bootSnapshot = null;
     this.dropMemory(chatId);
     this.pending.delete(chatId);
     this.written.delete(chatId);
