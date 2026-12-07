@@ -648,6 +648,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       read: (workspace, known) => environments.reload(workspace, known),
       readWith: (session, admit, known) => environments.reloadWith(session, admit, known),
       wait: (id, ms, signal) => environmentSignals.wait(id, ms, signal),
+      ...(v2.environmentReloadQuiet ? { listening: () => loginListener.healthy() } : {}),
     },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),
     githubCheckout: (token,bootId,value) => github.metadata.checkout(token,bootId,value),
@@ -712,6 +713,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The existing shared LISTEN connection carries these hints. No connection
     // or polling loop is added for permission-cache invalidation or readiness.
     channels: ["zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL],
+    // With quiet environment reloads, a held poll trusts the LISTEN session: losing it wakes them to read again.
+    ...(v2.environmentReloadQuiet ? { onDisconnect: () => environmentSignals.wakeAll() } : {}),
     onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
       if (notice.channel === CLOUD_V2_BOOT_CHANNEL) { readySignals.notification(notice.payload ?? ""); return; }

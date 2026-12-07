@@ -289,6 +289,9 @@ export type CloudV2Config = {
    * request that asks (x-zeros-grant-life) gets a 300 s life and its deadline. CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED=true;
    * default off. */
   directGrantLife?: boolean;
+  /** An environment-reload long poll that runs out with no wake, under a healthy LISTEN session, answers with no second
+   * read. CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED=true; default off. */
+  environmentReloadQuiet?: boolean;
   /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
    * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
   checkoutUpstream?: boolean;
@@ -405,6 +408,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
   const directGrantLife = env.CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED?.trim().toLowerCase();
   if (directGrantLife && !["true", "false"].includes(directGrantLife)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED must be true or false");
+  const environmentReloadQuiet = env.CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED?.trim().toLowerCase();
+  if (environmentReloadQuiet && !["true", "false"].includes(environmentReloadQuiet)) throw new Error("Invalid environment: CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED must be true or false");
   const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
   if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -502,6 +507,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",
     directGrantLife: directGrantLife === "true",
+    environmentReloadQuiet: environmentReloadQuiet === "true",
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",

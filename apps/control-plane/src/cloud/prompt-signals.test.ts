@@ -68,3 +68,19 @@ it("lets a new boot replace an old workspace poll even at capacity", async () =>
     signals.wait("overflow", 60_000, new AbortController().signal);
   } finally { signals.wakeAll(); }
 });
+
+it("says whether a wake ended a wait, not its timer, abort or dispose", async () => {
+  vi.useFakeTimers();
+  const signals = new CloudV2PromptSignals(), controller = new AbortController();
+  const hinted = signals.wait("a", 60_000, new AbortController().signal), all = signals.wait("b", 60_000, new AbortController().signal);
+  const timed = signals.wait("c", 1_000, new AbortController().signal), aborted = signals.wait("d", 60_000, controller.signal);
+  const disposed = signals.wait("e", 60_000, new AbortController().signal);
+  signals.wake("a"); await hinted.wait;
+  controller.abort(); await aborted.wait;
+  disposed.dispose(); await disposed.wait;
+  await vi.advanceTimersByTimeAsync(1_000); await timed.wait;
+  signals.wakeAll(); await all.wait;
+  // A wake after the wait ended changes nothing.
+  signals.wakeAll();
+  expect([hinted, all, timed, aborted, disposed].map(waiter => waiter.woken())).toEqual([true, true, false, false, false]);
+});

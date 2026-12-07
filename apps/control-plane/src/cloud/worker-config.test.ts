@@ -87,6 +87,9 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(loadConfig(base).cloudV2?.directGrantLife).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: " TRUE " }).cloudV2?.directGrantLife).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: "300" })).toThrow("CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED");
+  expect(loadConfig(base).cloudV2?.environmentReloadQuiet).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "true" }).cloudV2?.environmentReloadQuiet).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: "on" })).toThrow("CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED");
   expect(loadConfig(base).cloudV2?.accountStreamWakes).toBe("off");
   expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_WAKES: " Shadow " }).cloudV2?.accountStreamWakes).toBe("shadow");
   expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_WAKES: "on" }).cloudV2?.accountStreamWakes).toBe("on");
