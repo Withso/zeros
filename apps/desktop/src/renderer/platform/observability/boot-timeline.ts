@@ -80,14 +80,15 @@ function readFirstPaint(): number | undefined {
   return (entries.find((entry) => entry.name === "first-contentful-paint") ?? entries[0])?.startTime;
 }
 
-/** The frame after the next one: its callback runs once the current DOM has
- * been presented, not merely committed. */
+/** The start of the frame after the next one: by then the current DOM has
+ * been presented, not merely committed. A single frame callback runs before
+ * that frame paints. */
 function paintedFrame(callback: () => void): void {
   if (typeof requestAnimationFrame !== "function") {
     callback();
     return;
   }
-  requestAnimationFrame(() => setTimeout(callback, 0));
+  requestAnimationFrame(() => requestAnimationFrame(callback));
 }
 
 export const bootTimeline = createBootTimeline();
