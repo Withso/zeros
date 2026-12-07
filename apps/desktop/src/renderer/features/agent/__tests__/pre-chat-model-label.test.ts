@@ -52,7 +52,7 @@ describe("pre-chat ACP catalog entry point", () => {
       await act(async () => trigger!.click());
       expect(discovery).toHaveBeenCalledExactlyOnceWith({ agentId: "antigravity", owner: "personal", workspaceId: discoveryCwd });
 
-      const input = document.querySelector<HTMLInputElement>('input[placeholder="Search models…"]');
+      const input = document.querySelector<HTMLInputElement>('input[placeholder="Search all models"]');
       expect(input).toBeTruthy();
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Hydrogen");

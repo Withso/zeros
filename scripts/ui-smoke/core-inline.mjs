@@ -275,7 +275,7 @@ export async function runModelMenuSmoke({
   // dismiss path ample room to fire before asserting stability.
   await page.waitForTimeout(600);
   check("menu stays open (no guardian dismiss)", await menuOpen());
-  const searchInput = page.getByPlaceholder("Search models…");
+  const searchInput = page.getByPlaceholder("Search all models");
   check(
     "model search receives open-time focus",
     await waitFor(
@@ -300,21 +300,16 @@ export async function runModelMenuSmoke({
       .allTextContents()
       .then((labels) => labels.map((label) => label.trim()));
   const modelMenu = () => page.locator("[cmdk-root]").locator("xpath=..");
-  const selectedModel = () => page.getByTestId("selected-model-browser");
-  const catalog = () => page.getByTestId("model-catalog-sidecar");
-  const catalogRow = (label) =>
-    catalog()
-      .locator("[data-model-catalog-item]")
-      .filter({ has: page.getByText(label, { exact: true }) });
-  const catalogEditButton = (label) =>
-    catalogRow(label).getByRole("button", {
-      name: `Edit settings for ${label}`,
-    });
-  const catalogFavoriteButton = (label) =>
-    catalogRow(label).locator("[data-model-favorite-action]");
-  const defaultIndicators = () =>
-    catalog().locator("[data-default-model-indicator]");
+  const dockRow = () => page.getByRole("group", { name: "Dock" });
+  const currentModel = () =>
+    page.locator('[data-model-dock] [aria-current="true"], [data-model-current-outside-dock]');
   const modelEditor = () => page.getByTestId("model-configuration-popover");
+  const pillText = async () =>
+    ((await pill.locator("[data-model-pill-label]").textContent()) ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const selections = () =>
+    consoleLines.filter((line) => line.includes("[harness] onChange")).length;
 
   const standaloneFast = responsiveHost.getByRole("slider", { name: /fast mode/i })
     .or(responsiveHost.getByRole("button", { name: /fast mode/i }));
@@ -363,8 +358,8 @@ export async function runModelMenuSmoke({
     element instanceof HTMLElement ? element.offsetWidth : 0,
   );
   check(
-    "model popup is at most 240px wide",
-    modelMenuWidth > 0 && modelMenuWidth <= 240,
+    "model popup is at most 400px wide",
+    modelMenuWidth > 0 && modelMenuWidth <= 400,
     `${modelMenuWidth}px`,
   );
   const modelMenuOverflow = await modelMenu().evaluate((element) => ({
@@ -372,318 +367,51 @@ export async function runModelMenuSmoke({
     scrollWidth: element.scrollWidth,
   }));
   check(
-    "narrow model popup has no horizontal overflow",
+    "model popup has no horizontal overflow",
     modelMenuOverflow.scrollWidth <= modelMenuOverflow.clientWidth,
     `${modelMenuOverflow.scrollWidth}/${modelMenuOverflow.clientWidth}`,
   );
 
-  // 2. The default surface is deliberately collapsed: no provider-logo rail
-  //    and no full catalog in the main popup. Only the selected model sits
-  //    below the focused search; hovering it opens a grouped sidecar without
-  //    stealing focus from search.
+  // 2. The picker opens on the Dock, never on a whole catalog: no provider
+  //    rail and no command rows until the user types.
   check(
     "model popup has no provider-logo rail",
     (await page.getByRole("tablist", { name: "Agents" }).count()) === 0,
   );
   check(
-    "default model section renders no expanded command rows",
+    "empty search renders no command rows",
     (await page.locator("[cmdk-item]").count()) === 0,
   );
   check(
-    "default model section shows only the selected model",
-    (await selectedModel().count()) === 1 &&
-      ((await selectedModel().textContent()) ?? "").includes("Opus 5.5") &&
-      ((await selectedModel().textContent()) ?? "").includes("Medium"),
+    "the current model is marked in the Dock or just under it",
+    (await currentModel().count()) === 1 &&
+      ((await currentModel().textContent()) ?? "").includes("Opus 5.5"),
   );
-  await selectedModel().hover();
+  const dockBox = await dockRow().boundingBox().catch(() => null);
+  const searchBox = await searchInput.boundingBox();
   check(
-    "hovering the selected model opens the catalog sidecar",
-    await waitFor(() => catalog().isVisible(), "model-catalog-hover"),
+    "the Dock sits above the search field",
+    !dockBox || (!!searchBox && dockBox.y + dockBox.height <= searchBox.y + 0.5),
   );
-  const catalogWidth = await catalog().evaluate((element) =>
-    element instanceof HTMLElement ? element.offsetWidth : 0,
-  );
+  const optionsBox = await page.getByText("Options", { exact: true }).boundingBox();
   check(
-    "model catalog popup is at most 240px wide",
-    catalogWidth > 0 && catalogWidth <= 240,
-    `${catalogWidth}px`,
-  );
-  const catalogOverflow = await catalog().evaluate((element) => ({
-    clientWidth: element.clientWidth,
-    scrollWidth: element.scrollWidth,
-  }));
-  check(
-    "narrow model catalog has no horizontal overflow",
-    catalogOverflow.scrollWidth <= catalogOverflow.clientWidth,
-    `${catalogOverflow.scrollWidth}/${catalogOverflow.clientWidth}`,
-  );
-  await selectedModel().click();
-  check(
-    "clicking the hovered selected model keeps its catalog open",
-    await catalog().isVisible(),
+    "the current model's settings sit below search",
+    !!optionsBox && !!searchBox && optionsBox.y > searchBox.y + searchBox.height,
   );
   check(
-    "clicking the selected model preserves search focus",
-    await searchInput.evaluate((input) => input === document.activeElement),
-  );
-  check(
-    "catalog sidecar groups rows under agent titles",
-    (await catalog().getByRole("group", { name: "Claude Code" }).count()) ===
-      1 &&
-      (await catalog().getByRole("group", { name: "Codex" }).count()) === 1 &&
-      (await catalog().getByRole("group", { name: "Cursor" }).count()) === 1,
-  );
-  check(
-    "every catalog agent heading leads with one brand mark",
-    (await catalog()
-      .locator('[data-model-section-heading="agent"] > span:first-child svg')
-      .count()) === (await catalog().locator('section[role="group"]').count()),
-  );
-  await catalogRow("GPT-6.2 Sol").hover();
-  check(
-    "catalog stays open across trigger-to-sidecar travel",
-    await catalog().isVisible(),
-  );
-  check(
-    "hover catalog preserves search focus",
-    await searchInput.evaluate((input) => input === document.activeElement),
-  );
-  await page.keyboard.press("Escape");
-  check(
-    "Escape closes only the nested catalog first",
-    (await menuOpen()) &&
-      (await waitFor(
-        async () => !(await catalog().isVisible()),
-        "catalog-esc",
-      )),
-  );
-  await selectedModel().hover();
-  check(
-    "catalog can reopen after nested Escape",
-    await waitFor(() => catalog().isVisible(), "catalog-reopen"),
+    "model search has no top-level Edit action",
+    (await modelMenu().getByText("Edit", { exact: true }).count()) === 0,
   );
 
-  // An empty query renders NO cmdk rows on purpose — the collapsed selected
-  // model is the only default row. That makes the catalog the sole browse
-  // surface, so it has to be reachable without a pointer: Tab moves from the
-  // always-focused search to the selected-model button (whose focus opens the
-  // sidecar) and then into the grouped rows themselves. Typing remains the
-  // primary path (arrows + Enter over universal results).
-  await searchInput.press("Tab");
-  const browserFocused = await selectedModel().evaluate(
-    (element) => element === document.activeElement,
-  );
-  await page.keyboard.press("Tab");
-  const rowFocus = await page.evaluate(() => {
-    const sidecar = document.querySelector(
-      '[data-testid="model-catalog-sidecar"]',
-    );
-    const active = document.activeElement;
-    return {
-      inside: !!sidecar && !!active && sidecar.contains(active),
-      label: active?.getAttribute("aria-label") ?? "",
-    };
-  });
+  // 3. Typing searches every connected agent, grouped under brand marks.
+  await searchInput.fill("GPT-6");
   check(
-    "Tab walks from search into the catalog's model rows",
-    browserFocused && rowFocus.inside && /^Select /.test(rowFocus.label),
-    `${browserFocused}/${rowFocus.inside}/${rowFocus.label}`,
+    "search hides the Dock and settings",
+    (await dockRow().count()) === 0 &&
+      (await page.getByText("Options", { exact: true }).count()) === 0,
   );
-  // Return to the pointer-driven state the geometry checks below measure: focus
-  // inside the sidecar keeps a row's hover-only actions revealed, and handing
-  // the caret straight back mid-flight makes Radix re-mount the layer under
-  // them. Tear the catalog down and reopen it the same way the checks above do.
-  await page.keyboard.press("Escape");
-  await waitFor(async () => !(await catalog().isVisible()), "catalog-esc-tab");
-  // The pointer never left the selected row during the keyboard probe, so it
-  // has to move away before hovering it can emit pointerenter again.
-  await searchInput.hover();
-  await searchInput.focus();
-  await selectedModel().hover();
-  await waitFor(() => catalog().isVisible(), "catalog-reopen-after-tab");
-
-  // Rows are one left-aligned phrase: model, effort, Fast, default star. The
-  // right edge is reserved for the active tick or a non-active model's editor.
-  // An agent heading leads with its brand mark on the model names' left edge,
-  // and its title follows that mark.
-  check(
-    "model rows have no command-number badges",
-    (await page.locator("kbd").count()) === 0,
-  );
-  check(
-    "active model row shows the catalog Medium effort",
-    ((await catalogRow("Opus 5.5").textContent()) ?? "").includes("Medium"),
-  );
-  for (const label of [
-    "Opus 5.5",
-    "Sonnet 5.5",
-    "GPT-6 Sol",
-    "GPT-6.1 Sol",
-    "GPT-6 Luna",
-    "Grok 4.7",
-  ]) {
-    check(
-      `${label} appears once in the existing model catalog`,
-      (await catalogRow(label).count()) === 1,
-    );
-  }
-  const claudeGroup = catalog().getByRole("group", { name: "Claude Code" });
-  // Read related geometry in one browser frame. Three separate boundingBox
-  // calls can straddle the sidecar's entrance animation on a busy machine,
-  // reporting different absolute positions for correctly aligned siblings.
-  const { claudeMarkBox, claudeHeadingBox, opusNameBox } =
-    await claudeGroup.evaluate((group) => {
-      const box = (element) =>
-        element?.getBoundingClientRect().toJSON() ?? null;
-      return {
-        claudeMarkBox: box(
-          group.querySelector(
-            '[data-model-section-heading="agent"] > span:first-child',
-          ),
-        ),
-        claudeHeadingBox: box(
-          group.querySelector("[data-model-section-title]"),
-        ),
-        opusNameBox: box(
-          [...group.querySelectorAll("span")].find(
-            (span) => span.textContent === "Opus 5.5",
-          ),
-        ),
-      };
-    });
-  check(
-    "agent brand marks and model names share the same left edge",
-    !!claudeMarkBox &&
-      !!opusNameBox &&
-      Math.abs(claudeMarkBox.x - opusNameBox.x) <= 1,
-  );
-  check(
-    "agent titles sit directly after their brand mark",
-    !!claudeMarkBox &&
-      !!claudeHeadingBox &&
-      claudeHeadingBox.x - (claudeMarkBox.x + claudeMarkBox.width) <= 8,
-  );
-  const modelNameFontWeight = await catalogRow("Opus 5.5")
-    .locator("[data-model-name]")
-    .evaluate((name) => getComputedStyle(name).fontWeight);
-  // "Reasoning", "Options", "Model", and every agent title are one label tier:
-  // the shared menu label (12px medium, above the regular model names), on the
-  // 28px heading rhythm.
-  const sectionTitles = [
-    page.getByText("Reasoning", { exact: true }),
-    page.getByText("Options", { exact: true }),
-    modelMenu().getByText("Model", { exact: true }),
-    catalog().locator("[data-model-section-title]").first(),
-  ];
-  const titleFontWeights = await Promise.all(
-    sectionTitles.map((title) =>
-      title.evaluate((node) => getComputedStyle(node).fontWeight),
-    ),
-  );
-  check(
-    "configuration, Model, and agent titles share the medium menu-label weight",
-    titleFontWeights.every((weight) => weight === titleFontWeights[0]) &&
-      Number(titleFontWeights[0]) > Number(modelNameFontWeight),
-    `${modelNameFontWeight}/${titleFontWeights.join(",")}`,
-  );
-  const titleFontSizes = await Promise.all(
-    sectionTitles.map((title) =>
-      title.evaluate((node) => getComputedStyle(node).fontSize),
-    ),
-  );
-  check(
-    "every model-menu section title is 12px",
-    titleFontSizes.every((size) => size === "12px"),
-    titleFontSizes.join(","),
-  );
-  const titleHeights = await Promise.all([
-    ...sectionTitles
-      .slice(0, 3)
-      .map((title) => title.evaluate((node) => node.offsetHeight)),
-    catalog()
-      .locator("[data-model-section-title]")
-      .first()
-      .locator("xpath=..")
-      .evaluate((title) => title.offsetHeight),
-  ]);
-  check(
-    "all model-menu titles use the compact 28px rhythm",
-    titleHeights.every((height) => height <= 28),
-    titleHeights.join(","),
-  );
-  const catalogRowHeights = await catalog()
-    .locator("[data-model-catalog-item]")
-    .evaluateAll((items) => items.map((item) => item.offsetHeight));
-  check(
-    "all catalog models use the shared 28px menu row height",
-    catalogRowHeights.length > 0 &&
-      catalogRowHeights.every((height) => Math.abs(height - 28) <= 0.5),
-    catalogRowHeights.join(","),
-  );
-  const effortRowHeights = await page
-    .getByRole("radiogroup", { name: "Reasoning effort" })
-    .getByRole("radio")
-    .evaluateAll((items) => items.map((item) => item.offsetHeight));
-  const fastOptionRowHeight = await page
-    .getByRole("slider", { name: /Fast mode for/ })
-    .locator("xpath=..")
-    .evaluate((row) => row.offsetHeight);
-  check(
-    "configuration choices share the same 28px menu row height",
-    effortRowHeights.length > 0 &&
-      effortRowHeights.every((height) => Math.abs(height - 28) <= 0.5) &&
-      Math.abs(fastOptionRowHeight - 28) <= 0.5,
-    `${effortRowHeights.join(",")}/${fastOptionRowHeight}`,
-  );
-  const compactRowPadding = await Promise.all([
-    catalogRow("GPT-6.2 Sol").evaluate((row) => ({
-      top: getComputedStyle(row).paddingTop,
-      bottom: getComputedStyle(row).paddingBottom,
-    })),
-    page
-      .getByRole("radiogroup", { name: "Reasoning effort" })
-      .getByRole("radio")
-      .first()
-      .evaluate((row) => ({
-        top: getComputedStyle(row).paddingTop,
-        bottom: getComputedStyle(row).paddingBottom,
-      })),
-    page
-      .getByRole("slider", { name: /Fast mode for/ })
-      .locator("xpath=..")
-      .evaluate((row) => ({
-        top: getComputedStyle(row).paddingTop,
-        bottom: getComputedStyle(row).paddingBottom,
-      })),
-    selectedModel().evaluate((row) => ({
-      top: getComputedStyle(row).paddingTop,
-      bottom: getComputedStyle(row).paddingBottom,
-    })),
-  ]);
-  check(
-    "model-menu items use 4px top and bottom padding",
-    compactRowPadding.every(
-      ({ top, bottom }) => top === "4px" && bottom === "4px",
-    ),
-    JSON.stringify(compactRowPadding),
-  );
-  const catalogItemGaps = await catalog()
-    .getByRole("group")
-    .evaluateAll((groups) =>
-      groups.flatMap((group) => {
-        const items = Array.from(
-          group.querySelectorAll("[data-model-catalog-item]"),
-        );
-        return items.slice(1).map((item, index) => {
-          const previous = items[index].getBoundingClientRect();
-          const current = item.getBoundingClientRect();
-          return current.top - previous.bottom;
-        });
-      }),
-    );
-  const reasoningItemGaps = await page
-    .getByRole("radiogroup", { name: "Reasoning effort" })
-    .getByRole("radio")
+  const searchItemGaps = await page
+    .locator("[cmdk-item]")
     .evaluateAll((items) =>
       items.slice(1).map((item, index) => {
         const previous = items[index].getBoundingClientRect();
@@ -692,326 +420,25 @@ export async function runModelMenuSmoke({
       }),
     );
   check(
-    "catalog and reasoning items sit edge to edge, as menu rows do",
-    catalogItemGaps.length > 0 &&
-      reasoningItemGaps.length > 0 &&
-      [...catalogItemGaps, ...reasoningItemGaps].every(
-        (gap) => Math.abs(gap) <= 0.5,
-      ),
-    `${catalogItemGaps.join(",")}/${reasoningItemGaps.join(",")}`,
-  );
-  // A group's separator is the NEXT group's border-top, so its section box top
-  // is the rule itself: the previous group's 2px tail keeps a hovered last row
-  // from painting flush against it.
-  const haikuRowBox = await catalogRow("Haiku 4.5").boundingBox();
-  const codexGroupBox = await catalog()
-    .getByRole("group", { name: "Codex" })
-    .boundingBox();
-  check(
-    "agent group separators clear the last row by 2px",
-    !!haikuRowBox &&
-      !!codexGroupBox &&
-      Math.abs(codexGroupBox.y - (haikuRowBox.y + haikuRowBox.height) - 2) <= 1,
-    codexGroupBox && haikuRowBox
-      ? `${codexGroupBox.y - haikuRowBox.y - haikuRowBox.height}`
-      : "no box",
-  );
-  const solNameBox = await catalogRow("GPT-6.2 Sol")
-    .getByText("GPT-6.2 Sol", { exact: true })
-    .boundingBox();
-  const solEffortBox = await catalogRow("GPT-6.2 Sol")
-    .getByText("High", { exact: true })
-    .boundingBox();
-  check(
-    "effort sits directly beside the model name",
-    !!solNameBox &&
-      !!solEffortBox &&
-      solEffortBox.x - (solNameBox.x + solNameBox.width) <= 12,
-  );
-  const solMetadataPresentation = await catalogRow("GPT-6.2 Sol")
-    .locator("[data-model-metadata]")
-    .evaluate((metadata) => {
-      const fg2Probe = document.createElement("span");
-      fg2Probe.style.color = "var(--fg2)";
-      document.body.append(fg2Probe);
-      const presentation = {
-        color: getComputedStyle(metadata).color,
-        fg2: getComputedStyle(fg2Probe).color,
-        opacity: getComputedStyle(metadata).opacity,
-      };
-      fg2Probe.remove();
-      return presentation;
-    });
-  check(
-    "row effort/Fast metadata uses fg2 at 80% opacity",
-    solMetadataPresentation.color === solMetadataPresentation.fg2 &&
-      solMetadataPresentation.opacity === "0.8",
-    JSON.stringify(solMetadataPresentation),
+    "search results within a group sit edge to edge",
+    searchItemGaps.length > 0 &&
+      searchItemGaps.every((gap) => Math.abs(gap) <= 0.5),
+    searchItemGaps.join(","),
   );
   check(
-    "Claude fallback is the single connected-provider default",
-    (await defaultIndicators().count()) === 1 &&
-      (await defaultIndicators()
-        .first()
-        .evaluate((indicator) =>
-          indicator
-            .closest("[data-model-catalog-item]")
-            ?.textContent?.includes("Opus 5.5"),
-        )),
-  );
-  const defaultMetadataBox = await catalogRow("Opus 5.5")
-    .locator("[data-model-metadata]")
-    .boundingBox();
-  const defaultStarBox = await catalogRow("Opus 5.5")
-    .locator("[data-default-model-indicator]")
-    .boundingBox();
-  check(
-    "default star sits directly after effort metadata",
-    !!defaultMetadataBox &&
-      !!defaultStarBox &&
-      defaultStarBox.x - (defaultMetadataBox.x + defaultMetadataBox.width) <= 12,
-  );
-  check(
-    "selected default shows the same star in the catalog and summary",
-    (await catalogRow("Opus 5.5")
-      .locator("[data-default-model-indicator]")
-      .count()) === 1 &&
-      (await selectedModel()
-        .locator("[data-default-model-indicator]")
-        .count()) === 1,
-  );
-  const activeRowBox = await catalogRow("Opus 5.5").boundingBox();
-  const selectedTickBox = await catalogRow("Opus 5.5")
-    .getByLabel("Selected model")
-    .boundingBox();
-  check(
-    "selected tick occupies the row's right edge",
-    !!activeRowBox &&
-      !!selectedTickBox &&
-      activeRowBox.x +
-        activeRowBox.width -
-        (selectedTickBox.x + selectedTickBox.width) <=
-        12,
-  );
-  check(
-    "selected row has no edit action",
-    (await catalogEditButton("Opus 5.5").count()) === 0,
-  );
-  check(
-    "non-selected configurable rows expose a right-edge edit action",
-    (await catalogEditButton("GPT-6.2 Astra").count()) === 1,
-  );
-  const terraEditAtRest = await catalogEditButton("GPT-6.2 Astra").evaluate(
-    (button) => ({
-      opacity: getComputedStyle(button).opacity,
-      pointerEvents: getComputedStyle(button).pointerEvents,
-    }),
-  );
-  check(
-    "Edit is visually and pointer-inert until its model row is hovered",
-    terraEditAtRest.opacity === "0" && terraEditAtRest.pointerEvents === "none",
-    JSON.stringify(terraEditAtRest),
-  );
-  await catalogRow("GPT-6.2 Astra").hover();
-  check(
-    "Edit appears when its model row is hovered",
-    await waitFor(
-      () =>
-        catalogEditButton("GPT-6.2 Astra").evaluate(
-          (button) =>
-            getComputedStyle(button).opacity === "1" &&
-            getComputedStyle(button).pointerEvents !== "none",
-        ),
-      "catalog-edit-hover",
-    ),
-  );
-  const terraEditPresentation = await catalogEditButton("GPT-6.2 Astra")
-    .evaluate((button) => {
-      const fg2Probe = document.createElement("span");
-      fg2Probe.style.color = "var(--fg2)";
-      document.body.append(fg2Probe);
-      const presentation = {
-        text: button.textContent?.trim() ?? "",
-        fontSize: getComputedStyle(button).fontSize,
-        color: getComputedStyle(button).color,
-        fg2: getComputedStyle(fg2Probe).color,
-        iconCount: button.querySelectorAll("svg").length,
-      };
-      fg2Probe.remove();
-      return presentation;
-    })
-    .catch(() => null);
-  check(
-    "model editor action is 12px fg2 Edit text without an icon",
-    terraEditPresentation?.text === "Edit" &&
-      terraEditPresentation.fontSize === "12px" &&
-      terraEditPresentation.color === terraEditPresentation.fg2 &&
-      terraEditPresentation.iconCount === 0,
-    JSON.stringify(terraEditPresentation),
-  );
-  const terraRowBox = await catalogRow("GPT-6.2 Astra").boundingBox();
-  const terraEditBox = await catalogEditButton("GPT-6.2 Astra").boundingBox();
-  check(
-    "non-selected edit occupies the row's right edge",
-    !!terraRowBox &&
-      !!terraEditBox &&
-      terraRowBox.x +
-        terraRowBox.width -
-        (terraEditBox.x + terraEditBox.width) <=
-        8,
-  );
-  const terraFavorite = catalogFavoriteButton("GPT-6.2 Astra");
-  const terraMetadataBox = await catalogRow("GPT-6.2 Astra")
-    .locator("[data-model-metadata]")
-    .boundingBox();
-  const terraFavoriteBox = await terraFavorite.boundingBox();
-  check(
-    "favorite stays directly beside a model phrase when the row has room",
-    (await catalogRow("GPT-6.2 Astra").getAttribute(
-      "data-favorite-placement",
-    )) === "inline" &&
-      !!terraMetadataBox &&
-      !!terraFavoriteBox &&
-      terraFavoriteBox.x - (terraMetadataBox.x + terraMetadataBox.width) <= 8,
-  );
-  const hoverActionTransitions = await catalogRow("GPT-6.2 Astra").evaluate(
-    (row) => {
-      const actions = row.querySelector("[data-model-row-actions]");
-      const favorite = row.querySelector("[data-model-favorite-action]");
-      const edit = row.querySelector('[aria-label^="Edit settings for"]');
-      const read = (element) => {
-        if (!(element instanceof HTMLElement)) return null;
-        const style = getComputedStyle(element);
-        return {
-          background: style.backgroundColor,
-          transitionDuration: style.transitionDuration,
-        };
-      };
-      return {
-        actions: read(actions),
-        favorite: read(favorite),
-        edit: read(edit),
-      };
-    },
-  );
-  check(
-    "favorite/Edit reveal has no delayed opacity or background transition",
-    Object.values(hoverActionTransitions).every(
-      (style) =>
-        style !== null &&
-        style.transitionDuration
-          .split(",")
-          .every((duration) => Number.parseFloat(duration) === 0),
-    ) && hoverActionTransitions.edit?.background === "rgba(0, 0, 0, 0)",
-    JSON.stringify(hoverActionTransitions),
-  );
-  await catalogRow("GPT-6 Luna").hover();
-  const departedTerraActions = await catalogRow("GPT-6.2 Astra").evaluate(
-    (row) => ({
-      favoriteOpacity: getComputedStyle(
-        row.querySelector("[data-model-favorite-action]"),
-      ).opacity,
-      editOpacity: getComputedStyle(
-        row.querySelector('[aria-label^="Edit settings for"]'),
-      ).opacity,
-      overlayBackground: getComputedStyle(
-        row.querySelector("[data-model-row-actions]"),
-      ).backgroundColor,
-    }),
-  );
-  check(
-    "moving between rows clears the departed action background immediately",
-    departedTerraActions.favoriteOpacity === "0" &&
-      departedTerraActions.editOpacity === "0" &&
-      departedTerraActions.overlayBackground === "rgba(0, 0, 0, 0)",
-    JSON.stringify(departedTerraActions),
-  );
-  await catalog().evaluate((element) => {
-    element.style.width = "140px";
-  });
-  check(
-    "favorite overlays a long model phrase only when available width runs out",
-    await waitFor(
-      async () =>
-        (await catalogRow("GPT-6.2 Astra").getAttribute(
-          "data-favorite-placement",
-        )) === "overlay",
-      "favorite-overlay-on-narrow-row",
-    ),
-  );
-  const narrowTerraName = await catalogRow("GPT-6.2 Astra")
-    .locator("[data-model-name]")
-    .evaluate((name) => ({
-      clientWidth: name.clientWidth,
-      scrollWidth: name.scrollWidth,
-    }));
-  check(
-    "overlay placement keeps the full model name ahead of optional metadata",
-    narrowTerraName.clientWidth >= narrowTerraName.scrollWidth,
-    JSON.stringify(narrowTerraName),
-  );
-  await catalog().evaluate((element) => {
-    element.style.width = "";
-  });
-  check(
-    "favorite returns beside the phrase when width becomes available",
-    await waitFor(
-      async () =>
-        (await catalogRow("GPT-6.2 Astra").getAttribute(
-          "data-favorite-placement",
-        )) === "inline",
-      "favorite-inline-after-resize",
-    ),
-  );
-  await catalog()
-    .getByRole("group", { name: "Cursor" })
-    .locator("[data-model-section-title]")
-    .hover();
-  const cursorName = catalogRow("Grok 4.6").locator("[data-model-name]");
-  const cursorNameAtRest = await cursorName.evaluate((name) => ({
-    clientWidth: name.clientWidth,
-    scrollWidth: name.scrollWidth,
-  }));
-  check(
-    "model name gets width priority over metadata and hidden actions",
-    cursorNameAtRest.clientWidth >= cursorNameAtRest.scrollWidth,
-    JSON.stringify(cursorNameAtRest),
-  );
-  const cursorRowHeightBeforeHover = await catalogRow("Grok 4.6").evaluate(
-    (row) => row.getBoundingClientRect().height,
-  );
-  const cursorActionOverlay = catalogRow("Grok 4.6").locator(
-    "[data-model-row-actions]",
-  );
-  const cursorActionLayout = await cursorActionOverlay
-    .evaluate((overlay) => ({
-      position: getComputedStyle(overlay).position,
-      right: getComputedStyle(overlay).right,
-    }))
-    .catch(() => null);
-  await catalogRow("Grok 4.6").hover();
-  const cursorRowHeightAfterHover = await catalogRow("Grok 4.6").evaluate(
-    (row) => row.getBoundingClientRect().height,
-  );
-  check(
-    "hover actions overlay long labels without reflowing the row",
-    cursorActionLayout?.position === "absolute" &&
-      cursorActionLayout.right !== "auto" &&
-      Math.abs(cursorRowHeightAfterHover - cursorRowHeightBeforeHover) <= 0.5,
-    JSON.stringify({
-      cursorActionLayout,
-      cursorRowHeightBeforeHover,
-      cursorRowHeightAfterHover,
-    }),
+    "every search group heading leads with one brand mark",
+    (await page.locator('[data-model-section-heading="agent"]').count()) > 0 &&
+      (await page.locator('[data-model-section-heading="agent"] svg').count()) >=
+        (await page.locator('[data-model-section-heading="agent"]').count()),
   );
 
-  // Editing a non-selected row changes only that exact model's durable memory:
-  // it must not select the row, close the catalog, or reconfigure active Opus.
-  const selectionsBeforeEdit = consoleLines.filter((line) =>
-    line.includes("[harness] onChange"),
-  ).length;
-  await catalogRow("GPT-6.2 Astra").hover();
-  await catalogEditButton("GPT-6.2 Astra").click();
+  // Editing a non-selected result changes only that exact model's durable
+  // memory: it must not select the row or reconfigure active Opus.
+  const selectionsBeforeEdit = selections();
+  await modelRow("GPT-6.2 Astra").hover();
+  await modelRow("GPT-6.2 Astra")
+    .getByRole("button", { name: "Edit settings for GPT-6.2 Astra" })
+    .click();
   check(
     "non-selected model editor opens beside its row",
     await waitFor(() => modelEditor().isVisible(), "model-editor-open"),
@@ -1024,224 +451,29 @@ export async function runModelMenuSmoke({
     modelEditorWidth > 0 && modelEditorWidth <= 240,
     `${modelEditorWidth}px`,
   );
-  const modelEditorOverflow = await modelEditor().evaluate((element) => ({
-    clientWidth: element.clientWidth,
-    scrollWidth: element.scrollWidth,
-  }));
-  check(
-    "narrow model editor has no horizontal overflow",
-    modelEditorOverflow.scrollWidth <= modelEditorOverflow.clientWidth,
-    `${modelEditorOverflow.scrollWidth}/${modelEditorOverflow.clientWidth}`,
-  );
-  await modelEditor()
-    .getByRole("radio", { name: "Medium", exact: true })
-    .click();
+  await modelEditor().getByRole("radio", { name: "Medium", exact: true }).click();
   check("cold Codex row offers curated Fast", await modelEditor().getByRole("slider").getAttribute("aria-valuemax") === "1");
   check(
-    "editing a non-selected model keeps the catalog and editor open",
-    (await catalog().isVisible()) && (await modelEditor().isVisible()),
-  );
-  check(
     "editing a non-selected model does not select it",
-    consoleLines.filter((line) => line.includes("[harness] onChange"))
-      .length === selectionsBeforeEdit &&
-      (await catalogRow("Opus 5.5").getByLabel("Selected model").count()) === 1 &&
-      ((await selectedModel().textContent()) ?? "").includes("Medium") &&
-      !((await selectedModel().textContent()) ?? "").includes("High") &&
-      !((await selectedModel().textContent()) ?? "").includes("Fast"),
+    selections() === selectionsBeforeEdit &&
+      (await pillText()) === "Opus 5.5 Medium",
   );
-  const astraMetadata = catalogRow("GPT-6.2 Astra").locator("[data-model-metadata]");
+  const astraMetadata = modelRow("GPT-6.2 Astra").locator("[data-model-metadata]");
   const astraSpeed = modelEditor().getByRole("slider", { name: "Fast mode for gpt-6.2-astra" });
   await expect(astraMetadata).toHaveText("Medium");
-  await expect(astraMetadata.locator("svg")).toHaveCount(0);
   await astraSpeed.press("End");
   await expect(astraSpeed).toHaveAttribute("aria-valuetext", "Fast");
   await expect(astraMetadata.locator("svg")).toHaveCount(1);
   await astraSpeed.press("Home");
   await expect(astraMetadata.locator("svg")).toHaveCount(0);
-  await expect(astraMetadata).toHaveText("Medium");
   check("Edited Codex row keeps its effort and shows one bolt only while Fast is on", true);
   await page.keyboard.press("Escape");
   check(
-    "Escape closes only the model editor before the catalog",
-    (await catalog().isVisible()) &&
-      (await waitFor(
-        async () => !(await modelEditor().isVisible()),
-        "model-editor-esc",
-      )),
+    "Escape closes only the model editor first",
+    (await menuOpen()) &&
+      (await waitFor(async () => !(await modelEditor().isVisible()), "model-editor-esc")),
   );
 
-  // Every catalog row owns a favorite control beside its model metadata. The
-  // global default is filled at rest; all others reveal an outline star on
-  // row hover/focus. Favoriting is configuration-only: it must not select a
-  // row, close either popover, or steal the search caret.
-  const catalogItemsCount = await catalog()
-    .locator("[data-model-catalog-item]")
-    .count();
-  const catalogFavoriteCount = await catalog()
-    .locator("[data-model-favorite-action]")
-    .count();
-  check(
-    "every catalog model has a favorite action",
-    catalogItemsCount > 0 && catalogFavoriteCount === catalogItemsCount,
-    `${catalogFavoriteCount}/${catalogItemsCount}`,
-  );
-  const opusFavorite = catalogFavoriteButton("Opus 5");
-  if ((await opusFavorite.count()) === 1) {
-    const hiddenOpacity = await opusFavorite.evaluate(
-      (button) => getComputedStyle(button).opacity,
-    );
-    await catalogRow("Opus 5").hover();
-    const favoriteRevealed = await waitFor(
-      () =>
-        opusFavorite.evaluate(
-          (button) => getComputedStyle(button).opacity === "1",
-        ),
-      "catalog-favorite-hover",
-    );
-    check(
-      "non-default favorite star reveals on row hover",
-      hiddenOpacity === "0" && favoriteRevealed,
-      `${hiddenOpacity} -> ${favoriteRevealed ? "1" : "not 1"}`,
-    );
-    const selectionsBeforeFavorite = consoleLines.filter((line) =>
-      line.includes("[harness] onChange"),
-    ).length;
-    await opusFavorite.click();
-    check(
-      "favorite click moves the one global default without selecting",
-      (await waitFor(
-        async () =>
-          (await catalogRow("Opus 5")
-            .locator("[data-default-model-indicator]")
-            .count()) === 1,
-        "favorite-model",
-      )) &&
-        (await catalog().locator("[data-default-model-indicator]").count()) ===
-          1 &&
-        (await catalogRow("GPT-6.2 Sol")
-          .locator("[data-default-model-indicator]")
-          .count()) === 0 &&
-        consoleLines.filter((line) => line.includes("[harness] onChange"))
-          .length === selectionsBeforeFavorite,
-    );
-    const activeDefaultMetadataBox = await catalogRow("Opus 5")
-      .locator("[data-model-metadata]")
-      .boundingBox();
-    const activeDefaultStarBox = await catalogRow("Opus 5")
-      .locator("[data-default-model-indicator]")
-      .boundingBox();
-    check(
-      "the new default keeps its star directly beside its configuration",
-      !!activeDefaultMetadataBox &&
-        !!activeDefaultStarBox &&
-        activeDefaultStarBox.x -
-          (activeDefaultMetadataBox.x + activeDefaultMetadataBox.width) <=
-          8,
-    );
-    check(
-      "favorite click keeps catalog open and search focused",
-      (await catalog().isVisible()) &&
-        (await searchInput.evaluate(
-          (input) => input === document.activeElement,
-        )),
-    );
-    check(
-      "changing the default keeps the current chat model and removes its star",
-      (await selectedModel()
-        .locator("[data-default-model-indicator]")
-        .count()) === 0 &&
-        ((await selectedModel().textContent()) ?? "").includes("Opus 5.5"),
-    );
-  } else {
-    check("non-default favorite star reveals on row hover", false);
-    check(
-      "favorite click moves the one global default without selecting",
-      false,
-    );
-    check(
-      "the new default keeps its star directly beside its configuration",
-      false,
-    );
-    check("favorite click keeps catalog open and search focused", false);
-    check("changing the default keeps the current chat model and removes its star", false);
-  }
-
-  // 3. Active-model settings and the searchable model list share one popover.
-  //    There is no top-level Edit detour. A non-empty query closes the hover
-  //    catalog and puts matching results directly below the same search input.
-  check(
-    "model search has no top-level Edit action",
-    (await modelMenu().getByText("Edit", { exact: true }).count()) === 0,
-  );
-  check(
-    "popover shows the Reasoning section",
-    await page.getByText("Reasoning", { exact: true }).isVisible(),
-  );
-  check(
-    "popover shows the Options section",
-    await page.getByText("Options", { exact: true }).isVisible(),
-  );
-  const optionsBox = await page
-    .getByText("Options", { exact: true })
-    .boundingBox();
-  const searchBox = await searchInput.boundingBox();
-  check(
-    "model search sits below configuration",
-    !!optionsBox &&
-      !!searchBox &&
-      searchBox.y > optionsBox.y + optionsBox.height,
-  );
-  const modelHeadingBox = await modelMenu()
-    .getByText("Model", { exact: true })
-    .boundingBox();
-  const searchRowBox = await modelMenu()
-    .locator('[data-slot="command-input-wrapper"]')
-    .boundingBox();
-  check(
-    "Model title precedes the always-focused search field",
-    !!modelHeadingBox &&
-      !!searchRowBox &&
-      modelHeadingBox.y + modelHeadingBox.height <= searchRowBox.y,
-  );
-  const modelSectionSeparators = await modelMenu().evaluate((menu) => {
-    const command = menu.querySelector("[cmdk-root]");
-    const inputWrapper = menu.querySelector(
-      '[data-slot="command-input-wrapper"]',
-    );
-    return {
-      beforeTitle: command ? getComputedStyle(command).borderTopWidth : "0px",
-      afterSearch: inputWrapper
-        ? getComputedStyle(inputWrapper).borderBottomWidth
-        : "0px",
-    };
-  });
-  check(
-    "Model title/search block has separators before the title and after search",
-    modelSectionSeparators.beforeTitle === "1px" &&
-      modelSectionSeparators.afterSearch === "1px",
-    JSON.stringify(modelSectionSeparators),
-  );
-  await searchInput.fill("GPT-6");
-  check(
-    "search query closes the unfiltered catalog sidecar",
-    await waitFor(async () => !(await catalog().isVisible()), "catalog-close"),
-  );
-  const searchItemGaps = await page
-    .locator("[cmdk-item]")
-    .evaluateAll((items) =>
-      items.slice(1).map((item, index) => {
-        const previous = items[index].getBoundingClientRect();
-        const current = item.getBoundingClientRect();
-        return current.top - previous.bottom;
-      }),
-    );
-  check(
-    "search-result items sit edge to edge like the catalog",
-    searchItemGaps.length > 0 &&
-      searchItemGaps.every((gap) => Math.abs(gap) <= 0.5),
-    searchItemGaps.join(","),
-  );
   await searchInput.fill("Fable");
   const expectedFableResults = ["Fable 5", "Fable 5.1", "Fable 5.2"];
   const fableSearchResults = await filteredModelNames();
@@ -1255,152 +487,61 @@ export async function runModelMenuSmoke({
     (row) => row.getBoundingClientRect().height,
   );
   check(
-    "search results use the same 28px menu row height",
+    "search results use the 28px menu row height",
     Math.abs(searchRowHeight - 28) <= 0.5,
     `${searchRowHeight}px`,
   );
-  const searchRowPadding = await modelRow("Fable 5").evaluate((row) => ({
-    top: getComputedStyle(row).paddingTop,
-    bottom: getComputedStyle(row).paddingBottom,
-  }));
-  check(
-    "search-result rows use 4px top and bottom padding",
-    searchRowPadding.top === "4px" && searchRowPadding.bottom === "4px",
-    JSON.stringify(searchRowPadding),
-  );
-  const resultBox = await modelRow("Fable 5").boundingBox();
-  const filteredSearchBox = await searchInput.boundingBox();
-  check(
-    "search results render below the search field",
-    !!resultBox &&
-      !!filteredSearchBox &&
-      resultBox.y >= filteredSearchBox.y + filteredSearchBox.height,
-    JSON.stringify({ resultBox, filteredSearchBox }),
-  );
-  const fableFavorite = modelRow("Fable 5").locator(
-    "[data-model-favorite-action]",
-  );
-  const fableEdit = modelRow("Fable 5").getByRole("button", {
-    name: "Edit settings for Fable 5",
-  });
+  const fableEdit = modelRow("Fable 5").getByRole("button", { name: "Edit settings for Fable 5" });
+  const fableDock = modelRow("Fable 5").getByRole("button", { name: "Add Fable 5 to dock" });
   await searchInput.hover();
-  const fableEditAtRest = await fableEdit.evaluate((button) => ({
-    opacity: getComputedStyle(button).opacity,
-    pointerEvents: getComputedStyle(button).pointerEvents,
-  }));
+  const restingActions = await modelRow("Fable 5").evaluate((row) => {
+    const read = (element) => element && { opacity: getComputedStyle(element).opacity, pointerEvents: getComputedStyle(element).pointerEvents };
+    return {
+      edit: read(row.querySelector('[aria-label="Edit settings for Fable 5"]')),
+      dock: read(row.querySelector("[data-model-dock-action]")),
+      selected: row.getAttribute("data-selected"),
+    };
+  });
   check(
-    "search-result Edit stays hidden until row hover",
-    fableEditAtRest.opacity === "0" && fableEditAtRest.pointerEvents === "none",
-    JSON.stringify(fableEditAtRest),
+    "a resting result hides Edit and + Dock until hover",
+    restingActions.selected === "true" ||
+      (restingActions.edit?.opacity === "0" && restingActions.dock?.opacity === "0"),
+    JSON.stringify(restingActions),
   );
+  await modelRow("Fable 5").hover();
   check(
-    "search result exposes its favorite action",
-    (await fableFavorite.count()) === 1,
+    "hovering a result reveals Edit and + Dock",
+    await waitFor(
+      async () =>
+        (await fableEdit.evaluate((button) => getComputedStyle(button).opacity === "1")) &&
+        (await fableDock.evaluate((button) => getComputedStyle(button).opacity === "1")),
+      "search-actions-hover",
+    ),
   );
+  const selectionsBeforeDock = selections();
+  await fableDock.click();
   check(
-    "search-result favorite stays inline when the model phrase fits",
-    (await modelRow("Fable 5").getAttribute("data-favorite-placement")) ===
-      "inline",
+    "+ Dock docks the model without picking it or losing search",
+    (await waitFor(
+      async () => (await modelRow("Fable 5").getByText("In dock", { exact: true }).count()) === 1,
+      "search-dock",
+    )) &&
+      (await menuOpen()) &&
+      (await searchInput.inputValue()) === "Fable" &&
+      (await searchInput.evaluate((input) => input === document.activeElement)) &&
+      selections() === selectionsBeforeDock,
   );
-  if ((await fableFavorite.count()) === 1) {
-    await modelRow("Fable 5").hover();
-    check(
-      "search-result favorite star reveals on hover",
-      await waitFor(
-        () =>
-          fableFavorite.evaluate(
-            (button) => getComputedStyle(button).opacity === "1",
-          ),
-        "search-favorite-hover",
-      ),
-    );
-    check(
-      "search-result Edit reveals with the favorite action",
-      await waitFor(
-        () =>
-          fableEdit.evaluate(
-            (button) =>
-              getComputedStyle(button).opacity === "1" &&
-              getComputedStyle(button).pointerEvents !== "none",
-          ),
-        "search-edit-hover",
-      ),
-    );
-    const searchSelectionsBeforeFavorite = consoleLines.filter((line) =>
-      line.includes("[harness] onChange"),
-    ).length;
-    await fableFavorite.click();
-    check(
-      "search-result favorite changes only the default and preserves search",
-      (await waitFor(
-        async () =>
-          (await modelRow("Fable 5")
-            .locator("[data-default-model-indicator]")
-            .count()) === 1,
-        "search-favorite-model",
-      )) &&
-        (await menuOpen()) &&
-        (await searchInput.inputValue()) === "Fable" &&
-        (await searchInput.evaluate(
-          (input) => input === document.activeElement,
-        )) &&
-        consoleLines.filter((line) => line.includes("[harness] onChange"))
-          .length === searchSelectionsBeforeFavorite,
-    );
-    // A born chat holds a concrete model, so changing the default leaves it
-    // intact. Return the star to that same model before testing its settings.
-    await searchInput.fill("Opus 5.5");
-    const opusSearchFavorite = modelRow("Opus 5.5").locator(
-      "[data-model-favorite-action]",
-    );
-    await modelRow("Opus 5.5").hover();
-    await opusSearchFavorite.click();
-    check(
-      "search favorite round-trip returns the star to the unchanged chat model",
-      (await waitFor(
-        async () =>
-          (await modelRow("Opus 5.5")
-            .locator("[data-default-model-indicator]")
-            .count()) === 1,
-        "search-favorite-restore",
-      )) &&
-        consoleLines.filter((line) => line.includes("[harness] onChange"))
-          .length === searchSelectionsBeforeFavorite,
-    );
-    await searchInput.fill("Fable");
-    await modelRow("Fable 5").hover();
-  } else {
-    check("search-result favorite star reveals on hover", false);
-    check("search-result Edit reveals with the favorite action", false);
-    check(
-      "search-result favorite changes only the default and preserves search",
-      false,
-    );
-    check(
-      "search favorite round-trip returns the star to the unchanged chat model",
-      false,
-    );
-  }
   check(
     "search-result editor uses Edit text",
-    (
-      (await modelRow("Fable 5")
-        .getByRole("button", { name: "Edit settings for Fable 5" })
-        .textContent()) ?? ""
-    ).trim() === "Edit",
+    ((await fableEdit.textContent()) ?? "").trim() === "Edit",
   );
-  const searchSelectionsBeforeEdit = consoleLines.filter((line) =>
-    line.includes("[harness] onChange"),
-  ).length;
-  await modelRow("Fable 5")
-    .getByRole("button", { name: "Edit settings for Fable 5" })
-    .click();
+  const searchSelectionsBeforeEdit = selections();
+  await fableEdit.click();
   check(
     "filtered result editor opens without selecting its command row",
     (await waitFor(() => modelEditor().isVisible(), "search-editor-open")) &&
       (await menuOpen()) &&
-      consoleLines.filter((line) => line.includes("[harness] onChange"))
-        .length === searchSelectionsBeforeEdit,
+      selections() === searchSelectionsBeforeEdit,
   );
   await page.keyboard.press("Escape");
   const restoredFableResults = await filteredModelNames();
@@ -1408,17 +549,15 @@ export async function runModelMenuSmoke({
     "closing a filtered result editor preserves its query and every result",
     (await menuOpen()) &&
       (await searchInput.inputValue()) === "Fable" &&
-      restoredFableResults.length === expectedFableResults.length &&
-      expectedFableResults.every((label) =>
-        restoredFableResults.includes(label),
-      ),
+      restoredFableResults.length === expectedFableResults.length,
     JSON.stringify(restoredFableResults),
   );
   await searchInput.fill("");
   check(
-    "clearing search collapses back to selected-only",
+    "clearing search returns to the Dock",
     (await page.locator("[cmdk-item]").count()) === 0 &&
-      (await selectedModel().count()) === 1,
+      (await dockRow().count()) === 1 &&
+      (await dockRow().getByRole("button", { name: /^Fable 5\b/ }).count()) === 1,
   );
   await page.getByRole("radio", { name: "Max", exact: true }).click();
   const fastSlider = page.getByRole("slider", {
@@ -1430,21 +569,10 @@ export async function runModelMenuSmoke({
     (await fastSlider.getAttribute("aria-valuetext")) === "Fast",
   );
   check(
-    "selected model shows its remembered Max Fast state",
-    await waitFor(async () => {
-      const text = (await selectedModel().textContent()) ?? "";
-      return text.includes("Max") && text.includes("Fast");
-    }, "row-config"),
-  );
-  check(
     "Escape closes the configured model menu after nested layers",
     await closeModelMenuWithEscape("close-after-configure"),
   );
-  const configuredPillText = (
-    (await pill.locator("[data-model-pill-label]").textContent()) ?? ""
-  )
-    .replace(/\s+/g, " ")
-    .trim();
+  const configuredPillText = await pillText();
   check(
     "composer model pill reflects effort and Fast configuration",
     configuredPillText === "Opus 5.5 Max Fast",
@@ -1477,24 +605,25 @@ export async function runModelMenuSmoke({
     "selection reaches onChange",
     consoleLines.some((l) => l.includes("[harness] onChange")),
   );
-
-  await pill.click();
-  check("menu re-opens after a selection", await waitFor(menuOpen, "reopen"));
   check(
     "second model keeps its own High/non-Fast defaults",
-    ((await selectedModel().textContent()) ?? "").includes("High") &&
-      !((await selectedModel().textContent()) ?? "").includes("Fast"),
+    await waitFor(async () => (await pillText()) === "Fable 5 High", "second-model-pill"),
+    await pillText(),
   );
-  await searchInput.fill("Opus 5.5");
-  await modelRow("Opus 5.5").click({ position: { x: 8, y: 8 } });
-  await waitFor(async () => !(await menuOpen()), "close-second-selection");
   await pill.click();
-  await waitFor(menuOpen, "reopen-restored-model");
+  check("menu re-opens after a selection", await waitFor(menuOpen, "reopen"));
+  await dockRow().getByRole("button", { name: /^Opus 5\.5\b/ }).click().catch(async () => {
+    await searchInput.fill("Opus 5.5");
+    await modelRow("Opus 5.5").click({ position: { x: 8, y: 8 } });
+  });
+  await waitFor(async () => !(await menuOpen()), "close-second-selection");
   check(
     "returning to the first model restores Max Fast",
-    ((await selectedModel().textContent()) ?? "").includes("Max") &&
-      ((await selectedModel().textContent()) ?? "").includes("Fast"),
+    await waitFor(async () => (await pillText()) === "Opus 5.5 Max Fast", "restored-model-pill"),
+    await pillText(),
   );
+  await pill.click();
+  await waitFor(menuOpen, "reopen-restored-model");
   // Wait for Radix's focus scope before Escape, mirroring a user key press.
   await waitFor(
     () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),

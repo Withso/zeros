@@ -211,6 +211,7 @@ export function ModelPill({
       redirectCrossAgent={redirectCrossAgent}
       onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}
+      dockShortcuts={active && !concealed && !disabled}
       onSelect={(sel) => {
         if (labelScope && sel.model && sel.modelLabel?.trim() && agents?.some(agent => agent.id === sel.agentId && agent.managedAcp)) {
           setPickedLabel({ scope: labelScope, agentId: sel.agentId, value: sel.model, label: sel.modelLabel });

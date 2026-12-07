@@ -185,6 +185,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["jump", "scroll", "down"],
       },
       {
+        id: "switch-dock-model",
+        label: "Switch to a Dock model (in composer)",
+        keys: ["⌃⌘1–5"],
+        keywords: ["model", "dock", "picker", "switch", "number"],
+      },
+      {
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],

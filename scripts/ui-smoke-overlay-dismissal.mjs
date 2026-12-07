@@ -390,8 +390,11 @@ export async function runOverlayDismissalSmoke({ page, check, harnessBase }) {
               `${harnessBase}/harness-model-menu.html?defaults=codex&theme=${theme}${suffix}`,
             );
             await page.getByRole("button", { name: /^Model:/ }).click();
-            await page.getByTestId("selected-model-browser").hover();
-            const catalog = page.getByTestId("model-catalog-sidecar");
+            await page.getByPlaceholder("Search all models").fill("gpt-6.2");
+            const astra = page.getByRole("option", { name: /^Select GPT-6\.2 Astra/ });
+            await astra.hover();
+            await astra.getByRole("button", { name: "Edit settings for GPT-6.2 Astra" }).click();
+            const catalog = page.getByTestId("model-configuration-popover");
             await expect(catalog).toBeVisible();
             await settleOpening(page);
             await expect(page.locator("html")).toHaveAttribute(
@@ -405,16 +408,16 @@ export async function runOverlayDismissalSmoke({ page, check, harnessBase }) {
                 else if (dismissal === "outside")
                   await page.mouse.click(900, 200);
                 else
-                  await catalog
-                    .getByRole("button", { name: /^Select / })
-                    .first()
+                  await page
+                    .getByRole("option", { name: /^Select GPT-6\.2 Sol/ })
                     .click({ position: { x: 16, y: 10 } });
               },
-              dismissal === "escape" ? catalog : page.locator(popupSelector),
+              // Escape and an outside click close the nested editor first.
+              dismissal === "selection" ? page.locator(popupSelector) : catalog,
             );
-            if (dismissal === "escape") {
+            if (dismissal !== "selection") {
               await expect(
-                page.getByPlaceholder("Search models…"),
+                page.getByPlaceholder("Search all models"),
               ).toBeVisible();
               await expectCleanDismissal(
                 page,
@@ -442,22 +445,21 @@ export async function runModelCatalogFocusSmoke({ page, check, harnessBase }) {
     ["organization-local", "&owner=organization"],
     ["organization-cloud", "&placement=cloud"],
   ]) {
-    const name = `Model picker (${owner}): favoriting after editing keeps the catalog and search active`;
+    const name = `Model picker (${owner}): docking after editing keeps the results and search active`;
     try {
       await page.goto(
         `${harnessBase}/harness-model-menu.html?defaults=claude${suffix}`,
       );
+      await page.evaluate(() => localStorage.removeItem("zeros-model-dock"));
+      await page.reload();
       const pill = page.getByRole("button", { name: /^Model:/ });
       await expect(pill).toBeVisible();
       const selectionLabel = pill.locator("[data-model-pill-label]");
       const originalSelection = await selectionLabel.innerText();
       await pill.click();
-      await page.getByTestId("selected-model-browser").hover();
-      const catalog = page.getByTestId("model-catalog-sidecar");
-      const row = (label) =>
-        catalog
-          .locator("[data-model-catalog-item]")
-          .filter({ has: page.getByText(label, { exact: true }) });
+      const search = page.getByPlaceholder("Search all models");
+      await search.fill("gpt-6.2");
+      const row = (label) => page.getByRole("option", { name: new RegExp(`^Select ${label.replace(".", "\\.")}`) });
       await row("GPT-6.2 Astra").hover();
       await row("GPT-6.2 Astra")
         .getByRole("button", { name: "Edit settings for GPT-6.2 Astra" })
@@ -471,25 +473,14 @@ export async function runModelCatalogFocusSmoke({ page, check, harnessBase }) {
           name: "Edit settings for GPT-6.2 Astra",
         }),
       ).toBeFocused();
-      await row("Opus 5").hover();
-      await row("Opus 5")
-        .getByRole("button", { name: "Set Opus 5 as default" })
+      await row("GPT-6.2 Sol").hover();
+      await row("GPT-6.2 Sol")
+        .getByRole("button", { name: "Add GPT-6.2 Sol to dock" })
         .click();
-      // Visible/count alone accepts a closed popup retained for exit motion.
-      await expect(catalog).toHaveAttribute("data-state", "open");
-      await expect(page.getByPlaceholder("Search models…")).toBeFocused();
-      await expect(
-        row("Opus 5").getByRole("button", { name: "Opus 5 is the default model" }),
-      ).toHaveAttribute("aria-pressed", "true");
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("gpt-6.2");
+      await expect(row("GPT-6.2 Sol").getByText("In dock", { exact: true })).toBeVisible();
       await expect(selectionLabel).toHaveText(originalSelection);
-      // A pointer action on the same search field is still an outside click
-      // for the sidecar. Only the metadata action's focus handoff is retained.
-      await expectCleanDismissal(
-        page,
-        () => page.getByPlaceholder("Search models…").click(),
-        catalog,
-      );
-      await expect(page.getByPlaceholder("Search models…")).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(page.locator(popupSelector)).toHaveCount(0);
       check(name, true);

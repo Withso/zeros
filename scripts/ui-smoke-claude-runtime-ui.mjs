@@ -16,14 +16,14 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await expect(reasoning.getByRole("radio")).toHaveText(["Low", "Medium", "High", "Extra High", "Max"]);
   await expect(reasoning.getByRole("radio", { name: "Medium", exact: true })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
-  await page.getByTestId("selected-model-browser").hover();
-  const catalog = page.getByTestId("model-catalog-sidecar");
+  // Searching the agent's name lists its models in catalog order.
+  await page.getByPlaceholder("Search all models").fill("Claude");
+  const catalog = page.getByRole("listbox");
   await expect(catalog).toBeVisible();
   const names = await catalog.locator("[data-model-name]").allTextContents();
   const haikuIndex = names.indexOf("Haiku 5.5");
   check("Haiku 5.5 is between Sonnet 5 and Haiku 4.5 in the live catalog", haikuIndex > 0 && names[haikuIndex - 1] === "Sonnet 5" && names[haikuIndex + 1] === "Haiku 4.5", JSON.stringify(names));
-  await page.getByTestId("selected-model-browser").hover();
-  await catalog.getByRole("button", { name: "Select Haiku 5.5", exact: true }).click();
+  await catalog.getByRole("option", { name: "Select Haiku 5.5", exact: true }).click();
   await expect(pill.locator("[data-model-pill-name]")).toHaveText("Haiku 5.5 ");
   check("Haiku 5.5 uses its native Medium default and no Fast/Ultracode control", true);
 

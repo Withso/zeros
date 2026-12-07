@@ -477,7 +477,7 @@ async function runCreateModelSelectionSmoke({ page, check }) {
   const model = card.locator("[data-model-pill-label]");
   const picker = page.getByRole("button", { name: "Choose project", exact: true });
   await model.click();
-  await page.getByPlaceholder("Search models…").fill("Haiku");
+  await page.getByPlaceholder("Search all models").fill("Haiku");
   await page.getByRole("option").filter({ hasText: "Haiku 4.5" }).click();
   await expect(model).toContainText("Haiku 4.5");
   const chosen = await model.innerText();

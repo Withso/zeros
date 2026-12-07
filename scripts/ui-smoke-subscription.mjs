@@ -13,23 +13,20 @@ export async function runSubscriptionSmoke({ page, check }) {
     `${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=claude`,
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page
-    .getByRole("button", { name: "Browse models", exact: true })
-    .hover();
-  const catalog = page.getByTestId("model-catalog-sidecar");
+  const search = page.getByPlaceholder("Search all models");
+  await search.fill("opus");
+  await expect(page.getByRole("option")).toHaveCount(0);
+  await search.fill("gpt");
   await expect(
-    catalog.getByRole("group", { name: "Claude Code", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    catalog.getByRole("group", { name: "Codex", exact: true }),
+    page.locator("[data-model-section-title]").filter({ hasText: /^Codex$/ }),
   ).toBeVisible();
   await page.goto(
     `${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=claude,codex,cursor`,
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page.getByPlaceholder("Search models…").fill("Opus");
+  await page.getByPlaceholder("Search all models").fill("Opus");
   await expect(
-    page.getByText("No models found.", { exact: true }),
+    page.getByText("No models match.", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("option")).toHaveCount(0);
   check(
@@ -760,7 +757,7 @@ export async function runLocalAgentAccessSmoke({ page, check }) {
   const base = new URL(page.url()).origin;
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page.getByPlaceholder("Search models…").fill("Opus");
+  await page.getByPlaceholder("Search all models").fill("Opus");
   await expect(page.getByRole("option").first()).toBeVisible();
   await page.evaluate(() => sessionStorage.removeItem("fixture:app-sidebar"));
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?conversation`);

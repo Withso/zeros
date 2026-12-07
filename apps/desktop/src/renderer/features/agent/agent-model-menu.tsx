@@ -4,13 +4,12 @@ import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 //
 // One dropdown for both the chat composer and new-workspace dispatcher.
-// The opening surface edits the active model's reasoning/Fast configuration,
-// then keeps an always-focused search above ONE collapsed selected-model row.
-// Typing shows universal results inline. Hovering/focusing the selected row
-// opens the full catalog in a collision-aware sidecar, grouped under a brand
-// mark + agent title; there is no provider-logo rail. Rows show each exact
-// model's remembered effort/Fast state, and one global star matches Settings'
-// default identity.
+// It opens on the Dock (Settings → Models): up to five models, one click or
+// ⌃⌘1–5 to switch. Below it, an always-focused search finds any model of any
+// connected agent, grouped under a brand mark + agent title, and the active
+// model's reasoning/Fast configuration. The whole catalog is never listed
+// until the user types, so the picker stays short however many agents are
+// connected. Rows show each exact model's remembered effort/Fast state.
 //
 // Universal search spans every connected agent.
 //   - Picking a model under a DIFFERENT agent emits the full selection —
@@ -32,13 +31,12 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { Check, ChevronRight, Star } from "lucide-react";
+import { Check, ChevronRight, Plus } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
 import {
@@ -86,8 +84,9 @@ import { effectiveFavoriteModel, getFavoriteModel, useFavoritesVersion } from ".
 import {
   rememberModelConfiguration,
   modelForNewChat,
-  starFavoriteModel,
 } from "./new-chat-defaults";
+import { addToDock, MODEL_DOCK_SIZE, setImplicitDefault, useModelDock } from "./model-dock";
+import { ModelDockRow, type DockButton } from "./model-dock-row";
 import {
   rememberedModelContext,
   resolveModelConfiguration,
@@ -112,7 +111,7 @@ import { loadAcpModelInventory } from "./acp-model-inventory-client";
 import { useActiveOrganization } from "../team/team-store";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
-import { requestProviderSettings } from "../settings/settings-navigation";
+import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
 import { useWorkspaceStore } from "../../state/workspace-store";
 
 /** A resolved agent + model choice. `model` is always concrete here — a row
@@ -131,8 +130,10 @@ const familyTitle = (family: string) => isAgentProviderId(family) ? AGENT_PROVID
  *  menu label (12px medium fg3); 28px tall so they keep the row rhythm. Every
  *  label and row text starts 12px in: a 4px inset plus 8px row padding. */
 const MODEL_SECTION_HEADING = "text-fg3 flex h-7 items-center text-3xxs leading-4 font-medium";
-/** The small popover width (240px). */
+/** The small popover width (240px), for a row's settings. */
 const MODEL_POPOVER_WIDTH = "w-60 max-w-[calc(100vw-1rem)]";
+/** The picker itself: room for five Dock buttons. */
+const MODEL_PICKER_WIDTH = "w-100 max-w-[calc(100vw-1rem)]";
 const MODEL_ROW_ACTION_VISIBILITY =
   "pointer-events-none opacity-0 group-hover/mi:pointer-events-auto group-hover/mi:opacity-100 group-focus-within/mi:pointer-events-auto group-focus-within/mi:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
 /** The 28px menu row. */
@@ -201,6 +202,7 @@ export function AgentModelMenu({
   selectedModelsByAgent: otherSelectedModels,
   onCloseFocus,
   footer,
+  dockShortcuts = false,
   children,
 }: {
   /** Registry snapshot override (the dispatcher passes its own). When
@@ -240,6 +242,8 @@ export function AgentModelMenu({
    *  caret back in its composer. A click elsewhere keeps that click's focus. */
   onCloseFocus?: () => void;
   footer?: React.ReactNode;
+  /** ⌃⌘1–5 switch to a Dock model while focus is in the trigger's composer. */
+  dockShortcuts?: boolean;
   /** The trigger element (rendered via PopoverTrigger asChild). */
   children: React.ReactNode;
 }) {
@@ -288,7 +292,6 @@ export function AgentModelMenu({
   const defaultOption = useMemo(() => defaultAgent && defaultValue
     ? resolveModelOption(defaultAgent.id, defaultValue, modelCatalogInitialize(defaultAgent.id, value?.agentId, initialize))
     : null, [defaultAgent, defaultValue, value?.agentId, initialize]);
-  const defaultModel = defaultOption?.value ?? defaultValue;
 
   const rowUnavailable = useCallback((agent: BridgeRegistryAgent, model: ModelOption) =>
     !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false ||
@@ -342,34 +345,25 @@ export function AgentModelMenu({
   const inventoryUnavailable = inventoryError || inventoryModels?.length === 0 || missingSelectedModels;
   const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
 
-  // Search resets on every outer open. The unfiltered catalog is a nested,
-  // hover/focus-open sidecar; it resets closed so the main surface always
-  // starts in the requested selected-only state.
+  // Search resets on every outer open, so the picker opens on the Dock.
   const [search, setSearch] = useState("");
-  const [catalogOpen, setCatalogOpen] = useState(false);
   const [editingModelKey, setEditingModelKeyState] = useState<string | null>(
     null,
   );
-  const editingModelKeyRef = useRef<string | null>(null);
   const setEditingModelKey = useCallback((key: string | null) => {
-    editingModelKeyRef.current = key;
     setEditingModelKeyState(key);
   }, []);
   useEffect(() => {
     if (!open) return;
     setSearch("");
-    setCatalogOpen(false);
     setEditingModelKey(null);
   }, [open, setEditingModelKey]);
 
-  // True while the query is non-empty — universal inline results replace the
-  // collapsed selected row and close the unfiltered sidecar.
+  // True while the query is non-empty: results from every provider replace
+  // the Dock.
   const searching = search.trim().length > 0;
   useEffect(() => {
-    if (searching) {
-      setEditingModelKey(null);
-      setCatalogOpen(false);
-    }
+    if (searching) setEditingModelKey(null);
   }, [searching, setEditingModelKey]);
 
   // Row-highlight mode:
@@ -489,11 +483,50 @@ export function AgentModelMenu({
     onConfigure(configuration);
   };
 
+  // The Dock, resolved against what can run here. Before anything is chosen,
+  // the model new chats start with stands in with the stamp.
+  const dock = useModelDock();
+  const implicitDefaultAgentId = defaultAgent && agentFamily(defaultAgent.id) ? defaultAgent.id : null;
+  useEffect(() => {
+    if (agentsPending || isCloudWorkspace(discoveryCwd ?? null)) return;
+    setImplicitDefault(implicitDefaultAgentId && defaultValue ? { agentId: implicitDefaultAgentId, model: defaultValue } : null);
+  }, [agentsPending, discoveryCwd, implicitDefaultAgentId, defaultValue]);
+  const dockRows = dock.entries.map((entry) => {
+    const group = groups.find((candidate) => candidate.agent.id === entry.agentId) ??
+      groups.find((candidate) => candidate.family !== "" && candidate.family === agentFamily(entry.agentId));
+    const model = group?.models.find((option) => option.value === entry.model);
+    const row: Row | null = group && model
+      ? { agent: group.agent, family: group.family, model, unavailable: rowUnavailable(group.agent, model) }
+      : null;
+    const provider = registry?.find((agent) => agent.id === entry.agentId);
+    const label = displayModelLabel(entry.agentId, model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model);
+    const unavailable = !row
+      ? `${provider?.name || familyTitle(agentFamily(entry.agentId)) || "This agent"} isn't available here.`
+      : row.unavailable ? unavailableReason(row) : null;
+    const active = !!row && currentFamily === row.family && activeModel === row.model.value;
+    return { entry, row, label, unavailable, active, iconUrl: provider?.icon ?? null };
+  });
+  const dockButtons: DockButton[] = dockRows.map(({ entry, label, unavailable, active, iconUrl }) => ({
+    key: `${entry.agentId}:${entry.model}`, agentId: entry.agentId, iconUrl, label, unavailable, active,
+  }));
+  const inDock = (row: Row) => dock.entries.some((entry) => entry.agentId === row.agent.id && entry.model === row.model.value);
+  const dockFull = dock.entries.length >= MODEL_DOCK_SIZE;
+  // Models from a live session or an on-demand inventory can't be resolved
+  // when the picker opens elsewhere, so only catalog models are docked.
+  const dockable = (row: Row) => !row.unavailable && !row.agent.managedAcp && !(liveModel && row.agent.id === value?.agentId) &&
+    !(row.family === "codex" && row.model.liveRequired);
+  const extraRow = activeRow && !dockRows.some((dockRow) => dockRow.active) ? activeRow : null;
+
+  const openSettings = (section: string) => {
+    requestUserSettingsSection(section);
+    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+    onOpenChange(false);
+  };
+
   const returnFocusOnCloseRef = useRef(false);
   const pick = (row: Row) => {
     if (row.unavailable) return;
     setEditingModelKey(null);
-    setCatalogOpen(false);
     onSelect({
       agentId: row.agent.id,
       agentName: agentTitle(row.agent, row.family),
@@ -508,14 +541,9 @@ export function AgentModelMenu({
   // shortcut priority while open so bare digits type into search instead of
   // toggling a background question card.
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const catalogTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const catalogContentRef = useRef<HTMLDivElement | null>(null);
-  const catalogCloseTimerRef = useRef<number | null>(null);
-  const favorite = (row: Row) => {
-    starFavoriteModel(row.agent.id, row.model.value);
-    // A nested model editor legitimately owns focus while open. Once the user
-    // favorites a row, restore the menu's type-immediately invariant instead
-    // of leaving focus on that editor's trigger (or the favorite itself).
+  const dockAdd = (row: Row) => {
+    addToDock({ agentId: row.agent.id, model: row.model.value });
+    // Keep the menu's type-immediately caret after the click.
     contentRef.current
       ?.querySelector<HTMLInputElement>("[cmdk-input]")
       ?.focus({ preventScroll: true });
@@ -525,51 +553,44 @@ export function AgentModelMenu({
     return claimShortcutPriority();
   }, [open]);
 
-  const cancelCatalogClose = () => {
-    if (catalogCloseTimerRef.current === null) return;
-    window.clearTimeout(catalogCloseTimerRef.current);
-    catalogCloseTimerRef.current = null;
+  // ⌃⌘1–5 from this trigger's composer switch to that Dock model.
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dockShortcutRef = useRef<(index: number) => boolean>(() => false);
+  dockShortcutRef.current = (index) => {
+    const row = dockRows[index]?.row;
+    if (!row || row.unavailable) return false;
+    onSelect({
+      agentId: row.agent.id,
+      agentName: agentTitle(row.agent, row.family),
+      model: row.model.value,
+    });
+    return true;
   };
-  const scheduleCatalogClose = () => {
-    cancelCatalogClose();
-    catalogCloseTimerRef.current = window.setTimeout(() => {
-      catalogCloseTimerRef.current = null;
-      const focused = document.activeElement;
-      if (
-        editingModelKeyRef.current !== null ||
-        (focused && catalogTriggerRef.current?.contains(focused)) ||
-        (focused && catalogContentRef.current?.contains(focused))
-      ) {
-        return;
-      }
-      setEditingModelKey(null);
-      setCatalogOpen(false);
-    }, 140);
-  };
-  useEffect(
-    () => () => {
-      if (catalogCloseTimerRef.current !== null) {
-        window.clearTimeout(catalogCloseTimerRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => {
+    if (!dockShortcuts) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || event.repeat) return;
+      const digit = /^Digit([1-5])$/.exec(event.code)?.[1];
+      if (!digit) return;
+      const composer = triggerRef.current?.closest("[data-composer-ask]");
+      if (!composer || !(document.activeElement && composer.contains(document.activeElement))) return;
+      if (dockShortcutRef.current(Number(digit) - 1)) event.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dockShortcuts]);
 
   return (
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
         if (nextOpen) returnFocusOnCloseRef.current = false;
-        if (!nextOpen) {
-          cancelCatalogClose();
-          setEditingModelKey(null);
-          setCatalogOpen(false);
-        }
+        if (!nextOpen) setEditingModelKey(null);
         onOpenChange(nextOpen);
       }}
     >
       <Tooltip label={triggerTooltip} disabled={open}>
-        <PopoverTrigger asChild>{children}</PopoverTrigger>
+        <PopoverTrigger asChild ref={triggerRef}>{children}</PopoverTrigger>
       </Tooltip>
       <PopoverContent
         ref={contentRef}
@@ -578,11 +599,11 @@ export function AgentModelMenu({
         sideOffset={6}
         className={cn(
           "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-0",
-          MODEL_POPOVER_WIDTH,
+          MODEL_PICKER_WIDTH,
         )}
-        // Configuration now precedes the input in DOM order, so Radix would
-        // otherwise focus the first reasoning radio. Keep the selector's
-        // established type-immediately behavior explicitly.
+        // The Dock precedes the input in DOM order, so Radix would otherwise
+        // focus its first button. Keep the selector's type-immediately
+        // behavior explicitly.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           contentRef.current
@@ -599,25 +620,32 @@ export function AgentModelMenu({
           onCloseFocus?.();
         }}
       >
-        {/* Active-model configuration stays inline. The Model section below is
-            collapsed until search or selected-row hover/focus asks for more. */}
-        {canConfigureActive &&
-          value?.agentId &&
-          activeModel &&
-          activeRow &&
-          activeConfiguration && (
-            <ModelConfigurationEditor
-              row={activeRow}
-              configuration={activeConfiguration}
-              onChange={configureActive}
-            />
-          )}
+        {!searching && dock.entries.length > 0 && (
+          <ModelDockRow
+            buttons={dockButtons}
+            onPick={(index) => {
+              const row = dockRows[index]?.row;
+              if (row) pick(row);
+            }}
+            onAdd={() => openSettings("models")}
+          />
+        )}
+        {!searching && extraRow && (
+          <div
+            data-model-current-outside-dock
+            className={cn("group/mi border-border2 relative flex items-center gap-2 border-b px-3", MODEL_ROW_HEIGHT)}
+          >
+            <AgentIcon agentId={extraRow.agent.id} iconUrl={extraRow.agent.icon ?? null} size={14} className="shrink-0" />
+            {activeConfiguration && <ModelRowDetails row={extraRow} configuration={activeConfiguration} className="flex-1" />}
+            {dockable(extraRow) && (
+              <DockAction row={extraRow} inDock={false} full={dockFull} visible onAdd={() => dockAdd(extraRow)} />
+            )}
+            <Check aria-label="Selected model" role="img" className="text-fg1 size-3.5 shrink-0" />
+          </div>
+        )}
         <Command
           shouldFilter={false}
-          className={cn(
-            "h-auto min-w-0 rounded-none bg-transparent",
-            canConfigureActive && "border-border2 border-t",
-          )}
+          className="h-auto min-w-0 rounded-none bg-transparent"
           defaultValue={
             value?.agentId && activeModel
               ? `${value.agentId}:${activeModel}`
@@ -627,36 +655,37 @@ export function AgentModelMenu({
             if (/^Arrow(Down|Up)$|^(Home|End)$/.test(e.key)) {
               setHlMode("kb");
             }
+            // ⌘↵ docks the highlighted result instead of using it.
+            if (e.key === "Enter" && e.metaKey && searching) {
+              e.preventDefault();
+              e.stopPropagation();
+              const key = contentRef.current
+                ?.querySelector<HTMLElement>('[cmdk-item][data-selected="true"]')
+                ?.getAttribute("data-model-key");
+              const row = rows.find((candidate) => `${candidate.agent.id}:${candidate.model.value}` === key);
+              if (row && dockable(row) && !inDock(row) && !dockFull) dockAdd(row);
+            }
           }}
         >
-          <div
-            data-model-section-heading="model"
-            className={cn(MODEL_SECTION_HEADING, "px-3")}
-          >
-            Model
-          </div>
           <CommandInput
             value={search}
             onValueChange={setSearch}
-            placeholder="Search models…"
+            placeholder="Search all models"
           />
           {searching ? (
             <CommandList
-              className={cn("max-h-[220px] py-1", MODEL_COMMAND_ITEM_STACK)}
+              className={cn("max-h-[260px] py-1", MODEL_COMMAND_ITEM_STACK)}
               onPointerEnter={() => setHlMode("pointer")}
               onPointerLeave={() => setHlMode("left")}
               onPointerMove={() => {
                 if (hlMode === "kb") setHlMode("pointer");
               }}
             >
-              <CommandEmpty>No models found.</CommandEmpty>
-              {rows.map((row) => {
+              <CommandEmpty>No models match.</CommandEmpty>
+              {rows.map((row, index) => {
                 const isActive =
                   currentFamily === row.family &&
                   activeModel === row.model.value;
-                const isFavorite =
-                  defaultFamily === row.family &&
-                  defaultModel === row.model.value;
                 const configuration =
                   isActive && activeConfiguration
                     ? activeConfiguration
@@ -667,210 +696,40 @@ export function AgentModelMenu({
                       );
                 const key = `${row.agent.id}:${row.model.value}`;
                 return (
-                  <SearchModelRow
-                    key={key}
-                    row={row}
-                    configuration={configuration}
-                    isActive={isActive}
-                    isFavorite={isFavorite}
-                    editorOpen={editingModelKey === key}
-                    redirects={
-                      redirectCrossAgent && row.family !== currentFamily
-                    }
-                    highlightMode={hlMode}
-                    showCmdkSelection={showCmdkSelection}
-                    onPick={() => pick(row)}
-                    onEditorOpenChange={(nextOpen) =>
-                      setEditingModelKey(nextOpen ? key : null)
-                    }
-                    onEditorPointerEnter={cancelCatalogClose}
-                    onEditorPointerLeave={scheduleCatalogClose}
-                    onFavorite={() => favorite(row)}
-                  />
+                  <Fragment key={key}>
+                    {rows[index - 1]?.agent.id !== row.agent.id && (
+                      <div
+                        data-model-section-heading="agent"
+                        className={cn(MODEL_SECTION_HEADING, "gap-1.5 px-3")}
+                      >
+                        <AgentIcon agentId={row.agent.id} iconUrl={row.agent.icon ?? null} size={12} className="shrink-0" />
+                        <span data-model-section-title>{groupTitle(row.agent, row.family)}</span>
+                      </div>
+                    )}
+                    <SearchModelRow
+                      row={row}
+                      configuration={configuration}
+                      isActive={isActive}
+                      inDock={inDock(row)}
+                      canDock={dockable(row)}
+                      dockFull={dockFull}
+                      editorOpen={editingModelKey === key}
+                      redirects={
+                        redirectCrossAgent && row.family !== currentFamily
+                      }
+                      highlightMode={hlMode}
+                      showCmdkSelection={showCmdkSelection}
+                      onPick={() => pick(row)}
+                      onEditorOpenChange={(nextOpen) =>
+                        setEditingModelKey(nextOpen ? key : null)
+                      }
+                      onDock={() => dockAdd(row)}
+                    />
+                  </Fragment>
                 );
               })}
             </CommandList>
-          ) : groups.length > 0 ? (
-            <Popover
-              open={catalogOpen}
-              onOpenChange={(nextOpen) => {
-                if (!nextOpen) setEditingModelKey(null);
-                setCatalogOpen(nextOpen);
-              }}
-            >
-              <PopoverTrigger asChild>
-                <button
-                  ref={catalogTriggerRef}
-                  type="button"
-                  data-testid="selected-model-browser"
-                  aria-label={
-                    activeRow
-                      ? `Browse models; selected ${displayModelLabel(activeRow.agent.id, activeRow.model.label)}`
-                      : "Browse models"
-                  }
-                  aria-expanded={catalogOpen}
-                  className={cn(
-                    "hover:bg-bg3-hover focus-visible:bg-bg3-hover text-fg1 mx-1 my-1 flex w-[calc(100%_-_0.5rem)] items-center gap-2 px-2 text-left outline-none",
-                    MENU_ITEM_RADIUS,
-                    MODEL_ROW_HEIGHT,
-                  )}
-                  onPointerEnter={() => {
-                    cancelCatalogClose();
-                    setCatalogOpen(true);
-                  }}
-                  onPointerLeave={scheduleCatalogClose}
-                  onFocus={() => setCatalogOpen(true)}
-                  onMouseDown={(event) => {
-                    // Pointer hover/click must not steal the always-on search
-                    // caret; keyboard Tab can still focus this button.
-                    event.preventDefault();
-                  }}
-                  onClick={(event) => {
-                    // Radix's trigger normally toggles on click. The catalog
-                    // is already open by pointer-enter, so suppress that
-                    // composed toggle instead of closing it under the click.
-                    event.preventDefault();
-                    setCatalogOpen(true);
-                  }}
-                >
-                  {activeRow && activeConfiguration ? (
-                    <ModelRowDetails
-                      row={activeRow}
-                      configuration={activeConfiguration}
-                      className="flex-1"
-                      isFavorite={
-                        defaultFamily === activeRow.family &&
-                        defaultModel === activeRow.model.value
-                      }
-                    />
-                  ) : (
-                    <span className="flex-1 text-xs">Choose a model</span>
-                  )}
-                  <ChevronRight className="text-fg2 size-4 shrink-0" />
-                </button>
-              </PopoverTrigger>
-              <PopoverContent
-                ref={catalogContentRef}
-                data-testid="model-catalog-sidecar"
-                side="right"
-                align="end"
-                sideOffset={6}
-                collisionPadding={8}
-                className={cn(
-                  "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto",
-                  MENU_SURFACE_INSET,
-                  MODEL_POPOVER_WIDTH,
-                )}
-                onOpenAutoFocus={(event) => event.preventDefault()}
-                onCloseAutoFocus={(event) => event.preventDefault()}
-                onFocusOutside={(event) => {
-                  // Favoriting after editing restores the parent search caret.
-                  // It belongs to this model browser; that focus handoff must
-                  // not dismiss the catalog. Pointer-outside still dismisses.
-                  if (
-                    event.target ===
-                    contentRef.current?.querySelector("[cmdk-input]")
-                  ) {
-                    event.preventDefault();
-                  }
-                }}
-                onPointerEnter={cancelCatalogClose}
-                onPointerLeave={scheduleCatalogClose}
-              >
-                {groups.length > 0 ? (
-                  groups.map((group, groupIndex) => (
-                    <section
-                      key={group.agent.id}
-                      role="group"
-                      aria-label={groupTitle(group.agent, group.family)}
-                      // 2px below the last row so a hovered/selected row's
-                      // filled background never sits flush against the next
-                      // group's separator.
-                      className={cn(
-                        "pb-0.5",
-                        groupIndex > 0 && "border-border2 border-t",
-                      )}
-                    >
-                      <div
-                        data-model-section-heading="agent"
-                        className={cn(MODEL_SECTION_HEADING, "gap-1.5 px-2")}
-                      >
-                        {/* Provider mark in its documented brand color, as in
-                            Settings → Models, so groups are identifiable
-                            before the title is read. */}
-                        <AgentIcon
-                          agentId={group.agent.id}
-                          iconUrl={group.agent.icon ?? null}
-                          size={14}
-                          className="shrink-0"
-                        />
-                        {/* The mark inlines its own <title> ("Cursor"), so the
-                            visible title carries a hook rather than leaving
-                            tests to match ambiguous text. */}
-                        <span data-model-section-title>
-                          {groupTitle(group.agent, group.family)}
-                        </span>
-                      </div>
-                      <div className={MODEL_ITEM_STACK}>
-                        {group.models.map((model, index) => {
-                          const row = {
-                            agent: group.agent,
-                            family: group.family,
-                            model,
-                            unavailable: rowUnavailable(group.agent, model),
-                          };
-                          const isActive =
-                            currentFamily === row.family &&
-                            activeModel === row.model.value;
-                          const isFavorite =
-                            defaultFamily === row.family &&
-                            defaultModel === row.model.value;
-                          const configuration =
-                            isActive && activeConfiguration
-                              ? activeConfiguration
-                              : resolveModelConfiguration(
-                                  row.agent.id,
-                                  row.model.value,
-                                  modelCatalogInitialize(row.agent.id, value?.agentId, initialize),
-                                );
-                          const key = `${row.agent.id}:${row.model.value}`;
-                          return (
-                            <Fragment key={key}>
-                              {group.family === "codex" && model.liveRequired && !group.models[index - 1]?.liveRequired && (
-                                <div className={cn(MODEL_SECTION_HEADING, "px-2")}>Cyber</div>
-                              )}
-                              <CatalogModelRow
-                                row={row}
-                                configuration={configuration}
-                                isActive={isActive}
-                                isFavorite={isFavorite}
-                                editorOpen={editingModelKey === key}
-                                redirects={
-                                  redirectCrossAgent &&
-                                  row.family !== currentFamily
-                                }
-                                onPick={() => pick(row)}
-                                onEditorOpenChange={(nextOpen) =>
-                                  setEditingModelKey(nextOpen ? key : null)
-                                }
-                                onEditorPointerEnter={cancelCatalogClose}
-                                onEditorPointerLeave={scheduleCatalogClose}
-                                onFavorite={() => favorite(row)}
-                              />
-                            </Fragment>
-                          );
-                        })}
-                      </div>
-                    </section>
-                  ))
-                ) : (
-                  <div className="text-fg2 px-3 py-4 text-center text-xs">
-                    No models found.
-                  </div>
-                )}
-              </PopoverContent>
-            </Popover>
-          ) : discoveryAgents.length > 0 ? null : agentsPending ? (
+          ) : groups.length > 0 || dock.entries.length > 0 ? null : discoveryAgents.length > 0 ? null : agentsPending ? (
             <div role="status" className="text-fg2 px-3 pb-3 text-xs">
               Agents appear when the workspace is ready.
             </div>
@@ -880,11 +739,25 @@ export function AgentModelMenu({
             </div>
           )}
         </Command>
+        {!searching &&
+          canConfigureActive &&
+          value?.agentId &&
+          activeModel &&
+          activeRow &&
+          activeConfiguration && (
+            <div className="border-border2 border-t">
+              <ModelConfigurationEditor
+                row={activeRow}
+                configuration={activeConfiguration}
+                onChange={configureActive}
+              />
+            </div>
+          )}
         {discoveryAgents.length > 0 && (
           <div role="group" aria-label="Provider models" className="flex flex-wrap items-center gap-1 px-2 py-1">
             {discoveryAgents.map(agent => (
               <Button key={agent.id} type="button" variant="ghost" size="compact" aria-pressed={agent.id === inventoryAgentId}
-                onClick={() => { setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id }); setCatalogOpen(false); }}>
+                onClick={() => setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id })}>
                 {agent.name}
               </Button>
             ))}
@@ -903,6 +776,32 @@ export function AgentModelMenu({
             </> : <SkeletonLine className="h-3 w-24" />}
           </div>
         )}
+        <div data-model-picker-footer className="border-border2 text-fg3 flex min-h-7 items-center gap-2 border-t px-3 text-3xxs leading-4">
+          {searching ? (
+            rows.length > 0 ? (
+              <>
+                <span>↵ Use in this chat</span>
+                <span className="ml-auto">⌘↵ Add to dock</span>
+              </>
+            ) : (
+              <>
+                <span>Set up more agents</span>
+                <button type="button" className="text-fg2 hover:text-fg1 ml-auto outline-none focus-visible:underline" onClick={() => openSettings("providers")}>
+                  Agents
+                </button>
+              </>
+            )
+          ) : dock.entries.length <= 1 ? (
+            <span>Add models from search to fill your dock</span>
+          ) : (
+            <>
+              <span>⌃⌘1–{dock.entries.length} switch</span>
+              <button type="button" className="text-fg2 hover:text-fg1 ml-auto outline-none focus-visible:underline" onClick={() => openSettings("models")}>
+                Edit dock
+              </button>
+            </>
+          )}
+        </div>
         {footer}
       </PopoverContent>
     </Popover>
@@ -918,12 +817,10 @@ function rowSpeedLabel(row: Row, configuration: ModelConfiguration): string {
 function ModelRowDetails({
   row,
   configuration,
-  isFavorite = false,
   className,
 }: {
   row: Row;
   configuration: ModelConfiguration;
-  isFavorite?: boolean;
   className?: string;
 }) {
   const showsEffort = rowSupportsEffort(row);
@@ -950,14 +847,6 @@ function ModelRowDetails({
           <ModelMetadata parts={metadata} />
         </span>
       )}
-      {isFavorite && (
-        <Star
-          data-default-model-indicator
-          role="img"
-          aria-label="Default model"
-          className="text-fg2 size-3.5 shrink-0 fill-current"
-        />
-      )}
     </span>
   );
 }
@@ -968,32 +857,40 @@ function unavailableReason(row: Row): string {
   return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";
 }
 
-function FavoriteModelButton({
+/** "In dock", or "+ Dock" on a highlighted row. Adding never picks the row. */
+function DockAction({
   row,
-  isFavorite,
-  onFavorite,
+  inDock,
+  full,
+  visible = false,
+  onAdd,
 }: {
   row: Row;
-  isFavorite: boolean;
-  onFavorite: () => void;
+  inDock: boolean;
+  full: boolean;
+  /** Always shown (the current model's row), not only on hover. */
+  visible?: boolean;
+  onAdd: () => void;
 }) {
+  if (inDock) {
+    return <span data-model-in-dock className="text-fg3 shrink-0 text-3xxs leading-4">In dock</span>;
+  }
   const label = displayModelLabel(row.agent.id, row.model.label);
   return (
     <button
       type="button"
-      data-model-favorite-action
-      data-default-model-indicator={isFavorite ? "" : undefined}
-      aria-label={
-        isFavorite ? `${label} is the default model` : `Set ${label} as default`
-      }
-      aria-pressed={isFavorite}
+      data-model-dock-action
+      disabled={full}
+      title={full ? "The dock is full. Remove a model in Settings → Models." : undefined}
+      aria-label={`Add ${label} to dock`}
       className={cn(
-        "text-fg2 hover:text-fg1 focus-visible:text-fg1 relative z-10 ml-1 flex size-5 shrink-0 items-center justify-center rounded-sm outline-none",
-        !isFavorite && MODEL_ROW_ACTION_VISIBILITY,
+        "text-fg2 hover:text-fg1 focus-visible:text-fg1 relative z-10 flex h-5 shrink-0 items-center gap-0.5 rounded-sm px-1 text-3xxs outline-none disabled:opacity-50 [&_svg]:size-3",
+        !visible && MODEL_ROW_ACTION_VISIBILITY,
+        !visible && "group-data-[selected=true]/mi:pointer-events-auto group-data-[selected=true]/mi:opacity-100",
       )}
       onPointerDown={(event) => {
-        // Favoriting is metadata-only. Preserve the always-focused search and
-        // keep cmdk/the catalog row from treating this as a model selection.
+        // Docking is metadata-only. Keep the search caret and keep cmdk
+        // from treating this as a model selection.
         event.preventDefault();
         event.stopPropagation();
       }}
@@ -1004,13 +901,11 @@ function FavoriteModelButton({
       onClick={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        onFavorite();
+        onAdd();
       }}
     >
-      <Star
-        className={cn("size-3.5", isFavorite && "fill-current")}
-        aria-hidden="true"
-      />
+      <Plus aria-hidden="true" />
+      Dock
     </button>
   );
 }
@@ -1034,19 +929,6 @@ function activeContext(
   return context ? { context } : {};
 }
 
-function SelectedModelTick() {
-  return (
-    <span
-      role="img"
-      aria-label="Selected model"
-      data-model-row-end-action
-      className="text-fg1 absolute right-2 z-10 flex size-4 shrink-0 items-center justify-center"
-    >
-      <Check className="size-3.5" aria-hidden="true" />
-    </span>
-  );
-}
-
 function ModelConfigurationPopover({
   row,
   configuration,
@@ -1059,8 +941,8 @@ function ModelConfigurationPopover({
   configuration: ModelConfiguration;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onPointerEnter: () => void;
-  onPointerLeave: () => void;
+  onPointerEnter?: () => void;
+  onPointerLeave?: () => void;
 }) {
   const label = displayModelLabel(row.agent.id, row.model.label);
   return (
@@ -1118,183 +1000,39 @@ function ModelConfigurationPopover({
   );
 }
 
-function ModelRowActions({
-  row,
-  configuration,
-  isActive,
-  isFavorite,
-  favoritePlacement,
-  editorOpen,
-  onEditorOpenChange,
-  onEditorPointerEnter,
-  onEditorPointerLeave,
-  onFavorite,
-}: {
-  row: Row;
-  configuration: ModelConfiguration;
-  isActive: boolean;
-  isFavorite: boolean;
-  favoritePlacement: FavoritePlacement;
-  editorOpen: boolean;
-  onEditorOpenChange: (open: boolean) => void;
-  onEditorPointerEnter: () => void;
-  onEditorPointerLeave: () => void;
-  onFavorite: () => void;
-}) {
-  return (
-    <div
-      data-model-row-actions
-      className={cn(
-        "absolute inset-y-0 z-20 flex items-center bg-transparent pl-1",
-        isActive ? "right-7" : "right-1",
-        favoritePlacement === "overlay" &&
-          (isFavorite
-            ? "bg-inherit"
-            : "group-focus-within/mi:bg-inherit group-hover/mi:bg-inherit"),
-      )}
-    >
-      {favoritePlacement === "overlay" && !(row.family === "codex" && row.model.liveRequired) && (
-        <FavoriteModelButton
-          row={row}
-          isFavorite={isFavorite}
-          onFavorite={onFavorite}
-        />
-      )}
-      {!isActive && modelCanBeConfigured(row) && (
-        <ModelConfigurationPopover
-          row={row}
-          configuration={configuration}
-          open={editorOpen}
-          onOpenChange={onEditorOpenChange}
-          onPointerEnter={onEditorPointerEnter}
-          onPointerLeave={onEditorPointerLeave}
-        />
-      )}
-    </div>
-  );
-}
-
-type FavoritePlacement = "inline" | "overlay";
-
-/**
- * Keep the favorite beside the complete model phrase whenever that phrase,
- * the star, and the right-edge action all fit. A long phrase gets the full
- * resting width instead; only its hover/focus actions overlay the tail.
- *
- * Placement is derived from geometry, never hover state, so moving across
- * rows cannot reflow labels or leave a fading background behind. Each open
- * picker contains only the bounded catalog/search result set, making one
- * ResizeObserver per rendered row both deterministic and inexpensive.
- */
-function useFavoritePlacement(measureKey: string) {
-  const rowRef = useRef<HTMLDivElement>(null);
-  const [placement, setPlacement] = useState<FavoritePlacement>("inline");
-
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-    if (!row) return;
-
-    const update = () => {
-      const details = row.querySelector<HTMLElement>(
-        "[data-model-row-details]",
-      );
-      const name = row.querySelector<HTMLElement>("[data-model-name]");
-      const metadata = row.querySelector<HTMLElement>("[data-model-metadata]");
-      const favorite = row.querySelector<HTMLElement>(
-        "[data-model-favorite-action]",
-      );
-      if (!details || !name || !favorite) return;
-
-      const rowBox = row.getBoundingClientRect();
-      const nameBox = name.getBoundingClientRect();
-      const endAction = row.querySelector<HTMLElement>(
-        "[data-model-row-end-action]",
-      );
-      const rowPaddingRight = Number.parseFloat(
-        window.getComputedStyle(row).paddingRight,
-      );
-      const endX = endAction
-        ? endAction.getBoundingClientRect().left
-        : rowBox.right - Math.max(4, rowPaddingRight || 0);
-      const available = Math.max(0, endX - nameBox.left);
-      const detailsStyle = window.getComputedStyle(details);
-      const parsedGap = Number.parseFloat(
-        detailsStyle.columnGap || detailsStyle.gap,
-      );
-      const phraseWidth =
-        name.scrollWidth +
-        (metadata
-          ? (Number.isFinite(parsedGap) ? parsedGap : 0) + metadata.scrollWidth
-          : 0);
-      // 4px between phrase/star, plus another 4px before a right-edge action.
-      const required =
-        phraseWidth +
-        4 +
-        favorite.getBoundingClientRect().width +
-        (endAction ? 4 : 0);
-      const next: FavoritePlacement =
-        required <= available + 0.5 ? "inline" : "overlay";
-      setPlacement((current) => (current === next ? current : next));
-    };
-
-    update();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(update);
-    observer.observe(row);
-    const name = row.querySelector<HTMLElement>("[data-model-name]");
-    const metadata = row.querySelector<HTMLElement>("[data-model-metadata]");
-    if (name) observer.observe(name);
-    if (metadata) observer.observe(metadata);
-    let disposed = false;
-    void document.fonts?.ready.then(() => {
-      if (!disposed) update();
-    });
-    return () => {
-      disposed = true;
-      observer.disconnect();
-    };
-  }, [measureKey]);
-
-  return { placement, rowRef };
-}
-
 function SearchModelRow({
   row,
   configuration,
   isActive,
-  isFavorite,
+  inDock,
+  canDock,
+  dockFull,
   editorOpen,
   redirects,
   highlightMode,
   showCmdkSelection,
   onPick,
   onEditorOpenChange,
-  onEditorPointerEnter,
-  onEditorPointerLeave,
-  onFavorite,
+  onDock,
 }: {
   row: Row;
   configuration: ModelConfiguration;
   isActive: boolean;
-  isFavorite: boolean;
+  inDock: boolean;
+  canDock: boolean;
+  dockFull: boolean;
   editorOpen: boolean;
   redirects: boolean;
   highlightMode: "idle" | "pointer" | "left" | "kb";
   showCmdkSelection: boolean;
   onPick: () => void;
   onEditorOpenChange: (open: boolean) => void;
-  onEditorPointerEnter: () => void;
-  onEditorPointerLeave: () => void;
-  onFavorite: () => void;
+  onDock: () => void;
 }) {
-  const { placement, rowRef } = useFavoritePlacement(
-    `${row.agent.id}:${row.model.value}:${configuration.effort}:${configuration.fast}:${isActive}`,
-  );
   return (
     <CommandItem
-      ref={rowRef}
       value={`${row.agent.id}:${row.model.value}`}
-      data-favorite-placement={placement}
+      data-model-key={`${row.agent.id}:${row.model.value}`}
       data-model-value={row.model.value}
       data-model-unavailable={row.unavailable ? "" : undefined}
       disabled={row.unavailable}
@@ -1304,7 +1042,7 @@ function SearchModelRow({
           : `Select ${displayModelLabel(row.agent.id, row.model.label)}${rowSpeedLabel(row, configuration)}`
       }
       className={cn(
-        "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover mx-1 gap-0",
+        "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover relative mx-1 gap-1",
         MODEL_ROW_HEIGHT,
         !showCmdkSelection && "data-[selected=true]:bg-bg3",
         showCmdkSelection &&
@@ -1313,132 +1051,18 @@ function SearchModelRow({
       )}
       onSelect={onPick}
     >
-      <ModelRowDetails
-        row={row}
-        configuration={configuration}
-        isFavorite={row.unavailable && isFavorite}
-        className={cn(
-          placement === "inline" ? "flex-initial" : "flex-1",
-          isActive && placement === "overlay" && "pr-7",
-        )}
-      />
-      {!row.unavailable && placement === "inline" && !(row.family === "codex" && row.model.liveRequired) && (
-        <FavoriteModelButton
+      <ModelRowDetails row={row} configuration={configuration} className="flex-1" />
+      {!row.unavailable && !isActive && modelCanBeConfigured(row) && (
+        <ModelConfigurationPopover
           row={row}
-          isFavorite={isFavorite}
-          onFavorite={onFavorite}
+          configuration={configuration}
+          open={editorOpen}
+          onOpenChange={onEditorOpenChange}
         />
       )}
-      {placement === "inline" && (
-        <span className="min-w-0 flex-1" aria-hidden="true" />
-      )}
-      {!row.unavailable && <ModelRowActions
-        row={row}
-        configuration={configuration}
-        isActive={isActive}
-        isFavorite={isFavorite}
-        favoritePlacement={placement}
-        editorOpen={editorOpen}
-        onEditorOpenChange={onEditorOpenChange}
-        onEditorPointerEnter={onEditorPointerEnter}
-        onEditorPointerLeave={onEditorPointerLeave}
-        onFavorite={onFavorite}
-      />}
-      {isActive && <SelectedModelTick />}
+      {(inDock || canDock) && <DockAction row={row} inDock={inDock} full={dockFull} onAdd={onDock} />}
+      {isActive && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
     </CommandItem>
-  );
-}
-
-function CatalogModelRow({
-  row,
-  configuration,
-  isActive,
-  isFavorite,
-  editorOpen,
-  redirects,
-  onPick,
-  onEditorOpenChange,
-  onEditorPointerEnter,
-  onEditorPointerLeave,
-  onFavorite,
-}: {
-  row: Row;
-  configuration: ModelConfiguration;
-  isActive: boolean;
-  isFavorite: boolean;
-  editorOpen: boolean;
-  redirects: boolean;
-  onPick: () => void;
-  onEditorOpenChange: (open: boolean) => void;
-  onEditorPointerEnter: () => void;
-  onEditorPointerLeave: () => void;
-  onFavorite: () => void;
-}) {
-  const { placement, rowRef } = useFavoritePlacement(
-    `${row.agent.id}:${row.model.value}:${configuration.effort}:${configuration.fast}:${isActive}`,
-  );
-  return (
-    <div
-      ref={rowRef}
-      data-model-catalog-item
-      data-model-value={row.model.value}
-      data-model-unavailable={row.unavailable ? "" : undefined}
-      aria-disabled={row.unavailable || undefined}
-      data-favorite-placement={placement}
-      className={cn(
-        "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover relative flex items-center",
-        MENU_ITEM_RADIUS,
-        MODEL_ROW_HEIGHT,
-      )}
-    >
-      <button
-        type="button"
-        disabled={row.unavailable}
-        aria-label={
-          redirects
-            ? `Open ${displayModelLabel(row.agent.id, row.model.label)} in a new chat with ${groupTitle(row.agent, row.family)}`
-            : `Select ${displayModelLabel(row.agent.id, row.model.label)}${rowSpeedLabel(row, configuration)}`
-        }
-        className="absolute inset-0 z-0 rounded-sm text-left outline-none"
-        onClick={onPick}
-      />
-      <ModelRowDetails
-        row={row}
-        configuration={configuration}
-        isFavorite={row.unavailable && isFavorite}
-        className={cn(
-          "pointer-events-none relative z-10 pl-2",
-          placement === "inline" ? "flex-initial" : "flex-1",
-          isActive && placement === "overlay" && "pr-7",
-        )}
-      />
-      {!row.unavailable && placement === "inline" && !(row.family === "codex" && row.model.liveRequired) && (
-        <FavoriteModelButton
-          row={row}
-          isFavorite={isFavorite}
-          onFavorite={onFavorite}
-        />
-      )}
-      {placement === "inline" && (
-        <span
-          className="pointer-events-none min-w-0 flex-1"
-          aria-hidden="true"
-        />
-      )}
-      {!row.unavailable && <ModelRowActions
-        row={row}
-        configuration={configuration}
-        isActive={isActive}
-        isFavorite={isFavorite}
-        favoritePlacement={placement}
-        editorOpen={editorOpen}
-        onEditorOpenChange={onEditorOpenChange}
-        onEditorPointerEnter={onEditorPointerEnter}
-        onEditorPointerLeave={onEditorPointerLeave}
-        onFavorite={onFavorite}
-      />}
-      {isActive && <SelectedModelTick />}
-    </div>
   );
 }
 

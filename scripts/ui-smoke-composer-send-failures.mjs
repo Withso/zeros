@@ -118,8 +118,8 @@ async function checkClaudeModelSwitch({ page, check, harnessBase }) {
   const controls = () => page.evaluate(() => window.composerSendFailureFixture.controls);
   const pick = async (name) => {
     await model.click();
-    await page.getByRole("button", { name: /^Browse models/ }).click({ timeout: 5000 });
-    await page.getByTestId("model-catalog-sidecar").getByRole("button", { name: `Select ${name}`, exact: true }).click({ position: { x: 8, y: 8 } });
+    await page.getByPlaceholder("Search all models").fill(name, { timeout: 5000 });
+    await page.getByRole("option", { name: `Select ${name}`, exact: true }).click({ position: { x: 8, y: 8 } });
   };
   for (const [index, placement] of [[0, "Cloud"], [1, "Local"], [2, "Organization local"]]) {
     const chatId = `composer-chat-${index}`;
