@@ -6,7 +6,7 @@ import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
 
 const WS = "11111111-1111-4111-8111-111111111111";
 function fixture(options: { connect?: SyncManagerDeps["connect"]; open?: typeof SyncEngine.open; pull?: () => Promise<{ state: "in_sync" | "retry" | "stopped"; problems: []; skipped: []; stopped?: "too_many_files" }>;
-  pausedMs?: SyncManagerDeps["pausedMs"] } = {}) {
+  pausedMs?: SyncManagerDeps["pausedMs"]; now?: SyncManagerDeps["now"] } = {}) {
   const settings = new Map<string, string>(), flags: Array<[string, boolean]> = [], published: WorkspaceSyncStatus[][] = [];
   let account: { accountId: string; deviceId: string } | null = { accountId: "acct-a", deviceId: "22222222-2222-4222-8222-222222222222" };
   const pull = vi.fn(options.pull ?? (async () => ({ state: "in_sync" as const, problems: [] as [], skipped: [] as [] })));
@@ -23,6 +23,7 @@ function fixture(options: { connect?: SyncManagerDeps["connect"]; open?: typeof 
     wait: (ms, wake) => new Promise<void>(resolve => { waits.push({ ms, resolve }); void wake.promise.then(resolve); }),
     log: line => { logs.push(line); },
     ...(options.pausedMs ? { pausedMs: options.pausedMs } : {}),
+    ...(options.now ? { now: options.now } : {}),
   });
   return { logs, manager, settings, flags, published, pull, closed, waits, setAccount: (next: typeof account) => { account = next; }, last: () => published.at(-1) ?? [] };
 }
@@ -287,6 +288,52 @@ describe("a sleeping workspace waits for its catalog lifecycle hint", () => {
     await Promise.resolve(); await Promise.resolve();
     expect(f.pull).toHaveBeenCalledTimes(1);
     live = false;
+    await f.manager.stop();
+  });
+
+  it("a hint can come before the VM's sync is ready: the run retries at 5 s, 15 s, then each minute for 5 minutes, without another hint", async () => {
+    let clock = 0, connects = 0, readyAt = Number.POSITIVE_INFINITY;
+    const f = fixture({ pausedMs: () => 10 * 60_000, now: () => clock,
+      connect: async () => { connects++; if (clock < readyAt) throw new SyncConnectError("paused");
+        return { snapshot: async () => { throw new Error("unused"); }, read: async () => { throw new Error("unused"); }, close: () => {} }; } });
+    await f.manager.enable(WS, "/f");
+    await vi.waitFor(() => expect(f.waits.at(-1)?.ms).toBe(10 * 60_000));
+    // The running hint lands before the worker's sync is ready: still paused.
+    readyAt = 40_000;
+    f.manager.catalogHint(WS);
+    await vi.waitFor(() => expect(connects).toBe(2));
+    const retries: number[] = [];
+    for (const ms of [5_000, 15_000, 60_000]) {
+      await vi.waitFor(() => expect(f.waits.at(-1)!.ms).toBe(ms));
+      retries.push(ms);
+      clock += ms;
+      f.waits.at(-1)!.resolve();
+      if (clock >= readyAt) break;
+      await vi.waitFor(() => expect(connects).toBe(2 + retries.length));
+    }
+    // Ready on the 60 s retry (at 80 s): synced, with no second hint.
+    await vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(1));
+    expect(retries).toEqual([5_000, 15_000, 60_000]);
+    await f.manager.stop();
+  });
+
+  it("a hinted run that stays paused for 5 minutes goes back to the long wait", async () => {
+    let clock = 0, connects = 0;
+    const f = fixture({ pausedMs: () => 10 * 60_000, now: () => clock, connect: async () => { connects++; throw new SyncConnectError("paused"); } });
+    await f.manager.enable(WS, "/f");
+    await vi.waitFor(() => expect(f.waits.at(-1)?.ms).toBe(10 * 60_000));
+    f.manager.catalogHint(WS);
+    const seen: number[] = [];
+    while (seen.length < 10) {
+      await vi.waitFor(() => expect(connects).toBe(2 + seen.length));
+      const ms = f.waits.at(-1)!.ms;
+      seen.push(ms);
+      if (ms === 10 * 60_000) break;
+      clock += ms;
+      f.waits.at(-1)!.resolve();
+    }
+    // Retries at 5, 20, 80, 140, 200, 260 and 320 s; the one at 320 s is past the 5 minutes.
+    expect(seen).toEqual([5_000, 15_000, 60_000, 60_000, 60_000, 60_000, 60_000, 10 * 60_000]);
     await f.manager.stop();
   });
 
