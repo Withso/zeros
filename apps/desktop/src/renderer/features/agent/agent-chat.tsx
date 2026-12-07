@@ -334,6 +334,7 @@ import {
   useSessionsStore,
 } from "./sessions-store";
 import { acceptsProvisionalLocalSend } from "./local-transcript-presentation";
+import { bootTimeline } from "../../platform/observability/boot-timeline";
 import {
   AGENT_REGISTRY_VERIFICATION_DELAY_MS,
   canVerifyAgentRegistryInBackground,
@@ -3631,10 +3632,16 @@ function AgentChatBody({
   // A cold Local chat accepts a send over its cached paint: the prompt shows
   // at once and waits for the engine window (see acceptsProvisionalLocalSend).
   const provisionalLocalSend = !!chatId && acceptsProvisionalLocalSend(chatId, session, chatThread?.folder);
-  const canSend =
-    (session.transcriptState === "resident" || provisionalLocalSend ||
-      cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) &&
-    !composerEmpty;
+  const sendAvailable = session.transcriptState === "resident" || provisionalLocalSend ||
+    cloudComputerV2 && isCloudWorkspace(chatThread?.folder);
+  const canSend = sendAvailable && !composerEmpty;
+  // Launch milestones for the chat on screen (platform/observability/boot-timeline.ts).
+  const transcriptOnScreen = session.messages.length > 0 || emptyStateReady;
+  useLayoutEffect(() => {
+    if (!transcriptActive || readOnly) return;
+    if (transcriptOnScreen) bootTimeline.markPainted("transcript");
+    if (sendAvailable) bootTimeline.markPainted("send-ready");
+  }, [transcriptActive, readOnly, transcriptOnScreen, sendAvailable]);
   const optionsBlockSend = !!session.pendingConfigOption || !!session.rejectedConfigOption;
   const composerSubmit = composerSubmitState({
     streaming: composerStreaming,
