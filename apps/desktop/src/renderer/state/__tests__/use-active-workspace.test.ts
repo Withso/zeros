@@ -34,11 +34,11 @@ vi.mock("../use-projects", () => ({
   useProjectForFolder: () => fixture.projectResolved
     ? fixture.inferredProject ?? fixture.project
     : null,
-  useWorkspacesFor: () => ({
+  useWorkspaceRowsFor: () => ({
     workspaces: fixture.live,
     resolved: fixture.liveResolved,
   }),
-  useArchivedWorkspaces: () => ({
+  useArchivedWorkspaceRows: () => ({
     workspaces: fixture.archived,
     resolved: fixture.archivedResolved,
   }),

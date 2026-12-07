@@ -17,6 +17,8 @@ it("does not expose a transient archived-workspace read error to Dashboard or re
   }).outputText, {
     ...React, useReadRecovery, useBridgeStatus: () => "connected",
     EMPTY_WORKSPACES: [], workspaceCollectionCache: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+    archivedWorkspacesKey: () => "archived", useArchivedWorkspaceSubscription: () => () => () => {},
+    useArchivedWorkspaceRevalidation: () => () => {},
   }) as () => { error: Error | null };
   let error: Error | null = null;
   function Probe() { error = useArchives().error; return null; }
