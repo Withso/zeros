@@ -614,7 +614,10 @@ export async function runModelMenuSmoke({
   await pill.click();
   check("menu re-opens after a selection", await waitFor(menuOpen, "reopen"));
   const opusTile = dockRow().getByRole("button", { name: /^Opus 5\.5\b/ });
-  check("the seeded Opus tile stays in the Dock", (await opusTile.count()) === 1);
+  check(
+    "the seeded Opus tile stays in the Dock",
+    await waitFor(async () => (await opusTile.count()) === 1, "dock-opus-tile"),
+  );
   await opusTile.click();
   check(
     "picking a Dock model closes the menu",
