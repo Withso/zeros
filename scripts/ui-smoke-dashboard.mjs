@@ -293,6 +293,20 @@ export async function runDashboardSmoke({ page: originPage, check }) {
     await expect(row("ws-bulk-0")).toBeVisible();
     check("Large workspace lists bound mounted rows and remain searchable after scrolling to the end", true);
 
+    // The archive list confirmed above is saved for the next launch, so it
+    // paints at once while the next archive read is still held.
+    await page.goto(`${url}&defer-dashboard-archives`, { waitUntil: "networkidle" });
+    await goHome();
+    await choose("Archive visibility", "Only archived");
+    await expect.poll(() => page.evaluate(() => window.dashboardPendingArchiveReads())).toBeGreaterThan(0);
+    await expect(row("ws-archived")).toBeVisible();
+    await expect(root().getByText("No archived workspaces", { exact: true })).toHaveCount(0);
+    await page.evaluate(() => window.dashboardReleaseArchives());
+    await count(1);
+    check("A saved archive list paints at once while the archive read is still held", true);
+
+    // The cold-read scenarios below start every load without a saved copy.
+    await page.addInitScript(() => localStorage.removeItem("zeros-workspace-archives:v1"));
     await page.goto(`${url}&defer-dashboard-archives`, { waitUntil: "networkidle" });
     await goHome();
     await choose("Archive visibility", "Only archived");
