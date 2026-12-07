@@ -222,6 +222,7 @@ export async function listCloudV2Workspaces(organizationId: string): Promise<{ w
   let cursor: string | null = null, teamSharing = false, complete = true, retention = false;
   for (let page = 0; ; page++) {
     const query = `organizationId=${uuid.parse(organizationId)}&archived=include&limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    cloudRequestCensus.route("catalog_list");
     const reply: { workspaces: CloudV2Workspace[]; teamSharing?: unknown; nextCursor?: unknown; retention?: unknown } = await cloudAccountRequest(`/v1/cloud-v2/workspaces?${query}`,
       CloudV2WorkspaceListReplySchema, undefined, { teamSharing: true, ...workspaceTitleFeatures });
     if (reply.workspaces.some(row => row.organizationId.toLowerCase() !== organizationId.toLowerCase())) throw new Error("Cloud catalog returned another organization");
@@ -374,6 +375,7 @@ export async function connectCloudV2Workspace(target: CloudWorkspaceTarget, opti
   wake: boolean; signal?: AbortSignal;
   clientInstance?: string; notExpiringBefore?: number; presentedTokenExpiry?: (expiresAt: number | null) => void;
 }) {
+  cloudRequestCensus.route("relay_connect");
   return cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/connect?wakePolicy=explicit`, CloudV2ConnectSchema,
     { body: { wake: options.wake }, idempotencyKey: key() }, { ...sharingFor(target.workspaceId), signal: options.signal,
       // This desktop opens a workspace of several repositories at its project folder.
@@ -465,6 +467,7 @@ export const CloudV2InstalledRepositoriesReplySchema = z.object({
 
 /** Null means no live build; an empty list means no accessible repositories. */
 export async function getCloudV2InstalledRepositories(organizationId: string): Promise<CloudV2InstalledRepository[] | null> {
+  cloudRequestCensus.route("computer_repositories");
   const { repositories } = await cloudAccountRequest(
     `/v1/cloud-v2/organizations/${uuid.parse(organizationId)}/computer/repositories`, CloudV2InstalledRepositoriesReplySchema);
   return repositories?.map(row => {
@@ -478,6 +481,7 @@ export async function getCloudV2InstalledRepositories(organizationId: string): P
 const WarmedSchema = z.object({ ok: z.literal(true) });
 /** Warm GitHub access on create intent; create still checks access. */
 export async function warmCloudV2RepositoryAccess(organizationId: string, repository: string): Promise<void> {
+  cloudRequestCensus.route("computer_repositories_warm");
   await cloudAccountRequest(`/v1/cloud-v2/organizations/${uuid.parse(organizationId)}/computer/repositories/warm`, WarmedSchema,
     { body: { repository }, idempotencyKey: crypto.randomUUID() });
 }

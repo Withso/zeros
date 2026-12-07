@@ -13,6 +13,7 @@
 
 import { getSession, type AuthUser } from "../auth/auth-store";
 import { controlPlaneFetch } from "../update/control-plane-fetch";
+import { cloudRequestCensus } from "../../platform/cloud-request-census";
 import {
   normalizeOrganizationSummary,
   personalCloudOffer,
@@ -211,6 +212,7 @@ export const controlPlane = {
     request<{ revoked: number }>("POST", "/v1/auth/sessions/revoke-others", undefined, key),
 
   me: async (): Promise<Me> => {
+    cloudRequestCensus.route("account_me");
     const raw = await request<
       Omit<Me, "organizations" | "teams"> & {
         organizations?: OrganizationSummaryWire[];
@@ -232,8 +234,9 @@ export const controlPlane = {
 
   getOrganizationSettings: (organizationId: string, scope = "*") =>
     withLegacyOrganizationSettingsFallback(
-      () =>
-        request<{
+      () => {
+        cloudRequestCensus.route("org_settings");
+        return request<{
           scope: string;
           doc: Record<string, unknown>;
           updated_at: string | null;
@@ -241,9 +244,11 @@ export const controlPlane = {
         }>(
           "GET",
           `/v1/organizations/${organizationId}/settings?scope=${encodeURIComponent(scope)}`,
-        ),
-      () =>
-        request<{
+        );
+      },
+      () => {
+        cloudRequestCensus.route("org_settings");
+        return request<{
           scope: string;
           doc: Record<string, unknown>;
           updated_at: string | null;
@@ -251,7 +256,8 @@ export const controlPlane = {
         }>(
           "GET",
           `/v1/teams/${organizationId}/settings?scope=${encodeURIComponent(scope)}`,
-        ),
+        );
+      },
     ),
 
   /** Compatibility operation: the flat-Team route now creates an organization

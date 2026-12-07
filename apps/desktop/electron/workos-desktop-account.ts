@@ -1,5 +1,6 @@
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { IS_DEV } from "./runtime-mode";
+import { mainCloudRequestCensus } from "./cloud-request-census";
 
 declare const __ZEROS_CONTROL_PLANE_URL_BAKED__: string | undefined;
 
@@ -141,7 +142,9 @@ export async function resolveWorkOSDesktopAccountId(
   accessToken: string,
   fetchImpl: typeof fetch = globalThis.fetch,
 ): Promise<string> {
-  const response = await fetchImpl(`${controlPlaneBaseUrl()}/v1/me`, {
+  const url = `${controlPlaneBaseUrl()}/v1/me`;
+  mainCloudRequestCensus.route("account_me");
+  const response = await fetchImpl(url, {
     headers: {
       accept: "application/json",
       authorization: `Bearer ${accessToken}`,

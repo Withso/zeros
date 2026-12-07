@@ -9,6 +9,7 @@ import { DevGithubConnectionSchema } from "./dev-github-reference";
 
 import type { GithubCredential } from "@zeros/protocol/github-auth";
 import { z } from "zod";
+import { mainCloudRequestCensus } from "./cloud-request-census";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const MAX_AUTHORIZATION_WINDOW_MS = 15 * 60_000;
@@ -449,6 +450,7 @@ export class GithubAppClient {
     refreshBinding: string,
     rejectedTokenHash?: string,
   ): Promise<GithubAppTokenResult> {
+    mainCloudRequestCensus.route("github_oauth_refresh");
     return parseTokenResult(
       await this.request(accessToken, "/v1/github/oauth/refresh", {
         refreshToken,
