@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null,
+const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null, checkout: "1",
+  head: null as string | null, writes: 0,
   /** Replaces the stamp from the Nth lookup on, to change the lifetime between two steps of one read. */
   changeAt: Infinity, lookups: 0, generation: "a".repeat(64) }));
 vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
 vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
-  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
-vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
+  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: f.checkout, generation: f.generation }) }));
+vi.mock("../cloud-github-pr-writes", () => ({ cloudGithubPrWriteVersion: () => f.writes }));
+vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin, cloudGithubPrHead: () => f.head }));
 import { discoverCloudPr, readCloudPr, readCloudPrDirect, readCloudPrReviewDiff, resetCloudPrDirect } from "../cloud-pr-direct";
 import { cloudRequestCensus } from "../cloud-request-census";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
@@ -22,7 +24,8 @@ beforeEach(() => {
   f.invoke.mockReset(); f.route.mockReset(); f.pin.mockReset();
   f.route.mockReturnValue({ target });
   f.pin.mockReturnValue(pinned);
-  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64);
+  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64); f.checkout = "1"; f.head = null; f.writes = 0;
+  vi.useRealTimers();
 });
 
 describe("cloud PR status read on this Mac", () => {
@@ -338,5 +341,100 @@ describe("the census of PR reads that still reach the control plane", () => {
     f.pin.mockReturnValue(null);
     await expect(readCloudPrReviewDiff(id, 7, () => Promise.resolve("server"))).resolves.toBe("server");
     expect(counted()).toEqual(["diff.declined", "diff.declined_recently", "diff.not_readable"]);
+  });
+});
+
+describe("one refresh per push", () => {
+  const H1 = "1".repeat(40), H2 = "2".repeat(40);
+  const atHead = (headSha: string) => ({ number: 7, headSha });
+  /** One Review refresh: every part, each read on this Mac or, when main declines, through the control plane. */
+  const refresh = (server: (part: string) => Promise<unknown>) => Promise.all((["pr", "checks", "commits", "timeline"] as const)
+    .map(part => readCloudPr(id, part, 7, () => server(part))));
+  const declinedServer = () => {
+    f.invoke.mockRejectedValue(declined());
+    return vi.fn(async (part: string) => part === "pr" ? atHead(f.head ?? H1) : part === "checks" ? checks : []);
+  };
+
+  it("the push's ref notice, catalog hint and document re-read, seconds apart, read the PR once", async () => {
+    const server = declinedServer();
+    f.head = H1;
+    await refresh(server);
+    expect(server).toHaveBeenCalledTimes(4);
+    for (const checkout of ["2", "3"]) { f.checkout = checkout; await refresh(server); }
+    expect(server).toHaveBeenCalledTimes(4);
+  });
+
+  it("the same holds for reads this Mac makes itself, and every surface shares them", async () => {
+    f.head = H1;
+    f.invoke.mockImplementation(async (_command: string, args: { parts?: string[] }) =>
+      ({ pr: atHead(H1), checks, commits: [], timeline: [], ...(args.parts ? {} : {}) }));
+    await refresh(async () => { throw new Error("not used"); });
+    const calls = f.invoke.mock.calls.length;
+    f.checkout = "2";
+    await readCloudPr(id, "pr", 7, () => null);
+    await readCloudPr(id, "checks", 7, () => null);
+    expect(f.invoke).toHaveBeenCalledTimes(calls);
+  });
+
+  it("reads again when the catalog's head is not the one the PR read saw (an unpushed or newer commit)", async () => {
+    const server = declinedServer();
+    f.head = H1;
+    await refresh(server);
+    f.head = H2; f.checkout = "2";
+    await refresh(server);
+    expect(server).toHaveBeenCalledTimes(8);
+    // Without a catalog head nothing is reused.
+    f.head = null; f.checkout = "3";
+    await refresh(server);
+    expect(server).toHaveBeenCalledTimes(12);
+  });
+
+  it("reads again after a write, a connection or account change, or once the reuse window has passed", async () => {
+    vi.useFakeTimers();
+    const server = declinedServer();
+    f.head = H1;
+    await refresh(server);
+    f.writes = 1; f.checkout = "2"; await refresh(server);
+    expect(server).toHaveBeenCalledTimes(8);
+    f.stamp = "s2"; await refresh(server);
+    expect(server).toHaveBeenCalledTimes(12);
+    vi.advanceTimersByTime(10_001); f.checkout = "3"; await refresh(server);
+    expect(server).toHaveBeenCalledTimes(16);
+  });
+
+  it("a part read before the PR read that saw this head is not reused for it", async () => {
+    const server = declinedServer();
+    f.head = H1;
+    await readCloudPr(id, "checks", 7, () => server("checks"));
+    await readCloudPr(id, "pr", 7, () => server("pr"));
+    f.checkout = "2";
+    await readCloudPr(id, "checks", 7, () => server("checks"));
+    expect(server.mock.calls.map(([part]) => part)).toEqual(["checks", "pr", "checks"]);
+  });
+
+  it("an explicit refresh or a poll, under an unchanged lifetime, reads again", async () => {
+    const server = declinedServer();
+    f.head = H1;
+    await refresh(server);
+    await refresh(server);
+    expect(server).toHaveBeenCalledTimes(8);
+  });
+
+  it("a Local workspace's reads are never reused (no cloud route)", async () => {
+    f.route.mockReturnValue(null);
+    f.head = H1;
+    const local = vi.fn(() => Promise.resolve(atHead(H1)));
+    await readCloudPr("/Users/me/repo", "pr", 7, local);
+    await readCloudPr("/Users/me/repo", "pr", 7, local);
+    expect(local).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed read is never reused", async () => {
+    f.invoke.mockRejectedValue(declined());
+    f.head = H1;
+    const failing = vi.fn(async () => { throw new Error("unavailable"); });
+    await expect(readCloudPr(id, "pr", 7, failing)).rejects.toThrow("unavailable");
+    await expect(readCloudPr(id, "pr", 7, failing)).rejects.toThrow("unavailable");
+    expect(failing).toHaveBeenCalledTimes(2);
   });
 });

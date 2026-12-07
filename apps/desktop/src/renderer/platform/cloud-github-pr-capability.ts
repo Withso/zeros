@@ -7,7 +7,8 @@ import type { CloudWorkspaceDocument } from "./cloud-workspace-contract";
 // Keep the catalog capability independent of UI and state so reads and writes share one authority.
 /** The admitted catalog's pin for one repository: the server-pinned GitHub repository and the workspace's branch. */
 export type CloudGithubPrPin = Readonly<{ repository: string; repositoryId: string; branch: string }>;
-type CatalogContext = Readonly<{ signature: string; presentation: string; version: number; pin: CloudGithubPrPin | null }>;
+type CatalogContext = Readonly<{ signature: string; presentation: string; version: number; pin: CloudGithubPrPin | null;
+  head: string | null }>;
 let contexts: ReadonlyMap<string, CatalogContext> = new Map();
 let version = 0, documentVersion = 0;
 /** Each key's own document, as last published: its revision moves only when that document changed (its update time or
@@ -39,7 +40,8 @@ export function publishCloudGithubPrCapabilities(
       : repository && typeof repository === "object" && "owner" in repository && "name" in repository
         ? `${String(repository.owner)}/${String(repository.name)}` : null;
     const pin = slug && github?.repositoryId && github.branch ? { repository: slug, repositoryId: github.repositoryId, branch: github.branch } : null;
-    next.set(key, previous?.signature === signature ? previous : { signature, presentation, version: ++version, pin });
+    const head = typeof github?.headSha === "string" ? github.headSha : null;
+    next.set(key, previous?.signature === signature ? previous : { signature, presentation, version: ++version, pin, head });
   };
   for (const document of workspaces) {
     if (document.capabilities?.githubPullRequests !== 1) continue;
@@ -87,4 +89,9 @@ export function cloudGithubPrCatalogKeys(): IterableIterator<string> {
  * catalog does not admit GitHub pull requests there or has not pinned the repository and branch yet. */
 export function cloudGithubPrPin(key: string): CloudGithubPrPin | null {
   return contexts.get(key)?.pin ?? null;
+}
+
+/** The head the catalog records for exactly this key (the workspace checkout's branch head), or null. */
+export function cloudGithubPrHead(key: string): string | null {
+  return contexts.get(key)?.head ?? null;
 }
