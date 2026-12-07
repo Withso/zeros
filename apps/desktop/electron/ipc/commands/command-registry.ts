@@ -1,4 +1,4 @@
-import { cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, ghCloud } from "./cloud-github";
+import { cloudPrDiscover, cloudPrReviewDiff, cloudPrStatus, cloudSourceRead, ghCloud } from "./cloud-github";
 // ──────────────────────────────────────────────────────────
 // Capability-grouped command registration
 // ──────────────────────────────────────────────────────────
@@ -67,6 +67,7 @@ import { notifySend } from "./notifications";
 import {
   processDiagnosticsReport,
   processMetricsSnapshot,
+  rendererMemoryReport,
 } from "./process-metrics";
 import { agentAttachmentWrite } from "./agent-attachments";
 import { registerAttachmentSourceIpc } from "../attachment-source";
@@ -120,7 +121,7 @@ import {
 import { appInfo, appSettingGet, appSettingSet, engineRestart, localNavigationReady } from "./app";
 import { logSubmit, logsExportOpen, logsRecent } from "./logs";
 import { cloudCatalogStreamStateCommand, cloudWorkspaceCapability } from "./cloud-capability";
-import { accountStreamFollowCommand, accountStreamStateCommand, accountStreamBehindCommand } from "../../cloud-account-stream/install";
+import { accountStreamFollowCommand, accountStreamStateCommand, accountStreamBehindCommand, accountStreamLiveCommand } from "../../cloud-account-stream/install";
 import { cloudChatCache } from "./cloud-chat-cache";
 import { fullDiskAccessOpenSettings, fullDiskAccessStatus } from "./full-disk-access";
 import {
@@ -193,6 +194,7 @@ export function registerAllCommands(): void {
   setCommand("cloud_account_stream_follow", (args, event) => accountStreamFollowCommand(args, event.sender));
   setCommand("cloud_account_stream_state", () => accountStreamStateCommand());
   setCommand("cloud_account_stream_behind", args => accountStreamBehindCommand(args));
+  setCommand("cloud_account_stream_live", () => accountStreamLiveCommand());
   setCommand("cloud_chat_cache", cloudChatCache);
 
   // Auth: main owns the WorkOS token pair (auth-session.ts); the renderer only
@@ -235,6 +237,7 @@ export function registerAllCommands(): void {
   setCommand("notify_send", notifySend);
   setCommand("process_metrics_snapshot", processMetricsSnapshot);
   setCommand("process_diagnostics_report", processDiagnosticsReport);
+  setCommand("renderer_memory_report", rendererMemoryReport);
   setCommand("updater_check", updaterCheck);
   setCommand("updater_install", updaterInstall);
   setCommand("updater_status", updaterStatus);
@@ -293,6 +296,7 @@ export function registerAllCommands(): void {
   setCommand("cloud_pr_status", cloudPrStatus);
   setCommand("cloud_pr_discover", cloudPrDiscover);
   setCommand("cloud_pr_review_diff", cloudPrReviewDiff);
+  setCommand("cloud_source_read", cloudSourceRead);
   setCommand("gh_app_connect", withNativeErrors(ghAppConnect));
   setCommand("gh_method_select", withNativeErrors(ghMethodSelect));
   setCommand("gh_pat_connect", withNativeErrors(ghPatConnect));

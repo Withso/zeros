@@ -62,3 +62,10 @@ function subscribe(changed: () => void) {
 export function useVisibleClock(active = true): number {
   return useSyncExternalStore(active ? subscribe : inert, snapshot, snapshot);
 }
+
+/** A value derived from the display clock, such as an age label: the consumer re-renders only when the value changes.
+ * Off the clock (inactive, hidden, or no subscriber yet) it derives from wall time at render. */
+export function useVisibleClockValue<T>(derive: (now: number) => T, active = true): T {
+  const read = () => derive(active && timer !== undefined ? now : Date.now());
+  return useSyncExternalStore(active ? subscribe : inert, read, read);
+}

@@ -7,6 +7,7 @@ import { controlPlaneFetch } from "../../control-plane-fetch";
 import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../github-app-flow";
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../../src/engine/cloud-workspace-capability";
+import { mainCloudRequestCensus } from "../../cloud-request-census";
 import { getValidSessionForMain, onMainAuthSessionChanged, onMainAuthSessionRetired } from "./auth-session";
 import type { CommandHandler } from "../router";
 
@@ -51,10 +52,13 @@ function readOnMac<T, D>(read: (reader: ReturnType<typeof createCloudPrReader>) 
   if (!cloudWorkspaceDesktopCapabilityEnabled())
     throw new Error("Cloud pull requests are unavailable in this build.");
   // Hosted Dev references read through Zeros.
-  if (hostedDevGithubReferencesEnabled()) return Promise.resolve(declined);
+  if (hostedDevGithubReferencesEnabled()) { mainCloudRequestCensus.prDecline("hosted_dev"); return Promise.resolve(declined); }
   // Only fixed codes and copy cross to the renderer (NativeCommandError carries the code over IPC).
   return read(cloudPrReader()).catch((error: unknown) => {
-    if (error instanceof CloudPrReadError && error.code === "MAC_READ_UNAVAILABLE") return declined;
+    if (error instanceof CloudPrReadError && error.code === "MAC_READ_UNAVAILABLE") {
+      mainCloudRequestCensus.prDecline(error.reason ?? "inexact");
+      return declined;
+    }
     if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
     throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
   });
@@ -65,6 +69,8 @@ export const cloudPrStatus: CommandHandler = (args) =>
 export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args), { declined: true } as const);
 /** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. */
 export const cloudPrReviewDiff: CommandHandler = (args) => readOnMac(reader => reader.diff(args), { declined: true } as const);
+/** A cloud create's branches or open PRs, read on this Mac as the organization's cloud GitHub connection account. */
+export const cloudSourceRead: CommandHandler = (args) => readOnMac(reader => reader.sources(args), { declined: true } as const);
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

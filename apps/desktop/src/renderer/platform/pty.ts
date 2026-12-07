@@ -17,6 +17,7 @@ import {
   subscribeBridgePtyData,
   subscribeBridgePtyExit,
   subscribeBridgePtyTerminalsChanged,
+  subscribeDirectPtyStreams,
   type PtyTerminalLike,
 } from "./bridge/pty-bridge";
 
@@ -56,11 +57,24 @@ export interface PtySessionInfo {
   /** Only old scrollback is dropped; the visible screen stays intact. */
   replayTruncated?: boolean;
   replayBytes?: number;
+  /** Cloud: the shell's output identity and the offset at the end of `replay`. */
+  outputStream?: string;
+  outputOffset?: number;
+  /** Cloud: `replay` is only the output after the create's `resumeFrom`, to append to the kept view. */
+  resumed?: boolean;
+}
+
+/** The last output a view applied, from which a reattach on the direct socket may resume. */
+export interface PtyOutputPosition {
+  outputStream: string;
+  outputOffset: number;
 }
 
 export interface PtyDataEvent {
   sessionId: string;
   data: string;
+  /** Cloud: the shell's output offset at the end of `data`. */
+  outputOffset?: number;
 }
 
 export interface PtyExitEvent {
@@ -81,6 +95,8 @@ export async function ptyCreate(args: {
   loginProvider?: "claude" | "codex";
   /** Only the cloud worker can restore a plain shell's last screen and directory after restart. */
   restore?: boolean;
+  /** A kept view reattaching on the direct socket: the worker answers with only the output since, when it still has it. */
+  resumeFrom?: PtyOutputPosition;
 }): Promise<PtySessionInfo | null> {
   // Pass cwd unchanged; the engine resolves either a workspace ID or a path.
   const bridge = await getBridgeReady();
@@ -148,14 +164,19 @@ export async function ptyProcessPids(
 export async function onPtyData(
   handler: (evt: PtyDataEvent) => void,
 ): Promise<() => void> {
-  return bindBridgeStream(subscribeBridgePtyData, handler);
+  const offBridge = bindBridgeStream(subscribeBridgePtyData, handler);
+  const offDirect = subscribeDirectPtyStreams({ data: handler });
+  return () => { offBridge(); offDirect(); };
 }
 
 export async function onPtyExit(
   handler: (evt: PtyExitEvent) => void,
 ): Promise<() => void> {
-  return bindBridgeStream(subscribeBridgePtyExit, handler);
+  const offBridge = bindBridgeStream(subscribeBridgePtyExit, handler);
+  const offDirect = subscribeDirectPtyStreams({ exit: handler });
+  return () => { offBridge(); offDirect(); };
 }
+
 
 /** Bind again when the bridge appears or changes, including after a reconnect. */
 function bindBridgeStream<E>(

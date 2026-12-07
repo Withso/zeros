@@ -256,6 +256,21 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
     true,
   );
 
+  // Run 7: the clicked row keeps focus; a deep link to another workspace must
+  // leave exactly one filled row.
+  await moveAway();
+  const fill = (id) => row(id).evaluate((node) => getComputedStyle(node).backgroundColor);
+  const unselectedFill = await fill("ws-new-york");
+  await page.evaluate(() => window.appSidebarOpenWorkspace("ws-seville"));
+  await expect(row("ws-seville")).toHaveAttribute("data-active", "true");
+  await expect(row("ws-atlanta")).not.toHaveAttribute("data-active", "true");
+  expect(await row("ws-atlanta").evaluate((node) => node.contains(document.activeElement))).toBe(true);
+  await expect.poll(() => fill("ws-atlanta")).toBe(unselectedFill);
+  expect(await fill("ws-seville")).not.toBe(unselectedFill);
+  await page.evaluate(() => window.appSidebarOpenWorkspace("ws-atlanta"));
+  await expect(row("ws-atlanta")).toHaveAttribute("data-active", "true");
+  check("A deep link leaves one filled row while another row keeps pointer focus", true);
+
   // The logo's menu and its dialog render in portals; their clicks bubble
   // through React to the row and must not open that row's workspace. Under a
   // repository header rows carry a dot, so use the one-list view's logos.

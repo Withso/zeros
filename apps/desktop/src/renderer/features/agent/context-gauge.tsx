@@ -16,15 +16,15 @@
 // only), and a footer with the Compact-now action for agents that have a
 // real compaction trigger.
 //
-// Cursor: its SDK reports no token usage and has no compaction call — the
-// ring renders DISABLED (empty track) and the popover says so plainly rather
-// than showing a made-up number.
+// A reading without a confirmed window (a Cursor model Zeros has no size
+// for) shows the used tokens and no percentage, on the empty track, rather
+// than a made-up fill.
 //
 // The ring is ALWAYS present: before the first
 // message it renders the empty track with "Send a message to see context
 // usage." as tooltip + popover body — it never pops in and out of the
-// toolbar. The no-data popovers (pre-first-message and Cursor) show ONLY
-// the message, no "Context" title and no footer.
+// toolbar. The no-data popover (pre-first-message) shows ONLY the
+// message, no "Context" title and no footer.
 // ──────────────────────────────────────────────────────────
 
 import { memo, useId, useMemo, useState } from "react";
@@ -165,15 +165,26 @@ function Ring({
   );
 }
 
+function CompactFooter({ onCompactNow, disabled }: { onCompactNow: () => void; disabled?: boolean }) {
+  return (
+    <div className="border-border2 mt-2 border-t pt-2">
+      <Button
+        variant="ghost"
+        size="compact"
+        disabled={disabled}
+        onClick={onCompactNow}
+        className="hover:bg-bg3-hover text-fg2 hover:text-fg1 w-full justify-start px-1.5"
+      >
+        Compact now
+      </Button>
+    </div>
+  );
+}
+
 export interface ContextGaugeProps {
   /** Session token accounting (sessions-store). `size`/`used` come from
    *  usage_update; `categories` from Claude's getContextUsage. */
-  usage: Pick<AgentUsage, "size" | "used" | "categories"> | null | undefined;
-  /** Set for agents whose protocol reports no usage (Cursor): renders the
-   *  disabled ring; the tooltip + popover show ONLY this text (no title,
-   *  no numbers). Unset with no usage data yet → the "Send a message to
-   *  see context usage." pre-first-message state instead. */
-  unavailableReason?: string;
+  usage: Pick<AgentUsage, "size" | "used" | "categories" | "autoCompactAt"> | null | undefined;
   /** Run a real compaction (Codex thread/compact/start; Claude /compact).
    *  Absent → no footer action (agent has no compaction trigger). */
   onCompactNow?: () => void;
@@ -184,23 +195,22 @@ export interface ContextGaugeProps {
 
 export const ContextGauge = memo(function ContextGauge({
   usage,
-  unavailableReason,
   onCompactNow,
   compactDisabled,
 }: ContextGaugeProps) {
   const data = useMemo(() => contextGaugeData(usage), [usage]);
 
-  // No usage yet: an agent that will never report it (Cursor) shows its own
-  // reason; one that just hasn't produced data yet (no message sent, or a
-  // freshly swapped session) invites the first send. Either way the ring
-  // stays put — it must never pop in and out of the toolbar.
-  const noDataMessage =
-    unavailableReason ?? "Send a message to see context usage.";
+  // No usage yet (no message sent, or a freshly swapped session) invites
+  // the first send. The ring stays put: it never pops in and out of the
+  // toolbar.
+  const noDataMessage = "Send a message to see context usage.";
 
   const fraction = data?.fraction ?? 0;
+  const usedOnly = !data && usage?.size === 0 && typeof usage.used === "number" &&
+    Number.isFinite(usage.used) && usage.used > 0 ? usage.used : null;
   const tooltip = data
     ? `Context · ${Math.round(Math.min(1, fraction) * 100)}% used`
-    : noDataMessage;
+    : usedOnly !== null ? `Context · ${formatTokens(usedOnly)} used` : noDataMessage;
 
   return (
     <Popover>
@@ -211,7 +221,7 @@ export const ContextGauge = memo(function ContextGauge({
             aria-label={tooltip}
             className={cn(
               "hover:bg-selected-bg text-fg2 hover:text-fg1 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent p-0 transition-colors",
-              !data && "text-fg3",
+              !data && usedOnly === null && "text-fg3",
             )}
           >
             <Ring fraction={fraction} disabled={!data} />
@@ -220,9 +230,17 @@ export const ContextGauge = memo(function ContextGauge({
       </Tooltip>
       {/* The shared 12px popover inset; every row's text starts 6px in. */}
       <PopoverContent align="end" side="top">
-        {/* No-data popovers (pre-first-message / Cursor) carry ONLY the
-        message — no "Context" title, no bar, no footer. */}
-        {data ? (
+        {/* The pre-first-message popover carries ONLY the message — no
+        "Context" title, no bar, no footer. */}
+        {usedOnly !== null ? (
+          <>
+            <div className="flex items-baseline justify-between">
+              <span className="text-fg1 text-xs leading-4.5 font-medium">Context</span>
+              <span className="text-fg2 font-mono text-xs tabular-nums">{formatTokens(usedOnly)} used</span>
+            </div>
+            {onCompactNow && <CompactFooter onCompactNow={onCompactNow} disabled={compactDisabled} />}
+          </>
+        ) : data ? (
           <>
             <div className="flex items-baseline justify-between">
               <span className="text-fg1 text-xs leading-4.5 font-medium">Context</span>
@@ -230,11 +248,21 @@ export const ContextGauge = memo(function ContextGauge({
                 {formatTokens(data.used)} / {formatTokens(data.size)}
               </span>
             </div>
-            <div className="bg-bg4 mt-2.5 h-1.5 overflow-hidden rounded-full">
-              <div
-                className="bg-fg1 h-full rounded-full transition-[width] duration-slow ease-out"
-                style={{ width: `${Math.min(100, fraction * 100)}%` }}
-              />
+            <div className="relative mt-2.5">
+              <div className="bg-bg4 h-1.5 overflow-hidden rounded-full">
+                <div
+                  className="bg-fg1 h-full rounded-full transition-[width] duration-slow ease-out"
+                  style={{ width: `${Math.min(100, fraction * 100)}%` }}
+                />
+              </div>
+              {data.autoCompactAt !== undefined && (
+                <span
+                  aria-hidden="true"
+                  data-auto-compact-mark
+                  className="bg-fg2 absolute -top-0.5 h-2.5 w-px"
+                  style={{ left: `${(data.autoCompactAt / data.size) * 100}%` }}
+                />
+              )}
             </div>
             <div className="mt-2 flex flex-col">
               {data.rows.map(r => r.servers ? (
@@ -256,19 +284,13 @@ export const ContextGauge = memo(function ContextGauge({
                 </div>
               ))}
             </div>
-            {onCompactNow && (
-              <div className="border-border2 mt-2 border-t pt-2">
-                <Button
-                  variant="ghost"
-                  size="compact"
-                  disabled={compactDisabled}
-                  onClick={onCompactNow}
-                  className="hover:bg-bg3-hover text-fg2 hover:text-fg1 w-full justify-start px-1.5"
-                >
-                  Compact now
-                </Button>
+            {data.autoCompactAt !== undefined && (
+              <div className="flex items-center justify-between px-1.5 py-1 text-xs leading-4.5">
+                <span className="text-fg2">Auto-compacts at</span>
+                <span className="text-fg2 font-mono text-xs tabular-nums">{formatTokens(data.autoCompactAt)}</span>
               </div>
             )}
+            {onCompactNow && <CompactFooter onCompactNow={onCompactNow} disabled={compactDisabled} />}
           </>
         ) : (
           <p className="text-fg2 text-xs leading-4.5">{noDataMessage}</p>

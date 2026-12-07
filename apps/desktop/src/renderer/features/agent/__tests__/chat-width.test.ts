@@ -69,7 +69,7 @@ describe("chat width", () => {
   });
 
   it("is picked in Settings → Appearance", () => {
-    const settings = renderer("features/settings/settings-page.tsx");
+    const settings = renderer("features/settings/appearance-panel.tsx");
     expect(settings).toContain('label="Chat width"');
     expect(settings).toContain('aria-label="Chat width"');
     expect(settings).toContain("CHAT_WIDTH_OPTIONS.map(");

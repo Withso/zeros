@@ -55,7 +55,9 @@ import { conflictRowsStyle } from "@/renderer/features/code-review/merge-conflic
 import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conflict-rows";
 import { parseMergeConflicts } from "@zeros/protocol/merge-conflicts";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { SourceEditor } from "./code-editor/source-editor";
+import { EDITOR_CONTENT_PAD_TOP_PX, EDITOR_FONT_SIZE_PX, EDITOR_LINE_HEIGHT } from "./code-editor/theme";
 import { AddToChatPopup } from "./add-to-chat-popup";
 import { forgetEditorDraft } from "./code-editor/draft-journal";
 import { FileEditorOptions, type FileEditorControls } from "./code-editor/file-editor-options";
@@ -592,6 +594,8 @@ export function FileViewer({
     mode === "diff" &&
     diffAvailable;
   const previewShown = isText && mode === "preview" && isMarkdown;
+  // No same-key content yet, including the render before the read starts: the body would otherwise stay blank.
+  const coldRead = !result && !readFailed && !!cwd && !diffShown && missingDisposition !== "show-missing";
   const sourceShown = isText && !diffShown && !previewShown;
 
   // ── Viewed + Discard (header review actions) ──
@@ -877,8 +881,9 @@ export function FileViewer({
             ref={setBodyElement}
             data-testid="files-viewer-body"
             className="min-h-0 min-w-0 flex-1 overflow-hidden"
-            aria-busy={readLoading || diffLoading || undefined}
+            aria-busy={readLoading || coldRead || diffLoading || undefined}
           >
+            {coldRead && <SourceSkeleton />}
             {readFailed && !diffShown && <WorkbenchEmptyState type="files" message="Retry to load this file." />}
             {result?.kind === "binary" && !isDocument && !diffShown && (
               <Placeholder
@@ -1105,6 +1110,25 @@ function ReadOnlySource({
 }
 
 // ── Shared placeholder ─────────────────────────────────────
+
+const SOURCE_SKELETON_WIDTHS = ["w-1/3", "w-3/5", "w-1/2", "w-2/3", "w-2/5", "w-1/2", "w-3/4", "w-1/4"];
+
+/** The cold-read placeholder on the source editor's lines (code-editor/theme.ts): its top inset, then one
+ *  row per line box (font size × line height) with the bar centred in it, about where text starts past
+ *  the line-number gutter. Static, no timer; the body carries aria-busy. */
+const SOURCE_SKELETON_INSET = { paddingTop: EDITOR_CONTENT_PAD_TOP_PX, fontSize: EDITOR_FONT_SIZE_PX };
+const SOURCE_SKELETON_LINE = { height: `${EDITOR_LINE_HEIGHT}em` };
+function SourceSkeleton() {
+  return (
+    <div aria-hidden className="flex flex-col pl-10" style={SOURCE_SKELETON_INSET} data-testid="files-viewer-skeleton">
+      {SOURCE_SKELETON_WIDTHS.map((width, row) => (
+        <div key={row} className="flex items-center" style={SOURCE_SKELETON_LINE}>
+          <SkeletonLine className={width} />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** Couldn't load, No preview and the rest: the one shared empty state. */
 function Placeholder({

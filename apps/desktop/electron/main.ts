@@ -20,6 +20,7 @@ import { hydrateShellPath } from "./shell-path";
 import { pathToFileURL } from "node:url";
 import { appDocumentPolicy } from "./app-document-security";
 import { rendererProcessOwners } from "./renderer-process-owners";
+import { logChildProcessGone, logMainWindowLifecycle, reviveMainWindow, type MainWindowOrigin } from "./main-window-lifecycle";
 import { registerDesignCaptureSheetPrivileges, startElectronDesignCapture } from "./design-capture";
 import { DESIGN_CAPTURE_RENDERER } from "./design-capture-batch";
 import { createDesignRecorder, designRecorderEnabled, designRecorderIdentity } from "./design-recorder";
@@ -59,6 +60,8 @@ import {
 import { registerIpcHandlers } from "./ipc/router";
 import { installKeepAwake } from "./keep-awake-runtime";
 import { installLocalCommands } from "./local-commands/install";
+import { installDirectTerminals } from "./cloud-terminal/install";
+import { installDirectReads } from "./cloud-reads/install";
 import { installNotifyUser } from "./notify-user/install";
 import { installWorkspaceSync } from "./workspace-sync/install";
 import { registerIframeSessionCommands } from "./ipc/iframe-session";
@@ -123,6 +126,7 @@ import { setTokenStore as setGithubTokenStore } from "../src/engine/git/github";
 import {
   githubSelectedTokenStore,
   initializeGithubCredentialStore,
+  logGithubLaunchState,
 } from "./github-auth-runtime";
 import {
   handleSharedGithubCredentialChange,
@@ -137,6 +141,7 @@ import {
   onMainAuthSessionChanged,
 } from "./ipc/commands/auth-session";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
+import { lockVisualZoom } from "./visual-zoom-lock";
 import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
@@ -817,7 +822,7 @@ function markTranscriptBenchmarkWindowShown(): void {
   });
 }
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(origin: MainWindowOrigin): BrowserWindow {
   // Restore native polarity before first paint and pass it to preload when
   // cache-backed localStorage is gone. Preserve "system" so OS changes still flow.
   const persistedMode = readPersistedAppearanceMode();
@@ -889,11 +894,12 @@ function createMainWindow(): BrowserWindow {
 
   markTranscriptBenchmarkWindowShown();
 
+  logMainWindowLifecycle(win, origin);
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract
   // explicit: Design owns its camera and can acknowledge wheel input without
   // blocking Chromium's input queue. Browser-only canvases still cancel wheel.
-  void win.webContents.setVisualZoomLevelLimits(1, 1);
+  lockVisualZoom(win.webContents);
 
   // Fullscreen cannot be a constructor option and takes precedence over a
   // stale maximized flag; persist later changes for Dock reopen as well as launch.
@@ -1205,9 +1211,11 @@ app.whenReady().then(async () => {
   const localCommands = installLocalCommands({ notifyUser: event => notifyUser.receiveDevice(event) });
   // Running commands end with their process groups; the journal reports them as interrupted next start.
   const workspaceSync = installWorkspaceSync(localCommands);
+  const directTerminals = installDirectTerminals(localCommands);
+  const directReads = installDirectReads(localCommands);
   // 12.zz: the obsolete `design workspaces/` folder goes only when nothing is in it (best effort, off the boot path).
   void removeEmptyLegacyDesignFolder(zerosDesignWorkspacesRoot()).catch(() => false);
-  app.once("will-quit", () => { notifyUser.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
+  app.once("will-quit", () => { notifyUser.dispose(); directTerminals.dispose(); directReads.dispose(); void workspaceSync.dispose(); void localCommands.dispose(); });
   installDesignProtocol();
   installFileMediaProtocol();
 
@@ -1256,6 +1264,7 @@ app.whenReady().then(async () => {
         }`,
       );
     }
+    try { logGithubLaunchState(); } catch { /* diagnostics only */ }
     try {
       if (!IS_LOCAL_DEVELOPMENT) await initializeGithubAppFlow();
     } catch (err) {
@@ -1901,7 +1910,7 @@ app.whenReady().then(async () => {
   // running engine; watchdog respawns it with the fresh code.
   startEngineCodeWatcher();
 
-  const win = createMainWindow();
+  const win = createMainWindow("launch");
   keepAwake.attachWindow(win);
   browserRendererEpoch += 1;
   setMainWindow(win);
@@ -1970,8 +1979,8 @@ app.whenReady().then(async () => {
   // lifecycle. Other windows (e.g. detached DevTools) are not the app window.
   const ensureMainWindow = () => {
     const existing = getMainWindow();
-    if (existing) return existing;
-    const next = createMainWindow();
+    if (existing) return reviveMainWindow(existing);
+    const next = createMainWindow("reopen");
     keepAwake.attachWindow(next);
     browserRendererEpoch += 1;
     setMainWindow(next);
@@ -1999,6 +2008,8 @@ app.whenReady().then(async () => {
     target.focus();
   });
 });
+
+logChildProcessGone(app);
 
 // Keep the app alive on macOS when all windows close (standard macOS
 // behaviour — user explicitly Quits via Cmd+Q).

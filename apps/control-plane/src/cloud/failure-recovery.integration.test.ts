@@ -135,6 +135,35 @@ database("recovering a failed cloud workspace", () => {
     expect((await row()).state).toBe("stopped");
   });
 
+  it("recovers a checkout that failed on a wake by the person's Start, never by the heal scan; a create's stays terminal", async () => {
+    const failCheckout = async (from: "stopped" | "creating") => {
+      await pool.query(`UPDATE cloud_v2_workspaces SET state=$2, error_code=NULL, boat_sandbox_id='bx_fixture1',
+        running_at=CASE WHEN $2='stopped' THEN now() - interval '1 day' ELSE NULL END,
+        stopped_at=CASE WHEN $2='stopped' THEN now() - interval '1 hour' ELSE NULL END WHERE id=$1`, [f.workspaceId, from]);
+      if (from === "stopped") expect(await f.store.transition(f.workspaceId, ["stopped"], "starting")).toBeTruthy();
+      const token = await f.store.rotateWorkerToken(f.workspaceId), bootId = randomUUID();
+      expect(await f.store.acceptWorkerHello(token, bootId)).toMatchObject({ state: "running" });
+      expect(await f.store.failWorkerCheckout(token, bootId)).toBe(true);
+      await pool.query("UPDATE cloud_v2_workspaces SET updated_at=now() - interval '11 minutes' WHERE id=$1", [f.workspaceId]);
+      expect(await row()).toMatchObject({ state: "failed", error_code: "cloud_source_checkout_failed" });
+    };
+    const document = async () => (await (await f.call(`/v1/cloud-v2/workspaces/${f.workspaceId}`)).json()).workspace;
+
+    await failCheckout("creating");
+    expect(await document()).not.toHaveProperty("recoverable");
+    const before = await row(), refused = await recover();
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: { code: "workspace_not_recoverable" } });
+    expect(await row()).toEqual(before);
+
+    await failCheckout("stopped");
+    expect(await document()).toMatchObject({ state: "failed", recoverable: true });
+    expect(await f.store.healCandidates(new Date(Date.now() - 10 * 60_000), 4)).toEqual([]);
+    const woken = await row();
+    expect((await recover()).status).toBe(202);
+    expect(await row()).toMatchObject({ state: "starting", error_code: "cloud_source_checkout_failed", gen: woken.gen });
+  });
+
   it("tells a wake breaker whether any workspace entered running since it opened", async () => {
     const opened = new Date(Date.now() - 30 * 60_000);
     await pool.query("UPDATE cloud_v2_workspaces SET running_at = CASE WHEN running_at > $1 THEN $1 - interval '1 hour' ELSE running_at END", [opened]);

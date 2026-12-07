@@ -651,3 +651,79 @@ describe("review round 9", () => {
     expect(controlPlane.mock.calls.filter(([path]) => path.endsWith(workspaceId))).toHaveLength(1);
   });
 });
+
+describe("why main hands a read to the control plane", () => {
+  const reason = (promise: Promise<unknown>) => promise.then(() => "ok", (error: { code?: string; reason?: string }) =>
+    `${error.code}:${error.reason}`);
+
+  it("names a closed reason for each decline, so the census can tell a missing credential from a token connection", async () => {
+    expect(await reason(harness({ credential: null }).reader.read(request))).toBe("MAC_READ_UNAVAILABLE:no_credential");
+    expect(await reason(harness({ credential: { accessToken: "ghu_synthetic_token_x_padding", githubUserId: "78" } }).reader.read(request)))
+      .toBe("MAC_READ_UNAVAILABLE:other_account");
+    const token = harness(); token.state.status = connection("pat");
+    expect(await reason(token.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:not_app_connection");
+    const teammate = harness(); teammate.state.doc = workspaceDoc({ teamSharing: 1 });
+    expect(await reason(teammate.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:no_pin");
+    const other = harness();
+    expect(await reason(other.reader.read({ ...request, expected: { repositoryId: "4242", branch: "elsewhere" } })))
+      .toBe("MAC_READ_UNAVAILABLE:other_pin");
+    const signedOut = harness(); signedOut.state.session = null;
+    expect(await reason(signedOut.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:no_session");
+    const refused = harness(); refused.githubFetch.mockResolvedValue(new Response(null, { status: 401 }));
+    expect(await reason(refused.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:unauthorized");
+    const fork = harness();
+    fork.githubFetch.mockResolvedValue(Response.json({ data: graph({ headRepository: { databaseId: 9, nameWithOwner: "someone/fork" } }) }));
+    expect(await reason(fork.reader.read(request))).toBe("MAC_READ_UNAVAILABLE:inexact");
+    expect(await reason(harness().reader.read({ ...request, prNumber: -1 }))).toBe("MAC_READ_UNAVAILABLE:invalid_request");
+  });
+});
+
+// B10: a cloud create's "Create from source" read GitHub with the Local engine's token and said "Not signed in to
+// GitHub" while the cloud's GitHub App was connected. It reads as the organization's cloud connection account instead.
+describe("cloud create sources read on the Mac", () => {
+  const sources = (kind: "branches" | "prs") => ({ organizationId, repository: "withso/zeros-dev-fixture", kind });
+  const repository = (extra: Record<string, unknown>) => ({ data: {
+    viewer: { login: "contributor", databaseId: 77 },
+    repository: { nameWithOwner: "Withso/zeros-dev-fixture", defaultBranchRef: { name: "main" }, ...extra },
+  } });
+  it("lists branches and open pull requests as the cloud connection's GitHub account, from one fixed query each", async () => {
+    const { reader, githubFetch, controlPlane } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json(repository({ refs: { nodes: [{ name: "feature" }, { name: "main" }] } })));
+    await expect(reader.sources(sources("branches"))).resolves.toEqual([
+      { name: "feature", isDefault: false }, { name: "main", isDefault: true }]);
+    githubFetch.mockResolvedValueOnce(Response.json(repository({ pullRequests: { nodes: [{ number: 7, title: "Fix", isDraft: false,
+      url: "https://github.com/withso/zeros-dev-fixture/pull/7", headRefName: "fix", baseRefName: "main",
+      headRepository: { nameWithOwner: "withso/zeros-dev-fixture" } }] } })));
+    await expect(reader.sources(sources("prs"))).resolves.toEqual([{ number: 7, title: "Fix", isDraft: false,
+      url: "https://github.com/withso/zeros-dev-fixture/pull/7", headBranch: "fix", baseBranch: "main", headRepository: "withso/zeros-dev-fixture" }]);
+    const body = (call: number) => JSON.parse(String(githubFetch.mock.calls[call]![1]!.body)) as { query: string; variables: unknown };
+    expect(body(0).variables).toEqual({ owner: "withso", name: "zeros-dev-fixture" });
+    expect(body(0).query).toContain("refs(refPrefix:");
+    expect(body(1).query).toContain("pullRequests(states:[OPEN]");
+    // Only the organization's connection is asked, once for both reads; no workspace is involved.
+    expect(controlPlane.mock.calls.map(([path]) => path)).toEqual([`/v1/cloud-v2/github/connection?organizationId=${organizationId}`]);
+  });
+  it("declines without the cloud's GitHub App account, this Mac's credential for it, or a reply for exactly that account and repository", async () => {
+    const noApp = harness(); noApp.state.status = connection("pat");
+    expect(await code(noApp.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
+    expect(noApp.githubFetch).not.toHaveBeenCalled();
+    const noCredential = harness({ credential: null });
+    expect(await code(noCredential.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
+    const otherAccount = harness({ credential: { accessToken: "ghu_other_synthetic_padding", githubUserId: "78" } });
+    expect(await code(otherAccount.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
+    expect(otherAccount.githubFetch).not.toHaveBeenCalled();
+    const otherViewer = harness();
+    otherViewer.githubFetch.mockResolvedValueOnce(Response.json({ data: { viewer: { databaseId: 78 },
+      repository: { nameWithOwner: "withso/zeros-dev-fixture", refs: { nodes: [] } } } }));
+    expect(await code(otherViewer.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
+    const otherRepository = harness();
+    otherRepository.githubFetch.mockResolvedValueOnce(Response.json(repository({ nameWithOwner: "withso/other", refs: { nodes: [] } })));
+    expect(await code(otherRepository.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
+    const missing = harness();
+    missing.githubFetch.mockResolvedValueOnce(Response.json({ data: { viewer: { databaseId: 77 }, repository: null },
+      errors: [{ type: "NOT_FOUND", path: ["repository"] }] }));
+    expect(await code(missing.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
+    for (const bad of [{ ...sources("branches"), repository: "../x" }, { ...sources("branches"), kind: "tags" }, { ...sources("prs"), extra: 1 }])
+      expect(await code(harness().reader.sources(bad))).toBe("MAC_READ_UNAVAILABLE");
+  });
+});

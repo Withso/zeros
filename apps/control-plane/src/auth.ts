@@ -28,6 +28,7 @@ import {
 import { materializeProjectedMemberships } from "./workos-sync-events.js";
 import { isDeletionRecoveryRequest } from "./deletion-lifecycle.js";
 import { previewFixtureIdentity } from "./preview-workos.js";
+import { signInVerdictKey, type SignInVerdicts } from "./sign-in-verdicts.js";
 import { enqueueWorkOSUserDeletionCommand } from "./workos-command-outbox.js";
 import {
   assertAccountWorkOSProviderErasureSubjectLimit,
@@ -111,6 +112,7 @@ export type RequestAuthentication =
 export function createRequestAuthenticator(
   config: Config,
   pool: pg.Pool,
+  verdicts?: SignInVerdicts,
 ): (request: { authorization: string | undefined; method: string; path: string }) => Promise<RequestAuthentication> {
   const jwks = createRemoteJWKSet(new URL(config.auth.jwksUrl));
   const workosContract: AuthTokenContractConfig = { ...config.auth };
@@ -215,16 +217,15 @@ export function createRequestAuthenticator(
       }
     }
 
-    const user = await resolveAuthenticatedUser(
-      pool,
-      { ...identity },
-      {
-        allowDeletionPending: isDeletionRecoveryRequest(
-          request.method,
-          request.path,
-        ),
-      },
-    );
+    const allowDeletionPending = isDeletionRecoveryRequest(request.method, request.path);
+    const resolve = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending });
+    // Deletion recovery always reads live: it is the one path that admits a deletion-pending account.
+    const user = verdicts && !allowDeletionPending
+      ? await verdicts.get(signInVerdictKey(token), async () => {
+          const value = await resolve();
+          return { value, scopes: { userIds: [value.id] }, expiresAt: identity.session.tokenExpiresAt * 1000 };
+        })
+      : await resolve();
     return { user, token, providerSubject: identity.providerSubject, tokenExpiresAt: identity.session.tokenExpiresAt };
   };
 }
@@ -232,8 +233,9 @@ export function createRequestAuthenticator(
 export function createAuthMiddleware(
   config: Config,
   pool: pg.Pool,
+  verdicts?: SignInVerdicts,
 ): MiddlewareHandler {
-  const authenticate = createRequestAuthenticator(config, pool);
+  const authenticate = createRequestAuthenticator(config, pool, verdicts);
   return async (c, next) => {
     const result = await authenticate({ authorization: c.req.header("authorization"), method: c.req.method, path: c.req.path });
     if ("status" in result) return c.json(result.body, result.status);

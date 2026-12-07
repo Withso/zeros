@@ -1,0 +1,431 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS } from "@zeros/protocol/cloud-v2-reads";
+import { DirectReads, type ReadSocket } from "../cloud-reads/direct";
+
+const W = "22222222-2222-4222-8222-222222222222", W2 = "33333333-3333-4333-8333-333333333333";
+const PORT_AUTH = "port-auth-secret-0123456789", GRANT = "grant.secret.value", INSTANCE = "instance-1";
+const reply = (n = 0) => ({ url: "https://worker-abc.example.test/", portAuth: `${PORT_AUTH}${n}`, grant: `${GRANT}${n}`, expiresAt: "2026-12-05T00:00:00.000Z" });
+const refusal = (status: number, code?: string) => Object.assign(new Error(`refused ${code ?? status}`), { status, ...(code ? { code } : {}) });
+const read = (id: string, op = "file.read") => ({ type: "WORKSPACE_REQUEST", source: "browser", timestamp: 1, id, op, params: { path: "a.ts" } });
+
+class FakeSocket implements ReadSocket {
+  readyState = 0;
+  sent: string[] = [];
+  closed: number[] = [];
+  terminated = false;
+  pings = 0;
+  answers = true;
+  private listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  constructor(readonly url: string, readonly protocol: string, readonly headers: Record<string, string>) {}
+  on(event: string, listener: (...args: any[]) => void) { this.listeners.set(event, [...this.listeners.get(event) ?? [], listener]); return this; }
+  emit(event: string, ...args: unknown[]) { for (const listener of this.listeners.get(event) ?? []) listener(...args); }
+  open() { this.readyState = 1; this.emit("open"); }
+  message(frame: Record<string, unknown>) { this.emit("message", JSON.stringify(frame), false); }
+  ready(instanceId = INSTANCE) { this.message({ type: "ENGINE_READY", source: "engine", instanceId }); }
+  drop(code = 1006) { this.readyState = 3; this.emit("close", code); }
+  send(data: string) { this.sent.push(data); }
+  close(code?: number) { this.closed.push(code ?? 1000); this.readyState = 3; }
+  terminate() { this.terminated = true; this.readyState = 3; }
+  ping() { this.pings++; if (this.answers) queueMicrotask(() => this.emit("pong")); }
+  requests() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.type === "WORKSPACE_REQUEST"); }
+  renewals() { return this.sent.map(raw => JSON.parse(raw)).filter(frame => frame.t === "renew"); }
+}
+
+function fixture(options: { ready?: boolean } = {}) {
+  const sockets: FakeSocket[] = [];
+  let mints = 0;
+  const grant = vi.fn(async (_workspaceId: string) => reply(mints++));
+  const closed: string[] = [], logs: string[] = [];
+  const reads = new DirectReads({
+    grant,
+    dial: (url, protocol, headers) => {
+      const socket = new FakeSocket(url, protocol, headers);
+      sockets.push(socket);
+      queueMicrotask(() => { socket.open(); if (options.ready !== false) socket.ready(); });
+      return socket;
+    },
+    closed: workspaceId => closed.push(workspaceId),
+    log: line => logs.push(line),
+  });
+  return { reads, grant, sockets, closed, logs };
+}
+async function opened(f: ReturnType<typeof fixture>, workspaceId = W) {
+  await expect(f.reads.dial({ workspaceId, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+  return f.sockets.at(-1)!;
+}
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
+describe("dial", () => {
+  it("mints a read grant and dials the worker's read path with Boat's cookie, then waits for ENGINE_READY", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    expect(f.grant).toHaveBeenCalledWith(W);
+    expect(new URL(socket.url)).toMatchObject({ protocol: "wss:", host: "worker-abc.example.test", pathname: READ_BRIDGE_PATH, search: "" });
+    expect(socket.protocol).toBe(READ_BRIDGE_PROTOCOL);
+    expect(socket.headers).toEqual({ Cookie: `_port_auth=${PORT_AUTH}0`, "X-Zeros-Worker-Auth": `${GRANT}0` });
+    // An open socket is reused.
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+    expect(f.grant).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers closed when the worker never says ENGINE_READY, and backs off", async () => {
+    const f = fixture({ ready: false });
+    const dial = f.reads.dial({ workspaceId: W, revision: "1" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(dial).resolves.toEqual({ open: false });
+    expect(f.sockets[0]!.terminated).toBe(true);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [409, "direct_reads_unavailable"], [409, "cloud_workspace_not_running"], [409, "worker_update_required"],
+    [401, "session_revoked"], [429, "rate_limited"], [503, undefined], [500, undefined],
+  ])("a %i %s grant refusal answers closed and holds the workspace", async (status, code) => {
+    const f = fixture();
+    f.grant.mockRejectedValueOnce(refusal(status, code));
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    expect(f.sockets).toHaveLength(0);
+  });
+
+  it("a 404 costs one request, then nothing for that workspace for the back-off period", async () => {
+    const f = fixture();
+    f.grant.mockRejectedValueOnce(refusal(404, "not_found"));
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    for (let minute = 0; minute < 29; minute++) {
+      await expect(f.reads.dial({ workspaceId: W, revision: String(minute) })).resolves.toEqual({ open: false });
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await opened(f);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+  });
+
+  it("one stale workspace's 404 does not turn direct reads off for the others", async () => {
+    const f = fixture();
+    f.grant.mockRejectedValueOnce(refusal(404, "not_found"));
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await opened(f, W2);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+  });
+
+  it("a second workspace's 404 before any grant passed holds every workspace (no read route)", async () => {
+    const f = fixture();
+    const W3 = "44444444-4444-4444-8444-444444444444";
+    f.grant.mockRejectedValueOnce(refusal(404, "not_found")).mockRejectedValueOnce(refusal(404, "not_found"));
+    await f.reads.dial({ workspaceId: W, revision: "1" });
+    await f.reads.dial({ workspaceId: W2, revision: "1" });
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    await expect(f.reads.dial({ workspaceId: W3, revision: "1" })).resolves.toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await opened(f, W3);
+  });
+
+  it("a workspace-level refusal ends its hold when the workspace changes", async () => {
+    const f = fixture();
+    f.grant.mockRejectedValueOnce(refusal(409, "worker_update_required"));
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await expect(f.reads.dial({ workspaceId: W, revision: "2" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+    expect(f.grant).toHaveBeenCalledTimes(2);
+  });
+
+  it("passing failures back off longer each time", async () => {
+    const f = fixture();
+    f.grant.mockRejectedValueOnce(refusal(503)).mockRejectedValueOnce(refusal(503));
+    await f.reads.dial({ workspaceId: W, revision: "1" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await opened(f);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("requests", () => {
+  it("sends a read and resolves with the worker's correlated reply", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("r1"), keep: true });
+    expect(socket.requests()).toEqual([read("r1")]);
+    const response = { type: "WORKSPACE_RESPONSE", source: "engine", requestId: "r1", op: "file.read", result: { content: "x" } };
+    socket.message(response);
+    await expect(pending).resolves.toEqual({ frame: response });
+  });
+
+  it("a DIRECT_READ_REFUSED answer sends the request back to the relay", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("r1", "git.log"), keep: true });
+    socket.message({ type: "WORKSPACE_ERROR", source: "engine", requestId: "r1", op: "git.log", code: DIRECT_READ_REFUSED_CODE, message: "relay" });
+    await expect(pending).resolves.toEqual({ relay: "refused" });
+    expect(socket.closed).toEqual([]);
+  });
+
+  it("a close with requests in flight sends each back to the relay once and tells the renderer", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const a = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    const b = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("b", "git.status"), keep: true });
+    socket.drop(1006);
+    await expect(Promise.all([a, b])).resolves.toEqual([{ relay: "closed" }, { relay: "closed" }]);
+    expect(f.closed).toEqual([W]);
+    // A late reply for a resent request is never delivered.
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: "a", result: {} });
+    await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("c"), keep: true })).resolves.toEqual({ relay: "not_open" });
+  });
+
+  it("an unanswered request on a dead socket is resent over the relay after a failed ping", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    socket.answers = false;
+    const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(socket.pings).toBe(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(pending).resolves.toEqual({ relay: "closed" });
+    expect(socket.terminated).toBe(true);
+  });
+
+  it("a slow read on a healthy socket is pinged once per stall interval, not once per round trip", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("slow", "git.diff"), keep: false });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(socket.pings).toBeLessThanOrEqual(4);
+    expect(socket.pings).toBeGreaterThanOrEqual(3);
+    expect(socket.terminated).toBe(false);
+  });
+
+  it("a read its caller gave up on is dropped, and costs one ping, not a stall loop", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const pending = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("gone"), keep: false });
+    f.reads.cancel({ workspaceId: W, id: "gone" });
+    await expect(pending).resolves.toEqual({ relay: "closed" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(socket.pings).toBe(1);
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: "gone", result: {} });
+    expect(f.logs.filter(line => line.startsWith("direct=1"))).toEqual([]);
+  });
+
+  it("a dead socket whose reads all timed out is still ended, and the next dial opens a new one", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    socket.answers = false;
+    for (const id of ["a", "b", "c"]) void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read(id), keep: true });
+    await vi.advanceTimersByTimeAsync(4_999);
+    for (const id of ["a", "b", "c"]) f.reads.cancel({ workspaceId: W, id });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.terminated).toBe(true);
+    expect(f.closed).toEqual([W]);
+    // Never handed back as open: the dead socket's close holds the workspace like any failed close, then a new one dials.
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await opened(f);
+    expect(f.sockets).toHaveLength(2);
+  });
+
+  it("a read cancelled on a live socket only costs a ping", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    f.reads.cancel({ workspaceId: W, id: "a" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(socket.pings).toBe(1);
+    expect(socket.terminated).toBe(false);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+    expect(f.sockets).toHaveLength(1);
+  });
+
+  it("only file and Git reads the worker would answer are sent", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    for (const frame of [read("a", "messages.window"), read("b", "chats.list"), read("c", "turns.get"), read("d", "git.commit"),
+      { ...read("e", "git.status"), params: { includeFirstPush: true } }, { ...read("f", "git.repoBranchCatalog"), params: { fetch: true } }])
+      await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame, keep: true })).resolves.toEqual({ relay: "invalid" });
+    expect(socket.sent).toEqual([]);
+  });
+
+  it("a socket to another worker run than the relay's is not used", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    await expect(f.reads.request({ workspaceId: W, instanceId: "instance-0", frame: read("a"), keep: true })).resolves.toEqual({ relay: "instance" });
+    expect(socket.sent).toEqual([]);
+  });
+});
+
+describe("renewal", () => {
+  it("never renews without a request since the last grant, and the idle socket closes as normal", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs);
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    expect(socket.renewals()).toEqual([]);
+    socket.drop(4001);
+    expect(f.closed).toEqual([W]);
+    // 4001 is not a failure: the next read dials again at once.
+    await opened(f);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+  });
+
+  it("renews at most once per renewEveryMs, and only for a kept request", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: false });
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewEveryMs);
+    expect(socket.renewals()).toEqual([]);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("b"), keep: true });
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("c"), keep: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.renewals()).toEqual([{ t: "renew", grant: `${GRANT}1` }]);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("d"), keep: true });
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewEveryMs - 1);
+    expect(socket.renewals()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.renewals()).toEqual([{ t: "renew", grant: `${GRANT}1` }, { t: "renew", grant: `${GRANT}2` }]);
+  });
+
+  it("a refused renewal holds the workspace's next dial like a refused grant", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    f.grant.mockRejectedValueOnce(refusal(409, "worker_update_required"));
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewEveryMs);
+    void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    socket.drop(4001);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    expect(f.grant).toHaveBeenCalledTimes(2);
+  });
+
+  it("a refused renewal retries on its own schedule, never once per read, and a passing renewal clears the hold", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    f.grant.mockRejectedValueOnce(refusal(429, "rate_limited"));
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewEveryMs);
+    for (let i = 0; i < 100; i++) void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read(`r${i}`), keep: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+    expect(socket.renewals()).toEqual([{ t: "renew", grant: `${GRANT}1` }]);
+    socket.drop(4001);
+    await opened(f);
+    expect(f.grant).toHaveBeenCalledTimes(4);
+  });
+
+  it("a renewal refused on every retry gives up once and holds the next dial once", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    f.grant.mockRejectedValue(refusal(503));
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewEveryMs);
+    for (let second = 0; second < 25; second++) {
+      void f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read(`r${second}`), keep: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(f.grant).toHaveBeenCalledTimes(4);
+    expect(f.logs.filter(line => line.startsWith("hold "))).toHaveLength(1);
+    socket.drop(4001);
+    f.grant.mockReset(); f.grant.mockResolvedValue(reply(9));
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(f.reads.dial({ workspaceId: W, revision: "1" })).resolves.toEqual({ open: true, instanceId: INSTANCE });
+  });
+
+  it("a request close to an unrenewed deadline goes over the relay", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs - 5_000);
+    await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true })).resolves.toEqual({ relay: "expiring" });
+    expect(socket.requests()).toEqual([]);
+  });
+});
+
+describe("deadline", () => {
+  it("main ends a socket past its deadline whose close never arrived, and the next dial opens a new one", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs + 5_000);
+    expect(socket.terminated).toBe(true);
+    expect(f.closed).toEqual([W]);
+    await opened(f);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+  });
+
+  it("an expiring socket is retired at once: a dial opens a new one while its own requests finish", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const early = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("early"), keep: false });
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs - 5_000);
+    await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("late"), keep: true })).resolves.toEqual({ relay: "expiring" });
+    const next = await f.reads.dial({ workspaceId: W, revision: "1" });
+    expect(next).toEqual({ open: true, instanceId: INSTANCE });
+    expect(f.sockets).toHaveLength(2);
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: "early", result: {} });
+    await expect(early).resolves.toMatchObject({ frame: { requestId: "early" } });
+    // The retired socket's own close never reports the new one closed.
+    socket.drop(4001);
+    expect(f.closed).toEqual([]);
+  });
+});
+
+describe("census", () => {
+  it("logs one line a minute while anything happened, with codes and counts only", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const a = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    socket.message({ type: "WORKSPACE_RESPONSE", requestId: "a", result: {} });
+    await a;
+    const b = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("b"), keep: true });
+    socket.message({ type: "WORKSPACE_ERROR", requestId: "b", code: DIRECT_READ_REFUSED_CODE, message: "relay" });
+    await b;
+    f.reads.relayed(3);
+    socket.drop(4001);
+    f.grant.mockRejectedValueOnce(refusal(409, "direct_reads_unavailable"));
+    await f.reads.dial({ workspaceId: W2, revision: "1" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const lines = f.logs.filter(line => line.startsWith("direct="));
+    expect(lines).toEqual(["direct=1 relay=3 refused=1 grants=1 grant_refused=direct_reads_unavailable:1 closes=4001:1"]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.logs.filter(line => line.startsWith("direct="))).toHaveLength(1);
+    expect(f.logs.join("\n")).not.toMatch(new RegExp(`${PORT_AUTH}|${GRANT}|${W}|${W2}|a\\.ts`));
+  });
+});
+
+describe("reset", () => {
+  it("also ends a retired socket still finishing its own reads", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const early = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("early"), keep: false });
+    await vi.advanceTimersByTimeAsync(READ_LIMITS.renewMs - 5_000);
+    await expect(f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("late"), keep: true })).resolves.toEqual({ relay: "expiring" });
+    f.reads.reset();
+    expect(socket.closed).toEqual([1000]);
+    await expect(early).resolves.toEqual({ relay: "closed" });
+  });
+
+  it("closes every socket, resends its requests and forgets every hold", async () => {
+    const f = fixture();
+    const socket = await opened(f);
+    const a = f.reads.request({ workspaceId: W, instanceId: INSTANCE, frame: read("a"), keep: true });
+    f.grant.mockRejectedValueOnce(refusal(429, "rate_limited"));
+    await f.reads.dial({ workspaceId: W2, revision: "1" });
+    f.reads.reset();
+    await expect(a).resolves.toEqual({ relay: "closed" });
+    expect(socket.closed).toEqual([1000]);
+    await opened(f, W2);
+  });
+});

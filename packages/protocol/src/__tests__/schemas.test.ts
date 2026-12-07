@@ -862,6 +862,15 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
       expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/restore/);
   });
 
+  it("accepts a resume point on PTY_CREATE only as a stream and a whole offset together", () => {
+    const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
+    expect(parseBridgeMessage({ ...b, outputStream: "stream", outputOffset: 0 })).toMatchObject({ outputStream: "stream", outputOffset: 0 });
+    for (const fields of [{ outputStream: "stream" }, { outputOffset: 4 }, { outputStream: "", outputOffset: 4 },
+      { outputStream: "x".repeat(65), outputOffset: 4 }, { outputStream: 5, outputOffset: 4 }, { outputStream: "stream", outputOffset: -1 },
+      { outputStream: "stream", outputOffset: 1.5 }, { outputStream: "stream", outputOffset: 2 ** 53 }])
+      expect(() => parseBridgeMessage({ ...b, ...fields })).toThrow(/output/);
+  });
+
   it("safeParseBridgeMessage returns null on a malformed write payload", () => {
     const b = { ...base, source: "browser" as const };
     expect(

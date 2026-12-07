@@ -53,6 +53,9 @@ const ALLOWLIST = new Set([
   // it extends. The highlighter, its worker and xterm need concrete colours,
   // not custom properties.
   "apps/desktop/src/renderer/shared/theme/default-code-theme.ts",
+  // Appearance's accent choices: theme INPUT the generator turns into tokens
+  // (ThemeV1.accent is a #rrggbb by schema), not colours the UI paints.
+  "apps/desktop/src/renderer/shared/theme/theme-presets.ts",
   // Portable design-document boundary. This module emits an authored
   // `Zeros Design/tokens.css` seed whose palette cannot consume app-chrome
   // custom properties (the resulting files also render outside Zeros).
@@ -644,6 +647,72 @@ function scanFile(absPath) {
   });
 }
 
+// --- Token value reads in JS must follow the app theme revision ---
+//
+// A generated colour theme (renderer/shared/theme/theme-generator.ts) changes
+// token values without changing data-theme, so a file that copies token
+// values out of CSS (xterm, canvas, exported images) must call
+// useAppThemeRevision()/getAppThemeRevision() and re-read on it, or it keeps
+// painting the old colour. Files that refresh another way say why here. A
+// file-level check: it cannot see a read routed through a variable name.
+const TOKEN_READ_EXEMPT = new Map([
+  ["apps/desktop/src/renderer/shared/theme/derive.ts", "runs inside every theme paint"],
+  ["apps/desktop/src/renderer/shared/theme/resolve-tokens.ts", "the shared reader; its callers are checked"],
+  [
+    "apps/desktop/src/renderer/features/design-workspace/design-canvas-background.ts",
+    "its only caller, design-workspace.tsx, keys the read on the app theme revision",
+  ],
+  ["apps/desktop/src/renderer/harnesses/harness-file-media.tsx", "dev harness page, never themed by a generated theme"],
+]);
+async function checkTokenValueReads() {
+  const { readTokenSources } = await import("./design-system/build-tokens.mjs");
+  let colours;
+  try {
+    colours = new Set(
+      [...readTokenSources(ROOT).base.values()]
+        .filter((entry) => entry.token.$type === "color")
+        .map((entry) => entry.cssName),
+    );
+  } catch {
+    return; // invalid token sources already fail check:tokens below
+  }
+  // Ways code copies a token value out of CSS: the shared reader, the root's
+  // computed style, or a literal colour-token name. An element's own inline
+  // style (`.style.getPropertyValue`) is not a token read.
+  const READERS = [
+    { re: /\bresolveTokenValue\(/g, what: () => "resolveTokenValue()" },
+    { re: /getComputedStyle\(\s*(?:window\.)?document\.documentElement\s*\)/g, what: () => "the root's computed style" },
+    {
+      re: /(?<!\.style)\.getPropertyValue\(\s*["'`](--[a-z0-9-]+)["'`]/g,
+      what: (match) => (colours.has(match[1]) ? `colour token ${match[1]}` : null),
+    },
+  ];
+  const KEYED_RE = /\b(?:useAppThemeRevision|getAppThemeRevision)\(\)/;
+  for (const abs of files) {
+    const rel = toRel(abs);
+    if (!/\.tsx?$/.test(rel) || /(^|\/)__tests__\//.test(rel) || TOKEN_READ_EXEMPT.has(rel)) continue;
+    const src = readFileSync(abs, "utf8");
+    if (KEYED_RE.test(src.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, ""))) continue;
+    src.split(/\r?\n/).forEach((line, index) => {
+      if (/^\s*(?:\/\/|\*|\/\*)/.test(line)) return;
+      for (const { re, what } of READERS) {
+        for (const match of line.matchAll(re)) {
+          const subject = what(match);
+          if (!subject) continue;
+          push(
+            rel,
+            index + 1,
+            `Reads ${subject} as a value without keying on the app theme revision — a generated theme changes token values without changing data-theme. Re-read on useAppThemeRevision() (shared/theme/use-theme-variant.ts), or use var(--…) in CSS.`,
+          );
+        }
+      }
+    });
+  }
+  for (const rel of TOKEN_READ_EXEMPT.keys()) {
+    if (!existsSync(join(ROOT, rel))) push(rel, 0, "Stale TOKEN_READ_EXEMPT entry in scripts/check-ui-consistency.mjs");
+  }
+}
+
 // --- Tokens-file hygiene: hex comments must match the actual HSL values ---
 //
 // The light theme was specified with exact user-provided hexes, so a comment
@@ -953,6 +1022,7 @@ const files = [SRC, GLOBAL_STYLES].flatMap((root) =>
 );
 for (const f of files) scanFile(f);
 checkTokenCommentDrift();
+await checkTokenValueReads();
 checkTailwindSourceCoverage();
 checkAllowlistFresh();
 {

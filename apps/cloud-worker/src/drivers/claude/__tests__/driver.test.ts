@@ -269,6 +269,21 @@ it("reports background failure and recovery after a completed prompt, and marks 
 });
 
 
+it.each([
+  { name: "an unchecked Auto mode action", denials: [{ tool_name: "Bash", tool_use_id: "unchecked", tool_input: { command: "rm -rf build" }, auto_mode_unchecked: "no_verdict" }], closed: false },
+  { name: "a checked denial", denials: [{ tool_name: "Bash", tool_use_id: "checked", tool_input: { command: "rm -rf build" } }], closed: true },
+])("treats the process exit after a reply with $name accordingly", async ({ denials, closed }) => {
+  const { driver, queries } = setup(), events: SessionNotification[] = []; driver.onEvent(event => events.push(event)); await driver.open(input);
+  const prompt = driver.prompt(text("clean the build")).catch((error: unknown) => error), query = queries[0], sent = await query.read();
+  query.push(result(sent.uuid, { is_error: true, result: "Build cleaned up.", permission_denials: denials }));
+  const settled = await prompt;
+  if (closed) expect(settled).toBeInstanceOf(Error);
+  else expect(settled).toMatchObject({ stopReason: "end_turn" });
+  query.fail(new Error("Claude Code returned an error result: Build cleaned up.")); await tick();
+  expect(events.some(event => event.update.sessionUpdate === "error_notice" && event.update.code === "claude-background-transport-closed")).toBe(closed);
+  expect(events.filter(event => event.update.sessionUpdate === "error_notice" && event.update.code === "claude-auto-unchecked")).toHaveLength(closed ? 0 : 1);
+});
+
 it("waits for a cloud answer and returns native question labels through the dialog", async () => {
   const { driver, queries } = setup();
   let answer!: (response: QuestionResponse) => void;
@@ -376,7 +391,7 @@ it("does not publish an older live mode reply over the user's later selection", 
   driver.onEvent(event => events.push(event)); await driver.open(input);
   const turn = driver.prompt(text("continue")), query = queries[0], sent = await query.read();
   let release!: () => void;
-  query.setPermissionMode = mode => mode === "plan" ? new Promise<void>(resolve => { release = resolve; }) : Promise.resolve();
+  query.setPermissionMode = mode => mode === "plan" ? new Promise(resolve => { release = () => resolve(undefined); }) : Promise.resolve(undefined);
   const older = driver.setMode("plan"); await tick();
   await driver.setMode("bypass"); release(); await older;
   const modes = events.flatMap(event => event.update.sessionUpdate === "current_mode_update" ? [event.update.currentModeId] : []);

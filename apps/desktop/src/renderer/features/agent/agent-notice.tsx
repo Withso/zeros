@@ -14,6 +14,19 @@ import { PROMPT_SURFACE_RADIUS } from "./composer-shell";
 export const AGENT_NOTICE_ACTION =
   "text-accent-on-bg hover:bg-transparent hover:text-(--agent-notice-action-hover) -mx-1.5 -mb-1";
 
+/** The same text action on the neutral notice: accent words on a plain
+ *  surface use the -text role, not the tint's -on-bg. */
+export const AGENT_NOTICE_NEUTRAL_ACTION =
+  "text-accent-text hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1";
+
+export type AgentNoticeTone = "accent" | "neutral";
+
+export function agentNoticeAction(tone: AgentNoticeTone = "accent"): string {
+  return tone === "neutral" ? AGENT_NOTICE_NEUTRAL_ACTION : AGENT_NOTICE_ACTION;
+}
+
+const NOTICE_TONE: Record<AgentNoticeTone, string> = { accent: "bg-accent-bg", neutral: "bg-bg2" };
+
 /** Provider prose is plain text; only explicit web URLs become links. */
 export function AgentNoticeText({ message }: { message: string }) {
   const parts = modelRejectionDisplayText(sanitizeProviderDisplayText(message)).split(
@@ -50,15 +63,18 @@ export function AgentNotice({
   heading,
   children,
   className,
+  tone = "accent",
   ...props
-}: ComponentPropsWithoutRef<"div"> & { message: string; heading?: string }) {
+}: ComponentPropsWithoutRef<"div"> & { message: string; heading?: string; tone?: AgentNoticeTone }) {
   return (
     <div
       role="status"
       data-agent-notice
+      data-tone={tone === "neutral" ? tone : undefined}
       {...props}
       className={cn(
-        "bg-accent-bg text-fg1 min-w-0 px-3 py-2 text-reading",
+        NOTICE_TONE[tone],
+        "text-fg1 min-w-0 px-3 py-2 text-reading",
         PROMPT_SURFACE_RADIUS,
         className,
       )}

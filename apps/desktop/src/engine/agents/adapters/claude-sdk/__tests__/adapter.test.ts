@@ -27,6 +27,7 @@ import type { AvailableCommand, RequestPermissionRequest } from "@zeros/protocol
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import type { HookCallback, Options } from "@anthropic-ai/claude-agent-sdk";
 import { PERMISSION_RESPONSE_TIMEOUT_MS } from "../../shared/constants";
+import { claudeFlagSettingsProblems, claudeSdkOptionProblems } from "../../../../../../../../scripts/__tests__/claude-sdk-option-shapes";
 
 const TMP_DATA = path.join(os.tmpdir(), `zeros-sdk-test-${process.pid}`);
 let prevDataDir: string | undefined;
@@ -956,6 +957,15 @@ type ContextUsage = {
 };
 type ContextUsageOptions = { detail?: "summary" | "full" };
 
+/** Modes named by the "Switched to" rows Claude's own mode changes record. */
+function appliedModeRows(emitted: SessionNotification[]): string[] {
+  return emitted.flatMap(({ update }) => {
+    if (update.sessionUpdate !== "tool_call" || update.kind !== "harness_switch") return [];
+    expect(update).toMatchObject({ status: "completed", title: expect.stringMatching(/^Switched to /) });
+    return [(update.rawInput as { toModeId: string }).toModeId];
+  });
+}
+
 /** Build a mock `query` that yields a scripted batch of SDKMessages per
  *  call. Captures the options each call received + control invocations.
  *  A batch with NO terminal `result` keeps the query OPEN (like a real
@@ -997,9 +1007,13 @@ function makeScriptedQuery(
     keepAliveAfterResult?: boolean;
     /** A transport may close cleanly without ever publishing a result. */
     closeWithoutResult?: boolean;
+    /** End the stream as the SDK does when the CLI exits nonzero. */
+    failAfterBatch?: Error;
     /** Make setPermissionMode(mode) THROW for matching modes (mirrors the real
      *  CLI rejecting model-gated modes: "auto mode unavailable for this model"). */
     rejectModes?: RegExp;
+    /** The mode 0.3.337+ reports it applied for a requested SDK mode. */
+    appliedModes?: Record<string, string>;
     /** query.getContextUsage() payload for the context gauge. Absent →
      *  the method is NOT installed, mirroring an older CLI. */
     contextUsage?: {
@@ -1084,6 +1098,7 @@ function makeScriptedQuery(
         await Promise.resolve();
         yield m;
       }
+      if (opts?.failAfterBatch) throw opts.failAfterBatch;
       if (stayOpen) await gate; // stay open until cancelled/disposed/restarted
     })();
     const q = gen as unknown as Record<string, unknown>;
@@ -1104,6 +1119,8 @@ function makeScriptedQuery(
         );
       }
       control.modes.push(m);
+      const applied = opts?.appliedModes?.[m];
+      return applied ? { mode: applied } : undefined;
     };
     q.setModel = async (m: string) => {
       control.models.push(m);
@@ -2840,6 +2857,19 @@ describe("ClaudeSdkAdapter", () => {
     expect(typeof cliPath).toBe("string");
     expect(cliPath).not.toBe("");
     await adapter.dispose();
+  });
+
+  it.each([
+    { name: "the pinned runtime", cliBinary: undefined, delivery: "initialize" },
+    { name: "a configured executable of unknown version", cliBinary: process.execPath, delivery: "argv" },
+  ])("delivers MCP servers in the way $name supports", async ({ cliBinary, delivery }) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("sdk-mcp-delivery"), resultOk("sdk-mcp-delivery")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", ...(cliBinary ? { cliBinary } : {}) } as never);
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+      expect(captured[0]?.mcpServersDelivery).toBe(delivery);
+    } finally { await adapter.dispose(); }
   });
 
   it("honours a cliBinary override as pathToClaudeCodeExecutable", async () => {
@@ -4620,6 +4650,28 @@ describe("ClaudeSdkAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it.each([
+    { name: "an unchecked Auto mode action", denial: { auto_mode_unchecked: "no_verdict" }, closed: false },
+    { name: "a checked denial", denial: {}, closed: true },
+  ])("treats the process exit after a reply with $name accordingly", async ({ denial, closed }) => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-unchecked"), {
+      ...resultOk("sdk-unchecked"), is_error: true, result: "Build cleaned up.",
+      permission_denials: [{ tool_name: "Bash", tool_use_id: "rm", tool_input: { command: "rm -rf build" }, ...denial }],
+    }]], { failAfterBatch: new Error("Claude Code returned an error result: Build cleaned up.") });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const settled = await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("clean")] as never }).catch((error: unknown) => error);
+      await flushMicrotasks();
+      if (closed) expect(settled).toBeInstanceOf(Error);
+      else expect(settled).toMatchObject({ stopReason: "end_turn" });
+      const updates = emitted.map((n) => n.update);
+      expect(updates.some((u) => u.sessionUpdate === "error_notice" && u.code === "claude-background-transport-closed")).toBe(closed);
+      expect(updates.filter((u) => u.sessionUpdate === "error_notice" && u.code === "claude-auto-unchecked")).toHaveLength(closed ? 0 : 1);
+    } finally { await adapter.dispose(); }
+  });
+
   it("reports an autonomous error result and clears its recovery card only after a later successful result", async () => {
     const emitted: SessionNotification[] = [];
     const live = makePushableQuery();
@@ -5189,6 +5241,25 @@ describe("ClaudeSdkAdapter", () => {
     } finally {reject(new Error("ended"));await adapter.cancel({sessionId:session.sessionId});await turn;await adapter.dispose();}
   });
 
+  it.each([
+    { name: "a managed setting changed it", requested: "auto", applied: { auto: "default" }, shown: "default", rows: ["default"] },
+    { name: "it matches the request", requested: "plan", applied: { plan: "plan" }, shown: "plan", rows: [] },
+    { name: "an older CLI sends none", requested: "auto", applied: {}, shown: "auto", rows: [] },
+  ])("shows the mode Claude says it applied when $name", async ({ requested, applied, shown, rows }) => {
+    const emitted: SessionNotification[] = [];
+    const { queryFn } = makeScriptedQuery([[initMsg("sdk-applied-mode")]], { appliedModes: applied as Record<string, string> });
+    const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+      await tick();
+      await adapter.setMode({ sessionId: session.sessionId, modeId: requested });
+      const update = emitted.filter((n) => n.update.sessionUpdate === "current_mode_update").pop();
+      expect((update?.update as { currentModeId?: string }).currentModeId).toBe(shown);
+      expect(appliedModeRows(emitted)).toEqual(rows);
+    } finally { await adapter.dispose(); }
+  });
+
   it("setMode('auto') rejected by a live query (model-gated) degrades to acceptEdits", async () => {
     const emitted: SessionNotification[] = [];
     // No result → the query stays alive to receive the mid-session setMode.
@@ -5214,6 +5285,7 @@ describe("ClaudeSdkAdapter", () => {
     expect((upd?.update as { currentModeId?: string }).currentModeId).toBe(
       "accept-edits",
     );
+    expect(appliedModeRows(emitted)).toEqual(["accept-edits"]);
     await adapter.dispose();
   });
 
@@ -5242,6 +5314,7 @@ describe("ClaudeSdkAdapter", () => {
     expect((upd?.update as { currentModeId?: string }).currentModeId).toBe(
       "accept-edits",
     );
+    expect(appliedModeRows(emitted)).toEqual(["accept-edits"]);
     await adapter.dispose();
   });
 
@@ -5265,6 +5338,7 @@ describe("ClaudeSdkAdapter", () => {
       (n) => n.update.sessionUpdate === "current_mode_update",
     ).length;
     expect(after).toBe(before); // advertised === requested → reconcile no-ops
+    expect(appliedModeRows(emitted)).toEqual([]);
     await adapter.dispose();
   });
 
@@ -5288,6 +5362,7 @@ describe("ClaudeSdkAdapter", () => {
       expect(emitted.filter((n) => n.update.sessionUpdate === "current_mode_update").at(-1)?.update)
         .toMatchObject({ currentModeId: "default" });
       expect(live.control.modes).not.toContain("acceptEdits");
+      expect(appliedModeRows(emitted)).toEqual([]);
     } finally { await adapter.cancel({ sessionId: session.sessionId }); await turn; await adapter.dispose(); }
   });
 
@@ -6995,6 +7070,30 @@ describe("ClaudeSdkAdapter.steer", () => {
     await adapter.dispose();
   });
 
+  it("sends Zeros' steering brief as a synthetic message ahead of the person's own words", async () => {
+    const live = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: live.queryFn });
+    expect(adapter.acceptsGatewayPrefixLength).toBe(true);
+    const { session } = await adapter.newSession({ cwd: "/tmp" });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("A")] as never });
+    await flushMicrotasks();
+    const steer = adapter.steer({
+      sessionId: session.sessionId,
+      prompt: [textBlock("<system_instruction>brief</system_instruction>"), textBlock("yes, drop them")] as never,
+      gatewayPrefixLength: 1,
+    });
+    await flushMicrotasks();
+    const [brief, typed] = live.inputsSeen.slice(1) as Array<Record<string, unknown>>;
+    expect(brief).toMatchObject({ isSynthetic: true, message: { content: "<system_instruction>brief</system_instruction>" } });
+    expect(typed).toMatchObject({ message: { content: "yes, drop them" } });
+    expect(typed).not.toHaveProperty("isSynthetic");
+    live.push({ type: "command_lifecycle", command_uuid: typed!.uuid, state: "started" });
+    await expect(steer).resolves.toBe("delivered");
+    await adapter.cancel({ sessionId: session.sessionId });
+    await turn;
+    await adapter.dispose();
+  });
+
   it("cancels queued native steering and returns its ownership using the interrupt receipt", async () => {
     const interrupt = vi.fn(async () => ({ still_queued: [], cancelled: [live.inputsSeen[1]!.uuid] }));
     const live = makePushableQuery({ interrupt });
@@ -7916,3 +8015,25 @@ describe("Claude lifecycle wake-up notices", () => {
     } finally { await adapter.dispose(); }
   });
 });
+
+describe("Claude SDK 0.3.325+ option shapes", () => {
+  it.each([
+    { name: "a Code chat", open: {}, mode: undefined },
+    { name: "a Design chat", open: { designSkill: true, systemInstruction: "Design rules" }, mode: undefined },
+    { name: "a Bypass chat with native questions", open: {}, mode: "bypass" },
+    { name: "a contained Code chat with added directories", open: { cwd: "/tmp/zeros-contained", territory: codeTerritory(), env: { ZEROS_ADDITIONAL_DIRS: '["/tmp/linked"]' } }, mode: "plan" },
+  ])("builds options and live settings the SDK accepts for $name", async ({ open, mode }) => {
+    const { queryFn, captured, control } = makeScriptedQuery([[initMsg("sdk-shapes")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp", ...open } as never);
+    if (mode) await adapter.setMode({ sessionId: session.sessionId, modeId: mode });
+    void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+    await tick();
+    expect(claudeSdkOptionProblems(captured[0] as Options)).toEqual([]);
+    await adapter.updateConfig({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "high", ZEROS_FAST_MODE: "1", ZEROS_ADDITIONAL_DIRS: '["/work/api"]' } });
+    expect(control.flagSettings.length).toBeGreaterThan(0);
+    for (const settings of control.flagSettings) expect(claudeFlagSettingsProblems(settings)).toEqual([]);
+    await adapter.dispose();
+  });
+});
+

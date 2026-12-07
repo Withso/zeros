@@ -110,3 +110,33 @@ export async function ownedEngineResponsive(
     child.removeListener("error", exited);
   }
 }
+
+const SPAWN_CONFIRM_RESPONSES = 3;
+const SPAWN_CONFIRM_INTERVAL_MS = 100;
+/** A slow but live engine gets at least this many probes and this long before
+ * it is replaced; probes that each wait out their timeout stop at the count. */
+const SPAWN_CONFIRM_MIN_ATTEMPTS = 5;
+const SPAWN_CONFIRM_BUDGET_MS = 2_000;
+
+/** A port file proves only the child's own bind. Require consecutive answers
+ * from the host before publishing it, without holding a healthy launch for
+ * longer than those answers take. */
+export async function confirmSpawnResponses(options: {
+  probe: () => Promise<boolean>;
+  current: () => boolean;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<"confirmed" | "unreachable" | "superseded"> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = options.now ?? (() => performance.now());
+  const started = now();
+  let consecutive = 0;
+  for (let attempt = 1; ; attempt++) {
+    if (!options.current()) return "superseded";
+    consecutive = (await options.probe()) ? consecutive + 1 : 0;
+    if (consecutive >= SPAWN_CONFIRM_RESPONSES) return "confirmed";
+    if (attempt >= SPAWN_CONFIRM_MIN_ATTEMPTS && now() - started >= SPAWN_CONFIRM_BUDGET_MS) break;
+    await sleep(SPAWN_CONFIRM_INTERVAL_MS);
+  }
+  return options.current() ? "unreachable" : "superseded";
+}

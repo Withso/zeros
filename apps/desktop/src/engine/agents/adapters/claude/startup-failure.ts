@@ -24,6 +24,18 @@ const STARTUP_RECOVERY = {
   worktree_unverified: { category: "protocol-error", advice: "Restore and verify the original worktree before resuming this chat." },
   cli_version_too_old: { category: "protocol-error", advice: "Update the configured Claude runtime or Zeros to a supported version, then retry." },
   bypass_root: { category: "protocol-error", advice: "Run Claude as a regular user instead of root when using bypass permissions." },
+  sandbox_required_unavailable: { category: "protocol-error", advice: "Make Claude's sandbox available on this computer, or ask your administrator to change the sandbox requirement, then retry." },
+  initialize_not_first: { category: "protocol-error", advice: "Remove any wrapper script around the configured Claude runtime, then retry." },
+  config_file_invalid: { category: "protocol-error", advice: "Repair or restore the Claude configuration file named above, then retry." },
+  managed_settings_not_delivered: { category: "protocol-error", advice: "Claude couldn't read the managed settings Zeros sent. Update the configured Claude runtime or remove its wrapper script, then retry." },
+  initialize_fields_not_delivered: { category: "protocol-error", advice: "Claude couldn't read the chat settings Zeros sent. Update the configured Claude runtime or remove its wrapper script, then retry." },
+  sideload_flags_disabled: { category: "protocol-error", advice: "Your administrator doesn't allow extra plugins, agents or MCP servers for Claude. Remove them, then retry." },
+  resume_target_not_found: { category: "protocol-error", advice: "Claude couldn't find this conversation to resume. Start a new chat, or restore access to Claude's saved sessions." },
+  consumer_terms_review_in_terminal: { category: "protocol-error", advice: "Run claude in Terminal to review Anthropic's updated Consumer Terms, then retry." },
+  consumer_terms_accept_on_web: { category: "protocol-error", advice: "Accept Anthropic's updated Consumer Terms on claude.ai, then retry." },
+  // The CLI has already removed the ended organization sign-in. Never log out
+  // first: that would also delete the person's own login and MCP sign-ins.
+  org_signin_ended: { category: "auth-required", advice: "Your organization's Claude sign-in has ended. Sign in again, then retry." },
 } satisfies Record<SDKStartupFailureReason, { category: "auth-required" | "protocol-error"; advice: string }>;
 
 export function claudeStartupRecovery(code: string | undefined) {

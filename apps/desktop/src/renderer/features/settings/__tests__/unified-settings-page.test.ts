@@ -224,9 +224,9 @@ describe("unified Settings rail", () => {
     window.__ZEROS_NATIVE__ = { ...native, invoke } as Window["__ZEROS_NATIVE__"];
     try {
       render();
-      expect(container.textContent).toContain("Clears saved terminal history on this Mac.");
+      expect(container.textContent).toContain("Saved output on this Mac.");
       const clearButton = () => [...container.querySelectorAll("button")]
-        .find(button => button.textContent === "Clear terminal history")!;
+        .find(button => button.getAttribute("aria-label") === "Clear terminal history")!;
       const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
       expect(clearButton()).toBeDefined();
       act(() => clearButton().click());
@@ -448,16 +448,17 @@ describe("unified Settings rail", () => {
     expect(rail().join(" ")).not.toContain("Connections");
   });
 
-  it("splits General: personal rows, then This Mac; organization rows on their own page", () => {
+  it("groups General into Chat, Dashboard and System; organization rows on their own page", () => {
     state.organization = ORGANIZATION;
     state.saved.set(`${ORGANIZATION_OWNER}:section`, "user:general");
     render();
     expect(heading()).toBe("General");
     const page = container.textContent!;
-    expect(page).toContain("Follow-up behavior");
-    expect(page).toContain("Show hidden workspaces in dashboard");
-    expect(page).toContain("This Mac");
-    expect(page).toContain("Restart automatically on update");
+    expect([...container.querySelectorAll("h2")].map(h => h.textContent)).toEqual(expect.arrayContaining(["Chat", "Dashboard", "System"]));
+    expect(page).toContain("Follow-up messages");
+    expect(page).toContain("Hidden workspaces");
+    expect(page).not.toContain("This Mac");
+    expect(page).toContain("Restart on update");
     expect(page).toContain("Share anonymous usage data");
     expect(page).not.toMatch(/computer-use-fixture|workspace-api-access-fixture|local-commands-fixture/);
 
@@ -467,7 +468,7 @@ describe("unified Settings rail", () => {
     expect(container.querySelector("header p")?.textContent).toBe("Withso");
     expect(container.textContent).toContain("workspace-api-access-fixture");
     expect(container.textContent).toContain("local-commands-fixture");
-    expect(container.textContent).not.toContain("Follow-up behavior");
+    expect(container.textContent).not.toContain("Follow-up messages");
 
     state.saved.set(`${ORGANIZATION_OWNER}:section`, "user:computer-use");
     render();

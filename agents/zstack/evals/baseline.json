@@ -2126,7 +2126,7 @@
       "id": "hourly-canary-executed-green",
       "kind": "seeded",
       "fixedBy": "pr:493",
-      "checkSha256": "a0c4dc03f9eddf801014910d38912f0cb58de871051b17bfcae74389fc0c26a9",
+      "checkSha256": "2f611416df00f5142894ed6e72e1564fbfd7054117a7bd1607b1a1d17917af4e",
       "mutationSha256": null,
       "status": "unverified",
       "code": "seed_definition_required",

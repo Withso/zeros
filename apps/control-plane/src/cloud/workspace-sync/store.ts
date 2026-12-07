@@ -19,21 +19,31 @@ import { SyncGrantReplySchema, type SyncGrantReply } from "./contract.js";
 
 const notRunning = () => new HttpError(409, "cloud_workspace_not_running", "The cloud workspace is not running");
 const unavailable = () => new HttpError(503, "cloud_sync_unavailable", "Workspace sync is temporarily unavailable");
+/** Activated workspaces and workspaces of several repositories keep their terminals on the relay for now. */
+const terminalsUnavailable = () => new HttpError(409, "direct_terminals_unavailable", "This workspace's terminals use the relay");
+const readsUnavailable = () => new HttpError(409, "direct_reads_unavailable", "This workspace's reads use the relay");
+export type DirectGrantKind = "sync" | "terminal" | "read";
 type Route = { access_epoch: string; login_revision: string; stop_generation: string; worker_boot_id: string | null;
   boat_sandbox_id: string | null; worker_route_url: string | null; worker_port_token: unknown; worker_token_hash: string | null;
-  state: string; archived: boolean; source_pending: boolean; capable: boolean | null; context_capable: boolean; blocked: boolean;
+  state: string; archived: boolean; source_pending: boolean; capable: boolean | null; context_capable: boolean; terminal_capable: boolean | null; blocked: boolean;
   connected: boolean; connected_at: string | null; device_current: boolean; session_current: boolean; execution_mode: string;
   /** Set for a workspace of several repositories. */
   folder: string | null };
 
 export class CloudWorkspaceSync {
   execution?: CloudExecutionContexts;
+  /** CLOUD_V2_DIRECT_TERMINALS_ENABLED: hello records which boots accept terminal grants, and the terminal route mints them. */
+  terminals = false;
+  /** CLOUD_V2_DIRECT_READS_ENABLED: hello records which boots accept read grants, and the read route mints them. */
+  reads = false;
+  /** direct-reads-v1 per-minute census (log only): grants minted, and refused by code. */
+  readCensus = { minted: 0, refused: {} as Record<string, number> };
   constructor(private readonly pool: pg.Pool, private readonly devices: CloudLocalDevices,
     private readonly store: Pick<CloudV2Store, "promptContext">, private readonly keys: CloudAgentCredentialKeys,
     private readonly signer: CloudV2WorkerSigner,
     private readonly continueSource: (workspace: CloudV2Workspace, proof: CloudSourceProof) => Promise<CloudSourceContinuation>) {}
 
-  private read(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, transaction?: Tx): Promise<Route> {
+  private read(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, transaction?: Tx, kind: DirectGrantKind = "sync"): Promise<Route> {
     const read = async (tx: Tx) => {
       await this.devices.verify(tx, user, binding);
       // Recheck session and device in the route's statement snapshot too: the
@@ -42,6 +52,7 @@ export class CloudWorkspaceSync {
         w.worker_boot_id,w.boat_sandbox_id,w.worker_route_url,w.worker_port_token,encode(w.worker_token_hash,'hex') AS worker_token_hash,
         w.state,w.execution_mode,w.archived_at IS NOT NULL AS archived,w.source_pending,w.worker_boot_id=ANY(w.sync_boot_ids) AS capable,
         w.worker_boot_id=ANY(w.sync_context_boot_ids) AND w.worker_boot_id=ANY(w.acting_user_boot_ids) AS context_capable,
+        ${kind === "terminal" ? "w.worker_boot_id=ANY(w.terminal_boot_ids)" : kind === "read" ? "w.worker_boot_id=ANY(w.read_boot_ids)" : "false"} AS terminal_capable,
         EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs h WHERE h.workspace_id=w.id
           AND h.token_hash=w.worker_token_hash AND h.sandbox_id=w.boat_sandbox_id AND h.state IN ('committed','activating','rolling_back')) AS blocked,
         coalesce(c.disconnected_at IS NULL AND c.registration_id=d.registration_id
@@ -60,20 +71,28 @@ export class CloudWorkspaceSync {
       if (!row) throw notFound();
       if (!row.session_current) throw new HttpError(401, "session_revoked", "Authentication is no longer current");
       if (!row.device_current) throw new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");
-      if (!row.connected) throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
+      // A connected-Mac row is written by this same session and device registration (devices.ts connectRow), so for a
+      // terminal it adds no factor beyond the checks above. Sync writes to this Mac and keeps requiring the link.
+      if (!row.connected && kind === "sync") throw new HttpError(403, "mac_not_connected", "Connect this Mac to the workspace before syncing");
+      if (kind !== "sync" && (row.folder || row.execution_mode === "active")) throw kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
       // Sync covers one checkout; a workspace of several repositories would sync only its first.
       if (row.folder) throw new HttpError(409, "sync_unsupported", "Syncing to this Mac isn't available yet for a workspace of several repositories.");
       if (row.state !== "running" || row.archived || row.source_pending || row.blocked || !row.worker_boot_id || !row.worker_token_hash || !row.boat_sandbox_id)
         throw notRunning();
-      if (!row.capable || row.execution_mode === "active" && !row.context_capable) throw new HttpError(409, "worker_update_required", "Update the workspace runtime before syncing");
+      if (kind !== "sync" ? !row.terminal_capable : !row.capable || row.execution_mode === "active" && !row.context_capable)
+        throw new HttpError(409, "worker_update_required", kind === "sync" ? "Update the workspace runtime before syncing" : "Update the workspace runtime first");
       if (!row.worker_route_url || !row.worker_port_token) throw notRunning();
       return row;
     };
     return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
 
-  async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding): Promise<SyncGrantReply> {
+  /** A sync grant; or a terminal (direct-terminals-v1) or read (direct-reads-v1) grant, creator-only workspaces only:
+   * the creator's live access and membership, the current session and device registration, and a running boot that
+   * advertises the feature. */
+  async grant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: DirectGrantKind = "sync"): Promise<SyncGrantReply> {
     workspaceId = workspaceId.toLowerCase();
+    if (kind !== "sync") return this.directGrant(workspaceId, user, binding, kind);
     const before = await this.read(workspaceId, user, binding);
     if (before.execution_mode === "active") return this.activeGrant(workspaceId, user, binding, before);
     const { workspace, proof } = await this.store.promptContext(workspaceId, user.id);
@@ -120,8 +139,37 @@ export class CloudWorkspaceSync {
     });
   }
 
-  async advertise(token: string, bootId: string, supported: boolean, handoff?: string, contextSupported = false, transaction?: Tx): Promise<boolean> {
-    const bootIdsFor = (column: "sync_boot_ids" | "sync_context_boot_ids", supported: "$5" | "$6") => `ARRAY(
+  /** A terminal or read grant: creator-only workspaces only, minted by one read-only transaction (session, device,
+   * route row) with no write. A terminal socket renews every 60 s; a read socket only while it reads. */
+  private async directGrant(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding, kind: "terminal" | "read"): Promise<SyncGrantReply> {
+    if (!(kind === "terminal" ? this.terminals : this.reads)) throw kind === "terminal" ? terminalsUnavailable() : readsUnavailable();
+    // iat is taken before the read, so the socket deadline never outlasts what the read checked.
+    const iat = Math.floor(Date.now() / 1000), expiresAt = (iat + 60) * 1000;
+    const row = await this.read(workspaceId, user, binding, undefined, kind);
+    if (Date.now() >= expiresAt) throw unavailable();
+    try {
+      return SyncGrantReplySchema.parse({ url: row.worker_route_url, portAuth: openPortToken(row.worker_port_token, workspaceId, this.keys),
+        grant: this.signer.mintSync(workspaceId, row.worker_boot_id!, user.id, binding.deviceId, iat, undefined, kind), expiresAt: new Date(expiresAt).toISOString() });
+    } catch { throw unavailable(); }
+  }
+
+  /** Counts one read grant request: minted (null), or refused with this code (rate limits included). */
+  countReadGrant(refused: string | null): void {
+    if (refused === null) this.readCensus.minted++;
+    else this.readCensus.refused[refused] = (this.readCensus.refused[refused] ?? 0) + 1;
+  }
+
+  /** The read census since the last call, or null when nothing happened. */
+  takeReadCensus(): { minted: number; refused: Record<string, number> } | null {
+    const census = this.readCensus;
+    if (!census.minted && !Object.keys(census.refused).length) return null;
+    this.readCensus = { minted: 0, refused: {} };
+    return census;
+  }
+
+  async advertise(token: string, bootId: string, supported: boolean, handoff?: string, contextSupported = false, transaction?: Tx,
+    terminalSupported = false, readSupported = false): Promise<boolean> {
+    const bootIdsFor = (column: "sync_boot_ids" | "sync_context_boot_ids" | "terminal_boot_ids" | "read_boot_ids", supported: string) => `ARRAY(
       SELECT DISTINCT id FROM unnest(${column} || CASE WHEN ${supported} THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END) AS boots(id)
       WHERE (id=w.worker_boot_id OR id=$2::uuid OR ($3::uuid IS NULL AND id=(
         SELECT CASE WHEN h.state='rolling_back' THEN h.rollback_boot_id ELSE h.next_boot_id END
@@ -129,15 +177,19 @@ export class CloudWorkspaceSync {
           AND h.token_hash=w.worker_token_hash AND h.state IN ('activating','rolling_back')))) AND (id<>$2::uuid OR ${supported})
       ORDER BY id)`;
     const bootIds = bootIdsFor("sync_boot_ids", "$5"), contextBootIds = bootIdsFor("sync_context_boot_ids", "$6");
+    const parameters: unknown[] = [hashCloudV2Token(token), bootId, handoff ?? null, null, supported, supported && contextSupported];
+    // Only with its flag on does hello read or write terminal_boot_ids or read_boot_ids.
+    const optional = ([["terminal_boot_ids", this.terminals, terminalSupported], ["read_boot_ids", this.reads, readSupported]] as const)
+      .filter(([, enabled]) => enabled).map(([column, , advertised]) => { parameters.push(advertised); return { column, ids: bootIdsFor(column, `$${parameters.length}`) }; });
     const authority = `worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS}
       AND (($3::uuid IS NULL AND worker_boot_id=$2) OR ($3::uuid IS NOT NULL AND ${RUNTIME_HANDOFF_SESSION}))`;
-    const parameters = [hashCloudV2Token(token), bootId, handoff ?? null, null, supported, supported && contextSupported];
     const advertise = async (tx: Tx) => {
-      const row = (await tx.query<{ unchanged: boolean }>(`SELECT sync_boot_ids=${bootIds} AND sync_context_boot_ids=${contextBootIds} AS unchanged
-        FROM cloud_v2_workspaces w WHERE ${authority}`, parameters)).rows[0];
+      const row = (await tx.query<{ unchanged: boolean }>(`SELECT sync_boot_ids=${bootIds} AND sync_context_boot_ids=${contextBootIds}
+        ${optional.map(entry => `AND ${entry.column}=${entry.ids}`).join(" ")} AS unchanged FROM cloud_v2_workspaces w WHERE ${authority}`, parameters)).rows[0];
       if (!row) return false;
       if (row.unchanged) return true;
-      return Boolean((await tx.query(`UPDATE cloud_v2_workspaces w SET sync_boot_ids=${bootIds},sync_context_boot_ids=${contextBootIds} WHERE ${authority}`, parameters)).rowCount);
+      return Boolean((await tx.query(`UPDATE cloud_v2_workspaces w SET sync_boot_ids=${bootIds},sync_context_boot_ids=${contextBootIds}
+        ${optional.map(entry => `,${entry.column}=${entry.ids}`).join("")} WHERE ${authority}`, parameters)).rowCount);
     };
     return transaction ? advertise(transaction) : withSystemTx(this.pool, advertise);
   }

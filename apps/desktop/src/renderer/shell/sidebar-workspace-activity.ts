@@ -77,7 +77,7 @@ export function changedSidebarWorkspaceFolders(
         (prior.kind ?? "code") !== (workspace.kind ?? "code"));
     const changed =
       metadataChanged ||
-      (prior.setupState ?? null) !== (workspace.setupState ?? null);
+      setupChanged(prior.setupState ?? null, workspace.setupState ?? null, workspace.placement === "cloud");
     return changed ? [workspace.path] : [];
   });
 }
@@ -109,4 +109,12 @@ export function useSidebarWorkspaceActivity(
     () => sidebarWorkspaceActivity(workspaces, chats, activityByFolder),
     [workspaces, chats, activityByFolder],
   );
+}
+
+// A cloud row's setup state is derived from its VM's lifecycle (waking and stopping read "running", ready and stopped
+// "passed"), so that flip is a wake or a stop, not work. A failure and its recovery still count.
+function setupChanged(prior: string | null, next: string | null, cloud: boolean): boolean {
+  if (prior === next) return false;
+  const lifecycle = (state: string | null) => state === "running" || state === "passed";
+  return !(cloud && lifecycle(prior) && lifecycle(next));
 }

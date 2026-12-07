@@ -294,3 +294,59 @@ the current primitives, token sources, and contrast policy.
 
 Changes to shared paths must preserve all owner and placement combinations.
 Use the zeros-workspaces skill, generated from `agents/skills/zeros-workspaces.md`.
+
+## 9. Pull requests
+
+A squash merge copies a PR's title and description into `main`, which is
+public and permanent. The `pr rules` check (`scripts/ci/pr-rules.mjs`) checks
+the format and the safe-text patterns below on every title, description and
+commit message, and runs again when the title or description is edited.
+
+- Title: `type(scope): summary`. Types: `feat` (new capability), `fix` (bug
+  fix), `perf` (faster or lighter, same behavior), `refactor` (no behavior
+  change), `test`, `docs`, `build`, `ci`, `chore` and `revert`; add `!`
+  before the colon for a breaking change. The scope is optional, at most one
+  of `chat`, `agents`, `git`, `review`, `files`, `terminal`, `browser`,
+  `design`, `sidebar`, `settings`, `ui`, `engine`, `cloud`, `control-plane`,
+  `web`, `ios`, `protocol` or `release`. The summary starts with a lowercase
+  imperative verb and says what changes for people, not which file changed.
+  No full stop, issue numbers or internal codes; at most 72 characters.
+- Description: Markdown headings in this order: Why, What changes,
+  Screenshots (only when required), Tests, Rollout, Local workspace impact,
+  Cloud workspace impact, then an optional Notes for reviewers. Why gives the
+  problem in a short paragraph and links issues (`Closes #123`). What changes
+  lists what a person will notice and marks internal-only changes. Tests
+  lists the commands actually run with their results, and what was not run
+  and why. Keep it readable in about a minute.
+- Screenshots only when a visible change cannot be shown in words: a Before
+  and After table, a short recording only for motion or interaction, light
+  and dark only when colors change. None for refactors, backend, CI or docs.
+  Attach images to the PR on GitHub; never commit them or link them through
+  signed URLs, and show no personal, organization or credential data.
+- Commit messages on a PR branch follow the title format and carry no
+  trailers.
+- Safe public text: titles, descriptions, commit messages, review comments
+  and PR or issue comments, from people, agents or workflows, never contain
+  credentials or signed links; personal or organization data such as email
+  addresses, user IDs, internal hostnames or paths with usernames;
+  unredacted logs or stack traces; exploit steps, payloads, proof-of-concept
+  code or vulnerable snippets; `Co-Authored-By` trailers, attribution footers
+  or agent session links; or names of products and brands that Zeros does
+  not integrate or use.
+- Security fixes use a neutral title and description, without vulnerability,
+  exploit or severity wording. Details, reproduction and severity go in a
+  private GitHub security advisory (`SECURITY.md`); the description says only
+  that details are tracked privately.
+- Reviewers, including agents, report security findings privately to the
+  owner or in a draft advisory, never in a PR comment. Other comments quote
+  only the lines they need. A comment about a credential in a diff gives the
+  line and says to rotate it, without repeating the value. Read a comment
+  back before posting it; GitHub keeps edit history, so rewrite before
+  posting instead of editing after.
+- A leaked secret is an incident: rotate it first, then delete the comment or
+  rewrite the text, ask GitHub support to purge edit history when needed, and
+  tell the owner privately.
+- Merging: anyone with merge access, person or agent, merges a conforming PR
+  with `gh pr merge <n> --squash` under their own login. GitHub settings are
+  the gate: maintainer-only merge access, squash-only merges built from the
+  PR title and description, and the required checks.

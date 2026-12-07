@@ -7,6 +7,9 @@ import WebSocket, { WebSocketServer } from "ws";
 import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CLOUD_V2_WORKER_PORT,
   CloudV2ControlFrameSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import { SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
+import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_TYPES, TERMINAL_LIMITS, TERMINAL_SERVER_FRAME_TYPES,
+  TerminalRenewFrameSchema } from "@zeros/protocol/cloud-v2-terminal";
+import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, READ_OPERATIONS, ReadRenewFrameSchema } from "@zeros/protocol/cloud-v2-reads";
 import { readWorkerPublicKeys, WorkerTokenVerifier } from "./worker-auth";
 
 interface Options {
@@ -40,19 +43,42 @@ export interface SyncContexts {
   /** The handle's current state, checked before every read and reply: past its (possibly shortened) deadline it has ended. */
   live(contextId: string): boolean;
 }
-/** Order 3: one Mac's direct sync socket, carrying plain bridge messages for one passive client. */
-interface SyncConnection { socket: WebSocket; clientId: string; sub: string; dev: string; ctx?: string; alive: boolean; deadline: number; renew?: ReturnType<typeof setTimeout>; queue: Promise<void> }
+/** Order 3: one Mac's direct sync socket, carrying plain bridge messages for one passive client; or (direct-terminals-v1)
+ * its direct terminal socket, carrying only `PTY_*` messages for one client; or (direct-reads-v1) its direct read
+ * socket, carrying only read-list requests and their replies. */
+interface SyncConnection { kind: DirectKind; socket: WebSocket; clientId: string; sub: string; dev: string; ctx?: string; alive: boolean; deadline: number; renew?: ReturnType<typeof setTimeout>; queue: Promise<void>;
+  /** A read socket's requests not yet answered: a deadline close with none is the ordinary end of an idle socket. */
+  inFlight?: number }
+type DirectKind = "sync" | "terminal" | "read";
+type DirectIdentity = { sub: string; dev: string; iat: number; ctx?: string };
 /** Sync backpressure: replies wait while more than this is buffered, for at most SYNC_STALL_MS. */
 const SYNC_LOW_WATER_BYTES = 1024 * 1024, SYNC_STALL_MS = 120_000;
 /** A sync socket lives until the newest accepted grant's SIGNED iat + 10 minutes, less the 30 s skew allowance. */
 const syncDeadline = (iat: number) => (iat + SYNC_LIMITS.renewMs / 1000 - 30) * 1000;
+/** A terminal socket is a write capability: it lives only TERMINAL_LIMITS.renewMs past its newest grant, less the same skew. */
+const terminalDeadline = (iat: number) => (iat + TERMINAL_LIMITS.renewMs / 1000 - 30) * 1000;
 const MAX_SYNC_SOCKETS = 4;
+const TERMINAL_IN: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES), TERMINAL_OUT: ReadonlySet<string> = new Set(TERMINAL_SERVER_FRAME_TYPES);
+/** A read socket sends requests (the worker refuses any outside the read list) and the bridge's own handshake frames ... */
+const READ_IN: ReadonlySet<string> = new Set(["WORKSPACE_REQUEST", "CONNECTED", "HEARTBEAT"]);
+/** ... and hears only replies and readiness: nothing broadcast (agent events, watches, terminal output). */
+const READ_OUT: ReadonlySet<string> = new Set(["WORKSPACE_RESPONSE", "WORKSPACE_ERROR", "ENGINE_READY", "CONNECTION_REJECTED"]);
+const READ_OPS: ReadonlySet<string> = new Set(READ_OPERATIONS);
+type ReadCensus = { opened: number; closed: Record<string, number>; answered: Record<string, number>; refused: Record<string, number> };
+const emptyReadCensus = (): ReadCensus => ({ opened: 0, closed: {}, answered: {}, refused: {} });
+const bump = (counts: Record<string, number>, key: string) => { counts[key] = (counts[key] ?? 0) + 1; };
 
 /** Boat's protected route forwards to this loopback-only listener. Never log
  * request headers: Boat forwards its private _port_auth cookie too. */
 export class InboundBridge {
   private readonly connections = new Set<Connection>();
   private readonly syncByContext = new Map<string, SyncConnection>();
+  private readonly terminalByContext = new Map<string, SyncConnection>();
+  private readonly terminals = new Map<string, SyncConnection>();
+  private readonly reads = new Map<string, SyncConnection>();
+  /** direct-reads-v1, log only: read sockets opened and closed by code, requests answered and refused by operation. */
+  private readCensus = emptyReadCensus();
+  private readReport?: ReturnType<typeof setInterval>;
   private readonly routes = new Map<string, { connection: Connection; clientId: string }>();
   private readonly syncs = new Map<string, SyncConnection>();
   private readonly server = createServer((request, response) => {
@@ -63,6 +89,8 @@ export class InboundBridge {
   private readonly websockets = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
     handleProtocols: (protocols, request) => request.url === SYNC_BRIDGE_PATH
       ? protocols.has(SYNC_BRIDGE_PROTOCOL) ? SYNC_BRIDGE_PROTOCOL : false
+      : request.url === TERMINAL_BRIDGE_PATH ? protocols.has(TERMINAL_BRIDGE_PROTOCOL) ? TERMINAL_BRIDGE_PROTOCOL : false
+      : request.url === READ_BRIDGE_PATH ? protocols.has(READ_BRIDGE_PROTOCOL) ? READ_BRIDGE_PROTOCOL : false
       : protocols.has(CLOUD_V2_WORKER_BRIDGE_PROTOCOL) ? CLOUD_V2_WORKER_BRIDGE_PROTOCOL : false });
   private verifier?: WorkerTokenVerifier;
   private receive?: (frame: CloudV2ControlFrame) => Promise<void>;
@@ -79,7 +107,9 @@ export class InboundBridge {
     this.verifier = new WorkerTokenVerifier({ ...this.options, publicKeys: this.options.publicKeys ?? await readWorkerPublicKeys(this.options.publicKeysFile) });
     this.receive = receive;
     this.server.on("upgrade", (request, socket, head) => {
-      if (request.method === "GET" && request.url === SYNC_BRIDGE_PATH) return this.upgradeSync(request, socket, head);
+      if (request.method === "GET" && request.url === SYNC_BRIDGE_PATH) return this.upgradeDirect("sync", request, socket, head);
+      if (request.method === "GET" && request.url === TERMINAL_BRIDGE_PATH) return this.upgradeDirect("terminal", request, socket, head);
+      if (request.method === "GET" && request.url === READ_BRIDGE_PATH) return this.upgradeDirect("read", request, socket, head);
       const refuse = (status: 400 | 401 | 404 | 429 | 503) => { this.options.onInbound?.(status); this.reject(socket, status); };
       if (request.method !== "GET" || request.url !== CLOUD_V2_WORKER_BRIDGE_PATH) return refuse(404);
       const status = this.authenticate(request);
@@ -95,13 +125,26 @@ export class InboundBridge {
       this.server.listen(this.options.port ?? CLOUD_V2_WORKER_PORT, "127.0.0.1", () => { this.server.off("error", reject); resolve(); });
     });
     this.ping = setInterval(() => {
-      for (const connection of [...this.connections, ...this.syncs.values()]) {
+      for (const connection of [...this.connections, ...this.syncs.values(), ...this.terminals.values(), ...this.reads.values()]) {
         if (!connection.alive) { connection.socket.terminate(); continue; }
         connection.alive = false; connection.socket.ping();
       }
     }, this.options.pingIntervalMs ?? 25_000);
     this.ping.unref();
+    this.readReport = setInterval(() => {
+      const census = this.takeReadCensus();
+      if (census) this.options.log?.(`read census ${JSON.stringify(census)}`);
+    }, 60_000);
+    this.readReport.unref();
     return this.server.address() as AddressInfo;
+  }
+
+  /** The read census since the last call, or null when nothing happened. */
+  takeReadCensus(): ReadCensus | null {
+    const census = this.readCensus;
+    if (!census.opened && ![census.closed, census.answered, census.refused].some(counts => Object.keys(counts).length)) return null;
+    this.readCensus = emptyReadCensus();
+    return census;
   }
 
   async send(frame: CloudV2WorkerFrame): Promise<boolean> {
@@ -112,6 +155,25 @@ export class InboundBridge {
       if (sync) {
         if (this.now() >= sync.deadline || (sync.ctx && !this.options.syncContexts?.live(sync.ctx))) { sync.socket.close(4001); return false; }
         return this.writeSync(sync, frame.frame as object);
+      }
+      const terminal = this.terminals.get(frame.clientId);
+      // A terminal socket hears only terminal output for its own client, and nothing past its deadline or context.
+      if (terminal) {
+        if (this.now() >= terminal.deadline || (terminal.ctx && !this.options.syncContexts?.live(terminal.ctx))) { terminal.socket.close(4001); return false; }
+        const type = (frame.frame as { type?: unknown }).type;
+        return typeof type === "string" && TERMINAL_OUT.has(type) ? this.write(terminal.socket, frame.frame as object) : false;
+      }
+      const read = this.reads.get(frame.clientId);
+      if (read) {
+        if (this.now() >= read.deadline) { read.socket.close(4001); return false; }
+        const out = frame.frame as { type?: unknown; op?: unknown; code?: unknown };
+        if (typeof out.type !== "string" || !READ_OUT.has(out.type)) return false;
+        if (out.type === "WORKSPACE_RESPONSE" || out.type === "WORKSPACE_ERROR") {
+          read.inFlight = Math.max(0, (read.inFlight ?? 0) - 1);
+          const op = typeof out.op === "string" && READ_OPS.has(out.op) ? out.op : "other";
+          bump(out.code === DIRECT_READ_REFUSED_CODE ? this.readCensus.refused : this.readCensus.answered, op);
+        }
+        return this.write(read.socket, out);
       }
       const route = this.routes.get(frame.clientId);
       return route ? this.write(route.connection.socket, { ...frame, clientId: route.clientId }) : false;
@@ -125,6 +187,8 @@ export class InboundBridge {
           // Move every replica onto its offline/wake path before Boat freezes
           // the VM. Another requester must receive its own pending ack first.
           if (sent) for (const peer of this.connections) if (!peer.stops.size) peer.socket.close(1001, "worker_stopping");
+          // The workspace is stopping or archiving: a direct terminal ends with it, not at its grant deadline.
+          if (sent) for (const direct of [...this.terminals.values(), ...this.reads.values()]) direct.socket.close(1001, "worker_stopping");
           return sent;
         }
       }
@@ -173,16 +237,17 @@ export class InboundBridge {
   }
 
   async dispose(): Promise<void> {
-    clearInterval(this.ping);
+    clearInterval(this.ping); clearInterval(this.readReport);
     for (const connection of this.connections) connection.socket.terminate();
-    for (const sync of this.syncs.values()) { clearTimeout(sync.renew); sync.socket.terminate(); }
+    for (const sync of [...this.syncs.values(), ...this.terminals.values(), ...this.reads.values()]) { clearTimeout(sync.renew); sync.socket.terminate(); }
     await new Promise<void>(resolve => this.websockets.close(() => resolve()));
     await new Promise<void>(resolve => this.server.close(() => resolve()));
   }
 
-  /** A Mac's sync grant, and only that, opens this path; a control grant does not. */
-  private upgradeSync(request: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const accepted = this.verifier?.acceptSync(request.headers["x-zeros-worker-auth"]);
+  /** A Mac's sync grant, and only that, opens the sync path; its terminal grant, and only that, opens the terminal path.
+   * A control grant opens neither. */
+  private upgradeDirect(kind: DirectKind, request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const accepted = this.accept(kind, request.headers["x-zeros-worker-auth"]);
     const identity = accepted && accepted.ctx === undefined && this.options.syncContexts?.required() ? null : accepted;
     if (!identity) {
       if (Date.now() - this.failureWindow >= 30_000) { this.failureWindow = Date.now(); this.failures = 0; }
@@ -190,21 +255,35 @@ export class InboundBridge {
       return this.reject(socket, this.failures > (this.options.failedAuthLimit ?? 32) ? 429 : 401);
     }
     const protocols = String(request.headers["sec-websocket-protocol"] ?? "").split(",").map(value => value.trim());
-    if (!protocols.includes(SYNC_BRIDGE_PROTOCOL)) return this.reject(socket, 400);
-    if (this.syncs.size >= MAX_SYNC_SOCKETS) return this.reject(socket, 503);
-    this.websockets.handleUpgrade(request, socket, head, ws => this.attachSync(ws, identity));
+    if (!protocols.includes(kind === "sync" ? SYNC_BRIDGE_PROTOCOL : kind === "terminal" ? TERMINAL_BRIDGE_PROTOCOL : READ_BRIDGE_PROTOCOL)) return this.reject(socket, 400);
+    if (kind === "sync" ? this.syncs.size >= MAX_SYNC_SOCKETS : kind === "terminal" ? this.terminals.size >= TERMINAL_LIMITS.sockets
+      : this.reads.size >= READ_LIMITS.sockets) return this.reject(socket, 503);
+    this.websockets.handleUpgrade(request, socket, head, ws => this.attachSync(ws, identity, kind));
+  }
+
+  private accept(kind: DirectKind, token: unknown): DirectIdentity | null | undefined {
+    return kind === "sync" ? this.verifier?.acceptSync(token) : kind === "terminal" ? this.verifier?.acceptTerminal(token) : this.verifier?.acceptRead(token);
   }
 
   private now(): number { return this.options.now?.() ?? Date.now(); }
 
-  private attachSync(socket: WebSocket, identity: { sub: string; dev: string; iat: number; ctx?: string }): void {
-    const sync: SyncConnection = { socket, clientId: randomUUID(), sub: identity.sub, dev: identity.dev, ...(identity.ctx ? { ctx: identity.ctx } : {}),
-      alive: true, deadline: syncDeadline(identity.iat), queue: Promise.resolve() };
+  /** A read socket lives READ_LIMITS.renewMs past its newest grant's signing, or past its acceptance if this clock is
+   * earlier, so a grant signed ahead of this clock cannot stretch it. */
+  private deadline(kind: DirectKind, iat: number): number {
+    return kind === "sync" ? syncDeadline(iat) : kind === "terminal" ? terminalDeadline(iat) : Math.min(iat * 1000, this.now()) + READ_LIMITS.renewMs;
+  }
+
+  private attachSync(socket: WebSocket, identity: DirectIdentity, kind: DirectKind = "sync"): void {
+    const sockets = kind === "sync" ? this.syncs : kind === "terminal" ? this.terminals : this.reads;
+    // A read grant never carries a handle (acceptRead), so only sync and terminal sockets are kept by context.
+    const byContext = kind === "sync" ? this.syncByContext : this.terminalByContext;
+    const sync: SyncConnection = { kind, socket, clientId: randomUUID(), sub: identity.sub, dev: identity.dev, ...(identity.ctx ? { ctx: identity.ctx } : {}),
+      alive: true, deadline: this.deadline(kind, identity.iat), queue: Promise.resolve() };
     const contexts = identity.ctx ? this.options.syncContexts : undefined;
     // One live socket per handle: a new one replaces its predecessor (which then releases nothing).
     if (sync.ctx) {
-      const previous = this.syncByContext.get(sync.ctx);
-      this.syncByContext.set(sync.ctx, sync);
+      const previous = byContext.get(sync.ctx);
+      byContext.set(sync.ctx, sync);
       previous?.socket.close(1000);
     }
     let stopEnded = () => {};
@@ -214,10 +293,12 @@ export class InboundBridge {
     // Unrenewed past its deadline: closed, so a revoked Mac stops reading without any push.
     const arm = () => { clearTimeout(sync.renew); sync.renew = setTimeout(() => socket.close(4001), Math.max(0, sync.deadline - this.now())); sync.renew.unref?.(); };
     arm();
-    this.syncs.set(sync.clientId, sync);
+    sockets.set(sync.clientId, sync);
     socket.on("error", () => {});
     socket.on("pong", () => { sync.alive = true; });
-    this.options.log?.(`sync socket open client=${sync.clientId.slice(0, 8)}`);
+    // Read sockets open and close with every reading spell: counted in the census, not logged one by one.
+    if (kind === "read") this.readCensus.opened++;
+    else this.options.log?.(`${kind} socket open client=${sync.clientId.slice(0, 8)}`);
     // The Mac's device id: a sync's keep-awake allowance counts per device across sockets.
     const ready = admitted.then(ok => {
       if (!ok) { socket.close(4001); return false; }
@@ -225,7 +306,10 @@ export class InboundBridge {
       // The handle exists once admitted: from now on its end (revoked, refused, expired) closes this socket.
       if (sync.ctx && contexts) stopEnded = contexts.ended(sync.ctx, () => socket.close(4001));
       opened = true;
-      void this.receive!({ t: "open", clientId: sync.clientId, passive: true, device: sync.dev }).catch(() => socket.close(1011));
+      // A terminal client is the grant's person and context (control-plane signed), so its shells are theirs.
+      void this.receive!(kind === "sync" ? { t: "open", clientId: sync.clientId, passive: true, device: sync.dev }
+        : kind === "read" ? { t: "open", clientId: sync.clientId, reader: true }
+        : { t: "open", clientId: sync.clientId, terminal: true, ...(sync.ctx ? { userId: sync.sub, contextId: sync.ctx } : {}) }).catch(() => socket.close(1011));
       return true;
     });
     socket.on("message", (data, binary) => { void ready.then(ok => { if (ok) handle(data, binary); }); });
@@ -236,22 +320,33 @@ export class InboundBridge {
       let value: unknown;
       try { value = JSON.parse(data.toString()); } catch { socket.close(4003); return; }
       if (value && typeof value === "object" && (value as { t?: unknown }).t === "renew") {
-        const renew = SyncRenewFrameSchema.safeParse(value), next = renew.success ? this.verifier?.acceptSync(renew.data.grant) : null;
+        const renew = (kind === "sync" ? SyncRenewFrameSchema : kind === "terminal" ? TerminalRenewFrameSchema : ReadRenewFrameSchema).safeParse(value);
+        const next = renew.success ? this.accept(kind, renew.data.grant) : null;
         if (!next || next.sub !== sync.sub || next.dev !== sync.dev || next.ctx !== sync.ctx) { socket.close(4001); return; }
         // A held grant (older iat) cannot extend the deadline; only a newer signature moves it.
-        sync.deadline = Math.max(sync.deadline, syncDeadline(next.iat));
+        sync.deadline = Math.max(sync.deadline, this.deadline(kind, next.iat));
         arm(); return;
       }
       if (!value || typeof value !== "object" || Array.isArray(value)) { socket.close(4003); return; }
+      if (kind === "terminal" && !TERMINAL_IN.has(String((value as { type?: unknown }).type))) { socket.close(4003); return; }
+      if (kind === "read") {
+        const type = String((value as { type?: unknown }).type);
+        if (!READ_IN.has(type)) { socket.close(4003); return; }
+        if (type === "WORKSPACE_REQUEST") sync.inFlight = (sync.inFlight ?? 0) + 1;
+      }
       void this.receive!({ t: "frame", clientId: sync.clientId, frame: value as Record<string, unknown> } as CloudV2ControlFrame).catch(() => socket.close(1011));
     };
     socket.on("close", code => {
       clearTimeout(sync.renew);
       stopEnded();
-      if (sync.ctx && this.syncByContext.get(sync.ctx) === sync) { this.syncByContext.delete(sync.ctx); contexts?.release(sync.ctx); }
-      this.options.log?.(`sync socket closed client=${sync.clientId.slice(0, 8)} code=${code}`);
-      if (this.syncs.get(sync.clientId) !== sync) return;
-      this.syncs.delete(sync.clientId);
+      if (sync.ctx && byContext.get(sync.ctx) === sync) { byContext.delete(sync.ctx); contexts?.release(sync.ctx); }
+      if (kind === "read") {
+        bump(this.readCensus.closed, String(code));
+        // An idle socket closing at its deadline is the contract working; only one that leaves requests unanswered is worth a line.
+        if (sync.inFlight) this.options.log?.(`read socket closed client=${sync.clientId.slice(0, 8)} code=${code} in_flight=${sync.inFlight}`);
+      } else this.options.log?.(`${kind} socket closed client=${sync.clientId.slice(0, 8)} code=${code}`);
+      if (sockets.get(sync.clientId) !== sync) return;
+      sockets.delete(sync.clientId);
       if (opened) void this.receive!({ t: "close", clientId: sync.clientId }).catch(() => {});
     });
   }

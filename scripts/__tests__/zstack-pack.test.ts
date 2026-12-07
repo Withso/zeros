@@ -97,9 +97,9 @@ describe("zstack principles", () => {
 });
 
 describe("zstack delivery guidance", () => {
-  it("names every PR section the merge wrapper requires", () => {
-    const wrapper = readFileSync(join(root, "scripts/agent-merge.mjs"), "utf8");
-    const list = /const PR_SECTIONS = \[([^\]]+)\]/.exec(wrapper)?.[1] ?? "";
+  it("names every PR section the pr rules check requires", () => {
+    const check = readFileSync(join(root, "scripts/ci/pr-rules.mjs"), "utf8");
+    const list = /export const PR_SECTIONS = \[([^\]]+)\]/.exec(check)?.[1] ?? "";
     const sections = [...list.matchAll(/"([^"]+)"/g)].map(match => match[1]!);
     expect(sections.length).toBeGreaterThanOrEqual(6);
     const flat = (file: string) => readFileSync(join(pack, file), "utf8").replace(/\s+/g, " ");

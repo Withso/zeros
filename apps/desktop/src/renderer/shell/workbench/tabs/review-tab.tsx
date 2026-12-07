@@ -41,7 +41,7 @@ import {
   type ReviewMergeMethod,
   type ReviewProvider,
 } from "../../pr/review-provider";
-import { reviewFilesStillFresh } from "./review-files-freshness";
+import { reviewFilesShowable, reviewFilesStillFresh } from "./review-files-freshness";
 import {
   humanGitError,
   reviewReadFailure,
@@ -306,7 +306,10 @@ export function ReviewView({
 
   // ── published PR diff (Changes) — parent-owned so the sub-nav count and the
   //    section always agree; re-pulled on Git and remote comparison changes.
-  // Seed the local diff from the last confirmed model for this workspace.
+  // Seed the local diff from the last confirmed model for this workspace, unless the
+  // PR's known head says that model belongs to another revision.
+  const showableFiles = (retained: ReviewFilesSnapshot | undefined) =>
+    reviewFilesShowable({ retained, publishedDiff: !!provider.getDiff, prHeadSha: snap.pr?.headSha }) ? retained : undefined;
   const [filesSnapshot, setFilesSnapshot] = useState<{
     key: string;
     files: ChangedFile[];
@@ -314,15 +317,12 @@ export function ReviewView({
     baseSha?: string;
     loading: boolean;
     error: unknown;
-  }>(() => ({
-    key: filesKey,
-    files: reviewFilesCache.get(filesKey)?.files ?? EMPTY_REVIEW_FILES,
-    headSha: reviewFilesCache.get(filesKey)?.headSha,
-    baseSha: reviewFilesCache.get(filesKey)?.baseSha,
-    loading: !reviewFilesCache.has(filesKey),
-    error: null,
-  }));
-  const cachedFiles = reviewFilesCache.get(filesKey);
+  }>(() => {
+    const retained = showableFiles(reviewFilesCache.get(filesKey));
+    return { key: filesKey, files: retained?.files ?? EMPTY_REVIEW_FILES, headSha: retained?.headSha, baseSha: retained?.baseSha,
+      loading: !retained, error: null };
+  });
+  const cachedFiles = showableFiles(reviewFilesCache.get(filesKey));
   const files = useMemo(() => filesSnapshot.key === filesKey ? filesSnapshot.files : (cachedFiles?.files ?? EMPTY_REVIEW_FILES), [filesSnapshot, filesKey, cachedFiles]);
   const filesHeadSha = filesSnapshot.key === filesKey ? filesSnapshot.headSha : cachedFiles?.headSha;
   const filesBaseSha = filesSnapshot.key === filesKey ? filesSnapshot.baseSha : cachedFiles?.baseSha;
@@ -349,12 +349,14 @@ export function ReviewView({
     if (!active) return;
     let cancelled = false;
     const retainedFiles = reviewFilesCache.get(filesKey);
+    const shownFiles = reviewFilesShowable({ retained: retainedFiles, publishedDiff: !!provider.getDiff, prHeadSha: snap.pr?.headSha })
+      ? retainedFiles : undefined;
     setFilesSnapshot({
       key: filesKey,
-      files: retainedFiles?.files ?? EMPTY_REVIEW_FILES,
-      headSha: retainedFiles?.headSha,
-      baseSha: retainedFiles?.baseSha,
-      loading: retainedFiles === undefined,
+      files: shownFiles?.files ?? EMPTY_REVIEW_FILES,
+      headSha: shownFiles?.headSha,
+      baseSha: shownFiles?.baseSha,
+      loading: shownFiles === undefined,
       error: null,
     });
     if (reviewFilesStillFresh({

@@ -72,6 +72,7 @@ export class GitService {
   // Not --short: a branch that shares its name with a tag would read as heads/<name>.
   async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "HEAD"]))?.replace(/^refs\/heads\//, "") ?? "HEAD"; }
   async head(): Promise<string | null> { return this.probe(["rev-parse", "--verify", "HEAD"]); }
+  async upstreamHead(): Promise<string | null> { return this.probe(["rev-parse", "--verify", "--quiet", "@{upstream}"]); }
   private async git(args: string[], options: CommandOptions = {}): Promise<string> { return (await this.run("git", args, options)).stdout; }
   private async probe(args: string[]): Promise<string | null> { try { return (await this.git(args, { readOnly: true })).trim() || null; } catch { return null; } }
   private paths(value: unknown, max = 5000): string[] {

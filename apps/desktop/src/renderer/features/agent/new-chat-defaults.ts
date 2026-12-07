@@ -110,7 +110,7 @@ function getDefaultFastMode(): boolean {
 export function rememberModelConfiguration(
   agentId: string | null | undefined,
   model: string | null | undefined,
-  next: Partial<{ effort: ChatEffort; fast: boolean; speed?: ChatSpeed }>,
+  next: Partial<{ effort: ChatEffort; fast: boolean; speed?: ChatSpeed; context?: string }>,
 ): void {
   const exactModel = model ?? effectiveFavoriteModel(agentId);
   migrateLegacyConfigurationFor(agentId ?? null, exactModel);

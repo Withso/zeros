@@ -6,6 +6,8 @@ import {
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
 import { DeviceSyncConnectionsReplySchema, SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
+import { TerminalGrantReplySchema } from "@zeros/protocol/cloud-v2-terminal";
+import { ReadGrantReplySchema } from "@zeros/protocol/cloud-v2-reads";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 
@@ -146,6 +148,14 @@ export class DeviceControl {
   /** Order 3: a single-use grant for this Mac's direct sync socket (never wakes the VM). */
   syncGrant(device: LocalCommandDevice, workspaceId: string) {
     return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/sync/grant`, { device, body: {}, schema: SyncGrantReplySchema });
+  }
+  /** P3: a single-use grant for this Mac's direct terminal socket (one per workspace, renewed every minute). */
+  terminalGrant(device: LocalCommandDevice, workspaceId: string) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/terminal/grant`, { device, body: {}, schema: TerminalGrantReplySchema });
+  }
+  /** Direct reads: a single-use grant for this Mac's read socket, renewed only while it reads. */
+  readGrant(device: LocalCommandDevice, workspaceId: string) {
+    return this.send("POST", `/v1/cloud-v2/workspaces/${encodeURIComponent(workspaceId)}/read/grant`, { device, body: {}, schema: ReadGrantReplySchema });
   }
   async workspaceGitScope(device: LocalCommandDevice, workspaceId: string, signal?: AbortSignal) {
     mainCloudRequestCensus.detail("local_command_git_scope");

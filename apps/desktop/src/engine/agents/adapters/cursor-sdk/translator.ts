@@ -125,6 +125,12 @@ export interface CursorSdkTranslatorOptions {
   sessionId: string;
   emit: Emit;
   compactionTrigger?: "auto" | "manual";
+  /** The selected model's context window, when Cursor has confirmed one.
+   *  Present only on the root run's translator: each completed model call
+   *  then publishes the context gauge's reading. */
+  contextWindow?: () => number | undefined;
+  /** Coalesce live shell output per tool row (cloud relays every update). */
+  shellOutputIntervalMs?: number;
   onUnknown?: (event: unknown) => void;
   readSubagentTranscript?: (child: ChildTranscriptIdentity, final: boolean) => Promise<TranscriptCapture>;
   /** Legacy checkpoint injection for callers without the asynchronous reader.
@@ -207,6 +213,10 @@ export class CursorSdkTranslator {
   private readonly summaryLanes = { stream: { index: -1, running: false }, delta: { index: -1, running: false } };
   private readonly summaries: Array<{ id: string; status: "in_progress" | "completed" | "failed"; fallback?: boolean }> = [];
   private readonly compactionTrigger: "auto" | "manual";
+  private readonly contextWindow?: () => number | undefined;
+  private readonly shellOutputIntervalMs: number;
+  /** Live stdout/stderr per native shell call, bounded, until it completes. */
+  private readonly shellOutput = new Map<string, { text: string; timer?: ReturnType<typeof setTimeout> }>();
   private errorMessage: string | null = null;
   private lastStopReason: StopReason = "end_turn";
 
@@ -220,6 +230,8 @@ export class CursorSdkTranslator {
     this.loadSubagentTranscriptByPath = opts.loadSubagentTranscriptByPath;
     this.onMcpToolSucceeded = opts.onMcpToolSucceeded;
     this.compactionTrigger = opts.compactionTrigger ?? "auto";
+    this.contextWindow = opts.contextWindow;
+    this.shellOutputIntervalMs = opts.shellOutputIntervalMs ?? 0;
   }
 
   get sawTerminal(): boolean {
@@ -386,7 +398,14 @@ export class CursorSdkTranslator {
         }
         return;
       }
+      case "shell-tool-call-delta":
+        this.onShellOutput(raw);
+        return;
+      case "model-call-completed":
+        this.onModelCallCompleted(raw);
+        return;
       case "turn-ended":
+        this.settleShellOutput();
         this.text.endTurn();
         this.activeText = undefined;
         return;
@@ -401,6 +420,57 @@ export class CursorSdkTranslator {
       // lifecycle remains informational until Zeros has a common consumer.
       default:
         return;
+    }
+  }
+
+  /** SDK 1.4+: every completed model call reports its prompt size. Native
+   *  input already includes cache reads and writes, so it is the current
+   *  context fill. Turn totals stay with turn-ended and the run result. */
+  private onModelCallCompleted(raw: Record<string, unknown>): void {
+    if (!this.contextWindow || !isObj(raw.usage)) return;
+    const used = raw.usage.inputTokens;
+    if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0) return;
+    const size = this.contextWindow();
+    this.emit({ sessionId: this.sessionId, update: {
+      sessionUpdate: "usage_update", size: size !== undefined && size > 0 ? size : 0, used,
+    } });
+  }
+
+  /** SDK 1.5 streams a running shell's stdout and stderr. Arrival order is
+   *  kept, the text is capped like Codex's, and the completed result replaces
+   *  it (onToolCall's update carries the final rawOutput). */
+  private onShellOutput(raw: Record<string, unknown>): void {
+    if (typeof raw.callId !== "string" || typeof raw.content !== "string" || !raw.content) return;
+    const record = this.toolRecords.get(raw.callId);
+    if (!record || record.status !== "in_progress" || !this.toolCallIds.has(raw.callId)) return;
+    const entry = this.shellOutput.get(raw.callId) ?? { text: "" };
+    if (entry.text.length >= MAX_STREAMED_SHELL_OUTPUT_CHARS) return;
+    entry.text = (entry.text + raw.content).slice(0, MAX_STREAMED_SHELL_OUTPUT_CHARS);
+    this.shellOutput.set(raw.callId, entry);
+    if (this.shellOutputIntervalMs <= 0) {
+      this.emitShellOutput(raw.callId);
+      return;
+    }
+    entry.timer ??= setTimeout(() => {
+      entry.timer = undefined;
+      this.emitShellOutput(raw.callId as string);
+    }, this.shellOutputIntervalMs);
+  }
+
+  private emitShellOutput(callId: string): void {
+    const entry = this.shellOutput.get(callId), toolCallId = this.toolCallIds.get(callId);
+    if (!entry || !toolCallId || this.toolRecords.get(callId)?.status !== "in_progress") return;
+    this.emit({ sessionId: this.sessionId, update: {
+      sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", rawOutput: entry.text,
+    } });
+  }
+
+  /** A finished call (or turn) drops its live text and any pending flush. */
+  private settleShellOutput(callId?: string): void {
+    for (const [key, entry] of this.shellOutput) {
+      if (callId !== undefined && key !== callId) continue;
+      if (entry.timer) clearTimeout(entry.timer);
+      this.shellOutput.delete(key);
     }
   }
 
@@ -688,6 +758,7 @@ export class CursorSdkTranslator {
     }
 
     // completed | error
+    this.settleShellOutput(callId);
     const resultStatus = msg.status === "error"
       ? "failed"
       : cursorToolStatus(name, result, msg.status === "completed");
@@ -1143,6 +1214,9 @@ export class CursorSdkTranslator {
 }
 
 // ── shared helpers (ported from cursor/translator.ts) ─────
+
+/** Codex's live tool-output cap; the completed result keeps its own bound. */
+const MAX_STREAMED_SHELL_OUTPUT_CHARS = 20_001;
 
 function isObj(x: unknown): x is Record<string, unknown> {
   return !!x && typeof x === "object" && !Array.isArray(x);

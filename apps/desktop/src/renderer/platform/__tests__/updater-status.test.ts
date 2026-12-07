@@ -10,6 +10,13 @@ describe("parseUpdaterStatus", () => {
     expect(parseUpdaterStatus({ kind: "idle", revision: 9, required: { ...required, latestVersion: "<invalid>" } }))
       .toEqual({ kind: "idle", revision: 9 });
   });
+  it("keeps main's installing marker on a ready snapshot, and only that exact value", () => {
+    expect(parseUpdaterStatus({ kind: "ready", version: "1.2.3", installing: true, revision: 8 }))
+      .toEqual({ kind: "ready", version: "1.2.3", installing: true, revision: 8 });
+    expect(parseUpdaterStatus({ kind: "ready", version: "1.2.3", installing: "yes", revision: 8 }))
+      .toEqual({ kind: "ready", version: "1.2.3", revision: 8 });
+  });
+
   it("accepts a staged-ready snapshot with its monotonic revision", () => {
     expect(
       parseUpdaterStatus({ kind: "ready", version: "1.2.3", revision: 7 }),

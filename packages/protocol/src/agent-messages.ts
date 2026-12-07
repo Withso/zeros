@@ -393,6 +393,7 @@ export interface AgentErrorNoticeMessage {
   display?: "quiet";
   rawMessage?: string;
   turnFailure?: { turnId: string; kind: string };
+  retryAt?: number;
   failureKind?: string;
   /** True while the provider is retrying automatically within the live turn. */
   recoverable: boolean;
@@ -1003,6 +1004,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
         ...(n.display === "quiet" ? { display: n.display } : {}),
         ...(typeof n.rawMessage === "string" ? { rawMessage: n.rawMessage } : {}),
         ...(n.turnFailure ? { turnFailure: n.turnFailure } : {}),
+        ...(Number.isSafeInteger(n.retryAt) && n.retryAt! > 0 ? { retryAt: n.retryAt } : {}),
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),
         recoverable: n.recoverable === true,

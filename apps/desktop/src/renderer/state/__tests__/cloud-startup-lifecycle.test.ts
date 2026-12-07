@@ -6,7 +6,7 @@ const harness = vi.hoisted(() => ({
   listeners: new Map<string, (value: unknown) => void>(),
   effects: [] as Array<() => void | (() => void)>,
   session: { access_token: "fixture-session", user: { sub: "account-a", email: "a@example.test", name: null, provider: "workos" as const } },
-  enabled: false, list: vi.fn(),
+  enabled: false, list: vi.fn(), detail: vi.fn(),
 }));
 vi.mock("react", async original => ({
   ...await original<typeof import("react")>(),
@@ -26,6 +26,7 @@ vi.mock("../../platform/runtime", async original => ({
 vi.mock("../../platform/cloud-capability", () => ({ cloudWorkspaceCapability: async () => ({ enabled: harness.enabled }) }));
 vi.mock("../../platform/cloud-workspaces", async original => ({
   ...await original<typeof import("../../platform/cloud-workspaces")>(), listCloudWorkspaceCatalogSnapshot: harness.list,
+  getCloudWorkspaceDocument: harness.detail,
 }));
 
 const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -35,6 +36,7 @@ beforeEach(() => {
   harness.effects.length = 0;
   harness.enabled = false;
   harness.list.mockReset().mockResolvedValue({ workspaces: [], catalogVersion: null, complete: true });
+  harness.detail.mockReset().mockReturnValue(new Promise(() => {}));
   const storage = new Map([["zeros:ui-state:v1", JSON.stringify({ activePage: "workspace", activeChatId: chatId, lastWorkspaceFolder: folder, activeChatByFolder: { [folder]: chatId } })]]);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -186,4 +188,15 @@ it("reads once for a hint on a permanently capped catalog", async () => {
     await vi.advanceTimersByTimeAsync(121_000);
     expect(harness.list).toHaveBeenCalledTimes(1);
   } finally { w.stop(); }
+});
+
+it("a catalog hint in a visible window reads only the workspace it names, not the whole list", async () => {
+  const { stop } = await readyWindow();
+  try {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "33333333-3333-4333-8333-333333333333" };
+    harness.listeners.get("cloud-catalog-changed")!({ ...target, change: "lifecycle" });
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(harness.detail).toHaveBeenCalledExactlyOnceWith(target, "catalog_hint");
+    expect(harness.list).not.toHaveBeenCalled();
+  } finally { stop(); }
 });

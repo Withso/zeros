@@ -109,6 +109,16 @@ function requestDiagnostic(msg: Partial<BridgeMessage> & { type: string }) {
   return { requestType: DIAGNOSTIC_REQUEST_TYPES.has(msg.type) ? msg.type : "other",
     operation: typeof operation === "string" && DIAGNOSTIC_OPERATIONS.has(operation) ? operation : "other" };
 }
+/** Close reasons the relay and this client send. A close reason is peer-supplied text, so any other value logs as "other". */
+const DIAGNOSTIC_CLOSE_REASONS = new Set(["access_revoked", "activity_backpressure", "activity_unavailable", "config_unavailable",
+  "execution_context_unavailable", "invalid_carrier", "invalid_frame", "relay_backpressure", "relay_restarting", "relay_unavailable",
+  "token_expired", "worker_unavailable", "workspace_not_running", "workspace_verification_unavailable"]);
+const HANDSHAKE_FAILED_CLOSE = "cloud handshake failed";
+function closeReasonDiagnostic(reason: string | undefined): string {
+  if (!reason) return "none";
+  if (reason === HANDSHAKE_FAILED_CLOSE) return "handshake_failed";
+  return DIAGNOSTIC_CLOSE_REASONS.has(reason) ? reason : "other";
+}
 
 /** Secret-free execution identity. Credentials, loopback ports, expiry, and
  * reconnect sequence are deliberately excluded from keyed renderer state. */
@@ -432,6 +442,10 @@ export class RuntimeClient {
   private _engineConnected = false;
   private handshakeReady = false;
   private finishCloudHandshake: (() => void) | null = null;
+  /** Wall-clock marks of the open socket, for the close diagnostic only. */
+  private socketOpenedAt = 0;
+  private lastInboundAt = 0;
+  private readonly closedHere = new WeakSet<RuntimeTransportSocket>();
   private diagnostics = { at: 0, suppressed: 0, counts: { close: 0, request_failed: 0, reconnect: 0, connect: 0, ready: 0, rejection: 0 } };
   get extensionConnected(): boolean {
     return this._engineConnected;
@@ -521,6 +535,7 @@ export class RuntimeClient {
       }
       this.pendingWs = null;
       this.ws = ws;
+      this.socketOpenedAt = this.lastInboundAt = Date.now();
       // Once admitted, the live actor lease replaces the one-use ticket's admission deadline.
       if (this.connectionTarget.kind === "cloud" && this.connectionTargetExpiryTimer) {
         clearTimeout(this.connectionTargetExpiryTimer);
@@ -531,6 +546,7 @@ export class RuntimeClient {
 
     ws.onmessage = (event) => {
       if (this._disposed || this.ws !== ws || targetEpoch !== this.connectionTargetEpoch) return;
+      this.lastInboundAt = Date.now();
       if (this.handleRolloverFrame(ws, targetEpoch, event.data)) return;
       if (this.handlePromptReceiptFrame(ws, event.data)) return;
       const msg = parseInboundBridgeWebSocketFrame(event.data);
@@ -543,7 +559,12 @@ export class RuntimeClient {
       const wasPending = this.pendingWs === ws;
       if (wasPending) this.pendingWs = null;
       if (this.ws !== ws && !wasPending) return;
-      this.cloudDiagnostic("close", { code: event?.code ?? null, stage: wasPending ? "upgrade" : this.handshakeReady ? "ready" : "handshake" });
+      // A browser socket never exposes pings or pongs, so the age of the last inbound frame stands in for pong age.
+      const now = Date.now();
+      this.cloudDiagnostic("close", { code: event?.code ?? null, stage: wasPending ? "upgrade" : this.handshakeReady ? "ready" : "handshake",
+        reason: closeReasonDiagnostic(event?.reason), clean: event?.wasClean ? 1 : 0,
+        closedBy: this.closedHere.has(ws) ? "client" : event?.code === 1006 ? "transport" : "peer",
+        openMs: wasPending ? null : now - this.socketOpenedAt, quietMs: wasPending ? null : now - this.lastInboundAt });
       // A refused upgrade or relay 1013 grows the shared workspace backoff instead of reconnecting immediately.
       const failedConnect = this.connectionTarget.kind === "cloud" && (event?.code === 1013 || wasPending);
       if (failedConnect) recordCloudConnectFailure(this.cloudBackoffKey()!);
@@ -951,7 +972,9 @@ export class RuntimeClient {
         actorConfirmed = true;
         ready();
       }).catch(() => {
-        if (this.ws === socket) socket?.close(1000, "cloud handshake failed");
+        if (this.ws !== socket || !socket) return;
+        this.closedHere.add(socket);
+        socket.close(1000, HANDSHAKE_FAILED_CLOSE);
       });
   }
 

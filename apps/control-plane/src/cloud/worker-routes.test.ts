@@ -391,6 +391,33 @@ it("refuses a stale boot at the atomic failure write and rejects arbitrary error
   vi.mocked(f.deps.store.failWorkerCheckout).mockResolvedValue(false);
   expect((await f.request("checkout-failed", {})).status).toBe(401);
 });
+it("logs a checkout failure's closed step and reason, and refuses free text in either", async () => {
+  const f = fixture(), logger = { warn: vi.fn() };
+  f.deps.logger = logger;
+  expect((await f.request("checkout-failed", { step: "switch", reason: "local_changes" })).status).toBe(200);
+  expect(logger.warn).toHaveBeenCalledExactlyOnceWith("[cloud-v2] worker checkout failed",
+    { workspaceId: expect.stringMatching(/^.{8}$/), step: "switch", reason: "local_changes" });
+  for (const input of [{ step: "switch", reason: "error: Your local changes to file.txt" }, { step: "git switch private", reason: "unknown" },
+    { step: "switch", reason: "unknown", message: "private-output" }, { step: "switch" }])
+    expect((await f.request("checkout-failed", input)).status).toBe(400);
+  expect(f.deps.store.failWorkerCheckout).toHaveBeenCalledTimes(1);
+});
+it.each(["", "checkout-failure-cause-v10", "checkout-failure-cause-v1"])("offers the checkout failure cause on hello and refreshed config: %s", async feature => {
+  const f = fixture();
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const body = await (await f.request(path, input, { "x-zeros-worker-features": feature })).json();
+    expect(body.config.checkoutFailureCause).toBe(feature === "checkout-failure-cause-v1" ? 1 : undefined);
+    if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
+  }
+});
+it.each([[false, "checkout-upstream-v1"], [true, ""], [true, "checkout-upstream-v1"]] as const)("offers checkout upstream reports only when enabled (%s) and advertised (%s)", async (enabled, feature) => {
+  const f = fixture();
+  if (enabled) f.deps.checkoutUpstream = true;
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const body = await (await f.request(path, input, { "x-zeros-worker-features": feature })).json();
+    expect(body.config.checkoutUpstream).toBe(enabled && feature ? 1 : undefined);
+  }
+});
 it("reports the first hello from its prior lifecycle state and accepts bounded optional timings without activity", async () => {
   const f = fixture(), original = await f.deps.store.acceptWorkerHello(f.token, f.bootId);
   f.deps.timing = vi.fn();
@@ -496,6 +523,8 @@ it.each([
   expect(response.status).toBe(409);
   expect(await response.json()).toEqual({ error: { code: "github_token_unavailable", reason } });
   expect(logger.warn).toHaveBeenCalledOnce();
+  // The 8-character workspace prefix ties a failure to its workspace, as the checkout-failed line does.
+  expect(logger.warn.mock.calls[0]![1]).toMatchObject({ workspaceId: expect.stringMatching(/^.{8}$/) });
   expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("PRIVATE_PROVIDER_DETAIL");
   expect(JSON.stringify(logger.warn.mock.calls)).toContain(code);
 });

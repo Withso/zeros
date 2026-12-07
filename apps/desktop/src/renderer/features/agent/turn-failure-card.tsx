@@ -1,17 +1,18 @@
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight } from "lucide-react";
 import { agentControlName, isAgentControlFamily } from "@zeros/protocol/browser-tools";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import {
-  AGENT_NOTICE_ACTION,
   AgentNotice,
   AgentNoticeText,
+  agentNoticeAction,
 } from "./agent-notice";
 import { turnFailureDisplay, type TurnFailure } from "./turn-failure";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
+import { openClaudeTermsReview } from "./claude-terms-review";
 
 /** 3B: whether this viewer may reassign the chat's cloud workspace (for a no-Creator refusal's action). */
 function useCanReassign(folder: string | null | undefined, needed: boolean) {
@@ -29,6 +30,27 @@ function useCreatorName(folder: string | null | undefined, needed: boolean): str
   return creator ? memberName(roster, creator) : null;
 }
 
+/** Local time of a provider reset: the clock today, the date otherwise. */
+export function resetTimeLabel(at: number, now = Date.now()): string {
+  const when = new Date(at);
+  return when.toDateString() === new Date(now).toDateString()
+    ? when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+    : when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** True until `at`; one timer flips it, so the card re-renders once. */
+function useBefore(at: number | undefined): boolean {
+  const [before, setBefore] = useState(() => at !== undefined && at > Date.now());
+  useEffect(() => {
+    if (at === undefined || at <= Date.now()) { setBefore(false); return; }
+    setBefore(true);
+    // setTimeout overflows past 2^31-1 ms; a later reset re-arms on re-render.
+    const timer = setTimeout(() => setBefore(at > Date.now()), Math.min(at - Date.now() + 50, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [at]);
+  return before;
+}
+
 export function TurnFailureCard({
   failure,
   providerName,
@@ -40,8 +62,12 @@ export function TurnFailureCard({
   onStartNewSession,
   onChooseModel,
   folder,
+  continueTurn = false,
 }: {
   failure: TurnFailure;
+  /** Retry continues the provider's saved turn (Cursor Local) instead of
+   *  resending: label it so, on the grey notice. */
+  continueTurn?: boolean;
   providerName?: string;
   /** The chat's workspace key, to name a cloud workspace's Creator. */
   folder?: string | null;
@@ -75,6 +101,9 @@ export function TurnFailureCard({
     }
   };
   const reason = failure.cloud?.source === "provider" ? failure.cloud.reason : undefined;
+  const tone = failure.tone ?? (continueTurn ? "neutral" : "accent");
+  const action = agentNoticeAction(tone);
+  const waiting = useBefore(failure.retryAt);
   const creatorName = useCreatorName(folder, failure.cloud?.source === "provider" && failure.cloud.loginRequiredFrom === "creator");
   const reassignable = useCanReassign(folder, failure.kind === "creator-required" || (failure.cloud?.source === "provider" && failure.cloud.reason === "creator-required"));
   const localSignIn = failure.remedy === "sign-in" && !failure.cloud;
@@ -85,6 +114,9 @@ export function TurnFailureCard({
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
   const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
+  // A cloud VM's terminal isn't the person's own Claude sign-in; offer the web.
+  const termsAction = readOnly || !failure.terms ? undefined
+    : failure.terms === "terminal" && folder && !isCloudWorkspace(folder) ? "terminal" : "web";
   // The turn lane (turn-event-list.tsx) stacks this card between the output
   // and the footer row with no gap, so it keeps an 8px margin of its own —
   // except as the lane's first child, where TurnContainer's gap-4 already
@@ -94,20 +126,25 @@ export function TurnFailureCard({
       message={display.message}
       heading={display.message === failure.message ? failure.title : undefined}
       data-turn-failure-card
+      tone={tone}
       className="my-2 first:mt-0"
     >
-      {(retryAction || newChatAction || reconnectAction || modelAction || (!readOnly && display.reassign)) && (
+      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || (!readOnly && display.reassign)) && (
         <div className="mt-1 flex flex-wrap items-center gap-3">
+          {termsAction && <Button type="button" variant="ghost" disabled={busy}
+            onClick={() => void retry(() => openClaudeTermsReview(termsAction, folder))} className={action}>
+            {termsAction === "terminal" ? "Open in Terminal" : "Review on claude.ai"} <ArrowRight className="size-3.5" aria-hidden="true" />
+          </Button>}
           {!readOnly && display.reassign && reassignable.target && <Button type="button" variant="ghost" disabled={busy}
-            onClick={() => openReassignDialog(reassignable.target!)} className={AGENT_NOTICE_ACTION}>
+            onClick={() => openReassignDialog(reassignable.target!)} className={action}>
             Reassign… <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
           {modelAction && <Button type="button" variant="ghost" disabled={busy}
-            onClick={modelAction} className={AGENT_NOTICE_ACTION}>
+            onClick={modelAction} className={action}>
             Choose another model <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
           {reconnectAction && <Button type="button" variant={localSignIn ? "primary" : "ghost"} disabled={busy}
-            onClick={() => reconnectAction(failure.provider ?? (failure.cloud?.source === "provider" ? failure.cloud.provider : undefined))} className={localSignIn ? undefined : AGENT_NOTICE_ACTION}>
+            onClick={() => reconnectAction(failure.provider ?? (failure.cloud?.source === "provider" ? failure.cloud.provider : undefined))} className={localSignIn ? undefined : action}>
             {display.reconnectLabel}
             <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
@@ -115,11 +152,13 @@ export function TurnFailureCard({
             <Button
               type="button"
               variant="ghost"
-              disabled={busy}
+              disabled={busy || waiting}
               onClick={() => void retry(retryAction)}
-              className={reconnectAction || modelAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : AGENT_NOTICE_ACTION}
+              className={reconnectAction || modelAction || termsAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : action}
             >
-              Retry <ArrowRight className="size-3.5" aria-hidden="true" />
+              {waiting && failure.retryAt !== undefined ? `Retry at ${resetTimeLabel(failure.retryAt)}`
+                : continueTurn ? "Continue turn" : "Retry"}{" "}
+              <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           )}
           {newChatAction && (
@@ -130,7 +169,7 @@ export function TurnFailureCard({
               onPointerEnter={onRetryNewChatIntent}
               onFocus={onRetryNewChatIntent}
               onClick={() => void retry(newChatAction)}
-              className={AGENT_NOTICE_ACTION}
+              className={action}
             >
               {reason === "session-expired" ? "Start a new session" : "Retry in new chat"}{" "}
               <ArrowRight className="size-3.5" aria-hidden="true" />
@@ -138,8 +177,8 @@ export function TurnFailureCard({
           )}
         </div>
       )}
-      {failure.cloud?.source === "provider" && failure.cloud.retryAt !== undefined && <p className="text-fg2 m-0 mt-1 text-xs">
-        Retry after {new Date(failure.cloud.retryAt).toLocaleString()}.
+      {!retryAction && waiting && failure.retryAt !== undefined && <p className="text-fg2 m-0 mt-1 text-xs">
+        Resets at {resetTimeLabel(failure.retryAt)}.
       </p>}
       {retryError && (
         <div role="alert" className="mt-2">

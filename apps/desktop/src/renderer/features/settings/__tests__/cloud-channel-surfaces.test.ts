@@ -88,7 +88,7 @@ describe("paused cloud entry points", () => {
     state.section = "user:computer-use";
     const html = settings();
     expect(html).toMatch(/<h1[^>]*>General<\/h1>/);
-    expect(html).toContain("Restart automatically on update");
+    expect(html).toContain("Restart on update");
     expect(html).toContain("Enable computer use");
     expect(html).not.toMatch(/<span class="truncate">Computer use<\/span>/);
   });

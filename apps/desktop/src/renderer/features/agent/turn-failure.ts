@@ -1,4 +1,5 @@
 import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
@@ -8,6 +9,8 @@ import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
+/** A message never ran because its workspace failed to start. */
+export const WORKSPACE_START_FAILED = "workspace-start-failed";
 export interface TurnFailure {
   cloud?: CloudFailure;
   message: string;
@@ -18,10 +21,20 @@ export interface TurnFailure {
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
+  /** Epoch ms when the provider's rate limit resets; Retry waits for it. */
+  retryAt?: number;
+  /** Cursor account and policy limits read as information, not alarms. */
+  tone?: "neutral";
+  /** Claude needs updated Consumer Terms accepted on claude.ai or in its own terminal UI. */
+  terms?: "web" | "terminal";
 }
 
+/** Cursor notice codes whose card is the neutral (grey) notice. */
+const NEUTRAL_CURSOR_CODES = new Set<string>([CURSOR_MCP_SERVERS_BLOCKED]);
+
+// Claude Code 2.1.337 may open its conversation notices with a ∷ mark.
 function failureLine(message: string): string {
-  return sanitizeProviderDisplayText(message).replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");
+  return sanitizeProviderDisplayText(message).replace(/^\u2237\s*/, "").replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");
 }
 
 /** Older providers could save their synthetic error as both assistant prose and a terminal notice. */
@@ -82,6 +95,11 @@ export function turnFailureRecovered(events: readonly AgentMessage[], turnId: st
   }
   return false;
 }
+
+const CLAUDE_TERMS_CODES: Record<string, "web" | "terminal" | undefined> = {
+  consumer_terms_accept_on_web: "web",
+  consumer_terms_review_in_terminal: "terminal",
+};
 
 export function turnFailureForCard(input: {
   events: AgentMessage[];
@@ -149,6 +167,8 @@ export function turnFailureForCard(input: {
   const policyAdvice = codexTerminalAdvice(notice?.code ?? fallback?.providerCode);
   if (policyAdvice && (!provider || provider === "codex")) return { kind, provider: "codex", remedy: "codex-policy",
     newChatAllowed: false, message: policyAdvice, ...(cloud ? { cloud } : {}) };
+  const nativeCode = notice?.code ?? fallback?.providerCode;
+  const terms = provider === "claude" ? CLAUDE_TERMS_CODES[nativeCode ?? ""] : undefined;
   const raw = [notice?.rawMessage, notice?.message, fallback?.message].filter(Boolean).join("\n");
   if (!cloud && provider === "claude") {
     const bedrock = /\bAmazon Bedrock\b/i.test(raw);
@@ -174,9 +194,12 @@ export function turnFailureForCard(input: {
   const remedy = disabledSubscription || invalidKey ? "api-key" :
     (kind === "auth-required" || (cloud?.source === "provider" && cloud.reason === "auth-required")) && !organizationMessage && !ownAccount ? "sign-in" :
     modelAccess ? "model" : kind === "rate-limited" ? "usage" : apiError ? "retry" : undefined;
-  const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && ![
+  const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && !terms && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
+  const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
+    .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
+  const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
     invalidKey ? "The provider rejected your API key" : undefined;
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
@@ -191,6 +214,9 @@ export function turnFailureForCard(input: {
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
+    ...(retryAt ? { retryAt } : {}),
+    ...(neutral ? { tone: "neutral" as const } : {}),
+    ...(terms ? { terms } : {}),
   };
 }
 

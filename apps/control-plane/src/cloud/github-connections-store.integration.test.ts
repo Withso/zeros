@@ -509,4 +509,41 @@ database("cloud GitHub connection ownership and rotation", () => {
     ).rejects.toMatchObject({ code: "github_authorization_changed" });
     expect((await store.credential(scope())).material.method).toBe("pat");
   });
+
+  it("lists a create's sources only for a current member with a selected connection, and writes nothing", async () => {
+    await save();
+    const repository = { id: 42, name: "project", owner: { login: "owner" }, default_branch: "main", private: true, archived: false };
+    let onBranches = async () => {};
+    const github = vi.fn(async (url: unknown) => {
+      if (new URL(String(url)).pathname.endsWith("/branches")) { await onBranches(); return Response.json([{ name: "main" }]); }
+      return Response.json(repository);
+    });
+    const api = new Hono();
+    let actor = userId;
+    api.use("*", async (c, next) => { c.set("user", { id: actor } as never); await next(); });
+    api.onError((error, c) => error instanceof HttpError
+      ? c.json({ code: error.code }, error.status) : c.json({ code: "internal" }, 500));
+    api.route("/", createCloudGithubConnectionRoutes(new CloudGithubConnections(store, null, github)));
+    const list = () => api.request(`/v1/cloud-v2/organizations/${organizationId}/github/repositories/owner/project/branches`);
+    const credentials = () => pool.query("SELECT id,version,updated_at,expires_at FROM cloud_github_credentials ORDER BY id").then(result => result.rows);
+    const before = await credentials();
+
+    const response = await list();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ branches: [{ name: "main", isDefault: true }] });
+    expect(await credentials()).toEqual(before);
+
+    actor = otherUserId;
+    expect(await (await list()).json()).toMatchObject({ error: { code: "github_connection_required" } });
+    actor = randomUUID();
+    await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Outsider')", [actor, `${actor}@example.test`]);
+    expect((await list()).status).toBe(404);
+    expect(github).toHaveBeenCalledTimes(2);
+
+    actor = userId;
+    onBranches = async () => { await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [organizationId, userId]); };
+    const removed = await list();
+    expect(removed.status).toBe(404);
+    expect(await removed.json()).toEqual({ error: { code: "not_found", message: expect.any(String) } });
+  });
 });

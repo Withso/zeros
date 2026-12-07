@@ -9,6 +9,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Cloud, CloudOff, GitPullRequest, Laptop } from "lucide-react";
 import type { Workspace } from "../platform/git";
 import { formatCompactAge } from "../features/agent/format-age";
+import { useVisibleClockValue } from "../state/use-visible-clock";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "../shared/ui/loading/zeros-spinner";
 import {
@@ -29,8 +30,14 @@ import {
 } from "./sidebar-view-model";
 import "./sidebar-workspace-status.css";
 
+/** Grey row text (time, muted status words, draft PR counts, project name):
+ * fg3 meets AA only at rest, so a hovered, focused or open row lifts it to
+ * fg2 on the hover fill. */
+export const SIDEBAR_ROW_META_TEXT_CLS =
+  "text-fg3 group-hover/workspace:text-fg2 group-has-focus-visible/workspace:text-fg2 group-data-[active=true]/workspace:text-fg2";
+
 const PR_TONE_CLS: Record<PrMarkTone, string> = {
-  draft: "text-fg3",
+  draft: SIDEBAR_ROW_META_TEXT_CLS,
   open: "text-green-text",
   conflicts: "text-yellow-text",
   merged: "text-violet-text",
@@ -56,8 +63,9 @@ export const STATUS_TONE_CLS: Record<SidebarRowStatusTone, string> = {
   done: "text-violet-text",
   failed: "text-red-text",
   working: "zeros-working-shimmer",
-  muted: "text-fg3",
+  muted: SIDEBAR_ROW_META_TEXT_CLS,
 };
+
 /** The status dots take the same colours as the words they stand for. */
 export const STATUS_DOT_CLS: Record<Exclude<SidebarRowStatusTone, "muted" | "working">, string> = {
   attention: "bg-orange-text",
@@ -268,6 +276,7 @@ export function SidebarWorkspaceRowMeta({
   cloud,
   cloudStatus,
   updatedAt,
+  active = true,
 }: {
   workspace: Pick<Workspace, "id">;
   pulls: readonly SidebarPullRequest[];
@@ -275,16 +284,18 @@ export function SidebarWorkspaceRowMeta({
   cloud: boolean;
   cloudStatus: string | null;
   updatedAt: number;
+  /** The sidebar is shown: only then does the time age on the display clock. */
+  active?: boolean;
 }) {
   const [ref, width] = useWidth<HTMLSpanElement>();
   const groups = prMarkGroups(pulls);
-  const time = formatCompactAge(updatedAt);
+  const time = useSidebarRowAge(updatedAt, active);
   const statusPx = status ? status.label.length * STATUS_CHAR_PX + 8 : time.length * STATUS_CHAR_PX + 8;
   const available = Math.max(0, width - 20 - statusPx);
   const layout = width === 0 ? "separate" : prMarkLayout(groups, available);
   const fits = width === 0 || prMarkWidth(groups, layout) <= available || layout === "single";
   return (
-    <span ref={ref} className="text-fg3 flex h-4 min-w-0 items-center gap-1.5 text-3xxs leading-4" data-sidebar-row-meta={workspace.id}>
+    <span ref={ref} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "flex h-4 min-w-0 items-center gap-1.5 text-3xxs leading-4")} data-sidebar-row-meta={workspace.id}>
       <span className="inline-flex size-3 shrink-0 items-center justify-center">
         <SidebarPlacementIcon cloud={cloud} cloudStatus={cloudStatus} />
       </span>
@@ -299,4 +310,14 @@ export function SidebarWorkspaceRowMeta({
       )}
     </span>
   );
+}
+
+/** A row's age label, aged by the shared display clock while the sidebar is shown; a row re-renders when its label
+ * changes, not on every tick. */
+export function useSidebarRowAge(updatedAt: number, active: boolean): string {
+  return useVisibleClockValue(now => formatCompactAge(updatedAt, now), active);
+}
+
+export function SidebarRowAge({ updatedAt, active, className }: { updatedAt: number; active: boolean; className?: string }) {
+  return <span className={className}>{useSidebarRowAge(updatedAt, active)}</span>;
 }

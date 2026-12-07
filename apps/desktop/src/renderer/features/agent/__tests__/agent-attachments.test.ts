@@ -104,6 +104,9 @@ describe("modelContextTokens", () => {
     for (const [family, list] of Object.entries(catalog.families)) {
       for (const m of list as Array<{ value: string }>) {
         if (["default", "grok-4.5", "grok-4.6"].includes(m.value)) continue;
+        // Cursor's Gemini 4 and Muse rows: Cursor publishes no window and the
+        // live Cursor gauge reports used tokens without one.
+        if (family === "cursor" && /^(?:gemini-4-|muse-)/.test(m.value)) continue;
         expect(modelContextTokens(m.value), `${family}/${m.value}`).not.toBe(
           fallback,
         );

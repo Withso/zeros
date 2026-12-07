@@ -36,6 +36,8 @@ import { TurnDisclosureProvider, useTurnDisclosure } from "./turn-disclosures";
 import type { TurnSegment } from "./turn-partition";
 import { handedOffCall, isWorkingGroup, loaderLineSubject, rowsAboveLoader, settledLoaderLine, streamingThoughtReady, workingFeedEvents } from "./working-group";
 import { LoaderLineLabel, loaderLineKey, useThoughtPreview } from "./loader-line";
+import { useReconnectPhase } from "./reconnecting-notice";
+import { isTransientConnectionNotice } from "./transcript-notices";
 import { LiveTailLine } from "./live-tail";
 import { liveTailId } from "./tail-indicators";
 import { PROVISIONAL_WAIT_MS, provisionalCallSince } from "./renderers/tool-readiness";
@@ -316,7 +318,8 @@ function TurnSequenceFeed({ sequence, ctx, live, tailLive, loaderVisible, workfl
     streamingThought && ctx.attachmentImagesActive !== false ? ctx.liveTextSource : undefined);
   const named = loaderLineSubject({ visible: loaderVisible, tail: last, groupOpen: tailOpen,
     thoughtReady: (event) => event === streamingThought ? thoughtPreview !== undefined : streamingThoughtReady(event) });
-  const subject = settledLoaderLine(named, { heldLong, pendingCall });
+  const reconnect = useReconnectPhase(named.kind === "status" && isTransientConnectionNotice(named.event) ? named.event.id : null);
+  const subject = settledLoaderLine(named, { heldLong, pendingCall, reconnect });
   // A lone work row (a call or a thought) lives on the loader line instead.
   const loneCallId = (subject.kind === "tool" || subject.kind === "thinking") && last &&
     !isWorkingGroup(workingFeedEvents(last.events))

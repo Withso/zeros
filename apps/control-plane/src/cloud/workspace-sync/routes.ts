@@ -1,20 +1,33 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { HttpError } from "../../authz.js";
 import { rateLimit } from "../../ratelimit.js";
 import { localBody, localDeviceHeaders, localRouteError, localUuid } from "../local-commands/routes.js";
-import type { CloudWorkspaceSync } from "./store.js";
+import type { CloudWorkspaceSync, DirectGrantKind } from "./store.js";
 
 export function createCloudWorkspaceSyncRoutes(sync: CloudWorkspaceSync): Hono {
-  const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id/sync/grant";
+  const app = new Hono();
   app.onError(localRouteError);
-  app.use(path, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
-  app.post(path, rateLimit("cloud-sync-grant-user", 120, 60_000),
-    bodyLimit({ maxSize: 4096, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) }),
-    rateLimit("cloud-sync-grant-device", 12, 60_000, c => `${c.get("user").id}:${localUuid(c.req.param("id")!).toLowerCase()}:${localDeviceHeaders(c)!.deviceId.toLowerCase()}`),
-    async c => {
-      await localBody(c, z.object({}).strict(), true);
-      return c.json(await sync.grant(localUuid(c.req.param("id")), c.get("user"), localDeviceHeaders(c)!));
+  const grantRoute = (kind: DirectGrantKind, bucket: string) => {
+    const path = `/v1/cloud-v2/workspaces/:id/${kind}/grant`;
+    app.use(path, async (c, next) => {
+      c.header("Cache-Control", "no-store");
+      await next();
+      // After the error handler, so rate-limit refusals are counted too.
+      if (kind === "read") sync.countReadGrant(c.res.status === 200 ? null : c.error instanceof HttpError ? c.error.code : String(c.res.status));
     });
+    app.post(path, rateLimit(`cloud-${bucket}-grant-user`, 120, 60_000),
+      bodyLimit({ maxSize: 4096, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) }),
+      rateLimit(`cloud-${bucket}-grant-device`, 12, 60_000, c => `${c.get("user").id}:${localUuid(c.req.param("id")!).toLowerCase()}:${localDeviceHeaders(c)!.deviceId.toLowerCase()}`),
+      async c => {
+        await localBody(c, z.object({}).strict(), true);
+        return c.json(await sync.grant(localUuid(c.req.param("id")!), c.get("user"), localDeviceHeaders(c)!, kind));
+      });
+  };
+  grantRoute("sync", "sync");
+  // CLOUD_V2_DIRECT_TERMINALS_ENABLED / CLOUD_V2_DIRECT_READS_ENABLED off: no such route at all.
+  if (sync.terminals) grantRoute("terminal", "terminal");
+  if (sync.reads) grantRoute("read", "read");
   return app;
 }

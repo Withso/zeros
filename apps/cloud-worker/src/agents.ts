@@ -1,3 +1,4 @@
+import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { AgentInteractions } from "./interactions";
@@ -40,6 +41,10 @@ export interface AppClient { id: string; userId?: string; send(frame: BridgeMess
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
+  /** The model's context size (ZEROS_MODEL_CONTEXT); carried by every open and update, not persisted. */
+  modelContext?: string;
+  /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
+  commitCredit?: boolean;
   driver?: Driver; unsubscribe?: () => void; login?: string; opening?: Promise<void>;
   configRevision?: number;
   stopInFlight?: number; idleInputStop?: boolean; blockedInputTools?: Set<string>;
@@ -79,7 +84,7 @@ export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string;
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
-const VERSIONS = { codex: "0.174.0", claude: "0.3.311", cursor: "1.2.0" };
+const VERSIONS = { codex: "0.174.0", claude: "0.3.337", cursor: "1.5.5" };
 const NAMES = { codex: "Codex", claude: "Claude", cursor: "Cursor" };
 const MODEL_ENV = { codex: "OPENAI_MODEL", claude: "ANTHROPIC_MODEL", cursor: "CURSOR_MODEL" };
 const initialized = (agentId: CloudV2Agent): InitializeResponse => ({
@@ -606,7 +611,8 @@ export class Agents {
           const speed = route.agentId === "codex" ? codexSpeedFromEnv(message.env.ZEROS_FAST_MODE, message.env.ZEROS_SPEED) : message.env.ZEROS_FAST_MODE === "1" ? "fast" : "off";
           const fast = speed !== "off";
           if (model) route.model = model;
-          route.effort = effort; route.fast = fast; route.speed = speed;
+          route.effort = effort; route.fast = fast; route.speed = speed; route.modelContext = modelContext(message.env);
+          route.commitCredit = cursorCommitCreditFromEnv(message.env) ?? route.commitCredit;
           await this.store.update(route.chatId, draft => {
             this.assertCurrent(route);
             if (model) draft.chat!.model = model;
@@ -619,7 +625,9 @@ export class Agents {
           // Only typed selections cross; credentials and arbitrary caller
           // environment never replace worker configuration. Each driver owns
           // its provider's live-versus-next-prompt application boundary.
-          await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true });
+          await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true,
+            ...(route.modelContext ? { context: route.modelContext } : {}),
+            ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}) });
           return;
         }
         case "AGENT_CLOSE_SESSION": {
@@ -819,6 +827,8 @@ export class Agents {
           ...(mode !== undefined ? { fast: speed !== "off", speed } : {}),
         }, () => this.assertCurrent(selected));
         selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
+        selected.modelContext = modelContext(message.env);
+        selected.commitCredit = cursorCommitCreditFromEnv(message.env);
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
     }
@@ -1028,7 +1038,8 @@ export class Agents {
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
         const catalogRevision = this.config.loginRevision;
-        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed,
+        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}),
+          ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
             if (!context && !this.acting && catalogRevision === this.config.loginRevision && !route.closed && route.driver === driver)
@@ -1274,7 +1285,7 @@ export class Agents {
           await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
           await this.turnState(route, entry, "running");
         }
-        let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined;
+        let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined, failedUsage: PromptResponse["usage"];
         // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
@@ -1435,6 +1446,9 @@ export class Agents {
           }
         } catch (error) {
           failure = providerFailure(route.agentId, error, "prompt");
+          // A driver may attach the usage of model calls a failed turn completed.
+          const usage = error && typeof error === "object" ? (error as { usage?: unknown }).usage : undefined;
+          if (usage && typeof usage === "object" && !Array.isArray(usage)) failedUsage = usage as PromptResponse["usage"];
           const raw = error instanceof Error && "rawMessage" in error ? error.rawMessage : undefined;
           // Only provider drivers can identify which detail came from a native failure.
           if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
@@ -1475,7 +1489,7 @@ export class Agents {
             status: receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed",
             stopReason: receipt.response?.stopReason ?? null,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
-            ...(receipt.response?.usage ? { usage: receipt.response.usage } : {}),
+            ...(receipt.response?.usage ? { usage: receipt.response.usage } : failedUsage ? { usage: failedUsage } : {}),
           }, route.backgroundPaths, route.observeBackgroundChanges && !this.hasOtherWorkspaceWriter(route));
           await this.publishRecordedTurn(route, recordedPrompt);
           if (notice && receipt.state === "failed") await this.update(route, notice);
@@ -1694,4 +1708,11 @@ export class Agents {
     return this.update(route, { sessionId: route.id, update: { sessionUpdate: "turn_state", turnId: entry.userMessageId, state, startedAt: entry.startedAt,
       ...(stopReason ? { stopReason } : {}), ...(actingUserId ? { actingUserId } : {}) } });
   }
+}
+
+/** A context-size selection: the provider's own short value, validated by
+ *  the driver against the model's advertised values. */
+function modelContext(env: Readonly<Record<string, string>> | undefined): string | undefined {
+  const value = env?.ZEROS_MODEL_CONTEXT?.trim();
+  return value && value.length <= 64 && !/\s/.test(value) ? value : undefined;
 }

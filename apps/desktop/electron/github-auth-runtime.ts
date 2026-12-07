@@ -21,16 +21,22 @@ import { readGhCliCredential, verifyGithubToken, type TokenStore } from "../src/
 import {
   deleteSecret,
   getSecret,
+  hasSecret,
+  readSecretAccountNames,
+  readSecretValues,
   replaceSecretIfUnchanged,
   setSecret,
   updateSecretValues,
 } from "./secret-store";
+import { describeGithubAppSlots, GITHUB_APP_PARKED_ACCOUNT } from "./github-app-accounts";
 import {
   GITHUB_APP_ACCOUNT,
+  GITHUB_PAT_ACCOUNT,
   createGithubCredentialStore,
   migrateLegacyGithubCredential,
 } from "./github-credential-store";
 import { githubCredentialForEngine } from "./github-engine-credential";
+import { isGithubAppRejected, markGithubAppRejected, withoutRejectedGithubApp } from "./github-app-rejection";
 import { getProductAccountIdForMain } from "./ipc/commands/auth-session";
 
 interface GithubSettingsTable {
@@ -121,7 +127,7 @@ export async function replaceGithubAppCredentialIfCurrent(
 async function selectedWorkingCredential(): Promise<GithubCredential | null> {
   const selected = await githubCredentialStore.getSelectedCredential();
   if(hostedDevGithubReferencesEnabled()&&selected?.method==='github-app')return null;
-  return githubCredentialForEngine(selected, getProductAccountIdForMain());
+  return githubCredentialForEngine(withoutRejectedGithubApp(selected), getProductAccountIdForMain());
 }
 
 export const githubSelectedTokenStore: TokenStore = {
@@ -142,6 +148,7 @@ export const githubSelectedTokenStore: TokenStore = {
   async refreshAfterRejection(rejectedToken) {
     const method = await githubCredentialStore.getSelectedMethod();
     if (method !== "github-app") return undefined;
+    if (isGithubAppRejected(await githubCredentialStore.get("github-app"))) return null;
     const current = await selectedWorkingCredential();
     if (
       current?.method === "github-app" &&
@@ -181,25 +188,15 @@ export const githubSelectedTokenStore: TokenStore = {
       // what a GitHub incident looks like. Settings re-verifies the token on
       // open and shows "GitHub revoked this connection. Reconnect to continue.",
       // so a genuinely dead token is still surfaced; a transient one survives.
-      // (github-app is re-mintable, so it keeps the destructive path below.)
       return false;
     }
-    const account = GITHUB_APP_ACCOUNT;
-    const raw = getSecret(account);
-    if (!raw) return false;
-    let current: GithubCredential | null;
-    try {
-      current = sanitizeGithubCredential(JSON.parse(raw));
-    } catch {
-      return false;
+    // The App connection is kept for the same reason, and only the browser can
+    // re-make it. The rejected token is marked instead (github-app-rejection).
+    const current = await githubCredentialStore.get("github-app");
+    if (current?.method === "github-app" && current.accessToken === rejectedToken) {
+      markGithubAppRejected(rejectedToken);
     }
-    if (
-      current?.method !== method ||
-      githubCredentialToken(current) !== rejectedToken
-    ) {
-      return false;
-    }
-    return replaceSecretIfUnchanged(account, raw, null);
+    return false;
   },
   async set(token) {
     const owner = getProductAccountIdForMain();
@@ -279,6 +276,23 @@ export const githubSelectedTokenStore: TokenStore = {
 /** Run after the macOS login-shell PATH is hydrated, before engine spawn. */
 export async function initializeGithubCredentialStore(): Promise<void> {
   await migrateLegacyGithubCredential(githubCredentialStore);
+}
+
+/** One main.log line per launch naming the Local GitHub state in closed values, so a method that reads empty after
+ * an update says whether its selection, its slot or its owner went missing. */
+export function logGithubLaunchState(log: { info(line: string): void } = console): void {
+  const owner = getProductAccountIdForMain();
+  let slots: string, pat: string, entries: string;
+  try {
+    slots = describeGithubAppSlots(readSecretValues([GITHUB_APP_ACCOUNT, GITHUB_APP_PARKED_ACCOUNT]), owner);
+    pat = hasSecret(owner ? `${GITHUB_PAT_ACCOUNT}.${owner}` : GITHUB_PAT_ACCOUNT) ? "present" : "absent";
+    entries = String(readSecretAccountNames("").length);
+  } catch {
+    slots = "app=store_unreadable"; pat = "store_unreadable"; entries = "store_unreadable";
+  }
+  let selected: string;
+  try { selected = readSelectedMethod() ?? "unset"; } catch { selected = "settings_unreadable"; }
+  log.info(`[github] local at launch: selected=${selected} ${slots} pat=${pat} signed_in=${owner ? "yes" : "no"} store_entries=${entries}`);
 }
 
 export function hostedDevGithubReferencesEnabled(){

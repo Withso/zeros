@@ -19,6 +19,7 @@ import type pg from "pg";
 import { workerSourceConfiguration } from "./worker-source.js";
 import { withSystemTx, type Tx } from "../db.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
+import { startSignInVerdicts } from "../sign-in-verdicts.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../authz.js";
 import { recordWorkerPullRequest } from "./github-worker-pr.js";
@@ -54,7 +55,7 @@ import { activeRuntimeQualification } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { CloudV2Relay } from "./relay.js";
-import { ACCOUNT_STREAM_CHANNELS } from "./account-stream.js";
+import { ACCOUNT_STREAM_CHANNELS, ACCOUNT_STREAM_WAKE_CHANNELS } from "./account-stream.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
 import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
@@ -367,6 +368,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return github.continueSource(workspace, proof);
   };
   const workspaceSync = new CloudWorkspaceSync(pool, localDevices, store, keys, signer, continueSource);
+  workspaceSync.terminals = v2.directTerminals === true;
+  workspaceSync.reads = v2.directReads === true;
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token);
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const storedGitIdentity = (tx: Tx, scope: { organizationId: string; userId: string }) => github.connections.store.gitAuthor(scope, tx);
@@ -590,7 +593,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
-    liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true,
+    liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true,
     promptReceipts: v2.promptOutbox === true && !!roles.relay,
     retireLocalSender: (id, userId, epoch, sessionId) => store.prompts.retireLocalSender(id, userId, epoch, sessionId),
     store, timing, authorizeSource, continueSource, ...(securityEvents ? { securityEvents } : {}),
@@ -654,7 +657,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
         await github.identities.primary(workspace));
     } } : {}),
-    promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true,
+    promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true,
     waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
     channels: ["zeros_cloud_v2_prompts"],
@@ -668,9 +671,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   void promptChanges?.start().catch(() => {});
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
-    { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true }) : null;
+    { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
+      renew: v2.accountStreamRenew === true, wakes: v2.accountStreamWakes ?? "off" }, startSignInVerdicts(config.signInCache, listenerPool)?.verdicts) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
-    channels: v2.accountStreamLive && v2.promptOutbox ? [...ACCOUNT_STREAM_CHANNELS, CLOUD_V2_LIVE_CHANNEL] : ACCOUNT_STREAM_CHANNELS,
+    channels: [...ACCOUNT_STREAM_CHANNELS, ...v2.accountStreamLive && v2.promptOutbox ? [CLOUD_V2_LIVE_CHANNEL] : [],
+      ...v2.accountStreamWakes === "shadow" ? ACCOUNT_STREAM_WAKE_CHANNELS : []],
     onReady: () => accountStream.notifications(true),
     onDisconnect: () => accountStream.notifications(false),
     onNotification: notice => accountStream.notice(notice.channel, notice.payload),
@@ -768,8 +773,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }, 60_000);
     authorizationReport.unref();
   }
+  // direct-reads-v1: grants minted and refused by code, per minute, while the flag is on (log only).
+  const readReport = workspaceSync.reads ? setInterval(() => {
+    const census = workspaceSync.takeReadCensus();
+    if (census) console.log(`[cloud-v2] direct-reads ${JSON.stringify(census)}`);
+  }, 60_000) : undefined;
+  readReport?.unref();
   const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start()]); }, stop: async () => {
-    executionClosing = true; clearInterval(authorizationReport); await Promise.all([loginListener.stop(), authorizationListener?.stop()]);
+    executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport); await Promise.all([loginListener.stop(), authorizationListener?.stop()]);
     await Promise.all([...executionHints.values()].map(value => value.flight));
   } };
   void loginChanges?.start().catch(() => {}); // The shared listener retries and re-reads onReady.

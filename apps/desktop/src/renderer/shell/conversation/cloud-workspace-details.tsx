@@ -103,7 +103,10 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
           {runsAsViewer(workspace) && running && <Tooltip label="Restart workspace"><IconButton size="compact" label="Restart workspace"
             disabled={changing} onClick={() => onChange("restart")}><RotateCw /></IconButton></Tooltip>}
         </span>
-        <span className="text-fg3">Sleeps after 15 minutes without agent activity. Servers and terminals stop.</span>
+        {/* A failed workspace does not sleep: say why it failed instead. */}
+        {workspace.status === "failed"
+          ? workspace.error?.message && <span className="text-fg2">{workspace.error.message}</span>
+          : <span className="text-fg3">Sleeps after 15 minutes without agent activity. Servers and terminals stop.</span>}
       </span>
     ) },
     ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: setupLabel(workspace.setup) }] : []),

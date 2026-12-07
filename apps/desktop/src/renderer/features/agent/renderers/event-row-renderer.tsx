@@ -3,6 +3,7 @@ import { embeddedMarkdownResource, ToolMarkdownResource } from "./tool-markdown-
 import { localCommandCall, localCommandReason, workspaceToolMeta } from "./workspace-tool-presentation";
 import { useLocalCommandApprovals } from "../../../platform/local-commands";
 import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { CLAUDE_AUTO_UNCHECKED_CODE } from "@zeros/protocol/claude-auto-mode";
 import { CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
@@ -36,7 +37,7 @@ import {
   SquareMousePointer,
 } from "lucide-react";
 
-import { ZerosSpinner } from "@/renderer/shared/ui/loading";
+import { ReconnectingNoticeRow } from "../reconnecting-notice";
 import { Button } from "@/renderer/shared/ui";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { AgentMessage, AgentToolMessage } from "../use-agent-session";
@@ -133,33 +134,21 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
         ctx.lastMessageId === message.id && !streamingThoughtReady(message)) return null;
     // A LIVE api_retry notice (the CLI is mid-backoff, this row is the
     // streaming tail) renders as a shimmer + "Reconnecting agent" — an
-    // active state, not a warning. The moment the
-    // stream resumes past it (or the turn settles) it falls through to the
-    // static compact row from event-meta, so a settled transcript never
-    // shimmers.
+    // active state, not a warning — once past its grace period and until it
+    // is a minute old (reconnecting-notice.tsx). The moment the stream resumes
+    // past it (or the turn settles) it falls through to the static compact
+    // row from event-meta, so a settled transcript never shimmers.
     if (
       isTransientConnectionNotice(message) &&
       ctx.isStreaming &&
       ctx.lastMessageId === message.id
     ) {
-      return (
-        <div
-          className="text-fg1 flex items-center gap-2 py-1 text-reading leading-5"
-          role="status"
-          aria-live="polite"
-        >
-          <ZerosSpinner
-            size={16}
-            label="Reconnecting agent"
-            className="shrink-0"
-          />
-          <span>Reconnecting agent</span>
-        </div>
-      );
+      return <ReconnectingNoticeRow message={message} settled={<EventRowRenderer message={message} ctx={{ ...ctx, isStreaming: false }} />} />;
     }
     if (message.kind === "error_notice" && !isTransientConnectionNotice(message)) {
       const usage = message.code?.startsWith("claude-rate-limit:");
       const chromeSetup = message.code === "claude-chrome-setup";
+      const uncheckedAuto = message.code === CLAUDE_AUTO_UNCHECKED_CODE;
       const mcp = CloudMcpFailureSchema.safeParse(message.cloud);
       // A provider can pause a recoverable turn for an explicit review.
       // Keep that gate and terminal root failures prominent; optional setup,
@@ -174,6 +163,11 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
           <AgentNoticeText message={message.code === "model_safety_buffering" ? "Verifying response…" : message.message} />
           {chromeSetup && ctx.openBrowserSettings ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1" onClick={ctx.openBrowserSettings}>
             <Settings className="size-3.5" aria-hidden="true" /> Open Settings
+          </Button> : null}
+          {uncheckedAuto && ctx.setMode && !ctx.transcriptReadOnly ? <Button type="button" variant="ghost"
+            className="text-accent-text mt-1 h-auto bg-transparent p-0 hover:bg-transparent hover:underline"
+            onClick={() => ctx.setMode?.("default")}>
+            Switch to Manual
           </Button> : null}
           {mcp.success && ctx.openMcpConnection && !ctx.transcriptReadOnly ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1"
             onClick={() => ctx.openMcpConnection?.(mcp.data)}>

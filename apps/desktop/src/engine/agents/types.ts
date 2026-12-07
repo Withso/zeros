@@ -106,6 +106,8 @@ export interface AgentFailure {
    *  classifier can name the fix (e.g. the cursor host crash-loop guard),
    *  it sets `advice` and the toast shows it as the description. */
   advice?: string;
+  /** Epoch ms when a provider rate limit resets, when the provider said. */
+  retryAt?: number;
   exit?: {
     code: number | null;
     signal: string | null;

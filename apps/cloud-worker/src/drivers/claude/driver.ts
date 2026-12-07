@@ -22,7 +22,7 @@ import { retainProviderFailure } from "../../provider-failure";
 import { unsupportedInputNotice } from "../shared/unsupported-input";
 import { CLOUD_INPUT_TIMEOUT_MS, cleanInteraction, nativeInputResponse } from "../shared/native-input";
 
-export const CLAUDE_VERSION = "0.3.311";
+export const CLAUDE_VERSION = "0.3.337";
 interface NativeQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<unknown>; setModel(model: string): Promise<void>; close(): void;
   applyFlagSettings: Query["applyFlagSettings"];
@@ -469,7 +469,11 @@ export class ClaudeDriver implements Driver {
           stopReason: this.mapper!.stopReason, ...(usage ? { usage } : {}), ...(effectiveModel ? { effectiveModel } : {}),
         });
       }
-    } catch (error) { failure = this.error(error); }
+    } catch (error) {
+      // The CLI exits nonzero after a result whose only error is an action Auto
+      // mode could not check. That reply already settled; the exit is not news.
+      if (this.active || !this.mapper!.lastResultUncheckedOnly || this.mapper!.pendingUserActionFailure) failure = this.error(error);
+    }
     finally {
       if (this.process === process) {
         const pending = this.mapper!.pendingUserActionFailure;

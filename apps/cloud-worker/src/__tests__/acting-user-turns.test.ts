@@ -1067,7 +1067,9 @@ it("lets only the author delete a comment in an activated workspace", async () =
   expect(await call(CLIENT_B, "codeReview.deleteComment", params)).toMatchObject({ code: "CODE_REVIEW_AUTHORITY_REJECTED" });
   expect(await call(CLIENT_A, "codeReview.deleteComment", params)).toMatchObject({ result: { ...params, thread: null } });
   expect(await call(CLIENT_B, "codeReview.list")).toMatchObject({ result: { threads: [] } });
-  const deletion = f.relay.bridge("DB_CHANGED").at(-1)?.frame;
+  // The checkout watcher's own change for example.ts may arrive after the deletion: read the latest review change.
+  const deletion = f.relay.bridge("DB_CHANGED").map(({ frame }) => frame)
+    .filter(frame => frame.type === "DB_CHANGED" && frame.kinds?.includes("codeReview")).at(-1);
   expect(deletion?.type === "DB_CHANGED" && deletion.reviewDeletion).toEqual({
     threadId: params.threadId, commentId: params.commentId,
   });

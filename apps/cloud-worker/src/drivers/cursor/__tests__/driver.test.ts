@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
@@ -78,6 +78,16 @@ it("cancels a run whose send is pending and can explicitly send again", async ()
   await expect(f.driver.prompt(prompt({ inspect: true }))).resolves.toMatchObject({ stopReason: "end_turn" });
 });
 
+it("shows one Reconnecting agent notice and waits out the request timeout while Cursor reconnects", async () => {
+  const f = await setup({ requestTimeoutMs: 150 });
+  const events: SessionNotification[] = [];
+  f.driver.onEvent(event => events.push(event));
+  await expect(f.driver.prompt(prompt({ reconnect: 400, result: { result: "Done" } }))).resolves.toMatchObject({ stopReason: "end_turn" });
+  const notices = events.filter(event => event.update.sessionUpdate === "error_notice");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]!.update).toMatchObject({ code: "api_retry", severity: "warning", recoverable: true });
+});
+
 it("preserves text steering, native receipts and uncertainty without affecting the next turn", async () => {
   const f = await setup({ requestTimeoutMs: 2000 });
   const running = f.driver.prompt(prompt({ hang: true })); await expect.poll(f.last).toBe("Ready");
@@ -154,4 +164,102 @@ it("uses cumulative wait usage and only an exact run's billed cost", async () =>
   expect(first.usage).toMatchObject({ accountingVersion: 1, costKind: "reported", inputTokens: 33, cacheReadTokens: 20, outputTokens: 4, totalCostUsd: 0.05 });
   const second = await f.driver.prompt(prompt({ frames, result, billed: { runs: [{ runId: "different-billing-uuid", usage: result.usage, cost: { chargedCents: 5 } }] } }));
   expect(second.usage?.totalCostUsd).toBeUndefined(); expect(second.usage?.inputTokens).toBe(33);
+});
+
+it.each(["send", "stream"] as const)("keeps Cursor's rate-limit reset when the native %s fails", async when => {
+  const f = await setup(), before = Date.now();
+  const failure = await f.driver.prompt(prompt({ rateLimited: when })).catch((error: Error) => error) as Error & { cloud?: { reason: string; retryAt?: number } };
+  expect(failure.cloud).toMatchObject({ reason: "rate-limited" });
+  expect(failure.cloud!.retryAt).toBeGreaterThanOrEqual(before + 42_000);
+  expect(failure.cloud!.retryAt).toBeLessThan(Date.now() + 43_000);
+});
+
+it("keeps the tokens a failed run's completed model calls used", async () => {
+  const f = await setup();
+  const failure = await f.driver.prompt(prompt({ frames: [
+    { kind: "delta", value: { type: "model-call-completed", modelCallId: "m1", usage: { inputTokens: 40, outputTokens: 2 } } },
+    { kind: "delta", value: { type: "model-call-completed", modelCallId: "m2", usage: { inputTokens: 60, outputTokens: 3 } } },
+  ], result: { status: "error", error: { message: "The provider is unavailable." } } })).catch((error: Error) => error) as Error & { usage?: unknown };
+  expect(failure.usage).toMatchObject({ inputTokens: 100, outputTokens: 5 });
+});
+
+it("publishes the context gauge reading from the native model call", async () => {
+  const f = await setup(); const events: SessionNotification[] = [];
+  f.driver.onEvent(event => { events.push(event); });
+  await f.driver.setModel("grok-4.7");
+  await f.driver.prompt(prompt({ frames: [
+    { kind: "delta", value: { type: "model-call-completed", modelCallId: "m1", usage: { inputTokens: 64_000, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 } } },
+  ] }));
+  expect(events.map(event => event.update)).toContainEqual({ sessionUpdate: "usage_update", size: 256_000, used: 64_000 });
+});
+
+it("names a team-blocked MCP server and reopens without it for the Retry", async () => {
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: directory } }); drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  const server = (name: string) => ({ type: "http" as const, url: `https://${name}.example/mcp`, headers: {} });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", mcpServers: { linear: server("linear"), docs: server("docs") } });
+  const failure = await driver.prompt(prompt({ blockMcp: "linear" })).catch((error: Error) => error) as Error & { providerCode?: string };
+  expect(failure).toMatchObject({ providerCode: "mcp_servers_blocked",
+    message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." });
+  const { providerFailure } = await import("../../../provider-failure");
+  expect(providerFailure("cursor", failure, "prompt")).toMatchObject({ kind: "protocol-error", providerCode: "mcp_servers_blocked", message: failure.message });
+  await driver.prompt(prompt({ blockMcp: "linear", mcpNames: true }));
+  expect(JSON.parse(output)).toEqual(["docs"]);
+});
+
+it("forwards the host's SDK diagnostics to the worker log, redacted and bounded", async () => {
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: directory } }); drivers.push(driver);
+  const lines: string[] = [];
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", onLog: line => { lines.push(line); } });
+  await driver.prompt(prompt({ stderr: 200 }));
+  await expect.poll(() => lines.some(line => line.includes("muted"))).toBe(true);
+  const diagnostics = lines.filter(line => line.includes("req-"));
+  expect(diagnostics[0]).toMatch(/^\[cursor\] host: \[cursor-sdk\] request req-0 failed for \[redacted\]/);
+  expect(diagnostics).toHaveLength(120);
+  expect(lines.join("\n")).not.toContain("fixture-cursor");
+});
+
+it("applies the app's Cursor commit credit to the VM's Cursor config before each run", async () => {
+  const home = await mkdtemp(join(directory, "credit-home-"));
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", commitCredit: false });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(JSON.parse(output)).toEqual({ attribution: { attributeCommitsToAgent: false, attributePRsToAgent: false } });
+  output = "";
+  await driver.updateConfig({ fast: false, commitCredit: true });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(JSON.parse(output)).toEqual({ attribution: { attributeCommitsToAgent: true, attributePRsToAgent: true } });
+  // An update that does not carry a choice keeps the last one.
+  output = "";
+  await driver.updateConfig({ fast: false });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(JSON.parse(output).attribution.attributeCommitsToAgent).toBe(true);
+});
+
+it("leaves an unreadable VM Cursor config alone and still runs the turn", async () => {
+  const home = await mkdtemp(join(directory, "credit-broken-"));
+  await mkdir(join(home, ".cursor"), { recursive: true });
+  await writeFile(join(home, ".cursor", "cli-config.json"), "{ broken");
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor", commitCredit: false });
+  expect(await driver.prompt(prompt({ cliConfig: true }))).toMatchObject({ stopReason: "end_turn" });
+  expect(output).toBe("{ broken");
+});
+
+it("does not create a VM Cursor config when the app sent no choice", async () => {
+  const home = await mkdtemp(join(directory, "credit-none-"));
+  const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+  drivers.push(driver);
+  let output = "";
+  driver.onEvent(({ update }) => { if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") output += update.content.text; });
+  await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor" });
+  await driver.prompt(prompt({ cliConfig: true }));
+  expect(output).toBe("missing");
 });

@@ -36,6 +36,22 @@ function between(src: string, start: string, end: string): string {
 }
 
 describe("app shell navigation", () => {
+  // Owner decision, 6 Dec 2026: a staged update is announced by the app-level toast, never by a sidebar row.
+  it("leaves the staged-update prompt to the update toast", () => {
+    expect(SIDEBAR).not.toContain("features/update");
+  });
+
+  // Owner decision, 6 Dec 2026: an untitled workspace's row reads "Untitled". Its number belongs to the column header.
+  it("names a workspace row without its number", () => {
+    expect(ROW).toContain("const label = workspaceLabel(workspace);");
+    expect(between(SIDEBAR, "<PendingSidebarWorkspaceRow", "active={active}")).toContain(
+      "item.pending.label ?? (item.pending.branch",
+    );
+    expect(source("apps/desktop/src/renderer/shared/lib/workspace-name.ts")).not.toContain(
+      "distinctUntitledLabel",
+    );
+  });
+
   it("replaces the top bar and Home rail with one always-mounted sidebar", () => {
     expect(SHELL).toContain(
       "<AppSidebar hidden={settingsActive || sidebarCollapsed} />",
@@ -93,7 +109,7 @@ describe("app shell navigation", () => {
       "useSyncProjectsToEngine();",
       "usePrefetchSettings(projectRepoRoots);",
       "useNativeRuntimeNotice();",
-      "useWorkspaceRunActivitySync(realWorkspaces);",
+      "useWorkspaceRunActivitySync(realWorkspaces, activeFolder);",
       'dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder: activeFolder });',
     ]) {
       expect(SIDEBAR).toContain(keeper);
@@ -206,7 +222,10 @@ describe("sidebar workspace rows", () => {
     expect(cls).toMatch(/\bw-full\b/);
     expect(classConstant(ROW, "SIDEBAR_WORKSPACE_COMPACT_ROW_CLS")).toMatch(/\bh-8\b/);
     expect(cls).toContain("hover:bg-(--surface-hover)");
-    expect(cls).toContain("focus-within:bg-(--surface-hover)");
+    // Run 7: a row focused by a click kept the selected fill after a deep link selected another row. Only keyboard
+    // focus fills a row that is not selected.
+    expect(cls).toContain("has-focus-visible:bg-(--surface-hover)");
+    expect(cls).not.toMatch(/(^|\s)focus-within:bg-/);
     // Step 2: selected shares the sidebar's own hover fill.
     expect(cls).toContain("data-[active=true]:bg-(--surface-hover)");
     expect(cls).not.toContain("selected-bg");

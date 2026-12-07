@@ -561,6 +561,9 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       if (env.loginProvider !== undefined &&
           (env.ephemeral !== true || !["claude", "codex"].includes(env.loginProvider as string))) bad("loginProvider");
       if (env.restore !== undefined && (env.restore !== true || env.ephemeral !== undefined || env.loginProvider !== undefined)) bad("restore");
+      if (env.outputStream !== undefined && (!isNonEmptyStr(env.outputStream) || env.outputStream.length > 64)) bad("outputStream");
+      if (env.outputOffset !== undefined && (!isUint(env.outputOffset) || !Number.isSafeInteger(env.outputOffset))) bad("outputOffset");
+      if ((env.outputStream === undefined) !== (env.outputOffset === undefined)) bad("outputOffset");
       break;
     case "PTY_WRITE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");

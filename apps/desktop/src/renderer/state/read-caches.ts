@@ -29,6 +29,7 @@ import type {
 import type { FilesToCopyPreviewWire } from "../platform/bridge/workspace-bridge";
 import type { TurnInfo } from "../platform/turns";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
+import type { CloudSourcePr } from "../platform/cloud-source-direct";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { bridgeDesignListDirectories } from "../platform/bridge/design-bridge";
 import type { DesignReviewEvidence, DesignReviewSnapshot, DesignProposalReview, DesignReviewFileDetail } from "@zeros/protocol/design-review";
@@ -105,7 +106,7 @@ export const openPrsCache = new KeyedAsyncCache<PR[]>(32);
 export const computerBranchesCache = new KeyedAsyncCache<GithubBranch[]>({
   maxEntries: 32, reconcile: (previous, next) => JSON.stringify(previous) === JSON.stringify(next) ? previous! : next,
 });
-export const computerPrsCache = new KeyedAsyncCache<PR[]>({
+export const computerPrsCache = new KeyedAsyncCache<CloudSourcePr[]>({
   maxEntries: 32, reconcile: (previous, next) => JSON.stringify(previous) === JSON.stringify(next) ? previous! : next,
 });
 
@@ -464,3 +465,6 @@ export function mcpGatewayStatusKey(bridge: object, execution = "local:sidecar",
   if (!key) { key = `mcp:${++mcpBridgeSequence}`; mcpBridgeKeys.set(bridge, key); }
   return repoRoot ? `${key}:${execution}:repo:${repoRoot}` : `${key}:${execution}`;
 }
+
+/** This Mac's Cursor commit and PR credit, from Cursor's CLI config. */
+export const cursorCommitCreditCache = new KeyedAsyncCache<{ enabled: boolean }>(1);

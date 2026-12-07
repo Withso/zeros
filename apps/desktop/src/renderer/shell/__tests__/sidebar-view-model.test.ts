@@ -22,13 +22,16 @@ import {
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
+  SidebarPrMarks,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
   sidebarRowLead,
   sidebarRowStatus,
   STATUS_DOT_CLS,
   STATUS_TONE_CLS,
+  SidebarWorkspaceRowMeta,
 } from "../sidebar-workspace-row-meta";
 
 const ws = (id: string, extra: Partial<Workspace> = {}): Workspace =>
@@ -265,6 +268,48 @@ describe("sidebar row status colours", () => {
     expect(STATUS_TONE_CLS.attention).toBe("text-orange-text");
     expect(STATUS_TONE_CLS.working).toContain("zeros-working-shimmer");
     expect(sidebarRowStatus({ archiving: false, setupFailed: false, cloudStatus: null, awaiting: null, working: false, unread: true })).toEqual({ label: "Done", tone: "done" });
+  });
+});
+
+// fg3 meets AA only at rest: on the sidebar's hover fill it is 4.49:1 (Dark)
+// and 4.29:1 (Light), so a hovered, focused or open row lifts its time to fg2.
+describe("sidebar row time", () => {
+  it("is fg3 at rest and fg2 on a hovered, focused or open row", () => {
+    const markup = renderToStaticMarkup(createElement(SidebarWorkspaceRowMeta, {
+      workspace: { id: "w" }, pulls: [], status: null, cloud: false, cloudStatus: null, updatedAt: Date.now() - 10 * 60_000,
+    }));
+    expect(markup).toContain('data-sidebar-row-time="true">10m<');
+    const meta = markup.match(/<span class="([^"]*)" data-sidebar-row-meta="w"/)?.[1].split(" ") ?? [];
+    expect(meta).toEqual(expect.arrayContaining([
+      "text-fg3",
+      "group-hover/workspace:text-fg2",
+      "group-has-focus-visible/workspace:text-fg2",
+      "group-data-[active=true]/workspace:text-fg2",
+    ]));
+    expect(meta).not.toContain("group-focus-within/workspace:text-fg2");
+  });
+});
+
+describe("sidebar row grey text", () => {
+  const lifts = SIDEBAR_ROW_META_TEXT_CLS.split(" ");
+
+  it("lifts a muted status word with the row", () => {
+    expect(STATUS_TONE_CLS.muted).toBe(SIDEBAR_ROW_META_TEXT_CLS);
+    const markup = renderToStaticMarkup(createElement(SidebarWorkspaceRowMeta, {
+      workspace: { id: "w" }, pulls: [], status: { label: "Asleep", tone: "muted" }, cloud: true, cloudStatus: "stopped", updatedAt: Date.now(),
+    }));
+    const word = markup.match(/<span class="([^"]*)" data-sidebar-status-word="true">Asleep</)?.[1].split(" ") ?? [];
+    expect(word).toEqual(expect.arrayContaining(lifts));
+  });
+
+  it("lifts a draft pull request count with the row", () => {
+    const groups = prMarkGroups([
+      { number: 1, url: null, repository: null, tone: "draft" },
+      { number: 2, url: null, repository: null, tone: "open" },
+    ]);
+    const markup = renderToStaticMarkup(createElement(SidebarPrMarks, { groups, layout: "separate" }));
+    const draft = markup.match(/aria-label="1 draft pull request"[^>]*class="([^"]*)"/)?.[1].split(" ") ?? [];
+    expect(draft).toEqual(expect.arrayContaining(lifts));
   });
 });
 

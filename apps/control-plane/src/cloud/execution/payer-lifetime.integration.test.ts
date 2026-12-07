@@ -5,6 +5,7 @@ import { DatabaseCloudAgentCredentialService } from "../../agent-credentials/age
 import { DatabaseCodexAuthRenewal } from "../../agent-credentials/codex-auth-renewal.js";
 import { syntheticCodexCache } from "../../agent-credentials/codex-auth-test-fixture.js";
 import { withSystemTx } from "../../db.js";
+import { createCloudV2ProxyRoutes } from "../proxy.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -57,6 +58,62 @@ database("pinned payer lifetime and rolling-deploy compatibility", () => {
     expect((await pool.query("SELECT current_version,revision FROM cloud_agent_credentials WHERE id=$1", [id])).rows[0]).toEqual({ current_version: 2, revision: "1" });
     expect(await (await f.worker("execution-leases/renew", { contextIds: [turn.begun.contextId] })).json())
       .toEqual({ leases: [{ contextId: turn.begun.contextId, expiresAt: expect.any(Number) }] });
+  });
+
+  it("renews the Creator's unexpired ChatGPT login once when the provider rejects it, and replays the request", async () => {
+    const keys = { ...f.keys, refreshFingerprints: { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 29).toString("base64url") } } };
+    const vault = new DatabaseCloudAgentCredentialService(pool, keys), id = randomUUID(), now = Math.floor(Date.now() / 1000);
+    await vault.importCodex({ ownerUserId: f.creator.id, organizationId: f.organizationId, credentialId: id, operationId: randomUUID(), expectedRevision: 0,
+      displayName: "Fixture", nativeCache: syntheticCodexCache({ expiresAt: now + 3600 }) });
+    await vault.setOrganizationConnection(f.creator.id, f.organizationId, "codex", { expectedRevision: 0, credentialId: id, credentialRevision: 1,
+      models: ["gpt-5.4"], consent: "zeros-managed" });
+    const turn = await f.dispatch(f.prompt(randomUUID(), { agentId: "codex" }), f.viewer);
+    const lease = await (await f.worker("turn-lease", turn.lease)).json(), before = await row(turn.begun.contextId);
+    const original = DatabaseCodexAuthRenewal.prototype.complete;
+    const rotated = syntheticCodexCache({ refresh: "synthetic-new-refresh-seed", expiresAt: now + 7200 });
+    const complete = vi.spyOn(DatabaseCodexAuthRenewal.prototype, "complete").mockImplementation(function (reservation) {
+      const renewal = new DatabaseCodexAuthRenewal(pool, keys, async (_cache, dispatch) => { await dispatch(); return rotated; });
+      return original.call(renewal, reservation);
+    });
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => new Headers(init?.headers).get("authorization") === `Bearer ${rotated.tokens.access_token}`
+      ? Response.json({ ok: true }) : Response.json({ error: { message: "rejected" } }, { status: 401 }));
+    const app = createCloudV2ProxyRoutes({ ...f.cp.proxy, fetch: fetcher, logger: { warn: vi.fn() } });
+    const response = await app.request("/v2/cloud/proxy/openai/responses", { method: "POST", body: JSON.stringify({ input: "hi" }),
+      headers: { authorization: `Bearer ${lease.agents.codex.token}`, "content-type": "application/json" } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(complete).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(await new Response(fetcher.mock.calls[1]![1]!.body).text()).toBe(JSON.stringify({ input: "hi" }));
+    expect(await row(turn.begun.contextId)).toMatchObject({ state: "active", selection: before.selection, credential_id: id });
+  });
+
+  it.each([
+    ["a transient vault failure", 503, "agent_credentials_unavailable"],
+    ["a provider refusal of the renewal", 401, "agent_login_expired"],
+  ] as const)("answers %s while renewing a rejected ChatGPT login as %i %s", async (cause, status, code) => {
+    const keys = { ...f.keys, refreshFingerprints: { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 29).toString("base64url") } } };
+    const vault = new DatabaseCloudAgentCredentialService(pool, keys), id = randomUUID(), now = Math.floor(Date.now() / 1000);
+    await vault.importCodex({ ownerUserId: f.creator.id, organizationId: f.organizationId, credentialId: id, operationId: randomUUID(), expectedRevision: 0,
+      displayName: "Fixture", nativeCache: syntheticCodexCache({ expiresAt: now + 3600 }) });
+    await vault.setOrganizationConnection(f.creator.id, f.organizationId, "codex", { expectedRevision: 0, credentialId: id, credentialRevision: 1,
+      models: ["gpt-5.4"], consent: "zeros-managed" });
+    const turn = await f.dispatch(f.prompt(randomUUID(), { agentId: "codex" }), f.viewer);
+    const lease = await (await f.worker("turn-lease", turn.lease)).json();
+    const original = DatabaseCodexAuthRenewal.prototype.complete;
+    vi.spyOn(DatabaseCodexAuthRenewal.prototype, "complete").mockImplementation(function (reservation) {
+      if (cause === "a transient vault failure") return Promise.reject(new Error("synthetic-vault-unavailable"));
+      const renewal = new DatabaseCodexAuthRenewal(pool, keys, async (_cache, dispatch) => { await dispatch(); throw new Error("synthetic-refresh-refused"); });
+      return original.call(renewal, reservation);
+    });
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ error: { message: "rejected" } }, { status: 401 }));
+    const app = createCloudV2ProxyRoutes({ ...f.cp.proxy, fetch: fetcher, logger: { warn: vi.fn() } });
+    const response = await app.request("/v2/cloud/proxy/openai/responses", { method: "POST", body: JSON.stringify({ input: "hi" }),
+      headers: { authorization: `Bearer ${lease.agents.codex.token}`, "content-type": "application/json" } });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code } });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect((await row(turn.begun.contextId)).state).toBe("active");
   });
 
   it("cuts B's turn when its pinned payer goes on Hold while B's client handle stays usable", async () => {

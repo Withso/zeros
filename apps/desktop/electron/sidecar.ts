@@ -20,7 +20,8 @@ import { app } from "electron";
 import { emitEvent } from "./ipc/events";
 import { IS_DEV, IS_PACKAGED, IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { engineTurnIsActive } from "./dev-main-restart";
-import { ownedEngineResponsive } from "./engine-health-probe";
+import { confirmSpawnResponses, ownedEngineResponsive } from "./engine-health-probe";
+import { createLaunchTimeline } from "./launch-timeline";
 import { resolveProductRipgrepPath } from "./ripgrep-runtime-asset";
 import { createEngineWatchdogTick, sameEngineTarget } from "./engine-watchdog";
 import { engineBasePort, ENGINE_PORT_SPAN } from "../src/engine/runtime";
@@ -37,6 +38,7 @@ import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { controlPlaneFetch } from "./control-plane-fetch";
 import { McpControlClient, MCP_CONTROL_MAX_BYTES, persistMcpVaultControl } from "./mcp-control-client";
 import { githubCredentialForEngine } from "./github-engine-credential";
+import { withoutRejectedGithubApp } from "./github-app-rejection";
 import {
   EngineAppliedSync,
   ProviderCredentialSync,
@@ -632,26 +634,17 @@ async function describeRangeListeners(): Promise<string> {
   return probe.stdout.trim() || "(no listeners found)";
 }
 
-/** A manifest proves only the child's own bind; verify the exact boot from
- * Electron after startup subsystems are armed before publishing its port. */
 async function confirmSpawnReachable(
   port: number,
   generation: number,
   instance: string,
 ): Promise<boolean> {
-  let consecutive = 0;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (state.shuttingDown || state.spawnGeneration !== generation)
-      return false;
-    if (await ownedEngineResponsive(state.child, port, instance)) {
-      consecutive += 1;
-      if (consecutive >= 3) return true;
-    } else {
-      consecutive = 0;
-    }
-    if (attempt < 4) await new Promise<void>((r) => setTimeout(r, 500));
-  }
-  if (state.shuttingDown || state.spawnGeneration !== generation) return false;
+  const outcome = await confirmSpawnResponses({
+    probe: () => ownedEngineResponsive(state.child, port, instance),
+    current: () => !state.shuttingDown && state.spawnGeneration === generation,
+  });
+  if (outcome === "confirmed") return true;
+  if (outcome === "superseded") return false;
   console.error(
     `[Zeros] engine reported ready on port ${port} but its exact /health identity is unreachable from the host — ` +
       `the listener may be wedged or another process may own its traffic. Listeners on ${currentEnginePortRange()}:\n` +
@@ -983,6 +976,8 @@ function enqueueEngineSpawn<T>(attempt: () => Promise<T>): Promise<T> {
   return next;
 }
 
+const launchTimeline = createLaunchTimeline();
+
 export function spawnEngine(projectRoot: string): Promise<number> {
   if (pendingSpawnRoot === projectRoot && pendingSpawn) {
     return pendingSpawn;
@@ -1024,6 +1019,7 @@ async function spawnEngineWithRecovery(
   console.log(
     `[Zeros] engine spawn entering externally-verified range ${rangeStart}-${rangeEnd}`,
   );
+  launchTimeline.mark("spawn-requested");
   let requestedPort = rangeStart;
   let barrier = prerequisite;
   let lastFailedPort = rangeStart;
@@ -1100,6 +1096,7 @@ async function doSpawnEngine(
   if (beforeReplace && !beforeReplace()) {
     throw new EngineWatchdogRecoveryCancelledError();
   }
+  launchTimeline.mark("prerequisites");
   console.log(
     `[Zeros] engine spawn prerequisites complete; requesting ${requestedPort}-${requestedPort + portSpan - 1}`,
   );
@@ -1315,6 +1312,7 @@ async function doSpawnEngine(
   // its authority immediately at start; assigning later risks dropping a
   // legitimate early control message as belonging to no active generation.
   state.child = child;
+  launchTimeline.mark("child-started");
   state.root = projectRoot;
   state.localToken = null;
   // Wrapping add; JS numbers are safe up to 2^53.
@@ -1616,6 +1614,7 @@ async function doSpawnEngine(
         await killCurrentChild();
         throw new EngineHealthUnreachableError(manifest.port);
       }
+      launchTimeline.mark("engine-ready");
       const reachable = await confirmSpawnReachable(
         port,
         state.spawnGeneration,
@@ -1633,6 +1632,7 @@ async function doSpawnEngine(
       console.log(
         `[Zeros] engine ready and externally verified on port ${manifest.port}`,
       );
+      launchTimeline.mark("verified");
       return port;
     }
     await new Promise<void>((r) => setTimeout(r, 100));
@@ -1685,7 +1685,7 @@ export async function pushGithubCredentialToEngine(): Promise<void> {
   let selectedMethod = "gh-cli";
   try {
     selectedMethod = await githubCredentialStore.getSelectedMethod();
-    credential = await githubCredentialStore.getSelectedCredential();
+    credential = withoutRejectedGithubApp(await githubCredentialStore.getSelectedCredential());
   } catch {
     credential = null;
   }

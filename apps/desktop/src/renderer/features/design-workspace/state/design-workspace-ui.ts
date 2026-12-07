@@ -54,7 +54,7 @@ export interface DesignWorkspaceViewState {
   directoryRevision?: number;
   panel: DesignBottomPanel;
   activeTheme: string | null;
-  /** Null follows the active theme's --bg2; a concrete color is an explicit
+  /** Null follows the active theme's --design-canvas-bg; a concrete color is an explicit
    * workspace-owned override, including its alpha channel. */
   canvasBackground: string | null;
   zoom: number;

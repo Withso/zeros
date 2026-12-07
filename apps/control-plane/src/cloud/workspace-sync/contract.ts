@@ -3,6 +3,10 @@ import { z } from "zod";
 // Mirrored from packages/protocol/src/workspace-sync.ts; the CP deploys alone.
 export const SYNC_FEATURE = "sync-v1";
 export const SYNC_CONTEXT_FEATURE = "sync-context-v1";
+// Mirrored from packages/protocol/src/cloud-v2-terminal.ts.
+export const DIRECT_TERMINALS_FEATURE = "direct-terminals-v1";
+// Mirrored from packages/protocol/src/cloud-v2-reads.ts.
+export const DIRECT_READS_FEATURE = "direct-reads-v1";
 export const SYNC_HEADER = "x-zeros-sync";
 export const SYNC_WANTED_HEADER = "x-zeros-sync-wanted";
 export const SyncFlagSchema = z.object({ syncing: z.boolean() }).strict();

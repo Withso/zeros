@@ -3,6 +3,8 @@ import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudPromptView, cloudPromptSessionPatch, projectCloudPromptSession, cloudPromptTurnActivity } from "../cloud-prompt-presentation";
 import { emptyPromptJournal, type PromptJournalRecord } from "../cloud-prompt-channel";
 import { groupMessagesIntoTurns } from "../turn-grouping";
+import { settledTurnFailurePresentation, turnFooterStatusLabel } from "../turn-footer";
+import { turnFailureForCard } from "../turn-failure";
 const cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 function journal(): PromptJournalRecord {
   const record = emptyPromptJournal({ backend: "https://api.example.test", accountId: "account", organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222", chatId: "chat" });
@@ -153,4 +155,22 @@ it("Creator pays: a refusal for the Creator's login keeps Retry but is not the s
   Object.assign(record.entries[0]!, { failure: "This workspace has no Creator. An admin can reassign it.", refusal: { code: "workspace_creator_required" } });
   expect(cloudPromptView(record, "ready").rows.find(value => value.id === "one")!.recoveryFailure).toEqual({ kind: "creator-required",
     message: "This workspace has no Creator. An admin can reassign it." });
+});
+it("labels a message cancelled because its workspace failed to start as a start failure, never as stopped by user", () => {
+  const record = journal();
+  record.entries[0] = { ...record.entries[0]!, state: "cancelled", cancelRequested: true, startFailed: true };
+  record.entries[1] = { ...record.entries[1]!, state: "cancelled", cancelRequested: true };
+  const view = cloudPromptView(record, "failed");
+  const ending = (id: string) => {
+    const presentation = view.presentations![id]!, row = view.rows.find(value => value.id === id)!;
+    const card = turnFailureForCard({ events: [], turnId: id, recoveryFailure: row.recoveryFailure,
+      status: presentation.status, stopReason: presentation.stopReason ?? null });
+    const settled = settledTurnFailurePresentation(card, false);
+    return { card, label: turnFooterStatusLabel({ status: presentation.status, stopReason: presentation.stopReason ?? null },
+      presentation.stopReason ?? null, settled.label) };
+  };
+  const failedStart = ending("one");
+  expect(failedStart.label).toBe("WORKSPACE FAILED TO START");
+  expect(failedStart.card?.message).toBe("The workspace failed to start before this message ran. Retry to send it again.");
+  expect(ending("two")).toEqual({ card: null, label: "STOPPED BY USER" });
 });

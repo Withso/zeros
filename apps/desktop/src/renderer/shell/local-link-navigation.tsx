@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { requestNavigationFocus } from "../shared/ui/navigation-focus";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import type { LocalLink } from "@zeros/protocol/local-orchestration";
 import { isCloudNavigationLink } from "@zeros/protocol/cloud-workspace-link";
@@ -209,6 +210,7 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
       if (!mounted) return;
       // A chat link still waiting for its chats never selects over this one.
       cancelCloudChatLinkSelection();
+      requestNavigationFocus();
       setPending({
         link,
         navigationVersion: useWorkspaceStore.getState().navigationVersion ?? 0,

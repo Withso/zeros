@@ -13,12 +13,16 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
+const CACHED_DARK = "hsl(220 10% 8%)"; // check:ui ignore-line -- test data: a cached generated token value
+
 const KEY = "zeros.appearance.v2";
 
 function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
   const systemListeners: Array<() => void> = [];
+  const pageListeners: Array<{ type: string; fn: () => void }> = [];
   const storage = new Map<string, string>();
   const attributes = new Map<string, string>();
+  const style = new Map<string, string>();
   if (opts.stored !== undefined) storage.set(KEY, JSON.stringify(opts.stored));
   const mql = {
     matches: opts.prefersDark ?? true,
@@ -33,7 +37,9 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
   });
   vi.stubGlobal("window", {
     matchMedia: () => mql,
-    addEventListener: () => {},
+    addEventListener: (type: string, fn: () => void) => {
+      pageListeners.push({ type, fn });
+    },
     requestAnimationFrame: (fn: () => void) => {
       fn();
       return 0;
@@ -45,15 +51,43 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
         void attributes.set(name, value),
       removeAttribute: (name: string) => void attributes.delete(name),
       classList: { add: () => {}, remove: () => {} },
+      style: {
+        getPropertyValue: (name: string) => style.get(name) ?? "",
+        setProperty: (name: string, value: string) => void style.set(name, value),
+        removeProperty: (name: string) => void style.delete(name),
+      },
+    },
+    addEventListener: (type: string, fn: () => void) => {
+      pageListeners.push({ type, fn });
     },
   });
   return {
     attributes,
+    style,
     storage,
     /** Simulate a macOS appearance flip (prefers-color-scheme change). */
     flipSystem(dark: boolean) {
       mql.matches = dark;
       for (const fn of systemListeners) fn();
+    },
+    /** macOS flips appearance while the window is hidden: Chromium updates
+     *  the media query but delivers no change event. */
+    flipSystemWhileHidden(dark: boolean) {
+      mql.matches = dark;
+    },
+    /** Another window wrote `key`. */
+    fireStorage(key: string) {
+      for (const listener of pageListeners) {
+        if (listener.type === "storage") {
+          (listener.fn as (e: { key: string; newValue: string | null }) => void)({ key, newValue: storage.get(key) ?? null });
+        }
+      }
+    },
+    /** The window shows or takes focus again. */
+    fire(type: "visibilitychange" | "focus") {
+      for (const listener of pageListeners) {
+        if (listener.type === type) listener.fn();
+      }
     },
   };
 }
@@ -115,6 +149,38 @@ describe("codeTheme resolution follows the variant", () => {
     // Subscribers must fire — the pre-fix store emitted a reference-equal
     // prefs object here and every useSyncExternalStore consumer bailed.
     expect(seen).toEqual(["zeros-default-light"]);
+  });
+
+  it.each(["visibilitychange", "focus"] as const)(
+    "catches an OS flip missed while hidden on %s",
+    async (type) => {
+      const dom = installDom({ prefersDark: true, stored: { mode: "system" } });
+      const store = await freshStore();
+      const seen: string[] = [];
+      store.subscribe(() => seen.push(store.getVariant()));
+
+      dom.flipSystemWhileHidden(false);
+      expect(store.getVariant()).toBe("dark");
+      dom.fire(type);
+      expect(store.getVariant()).toBe("light");
+      expect(dom.attributes.get("data-theme")).toBe("light");
+      expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
+      // Unchanged appearance on the next show or focus repaints nothing.
+      dom.fire(type);
+      expect(seen).toEqual(["light"]);
+    },
+  );
+
+  it("leaves an explicit mode alone when the window shows again", async () => {
+    const dom = installDom({ prefersDark: true, stored: { mode: "dark" } });
+    const store = await freshStore();
+    const seen: string[] = [];
+    store.subscribe(() => seen.push(store.getVariant()));
+    dom.flipSystemWhileHidden(false);
+    dom.fire("visibilitychange");
+    dom.fire("focus");
+    expect(store.getVariant()).toBe("dark");
+    expect(seen).toEqual([]);
   });
 });
 
@@ -250,5 +316,177 @@ describe("legacy storage migration", () => {
       expect(store.getPrefs().mode, legacy).toBe("dark");
       expect(store.getThemeId(), legacy).toBe("dark");
     }
+  });
+});
+
+describe("generated colour themes", () => {
+  it("paints overrides on <html>, regenerates on a mode flip and clears on reset", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const start = store.getAppThemeRevision();
+    expect(dom.style.size).toBe(0);
+
+    const { problems } = await store.setColorTheme({ base: { hue: 250, intensity: 80 }, accent: "auto", contrast: 0.5 });
+    expect(problems).toEqual([]);
+    const dark = dom.style.get("--nav-bg");
+    expect(dark).toMatch(/^hsl\(/);
+    expect(store.getAppThemeRevision()).toBeGreaterThan(start);
+
+    store.setPrefs({ mode: "light" });
+    expect(dom.style.get("--nav-bg")).toMatch(/^hsl\(/);
+    expect(dom.style.get("--nav-bg")).not.toBe(dark);
+    // Exactly Light's overrides remain: none of Dark's linger to beat the Light block.
+    const { generateTheme } = await import("../theme-generator");
+    const lightVars = generateTheme({ base: { hue: 250, intensity: 80 }, accent: "auto", contrast: 0.5 }, "light").vars;
+    expect(Object.fromEntries(dom.style)).toEqual(lightVars);
+
+    const before = store.getAppThemeRevision();
+    await store.setColorTheme(null);
+    expect(dom.style.size).toBe(0);
+    expect(store.getAppThemeRevision()).toBeGreaterThan(before);
+  });
+
+  it("does not bump the revision when nothing painted changed", async () => {
+    installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const start = store.getAppThemeRevision();
+    store.setPrefs({ chatWidth: "wide" });
+    expect(store.getAppThemeRevision()).toBe(start);
+    await store.setColorTheme({ base: { hue: 40, intensity: 0 }, accent: "auto", contrast: 0.5 });
+    expect(store.getAppThemeRevision()).toBe(start);
+  });
+});
+
+describe("generated colour theme requests", () => {
+  it("lets the latest call win while the generator loads", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    const pending = store.setColorTheme({ base: { hue: 30, intensity: 90 }, accent: "auto", contrast: 0.5 });
+    await store.setColorTheme(null);
+    await pending;
+    expect(dom.style.size).toBe(0);
+  });
+
+  it("follows an OS appearance flip in System mode", async () => {
+    const dom = installDom({ stored: { mode: "system" }, prefersDark: true });
+    const store = await freshStore();
+    await store.setColorTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 });
+    const dark = Object.fromEntries(dom.style);
+    dom.flipSystem(false);
+    const { generateTheme } = await import("../theme-generator");
+    expect(Object.fromEntries(dom.style)).toEqual(
+      generateTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 }, "light").vars,
+    );
+    expect(Object.fromEntries(dom.style)).not.toEqual(dark);
+  });
+
+  it("fills an empty or partial theme with defaults instead of throwing", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await expect(store.setColorTheme({})).resolves.toBeDefined();
+    expect(dom.style.size).toBe(0);
+    await expect(store.setColorTheme({ base: { hue: 140, intensity: 60 } })).resolves.toBeDefined();
+    const { generateTheme } = await import("../theme-generator");
+    expect(Object.fromEntries(dom.style)).toEqual(
+      generateTheme({ base: { hue: 140, intensity: 60 }, accent: "auto", contrast: 0.5 }, "dark").vars,
+    );
+    expect(() => store.setPrefs({ mode: "light" })).not.toThrow();
+  });
+
+  it("tells the caller what it replaced, clamped or moved", async () => {
+    installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    expect((await store.setColorTheme("nope")).notes).toEqual(["theme: expected an object"]);
+    const clamped = await store.setColorTheme({ base: { hue: 10, intensity: 400 }, accent: "auto", contrast: 0.5 });
+    expect(clamped.notes).toEqual(["base.intensity: clamped to 0–100"]);
+    // check:ui ignore-next -- test input: a chosen accent equal to status red, not UI colour.
+    const moved = await store.setColorTheme({ base: { hue: 250, intensity: 0 }, accent: "#e5484d", contrast: 0.5 });
+    expect(moved.adjusted).toContain("accent");
+  });
+});
+
+describe("saved colour theme", () => {
+  const THEME_KEY = "zeros.appearance.theme.v1";
+  const ocean = { base: { hue: 220, intensity: 60 }, accent: "auto" as const, contrast: 0.5 };
+  const readSaved = (dom: ReturnType<typeof installDom>) => JSON.parse(dom.storage.get(THEME_KEY) ?? "null");
+
+  it("saves on this Mac, outside the synced prefs, with each variant's values", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme(ocean);
+    const { generateTheme } = await import("../theme-generator");
+    const dark = generateTheme(ocean, "dark").vars;
+    expect(readSaved(dom)).toEqual({ theme: ocean, vars: { dark } });
+    expect(Object.fromEntries(dom.style)).toEqual(dark);
+    expect(JSON.parse(dom.storage.get(KEY) ?? "{}")).not.toHaveProperty("theme");
+    store.setPrefs({ mode: "light" });
+    expect(readSaved(dom).vars).toEqual({ dark, light: generateTheme(ocean, "light").vars });
+  });
+
+  describe("before the generator loads", () => {
+    beforeEach(() => {
+      vi.doMock("../theme-generator", () => new Promise(() => {}));
+      return () => vi.doUnmock("../theme-generator");
+    });
+
+    it("paints the cached values at load", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK } } }));
+      const store = await freshStore();
+      expect(Object.fromEntries(dom.style)).toEqual({ "--nav-bg": CACHED_DARK });
+      expect(store.getColorThemeState().theme).toEqual(ocean);
+    });
+
+    it("drops a cache holding anything but plain colours", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      dom.storage.set(
+        THEME_KEY,
+        JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK, "--bg1": "url(x)" } } }),
+      );
+      await freshStore();
+      expect(dom.style.size).toBe(0);
+    });
+  });
+
+  it("keeps a session theme out of storage and goes back to the saved one", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme(ocean);
+    const saved = Object.fromEntries(dom.style);
+    await store.setColorTheme({ base: { hue: 30, intensity: 90 }, accent: "auto", contrast: 0.5 });
+    expect(readSaved(dom).theme).toEqual(ocean);
+    expect(store.getColorThemeState().saved).toBe(false);
+    expect(Object.fromEntries(dom.style)).not.toEqual(saved);
+    await store.setColorTheme(null);
+    expect(Object.fromEntries(dom.style)).toEqual(saved);
+    expect(store.getColorThemeState().saved).toBe(true);
+  });
+
+  it("resets to the shipped palette but remembers the custom look", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme(ocean, { custom: ocean });
+    await store.saveColorTheme(null);
+    expect(dom.style.size).toBe(0);
+    expect(store.getColorThemeState().custom).toEqual(ocean);
+    expect(readSaved(dom).custom).toEqual(ocean);
+  });
+
+  it("keeps the hue at Intensity 0 without painting anything", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await store.saveColorTheme({ base: { hue: 30, intensity: 0 }, accent: "auto", contrast: 0.5 });
+    expect(dom.style.size).toBe(0);
+    expect(store.getColorThemeState().theme.base.hue).toBe(30);
+  });
+
+  it("follows a theme another window saved", async () => {
+    const dom = installDom({ stored: { mode: "dark" } });
+    const store = await freshStore();
+    await import("../theme-generator");
+    dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: {} }));
+    dom.fireStorage(THEME_KEY);
+    await vi.waitFor(() => expect(store.getColorThemeState().theme).toEqual(ocean));
+    await vi.waitFor(() => expect(dom.style.size).toBeGreaterThan(0));
   });
 });

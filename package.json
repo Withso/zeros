@@ -83,7 +83,6 @@
     "agent:check": "node scripts/agent-env-check.mjs",
     "agent:git": "node scripts/agent-github.mjs git",
     "agent:gh": "node scripts/agent-github.mjs gh",
-    "agent:merge": "node scripts/agent-merge.mjs",
     "agent:github:check": "node scripts/agent-github.mjs check",
     "check:audit": "node scripts/check-audit.mjs",
     "licenses:prepare": "node scripts/prepare-third-party-license-graphs.mjs",
@@ -133,7 +132,7 @@
     "test:control-plane": "pnpm --dir apps/control-plane test"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.311",
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
     "@codemirror/autocomplete": "^6.20.3",
     "@codemirror/commands": "^6.10.3",
     "@codemirror/language": "^6.12.3",
@@ -141,7 +140,7 @@
     "@codemirror/search": "^6.7.1",
     "@codemirror/state": "^6.6.0",
     "@codemirror/view": "^6.43.1",
-    "@cursor/sdk": "1.2.0",
+    "@cursor/sdk": "1.5.5",
     "@decimalturn/toml-patch": "^3.3.2",
     "@fontsource-variable/geist": "^5.2.8",
     "@fontsource-variable/geist-mono": "^5.2.7",

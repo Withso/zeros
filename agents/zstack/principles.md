@@ -74,7 +74,9 @@ number instead of repeating them.
    bounded `SKIP LOCKED` claim sets, keep a connection free beside every
    long-held lock, cap slow step classes below the pool size, and price each
    recurring query: CPU per call times calls per second, against the
-   database's vCPU share.
+   database's vCPU share. A request, notice, event or poll needs no
+   transaction for authority, liveness or live delivery, and idle clients
+   cost nothing (`playbooks/cloud-cost.md`).
    Cases: `read-path-took-owner-lock`, `control-plane-pool-ownership-acquire`,
    `warm-context-capacity-commit-order`.
 

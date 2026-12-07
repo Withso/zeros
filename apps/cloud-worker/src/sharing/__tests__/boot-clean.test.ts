@@ -117,7 +117,8 @@ it("classes each survivor (worker cgroup, user session, provider agent, other) a
 
 it("reads each process's state from /proc", async () => {
   const self = await procDeps(async () => {}).identity(process.pid);
-  expect(self?.state).toMatch(/^[RS]$/);
+  // A live process may be in uninterruptible disk wait (D) on a busy runner; boot-clean only tells Z and X apart.
+  expect(self?.state).toMatch(/^[RSD]$/);
 });
 
 const hasPython = (() => { try { execFileSync("python3", ["-c", "import ctypes"], { stdio: "ignore" }); return true; } catch { return false; } })();

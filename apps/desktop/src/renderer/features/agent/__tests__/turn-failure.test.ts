@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
 import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay } from "../turn-failure";
-import { TurnFailureCard } from "../turn-failure-card";
+import { resetTimeLabel, TurnFailureCard } from "../turn-failure-card";
 import { AgentNoticeText } from "../agent-notice";
 import { metaForEvent } from "../renderers/event-meta";
 import { renderDetail } from "../renderers/event-row-renderer";
@@ -86,6 +86,30 @@ describe("persistent turn failure card", () => {
       expect(text).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
     }
     expect(event.message).toBe(message); // Presentation never rewrites diagnostics/history.
+  });
+
+  it.each([
+    { code: "consumer_terms_accept_on_web", folder: "/repo", terms: "web", label: "Review on claude.ai" },
+    { code: "consumer_terms_review_in_terminal", folder: "/repo", terms: "terminal", label: "Open in Terminal" },
+    { code: "consumer_terms_review_in_terminal", folder: "cloud://org/ws", terms: "terminal", label: "Review on claude.ai" },
+  ])("offers $label for Claude's $code in $folder, with Retry and no new chat", ({ code, folder, terms, label }) => {
+    const failure = turnFailureForCard({ events: [{ ...notice, code, message: "Accept the updated Consumer Terms, then retry." }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(failure).toMatchObject({ terms, newChatAllowed: false });
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, folder, onRetry: vi.fn(), onRetryNewChat: vi.fn() }));
+    expect(html).toContain(label);
+    expect(html).toContain("Retry");
+    expect(html).not.toContain("Retry in new chat");
+  });
+
+  it("drops Claude Code's leading notice mark from the failure line", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message: "\u2237 Claude Code error: The workspace folder is gone." }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(failure.message).toBe("The workspace folder is gone.");
+  });
+
+  it("keeps Consumer Terms actions out of read-only transcripts and other providers", () => {
+    const failure = turnFailureForCard({ events: [{ ...notice, code: "consumer_terms_accept_on_web" }], turnId: "u1", status: "failed", provider: "claude" })!;
+    expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, readOnly: true }))).not.toContain("claude.ai");
+    expect(turnFailureForCard({ events: [{ ...notice, code: "consumer_terms_accept_on_web" }], turnId: "u1", status: "failed", provider: "codex" })).not.toHaveProperty("terms");
   });
 
   it("uses the persisted organization-settings reason with a single Retry action", () => {
@@ -300,4 +324,61 @@ it.each(["apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationS
     expect(html).not.toContain("Retry");
     expect(html).toContain(folder.startsWith("cloud:") ? "Ask your organization admin" : "Open Codex settings");
   }
+});
+
+describe("Cursor rate-limit card", () => {
+  const limited = (retryAt?: number): AgentMessage => ({
+    ...notice, message: "Cursor rate limit: Cursor is rate-limiting requests. 0 of 50 requests left in this window. Retry is available when it resets.",
+    turnFailure: { turnId: "u1", kind: "rate-limited" }, ...(retryAt ? { retryAt } : {}),
+  });
+
+  it("holds Retry until the reset and shows it in local time on the grey notice", () => {
+    const at = Date.now() + 10 * 60_000;
+    const failure = turnFailureForCard({ events: [limited(at)], turnId: "u1", provider: "cursor" })!;
+    expect(failure).toMatchObject({ kind: "rate-limited", retryAt: at, tone: "neutral" });
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }));
+    expect(html).toContain("0 of 50 requests left");
+    expect(html).toContain(`Retry at ${resetTimeLabel(at)}`);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Retry at/);
+    expect(html).toContain("bg-bg2");
+    expect(html).not.toContain("bg-accent-bg");
+    expect(html).toContain("text-accent-text");
+  });
+
+  it("offers Retry once the reset has passed", () => {
+    const failure = turnFailureForCard({ events: [limited(Date.now() - 1_000)], turnId: "u1", provider: "cursor" })!;
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }));
+    expect(html).not.toContain("Retry at");
+    expect(html).not.toMatch(/<button[^>]*disabled=""/);
+  });
+
+  it("keeps other providers' limit cards on the accent notice", () => {
+    const failure = turnFailureForCard({ events: [limited()], turnId: "u1", provider: "claude" })!;
+    expect(failure.tone).toBeUndefined();
+  });
+
+  it("formats a reset on another day with its date", () => {
+    const now = new Date(2026, 0, 1, 23, 0).getTime();
+    expect(resetTimeLabel(new Date(2026, 0, 1, 23, 30).getTime(), now)).not.toMatch(/2026/);
+    expect(resetTimeLabel(new Date(2026, 0, 2, 0, 30).getTime(), now)).toMatch(/2026/);
+  });
+});
+
+it("shows a team-blocked MCP failure on the grey notice with Retry", () => {
+  const failure = turnFailureForCard({ events: [{ ...notice, code: "mcp_servers_blocked",
+    message: "Your Cursor team blocks this MCP server: linear (not on your team's allowlist). Retry sends without it; manage servers in Settings → Integrations." }],
+    turnId: "u1", provider: "cursor" })!;
+  expect(failure.tone).toBe("neutral");
+  const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }));
+  expect(html).toContain("bg-bg2");
+  expect(html).toContain("linear");
+  expect(html).toContain(">Retry");
+});
+
+it("labels Retry as Continue turn on the grey notice when the provider continues its saved turn", () => {
+  const failure = turnFailureForCard({ events: [notice], turnId: "u1", provider: "cursor" })!;
+  const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn(), continueTurn: true }));
+  expect(html).toContain("Continue turn");
+  expect(html).toContain("bg-bg2");
+  expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure, onRetry: vi.fn() }))).not.toContain("Continue turn");
 });

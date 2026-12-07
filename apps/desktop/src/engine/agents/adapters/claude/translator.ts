@@ -1,4 +1,5 @@
 import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
+import { CLAUDE_AUTO_UNCHECKED_CODE, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "@zeros/protocol/claude-auto-mode";
 
 import { ClaudeQueryUsage } from "./usage-accounting";
 import { isClaudeBackgroundAcknowledgement, type ClaudeResultOwnership } from "./result-ownership";
@@ -224,6 +225,8 @@ interface ClaudeSystemEvent {
     ambient?: boolean;
   }>;
   usage?: { duration_ms?: number };
+  /** 0.3.337+: how long a shell task's command ran, on task_notification. */
+  duration_ms?: number;
   last_tool_name?: string;
   workflow_progress?: Array<{
     type?: string;
@@ -255,6 +258,7 @@ interface ClaudeResultEvent extends ClaudeResultOwnership {
   uuid?: string;
   errors?: string[];
   startup_failure_reason?: string;
+  permission_denials?: unknown;
   subtype?: "success" | "error_max_turns" | "error_during_execution" | string;
   session_id?: string;
   total_cost_usd?: number;
@@ -561,10 +565,12 @@ export class ClaudeStreamTranslator {
    * process without publishing the acknowledgement as a completed result. */
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
+  private projectRuleToolId: string | undefined;
   private readonly feedback = new ClaudeEventFeedback({
     onLog: (message) => this.onLog(message),
-    emitQuiet: (noticeId, message, parentToolId) => {
-      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId) });
+    projectRuleTool: () => this.projectRuleToolId,
+    emitQuiet: (noticeId, message, parentToolId, code) => {
+      this.emit({ sessionId: this.sessionId, update: quietProviderNotice(noticeId, message, parentToolId, code) });
     },
     emitNotice: (noticeId, message, code) => {
       this.emit({ sessionId: this.sessionId, update: {
@@ -970,6 +976,8 @@ export class ClaudeStreamTranslator {
    * running even if this CLI build omits a matching session-state edge. */
   beginTurn(startedAt = Date.now()): void {
     this.feedback.beginTurn();
+    this.uncheckedAutoNoticed = false;
+    this.uncheckedOnlyResult = false;
     this.currentTurnUsage = undefined;
     this.fallbackGeneration++;
     this.modelTurnStartedAt = startedAt;
@@ -1273,6 +1281,15 @@ export class ClaudeStreamTranslator {
     return this.hasSeenResult;
   }
 
+  /** The last result failed only because Auto mode could not check an action.
+   * Its reply is complete; the error the process reports afterwards is not a
+   * new failure. */
+  get lastResultUncheckedOnly(): boolean {
+    return this.uncheckedOnlyResult;
+  }
+  private uncheckedOnlyResult = false;
+  private uncheckedAutoNoticed = false;
+
   /** Surfaced to the shared adapter so a stale-resume error carried by
    *  the result event (is_error + "No conversation found") becomes a real
    *  session-expired failure instead of a silent clean "refusal". */
@@ -1292,6 +1309,12 @@ export class ClaudeStreamTranslator {
   get pendingUserActionFailure(): { message: string; code: string } | null {
     const failure = this.assistantFailure;
     return failure?.code ? { message: failure.message, code: failure.code } : null;
+  }
+
+  /** Claude reports a rule it couldn't save without naming the tool call;
+   * the adapter records which call it answered with a project rule. */
+  noteProjectRuleTool(nativeToolId: string | undefined): void {
+    this.projectRuleToolId = nativeToolId;
   }
 
   /** Per-turn token/cost usage for LLM analytics. */
@@ -1864,7 +1887,7 @@ export class ClaudeStreamTranslator {
         providerStatus: event.status ?? event.patch?.status,
         summary: event.summary,
         outputFile: event.output_file,
-        durationMs: event.usage?.duration_ms,
+        durationMs: event.usage?.duration_ms ?? event.duration_ms,
         error: event.patch?.error,
       });
     }
@@ -2339,7 +2362,7 @@ export class ClaudeStreamTranslator {
         providerStatus: event.status,
         summary: event.summary,
         outputFile: event.output_file,
-        durationMs: event.usage?.duration_ms,
+        durationMs: event.usage?.duration_ms ?? event.duration_ms,
       },
       task,
     );
@@ -3076,7 +3099,13 @@ export class ClaudeStreamTranslator {
     const hasNativeErrors = Array.isArray(event.errors) && event.errors.some((error) => typeof error === "string" && error.trim());
     const terminalReason = typeof event.terminal_reason === "string" ? event.terminal_reason : null;
     const mappedTerminalReason = mapClaudeTerminalReason(terminalReason);
-    if (event.subtype === "success" && event.is_error !== true && !hasNativeErrors &&
+    const uncheckedAuto = claudeUncheckedAutoDenials(event.permission_denials);
+    // From 0.3.337 an otherwise successful run whose only problem is an action
+    // Auto mode could not check ends with is_error and the reply as result.
+    const uncheckedOnly = uncheckedAuto.length > 0 && event.subtype === "success" && !hasNativeErrors &&
+      typeof event.startup_failure_reason !== "string" && (mappedTerminalReason === null || mappedTerminalReason === "end_turn");
+    this.uncheckedOnlyResult = uncheckedOnly && event.is_error === true;
+    if (event.subtype === "success" && (event.is_error !== true || uncheckedOnly) && !hasNativeErrors &&
       (mappedTerminalReason === null || mappedTerminalReason === "end_turn")) this.transcript.final(event.result, event.uuid);
     this.hasSeenResult = true;
     if (!this.activityStopped && !preserveTurnActivity) {
@@ -3185,6 +3214,8 @@ export class ClaudeStreamTranslator {
     ) {
       this.lastStopReason = mappedTerminalReason;
       if (mappedTerminalReason === "refusal") captureTerminalError();
+    } else if (uncheckedOnly) {
+      this.lastStopReason = event.stop_reason === "max_tokens" ? "max_tokens" : "end_turn";
     } else if (event.is_error === true || (typeof event.subtype === "string" && event.subtype.startsWith("error_")) || hasNativeErrors) {
       this.lastStopReason = "refusal";
       // Standard SDK failures use errors[]. Older results used result, and
@@ -3203,6 +3234,15 @@ export class ClaudeStreamTranslator {
       this.lastStopReason = "refusal";
       this.terminalErrorMsg = "Claude ended without confirming that the turn completed.";
       this.terminalErrorCode = "INCOMPLETE_RESULT";
+    }
+
+    const uncheckedMessage = claudeUncheckedAutoMessage(uncheckedAuto);
+    if (uncheckedMessage && !this.uncheckedAutoNoticed) {
+      this.uncheckedAutoNoticed = true;
+      this.emit({ sessionId: this.sessionId, update: {
+        sessionUpdate: "error_notice", noticeId: `claude-auto-unchecked-${event.uuid ?? randomUUID()}`,
+        severity: "warning", code: CLAUDE_AUTO_UNCHECKED_CODE, recoverable: true, message: uncheckedMessage,
+      } });
     }
 
     this.currentTurnUsage = this.queryUsage.record(event);

@@ -7,7 +7,7 @@
 
 import os from "node:os";
 
-import { app, powerMonitor } from "electron";
+import { app, powerMonitor, type IpcMainInvokeEvent } from "electron";
 
 import type {
   ProcessDiagnosticsReport,
@@ -33,6 +33,9 @@ import {
 import { buildDiagnosticsReport } from "../../process-diagnostics";
 import { processResourceHistory } from "../../process-resource-history";
 import { rendererProcessOwners } from "../../renderer-process-owners";
+import { RendererMemorySteps } from "../../renderer-memory-steps";
+import { RENDERER_MEMORY_COUNTS_REQUEST_EVENT } from "../../../shared/renderer-memory";
+import { emitEvent, getMainWindow } from "../events";
 import { scrubbedRecentTail } from "./logs";
 
 interface MetricsRequest {
@@ -70,10 +73,19 @@ function parseRequest(args: Record<string, unknown>): MetricsRequest {
   };
 }
 
+const rendererMemory = new RendererMemorySteps({
+  request: step => emitEvent(RENDERER_MEMORY_COUNTS_REQUEST_EVENT, { step }),
+  log: line => { try { console.log(line); } catch { /* Closed log sink. */ } },
+  footprint: async pid => { await refreshFootprint(); return footprint?.bytesByPid.get(pid); },
+});
+
 function electronDescriptors(log = true): ElectronProcessDescriptor[] {
   const owners = rendererProcessOwners.ownersByPid();
   const metrics = app.getAppMetrics();
   if (log) logElectronMetrics(metrics);
+  const mainRenderer = metrics.find(metric => owners.get(metric.pid)?.split(", ").includes("Main window"));
+  const workingSetKb = mainRenderer?.memory?.workingSetSize;
+  rendererMemory.observe(mainRenderer?.pid ?? null, typeof workingSetKb === "number" ? workingSetKb * 1024 : undefined);
   return metrics.map((metric) => {
     const workingSetKb = metric.memory?.workingSetSize;
     return {
@@ -341,6 +353,13 @@ const coordinator = new ProcessMetricsScanCoordinator<
   MetricsRequest,
   ProcessMetricsSnapshot
 >({ terminalPids: [], terminalRootsKnown: false, detail: true }, sample);
+
+/** The main window's answer to a working-set step request: counts only, logged once as `[Zeros rendermem]`. */
+export function rendererMemoryReport(args: Record<string, unknown>, event: IpcMainInvokeEvent): boolean {
+  const window = getMainWindow();
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return false;
+  return rendererMemory.report(args.step, args.counts);
+}
 
 export async function processMetricsSnapshot(
   args: Record<string, unknown>,

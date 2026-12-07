@@ -81,6 +81,7 @@ export function providerAccountProfile(provider: string): {
   revision?: number;
   state: "connected" | "disconnected" | "expired";
   configDir?: string;
+  teamId?: number;
 } | null {
   return provider === "claude" || provider === "codex" || provider === "cursor"
     ? (credentials?.accountProfiles?.[provider] ?? null)

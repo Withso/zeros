@@ -426,6 +426,12 @@ const modelPreferenceFastSchema = z
   .boolean()
   .describe("Last Fast-mode selection for this exact model.");
 const modelPreferenceSpeedSchema = z.enum(["off", "fast", "ultrafast"]);
+const modelPreferenceContextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .describe("Last context-size selection for this exact model (the provider's own value).");
 const modelPreferenceBaseSchema = z.object({
   agent: z
     .string()
@@ -438,11 +444,13 @@ const modelPreferenceBaseSchema = z.object({
   effort: modelPreferenceEffortSchema.optional(),
   fast: modelPreferenceFastSchema.optional(),
   speed: modelPreferenceSpeedSchema.optional(),
+  context: modelPreferenceContextSchema.optional(),
 });
 const modelPreferenceSchema = z.union([
   modelPreferenceBaseSchema.extend({ effort: modelPreferenceEffortSchema }),
   modelPreferenceBaseSchema.extend({ fast: modelPreferenceFastSchema }),
   modelPreferenceBaseSchema.extend({ speed: modelPreferenceSpeedSchema }),
+  modelPreferenceBaseSchema.extend({ context: modelPreferenceContextSchema }),
 ]);
 
 const permissionPreferenceSchema = z.object({

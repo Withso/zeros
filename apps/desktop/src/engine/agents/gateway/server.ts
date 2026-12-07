@@ -50,6 +50,8 @@ import { mcpResourceHeaders } from "./resource-headers";
 import { McpOAuthCallback } from "./oauth-callback";
 import { openExternalUrl } from "./open-url";
 import type { GatewayBackend } from "../mcp-registry";
+import type { McpSchemaDialect } from "./capability";
+import { re2CompatibleTools } from "./re2-schema";
 
 type BackendTransport = StreamableHTTPClientTransport | SSEClientTransport;
 
@@ -156,6 +158,7 @@ export class McpGateway {
   private route: ReadonlyMap<string, ToolRoute> = new Map();
   /** The aggregated, namespaced tool list served to agents. */
   private aggregated: { name: string }[] = [];
+  private re2Aggregated: { name: string }[] = [];
   private readonly catalogGeneration = randomUUID();
   private catalogVersion = 0;
   private statuses: GatewayBackendStatus[] = [];
@@ -367,6 +370,7 @@ export class McpGateway {
     this.sessions.clear();
     this.readyServers.clear();
     this.aggregated = [];
+    this.re2Aggregated = [];
     this.route = new Map();
     this.statuses = [];
     if (this.httpServer) {
@@ -521,6 +525,8 @@ export class McpGateway {
     for (const warning of aggregate.warnings) console.warn(`[mcp-gateway] ${warning}`);
     const changed = !isDeepStrictEqual(this.aggregated, aggregate.tools);
     this.aggregated = aggregate.tools;
+    if (changed) this.re2Aggregated = re2CompatibleTools(aggregate.tools, (name) =>
+      console.warn(`[mcp-gateway] tool "${name}" has no object input; Antigravity cannot load it, so it is left out for Antigravity`));
     this.route = aggregate.route;
     if (changed) {
       this.catalogVersion++;
@@ -736,13 +742,13 @@ export class McpGateway {
 
   // ── agent-facing server ──────────────────────────────────
 
-  private makeServer(): Server {
+  private makeServer(dialect: McpSchemaDialect | undefined): Server {
     const server = new Server(
       { name: GATEWAY_NAME, version: GATEWAY_VERSION },
       { capabilities: { tools: { listChanged: true } } },
     );
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: this.aggregated as never,
+      tools: (dialect === "re2" ? this.re2Aggregated : this.aggregated) as never,
     }));
     server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const r = this.route.get(req.params.name);
@@ -832,13 +838,14 @@ export class McpGateway {
         res.end();
         return;
       }
-      if (req.url !== "/mcp") { res.statusCode = 404; res.end(); return; }
+      const dialect = req.url === "/mcp" ? undefined : req.url === "/mcp?schema=re2" ? "re2" : null;
+      if (dialect === null) { res.statusCode = 404; res.end(); return; }
       const sid = req.headers["mcp-session-id"];
       let transport: StreamableHTTPServerTransport | undefined =
         typeof sid === "string" ? this.sessions.get(sid) : undefined;
       if (sid && !transport) { res.statusCode = 404; res.end(); return; }
       if (!transport) {
-        const server = this.makeServer();
+        const server = this.makeServer(dialect);
         const t: StreamableHTTPServerTransport =
           new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),

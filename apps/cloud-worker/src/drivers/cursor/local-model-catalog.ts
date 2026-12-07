@@ -1,11 +1,12 @@
 import type { AgentOptions, SDKUserMessage } from "@cursor/sdk";
 import type { NativeAgent, NativeRun, NativeSDK, NativeSend } from "./native-types";
 
-// @cursor/sdk 1.2.0 validates `model` inside Agent.create/resume, and again in
-// every send, against a fresh GET /v1/models, even though the host read the
-// same catalog a moment earlier. The SDK reads CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON instead of that
-// request, before its first network request. Local's cursor-host.cjs applies
-// the same rules; both are pinned against the real SDK.
+// @cursor/sdk validates `model` inside Agent.create/resume, and again in every
+// send, against GET /v1/models, even though the host read the same catalog a
+// moment earlier. Re-read in 1.5.5: it still reads
+// CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON before that request (create/resume now
+// stop waiting after 10s and defer the check to the first send). Local's
+// cursor-host.cjs applies the same rules; both are pinned against the real SDK.
 const LOCAL_MODEL_CATALOG_ENV = "CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON";
 const MAX_RECORDS = 8;
 const MAX_CHARS = 64 * 1024;

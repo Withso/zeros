@@ -31,6 +31,7 @@ interface CodexOptions {
   gitEnvironment?: NodeJS.ProcessEnv;
   requestTimeoutMs?: number;
   interruptTimeoutMs?: number;
+  killAfterMs?: number;
 }
 
 interface Turn {
@@ -127,6 +128,7 @@ export class CodexDriver implements Driver {
       cwd: input.cwd,
       env: agentEnvironment({ agent: "codex", token: input.proxy.token }, this.options.environment, input.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, input.gitEnvironment) : this.options.gitEnvironment, input.application?.variables, input.zerosEnvironment),
       requestTimeoutMs: this.options.requestTimeoutMs ?? 30_000,
+      ...(this.options.killAfterMs !== undefined ? { killAfterMs: this.options.killAfterMs } : {}),
       onNotification: (method, params) => this.notification(method, params),
       onRequest: (method, params, id) => this.nativeRequest(method, params, id),
       onClose: (error) => { this.state = "closed"; this.inventory?.close(); this.mapper?.endAgentActivity(); this.settle(error); },

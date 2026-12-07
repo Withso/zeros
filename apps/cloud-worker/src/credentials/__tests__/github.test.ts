@@ -175,7 +175,7 @@ it("waits for transport recovery within one deadline instead of refusing an offl
   expect(await result).toMatchObject({ value: { token: "fixture-after-recovery" } });
 });
 
-it("retries a transient credential refusal once, coalesces the second caller and never caches a refusal", async () => {
+it("retries a transient credential refusal, coalesces the second caller and never caches a refusal", async () => {
   vi.useFakeTimers();
   const frames: CloudV2WorkerFrame[] = [];
   const tokens = new GithubTokens(async frame => { frames.push(frame); return true; });
@@ -191,6 +191,24 @@ it("retries a transient credential refusal once, coalesces the second caller and
   expect(await result).toMatchObject({ value: { token: "fixture-retried" } });
   expect(await tokens.get()).toMatchObject({ token: "fixture-retried" });
   expect(frames).toHaveLength(2);
+});
+
+it("keeps asking through a control-plane drain with backoff, inside the caller's deadline", async () => {
+  vi.useFakeTimers();
+  const started = Date.now(), sent: number[] = [];
+  // A deploy: the old server answers 503 (the transport's "unavailable") for four seconds, then the new one answers.
+  const tokens = new GithubTokens(async frame => {
+    if (frame.t !== "request") return false;
+    sent.push(Date.now() - started);
+    queueMicrotask(() => tokens.receive(Date.now() - started < 4000 ? { t: "refusal", id: frame.id, code: "unavailable" }
+      : { t: "reply", id: frame.id, token: "fixture-after-drain", expiresAt: Date.now() + 120_000 }));
+    return true;
+  });
+  cleanup.push(async () => tokens.disconnect()); tokens.connect();
+  const result = tokens.get().then(value => ({ value }), error => ({ error }));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(await result).toMatchObject({ value: { token: "fixture-after-drain" } });
+  expect(sent.slice(1).map((at, index) => at - sent[index]!)).toEqual([250, 500, 1000, 2000, 2000]);
 });
 
 it("passes a permanent typed refusal through the Unix broker and askpass without retrying or provider prose", async () => {

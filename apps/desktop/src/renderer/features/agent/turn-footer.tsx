@@ -62,7 +62,7 @@ import { FileTypeIcon } from "./composer-editor/file-type-icon";
 import { partitionTurn } from "./turn-partition";
 import { AgentNoticeText } from "./agent-notice";
 import { TurnFailureCard } from "./turn-failure-card";
-import { turnFailureForCard, turnFailureRecovered, type TurnFailure } from "./turn-failure";
+import { turnFailureForCard, turnFailureRecovered, WORKSPACE_START_FAILED, type TurnFailure } from "./turn-failure";
 import { openCodeCommandCompletionLabel } from "./transcript-notices";
 import { useSessionsStore } from "./sessions-store";
 import { useAgentSessions } from "./sessions-hooks";
@@ -81,7 +81,9 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { Badge } from "@/renderer/shared/ui/primitives";
 import { turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
-import { cloudWorkspaceKey, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { agentFamily } from "./model-catalog";
+import { turnProducedWork } from "./retry-agent-turn";
 import type { TurnSummary } from "@zeros/protocol/turns";
 
 const COLLAPSED_FILE_COUNT = 4;
@@ -165,6 +167,7 @@ export function settledTurnFailurePresentation(
 ): { card: TurnFailure | null; label: string | null } {
   if (!failure) return { card: null, label: null };
   if (isLatestTurn) return { card: failure, label: null };
+  if (failure.kind === WORKSPACE_START_FAILED) return { card: null, label: "WORKSPACE FAILED TO START" };
   const label = turnFooterFailureLabel({
     kind: failure.kind as AgentFailure["kind"],
     stage: "prompt",
@@ -755,6 +758,10 @@ export const TurnFooter = memo(function TurnFooter({
     retrying,
     turnFailureRecovered(events, turnId),
   );
+  // Cursor Local continues its own saved turn (resumeTurn) when Retry
+  // follows a turn that already did work; other providers resend.
+  const continueTurn = !!settledFailure.card && agentFamily(turn?.agentId ?? provider ?? null) === "cursor" &&
+    !isCloudWorkspace(folder ?? undefined) && turnProducedWork(events);
   // The below-footer Continue row (last turn only).
   const continueReason =
     !readOnly && isLastTurn && onContinue
@@ -773,6 +780,7 @@ export const TurnFooter = memo(function TurnFooter({
           onReconnect={!readOnly && isLastTurn ? onReconnect : undefined}
           onStartNewSession={!readOnly && isLastTurn ? onStartNewSession : undefined}
           onChooseModel={!readOnly && isLastTurn ? onChooseModel : undefined}
+          continueTurn={continueTurn}
         />
       )}
       <div className="mt-1 flex flex-wrap items-center gap-x-0.5 gap-y-1.5 text-xs">

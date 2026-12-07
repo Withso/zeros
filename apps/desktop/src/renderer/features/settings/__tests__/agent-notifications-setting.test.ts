@@ -23,7 +23,7 @@ it("renders loading, persisted off, denied and retry states with the last good p
   h.ready = true;
   expect(render()).toContain("Agent notifications");
   expect(render()).toContain('disabled=""');
-  expect(render()).toContain("Get a Mac notification when an agent finishes or needs your approval.");
+  expect(render()).toContain("When an agent finishes or needs approval.");
 
   h.invoke.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("permission read failed"));
   await refreshAgentNotificationSettings();
@@ -40,7 +40,7 @@ it("renders loading, persisted off, denied and retry states with the last good p
   h.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce("denied");
   await getAgentNotificationSettings().error?.retry();
   expect(render()).toContain('aria-checked="true"');
-  expect(render()).toContain("Notifications are off for Zeros in macOS System Settings");
+  expect(render()).toContain("Off for Zeros in macOS System Settings.");
   expect(render()).toContain("Open System Settings");
 
   h.invoke.mockRejectedValueOnce(new Error("write failed"));

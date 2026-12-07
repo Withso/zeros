@@ -801,6 +801,9 @@ export interface ErrorNoticeUpdate {
   /** Engine-confirmed terminal failure. Optional for older transcripts and
    * provider retry notices; turn identity prevents late errors crossing turns. */
   turnFailure?: { turnId: string; kind: string };
+  /** Epoch ms when the provider's rate limit resets. The renderer shows it in
+   *  local time and holds Retry until then. */
+  retryAt?: number;
   /** Classified provider failure, including autonomous work with no prompt
    * receipt. Does not establish turn ownership or automatic recoverability. */
   failureKind?: string;
@@ -874,6 +877,10 @@ export interface UsageUpdateNotification {
    *  whose protocol has no breakdown (Codex) omit it and the popover
    *  shows Used/Free only. Ordered as received; tokens are absolute. */
   categories?: ContextUsageCategory[];
+  /** Token count at which the provider compacts automatically, when below
+   *  `size`. Omitted = unchanged (partial update); null = no automatic
+   *  compaction point to show. The provider may tune it per account. */
+  autoCompactAt?: number | null;
 }
 
 /** Absolute accounting snapshot for an exact user turn, including late native

@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SDKUserMessage } from "@cursor/sdk";
 import type { ContentBlock, PromptResponse, SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
+import { cursorContextWindow } from "@zeros/protocol/model-context";
+import { cursorCliConfigPath } from "@zeros/protocol/cursor-commit-credit";
+import { CURSOR_MCP_SERVERS_BLOCKED, cursorBlockedMcpMessage, cursorBlockedMcpServers } from "@zeros/protocol/cursor-mcp-policy";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import type { DriverMcpServers } from "../../mcp/gateway";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
@@ -13,6 +18,7 @@ import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { CursorProcess } from "./host-process";
 import { CursorBackgroundShells } from "./background-shells";
+import { applyCursorCommitCredit } from "./commit-credit";
 import { CURSOR_VERSION, type CursorAgentUsage, type HostEvent } from "./native-types";
 import { CursorSdkTranslator } from "./translator";
 import { CursorSubagentTranscriptReader } from "./subagent-transcript-reader";
@@ -24,10 +30,14 @@ interface Options {
 }
 interface Turn {
   observed?: boolean;
+  /** One "Reconnecting agent" notice per reconnect, cleared on `connected`. */
+  reconnecting?: boolean;
   modeId: "agent" | "plan";
-  id: string; runId?: string; model: string; effort?: string; fast: boolean; stopped: boolean; closing: boolean;
+  id: string; runId?: string; model: string; effort?: string; fast: boolean; context?: string; stopped: boolean; closing: boolean;
   mapper: CursorSdkTranslator; transcripts: CursorSubagentTranscriptReader;
   callbackUsage?: TurnUsage; streamedUsage?: TurnUsage;
+  /** Sum of completed model calls (SDK 1.4+); the usage a failed run leaves. */
+  modelCallUsage?: TurnUsage;
   controls: AbortController; poll?: ReturnType<typeof setInterval>;
   resolve(result: PromptResponse): void; reject(error: Error): void;
   done: Promise<void>; finish(): void;
@@ -43,6 +53,11 @@ export class CursorDriver implements Driver {
   private nativeSessionId?: string;
   private modeId: "agent" | "plan" = "agent";
   private model = "composer-2.5";
+  private context?: string;
+  private commitCredit?: boolean;
+  /** The CLI config the host's SDK reads, from the host's own environment. */
+  private cliConfigPath?: string;
+  private readonly blockedMcp = new Set<string>();
   private effort?: string;
   private fast = false;
   private process?: CursorProcess;
@@ -62,7 +77,7 @@ export class CursorDriver implements Driver {
     if (input.modeId !== undefined && input.modeId !== "agent" && input.modeId !== "plan") throw new Error("Invalid Cursor mode.");
     this.modeId = input.modeId ?? "agent";
     if (input.model) this.model = validModel(input.model);
-    this.effort = input.effort; this.fast = input.fast === true;
+    this.effort = input.effort; this.fast = input.fast === true; this.context = input.context; this.commitCredit = input.commitCredit;
     await this.ensureProcess();
     return { nativeSessionId: this.nativeSessionId! };
   }
@@ -76,9 +91,9 @@ export class CursorDriver implements Driver {
     let resolve!: Turn["resolve"], reject!: Turn["reject"], finish!: () => void;
     const result = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const done = new Promise<void>(yes => { finish = yes; });
-    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
+    const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, context: this.context, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
       controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId,
-        onLog: this.onLog,
+        onLog: this.onLog, contextWindow: () => cursorContextWindow({ id: turn.model, ...(turn.context ? { params: [{ id: "context", value: turn.context }] } : {}) }), shellOutputIntervalMs: 250,
         emit: event => { if (this.active === turn && !this.disposed) this.emit(event); },
         readSubagentTranscript: (child, final) => transcripts.read(child, final) }) };
     this.active = turn;
@@ -107,12 +122,13 @@ export class CursorDriver implements Driver {
       update: { sessionUpdate: "current_mode_update", currentModeId: modeId } });
   }
 
-  async updateConfig(config: { model?: string; effort?: string; fast: boolean }): Promise<void> {
+  async updateConfig(config: { model?: string; effort?: string; fast: boolean; context?: string; commitCredit?: boolean }): Promise<void> {
     this.ready();
     if (config.model !== undefined) this.model = validModel(config.model);
     // Cursor's SDK has no live configuration control. Each prompt captures
     // its own selection before any await; changes belong to the next send.
-    this.effort = config.effort; this.fast = config.fast;
+    this.effort = config.effort; this.fast = config.fast; this.context = config.context;
+    if (config.commitCredit !== undefined) this.commitCredit = config.commitCredit;
   }
 
   interrupt(): Promise<void> {
@@ -164,9 +180,11 @@ export class CursorDriver implements Driver {
       ? new CursorBackgroundShells(env.HOME ?? homedir(), input.cwd, env.CURSOR_DATA_DIR, input.onBackgroundWorkChange)
       : undefined;
     this.backgroundShells = shells;
+    this.cliConfigPath = cursorCliConfigPath(env, env.HOME ?? homedir(), join);
     const host = new CursorProcess({ path: this.options.hostPath ?? fileURLToPath(new URL("./cursor-host.mjs", import.meta.url)),
       cwd: input.cwd, env: { ...env, ...shells?.environment },
       timeoutMs: this.options.requestTimeoutMs ?? 30_000, redact: message => this.redact(message),
+      onStderr: line => { if (this.process === host) logProviderDiagnostic("cursor", input, `host: ${line}`); },
       onEvent: event => { if (this.process === host) this.event(event); },
       onClose: error => {
         if (this.process !== host) return;
@@ -177,8 +195,8 @@ export class CursorDriver implements Driver {
     const opening = (async () => {
       try {
         const result = await host.request<{ nativeSessionId: string; version: string }>("open", {
-          cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast,
-          ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}) });
+          cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
+          ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId)) throw new Error("Cursor returned a different or closed native session.");
         this.nativeSessionId = result.nativeSessionId;
@@ -193,9 +211,18 @@ export class CursorDriver implements Driver {
     try { await opening; } finally { if (this.opening === opening) this.opening = undefined; }
   }
 
+  /** The SDK rereads the config at each run, so this precedes the prompt.
+   *  A failed write keeps the VM's current credit and never blocks a turn. */
+  private async applyCommitCredit(): Promise<void> {
+    if (this.commitCredit === undefined || !this.cliConfigPath) return;
+    try { await applyCursorCommitCredit(this.cliConfigPath, this.commitCredit); }
+    catch (error) { this.onLog(`Cursor commit credit was not applied: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+
   private async start(turn: Turn, message: SDKUserMessage): Promise<void> {
     try {
       await this.ensureProcess();
+      await this.applyCommitCredit();
       if (this.active !== turn || this.disposed) return;
       if (turn.stopped) { await this.settle(turn); return; }
       turn.poll = setInterval(() => {
@@ -204,7 +231,7 @@ export class CursorDriver implements Driver {
       }, 1200);
       turn.poll.unref();
       driverTiming(this.input, "turn_sent");
-      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast });
+      const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.context ? { context: turn.context } : {}) });
       if (this.active === turn && (!result.runId || result.runId !== turn.runId)) throw new Error("Cursor returned a different native run.");
     } catch (error) {
       if (this.active === turn) {
@@ -218,6 +245,14 @@ export class CursorDriver implements Driver {
     const turn = this.active;
     if (!turn || turn.id !== event.turnId || turn.closing || this.disposed) return;
     const value = record(event.value);
+    if (event.kind === "connection") {
+      const reconnecting = value.state === "reconnecting";
+      if (reconnecting && !turn.reconnecting && !turn.stopped)
+        this.emit({ sessionId: this.input!.sessionId, update: { sessionUpdate: "error_notice", noticeId: `cursor-reconnect-${randomUUID()}`,
+          severity: "warning", recoverable: true, code: "api_retry", message: "Cursor lost its connection and is reconnecting." } });
+      turn.reconnecting = reconnecting;
+      return;
+    }
     if (event.kind === "started") {
       if (value.agentId !== this.nativeSessionId || typeof value.runId !== "string" || !value.runId || turn.runId)
         throw new Error("Invalid Cursor run identity.");
@@ -232,6 +267,7 @@ export class CursorDriver implements Driver {
     } else if (!turn.stopped) {
       if (event.kind === "delta") {
         if (value.type === "turn-ended") turn.callbackUsage = sumCursorUsage(turn.callbackUsage, cursorTokenUsage(value.usage));
+        if (value.type === "model-call-completed") turn.modelCallUsage = sumCursorUsage(turn.modelCallUsage, cursorTokenUsage(value.usage));
         turn.mapper.feedDelta(value);
       } else if (event.kind === "step") turn.mapper.feedStep(value);
       else if (turn.mapper.acceptsMessage(value)) {
@@ -245,17 +281,19 @@ export class CursorDriver implements Driver {
   private async settle(turn: Turn, error?: unknown, result: Record<string, unknown> = {}, billed?: unknown): Promise<void> {
     if (this.active !== turn || turn.closing) return;
     turn.closing = true; clearInterval(turn.poll); turn.controls.abort();
+    let failedUsage: TurnUsage | undefined;
     try {
       await turn.mapper.flushSubagents({ readFinal: !turn.stopped, canReadFinal: () => !turn.stopped,
         ownsUpdates: () => this.active === turn && !this.disposed });
       await this.backgroundShells?.afterTurn();
       const status = typeof result.status === "string" ? result.status.toLowerCase() : undefined;
-      const tokens = cursorTokenUsage(result.usage) ?? turn.streamedUsage ?? turn.callbackUsage;
+      const tokens = cursorTokenUsage(result.usage) ?? turn.streamedUsage ?? turn.callbackUsage ?? turn.modelCallUsage;
       const snapshot = record(billed);
       const billing = cursorRunUsage(Array.isArray(snapshot.runs)
         ? { runs: snapshot.runs.filter(row => !!row && typeof row === "object") } as CursorAgentUsage : undefined, turn.runId);
       const usage: TurnUsage | undefined = billing || tokens ? { ...billing, ...tokens, accountingVersion: 1, costKind: "reported" } : undefined;
       const effectiveModel = typeof record(result.model).id === "string" ? record(result.model).id as string : turn.model;
+      failedUsage = usage;
       if (turn.stopped || status === "cancelled" || turn.mapper.stopReason === "cancelled") {
         turn.resolve({ stopReason: "cancelled", effectiveModel, ...(usage ? { usage } : {}) }); return;
       }
@@ -267,7 +305,11 @@ export class CursorDriver implements Driver {
         throw new Error("Cursor disconnected before confirming that the turn finished.");
       turn.mapper.recoverFinalAnswer(result.result);
       turn.resolve({ stopReason: turn.mapper.stopReason, effectiveModel, ...(usage ? { usage } : {}) });
-    } catch (failure) { turn.reject(this.error(failure)); }
+    } catch (failure) {
+      // A failed turn keeps the tokens its completed model calls used.
+      const error = this.error(failure);
+      turn.reject(failedUsage ? Object.assign(error, { usage: failedUsage }) : error);
+    }
     finally {
       turn.transcripts.dispose(); if (this.active === turn) this.active = undefined; turn.finish();
     }
@@ -289,6 +331,13 @@ export class CursorDriver implements Driver {
   private ready(): void { if (!this.input || this.disposed) throw new Error("Cursor driver is not ready."); }
   private error(error: unknown, terminalStatus = false): Error {
     if (error instanceof Error && "rawMessage" in error) return error;
+    const blocked = cursorBlockedMcpServers(error);
+    if (blocked) {
+      // The next host leaves these out, so Retry sends without them.
+      for (const server of blocked) this.blockedMcp.add(server.name);
+      return Object.assign(new Error(cursorBlockedMcpMessage(blocked, true)), {
+        providerCode: CURSOR_MCP_SERVERS_BLOCKED, rawMessage: this.redact(normalizeProviderError("cursor", error).message) });
+    }
     const native = normalizeProviderError("cursor", error);
     const detail = this.redact(native.message);
     if (terminalStatus) {
@@ -296,6 +345,13 @@ export class CursorDriver implements Driver {
         sanitizeProviderDisplayText(detail) || "Cursor stopped without reporting an error."), { rawMessage: detail });
     }
     return retainProviderFailure("cursor", error, detail);
+  }
+  /** The session's servers, less any a Cursor team policy rejected. */
+  private mcpServers(): DriverMcpServers | undefined {
+    const servers = this.input?.mcpServers;
+    if (!servers || !this.blockedMcp.size) return servers;
+    const kept = Object.fromEntries(Object.entries(servers).filter(([name]) => !this.blockedMcp.has(name)));
+    return Object.keys(kept).length ? kept : undefined;
   }
   private redact(message: string): string { return redactDriverMessage(message, this.input); }
   private emit(event: SessionNotification): void {

@@ -1,14 +1,18 @@
-import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, PermissionMode, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 
 export class Channel<T> implements AsyncIterable<T> {
   private values: T[] = [];
-  private waiting?: (item: IteratorResult<T>) => void;
+  private waiting?: { resolve: (item: IteratorResult<T>) => void; reject: (error: Error) => void };
   private ended = false;
-  push(value: T): void { if (this.waiting) { const resolve = this.waiting; this.waiting = undefined; resolve({ done: false, value }); } else this.values.push(value); }
-  end(): void { this.ended = true; this.waiting?.({ done: true, value: undefined }); this.waiting = undefined; }
+  private failure?: Error;
+  push(value: T): void { if (this.waiting) { const { resolve } = this.waiting; this.waiting = undefined; resolve({ done: false, value }); } else this.values.push(value); }
+  end(): void { this.ended = true; this.waiting?.resolve({ done: true, value: undefined }); this.waiting = undefined; }
+  /** End the stream as the SDK does when the CLI exits nonzero. */
+  fail(error: Error): void { this.failure = error; this.waiting?.reject(error); this.waiting = undefined; }
   [Symbol.asyncIterator](): AsyncIterator<T> {
     return { next: () => this.values.length ? Promise.resolve({ done: false, value: this.values.shift()! })
-      : this.ended ? Promise.resolve({ done: true, value: undefined }) : new Promise(resolve => { this.waiting = resolve; }) };
+      : this.failure ? Promise.reject(this.failure)
+      : this.ended ? Promise.resolve({ done: true, value: undefined }) : new Promise((resolve, reject) => { this.waiting = { resolve, reject }; }) };
   }
 }
 
@@ -16,7 +20,7 @@ export class FakeQuery extends Channel<unknown> {
   closed = false; interrupts = 0; models: string[] = [];
   flagSettings: Record<string, unknown>[] = [];
   modes: string[] = [];
-  async setPermissionMode(mode: string): Promise<void> { this.modes.push(mode); }
+  async setPermissionMode(mode: string): Promise<{ mode?: PermissionMode } | undefined> { this.modes.push(mode); return { mode: mode as PermissionMode }; }
   private readonly input: AsyncIterator<SDKUserMessage>;
   constructor(readonly args: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) { super(); this.input = args.prompt[Symbol.asyncIterator](); }
   async read(): Promise<SDKUserMessage> { const next = await this.input.next(); if (next.done) throw new Error("Input ended"); return next.value; }

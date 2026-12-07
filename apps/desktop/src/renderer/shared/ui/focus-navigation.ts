@@ -14,6 +14,7 @@ const NAVIGATION_KEYS = new Set([
 
 let keyboardNavigation = false;
 let interactionVersion = 0;
+let inAppInteractionVersion = 0;
 let focused: Element | null = null;
 let returningFromFrame = false;
 
@@ -43,6 +44,13 @@ export function isKeyboardNavigationActive(): boolean {
   return keyboardNavigation;
 }
 
+/** Counts only pointer and key input inside the app. Unlike getFocusInteractionVersion, the window coming
+ *  forward (blur, visibilitychange) does not count: a link that brings the app forward still owns its
+ *  focus handoff. */
+export function getInAppInteractionVersion(): number {
+  return inAppInteractionVersion;
+}
+
 /** Invalidates deferred focus after any newer interaction, including A → B → A. */
 export function getFocusInteractionVersion(): number {
   return interactionVersion;
@@ -52,12 +60,14 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   const options = { capture: true, passive: true };
   window.addEventListener("pointerdown", () => {
     interactionVersion++;
+    inAppInteractionVersion++;
     returningFromFrame = false;
     keyboardNavigation = false;
     paintFocus(focused);
   }, options);
   window.addEventListener("keydown", (event) => {
     interactionVersion++;
+    inAppInteractionVersion++;
     returningFromFrame = false;
     if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
     const target = event.composedPath()[0];

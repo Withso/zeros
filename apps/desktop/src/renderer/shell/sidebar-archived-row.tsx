@@ -15,7 +15,7 @@ import { Button } from "../shared/ui/primitives/button";
 import { IconButton } from "../shared/ui/primitives/icon-button";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { prMarkGroups, prMarkLayout, workspacePullRequests } from "./sidebar-view-model";
-import { SidebarPlacementIcon, SidebarPrMarks, SidebarWorkspaceRowMeta } from "./sidebar-workspace-row-meta";
+import { SIDEBAR_ROW_META_TEXT_CLS, SidebarPlacementIcon, SidebarPrMarks, SidebarWorkspaceRowMeta } from "./sidebar-workspace-row-meta";
 import {
   COMPACT_PR_END_CLS,
   GLYPH_BOX_CLS,
@@ -118,7 +118,7 @@ export function SidebarArchivedWorkspaceRow({
                   </span>
                 )}
                 <span className={pulls.length > 0 ? COMPACT_PR_END_CLS : "contents"}>
-                  <span className="text-fg3 text-3xxs shrink-0 tabular-nums">{formatCompactAge(at)}</span>
+                  <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")}>{formatCompactAge(at)}</span>
                 </span>
               </span>
             )}
@@ -134,7 +134,7 @@ export function SidebarArchivedWorkspaceRow({
             />
           )}
           {projectName && (
-            <span className="text-fg3 truncate text-3xxs leading-4" data-sidebar-project-name>{projectName}</span>
+            <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "truncate text-3xxs leading-4")} data-sidebar-project-name>{projectName}</span>
           )}
         </span>
       </span>

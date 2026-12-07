@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
-import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamNotice, type AccountStreamState } from "../../shared/cloud-account-stream";
+import { ACCOUNT_STREAM_PROOF_WAIT_MS, ACCOUNT_STREAM_REQUESTS_PER_MINUTE, ACCOUNT_STREAM_SILENCE_MS, AccountStreamClient, type AccountStreamSocket, type AccountStreamStored } from "../cloud-account-stream/client";
+import { accountStreamProvesHistory, accountStreamQueueRevision, type AccountStreamLiveSnapshot, type AccountStreamNotice,
+  type AccountStreamState } from "../../shared/cloud-account-stream";
 
 const ORG = "99999999-9999-4999-8999-999999999999";
 const ws = (index: number) => `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`;
@@ -26,6 +27,7 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
   let now = 0, sequence = 0;
   const timers = new Map<number, { at: number; run: () => void }>();
   const sockets: FakeSocket[] = [], states: AccountStreamState[] = [], notices: AccountStreamNotice[] = [], logs: string[] = [];
+  const lives: AccountStreamLiveSnapshot[] = [];
   const tokens: Array<string | undefined> = [];
   let issued = 0;
   const client = new AccountStreamClient({
@@ -33,6 +35,7 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
     token: options.token ?? (async rejected => { tokens.push(rejected); return `token-${++issued}`; }),
     stored: target => options.stored?.(target.chatId, target.workspaceId) ?? null,
     state: state => states.push(state), notice: notice => notices.push(notice), log: line => logs.push(line),
+    live: snapshot => lives.push(snapshot),
     timers: { set: (run, ms) => { const id = ++sequence; timers.set(id, { at: now + ms, run }); return id; }, clear: id => { timers.delete(id as number); } },
     now: () => now, random: () => 0.5,
   });
@@ -50,18 +53,85 @@ function harness(options: { stored?: (chatId: string, workspaceId: string) => Ac
   const socket = () => sockets.at(-1)!;
   const state = (): AccountStreamState => states.at(-1) ?? { open: false, live: false, answered: [], proven: {}, generation: 0 };
   /** Opens a socket and answers every subscribe with the given chats per workspace. */
-  const connect = async (chats: Record<string, Array<{ chatId: string; revision: number; queueRevision: number | null }> | null> = {},
-    grants: Record<string, { history: boolean; receipts: boolean }> = {}) => {
+  const connect = async (chats: Record<string, Array<{ chatId: string; revision: number; queueRevision: number | null; live?: unknown }> | null> = {},
+    grants: Record<string, { history: boolean; receipts: boolean }> = {}, features?: string[]) => {
     await flush(); socket().accept();
-    socket().frame({ type: "ready", state: "live", limits: {} });
+    socket().frame({ type: "ready", state: "live", limits: {}, ...(features ? { features } : {}) });
     for (const request of socket().subscribes())
       socket().frame({ type: "subscribed", id: request.id, workspaces: request.workspaces.map(workspaceId => ({ workspaceId,
         ...(grants[workspaceId] ?? { history: true, receipts: true }), chats: workspaceId in chats ? chats[workspaceId] : [] })), refused: [], more: false });
   };
-  return { client, sockets, states, notices, logs, tokens, advance, flush, socket, state, connect, timersPending: () => timers.size };
+  const live = (): AccountStreamLiveSnapshot => lives.at(-1) ?? {};
+  return { client, sockets, states, notices, logs, tokens, lives, live, advance, flush, socket, state, connect, timersPending: () => timers.size };
 }
 
 describe("account stream client in main", () => {
+  describe("renew-v1: keeps the socket across a token refresh", () => {
+    const URL = "wss://api.example.test/v2/cloud/account-stream";
+    const renews = (socket: FakeSocket) => socket.sent.filter(frame => frame.type === "renew");
+
+    it("answers `expiring` with a fresh token on the same socket, and keeps its subscriptions", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["renew-v1"]);
+      const socket = h.socket();
+      socket.frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(h.tokens).toEqual([undefined, "token-1"]);
+      expect(renews(socket)).toEqual([{ type: "renew", id: expect.any(String), token: "token-2" }]);
+      socket.frame({ type: "renewed", id: renews(socket)[0]!.id, closesAt: 300_000 });
+      socket.frame({ type: "expiring", closesAt: 240_000 });
+      await h.flush();
+      // The accepted token is the one in use now: the next renewal names it.
+      expect(h.tokens).toEqual([undefined, "token-1", "token-2"]);
+      expect(renews(socket).map(frame => frame.token)).toEqual(["token-2", "token-3"]);
+      expect(h.sockets).toHaveLength(1);
+      expect(socket.subscribes()).toHaveLength(1);
+      expect(h.state()).toMatchObject({ open: true, answered: [W1] });
+      await h.advance(60_000);
+      expect(h.logs.join("\n")).not.toMatch(/token-\d/);
+      expect(h.logs.at(-1)).toContain("renewed=1");
+    });
+
+    it("never sends `renew` to a server that did not offer it, and reconnects at the close as before", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["live-v1"]);
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(renews(h.socket())).toEqual([]);
+      expect(h.tokens).toEqual([undefined]);
+      h.socket().end(4002);
+      await h.flush();
+      expect(h.tokens).toEqual([undefined, "token-1"]);
+      expect(h.sockets).toHaveLength(2);
+    });
+
+    it("sends nothing without a fresher token, and after a refused renewal reconnects with the stored one", async () => {
+      let next: string | null = "token-1";
+      const asked: Array<string | undefined> = [];
+      const h = harness({ token: async rejected => { asked.push(rejected); return next; } });
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["renew-v1"]);
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(renews(h.socket())).toEqual([]);
+      next = "token-other-account";
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(renews(h.socket()).map(frame => frame.token)).toEqual(["token-other-account"]);
+      // Refused (another account or session): the server closes 4002; the reconnect names the token the socket used,
+      // so the session layer hands over what it stores without refreshing it again.
+      h.socket().end(4002);
+      await h.flush();
+      expect(asked.at(-1)).toBe("token-1");
+      expect(h.socket().token).toBe("token-other-account");
+    });
+  });
+
   it("dials with the session's token and subscribes the follow set in batches of 256, again after every reconnect", async () => {
     const h = harness();
     h.client.follow(Array.from({ length: 300 }, (_, index) => ({ organizationId: ORG, workspaceId: ws(index) })));
@@ -264,7 +334,7 @@ describe("account stream client in main", () => {
     h.socket().frame({ type: "messages", workspaceId: W2, chatId: "a", revision: 9 });
     await h.advance(60_000);
     expect(h.notices).toHaveLength(3);
-    expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 reads_caused=2 reads_avoided=2");
+    expect(h.logs.at(-1)).toBe("[account-stream-client] minute connects=1 subscribes=1 baseline_chats=4 notices=5 live=0 reads_caused=2 reads_avoided=2 renewed=0");
   });
 
   it("keeps every request within the server's per-minute budget: fifteen replacements 3 s apart, and a resync on top", async () => {
@@ -337,5 +407,157 @@ describe("account stream client in main", () => {
     expect(h.sockets).toHaveLength(0);
     h.client.stop();
     expect(h.state()).toMatchObject({ open: false, live: false, answered: [], proven: {} });
+  });
+
+  describe("live-v1: every followed chat's turn state, for the sidebar of a Mac that did not send the turn", () => {
+    const working = (revision: number, startedAt = 1_000) => ({ revision, state: "working", turn: { startedAt, agentId: "claude" } });
+    const setup = async (features: string[] | undefined = ["live-v1"]) => {
+      const h = harness();
+      h.client.follow([W1, W2].map(workspaceId => ({ organizationId: ORG, workspaceId })));
+      h.client.start("wss://api.example.test/s");
+      await h.connect({ [W1]: [{ chatId: "a", revision: 3, queueRevision: 2, live: working(7) }, { chatId: "b", revision: 1, queueRevision: 1 }] },
+        {}, features);
+      return h;
+    };
+
+    it("subscribes only after ready, asking for live states only where the server offers live-v1", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start("wss://api.example.test/s");
+      await h.flush(); h.socket().accept();
+      // An older server refuses a subscribe with an unknown key, so nothing is sent before ready names the features.
+      expect(h.socket().sent).toEqual([]);
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      expect(h.socket().subscribes()).toEqual([{ type: "subscribe", id: expect.any(String), workspaces: [W1] }]);
+      const offered = await setup();
+      expect(offered.socket().subscribes().every(request => (request as { live?: boolean }).live === true)).toBe(true);
+    });
+
+    it("publishes the baseline's working chats, then each frame above the chat's revision; idle and stale frames clear or drop", async () => {
+      const h = await setup();
+      expect(h.live()).toEqual({ [W1]: { a: { state: "working", revision: 7, startedAt: 1_000 } } });
+      h.socket().frame({ type: "live", workspaceId: W2, chatId: "c", revision: 2, state: "queued" });
+      expect(h.live()[W2]).toEqual({ c: { state: "queued", revision: 2 } });
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 6, state: "idle" });
+      expect(h.live()[W1]?.a?.state).toBe("working");
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 8, state: "waiting" });
+      expect(h.live()[W1]?.a).toEqual({ state: "waiting", revision: 8 });
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 9, state: "idle" });
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 8, state: "working" });
+      expect(h.live()).toEqual({ [W2]: { c: { state: "queued", revision: 2 } } });
+    });
+
+    it("ignores live frames for workspaces it does not follow, and proves nothing once the socket ends or the workspace leaves", async () => {
+      const h = await setup();
+      h.socket().frame({ type: "live", workspaceId: W3, chatId: "x", revision: 1, state: "working" });
+      expect(h.live()[W3]).toBeUndefined();
+      h.client.follow([{ organizationId: ORG, workspaceId: W2 }]);
+      await h.advance(3_000);
+      expect(h.live()[W1]).toBeUndefined();
+      h.socket().frame({ type: "live", workspaceId: W2, chatId: "c", revision: 1, state: "working" });
+      expect(h.live()[W2]).toEqual({ c: { state: "working", revision: 1 } });
+      h.socket().frame({ type: "state", state: "paused" });
+      expect(h.live()).toEqual({});
+      h.socket().frame({ type: "state", state: "live" });
+      expect(h.live()[W2]).toEqual({ c: { state: "working", revision: 1 } });
+      h.socket().end(1006);
+      expect(h.live()).toEqual({});
+    });
+
+    it("without live-v1, publishes no live state", async () => {
+      const h = await setup([]);
+      h.socket().frame({ type: "live", workspaceId: W1, chatId: "a", revision: 9, state: "working" });
+      expect(h.lives.every(snapshot => Object.keys(snapshot).length === 0)).toBe(true);
+    });
+  });
+
+  describe("proves a chat's history revision for the cache, waiting only while its answer is due", () => {
+    const URL = "wss://api.example.test/v2/cloud/account-stream";
+    const target = (chatId: string, workspaceId = W1) => ({ organizationId: ORG, workspaceId, chatId });
+    it("answers from the complete baseline, raised by a later notice", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      const early = h.client.proven(target("a"));
+      await h.connect({ [W1]: [{ chatId: "a", revision: 4, queueRevision: null }] });
+      expect(await early).toBe(4);
+      h.socket().frame({ type: "messages", workspaceId: W1, chatId: "a", revision: 6 });
+      expect(await h.client.proven(target("a"))).toBe(6);
+      // A chat the answer did not name, and another organization's copy of the workspace, prove nothing.
+      expect(await h.client.proven(target("unnamed"))).toBeUndefined();
+      expect(await h.client.proven({ ...target("a"), organizationId: "88888888-8888-4888-8888-888888888888" })).toBeUndefined();
+    });
+    it("a notice that lands while the answer is being paged is not lost to the older answer", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.flush(); h.socket().accept();
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      const request = h.socket().subscribes()[0]!;
+      h.socket().frame({ type: "messages", workspaceId: W1, chatId: "a", revision: 7 });
+      h.socket().frame({ type: "subscribed", id: request.id, workspaces: [{ workspaceId: W1, history: true, receipts: true,
+        chats: [{ chatId: "a", revision: 5, queueRevision: null }] }], refused: [], more: false });
+      expect(await h.client.proven(target("a"))).toBe(7);
+    });
+    it("proves nothing without history, while paused, for an unfollowed workspace, or once the socket ends", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }, { organizationId: ORG, workspaceId: W2 }]);
+      h.client.start(URL);
+      const waiting = h.client.proven(target("a"));
+      await h.flush(); h.socket().accept();
+      h.socket().end(1006);
+      expect(await waiting).toBeUndefined();
+      // Waiting out the reconnect backoff would hold the read for nothing.
+      expect(await h.client.proven(target("a"))).toBeUndefined();
+      await h.advance(60_000);
+      await h.connect({ [W1]: [{ chatId: "a", revision: 4, queueRevision: null }], [W2]: [{ chatId: "b", revision: 2, queueRevision: null }] },
+        { [W2]: { history: false, receipts: true } });
+      expect(await h.client.proven(target("a"))).toBe(4);
+      expect(await h.client.proven(target("b", W2))).toBeUndefined();
+      expect(await h.client.proven(target("c", W3))).toBeUndefined();
+      h.socket().frame({ type: "state", state: "paused" });
+      expect(await h.client.proven(target("a"))).toBeUndefined();
+    });
+    it("a dial that never opens settles every waiting refresh within the proof wait", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      let settled: number | undefined | "pending" = "pending";
+      void h.client.proven(target("a")).then(value => { settled = value; });
+      await h.advance(ACCOUNT_STREAM_PROOF_WAIT_MS - 1);
+      expect(settled).toBe("pending");
+      await h.advance(1);
+      expect(settled).toBeUndefined();
+      expect(h.socket().readyState).toBe(0);
+    });
+    it("an answer that never comes settles every waiting refresh, though pings keep the socket open", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.flush(); h.socket().accept();
+      h.socket().frame({ type: "ready", state: "live", limits: {} });
+      expect(h.socket().subscribes()).toHaveLength(1);
+      let settled: number | undefined | "pending" = "pending";
+      void h.client.proven(target("a")).then(value => { settled = value; });
+      for (let elapsed = 0; elapsed < ACCOUNT_STREAM_PROOF_WAIT_MS; elapsed += 2_000) { h.socket().emit("ping"); await h.advance(2_000); }
+      expect(settled).toBeUndefined();
+      expect(h.sockets).toHaveLength(1);
+      // The answer still proves later reads.
+      const request = h.socket().subscribes()[0]!;
+      h.socket().frame({ type: "subscribed", id: request.id, workspaces: [{ workspaceId: W1, history: true, receipts: true,
+        chats: [{ chatId: "a", revision: 3, queueRevision: null }] }], refused: [], more: false });
+      expect(await h.client.proven(target("a"))).toBe(3);
+    });
+    it("without an offer, proves nothing and never waits", async () => {
+      const h = harness();
+      expect(await h.client.proven(target("a"))).toBeUndefined();
+    });
+    it("a wait before the renderer's first follow set ends when that set leaves the workspace out", async () => {
+      const h = harness();
+      h.client.start(URL);
+      const waiting = h.client.proven(target("a"));
+      h.client.follow([{ organizationId: ORG, workspaceId: W2 }]);
+      expect(await waiting).toBeUndefined();
+    });
   });
 });

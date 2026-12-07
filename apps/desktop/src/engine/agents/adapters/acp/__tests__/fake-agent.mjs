@@ -323,8 +323,9 @@ const controls = process.env.FIXTURE_AUDIT === "1" ? watch(cwd, (_, filename) =>
     unlinkSync(join(cwd, name));
     if (action === "disconnect") process.exit(0);
     if (action === "close-stdout") {
-      closeSync(1);
+      // The adapter stops this process once stdout ends, so the audit line is written first.
       note("stdout closed");
+      closeSync(1);
     }
     if (action === "late-gate") requestPermission(childSessionId);
     if (action === "wake") message("Late child result", childSessionId);
@@ -386,8 +387,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       sessionId = params.sessionId ?? randomUUID();
-      note("session mcp", { servers: params.mcpServers.map(({ name, env, headers }) => ({
-        name, envNames: env?.map(entry => entry.name), headerNames: headers?.map(entry => entry.name),
+      note("session mcp", { servers: params.mcpServers.map(({ name, env, headers, url }) => ({
+        name, envNames: env?.map(entry => entry.name), headerNames: headers?.map(entry => entry.name), url,
       })) });
       if (method === "session/resume" && existsSync(join(cwd, "hold-resume"))) {
         unlinkSync(join(cwd, "hold-resume"));

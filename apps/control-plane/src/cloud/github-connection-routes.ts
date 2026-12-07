@@ -2,7 +2,9 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import { GithubTemporaryError } from "../github-availability.js";
 import { rateLimit } from "../ratelimit.js";
+import { githubName } from "./github-http.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import type { DevGithubChooser } from "./dev-github-chooser.js";
 import {
@@ -10,9 +12,29 @@ import {
   CloudGithubConnectionStatusSchema,
   CloudGithubOauthStartedSchema,
   CloudGithubRepositoryPageSchema,
+  CloudGithubSourceBranchesSchema,
+  CloudGithubSourcePullRequestsSchema,
 } from "./github-connection-contract.js";
 
 const query = z.object({ organizationId: z.string().uuid() });
+const SOURCES = "/v1/cloud-v2/organizations/:organizationId/github/repositories/:owner/:name";
+const sourceParams = z.object({ organizationId: z.string().uuid(), owner: githubName, name: githubName });
+/** The closed codes a source list answers with. Anything else GitHub or the credential path reports is unavailable. */
+const SOURCE_CODES = new Set(["not_found", "github_connection_required", "github_authorization_expired",
+  "github_authorization_changed", "github_sso_required", "github_repository_unavailable"]);
+const HIDDEN_REPOSITORY = new Set(["github_cloud_access_denied", "github_repository_invalid", "github_repository_changed"]);
+
+function sourceFailure(error: unknown): Response {
+  if (!(error instanceof HttpError)) throw error;
+  const reply = (status: number, code: string, message: string, headers: Record<string, string> = {}) =>
+    Response.json({ error: { code, message } }, { status, headers: { "cache-control": "no-store", ...headers } });
+  if (error instanceof GithubTemporaryError && error.code === "github_rate_limited")
+    return reply(429, error.code, error.message, { "retry-after": String(Math.ceil(error.retryAfterMs / 1000)) });
+  if (HIDDEN_REPOSITORY.has(error.code))
+    return reply(404, "github_repository_unavailable", "This repository is unavailable to your selected GitHub connection.");
+  if (error.status < 500 && SOURCE_CODES.has(error.code)) return reply(error.status, error.code, error.message);
+  return reply(503, "github_unavailable", "GitHub could not be reached. Try again.");
+}
 export function createCloudGithubConnectionRoutes(
   service: CloudGithubConnections,
   fixture?: DevGithubChooser,
@@ -112,5 +134,27 @@ export function createCloudGithubConnectionRoutes(
         : await service.repositories(scope, page)));
     },
   );
+  if (!fixture) {
+    app.get(`${SOURCES}/branches`, rateLimit("cloud-github-sources", 120, 60_000), async (c) => {
+      c.header("Cache-Control", "no-store");
+      const parsed = sourceParams.safeParse(c.req.param());
+      if (!parsed.success) throw new HttpError(422, "invalid_input", "Invalid repository.");
+      const { organizationId, owner, name } = parsed.data;
+      try {
+        return c.json(CloudGithubSourceBranchesSchema.parse(
+          await service.sources({ organizationId, userId: c.get("user").id }, `${owner}/${name}`, "branches")));
+      } catch (error) { return sourceFailure(error); }
+    });
+    app.get(`${SOURCES}/pulls`, rateLimit("cloud-github-sources", 120, 60_000), async (c) => {
+      c.header("Cache-Control", "no-store");
+      const parsed = sourceParams.safeParse(c.req.param()), state = c.req.query("state");
+      if (!parsed.success || (state !== undefined && state !== "open")) throw new HttpError(422, "invalid_input", "Invalid repository.");
+      const { organizationId, owner, name } = parsed.data;
+      try {
+        return c.json(CloudGithubSourcePullRequestsSchema.parse(
+          await service.sources({ organizationId, userId: c.get("user").id }, `${owner}/${name}`, "pulls")));
+      } catch (error) { return sourceFailure(error); }
+    });
+  }
   return app;
 }

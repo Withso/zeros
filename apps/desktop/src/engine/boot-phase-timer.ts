@@ -26,7 +26,6 @@ export type BootPhase =
   | "legacy-history"
   | "backfill"
   | "transport"
-  | "gateway"
   | "watchers"
   | "registration";
 

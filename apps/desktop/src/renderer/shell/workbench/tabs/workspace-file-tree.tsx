@@ -51,6 +51,7 @@ import {
   reconcileTreePathList,
   treeSelectionMirrorIntent,
   treeSelectionOpenTarget,
+  resetTreePaths,
 } from "./tree-paths";
 import { useScrollMemory } from "../../scroll-memory";
 import { planIgnoredPathDelta, useIgnoredEntries } from "./ignored-entries";
@@ -680,24 +681,9 @@ const WorkspaceFileTreeForScope = React.forwardRef<
   );
   const trackedPathsRef = useRef(trackedPaths);
   trackedPathsRef.current = trackedPaths;
-  // The store throws on any duplicate or collision. `paths` reconciles the known
-  // shapes; this backstop degrades to hiding ignored files instead of blanking
-  // the window through the root error boundary (main.tsx).
   const resetPathsSafely = useCallback(
-    (next: string[], restore: readonly string[]) => {
-      const opts =
-        restore.length > 0 ? { initialExpandedPaths: [...restore] } : undefined;
-      try {
-        model.resetPaths(next, opts);
-      } catch (err) {
-        console.error("[files] tree rejected the merged path list:", err);
-        try {
-          model.resetPaths(trackedPathsRef.current, opts);
-        } catch {
-          model.resetPaths(EMPTY_FILE_PATHS);
-        }
-      }
-    },
+    (next: string[], restore: readonly string[]) =>
+      resetTreePaths(model, next, trackedPathsRef.current, restore),
     [model],
   );
   useLayoutEffect(() => {

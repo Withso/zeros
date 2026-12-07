@@ -1,4 +1,5 @@
 import catalog from "../../../../../catalogs/models-v1.json";
+import { isCursorContextParameter } from "@zeros/protocol/model-context";
 
 export interface CursorModelRecord {
   id?: string; aliases?: string[]; selectable?: boolean; supportsLocal?: boolean;
@@ -46,7 +47,7 @@ export class CursorModelCatalog {
     return undefined;
   }
 
-  selection(requested: string, effort: string | undefined, fast: boolean): CursorModelSelection {
+  selection(requested: string, effort: string | undefined, fast: boolean, context?: string): CursorModelSelection {
     const model = requested.trim();
     if (REGISTRY_MODELS.has(model) && !this.ids.has(model)) throw unavailableSettings();
     const base = this.ids.has(model) ? this.aliases.get(model) ?? model
@@ -58,7 +59,7 @@ export class CursorModelCatalog {
       this.ids.has(base) ? base : FALLBACKS.find(id => this.ids.has(id)) ?? base, effort, fast, this.ids);
     const id = this.aliases.get(resolved) ?? resolved, record = this.records.get(id);
     if (REGISTRY_MODELS.has(id) && (!record || !Array.isArray(record.parameters) && !Array.isArray(record.variants))) throw unavailableSettings();
-    return parameterSelection(id, record, effort, fast);
+    return parameterSelection(id, record, effort, fast, context);
   }
 }
 
@@ -96,7 +97,7 @@ function legacySelection(base: string, effort: string | undefined, fast: boolean
   return candidates.find(id => available.has(id)) ?? base;
 }
 
-function parameterSelection(id: string, model: CursorModelRecord | undefined, effort: string | undefined, fast: boolean): CursorModelSelection {
+function parameterSelection(id: string, model: CursorModelRecord | undefined, effort: string | undefined, fast: boolean, context?: string): CursorModelSelection {
   const defaults = model?.variants?.find(variant => variant?.isDefault === true);
   const params = (defaults?.params ?? []).flatMap(parameter => parameter && typeof parameter.id === "string" && typeof parameter.value === "string"
     ? [{ id: parameter.id, value: parameter.value }] : []);
@@ -124,5 +125,8 @@ function parameterSelection(id: string, model: CursorModelRecord | undefined, ef
   // the provider has not answered its speed capability. An explicit empty or
   // false-only speed schema is authoritative. Never synthesize effort.
   if (fast && !mappedFast && !parameters.some(parameter => FAST_PARAMETER.test(parameter.id)) && AUTO_IDS.has(id.toLowerCase())) set("fast", "true");
+  // The Context choice names one of the model's own advertised values.
+  const contextParameter = context ? parameters.find(parameter => isCursorContextParameter(parameter.id)) : undefined;
+  if (contextParameter?.values?.some(value => value?.value === context)) set(contextParameter.id, context!);
   return { id, ...(params.length ? { params } : {}) };
 }

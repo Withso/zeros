@@ -145,6 +145,54 @@ describe("durable cloud prompt channel", () => {
     expect(f.api.enqueue).toHaveBeenCalledTimes(1);
     expect(f.api.list).toHaveBeenLastCalledWith("0", false);
   });
+  it("keeps a failed start's cause on a cancellation, including one a pushed receipt already settled", async () => {
+    const f = fixture(); await f.api.enqueue(prompt("one")); await f.api.enqueue(prompt("two"));
+    await f.channel.refresh(true);
+    Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: true, startFailed: true });
+    await f.channel.refresh();
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "one")).toMatchObject({ state: "cancelled", startFailed: true });
+    await f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "two",
+      sequence: "2", state: "cancelled", cancelRequested: true });
+    Object.assign(f.rows.get("two")!, { state: "cancelled", cancelRequested: true, startFailed: true });
+    await f.channel.refresh(true);
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "two")).toMatchObject({ state: "cancelled", startFailed: true });
+  });
+  // N8: a routine read starts at the cursor, past a cancellation already settled without its cause (pushed, or read
+  // before the control plane recorded it). Each such cancellation is re-read once per channel, never imported anew.
+  it("re-reads a cancellation settled without its cause once, and learns a failed start", async () => {
+    const f = fixture(); await f.api.enqueue(prompt("one")); await f.api.enqueue(prompt("two"));
+    await f.channel.refresh(true);
+    Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: true });
+    await f.channel.refresh();
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "one")).toMatchObject({ state: "cancelled" });
+    // The cause arrives later; the next routine read reaches back for it once.
+    Object.assign(f.rows.get("one")!, { startFailed: true });
+    f.api.list.mockClear(); await f.channel.refresh();
+    expect(f.api.list.mock.calls[0]).toEqual(["0", false]);
+    expect(f.channel.snapshot.entries.find(entry => entry.payload.userMessageId === "one")).toMatchObject({ state: "cancelled", startFailed: true });
+    // Without a cause, the re-read is not repeated by the same channel.
+    Object.assign(f.rows.get("two")!, { state: "cancelled", cancelRequested: true });
+    await f.channel.refresh(); await f.channel.refresh();
+    f.api.list.mockClear(); await f.channel.refresh();
+    expect(f.api.list.mock.calls).toEqual([["2", false]]);
+    // A new channel (a relaunch) re-reads it once more, after a backfill.
+    Object.assign(f.rows.get("two")!, { startFailed: true });
+    const next = f.make(); f.api.list.mockClear(); await next.refresh();
+    expect(f.api.list.mock.calls[0]).toEqual(["1", false]);
+    expect(next.snapshot.entries.find(entry => entry.payload.userMessageId === "two")).toMatchObject({ startFailed: true });
+  });
+  it("re-reads only to name a cause: a settled row this journal no longer holds is not imported or fetched", async () => {
+    const f = fixture(); for (const id of ["one", "two", "three"]) await f.api.enqueue(prompt(id));
+    await f.channel.refresh(true);
+    Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: true });
+    Object.assign(f.rows.get("two")!, { state: "cancelled", cancelRequested: true });
+    await f.channel.refresh();
+    // "two" expired from this device's journal; "one" is still owed its cause.
+    await f.journal.change(owner, record => ({ ...record, entries: record.entries.filter(entry => entry.payload.userMessageId !== "two") }));
+    const next = f.make(); f.api.list.mockClear(); await next.refresh();
+    expect(f.api.list.mock.calls).toEqual([["0", false]]);
+    expect(next.snapshot.entries.map(entry => entry.payload.userMessageId)).toEqual(["one", "three"]);
+  });
   it("recovers pending receipts without filling the retry journal with completed native history", async () => {
     const f = fixture(); f.journal.maxEntries = 2;
     for (const id of ["old-one", "old-two", "old-three"]) {

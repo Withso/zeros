@@ -110,3 +110,20 @@ export type CloudGithubRepositoryPage = z.infer<
   typeof CloudGithubRepositoryPageSchema
 >;
 export type CloudGithubMethod = z.infer<typeof CloudGithubMethodSchema>;
+
+const sourceBranchName = z.string().min(1).max(255);
+const sourceRepository = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/);
+/** A cloud create's source picker, read as the person's selected cloud connection. Each entry has the shape the Mac's
+ * own read returns (`cloud_source_read`), so the desktop uses either. Unknown fields are stripped. */
+export const CloudGithubSourceBranchesSchema = z.object({
+  branches: z.array(z.object({ name: sourceBranchName, isDefault: z.boolean() })).max(100),
+});
+export const CloudGithubSourcePullRequestsSchema = z.object({
+  pullRequests: z.array(z.object({
+    number: z.number().int().positive().safe(), title: z.string().max(1_000), url: z.string().url().max(300),
+    isDraft: z.boolean(), headBranch: sourceBranchName, baseBranch: sourceBranchName,
+    headRepository: sourceRepository.nullable(),
+  })).max(50),
+});
+export type CloudGithubSourceBranches = z.infer<typeof CloudGithubSourceBranchesSchema>;
+export type CloudGithubSourcePullRequests = z.infer<typeof CloudGithubSourcePullRequestsSchema>;

@@ -16,7 +16,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
@@ -66,6 +66,7 @@ export type CloudV2RelayDeps = {
   turnEvents?: boolean;
   /** live-waiting-v1: offered to workers that advertise it when the live flag and prompt outbox are on. */
   liveWaiting?: boolean;
+  checkoutUpstream?: boolean;
   /** prompt-receipts-v1 is served: this process LISTENs for receipt notices (cloud/prompt-receipts.ts). */
   promptReceipts?: boolean;
   retireLocalSender?(workspaceId: string, userId: string, accessEpoch: string, sessionId: string | null): Promise<void>;
@@ -132,6 +133,17 @@ function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
 }
 type TerminalWrite = { sessionId: string; data: string; inputSource?: unknown; source?: unknown; id?: unknown; timestamp?: unknown };
+/** relay_window counters split app frames, and the authority reads they start, by what they ask the worker for.
+ * Counts only: a frame's content never reaches the timing line. */
+type FrameClass = "Read" | "Write" | "Chat" | "Terminal";
+function frameClass(frame: unknown): FrameClass {
+  const type = (frame as { type?: unknown } | null)?.type;
+  if (typeof type === "string" && type.startsWith("PTY_")) return "Terminal";
+  if (typeof type === "string" && type.startsWith("AGENT_")) return "Chat";
+  return cloudClientReadFrame(frame) ? "Read" : "Write";
+}
+type AuthorityCause = FrameClass | "Output" | "Other";
+
 function terminalWrite(frame: unknown): TerminalWrite | null {
   const write = frame as { type?: unknown; sessionId?: unknown; data?: unknown } | null;
   return write?.type === "PTY_WRITE" && typeof write.sessionId === "string" && typeof write.data === "string"
@@ -365,8 +377,9 @@ export class CloudV2Relay implements PromptReceiptSink {
   private current(room: Room): Promise<Authority> {
     return this.fresh(room) ? Promise.resolve("allowed") : this.authorized(room);
   }
-  private authorized(room: Room, admittingSessionId: string | null = null, admission = false): Promise<Authority> {
+  private authorized(room: Room, admittingSessionId: string | null = null, admission = false, cause: AuthorityCause = "Other"): Promise<Authority> {
     if (!admission && room.authorityFlight) return room.authorityFlight;
+    this.metrics.count(room.workspace.id, `authority${admission ? "Admission" : cause}`);
     const flight = this.authorize(room, admittingSessionId, admission).finally(() => {
       if (room.authorityFlight === flight) delete room.authorityFlight;
     });
@@ -699,7 +712,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           // An allowed read can still leave no window when a device attached during it: check the new
           // roster again (bounded) instead of treating that as failed verification.
           for (let attempt = 0; attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
-            if (await this.authorized(room) !== "allowed") return;
+            if (await this.authorized(room, null, false, "Output") !== "allowed") return;
             if (this.fresh(room)) { for (const output of pending ?? []) forward(output); return; }
           }
           ws.close(1013, "workspace_verification_unavailable");
@@ -750,7 +763,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         const read = cloudClientReadFrame(frame);
         if (read && !this.currentRead(room, clientId, worker)) {
           const waited = this.clock();
-          const allowed = await this.authorized(room);
+          const allowed = await this.authorized(room, null, false, "Read");
           this.metrics.duration(room.workspace.id, "readAuthority", this.clock() - waited);
           if (allowed !== "allowed" || room.clients.get(clientId) !== client || room.worker !== worker || room.revoked) return;
         }
@@ -780,7 +793,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           await this.deps.retireLocalSender(room.workspace.id, room.workspace.creatorUserId, epoch, client.sessionId);
         } catch { this.closeApp(client.ws, 1013, "workspace_verification_unavailable"); return; }
         if (room.revoked || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
-        if (await this.authorized(room) !== "allowed" || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
+        if (await this.authorized(room, null, false, "Chat") !== "allowed" || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
       }
       if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
         const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
@@ -906,6 +919,8 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(workerSupportsHistoryBatch(ws) && workerSupportsTurnEvents(ws) && this.deps.historyBatch && this.deps.turnEvents ? { turnEvents: 1 } : {}),
         ...(workerSupportsLiveWaiting(ws) && this.deps.liveWaiting ? { liveWaiting: 1 } : {}),
         ...(workerSupportsBootTimings(ws) ? { bootTimings: 1 } : {}),
+        ...(workerSupportsCheckoutFailureCause(ws) ? { checkoutFailureCause: 1 } : {}),
+        ...(workerSupportsCheckoutUpstream(ws) && this.deps.checkoutUpstream ? { checkoutUpstream: 1 } : {}),
         ...(workerSupportsMcp(ws) && mcpServers ? { mcpServers } : {}),
         ...(workerSupportsAgentInteractions(ws) && agentInteractions === 1 ? { agentInteractions } : {}),
         ...(config.actingUser === 1 && workerSupportsCreatorLogins(ws) && agentLogins ? { agentLogins } : {}),
@@ -1184,6 +1199,8 @@ export class CloudV2Relay implements PromptReceiptSink {
     // The worker ignores this empty transport frame too. It cannot release
     // data, wake a VM or turn socket keepalive into a database permission poll.
     if ((frame as { type?: unknown } | null)?.type === "HEARTBEAT") return;
+    const kind = frameClass(frame);
+    this.metrics.count(room.workspace.id, `app${kind}`);
     // A recent allowance covers the next app frames, so interactive requests
     // do not each wait on a database read. Revocation clears it immediately on
     // this replica; proof, context and token expiry bound a lost notice.
@@ -1191,7 +1208,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       await this.forward(room, room.worker, clientId, frame); return;
     }
     const waited = this.clock();
-    const allowed = await this.authorized(room);
+    const allowed = await this.authorized(room, null, false, kind);
     this.metrics.duration(room.workspace.id, "authority", this.clock() - waited);
     if (allowed !== "allowed" || !room.clients.has(clientId)) return;
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
@@ -1200,7 +1217,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     const type = (frame as { type?: unknown } | null)?.type;
     if (type === "HEARTBEAT" || type === "CONNECTED") return;
     const answer = await this.deps.answerOffline(room.workspace, frame).catch(() => null);
-    if (await this.authorized(room) !== "allowed" || !room.clients.has(clientId)) return;
+    if (await this.authorized(room, null, false, kind) !== "allowed" || !room.clients.has(clientId)) return;
     if (answer) { send(ws, answer); return; }
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     const queue = room.queued.get(clientId) ?? [];

@@ -98,6 +98,7 @@ export interface GithubAppControllerDependencies {
   afterTransientRefreshFailure?(retryAfterMs: number): void | Promise<void>;
   emitConnected(payload: { login: string; installationCount: number }): void;
   emitError(reason: GithubAppConnectionErrorReason): void;
+  log?: { warn(line: string): void };
   now?: () => number;
 }
 
@@ -552,13 +553,11 @@ export class GithubAppController {
         current.expiresAtMs - this.now() < 60_000;
       if (!force && !due) return current;
 
-      if (
-        !current.refreshToken ||
-        !current.refreshBinding ||
-        (current.refreshTokenExpiresAtMs !== undefined &&
-          current.refreshTokenExpiresAtMs <= this.now())
-      ) {
-        return this.clearTerminalCredential(current);
+      if (!current.refreshToken || !current.refreshBinding) {
+        return this.clearTerminalCredential(current, "refresh_token_missing");
+      }
+      if (current.refreshTokenExpiresAtMs !== undefined && current.refreshTokenExpiresAtMs <= this.now()) {
+        return this.clearTerminalCredential(current, "refresh_token_expired");
       }
 
       let refreshed;
@@ -572,7 +571,7 @@ export class GithubAppController {
       } catch (error) {
         const mapped = mapClientError(error);
         if (mapped.terminal) {
-          return this.clearTerminalCredential(current);
+          return this.clearTerminalCredential(current, mapped.reason);
         }
         try {
           await this.deps.afterTransientRefreshFailure?.(
@@ -612,9 +611,11 @@ export class GithubAppController {
 
   private async clearTerminalCredential(
     current: GithubAppCredential,
+    reason: GithubAppConnectionErrorReason | "refresh_token_missing" | "refresh_token_expired",
   ): Promise<GithubAppCredential | null> {
     const removed = await this.deps.compareAndSetCredential(current, null);
     if (removed) {
+      (this.deps.log ?? console).warn(`[github-app] removed this Mac's connection: ${reason}`);
       await this.deps.afterCredentialChange(null);
       return null;
     }
@@ -718,7 +719,10 @@ export class GithubAppController {
         }
       }
       const removed = await this.deps.compareAndSetCredential(current, null);
-      if (removed) await this.deps.afterCredentialChange(null);
+      if (removed) {
+        (this.deps.log ?? console).warn("[github-app] removed this Mac's connection: disconnected");
+        await this.deps.afterCredentialChange(null);
+      }
       return removed;
     });
   }

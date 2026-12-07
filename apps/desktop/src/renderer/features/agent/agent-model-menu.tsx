@@ -48,6 +48,13 @@ import {
 import { ModelMetadata } from "./model-metadata";
 import { StepSlider } from "../../shared/ui/primitives/step-slider";
 import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/renderer/shared/ui/primitives/dropdown-menu";
 import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   Popover,
@@ -82,6 +89,7 @@ import {
   starFavoriteModel,
 } from "./new-chat-defaults";
 import {
+  rememberedModelContext,
   resolveModelConfiguration,
   useModelPreferencesVersion,
   type ModelConfiguration,
@@ -93,6 +101,7 @@ import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
 import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
+import { modelContextOptions, type ContextSizeOption } from "@zeros/protocol/model-context";
 import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
@@ -177,6 +186,7 @@ function groupTitle(agent: BridgeRegistryAgent, family: string): string {
 
 export function AgentModelMenu({
   agents: agentsProp,
+  agentsPending = false,
   organizationLocal = false,
   initialize = null,
   value,
@@ -196,6 +206,8 @@ export function AgentModelMenu({
   /** Registry snapshot override (the dispatcher passes its own). When
    *  omitted, the shared agents cache is used (the chat composer). */
   agents?: BridgeRegistryAgent[] | null;
+  /** The workspace's registry has not answered yet (a cloud workspace still waking). */
+  agentsPending?: boolean;
   organizationLocal?: boolean;
   /** Live capability snapshot for the active chat's agent. Other agent groups
    *  have no active session here and intentionally use the curated fallback. */
@@ -456,6 +468,7 @@ export function AgentModelMenu({
           ),
           speed: activeSpeed,
           fast: activeSpeed !== "off",
+          ...activeContext(value.agentId, activeModel, activeRow?.model, initialize),
         }
       : null;
   const canConfigureActive =
@@ -465,7 +478,8 @@ export function AgentModelMenu({
     !!activeModel &&
     !activeRow?.unavailable &&
     (agentSupportsEffort(value.agentId, activeModel, initialize) ||
-      agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast);
+      agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast ||
+      !!modelContextOptions(activeRow?.model));
 
   const configureActive = (next: Partial<ModelConfiguration>) => {
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
@@ -856,11 +870,15 @@ export function AgentModelMenu({
                 )}
               </PopoverContent>
             </Popover>
-          ) : discoveryAgents.length === 0 ? (
+          ) : discoveryAgents.length > 0 ? null : agentsPending ? (
+            <div role="status" className="text-fg2 px-3 pb-3 text-xs">
+              Agents appear when the workspace is ready.
+            </div>
+          ) : (
             <div className="text-fg2 px-3 pb-3 text-xs">
               No connected agents.
             </div>
-          ) : null}
+          )}
         </Command>
         {discoveryAgents.length > 0 && (
           <div role="group" aria-label="Provider models" className="flex flex-wrap items-center gap-1 px-2 py-1">
@@ -998,7 +1016,22 @@ function FavoriteModelButton({
 }
 
 function modelCanBeConfigured(row: Row): boolean {
-  return rowSupportsEffort(row) || rowSupportsFast(row) || !!row.model.supportsUltrafast;
+  return rowSupportsEffort(row) || rowSupportsFast(row) || !!row.model.supportsUltrafast || !!modelContextOptions(row.model);
+}
+
+/** The remembered context size, else the model's default variant's. */
+function activeContext(
+  agentId: string,
+  model: string,
+  option: ModelOption | undefined,
+  initialize: InitializeResponse | null,
+): { context?: string } {
+  const options = modelContextOptions(option);
+  if (!options) return {};
+  const remembered = rememberedModelContext(agentId, model, initialize);
+  const context = remembered && options.options.some((entry) => entry.value === remembered)
+    ? remembered : options.defaultValue;
+  return context ? { context } : {};
 }
 
 function SelectedModelTick() {
@@ -1428,6 +1461,9 @@ function ModelConfigurationEditor({
   const model = row.model.value;
   const reasoningHeadingId = useId();
   const optionsHeadingId = useId();
+  const contextOptions = modelContextOptions(row.model);
+  const contextValue = configuration.context ?? contextOptions?.defaultValue;
+  const showOptions = stops.length > 1 || !!contextOptions;
   return (
     <div>
       {levels.length > 0 && (
@@ -1472,7 +1508,7 @@ function ModelConfigurationEditor({
           </div>
         </section>
       )}
-      {stops.length > 1 && (
+      {showOptions && (
         <section
           aria-labelledby={optionsHeadingId}
           className={cn(
@@ -1487,7 +1523,7 @@ function ModelConfigurationEditor({
           >
             Options
           </div>
-          <div
+          {stops.length > 1 && <div
             className={cn(
               "text-fg1 flex items-center gap-3 px-2 text-xs",
               MENU_ITEM_RADIUS,
@@ -1501,9 +1537,60 @@ function ModelConfigurationEditor({
               stops={stops.map(stop => stop === "off" ? "Off" : stop === "fast" ? "Fast" : "Ultrafast")}
               onChange={index => onChange({ fast: index > 0, speed: stops[index] })}
             />
-          </div>
+          </div>}
+          {contextOptions && (
+            <ContextSizeRow
+              model={model}
+              options={contextOptions.options}
+              value={contextValue}
+              onChange={(context) => onChange({ context })}
+            />
+          )}
         </section>
       )}
     </div>
+  );
+}
+
+/** Options → Context: the current size, then a submenu of the sizes the
+ *  model offers. Shown only when there is more than one. */
+function ContextSizeRow({
+  model,
+  options,
+  value,
+  onChange,
+}: {
+  model: string;
+  options: ContextSizeOption[];
+  value: string | undefined;
+  onChange: (value: string) => void;
+}) {
+  const current = options.find((option) => option.value === value);
+  return (
+    // Not modal: it opens inside the model menu's own popover.
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger
+        aria-label={`Context size for ${model}`}
+        data-model-context-trigger
+        className={cn(
+          "hover:bg-bg3-hover data-[state=open]:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs outline-none focus-visible:inset-ring focus-visible:inset-ring-accent",
+          MENU_ITEM_RADIUS,
+          MODEL_ROW_HEIGHT,
+        )}
+      >
+        <span className="min-w-0 flex-1">Context</span>
+        {current && <span className="text-fg3 tabular-nums">{current.label}</span>}
+        <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="right" align="start" className="w-32">
+        <DropdownMenuRadioGroup aria-label="Context size" value={value ?? ""} onValueChange={onChange}>
+          {options.map((option) => (
+            <DropdownMenuRadioItem key={option.value} value={option.value} className="tabular-nums">
+              {option.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

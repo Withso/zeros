@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { envForChatSettings, type modelsForAgent } from "../model-catalog";
 import {
   MAX_MODEL_PREFERENCES,
+  rememberedModelContext,
   defaultEffortForLevels,
   getModelPreference,
   replaceModelPreferences,
@@ -52,6 +54,14 @@ describe("per-model effort and fast preferences", () => {
       effort: "high",
       fast: false,
     });
+  });
+
+  it("lowers a remembered Claude tier above the organization's cap to the highest allowed one", () => {
+    const capped = { protocolVersion: 1, _meta: { models: [
+      { value: "claude-fable-5-2[1m]", label: "Fable 5.2", effortLevels: ["low", "medium", "high"] },
+    ] } } as unknown as Parameters<typeof resolveModelConfiguration>[2];
+    setModelPreference("claude", "claude-fable-5-2[1m]", { effort: "max" });
+    expect(resolveModelConfiguration("claude", "claude-fable-5-2[1m]", capped).effort).toBe("high");
   });
 
   it("uses Haiku 5.5's native Medium default only when no effort is remembered", () => {
@@ -194,4 +204,24 @@ describe("per-model effort and fast preferences", () => {
       fast: true,
     });
   });
+
+  it("remembers a Cursor model's Context size and sends only an advertised one", () => {
+    type Initialize = Parameters<typeof modelsForAgent>[1];
+    const sized = (values: string[]) => ({ protocolVersion: 1, _meta: { models: [{ value: "grok-4.7", label: "Grok 4.7",
+      parameters: [{ id: "context", values: values.map(value => ({ value })) }],
+      variants: [{ label: "Default", isDefault: true, parameters: [{ id: "context", value: "large" }] }] }] } }) as unknown as Initialize;
+    const initialize = sized(["medium", "large"]);
+    setModelPreference("cursor", "grok-4.7", { effort: "high", fast: false });
+    expect(getModelPreference("cursor", "grok-4.7", initialize)?.context).toBeUndefined();
+    expect(envForChatSettings({ agentId: "cursor", model: "grok-4.7", effort: "high", initialize }).ZEROS_MODEL_CONTEXT).toBeUndefined();
+
+    setModelPreference("cursor", "grok-4.7", { context: "medium" }, initialize);
+    expect(rememberedModelContext("cursor", "grok-4.7", initialize)).toBe("medium");
+    // The other settings survive a Context-only edit.
+    expect(getModelPreference("cursor", "grok-4.7", initialize)).toEqual(expect.objectContaining({ effort: "high", fast: false, context: "medium" }));
+    expect(envForChatSettings({ agentId: "cursor", model: "grok-4.7", effort: "high", initialize }).ZEROS_MODEL_CONTEXT).toBe("medium");
+    // A size the account no longer advertises is not sent; the model's default applies.
+    expect(envForChatSettings({ agentId: "cursor", model: "grok-4.7", effort: "high", initialize: sized(["large", "max"]) }).ZEROS_MODEL_CONTEXT).toBeUndefined();
+  });
 });
+

@@ -144,10 +144,18 @@ export function mapClaudeContextUsage(
   // tool search is disabled. Exclude it only when native accounting defers it.
   const tools = serverTotals(usage.mcpTools, deferred);
   const instructions = serverTotals(usage.mcpInstructions);
+  const threshold = usage.autoCompactThreshold;
+  const autoCompactAt =
+    usage.isAutoCompactEnabled === true && count(threshold) && threshold > 0 && threshold < size
+      ? threshold
+      : usage.isAutoCompactEnabled === undefined
+        ? undefined
+        : null;
   return {
     sessionUpdate: "usage_update",
     size,
     used,
+    ...(autoCompactAt !== undefined ? { autoCompactAt } : {}),
     categories: categories.map((category) => {
       const identity = contextUsageCategoryIdentity(category);
       const mcpServers =

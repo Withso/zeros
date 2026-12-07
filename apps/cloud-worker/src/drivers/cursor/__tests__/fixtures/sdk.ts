@@ -1,9 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentOptions, SDKUserMessage } from "@cursor/sdk";
+import type { AgentOptions, SDKUserMessage, SteerAckOutcome } from "@cursor/sdk";
 import type { Serializable } from "node:child_process";
 import type { NativeRun, NativeSend } from "../../native-types";
 import { cursorProjectSlug } from "../../subagent-transcript";
@@ -35,8 +35,9 @@ export class Agent {
       frames?: Array<{ kind: string; value: unknown }>;
       result?: Record<string, unknown>; billed?: unknown;
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
-      waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: string; outputFailure?: boolean;
-      backgroundShell?: boolean; ambientPid?: number;
+      waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
+      backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number; cliConfig?: boolean;
+      reconnect?: number;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -59,8 +60,21 @@ export class Agent {
     };
     for (const frame of fixture.before ?? []) await callbacks(frame);
     if (fixture.sendDelay) await delay(fixture.sendDelay);
+    if (fixture.reconnect) {
+      const report = options.local.onConnectionStateChange;
+      report?.({ state: "reconnecting", attempt: 1 }); report?.({ state: "reconnecting", attempt: 2 });
+      await delay(fixture.reconnect); report?.({ state: "connected" });
+    }
     if (fixture.sendHang) await new Promise(() => {});
     if (fixture.authError) throw new Error(`401 invalid api key: ${process.env.CURSOR_API_KEY}`);
+    if (fixture.stderr) process.stderr.write(Array.from({ length: fixture.stderr },
+      (_, line) => `[cursor-sdk] request req-${line} failed for ${process.env.CURSOR_API_KEY}\n`).join(""));
+    const rateLimited = () => Object.assign(new Error("Too many requests"), { name: "RateLimitError", status: 429,
+      code: "resource_exhausted", isRetryable: true, retryAfterMs: 42_000, rateLimit: { limit: 50, remaining: 0, reset: 1_900_000_000 } });
+    if (fixture.rateLimited === "send") throw rateLimited();
+    const servers = Object.keys(this.options.mcpServers ?? {});
+    if (fixture.blockMcp && servers.includes(fixture.blockMcp)) throw Object.assign(new Error("Inline mcpServers were rejected by team MCP policy"), {
+      name: "InlineMcpServersBlockedError", servers: [{ name: fixture.blockMcp, reason: "server_not_allowed", message: "Not allowed" }] });
     let release!: () => void, stopped = false;
     const done = new Promise<void>(resolve => { release = resolve; });
     return { id,
@@ -70,6 +84,7 @@ export class Agent {
           if (stopped) break;
           if (frame.kind === "message") yield frame.value; else await callbacks(frame);
         }
+        if (fixture.rateLimited === "stream") throw rateLimited();
         if (fixture.hang) { yield { type: "assistant", message: { content: [{ type: "text", text: "Ready" }] } }; await done; }
       },
       wait: async () => {
@@ -87,6 +102,9 @@ export class Agent {
             ownLogin: !!process.env.CURSOR_API_KEY && process.env.CURSOR_API_KEY === this.options.apiKey,
             forbidden: ["ZEROS_WORKER_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ZEROS_CLOUD_PROXY_TOKEN", "NODE_OPTIONS", "GH_TOKEN"].some(key => !!process.env[key]),
           }) } : {}),
+          ...(fixture.mcpNames ? { result: JSON.stringify(servers) } : {}),
+          // What the real SDK's user settings would read at this run.
+          ...(fixture.cliConfig ? { result: await readFile(join(homedir(), ".cursor", "cli-config.json"), "utf8").catch(() => "missing") } : {}),
           ...(fixture.applicationEnvironment ? { result: JSON.stringify({ application: process.env.APP_SECRET === "synthetic-app-native",
             selected: process.env.CURSOR_API_KEY === this.options.apiKey, worker: "CLOUD_V2_WORKER_TOKEN" in process.env, foreignLogin: "ANTHROPIC_API_KEY" in process.env }) } : {}),
         };

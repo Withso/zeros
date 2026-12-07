@@ -26,14 +26,14 @@ import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
-import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
+import { checkoutFailureOf, cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
-import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
+import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, workspaceStateNames, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubPullRequestCreated, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
@@ -41,6 +41,8 @@ import { GithubCredentialRecovery } from "./credentials/github-recovery";
 import { configureGitIdentity } from "./credentials/git-identity";
 import { commandRunner } from "./workspace/commands";
 import { Terminals, type TerminalPeople } from "./terminals/service";
+import { TERMINAL_CLIENT_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
+import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame } from "@zeros/protocol/cloud-v2-reads";
 import { ClosedFailure, classOf, closedFailure, errorCode, failureLine, tagged } from "./sharing/closed-failure";
 import { ContextCommitIdentities, reviewRequesterName } from "./sharing/identity";
 import { PersonalEnvironments, unexportedLine } from "./sharing/personal-env";
@@ -90,7 +92,7 @@ interface WorkerOptions {
   transport: Transport;
   drivers?: DriverFactories;
   prepareCheckout?: (workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv, timing?: StartupTimingObserver,
-    options?: { owned?: boolean }) => Promise<CheckoutResult | void>;
+    options?: { owned?: boolean; resumed?: boolean }) => Promise<CheckoutResult | void>;
   /** A repository after the first that is not on disk: cloned before its branch is prepared. */
   cloneCheckout?: (workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv) => Promise<boolean>;
   setupRunner?: SetupRunner;
@@ -115,11 +117,16 @@ interface WorkerOptions {
 }
 /** passive (Order 3): a syncing Mac; never activity, never in the census, sync reads only. */
 interface Client extends AppClient { rejected: boolean; passive?: boolean; device?: string; served?: number;
+  /** direct-terminals-v1: a Mac's direct terminal socket; `PTY_*` frames only. */
+  terminal?: true;
+  /** direct-reads-v1: a Mac's direct read socket; read-list requests only. */
+  reader?: true;
   /** Activated acting-user-v1: the control plane's person and client context for this connection. */
   userId?: string; contextId?: string;
   /** The control plane's own id for this client (inbound bridge): what its terminal and client leases name; id is the carrier's local routing id. */
   authorityId?: string }
 
+const TERMINAL_CLIENT_TYPES: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES);
 const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.map(stableJson).join(",")}]`
   : value && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(",")}}`
   : JSON.stringify(value) ?? "null";
@@ -329,6 +336,8 @@ export class CloudWorker {
   private terminalPeople(contexts: ExecutionContexts, application: ApplicationEnvironment): TerminalPeople {
     return {
       of: client => (client as Client).userId,
+      // A new shell needs the control plane's terminal.create issuance, which only the relay's forward makes.
+      creates: client => !(client as Client).terminal,
       lease: async (client, terminalId, requestId) => {
         const lease = await contexts.terminalLease({ clientId: (client as Client).authorityId ?? client.id, terminalId, requestId });
         let env: Awaited<ReturnType<PersonalEnvironments["materialize"]>> | undefined;
@@ -600,7 +609,7 @@ export class CloudWorker {
           this.clients.delete(message.clientId);
         });
       }
-      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}),
+      const client: Client = { id: message.clientId, rejected: false, ...(message.passive ? { passive: true } : {}), ...(message.terminal ? { terminal: true } : {}), ...(message.reader ? { reader: true } : {}),
         ...(message.passive && message.device ? { device: message.device } : {}),
         ...(message.userId && message.contextId ? { userId: message.userId, contextId: message.contextId } : {}),
         ...(message.authorityClientId ? { authorityId: message.authorityClientId } : {}), send: async (frame) => {
@@ -619,6 +628,13 @@ export class CloudWorker {
     if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
     const frame = safeParseClientBridgeMessage(message.frame);
     if (!frame) return;
+    if (client.terminal && !TERMINAL_CLIENT_TYPES.has(frame.type)) return;
+    if (client.reader && frame.type !== "CONNECTED" && frame.type !== "HEARTBEAT" && !isDirectReadFrame(frame)) {
+      // Anything outside the read list goes over the relay instead; the socket stays open.
+      if (frame.type === "WORKSPACE_REQUEST")
+        await client.send(createMessage({ type: "WORKSPACE_ERROR", source: "engine", requestId: frame.id, op: frame.op, code: DIRECT_READ_REFUSED_CODE, message: "This request goes over the relay." }));
+      return;
+    }
     if (client.passive && (frame.type !== "WORKSPACE_REQUEST" || !SyncService.ops.has(frame.op))) {
       // Passivity is self-declared: a passive client may ONLY call sync.snapshot and sync.read.
       if (frame.type === "WORKSPACE_REQUEST")
@@ -915,10 +931,12 @@ export class CloudWorker {
           if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
             await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing,
-              config.workspace.sourceExisting ? { owned: await hasWorkspaceState(this.options.directory) } : {}));
+              { owned: await hasWorkspaceState(this.options.directory), resumed: await workspaceStateNames(this.options.directory, config.workspace.id) }));
         }), timing)
         .catch(async error => {
-          await this.options.transport.reportCheckoutFailure?.().catch(() => {});
+          const cause = checkoutFailureOf(error);
+          this.options.log?.(`checkout failed step=${cause.step} reason=${cause.reason}`);
+          await this.options.transport.reportCheckoutFailure?.(cause).catch(() => {});
           throw tagged(error, "checkout_failed");
         });
       // The session store and review database live in the worker's state
@@ -992,7 +1010,8 @@ export class CloudWorker {
         pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
         activity: () => this.runtimeGate.activity(),
         ...(config.githubPullRequests === 1 && this.options.transport.reportGithubCheckout
-          ? { reportGithubCheckout: this.options.transport.reportGithubCheckout.bind(this.options.transport) } : {}),
+          ? { reportGithubCheckout: this.options.transport.reportGithubCheckout.bind(this.options.transport),
+            ...(config.checkoutUpstream === 1 ? { reportUpstream: true } : {}) } : {}),
         nextCheckoutSequence: () => ++this.checkoutSequence,
         run: async (program, args, options) => {
           if (options?.readOnly !== true) { await refresh?.touch(); this.assertCheckoutActive(); }
@@ -1001,7 +1020,7 @@ export class CloudWorker {
         publish: (frame) => { if (workspace && this.workspace === workspace) void this.broadcast(frame); },
       }), timing);
       if (this.disposed || this.stopping) return false;
-      const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1);
+      const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1, config.checkoutUpstream === 1);
       for (const entry of scope.repositories.slice(1)) if (!this.acting && entry.environment) application.protectMaterial(entry.environment);
       // Agents start in the project folder; it names each repository's own instruction files.
       await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
@@ -1335,7 +1354,7 @@ export class CloudWorker {
   /** The repositories after the first: each checkout prepared on its branch, its own
    * workspace service (state, Git, files, remote fix-up) and setup. One that cannot be
    * prepared stays unavailable without failing the workspace. */
-  private async openRepositories(scope: WorkspaceScope, asStarter: <T>(work: () => T) => T, timing?: StartupTimingObserver, pullRequests = false): Promise<Map<string, RepositoryRuntime>> {
+  private async openRepositories(scope: WorkspaceScope, asStarter: <T>(work: () => T) => T, timing?: StartupTimingObserver, pullRequests = false, reportUpstream = false): Promise<Map<string, RepositoryRuntime>> {
     const opened = this.pendingRepositories = new Map<string, RepositoryRuntime>();
     for (const [position, entry] of scope.repositories.entries()) {
       if (!position || this.disposed || this.stopping) continue;
@@ -1367,7 +1386,8 @@ export class CloudWorker {
           historyDiff: params => this.agents ? this.agents.turns.historyDiff(params, relative(scope.workspaceRoot, entry.checkoutPath)) : unsupported(),
           // Its own checkout report, so its pull request follows its branch.
           ...(pullRequests && this.options.transport.reportGithubCheckout && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(entry.repository)
-            ? { reportGithubCheckout: value => this.options.transport.reportGithubCheckout!({ ...value, repository: entry.repository }) } : {}),
+            ? { reportGithubCheckout: value => this.options.transport.reportGithubCheckout!({ ...value, repository: entry.repository }),
+              ...(reportUpstream ? { reportUpstream: true } : {}) } : {}),
         });
         const reportRepositorySetup = this.options.transport.reportRepositorySetup?.bind(this.options.transport);
         if (!this.acting && entry.environment)

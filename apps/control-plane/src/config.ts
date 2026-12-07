@@ -47,6 +47,12 @@ const EnvSchema = z.object({
   /** Graceful drain window on SIGTERM; 0 keeps the immediate close. */
   CONTROL_PLANE_DRAIN_SECONDS: z.coerce.number().int().min(0).max(120).default(0),
   SLOW_REQUEST_LOG_MS: z.coerce.number().int().min(50).max(60_000).default(DEFAULT_SLOW_REQUEST_LOG_MS),
+  /** In-memory sign-in verdicts per access token (sign-in-verdicts.ts). shadow keeps every check live and counts
+   * refusals a kept verdict would have hidden. */
+  AUTH_SIGN_IN_CACHE: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "shadow", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -212,6 +218,7 @@ export type Config = {
   workerPollIntervalsMs?: WorkerPollIntervals;
   /** Requests at least this slow are logged once by route template. */
   slowRequestLogMs?: number;
+  signInCache?: "off" | "shadow" | "on";
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -265,6 +272,21 @@ export type CloudV2Config = {
   /** live-v1 on the account stream: each chat's turn state, and the worker's waiting report that feeds it.
    * CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED=true; default off. */
   accountStreamLive?: boolean;
+  /** renew-v1 on the account stream: in-band re-authentication before the token ends instead of a 4002 reconnect.
+   * CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED=true; default off. */
+  accountStreamRenew?: boolean;
+  /** A2 wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow; default off. shadow listens on
+   * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s. */
+  accountStreamWakes?: "off" | "shadow";
+  /** direct-terminals-v1: hello records terminal-capable boots, and POST /workspaces/:id/terminal/grant mints a Mac's
+   * terminal grant. CLOUD_V2_DIRECT_TERMINALS_ENABLED=true; default off. */
+  directTerminals?: boolean;
+  /** direct-reads-v1: hello records read-capable boots, and POST /workspaces/:id/read/grant mints a Mac's read grant.
+   * CLOUD_V2_DIRECT_READS_ENABLED=true; default off. */
+  directReads?: boolean;
+  /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
+   * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
+  checkoutUpstream?: boolean;
   /** R2 for new active boots that advertise it; off only with CLOUD_V2_MESSAGE_AUTHORITY_ENABLED=false. */
   messageAuthority?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. Enable
@@ -368,6 +390,16 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStreamDelta && !["true", "false"].includes(accountStreamDelta)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED must be true or false");
   const accountStreamLive = env.CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED?.trim().toLowerCase();
   if (accountStreamLive && !["true", "false"].includes(accountStreamLive)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED must be true or false");
+  const accountStreamWakes = env.CLOUD_V2_ACCOUNT_STREAM_WAKES?.trim().toLowerCase();
+  if (accountStreamWakes && !["off", "shadow"].includes(accountStreamWakes)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_WAKES must be off or shadow");
+  const accountStreamRenew = env.CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED?.trim().toLowerCase();
+  if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
+  const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
+  if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
+  const directReads = env.CLOUD_V2_DIRECT_READS_ENABLED?.trim().toLowerCase();
+  if (directReads && !["true", "false"].includes(directReads)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_READS_ENABLED must be true or false");
+  const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
+  if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
   if (messageAuthority && !["true", "false"].includes(messageAuthority)) throw new Error("Invalid environment: CLOUD_V2_MESSAGE_AUTHORITY_ENABLED must be true or false");
   const checkpointRetry = env.CLOUD_V2_CHECKPOINT_RETRY_ENABLED?.trim().toLowerCase();
@@ -458,6 +490,11 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStream: accountStream === "true",
     accountStreamDelta: accountStreamDelta === "true",
     accountStreamLive: accountStreamLive === "true",
+    accountStreamRenew: accountStreamRenew === "true",
+    accountStreamWakes: accountStreamWakes === "shadow" ? "shadow" : "off",
+    directTerminals: directTerminals === "true",
+    directReads: directReads === "true",
+    checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
     failedHeal: failedHeal !== "false",
@@ -1178,6 +1215,7 @@ export function loadConfig(
     shutdownDrainMs: e.CONTROL_PLANE_DRAIN_SECONDS * 1_000,
     workerPollIntervalsMs: loadWorkerPollIntervals(env),
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
+    signInCache: e.AUTH_SIGN_IN_CACHE,
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

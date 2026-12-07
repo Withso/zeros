@@ -38,13 +38,14 @@ type Workspace = { id: string; org_id?: string; repository: string; state: Cloud
 type Row = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   payload_hash: string; payload: CloudV2Prompt | null; receipt: CloudV2PromptReceipt; state: CloudV2PromptState;
   created_by_session_id: string | null;
-  cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null };
+  cancel_requested: boolean; delivery_id: string | null; worker_boot_id: string | null; dispatch_id: string | null; start_failed?: boolean };
 type WorkerSnapshot = Workspace & { handoff: boolean; recoveryHeld: boolean; prompt?: Row; chatEpoch: string | null; chatDeleted: boolean };
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 const conflict = () => new HttpError(409, "prompt_conflict", "This message id was already used for a different send");
 const terminal = (state: CloudV2PromptState) => !["queued", "inboxed", "dispatching", "accepted"].includes(state);
-const status = (row: Row): CloudV2PromptStatus => ({ receipt: row.receipt, state: row.state, payload: row.payload, cancelRequested: row.cancel_requested });
+const status = (row: Row): CloudV2PromptStatus => ({ receipt: row.receipt, state: row.state, payload: row.payload, cancelRequested: row.cancel_requested,
+  ...(row.start_failed ? { startFailed: true as const } : {}) });
 export type CloudV2PromptOutcomeInput = { userMessageId: string; dispatchId?: string | undefined; deliveryId?: string | undefined;
   state: "accepted" | "completed" | "failed" | "cancelled" | "interrupted" };
 const notify = (tx: Tx, id: string) => tx.query("SELECT pg_notify('zeros_cloud_v2_prompts', $1)", [id]);
@@ -286,10 +287,11 @@ export class CloudV2PromptOutbox {
     });
   }
 
-  async list(id: string, userId: string, chatId: string, after = "0", limit = 100, includePayload = true, cache?: { queueRevision?: number | undefined }) {
+  async list(id: string, userId: string, chatId: string, after = "0", limit = 100, includePayload = true, cache?: { queueRevision?: number | undefined },
+    startFailed = false) {
     const result = await withSystemTx(this.pool, async tx => {
       const workspace = await this.owned(tx, id, userId, false);
-      const page = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache ? { userId, ...cache } : undefined);
+      const page = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache ? { userId, ...cache } : undefined,startFailed);
       // The cache-mode reader checks the workspace this read was authorized for instead of a separate detail read.
       return cache ? { ...page, workspace: { id: workspace.id, organizationId: workspace.org_id! } } : page;
     }, { consistentRead: true });
@@ -297,16 +299,19 @@ export class CloudV2PromptOutbox {
     return result;
   }
 
-  async listForViewer(id: string, chatId: string, after: string, limit: number, includePayload: boolean, authorize: (tx: Tx) => Promise<void>, cache?: ReceiptCache) {
+  async listForViewer(id: string, chatId: string, after: string, limit: number, includePayload: boolean, authorize: (tx: Tx) => Promise<void>, cache?: ReceiptCache,
+    startFailed = false) {
     return withSystemTx(this.pool,async tx => {
       await authorize(tx);
-      const result = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache);
+      const result = await this.readStatuses(tx,id,chatId,after,limit,includePayload,cache,startFailed);
       await authorize(tx);
       return result;
     }, { consistentRead: !!cache });
   }
 
-  private async readStatuses(tx: Tx, id: string, chatId: string, after: string, limit: number, includePayload: boolean, cache?: ReceiptCache) {
+  /** startFailed: the reader opted in (CLOUD_PROMPT_START_FAILED_FEATURE); released strict decoders refuse the field. */
+  private async readStatuses(tx: Tx, id: string, chatId: string, after: string, limit: number, includePayload: boolean, cache?: ReceiptCache,
+    startFailed = false) {
       // Every reply carries the queue revision its rows were read at (prompt-receipts-v1 baselines on it).
       const chat = (await tx.query<{ epoch: string | null; next_sequence: string | null; revision: string }>(
         `SELECT c.epoch::text AS epoch,c.next_sequence::text AS next_sequence,
@@ -320,7 +325,8 @@ export class CloudV2PromptOutbox {
         SELECT user_message_id,sequence,CASE WHEN $6::boolean THEN payload_bytes ELSE 0 END AS payload_bytes FROM cloud_v2_prompt_outbox
         WHERE workspace_id=$1 AND chat_id=$2 AND sequence>$3 ${cache ? "AND creator_user_id=$7" : ""} ORDER BY sequence LIMIT $4),
         bounded AS (SELECT user_message_id,sum(payload_bytes) OVER (ORDER BY sequence) AS bytes FROM candidates)
-        SELECT p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload
+        SELECT p.receipt,p.state,p.cancel_requested,p.sequence,CASE WHEN $6::boolean THEN p.payload ELSE NULL END AS payload,
+          ${startFailed ? "p.state='cancelled' AND p.start_failed" : "false"} AS start_failed
         FROM cloud_v2_prompt_outbox p JOIN bounded b USING(user_message_id)
         WHERE p.workspace_id=$1 AND b.bytes<=$5 ORDER BY p.sequence`, [id, chatId, after, limit, this.limits.readBytes, includePayload, ...(cache ? [cache.userId] : [])]);
       const last = rows.at(-1)?.sequence;

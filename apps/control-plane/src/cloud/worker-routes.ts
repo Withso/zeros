@@ -8,7 +8,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import type { Tx } from "../db.js";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, CloudV2CheckoutFailureSchema, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CHECKOUT_SOURCE_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
 import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE } from "./contract.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
@@ -36,7 +36,8 @@ import type { RepositorySetupReport } from "./workspace-repository-setup.js";
 import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecoveryReplySchema,
   type CloudRecoveryHint, type CloudRecoveryRequest, type CloudRecoveryReply } from "./recovery-quiesce-contract.js";
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
-import { SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
+import { DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
+import { heldOpen } from "../request-timing.js";
 
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ActorBusy, ExecutionInactive, executionWorkerRequired } from "./execution/errors.js";
@@ -71,6 +72,7 @@ export type CloudV2WorkerRouteDeps = {
   promptOutbox?: boolean;
   /** live-waiting-v1: activity reports may name the chats waiting for a person (live flag and prompt outbox). */
   liveWaiting?: boolean;
+  checkoutUpstream?: boolean;
   localCommands?: { requests: CloudLocalCommands; signals: CloudLocalCommandSignals };
   notifications?: CloudNotifyUser;
   workspaceSync?: Pick<CloudWorkspaceSync, "advertise">;
@@ -237,6 +239,8 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(environment ? { environment } : {}),
         ...(!active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
         ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
+        ...(features.has(CHECKOUT_FAILURE_CAUSE_FEATURE) ? { checkoutFailureCause: 1 } : {}),
+        ...(deps.checkoutUpstream && features.has(CHECKOUT_UPSTREAM_FEATURE) ? { checkoutUpstream: 1 } : {}),
         ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
         loginRevision: revision, ...(features.has("history-replace-v1") ? { historyReplacement: 1 } : {}),
@@ -446,7 +450,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const transaction = <T>(work: (tx?: Tx) => Promise<T>) => deps.helloTransaction ? deps.helloTransaction(work) : work();
     const advertise = async (handoff?: string, tx?: Tx) => {
       if (deps.workspaceSync && !await deps.workspaceSync.advertise(token, input.bootId, features.has(SYNC_FEATURE), handoff,
-        features.has(SYNC_CONTEXT_FEATURE) && features.has(ACTING_USER_FEATURE), tx)) throw unauthorized();
+        features.has(SYNC_CONTEXT_FEATURE) && features.has(ACTING_USER_FEATURE), tx, features.has(DIRECT_TERMINALS_FEATURE),
+        features.has(DIRECT_READS_FEATURE))) throw unauthorized();
       if (deps.store.chatEdits && !await deps.store.chatEdits.advertise(token, input.bootId, features.has("chat-edit-v1"), handoff, tx)) throw unauthorized();
       if (deps.localCommands && features.has(LOCAL_COMMANDS_FEATURE)
         && !await deps.localCommands.requests.advertise(token, input.bootId, true, handoff, tx)) throw unauthorized();
@@ -551,8 +556,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.post(`${CLOUD_V2_WORKER_API}/checkout-failed`, async c => {
     const auth = await session(c, deps);
-    await body(c, z.object({}).strict());
+    const input = await body(c, z.union([CloudV2CheckoutFailureSchema, z.object({}).strict()]));
     if (!await deps.store.failWorkerCheckout(auth.token, auth.bootId)) throw unauthorized();
+    // Closed values only (the schema admits no Git output, path or branch name).
+    if ("step" in input) deps.logger?.warn("[cloud-v2] worker checkout failed", { workspaceId: auth.workspace.id.slice(0, 8), step: input.step, reason: input.reason });
     return c.json({ ok: true });
   });
   app.post(`${CLOUD_V2_WORKER_API}/environment`, async c => {
@@ -682,7 +689,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     try {
       let updates = first ?? await reload.read(workspace, known);
-      if (!updates.length && waiter) { await waiter.wait; updates = await reload.read(workspace, known); }
+      if (!updates.length && waiter) { await heldOpen(waiter.wait); updates = await reload.read(workspace, known); }
       if (updates.length) {
         await deps.continueSource?.(workspace, workspace);
         const current = await currentSession(deps, token, bootId, c.req.header("x-zeros-runtime-handoff"));
@@ -726,7 +733,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     } catch (error) {
       const failure = cloudGithubFailure(error);
       if (auth.workspace.executionMode === "active" && failure.kind !== "http") throw error;
-      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", failure);
+      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", { workspaceId: auth.workspace.id.slice(0, 8), ...failure });
       return c.json({ error: { code: "github_token_unavailable", reason: failure.reason } }, 409);
     }
     if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
@@ -857,7 +864,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       try {
         const first = await pull(waitMs && deps.waitForPrompts ? "new" : "due");
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
-        await waiter.wait;
+        await heldOpen(waiter.wait);
         if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
         if (!fold) auth = await session(c, deps);
         return await reply(await pull("due"));

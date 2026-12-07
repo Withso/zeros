@@ -1,3 +1,4 @@
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
@@ -455,6 +456,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_IDLE_COMPACTION",
   "ZEROS_FAST_MODE",
   "ZEROS_SPEED",
+  "ZEROS_MODEL_CONTEXT",
   "ZEROS_PERMISSION_MODE",
   "ZEROS_THINKING_EFFORT",
 ]);
@@ -839,6 +841,9 @@ export class ZerosEngine {
   private gatewayError: string | null = null;
   /** Concurrent settings saves must not bind the same port or orphan each other's backend clients. */
   private gatewayReloadChain: Promise<void> = Promise.resolve();
+  /** A gateway still connecting its backends; shutdown aborts it so it never publishes. */
+  private startingMcpGateway: McpGateway | null = null;
+  private mcpGatewayRetired = false;
   /** Engine ownership keeps tokens alive across gateway restarts; changes persist through the host's safeStorage. */
   private mcpVault: OAuthVault | null = null;
   /** Host restoration may arrive before the vault exists. */
@@ -2289,7 +2294,16 @@ export class ZerosEngine {
         vault: this.ensureMcpVault(),
         clientMetadataOrigin: this.mcpClientOrigin(),
       });
-      await gw.start(gatewayBackends);
+      this.startingMcpGateway = gw;
+      try {
+        await gw.start(gatewayBackends);
+      } finally {
+        if (this.startingMcpGateway === gw) this.startingMcpGateway = null;
+      }
+      if (this.mcpGatewayRetired) {
+        await gw.stop();
+        return;
+      }
       this.mcpGateway = gw;
       this.gatewayError = null;
       this.agents.setGatewayServer({ url: gw.url, authorization: gw.authorization }, () => gw.catalogRevision);
@@ -2804,11 +2818,12 @@ export class ZerosEngine {
     this.activityHeartbeat.start();
     bootPhases.mark("transport");
 
-    // MCP gateway: front any auth:"oauth" backends on a localhost
-    // endpoint + inject that one server into every agent. Best-effort — a
-    // gateway failure must never block engine boot.
-    await this.startGateway();
-    bootPhases.mark("gateway");
+    // The global MCP gateway connects to each remote backend in turn, each
+    // allowed 15 s to connect, so readiness must not wait for it. Sessions
+    // resolve project-scoped gateways on demand, and the mcp.gateway.* accessor
+    // joins this chain, so neither observes a half-started gateway.
+    this.mcpGatewayRetired = false;
+    this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {
@@ -3079,6 +3094,9 @@ export class ZerosEngine {
     await settle(() => this.organizationMcp.reset());
     for (const abort of this.mcpProbes.values()) abort.abort();
     this.mcpProbes.clear();
+    this.mcpGatewayRetired = true;
+    const startingMcpGateway = this.startingMcpGateway;
+    if (startingMcpGateway) await settle(() => startingMcpGateway.stop());
     const mcpGateway = this.mcpGateway;
     this.mcpGateway = null;
     if (mcpGateway) {
@@ -5385,11 +5403,13 @@ export class ZerosEngine {
                   recoverable: false,
                   message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
                   rawMessage,
-                  ...(startupCode ? { code: startupCode } : {}),
+                  ...(startupCode ? { code: startupCode }
+                    : failure?.providerCode === CURSOR_MCP_SERVERS_BLOCKED ? { code: failure.providerCode } : {}),
                   turnFailure: {
                     turnId: activePrompt.turnId,
                     kind: failure?.kind ?? "protocol-error",
                   },
+                  ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
                 },
               };
               this.persistSessionUpdate(msg.sessionId, notification);
@@ -7114,6 +7134,7 @@ export class ZerosEngine {
       "ZEROS_THINKING_EFFORT",
       "ZEROS_FAST_MODE",
       "ZEROS_SPEED",
+      "ZEROS_MODEL_CONTEXT",
       "ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES",
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",

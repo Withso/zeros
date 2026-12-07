@@ -11,7 +11,7 @@ import { createCloudChatCacheCommand } from "../../cloud-chat-cache/commands";
 import type { CloudChatCacheService } from "../../cloud-chat-cache/service";
 import type { CloudChatCacheStore } from "../../cloud-chat-cache/store";
 import type { CommandHandler } from "../router";
-import { accountStreamHinted } from "../../cloud-account-stream/install";
+import { accountStreamHinted, accountStreamProven } from "../../cloud-account-stream/install";
 
 interface Runtime { service: CloudChatCacheService; store: CloudChatCacheStore }
 let runtime: Runtime | undefined, loading: Promise<Runtime> | undefined;
@@ -37,7 +37,8 @@ async function load(): Promise<Runtime> {
     const store = new CloudChatCacheStore(zerosDataDir());
     try {
       const source = new ControlPlaneCloudChatCacheSource({ baseUrl: controlPlaneBaseUrl(), session: getValidSessionForMain, fetch: controlPlaneFetch });
-      runtime = { store, service: new CloudChatCacheService({ store, source, identity, hinted: accountStreamHinted }) };
+      runtime = { store, service: new CloudChatCacheService({ store, source, identity, hinted: accountStreamHinted,
+        proven: ({ organizationId, workspaceId, chatId }) => accountStreamProven({ organizationId, workspaceId, chatId }) }) };
       return runtime;
     } catch (error) { store.close(); throw error; }
   })().finally(() => { loading = undefined; });

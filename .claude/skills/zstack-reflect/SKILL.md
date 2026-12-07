@@ -85,5 +85,5 @@ Show the user one table. Each row gives the lesson, its evidence lines, its
 lens, and its form and target. List the dropped findings and why.
 
 Land the lessons the user approves in one pack PR, through the normal loop
-(`zstack-verify`, `zstack-review`, `pnpm agent:merge`). Cite the digest's
+(`zstack-verify`, `zstack-review`, `integrate-pr.md`). Cite the digest's
 sha256 prefix as provenance.

@@ -97,7 +97,7 @@ describe("Cursor credentials across active gateway turns", () => {
       expect(c.updateCredentials).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           sessionId: "execution",
-          keys: ["CURSOR_API_KEY"],
+          keys: ["CURSOR_API_KEY", "GROK_BUILD_API_KEY"],
           env: { CURSOR_API_KEY: "replacement-fixture-key" },
         }),
       );

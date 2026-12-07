@@ -21,15 +21,20 @@ const url = process.env.TEST_DATABASE_URL, d = url ? describe : describe.skip;
 /** Every non-internal trigger on a table with a policy that admits a
  * non-system write, as of this suite's cases. */
 const COVERED_TRIGGERS: Record<string, readonly string[]> = {
+  // zz_cloud_v2_authorization*: functions that only pg_notify the account stream (0297); the account fan-out is a
+  // definer function that reads every membership of the changed account.
   // authority_recheck_*: definer functions that only mark running R2 workspaces for re-evaluation (0253).
   organizations: ["organizations_personal_classification_immutable", "local_command_setting_changed", "execution_organization_update", "execution_organization_personal",
-    "authority_recheck_organization"],
+    "authority_recheck_organization", "zz_cloud_v2_authorization"],
   // cloud_v2_private_member_*: definer functions that archive a departed member's private workspaces and restore
   // them to that member on return, skipping held rows and never failing the membership write (0263).
   organization_members: ["a1_organization_seat_refresh", "execution_member_delete", "execution_member_update", "execution_member_insert", "cloud_creator_member_loss",
     "authority_recheck_seats", "cloud_v2_private_member_left", "cloud_v2_private_member_returned",
-    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete"],
-  users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure"],
+    "security_stream_member_insert", "security_stream_member_update", "security_stream_member_delete", "zz_cloud_v2_authorization"],
+  // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
+  users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
+    "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account"],
+  user_identities: ["sign_in_verdict_identity"],
 };
 
 d("triggers on user-writable tables with PostgreSQL", () => {
@@ -122,6 +127,12 @@ d("triggers on user-writable tables with PostgreSQL", () => {
         .rejects.toMatchObject({ code: "23514" });
     });
 
+    it("organizations: an owner turning cloud workspaces off notifies the account stream under tenant RLS", async () => {
+      const changed = await asUser(fixture.userId, "UPDATE organizations SET cloud_workspaces_allowed=NOT cloud_workspaces_allowed WHERE id=$1",
+        [fixture.organizationId]);
+      expect(changed.rowCount).toBe(1);
+    });
+
     it("organizations: local-command settings succeed when invoker RLS filters workspace cleanup", async () => {
       const store = new CloudV2Store(pool);
       const workspace = await store.createWorkspace({ id: randomUUID(), organizationId: fixture.organizationId,
@@ -186,6 +197,28 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       await asUser(fixture.userId, "UPDATE organizations SET name='Renamed Co' WHERE id=$1", [orgId]);
       await asUser(fixture.userId, "DELETE FROM organizations WHERE id=$1", [orgId]);
       await asUser(fixture.userId, "UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1", [fixture.organizationId]);
+    });
+
+    it("users and user_identities: own account and identity writes still succeed and notify sign-in verdicts", async () => {
+      const listener = new pg.Client({ connectionString: url });
+      await listener.connect();
+      const heard: string[] = [];
+      listener.on("notification", notice => { if (notice.channel === "zeros_sign_in") heard.push(notice.payload ?? ""); });
+      await listener.query("LISTEN zeros_sign_in");
+      const mine = [`u:${member}`];
+      const notifies = async (statement: string, values: unknown[]) => {
+        heard.length = 0;
+        expect((await asUser(member, statement, values)).rowCount).toBe(1);
+        await expect.poll(() => [...new Set(heard)], { timeout: 5_000 }).toEqual(mine);
+      };
+      try {
+        await notifies("UPDATE users SET display_name='Renamed' WHERE id=$1", [member]);
+        await notifies(`INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)`,
+          [member, `user_${member}`, `${member}@example.test`]);
+        await notifies("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member]);
+        await notifies("DELETE FROM user_identities WHERE user_id=$1", [member]);
+        await notifies("DELETE FROM users WHERE id=$1", [member]);
+      } finally { await listener.end(); }
     });
 
     it("users: rename and mark the own account deleted", async () => {

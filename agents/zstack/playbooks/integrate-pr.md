@@ -3,9 +3,8 @@
 This is for the integrator, the master in multi-agent mode or the single
 session itself.
 
-1. **Verify the handoff.** Match the patch SHA256 to the READY post, check
-   whether it touches CI-definition paths, and confirm it applies cleanly to
-   current `main`.
+1. **Verify the handoff.** Match the patch SHA256 to the READY post and
+   confirm it applies cleanly to current `main`.
    Authors emit frozen patches with `git diff --binary` from an index (use
    `git add -N` for new files). An isolated scratch index can preserve the
    workspace index. Before READY, run `git apply --check --whitespace=error`
@@ -18,16 +17,22 @@ session itself.
    `apps/cloud-worker/node_modules`) otherwise keep the previous versions.
 3. **Review the full diff yourself** (`zstack-review`). For a revised patch you
    already reviewed, review the interdiff (`git range-diff`).
-4. **Commit** with the workspace's own identity. The message gives the why and
-   then the what, and ends with the agent's `Co-Authored-By` trailer. For a
+4. **Commit** with the workspace's own identity. The subject follows the PR
+   title format in RULES.md §9; the body gives the why and then the what, with
+   no trailers. For a
    frozen patch, first check that `git diff --cached | sha256sum` equals its
    hash; an earlier `git mv` or `git checkout <rev> -- <path>` leaves other
    work staged.
-5. **Open the PR** with Why, What changes, Tests, Rollout, Local workspace
-   impact and Cloud workspace impact sections, ending with the repository's PR
-   footer. Add lane labels the paths need, for example `ci:ui-smoke`. Check
-   that all six sections are present before arming (`enforcement.md`). Mark
-   a draft ready before waiting on CI: a draft runs only the merge gate.
+5. **Open the PR** with a RULES.md §9 title and the Why, What changes,
+   Tests, Rollout, Local workspace impact and Cloud workspace impact sections
+   (Screenshots only when required), with no footer. Add lane labels the
+   paths need, for example `ci:ui-smoke`. The `pr rules` check verifies the
+   format and safe text; fix its findings before merging. Mark a draft ready
+   before waiting on CI: a draft runs only the merge gate.
+   When you rewrite the body of a runtime-radar PR
+   (`automation/agent-runtime/<provider>/…`), keep its first line, the
+   `zeros-agent-runtime-proposal:v1` marker: the radar uses it to recognise
+   the PR as its own.
 6. **Pin pending eval cases.** The PR number exists only once the PR is open.
    Replace any `"fixedBy": "pending"` in `agents/zstack/evals/cases/*.json` (or
    the legacy `cases.json`) with `pr:<n>`, validate, amend and push with
@@ -37,16 +42,18 @@ session itself.
    `gh pr edit` is refused for review-request access, update the body with
    `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`. Confirm
    a push with `git ls-remote`, not with a pipeline's exit status.
-7. **Merge** with `pnpm agent:merge <n>`, which arms auto-merge; several PRs
-   may be armed at once. `main` has no merge queue, so PRs that pass alone can
-   break `main` together: watch the "main is red at <sha>" issue after your
+7. **Merge** with `gh pr merge <n> --squash --auto` under the workspace's own
+   login, which arms auto-merge; several PRs may be armed at once. On an
+   all-green PR GitHub may merge at once, or refuse to arm; then merge with
+   `gh pr merge <n> --squash` once the required checks pass.
+   `main` has no merge queue, so PRs that pass alone can break `main`
+   together: watch the "main is red at <sha>" issue after your
    merge and fix forward if it names your change.
    Apply `ci:*` labels when you open the PR (`gh pr create --label`) or before
    the final push. Label events start no CI run; a label added after CI started
    needs `gh run rerun <run-id>` (whole run) or a push.
-   CI-definition PRs merge through the same wrapper. Auto-merge stays on
-   across a later push, so disarm before pushing a change you have not
-   verified (GraphQL `disablePullRequestAutoMerge`) and confirm
+   Auto-merge stays on across a later push, so disarm before pushing a change
+   you have not verified (`gh pr merge <n> --disable-auto`) and confirm
    `autoMergeRequest` is null.
    Before arming, wait for the PR's `CodeQL` alert check (separate from the
    `codeql` job). It is not required, so auto-merge won't wait for it; a new

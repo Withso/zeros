@@ -9,7 +9,7 @@ const token = newCloudV2Token("proxy").token;
 const workspace = { id: "w", organizationId: "org", creatorUserId: "creator", state: "running" } as CloudV2Workspace;
 const secret = (value: string) => value.padEnd(24, "x");
 
-function setup(logins: Partial<Record<"codex" | "claude" | "cursor", CloudAgentCredentialMaterial>>, refreshed?: CloudAgentCredentialMaterial, authority: Partial<Pick<CloudV2ProxyDeps, "authorizeSource" | "continueSource">> = {}) {
+function setup(logins: Partial<Record<"codex" | "claude" | "cursor", CloudAgentCredentialMaterial>>, refreshed?: CloudAgentCredentialMaterial, authority: Partial<Pick<CloudV2ProxyDeps, "authorizeSource" | "continueSource" | "logger">> = {}) {
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("data: ok\n\n", { status: 200, headers: { "content-type": "text/event-stream", "set-cookie": "a=b" } }));
   let now = 1_000_000_000;
   const verifyProxyToken = vi.fn(async (value: string) => value === token ? workspace : null);
@@ -181,6 +181,108 @@ describe("cloud v2 model proxy", () => {
     const unrenewed = setup({ codex: stale });
     expect((await unrenewed.app.request("/v2/cloud/proxy/openai/responses", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" })).status).toBe(401);
     expect(unrenewed.fetch).not.toHaveBeenCalled();
+  });
+
+  it("answers an expiring login whose renewal failed transiently as unavailable, and a refused one as expired", async () => {
+    const stale = { kind: "codex-chatgpt" as const, accessToken: secret("stale-access"), accountId: "acct_1", expiresAt: 1_000_010 };
+    const request = (app: ReturnType<typeof setup>["app"]) =>
+      app.request("/v2/cloud/proxy/openai/responses", { method: "POST", headers: { authorization: `Bearer ${token}` }, body: "{}" });
+    for (const [failure, status, code] of [
+      [new Error("private-vault-down"), 503, "agent_credentials_unavailable"],
+      [new HttpError(409, "codex_auth_reconnect_required", "private-refresh-detail"), 401, "agent_login_expired"],
+    ] as const) {
+      const env = setup({ codex: stale });
+      env.refreshCodex.mockRejectedValueOnce(failure);
+      const response = await request(env.app);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code } });
+      expect(env.fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  describe("a ChatGPT login the provider rejects before its expiry", () => {
+    const stored = { kind: "codex-chatgpt" as const, accessToken: secret("rejected-access"), accountId: "acct_1", expiresAt: 2_000_000 };
+    const renewed = { ...stored, accessToken: secret("renewed-access"), expiresAt: 3_000_000 };
+    const send = (app: ReturnType<typeof setup>["app"]) => app.request("/v2/cloud/proxy/openai/responses", {
+      method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ model: "gpt", input: "hi" }) });
+    const rejected = () => Response.json({ error: { message: "private-upstream-detail" } }, { status: 401 });
+    const bodies = async (fetch: ReturnType<typeof setup>["fetch"]) =>
+      Promise.all(fetch.mock.calls.map(async ([, init]) => new TextDecoder().decode(await new Response(init.body).arrayBuffer())));
+
+    it("renews it once through the vault and replays the same request with the renewed login", async () => {
+      const logger = { warn: vi.fn() };
+      const env = setup({ codex: { ...stored } }, renewed, { logger });
+      env.fetch.mockImplementationOnce(async () => rejected());
+      const response = await send(env.app);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe("data: ok\n\n");
+      expect(env.refreshCodex).toHaveBeenCalledExactlyOnceWith("creator", "org");
+      expect(env.fetch).toHaveBeenCalledTimes(2);
+      expect(env.fetch.mock.calls.map(([, init]) => new Headers(init.headers).get("authorization")))
+        .toEqual([`Bearer ${stored.accessToken}`, `Bearer ${renewed.accessToken}`]);
+      expect(await bodies(env.fetch)).toEqual(Array(2).fill(JSON.stringify({ model: "gpt", input: "hi" })));
+      // Each upstream call is fenced against a revocation: one check before each, plus the token's own verification.
+      expect(env.verifyProxyToken).toHaveBeenCalledTimes(3);
+    });
+
+    it("answers agent_login_expired when the renewal is refused or leaves the same or an expiring login, and logs only the code", async () => {
+      const logger = { warn: vi.fn() };
+      const refused = setup({ codex: { ...stored } }, undefined, { logger });
+      refused.refreshCodex.mockRejectedValueOnce(new HttpError(409, "codex_auth_reconnect_required", "private-refresh-detail"));
+      const expiring = setup({ codex: { ...stored } }, { ...renewed, expiresAt: 1_000_010 }, { logger });
+      for (const env of [refused, setup({ codex: { ...stored } }, undefined, { logger }), expiring]) {
+        env.fetch.mockImplementation(async () => rejected());
+        const response = await send(env.app);
+        expect(response.status).toBe(401);
+        expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code: "agent_login_expired" } });
+        expect(env.fetch).toHaveBeenCalledOnce();
+      }
+      expect(logger.warn.mock.calls.map(([line]) => line)).toEqual(Array(3).fill("[cloud-v2] proxy reply status=401 code=agent_login_expired workspace=w"));
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/private|rejected-access|zw2p_/);
+    });
+
+    it("answers agent_credentials_unavailable, not a reconnect, when the vault fails transiently during the renewal", async () => {
+      const logger = { warn: vi.fn() };
+      for (const failure of [new Error("private-refresh-detail"), new HttpError(503, "agent_credentials_unavailable", "private-refresh-detail")]) {
+        const env = setup({ codex: { ...stored } }, renewed, { logger });
+        env.refreshCodex.mockRejectedValueOnce(failure);
+        env.fetch.mockImplementation(async () => rejected());
+        const response = await send(env.app);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({ error: { type: "zeros_proxy_error", code: "agent_credentials_unavailable" } });
+        expect(env.fetch).toHaveBeenCalledOnce();
+      }
+      const reading = setup({ codex: { ...stored } }, renewed, { logger });
+      reading.login.mockResolvedValueOnce({ ...stored }).mockRejectedValueOnce(new Error("private-vault-read"));
+      reading.fetch.mockImplementation(async () => rejected());
+      expect((await send(reading.app)).status).toBe(503);
+      expect(logger.warn.mock.calls.map(([line]) => line)).toEqual(Array(3).fill("[cloud-v2] proxy reply status=503 code=agent_credentials_unavailable workspace=w"));
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/private|rejected-access|zw2p_/);
+    });
+
+    it("does not replay after the workspace token is revoked during the renewal", async () => {
+      const env = setup({ codex: { ...stored } }, renewed, { logger: { warn: vi.fn() } });
+      env.fetch.mockImplementationOnce(async () => rejected());
+      env.refreshCodex.mockImplementationOnce(async () => { env.verifyProxyToken.mockResolvedValue(null); });
+      const response = await send(env.app);
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ error: { code: "proxy_token_invalid" } });
+      expect(env.fetch).toHaveBeenCalledOnce();
+    });
+
+    it("passes a second rejection through, and never renews an API key", async () => {
+      const logger = { warn: vi.fn() };
+      const env = setup({ codex: { ...stored } }, renewed, { logger });
+      env.fetch.mockImplementation(async () => rejected());
+      expect((await send(env.app)).status).toBe(401);
+      expect(env.fetch).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith("[cloud-v2] proxy reply status=401 upstream workspace=w");
+      const key = setup({ codex: { kind: "codex-api-key", apiKey: secret("key") } }, undefined, { logger });
+      key.fetch.mockImplementation(async () => rejected());
+      expect((await send(key.app)).status).toBe(401);
+      expect(key.refreshCodex).not.toHaveBeenCalled();
+      expect(key.fetch).toHaveBeenCalledOnce();
+    });
   });
 
   it("proxies only Codex; Claude runs with its own credential on the VM", async () => {

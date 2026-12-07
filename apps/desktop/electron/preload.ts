@@ -11,8 +11,9 @@
 //   zeros:event    — main → renderer fan-out ({name, payload} envelope)
 // ──────────────────────────────────────────────────────────
 
-import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import { contextBridge, ipcRenderer, webFrame, webUtils, type IpcRendererEvent } from "electron";
 import { isAppearanceMode } from "./appearance-mode";
+import type { RendererNativeMemory } from "../shared/renderer-memory";
 
 const INVOKE_CHANNEL = "zeros:invoke";
 const EVENT_CHANNEL = "zeros:event";
@@ -68,6 +69,14 @@ const ALLOWED_COMMANDS = new Set<string>([
   "workspace_sync_remove_archived_files",
   "workspace_sync_keep_archived_files",
   "workspace_sync_choose",
+  "cloud_terminal_open",
+  "cloud_terminal_send",
+  "cloud_terminal_detach",
+  "cloud_terminal_views",
+  "cloud_read_dial",
+  "cloud_read_request",
+  "cloud_read_cancel",
+  "cloud_read_relayed",
   "workspace_sync_stop",
   "workspace_sync_open_terminal",
   "workspace_sync_enable",
@@ -91,6 +100,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_account_stream_follow",
   "cloud_account_stream_state",
   "cloud_account_stream_behind",
+  "cloud_account_stream_live",
   "cloud_workspace_capability",
   "cloud_chat_cache",
   "detect_open_apps",
@@ -111,6 +121,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "cloud_pr_status",
   "cloud_pr_discover",
   "cloud_pr_review_diff",
+  "cloud_source_read",
   "gh_app_connect",
   "gh_method_select",
   "gh_pat_connect",
@@ -134,6 +145,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "pick_project_folder",
   "process_diagnostics_report",
   "process_metrics_snapshot",
+  "renderer_memory_report",
   "read_file",
   "read_file_range",
   "file_media_open",
@@ -291,6 +303,17 @@ const bridge = {
     return path
       ? ipcRenderer.invoke("zeros:attachment-source", { path, size: file.size, id })
       : Promise.resolve(null);
+  },
+  /** Numbers only, for the `[Zeros rendermem]` line: this renderer's native
+   *  memory that the page's JS heap figure leaves out. */
+  memoryBreakdown(): RendererNativeMemory {
+    const heap = process.getHeapStatistics();
+    return {
+      jsHeapTotalBytes: heap.totalHeapSize * 1024,
+      v8MallocedBytes: heap.mallocedMemory * 1024,
+      blinkBytes: process.getBlinkMemoryInfo().allocated * 1024,
+      imageCacheBytes: webFrame.getResourceUsage().images.size,
+    };
   },
   /** Call a main-process command. Args is passed through as the single
    *  object payload the handler receives (mirrors the native invoke shape).

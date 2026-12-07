@@ -7,6 +7,7 @@ import {
 } from "../../platform/git";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { readsWorkspaceMachine } from "../workspace-machine-reads";
 
 type Listener = () => void;
 type RunActivityTarget = Pick<Workspace, "id" | "path">;
@@ -113,12 +114,15 @@ function hasRunningAction(
  * their matching keys, including tabs that are not currently active. */
 export function useWorkspaceRunActivitySync(
   workspaces: readonly RunActivityTarget[],
+  selectedFolder: string | null,
 ): void {
   const bridge = useBridge();
   const targetsRef = useRef<RunActivityTarget[]>([]);
-  targetsRef.current = workspaces.map(({ id, path }) => ({ id, path }));
+  // A cloud workspace's run state lives on its VM, which is called only while it is selected (Conductor's rule).
+  const targets = workspaces.filter(({ path }) => readsWorkspaceMachine(path, selectedFolder));
+  targetsRef.current = targets.map(({ id, path }) => ({ id, path }));
   const targetsKey = JSON.stringify(
-    workspaces.map(({ id, path }) => [id, path]),
+    targets.map(({ id, path }) => [id, path]),
   );
 
   useEffect(() => {

@@ -60,6 +60,7 @@ import { warmWorkspaceFiles } from "@/renderer/shell/workspace-files-cache";
 import { nativeInvoke, useNativeRuntime } from "@/renderer/platform/runtime";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { scheduleComposerFocus } from "./composer-focus-handoff";
 import {
   useWorkspaceStore,
   useWorkspaceDispatch,
@@ -189,7 +190,6 @@ import { resolveComposerPlaceholder } from "./composer-placeholder";
 import {
   composerCardDock,
   composerOwnsFocus,
-  isFocusHeldElsewhere,
   nextComposerFocusAction,
   OPEN_OVERLAY_SELECTOR,
   shouldReclaimComposerFocus,
@@ -1609,6 +1609,7 @@ function AgentChatBody({
         <ModelPill
           onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
+          agentsPending={cloudChat && agentsList === null}
           organizationLocal={organizationLocal}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
@@ -3425,20 +3426,17 @@ function AgentChatBody({
     session.agentId ??
     "This agent";
 
-  // Cursor's SDK reports no current context-window fill, so its gauge stays
-  // disabled.
+  // Cursor (SDK 1.4+) reports each model call's prompt size; Compact now
+  // uses its Local summarize. Cloud workers have no Cursor compaction.
   const gaugeFamily = agentFamily(chatThread?.agentId ?? session.agentId);
-  const contextUnavailableReason =
-    gaugeFamily === "cursor"
-      ? "Context usage is unavailable for Cursor."
-      : undefined;
+  const cursorCompaction = gaugeFamily === "cursor" && !isCloudWorkspace(session.cwd ?? chatThread?.folder);
   const handleCompactNow = useCallback(() => {
-    if (gaugeFamily === "claude" || gaugeFamily === "codex") {
+    if (gaugeFamily === "claude" || gaugeFamily === "codex" || cursorCompaction) {
       void session.compactContext?.();
     }
-  }, [gaugeFamily, session]);
+  }, [cursorCompaction, gaugeFamily, session]);
   const supportsCompactNow =
-    gaugeFamily === "claude" || gaugeFamily === "codex";
+    gaugeFamily === "claude" || gaugeFamily === "codex" || cursorCompaction;
 
   // One card docks above the composer for a pending Allow/Deny, except Claude's
   // plan review, which is not a gate.
@@ -3567,33 +3565,13 @@ function AgentChatBody({
     }
     if (action !== "focus") return;
     acquiredComposerFocusRef.current = true;
-    const mayFocus = captureDeferredFocus(composerEditor?.view.dom ?? null);
-    let cancelled = false;
-    // Defer one microtask: a just-revealed retained layer clears its `inert`
-    // this commit, and a pane/tab click blurs the previous composer as its
-    // default action — both must settle before we read document.activeElement
-    // and move focus.
-    queueMicrotask(() => {
-      // A fast re-switch may have moved on since the effect ran.
-      if (cancelled || !mayFocus() || !composerOwnsFocus({
-        chatId,
-        activeChatId: useWorkspaceStore.getState().activeChatId,
-        composerConcealed: composerConcealedRef.current,
-        cardHoldsKeyboard: cardHoldsKeyboardRef.current,
-      }))
-        return;
-      const paneRoot =
-        composerEditor?.view.dom.closest("[data-pane-root]") ?? null;
-      if (
-        isFocusHeldElsewhere({
-          activeElement: document.activeElement,
-          paneRoot,
-        })
-      )
-        return;
-      composerFocusRef.current();
-    });
-    return () => { cancelled = true; };
+    if (!composerEditor) return;
+    return scheduleComposerFocus(composerEditor.view.dom, () => composerOwnsFocus({
+      chatId,
+      activeChatId: useWorkspaceStore.getState().activeChatId,
+      composerConcealed: composerConcealedRef.current,
+      cardHoldsKeyboard: cardHoldsKeyboardRef.current,
+    }), () => composerFocusRef.current());
   }, [chatId, activeChatId, composerConcealed, cardHoldsKeyboard, composerEditor]);
 
   // A click inside the active window that blurs the composer returns focus to it,
@@ -3660,6 +3638,15 @@ function AgentChatBody({
     editingQueuedMessage: Boolean(editingQueuedId),
     followUpPolicy,
   });
+  const composerSendLabel =
+    composerSubmit.primary === "save"
+      ? "Save message"
+      : sendPreparing
+        ? "Submitting"
+        : composerSubmit.primary === "queue"
+          ? "Queue message"
+          : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message";
+  const composerSendShortcut = composerSubmit.primary === "queue" || sendPreparing ? undefined : "Enter";
 
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
@@ -5407,10 +5394,6 @@ function AgentChatBody({
                 onSubmit={(e) => {
                   e.preventDefault();
                   // Enter is handled by the editor keymap; this is the visible action.
-                  if (composerSubmit.primary === "stop") {
-                    void session.cancel();
-                    return;
-                  }
                   if (composerSubmit.primary === "save") {
                     void saveQueuedEdit();
                     return;
@@ -5518,76 +5501,14 @@ function AgentChatBody({
                       />
                       <ContextGauge
                         usage={session.usage}
-                        unavailableReason={contextUnavailableReason}
                         onCompactNow={
                           supportsCompactNow ? handleCompactNow : undefined
                         }
                         compactDisabled={composerStreaming || session.status !== "ready" || !session.sessionId}
                       />
-                      {/* Running drafts queue from Send; Stop remains separate. */}
-                      <PromptInputSubmit
-                        aria-label={
-                          composerSubmit.primary === "stop"
-                            ? "Stop agent"
-                            : composerSubmit.primary === "save"
-                              ? "Save message"
-                              : sendPreparing
-                                ? "Submitting"
-                                : composerSubmit.primary === "queue"
-                                  ? "Queue message"
-                                  : composerSubmit.followUpBehaviorOverride === "steer" ? "Steer agent" : "Send message"
-                        }
-                        aria-keyshortcuts={
-                          composerSubmit.primary === "stop" ||
-                          composerSubmit.primary === "queue" ||
-                          sendPreparing
-                            ? undefined
-                            : "Enter"
-                        }
-                        // submitted: parked on a cold read or a rebuild with the text still in the
-                        // composer. Without the spinner the button looked dead and people kept
-                        // pressing Enter.
-                        status={
-                          isErrorState
-                            ? "error"
-                            : composerSubmit.primary === "stop"
-                              ? "streaming"
-                              : sendPreparing
-                                ? "submitted"
-                                : "ready"
-                        }
-                        disabled={
-                          composerSubmit.primary === "stop"
-                            ? false
-                            : sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
-                              ? true
-                              : composerSubmit.primary === "save"
-                                ? !queuedEditHasContent
-                                : composerSubmit.primary === "queue"
-                                  ? false
-                                  : !canSend
-                        }
-                        className={COMPOSER_SEND_CLS}
-                      >
-                        {composerSubmit.primary === "stop" ? (
-                          <Square className="size-3" />
-                        ) : undefined}
-                      </PromptInputSubmit>
-                      {composerSubmit.separateStop && (
-                        <IconButton
-                          type="button"
-                          size="compact"
-                          label="Stop agent"
-                          onClick={() => void session.cancel()}
-                        >
-                          <Square className="size-3" />
-                        </IconButton>
-                      )}
-                      {/* Queued-edit save tick — sits beside Stop while the
-                    agent runs (the screenshot-spec layout), so saving the
-                    edit and stopping the turn stay separate, unambiguous
-                    targets. When idle the main submit doubles as Save; the
-                    tick stays for a consistent affordance. */}
+                      {/* Queued-edit save tick. Send doubles as Save while editing;
+                    the tick stays for a consistent affordance, left of Stop so
+                    Send keeps the right-most slot. */}
                       {editingQueuedId && (
                         <Button
                           type="button"
@@ -5600,6 +5521,36 @@ function AgentChatBody({
                           <Check className="size-4" />
                         </Button>
                       )}
+                      {composerSubmit.stop && (
+                        <IconButton
+                          type="button"
+                          size="compact"
+                          label="Stop agent"
+                          onClick={() => void session.cancel()}
+                        >
+                          <Square className="size-3" />
+                        </IconButton>
+                      )}
+                      <Tooltip label={composerSendLabel} shortcut={composerSendShortcut && "↵"}>
+                        <PromptInputSubmit
+                          aria-label={composerSendLabel}
+                          aria-keyshortcuts={composerSendShortcut}
+                          // submitted: parked on a cold read or a rebuild with the text still in the
+                          // composer. Without the spinner the button looked dead and people kept
+                          // pressing Enter.
+                          status={isErrorState ? "error" : sendPreparing ? "submitted" : "ready"}
+                          disabled={
+                            sendPreparing || (composerSubmit.primary !== "save" && optionsBlockSend)
+                              ? true
+                              : composerSubmit.primary === "save"
+                                ? !queuedEditHasContent
+                                : composerSubmit.primary === "queue"
+                                  ? composerEmpty
+                                  : !canSend
+                          }
+                          className={COMPOSER_SEND_CLS}
+                        />
+                      </Tooltip>
                     </div>
                   </PromptInputToolbar>
                 </PromptInputBody>

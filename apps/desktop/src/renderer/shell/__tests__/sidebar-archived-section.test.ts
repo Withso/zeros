@@ -140,6 +140,9 @@ describe("the sidebar's Archived list", () => {
     expect(name).toEqual(expect.arrayContaining(["text-fg3", "group-hover/workspace:text-fg2", "group-data-[active=true]/workspace:text-fg1"]));
     expect(compact).toContain('aria-label="1 merged pull request"');
     expect(compact).not.toContain("data-sidebar-row-meta");
+    // The time lifts with the row: fg3 is below AA on the hover fill.
+    const time = compact.match(/<span class="([^"]*text-3xxs shrink-0 tabular-nums)">/)?.[1].split(" ") ?? [];
+    expect(time).toEqual(expect.arrayContaining(["text-fg3", "group-hover/workspace:text-fg2", "group-data-[active=true]/workspace:text-fg2"]));
 
     const twoLine = render("section");
     expect(twoLine).toContain('data-sidebar-row-meta="w"');
@@ -148,6 +151,9 @@ describe("the sidebar's Archived list", () => {
 
     const threeLine = render("section", { showProjectName: true });
     expect(threeLine).toContain('data-sidebar-project-name="true">Acme app<');
+    // The project name is grey row text too, so it lifts with the row.
+    const project = threeLine.match(/<span class="([^"]*)" data-sidebar-project-name="true">/)?.[1].split(" ") ?? [];
+    expect(project).toEqual(expect.arrayContaining(["text-fg3", "group-hover/workspace:text-fg2", "group-data-[active=true]/workspace:text-fg2"]));
 
     for (const markup of [compact, twoLine, threeLine]) {
       expect(markup).toContain("data-sidebar-row-logo");

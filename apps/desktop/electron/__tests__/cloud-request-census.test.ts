@@ -41,3 +41,38 @@ it("counts cloud GitHub operations sent through the control plane, by closed ope
   census.detail("wake"); census.flush();
   expect(windows[1]).toEqual({ windowMs: 0, details: { wake: 1 }, history: {} });
 });
+
+it("counts Mac-first PR reads that went to the control plane, by part and reason, only in windows that have them", () => {
+  const now = 0, windows: CloudRequestWindow[] = [];
+  const census = new CloudRequestCensus(window => windows.push(window), () => now);
+  census.github("gh.prGet"); census.prRead("status", "declined"); census.prRead("status", "declined");
+  census.github("gh.prInlineReview"); census.prRead("inline", "not_readable");
+  census.flush();
+  expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, github: { "gh.prGet": 1, "gh.prInlineReview": 1 },
+    prReads: { "status.declined": 2, "inline.not_readable": 1 } }]);
+  expect(CloudRequestCensus.line(windows[0]!))
+    .toBe("window ms=0 details=- history=- github=gh.prGet:1,gh.prInlineReview:1 reads=status.declined:2,inline.not_readable:1");
+  census.detail("wake"); census.flush();
+  expect(windows[1]).toEqual({ windowMs: 0, details: { wake: 1 }, history: {} });
+});
+
+it("counts main's declines by closed reason, only in windows that have them", () => {
+  const now = 0, windows: CloudRequestWindow[] = [];
+  const census = new CloudRequestCensus(window => windows.push(window), () => now);
+  census.prDecline("no_credential"); census.prDecline("no_credential"); census.prDecline("not_app_connection");
+  census.flush();
+  expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, prDeclines: { no_credential: 2, not_app_connection: 1 } }]);
+  expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- declines=no_credential:2,not_app_connection:1");
+  census.detail("wake"); census.flush();
+  expect(windows[1]).toEqual({ windowMs: 0, details: { wake: 1 }, history: {} });
+});
+
+it("counts cloud terminal opens by transport and closed relay reason, only in windows that have them", () => {
+  const now = 0, windows: CloudRequestWindow[] = [];
+  const census = new CloudRequestCensus(window => windows.push(window), () => now);
+  census.terminal("direct"); census.terminal("direct"); census.terminal("relay.route_missing");
+  census.terminal("relay.https://worker.example.test/?grant=x");
+  census.flush();
+  expect(windows).toEqual([{ windowMs: 0, details: {}, history: {}, terminals: { direct: 2, "relay.route_missing": 1, other: 1 } }]);
+  expect(CloudRequestCensus.line(windows[0]!)).toBe("window ms=0 details=- history=- terminals=direct:2,relay.route_missing:1,other:1");
+});

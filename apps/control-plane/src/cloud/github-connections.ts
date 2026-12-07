@@ -5,14 +5,17 @@ import { HttpError } from "../authz.js";
 import type { GithubBackendConfig } from "../config.js";
 import type { Tx } from "../db.js";
 import { exchangeGithubToken } from "../github.js";
-import { isGithubTemporary } from "../github-availability.js";
+import { GithubTemporaryError, isGithubTemporary } from "../github-availability.js";
 import type { RepositoryRequest } from "../github-repository-authority.js";
 import { CloudGithubApi } from "./github-api.js";
+import { coalescedAuthorityCheck } from "./github-authority-checks.js";
+import type { CloudGithubSourceBranches, CloudGithubSourcePullRequests } from "./github-connection-contract.js";
 import {
   CloudGithubHttp,
   githubId,
   githubName,
   githubRepositorySchema,
+  resolveCloudGithubRepository,
   type CloudGithubRepositoryTarget,
   type CloudGithubRepositoryIdentity,
 } from "./github-http.js";
@@ -66,6 +69,13 @@ const repositoryOption = (row: z.infer<typeof githubRepositorySchema>) => ({
  * attempt stores this marker in place of a verifier and never sends it.
  * Base64url verifiers cannot contain ":". */
 const INSTALL_ATTEMPT = "install:";
+const sourceBranches = z.array(z.object({ name: z.string().min(1).max(255) })).max(100);
+const sourcePullRequests = z.array(z.object({
+  number: githubId, title: z.string(), html_url: z.string(), draft: z.boolean().optional(),
+  head: z.object({ ref: z.string().min(1).max(255), repo: z.object({ full_name: z.string() }).nullable() }),
+  base: z.object({ ref: z.string().min(1).max(255) }),
+})).max(50);
+const SOURCE_BACKOFF_MAX_MS = 15 * 60_000, SOURCE_BACKOFF_ENTRIES = 1_000;
 type AppCredential = Extract<CloudGithubCredential, { method: "github-app" }>;
 export type CloudGithubConnectionHealth =
   | "connected"
@@ -105,6 +115,8 @@ export class RecentGithubProfiles {
 
 export class CloudGithubConnections {
   private readonly profiles = new RecentGithubProfiles();
+  /** Per person and organization: until when GitHub's rate limit answers a source list without asking it again. */
+  private readonly sourceBackoff = new Map<string, number>();
   /** The next worker profile reads GitHub again. */
   forgetRecentProfiles(): void { this.profiles.clear(); }
   constructor(
@@ -166,9 +178,10 @@ export class CloudGithubConnections {
       refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
     };
   }
-  async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string, options: { refresh?: false } = {}) {
+  async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string,
+    options: { refresh?: false; initial?: CloudGithubCredentialSnapshot } = {}) {
     const refresh = (credential: AppCredential, account: CloudGithubAccount) => this.refresh(credential, account);
-    let snapshot = await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
+    let snapshot = options.initial ?? await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
       identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);
@@ -367,12 +380,15 @@ export class CloudGithubConnections {
     }
   }
   async status(scope: CloudGithubConnectionScope) {
-    const status = await this.store.status(scope);
+    const { status, credential } = await this.store.statusCredential(scope);
     let health: CloudGithubConnectionHealth | undefined;
     let login: string | undefined, githubUserId: string | undefined;
     if (status.selectedMethod) {
       try {
-        const access = await this.access(scope);
+        // Status releases nothing before its final fence below, so its GitHub reads skip the per-request
+        // fences: one read and one fence instead of up to eight transactions, polled by every idle Mac.
+        const access = await this.access(scope, undefined,
+          credential ? { initial: { ...credential, assertCurrent: async () => {} } } : {});
         if (access.generation !== status.generation) throw changed();
         login = access.identity.login;
         githubUserId = String(access.identity.id);
@@ -474,6 +490,50 @@ export class CloudGithubConnections {
       nextPage: more && page < 100 ? page + 1 : null,
       complete: !more && !truncated,
     };
+  }
+  /** A cloud create's source picker when the Mac cannot read as this connection: the first 100 branches by name with
+   * the default marked, or the 50 newest open pull requests. The selected connection's own token reads them, so GitHub
+   * decides which repositories it can see. No /user read, and no write unless the token is due for renewal. */
+  sources(scope: CloudGithubConnectionScope, repository: string, kind: "branches"): Promise<CloudGithubSourceBranches>;
+  sources(scope: CloudGithubConnectionScope, repository: string, kind: "pulls"): Promise<CloudGithubSourcePullRequests>;
+  async sources(scope: CloudGithubConnectionScope, repository: string, kind: "branches" | "pulls") {
+    const key = JSON.stringify([scope.organizationId, scope.userId]), until = this.sourceBackoff.get(key) ?? 0;
+    if (until > Date.now()) throw new GithubTemporaryError("github_rate_limited", until - Date.now());
+    const read = async (failedTokenSha256?: string): Promise<CloudGithubSourceBranches | CloudGithubSourcePullRequests> => {
+      const snapshot = await this.store.credential(scope, (credential, account) => this.refresh(credential, account), failedTokenSha256);
+      const authority = coalescedAuthorityCheck(() => snapshot.assertCurrent());
+      // Conditional reads: an unchanged list answers 304, which GitHub does not count against the token's rate limit.
+      const http = new CloudGithubHttp({ apiBaseUrl: this.config?.apiBaseUrl ?? "https://api.github.com",
+        token: snapshot.material.accessToken, assertCurrent: () => authority.assertCurrent(), exchanged: authority.exchanged,
+        fetch: this.fetchImpl, cacheScope: JSON.stringify(["cloud-source", scope.organizationId, scope.userId, snapshot.generation]) });
+      try {
+        const identity = await resolveCloudGithubRepository(http, await this.repositoryTarget(scope, repository));
+        if (kind === "branches") {
+          const rows = await http.json(`/repositories/${identity.repositoryId}/branches?per_page=100`, sourceBranches);
+          return { branches: rows.map(row => ({ name: row.name, isDefault: row.name === identity.defaultBranch })) };
+        }
+        const rows = await http.json(`/repositories/${identity.repositoryId}/pulls?state=open&sort=created&direction=desc&per_page=50`,
+          sourcePullRequests);
+        return { pullRequests: rows.flatMap(row => /^https:\/\/\S{1,292}$/.test(row.html_url) ? [{
+          number: row.number, title: row.title.length > 1_000 ? row.title.slice(0, 1_000).replace(/[\uD800-\uDBFF]$/, "") : row.title,
+          url: row.html_url, isDraft: row.draft === true, headBranch: row.head.ref, baseBranch: row.base.ref,
+          headRepository: row.head.repo && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(row.head.repo.full_name) ? row.head.repo.full_name : null,
+        }] : []) };
+      } catch (error) {
+        if (failedTokenSha256 || !(error instanceof HttpError) || error.code !== "github_authorization_expired") throw error;
+        await snapshot.assertCurrent();
+        return read(createHash("sha256").update(snapshot.material.accessToken).digest("hex"));
+      }
+    };
+    try { return await read(); }
+    catch (error) {
+      if (error instanceof GithubTemporaryError && error.code === "github_rate_limited") {
+        const now = Date.now();
+        for (const [entry, at] of this.sourceBackoff) if (at <= now || this.sourceBackoff.size >= SOURCE_BACKOFF_ENTRIES) this.sourceBackoff.delete(entry);
+        this.sourceBackoff.set(key, now + Math.min(error.retryAfterMs, SOURCE_BACKOFF_MAX_MS));
+      }
+      throw error;
+    }
   }
   private scope(
     input: Pick<RepositoryRequest, "organizationId" | "userId">,

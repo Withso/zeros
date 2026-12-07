@@ -25,6 +25,9 @@ export interface ProviderError {
   code?: string;
   status?: number;
   category: ProviderErrorCategory;
+  /** Cursor SDK 1.5 RateLimitError details, when the provider sent them. */
+  retryAfterMs?: number;
+  rateLimit?: { limit?: number; remaining?: number; reset?: number };
 }
 
 // Classify provider evidence only. In particular, `advice`, stacks, prompts,
@@ -146,6 +149,10 @@ function string(value: unknown): string | undefined {
 /** Accept SDK Errors, run results' native error objects, JSON-RPC data, and
  * Claude's JSON-in-a-string API errors. Bounded traversal also tolerates a
  * malformed/cyclic cause. Do not serialize the whole payload into the UI. */
+/** Claude Code 2.1.329+ reports this as invalid_request; older pins said
+ * authentication_failed. Both mean the Keychain refused a write. */
+const CLAUDE_KEYCHAIN_SAVE_FAILED = /couldn['’]?t save to the (?:macOS )?Keychain/i;
+
 export function normalizeProviderError(
   provider: Provider,
   value: unknown,
@@ -154,6 +161,8 @@ export function normalizeProviderError(
   const statuses: number[] = [];
   const names: string[] = [];
   const messages: string[] = [];
+  let retryAfterMs: number | undefined;
+  let rateLimit: ProviderError["rateLimit"];
   const seen = new Set<unknown>();
   let visits = 0;
   const visit = (input: unknown, depth: number): void => {
@@ -229,6 +238,15 @@ export function normalizeProviderError(
         statuses.push(raw);
     }
     if (typeof obj.name === "string") names.push(obj.name);
+    if (retryAfterMs === undefined && Number.isSafeInteger(obj.retryAfterMs) && (obj.retryAfterMs as number) >= 0)
+      retryAfterMs = obj.retryAfterMs as number;
+    const window = record(obj.rateLimit);
+    if (!rateLimit && window) {
+      const fields = Object.fromEntries(["limit", "remaining", "reset"]
+        .filter((key) => Number.isSafeInteger(window[key]) && (window[key] as number) >= 0)
+        .map((key) => [key, window[key] as number]));
+      if (Object.keys(fields).length) rateLimit = fields;
+    }
     visit(obj.message, depth + 1);
     visit(obj.additionalDetails, depth + 1);
   };
@@ -255,6 +273,8 @@ export function normalizeProviderError(
     ...(code ? { code } : {}),
     ...(status ? { status } : {}),
     category,
+    ...(category === "rate-limited" && retryAfterMs !== undefined ? { retryAfterMs } : {}),
+    ...(category === "rate-limited" && rateLimit ? { rateLimit } : {}),
   });
   // The SDK's explicit action names the credential/account layer to fix, even
   // when its underlying cause is invalid_token, HTTP 401, or a connection error.
@@ -267,6 +287,8 @@ export function normalizeProviderError(
       const category = claudeActionCategory(code);
       if (category) return finish(category, code);
     }
+    // The saved sign-in is intact; a new sign-in would hit the same Keychain.
+    if (CLAUDE_KEYCHAIN_SAVE_FAILED.test(message)) return finish("protocol-error");
   }
   for (const code of nativeCodes) {
     const key = codeKey(code);
@@ -355,8 +377,11 @@ export function providerErrorFailure(
   const policyAdvice = provider === "codex" ? codexTerminalAdvice(error.code) : undefined;
   if (policyAdvice) return new AgentFailureError({ kind: "protocol-error", providerCode: error.code, message, advice: policyAdvice, stage, agentId: provider }, message);
   const startupRecovery = provider === "claude" ? claudeStartupRecovery(error.code) : undefined;
+  const keychainAdvice = provider === "claude" && CLAUDE_KEYCHAIN_SAVE_FAILED.test(message)
+    ? "Claude couldn't save your refreshed sign-in to the macOS Keychain. Unlock the Keychain or allow Claude's access to it, then retry."
+    : undefined;
   const actionAdvice =
-    startupRecovery?.advice ?? (category === "verification-required"
+    startupRecovery?.advice ?? keychainAdvice ?? (category === "verification-required"
       ? "Complete the account or organization verification requested by Anthropic, then retry."
       : category === "cloud-credentials-unavailable"
         ? "Check or refresh the credentials for your configured cloud provider, then retry."
@@ -366,7 +391,7 @@ export function providerErrorFailure(
     (category === "model-unavailable"
       ? modelUnavailableAdvice(label, extractUnavailableModelId(message))
       : category === "rate-limited"
-        ? `${label} is rate-limiting requests. Wait for the provider reset, then try again.`
+        ? rateLimitAdvice(label, error)
         : category === "auth-required"
           ? `Sign in or update your credentials in Settings → Providers → ${label}, then try again.`
           : undefined);
@@ -389,11 +414,31 @@ export function providerErrorFailure(
           : category === "session-expired"
             ? `${label} session expired${stage === "prompt" ? " mid-turn" : ""}: ${message}${stage === "loadSession" ? " Start a fresh chat to continue." : ""}`
             : message;
+  const retryAt = category === "rate-limited" ? rateLimitResetAt(error) : undefined;
   return new AgentFailureError({
     kind: category === "model-unavailable" ? "protocol-error" : category,
-    message: explanation,
+    message: category === "rate-limited" && (error.rateLimit || retryAt) ? `${label} rate limit: ${rateLimitAdvice(label, error)}` : explanation,
     stage,
     agentId: provider,
     ...(advice ? { advice } : {}),
+    ...(retryAt ? { retryAt } : {}),
   }, message);
+}
+
+/** Retry-After wins over the window's reset; both come from the provider. */
+function rateLimitResetAt(error: ProviderError, now = Date.now()): number | undefined {
+  if (error.retryAfterMs !== undefined) return now + error.retryAfterMs;
+  const reset = error.rateLimit?.reset;
+  return reset !== undefined && reset * 1000 > now ? reset * 1000 : undefined;
+}
+
+/** Quota copy only; the reset time is local-time presentation, so the
+ *  renderer formats it from the failure's retryAt. */
+function rateLimitAdvice(label: string, error: ProviderError): string {
+  const { limit, remaining } = error.rateLimit ?? {};
+  const quota = remaining !== undefined && limit !== undefined
+    ? `${remaining} of ${limit} requests left in this window.`
+    : remaining !== undefined ? `${remaining} requests left in this window.` : undefined;
+  const reset = rateLimitResetAt(error) ? "Retry is available when it resets." : "Wait for the provider reset, then try again.";
+  return quota ? `${label} is rate-limiting requests. ${quota} ${reset}` : `${label} is rate-limiting requests. ${reset}`;
 }

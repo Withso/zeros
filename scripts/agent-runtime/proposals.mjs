@@ -48,16 +48,34 @@ export function appCommit(commit, appSlug) {
   );
 }
 
-export function ownedProposal(pr, provider, appSlug) {
+function appProposal(pr, provider, appSlug) {
   return (
     pr?.head?.repo?.full_name?.toLowerCase() === REPOSITORY.toLowerCase() &&
     pr.base?.ref === "main" &&
     pr.user?.type === "Bot" &&
     pr.user.login === `${appSlug}[bot]` &&
-    new RegExp(`^${BRANCH_PREFIX}${provider}/[a-f0-9]{12}$`).test(
-      pr.head.ref,
-    ) &&
+    new RegExp(`^${BRANCH_PREFIX}${provider}/[a-f0-9]{12}$`).test(pr.head.ref)
+  );
+}
+
+export function ownedProposal(pr, provider, appSlug) {
+  return (
+    appProposal(pr, provider, appSlug) &&
     pr.body?.includes(proposalMarker(provider, pr.head.ref))
+  );
+}
+
+/** Maintainers rewrite PR bodies during integration (#725). Once the recorded
+ * App PR has merged from the recorded branch, the body can no longer change who
+ * owns the branch, so the marker is not required to close out that proposal. */
+export function recordedMergedProposal(pr, provider, appSlug, branch) {
+  return (
+    appProposal(pr, provider, appSlug) &&
+    pr.state === "closed" &&
+    Boolean(pr.merged_at) &&
+    sha(pr.merge_commit_sha) &&
+    typeof branch === "string" &&
+    pr.head.ref === branch
   );
 }
 

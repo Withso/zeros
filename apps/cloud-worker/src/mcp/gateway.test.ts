@@ -198,6 +198,47 @@ describe("worker MCP gateway", () => {
     await expect(client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }))).rejects.toThrow();
   });
 
+  function listingUpstream(list: () => Promise<unknown>) {
+    return async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const body = await request.json() as { id?: number; method: string };
+      if (body.method === "initialize") return Response.json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "listing", version: "1" } } });
+      if (body.method !== "tools/list") return new Response(null, { status: 202 });
+      return Response.json({ jsonrpc: "2.0", id: body.id, result: await list() });
+    };
+  }
+  async function listingClient(gateway: McpGateway, executionId: string) {
+    await gateway.configure([{ id: randomUUID(), name: "listing", transport: "http", url: "https://fixture.example.test/mcp" }]);
+    const [entry] = Object.values(await gateway.providers(executionId)), client = new Client({ name: "test-agent", version: "1" });
+    cleanups.push(() => client.close());
+    await client.connect(new StreamableHTTPClientTransport(new URL(entry.url), { requestInit: { headers: entry.headers } }));
+    return client;
+  }
+
+  it("keeps a server's usable tools and reports once when it advertises an unusable one", async () => {
+    const onFailure = vi.fn(), executionId = randomUUID();
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), onFailure, fetch: listingUpstream(async () => ({ tools: [
+      { name: "usable", inputSchema: { type: "object" } }, { name: "scalar", inputSchema: { type: "string" } }, { inputSchema: { type: "object" } },
+    ] })) });
+    cleanups.push(() => gateway.dispose());
+    const client = await listingClient(gateway, executionId);
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["usable"]);
+    expect(onFailure).toHaveBeenCalledTimes(1);
+    expect(onFailure).toHaveBeenCalledWith(executionId, expect.objectContaining({ source: "mcp", reason: "server-error" }));
+  });
+
+  it("answers a tool list that never arrives within the discovery bound", async () => {
+    const onFailure = vi.fn(), executionId = randomUUID();
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), onFailure, toolListTimeoutMs: 200, fetch: listingUpstream(() => new Promise(() => {})) });
+    cleanups.push(() => gateway.dispose());
+    const client = await listingClient(gateway, executionId);
+    const started = Date.now();
+    await expect(client.listTools(undefined, { timeout: 3_000 })).rejects.toThrow("The MCP server could not complete the request.");
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(onFailure).toHaveBeenCalledWith(executionId, expect.objectContaining({ reason: "server-error" }));
+  });
+
   it.each(["stdio", "http"])("launches %s with literal arguments, resolves cwd, seals outputs, and reaps the owned child", async mode => {
     const root = await mkdtemp(join(tmpdir(), "mcp-process-")); await mkdir(join(root, "nested"));
     cleanups.push(() => rm(root, { recursive: true, force: true }));

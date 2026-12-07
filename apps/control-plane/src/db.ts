@@ -12,6 +12,7 @@
 // or request identity leaks across pooled requests.
 // ──────────────────────────────────────────────────────────
 
+import { createHash } from "node:crypto";
 import pg from "pg";
 import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
@@ -33,6 +34,12 @@ export const DATABASE_CONNECTION_LIFETIME_SECONDS = 600;
 // opening one per tick. Request-only pools keep pg-pool's 10 s default so a
 // burst cannot hold connections near the branch's connection ceiling.
 export const DATABASE_TICK_IDLE_TIMEOUT_MS = 90_000;
+// An idle Mac reaches the API pool every 10-60 s (auth refresh, account
+// stream rechecks). At a 10 s idle close each request opened a new backend:
+// authentication plus cold catalog and plan caches, the largest share of
+// Run 6's idle sessions. One warm connection survives idle gaps; connections
+// above it still close 10 s after a burst, and it rotates at its lifetime.
+export const DATABASE_API_WARM_CONNECTIONS = 1;
 
 export class DatabaseAcquireTimeoutError extends Error {
   readonly code = "database_acquire_timeout";
@@ -73,6 +80,47 @@ export function isDatabaseUnavailable(error: unknown): boolean {
     "40001", "40P01", "55P03", "57014", "53300", "57P01", "57P02", "57P03",
     "08000", "08001", "08003", "08006", "08007",
   ].includes(error.code);
+}
+
+// Every pool's connections are long-lived (a warm API connection, worker
+// ticks, ten-minute lifetimes), and the RLS-heavy access checks cost about
+// ten times more to plan than to run (Run 6: plan 1.0-1.7 ms, execute
+// 0.1-0.2 ms). A parameterized statement is therefore named by its text so
+// the server parses and plans it once per connection, then reuses the plan.
+// Batches, configured queries and statements without parameters stay on the
+// unnamed path. The bound keeps a connection's plan cache small; statements
+// past it stay unnamed until the connection rotates.
+export const PREPARED_STATEMENTS_PER_CONNECTION = 128;
+// A cached plan's result columns are fixed. A wildcard whose table a later
+// migration widens would make the server refuse the plan, so those never
+// get one. count(*) and whole-row function arguments keep a fixed shape.
+const WILDCARD_RESULT = /(?:\bSELECT(?:\s+DISTINCT)?|\bRETURNING|,)\s*(?:[A-Za-z_][\w$]*\.)?\*/i;
+
+class PreparedStatementClient extends pg.Client {
+  readonly #names = new Map<string, string>();
+
+  override query(...args: any[]): any {
+    const [text, values, callback] = args;
+    const plain = args.length === 2 || (args.length === 3 && typeof callback === "function");
+    const name = plain && typeof text === "string" && Array.isArray(values) ? this.#nameFor(text) : undefined;
+    if (!name) return Reflect.apply(super.query, this, args);
+    return Reflect.apply(super.query, this, [{ name, text, values }, ...args.slice(2)]);
+  }
+
+  #nameFor(text: string): string | undefined {
+    const known = this.#names.get(text);
+    if (known || this.#names.size >= PREPARED_STATEMENTS_PER_CONNECTION || WILDCARD_RESULT.test(text)) return known;
+    const name = `zeros_${createHash("sha256").update(text).digest("hex").slice(0, 24)}`;
+    this.#names.set(text, name);
+    return name;
+  }
+}
+
+/** A migration changed a prepared statement's result type. The plan lives on
+ * that connection, so the transaction helpers discard it rather than reuse it. */
+export function isCachedPlanResultChange(error: unknown): boolean {
+  return error instanceof Error && (error as { code?: unknown }).code === "0A000" &&
+    error.message === "cached plan must not change result type";
 }
 
 type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
@@ -131,6 +179,7 @@ export function createPool(
   const interactive = options.workload === "api";
   const Pool = interactive ? DeadlinePool : pg.Pool;
   const pool = new Pool({
+    Client: PreparedStatementClient,
     connectionString: parseDatabaseTarget(databaseUrl).toString(),
     // pg treats an empty string as absent and falls back to PGOPTIONS.
     // Explicit NONE retains the login's authority without ambient role choice.
@@ -146,10 +195,12 @@ export function createPool(
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
     ...(options.workload === "worker" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),
+    ...(interactive ? { min: DATABASE_API_WARM_CONNECTIONS } : {}),
     application_name: options.applicationName ?? "zeros-control-plane",
-    // Transport probes keep an idle LISTEN socket observable without issuing
-    // SQL or adding transactions to the shared database/egress budget.
-    ...(options.keepAlive ? { keepAlive: true, keepAliveInitialDelayMillis: 30_000 } : {}),
+    // Transport probes keep an idle LISTEN socket, and the API pool's warm
+    // connection, observable without issuing SQL or adding transactions to
+    // the shared database/egress budget.
+    ...(options.keepAlive || interactive ? { keepAlive: true, keepAliveInitialDelayMillis: 30_000 } : {}),
   });
   // pg evicts failed idle clients itself, but an unhandled pool error is a
   // process-level crash. Never log the driver error: it may contain SQL/data.
@@ -220,6 +271,7 @@ export async function withUserTx<T>(
     connection.assert();
     return result;
   } catch (err) {
+    if (isCachedPlanResultChange(err)) discard = true;
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
         discard = true;
@@ -273,6 +325,7 @@ export async function withSystemStatement<R extends pg.QueryResultRow>(
     if (!Array.isArray(results) || results.length !== length) throw new Error("system_statement_batch_invalid");
     return results[length - 2]!;
   } catch (err) {
+    if (isCachedPlanResultChange(err)) discard = true;
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
         discard = true;
@@ -321,6 +374,7 @@ export async function withSystemTx<T>(
     connection.assert();
     return result;
   } catch (err) {
+    if (isCachedPlanResultChange(err)) discard = true;
     if (!connection.lost)
       await client.query("ROLLBACK").catch(() => {
         discard = true;

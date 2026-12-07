@@ -49,7 +49,7 @@ import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
-import { formatCompactAge } from "../features/agent/format-age";
+import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
   prMarkGroups,
   prMarkLayout,
@@ -57,8 +57,10 @@ import {
   workspaceUpdatedAt,
 } from "./sidebar-view-model";
 import {
+  SIDEBAR_ROW_META_TEXT_CLS,
   SidebarPlacementIcon,
   SidebarPrMarks,
+  SidebarRowAge,
   SidebarWorkspaceRowMeta,
   sidebarCompactShowsTime,
   sidebarRowEndMark,
@@ -106,6 +108,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "../shared/ui/primitives/
 import { SidebarWorkspaceHoverCard } from "./sidebar-workspace-hover-card";
 import { useSidebarWorkspacePreview } from "./use-sidebar-workspace-preview";
 import { pullRequestTarget } from "../state/workspace-repositories";
+import { readsWorkspaceMachine } from "./workspace-machine-reads";
 
 // --- CONSTANTS ---
 
@@ -116,7 +119,7 @@ import { pullRequestTarget } from "../state/workspace-repositories";
 // 16px icon column. `transition-none` keeps a switch from cross-fading the old
 // and new selection.
 export const SIDEBAR_WORKSPACE_ROW_CLS =
-  "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) focus-within:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
+  "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) has-focus-visible:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
 // Compact rows keep the one 32px line; the default row is two lines (name,
 // then placement · status · PRs · time) and an optional third for the project.
 export const SIDEBAR_WORKSPACE_COMPACT_ROW_CLS = "h-8";
@@ -294,15 +297,17 @@ export function SidebarWorkspaceRow({
   const designWorkspace = workspace.kind === "design";
   // A chat whose turn waits on the user rests (see parkedOnUser); the square
   // keeps moving only while some chat's agent actually works.
-  const activity = useAnyChatWorkingActivity(activityChatIds);
+  // Another Mac's turn reaches this one only through the account stream: its chats may be unknown here.
+  const liveTurn = useCloudLiveTurn(workspace.path);
+  const activity = useAnyChatWorkingActivity(activityChatIds) ?? (liveTurn === "working" ? "running" : null);
   const working = activity !== null;
-  const awaitingKind = useAnyChatAwaitingKind(activityChatIds);
+  const awaitingKind = useAnyChatAwaitingKind(activityChatIds) ?? (liveTurn === "waiting" ? "input" : null);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);
   const changeLines = useWorkspaceChangeLines(
     localFolder ? null : workspace,
-    surfaceActive,
+    surfaceActive && readsWorkspaceMachine(workspace.path, active ? workspace.path : null),
   );
   const label = workspaceLabel(workspace);
   const hasDraft = useAnyChatHasDraft(draftChatIds);
@@ -514,7 +519,7 @@ export function SidebarWorkspaceRow({
                 <span className={cn(STATUS_DOT_BASE_CLS, statusDot)} />
               </span>
             ) : compact && sidebarCompactShowsTime({ working, statusDot: !!statusDot }) ? (
-              <span className="text-fg3 text-3xxs shrink-0 tabular-nums">{formatCompactAge(updatedAt)}</span>
+              <SidebarRowAge updatedAt={updatedAt} active={surfaceActive} className={cn(SIDEBAR_ROW_META_TEXT_CLS, "text-3xxs shrink-0 tabular-nums")} />
             ) : null}
           </span>
         </span>
@@ -527,10 +532,11 @@ export function SidebarWorkspaceRow({
             cloud={cloudRow}
             cloudStatus={cloudStatus}
             updatedAt={updatedAt}
+            active={surfaceActive}
           />
         )}
         {projectName && (
-          <span className="text-fg3 truncate text-3xxs leading-4" data-sidebar-project-name>{projectName}</span>
+          <span className={cn(SIDEBAR_ROW_META_TEXT_CLS, "truncate text-3xxs leading-4")} data-sidebar-project-name>{projectName}</span>
         )}
         </span>
       </span>

@@ -112,13 +112,6 @@ describe("disk-full staging failures", () => {
   it("never downgrades an already-staged ready state to error", () => {
     mocks.libraryUpdater.emit("update-available", { version: "9.9.9" });
     mocks.libraryUpdater.emit("update-downloaded", { version: "9.9.9" });
-    if (process.platform === "darwin") {
-      // macOS defers ready until native Squirrel confirms staging.
-      const nativeHandler = mocks.nativeUpdater.on.mock.calls.find(
-        ([event]) => event === "update-downloaded",
-      )?.[1] as (() => void) | undefined;
-      nativeHandler?.();
-    }
     expect(updater.updaterStatus({} as never, {} as never)).toMatchObject({
       kind: "ready",
     });

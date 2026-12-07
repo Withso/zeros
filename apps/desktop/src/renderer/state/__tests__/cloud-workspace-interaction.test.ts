@@ -45,6 +45,7 @@ beforeAll(async () => {
       export const subscribeCloudWorkspaces = cb => { f.catalog.add(cb); return () => f.catalog.delete(cb); };
       export const subscribeCloudWorkspaceRows = () => () => {};
       export const cloudWorkspaceCatalogConfirmed = () => true;
+      export const subscribeCloudWorkspaceRefresh = () => () => {};
       export const cloudCatalogNeedsFastRefresh = () => false;
       export const refreshCloudWorkspaceCatalog = async () => {};
       export const refreshCloudWorkspaceStreamSnapshot = async () => ({ complete: true });
@@ -206,5 +207,28 @@ it("keeps an explicit workspace open as a single navigation intent", async () =>
     expect(await calls(page)).toEqual([{ key: a, wake: true, reason: undefined, aborted: false }]);
     await page.locator("#empty").click();
     expect(await calls(page)).toHaveLength(1);
+  } finally { await page.close(); }
+});
+
+// Conductor's keep-alive starts only the selected workspace of a focused window. An open that arrives while the window
+// is not focused (a relaunch or a link handled in the background) waits for focus, and is dropped if the view changes.
+it("starts a workspace opened in an unfocused window only when the window gets focus, and only if it is still selected", async () => {
+  const page = await fixture();
+  try {
+    const focus = (focused: boolean) => page.evaluate(focused => {
+      document.hasFocus = () => focused;
+      if (focused) window.dispatchEvent(new Event("focus"));
+    }, focused);
+    await focus(false);
+    await page.evaluate(a => (window as any).cloudWake.navigate(a), a);
+    expect(await calls(page)).toEqual([]);
+    await focus(true);
+    expect(await calls(page)).toEqual([{ key: a, wake: true, reason: undefined, aborted: false }]);
+    await page.evaluate(() => { const f = (window as any).cloudWake; for (const call of f.opens) call.finish(); f.opens.length = 0; });
+    await focus(false);
+    await page.evaluate(b => (window as any).cloudWake.navigate(b), b);
+    await page.evaluate(a => (window as any).cloudWake.select(a), a);
+    await focus(true);
+    expect(await calls(page)).toEqual([]);
   } finally { await page.close(); }
 });

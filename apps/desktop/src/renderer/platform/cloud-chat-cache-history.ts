@@ -1,5 +1,5 @@
 import { NativeCloudCacheError, type NativeCloudChatCacheClient } from "./cloud-chat-cache-client";
-import { provenCloudPromptQueueRevision } from "./cloud-prompt-queue-proof";
+import { cloudPromptReceiptsPushed, provenCloudPromptQueueRevision } from "./cloud-prompt-queue-proof";
 import { CloudCacheTargetSchema, type CloudCacheKnown, type CloudCacheRendererDecline, type CloudCacheTarget } from "../../../shared/cloud-chat-cache";
 
 /** Declines are batched to main.log's launch line: one report per burst, counts by closed class only. */
@@ -42,7 +42,7 @@ export async function readNativeCloudHistory(
     if (!refreshed.range) return decline(native, "older_uncached");
     const range = refreshed.range;
     // Cache hits skip this pending-prompt refresh; the prompt queue reads live state independently.
-    if (op === "messages.window" && !("cached" in refreshed && refreshed.cached))
+    if (op === "messages.window" && !("cached" in refreshed && refreshed.cached) && !cloudPromptReceiptsPushed(parsed.data))
       void native.refreshPending(parsed.data, provenCloudPromptQueueRevision(parsed.data)).catch(() => {});
     return { messages: range.rows.map(({ index: _index, ...row }) => row),
       ...(range.historyState ? { historyState: range.historyState } : {}),
@@ -52,6 +52,10 @@ export async function readNativeCloudHistory(
     };
   } catch (error) {
     if (epoch !== native.epoch) throw new NativeCloudCacheError("owner_changed");
+    // The cache's range read answers chat_not_found for a chat the control plane has not mirrored yet (a new
+    // workspace's first chat), where the history route's window answers an empty page; main has already forgotten it.
+    if (error instanceof NativeCloudCacheError && error.reason === "access_lost" && error.scope === "chat")
+      return decline(native, "fallback_chat_missing");
     if (error instanceof NativeCloudCacheError && ["access_lost", "owner_changed"].includes(error.reason)) throw error;
     return decline(native, error instanceof NativeCloudCacheError && error.reason === "unsupported" ? "fallback_unsupported" : "fallback_unavailable");
   }

@@ -1,4 +1,5 @@
 import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
+import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
 import { cloudFailureMessage, CloudProviderFailureSchema, type CloudProviderFailure, type CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
 import type { BridgeAgentFailure } from "@zeros/protocol/messages";
 import { normalizeProviderError } from "./drivers/shared/provider-error";
@@ -25,6 +26,10 @@ function retryAt(value: unknown, now = Date.now()): number | undefined {
     seen.add(input);
     const record = object(input);
     if (!record) return;
+    // Cursor SDK 1.5 RateLimitError: Retry-After as ms, then the window reset.
+    if (Number.isSafeInteger(record.retryAfterMs) && (record.retryAfterMs as number) >= 0) return now + (record.retryAfterMs as number);
+    const reset = object(record.rateLimit)?.reset;
+    if (Number.isSafeInteger(reset) && (reset as number) * 1000 >= now) return (reset as number) * 1000;
     const headers = record.headers;
     const raw = headers instanceof Headers ? headers.get("retry-after")
       : object(headers)?.["retry-after"] ?? object(headers)?.["Retry-After"];
@@ -43,6 +48,9 @@ export function providerFailure(provider: CloudV2Agent, error: unknown, stage?: 
   if (error instanceof WorkspaceError) return { kind: error.code === "session-expired" ? "session-expired"
     : error.code === "auth-required" ? "auth-required" : "protocol-error",
     agentId: provider, ...(stage ? { stage } : {}), message: error.message };
+  // The Cursor driver already named the servers a team policy blocks.
+  if (provider === "cursor" && object(error)?.providerCode === CURSOR_MCP_SERVERS_BLOCKED && error instanceof Error)
+    return { kind: "protocol-error", agentId: provider, providerCode: CURSOR_MCP_SERVERS_BLOCKED, message: error.message, ...(stage ? { stage } : {}) };
   const native = normalizeProviderError(provider, error);
   const code = native.code ?? object(error)?.providerCode;
   const advice = provider === "codex" ? codexTerminalAdvice(code) : undefined;

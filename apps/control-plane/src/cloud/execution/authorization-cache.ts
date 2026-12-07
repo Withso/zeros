@@ -11,7 +11,8 @@
 // flush) moved since it started. The result is still used for the check that loaded it, as without the cache.
 
 export type ExecutionAuthorizationMode = "off" | "shadow" | "on";
-export type ExecutionAuthorizationScopes = { workspaceId: string; organizationId: string; userIds: readonly string[] };
+/** Sign-in verdicts (sign-in-verdicts.ts) have only people. */
+export type ExecutionAuthorizationScopes = { workspaceId?: string; organizationId?: string; userIds: readonly string[] };
 export type ExecutionAuthorizationLoad<T> = { value: T; scopes: ExecutionAuthorizationScopes; expiresAt: number };
 
 export const EXECUTION_AUTHORIZATION_MAX_AGE_MS = 5_000;
@@ -162,7 +163,8 @@ export class ExecutionAuthorizationCache<T> {
 }
 
 function scopeKeys(scopes: ExecutionAuthorizationScopes) {
-  return [`w:${scopes.workspaceId}`, `o:${scopes.organizationId}`, ...scopes.userIds.map(id => `u:${id}`)];
+  return [...(scopes.workspaceId ? [`w:${scopes.workspaceId}`] : []), ...(scopes.organizationId ? [`o:${scopes.organizationId}`] : []),
+    ...scopes.userIds.map(id => `u:${id}`)];
 }
 
 /** Parses an invalidation hint. Anything unexpected flushes: a hint is never trusted to narrow. */

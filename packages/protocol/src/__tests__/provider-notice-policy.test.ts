@@ -21,6 +21,7 @@ describe("provider notice policy", () => {
     expect(claudeFeedbackDisposition("informational", { prevent_continuation: true })).toBe("render");
     expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "rejected", isUsingOverage: true } })).toBe("render");
     expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "allowed", overageInUse: true } })).toBe("log");
+    expect(claudeFeedbackDisposition("session_writes_lost", { error_code: "ENOSPC", lost: ["transcript"] })).toBe("log");
   });
 
   it.each(["local", "cloud"] as const)("shows stopped hooks in older %s transcripts", source => {

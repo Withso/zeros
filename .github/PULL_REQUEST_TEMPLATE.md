@@ -27,10 +27,24 @@ modify, and distribute it there.
 ---
 
 <!--
-  Maintainers: delete everything above this line and describe the change.
-
-  - What changed, and why.
-  - Risk and blast radius; anything that touches the closed-contract paths in
-    .github/CODEOWNERS needs a second look.
-  - How it was verified (preflight, manual pass, which channel it ships on).
+  Maintainers: delete everything above this line. Follow RULES.md §9:
+  title `type(scope): summary`; no trailers, attribution footers, session
+  links, outside brands or security detail. Changes to the closed-contract
+  paths in .github/CODEOWNERS need a second look.
 -->
+
+## Why
+
+## What changes
+
+## Screenshots
+
+<!-- Only when a visible change needs one; otherwise delete this section. -->
+
+## Tests
+
+## Rollout
+
+## Local workspace impact
+
+## Cloud workspace impact

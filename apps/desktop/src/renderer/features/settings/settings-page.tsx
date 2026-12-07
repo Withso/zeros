@@ -103,11 +103,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../shared/ui/primitives/select";
-import { useAppearance } from "../../shared/theme/provider";
-import { CHAT_WIDTH_OPTIONS, type ChatWidth, type ThemeMode } from "../../shared/theme/prefs";
-import { codeThemesForVariant } from "../../shared/theme/code-themes";
-import { useThemeVariant } from "../../shared/theme/use-theme-variant";
-import { CodeThemePreview } from "./code-theme-preview";
+import { AppearancePanel } from "./appearance-panel";
 import { useOrganizationProjects } from "../../state/use-organization-projects";
 import { ProvidersPanel } from "./providers-panel";
 import { BrowserUsePanel } from "./browser-use-panel";
@@ -143,7 +139,6 @@ import {
   type RepoSectionId,
 } from "../repositories/repositories-panel";
 import { repoPageViewForSection } from "../repositories/repo-page";
-import { OpenSettingsFileButton } from "../../shared/ui/open-settings-file-button";
 import { GitHubSection } from "./github-section";
 import { useSharedGithub } from "./use-shared-github";
 import { prefetchGithubAuthSnapshot } from "./github-auth-prefetch";
@@ -207,6 +202,7 @@ import {
   useDefaultPlanMode,
 } from "../agent/new-chat-defaults";
 import { ClaudeProviderSettings } from "./claude-provider-settings";
+import { CursorProviderSettings } from "./cursor-provider-settings";
 import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
 import type { AgentMemorySettings } from "@zeros/protocol/agent-events";
 
@@ -469,11 +465,6 @@ const NO_CLOUD_PROJECTS: CloudProject[] = [];
 const HINT_CLS = "m-0 text-3xxs leading-4 text-fg3";
 
 const VALID_STATIC_SECTIONS: SectionId[] = SECTIONS.map((s) => s.id);
-
-// Finder needs a file to select even before the first settings write.
-const USER_SETTINGS_SEED = `# Zeros user settings (this Mac).
-# Values you set in Settings are saved here.
-`;
 
 function loadInitialSection(owner: string, unified: boolean): string {
   const sel = parseSelection(
@@ -782,15 +773,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
       : [{ key: "organization", label: organization?.name ?? "Organization", ids: UNIFIED_ORGANIZATION_SECTIONS }]),
   ];
 
-  const fileScopeControls = local || unified ? (
-    <OpenSettingsFileButton
-      layer="user"
-      label="Open settings.toml"
-      tooltip="~/.zeros/settings.toml — reveal in Finder"
-      seed={USER_SETTINGS_SEED}
-    />
-  ) : null;
-
   return (
     <div
       ref={pageSurfaceRef}
@@ -907,7 +889,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
           >
             <div
               {...popoverBoundaryProps}
-              className="settings-type-scale mx-auto w-full max-w-160 pb-12"
+              className="settings-type-scale mx-auto w-full max-w-160 pt-2 pb-12"
             >
               {/* Legacy Local repo links redirect without mounting a Settings panel. */}
               {currentProject && (
@@ -975,7 +957,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                 const Panel = section.Panel;
                 const provider = unified && (section.id === "integrations" || section.id === "org-github");
                 const directory = providerDirectory === section.id;
-                const organizationPage = (UNIFIED_ORGANIZATION_SECTIONS as readonly string[]).includes(section.id);
                 const description =
                   (unified && section.id === "org-general" && organization?.name) ||
                   ((unified || (!local && cloudEnabled)) && ORGANIZATION_SECTION_DESCRIPTIONS[section.id]) ||
@@ -1001,8 +982,6 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                           <p className="text-fg2 m-0 text-xs leading-4.5">{description}</p>
                         )}
                       </div>
-                      {/* GitHub sign-in isn't in settings.toml; its provider page has no file to open. */}
-                      {!(unified && organizationPage) && !(provider && !directory) && fileScopeControls}
                     </header>
                     {!local && !cloudEnabled && <CloudWorkspacePausedNotice />}
                     {provider && directory ? (
@@ -1114,16 +1093,19 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
 function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
-      <SettingsGroup>
+      <SettingsGroup title="Chat">
         <FollowUpBehaviorSetting />
         <ShowInBetweenMessagesRow />
+      </SettingsGroup>
+      <SettingsGroup title="Dashboard">
         <ShowHiddenWorkspacesRow />
       </SettingsGroup>
-      <SettingsGroup title={<PlaceLabel place="mac" />}>
+      <SettingsGroup title="System">
         <KeepAwakeSetting />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
         <AnalyticsRow />
+        <FullDiskAccessRow surfaceActive={surfaceActive} />
         <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <PersonalCloudRetentionRule />
@@ -1141,8 +1123,8 @@ function ShowInBetweenMessagesRow() {
   const showInBetween = useShowInBetweenMessages();
   return (
     <SettingsRow
-      label="Show in-between messages when the agent turn is done"
-      hint="When off, they fold into the working group with the tool calls."
+      label="In-between messages"
+      hint="When off, they fold into the tool calls."
       htmlFor="show-in-between-messages"
     >
       <Switch
@@ -1158,13 +1140,13 @@ function ShowHiddenWorkspacesRow() {
   const showHidden = useShowHiddenWorkspaces();
   return (
     <SettingsRow
-      label="Show hidden workspaces in dashboard"
-      hint="In the Archived list."
+      label="Hidden workspaces"
+      hint="Show in the Archived list."
     >
       <Switch
         checked={showHidden}
         onCheckedChange={setShowHiddenWorkspaces}
-        aria-label="Show hidden workspaces in dashboard"
+        aria-label="Hidden workspaces"
       />
     </SettingsRow>
   );
@@ -1174,8 +1156,8 @@ function RestartOnUpdateRow() {
   const restartAutomatically = useRestartAutomaticallyOnUpdate();
   return (
     <SettingsRow
-      label="Restart automatically on update"
-      hint="Restarts to install updates after 10 minutes away."
+      label="Restart on update"
+      hint="After 10 minutes away."
       htmlFor="restart-automatically-on-update"
     >
       <Switch
@@ -1188,16 +1170,9 @@ function RestartOnUpdateRow() {
 }
 
 function ComputerUsePanel({ surfaceActive = true }: { surfaceActive?: boolean }) {
-  const native = useNativeRuntime().ready;
   return (
     <div className="flex flex-col gap-8">
-      <ComputerUseSettingsSection surfaceActive={surfaceActive} device />
-      {native && (
-        <SettingsGroup title="Privacy">
-          <FullDiskAccessRow surfaceActive={surfaceActive} />
-          <ComputerPermissionRows surfaceActive={surfaceActive} device />
-        </SettingsGroup>
-      )}
+      <ComputerUseSettingsSection surfaceActive={surfaceActive} device withPermissions />
     </div>
   );
 }
@@ -1417,7 +1392,7 @@ function AnalyticsRow() {
   return (
     <SettingsRow
       label="Share anonymous usage data"
-      hint="Never your code, prompts or keys."
+      hint="Never code, prompts or keys."
     >
       <Switch
         checked={!optedOut}
@@ -1501,7 +1476,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const sessions = useAgentSessions();
   const bridgeStatus = useBridgeStatus();
   const [providerSettingsTab, setProviderSettingsTab] = useState<
-    "claude" | "codex"
+    "claude" | "codex" | "cursor"
   >("claude");
   const [codexMemoryBusy, setCodexMemoryBusy] = useState(false);
   const [resetMemoryOpen, setResetMemoryOpen] = useState(false);
@@ -1559,6 +1534,15 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
     mirrorModelsToSettings();
     for (const chat of useWorkspaceStore.getState().chats) {
       if (agentFamily(chat.agentId) === "claude")
+        sessions.updateConfig(chat.id);
+    }
+  };
+
+  // Local Cursor rereads its config each run; cloud chats take the new
+  // choice with their next configuration.
+  const applyCursorSettings = () => {
+    for (const chat of useWorkspaceStore.getState().chats) {
+      if (agentFamily(chat.agentId) === "cursor" && isCloudWorkspace(chat.folder))
         sessions.updateConfig(chat.id);
     }
   };
@@ -1698,12 +1682,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
         <Tabs
           value={providerSettingsTab}
           onValueChange={(value) =>
-            setProviderSettingsTab(value as "claude" | "codex")
+            setProviderSettingsTab(value as "claude" | "codex" | "cursor")
           }
         >
           <TabsList aria-label="Provider settings" className="mb-2">
             <TabsTrigger value="claude">Claude</TabsTrigger>
             <TabsTrigger value="codex">Codex</TabsTrigger>
+            <TabsTrigger value="cursor">Cursor</TabsTrigger>
           </TabsList>
           <TabsContent value="claude" className="mt-0">
             <SettingsList className={MODELS_SECTION_CLS}>
@@ -1776,6 +1761,14 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
                   Delete
                 </Button>
               </SettingsRow>
+            </SettingsList>
+          </TabsContent>
+          <TabsContent value="cursor" className="mt-0">
+            <SettingsList className={MODELS_SECTION_CLS}>
+              <CursorProviderSettings
+                active={surfaceActive && providerSettingsTab === "cursor"}
+                onChange={applyCursorSettings}
+              />
             </SettingsList>
           </TabsContent>
         </Tabs>
@@ -1960,93 +1953,6 @@ function InternalPanel() {
           ))}
         </SettingsGroup>
       ) : null}
-    </div>
-  );
-}
-
-
-const THEME_OPTIONS: Array<{ value: ThemeMode; label: string }> = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
-];
-
-function AppearancePanel() {
-  const { prefs, setPrefs } = useAppearance();
-  // Match code themes to the active background; each variant remembers its own choice.
-  const variant = useThemeVariant();
-  const codeThemes = codeThemesForVariant(variant);
-
-  return (
-    <div className="flex flex-col gap-8">
-      <SettingsGroup>
-        <SettingsRow
-          label="Theme"
-          hint="System follows macOS."
-        >
-          <Select
-            value={prefs.mode}
-            onValueChange={(v) => setPrefs({ mode: v as ThemeMode })}
-          >
-            <SelectTrigger width="fixed">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {THEME_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <SettingsRow
-          label="Chat width"
-          hint="How wide conversations grow in a wide pane."
-        >
-          <Select
-            value={prefs.chatWidth}
-            onValueChange={(v) => setPrefs({ chatWidth: v as ChatWidth })}
-          >
-            <SelectTrigger width="fixed" aria-label="Chat width">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {CHAT_WIDTH_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-      </SettingsGroup>
-
-      <SettingsGroup title="Code">
-        <SettingsRow
-          label="Code theme"
-          hint="For code, diffs and the terminal."
-        >
-          <Select
-            value={prefs.codeTheme}
-            onValueChange={(v) => setPrefs({ codeTheme: v })}
-          >
-            <SelectTrigger width="fixed">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {codeThemes.map((opt) => (
-                <SelectItem key={opt.id} value={opt.id}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <div>
-          <CodeThemePreview />
-        </div>
-      </SettingsGroup>
     </div>
   );
 }

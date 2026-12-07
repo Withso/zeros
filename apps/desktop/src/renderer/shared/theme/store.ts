@@ -3,6 +3,8 @@ import {
   writePreferenceCache,
   subscribePreferenceCache,
 } from "../../platform/personal-preferences";
+import type { ThemeColorInput, ThemeProblem } from "./theme-generator";
+import { DEFAULT_THEME, isDefaultPalette, parseTheme } from "./theme-schema";
 // ──────────────────────────────────────────────────────────
 // Appearance store — useSyncExternalStore + localStorage
 // ──────────────────────────────────────────────────────────
@@ -150,6 +152,79 @@ let variant: ThemeVariant = themeVariantForId(themeId);
 let prefs: AppearancePrefs = derivePrefs(stored, variant);
 const subscribers = new Set<() => void>();
 
+/** The colour theme picked in Settings → Appearance. Kept on this Mac only
+ *  (plain localStorage, not a synced personal preference), with the token
+ *  values last generated for each variant so the next launch paints them
+ *  before the generator has loaded. */
+export const COLOR_THEME_STORAGE_KEY = "zeros.appearance.theme.v1";
+
+interface SavedColorTheme {
+  theme: ThemeColorInput;
+  /** The last look that wasn't a built-in one, for the page's Custom tile. */
+  custom?: ThemeColorInput;
+  vars: Partial<Record<ThemeVariant, Record<string, string>>>;
+}
+
+function colorInput(raw: unknown): ThemeColorInput {
+  const { base, accent, contrast } = parseTheme(raw).theme;
+  return { base, accent, contrast };
+}
+
+const TOKEN_NAME = /^--[a-z0-9-]+$/;
+const TOKEN_COLOR = /^hsl\([\d.\s%/]+\)$/;
+
+function readSavedColorTheme(): SavedColorTheme | null {
+  try {
+    const raw = localStorage.getItem(COLOR_THEME_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { theme?: unknown; custom?: unknown; vars?: unknown };
+    const theme = colorInput(parsed?.theme);
+    const custom = parsed?.custom ? colorInput(parsed.custom) : undefined;
+    // The cache is painted onto <html> before anything regenerates it, so
+    // only token names with plain colour values get through.
+    const vars: SavedColorTheme["vars"] = {};
+    const rawVars = parsed?.vars && typeof parsed.vars === "object" ? (parsed.vars as Record<string, unknown>) : {};
+    for (const v of ["dark", "light"] as const) {
+      const map = rawVars[v];
+      if (!map || typeof map !== "object") continue;
+      const entries = Object.entries(map as Record<string, unknown>);
+      if (entries.every(([name, value]) => TOKEN_NAME.test(name) && typeof value === "string" && TOKEN_COLOR.test(value))) {
+        vars[v] = Object.fromEntries(entries) as Record<string, string>;
+      }
+    }
+    // Intensity 0 paints the shipped palette, so nothing cached applies.
+    return { theme, ...(custom ? { custom } : {}), vars: isDefaultPalette(theme) ? {} : vars };
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedColorTheme(next: SavedColorTheme | null): void {
+  try {
+    if (next) localStorage.setItem(COLOR_THEME_STORAGE_KEY, JSON.stringify(next));
+    else localStorage.removeItem(COLOR_THEME_STORAGE_KEY);
+  } catch {
+    /* quota / private mode: the theme still applies for this session */
+  }
+}
+
+let saved: SavedColorTheme | null = readSavedColorTheme();
+
+/** The colour theme on screen (theme-generator.ts), painted over the shipped
+ *  palette: the saved one, or a session-only one from an agent or the dev
+ *  hook (setColorTheme). Null is the shipped palette. */
+let colorTheme: ThemeColorInput | null = saved?.theme ?? null;
+let colorThemeIsSaved = true;
+let generator: typeof import("./theme-generator") | null = null;
+let overrides: Record<string, string> = {};
+let problems: ThemeProblem[] = [];
+let adjusted: string[] = [];
+let colorThemeRequest = 0;
+/** Bumped whenever painted token values may have changed (theme, mode or a
+ *  generated theme), so JS readers of token values (xterm, canvas) re-read. */
+let appThemeRevision = 0;
+let paintedKey = "";
+
 function derivePrefs(
   s: StoredAppearancePrefs,
   v: ThemeVariant,
@@ -183,8 +258,125 @@ function refresh(): void {
   themeId = resolveThemeId(stored.mode, prefersDark);
   variant = themeVariantForId(themeId);
   prefs = derivePrefs(stored, variant);
-  applyTheme(prefs, { systemPrefersDark: prefersDark });
+  paint();
   emit();
+}
+
+function paint(): void {
+  const generated = colorTheme && generator ? generator.generateTheme(colorTheme, variant) : null;
+  const cached = colorThemeIsSaved ? saved?.vars[variant] : undefined;
+  overrides = generated?.vars ?? cached ?? {};
+  problems = generated?.problems ?? [];
+  adjusted = generated?.adjusted ?? [];
+  // The native window background is saved for the next launch's first frame,
+  // which paints the saved theme, so a session-only theme must not be saved.
+  applyTheme(prefs, { systemPrefersDark: prefersDark, overrides, persistBackground: !colorTheme || colorThemeIsSaved });
+  if (generated && colorThemeIsSaved && saved && JSON.stringify(cached) !== JSON.stringify(generated.vars)) {
+    saved = { ...saved, vars: { ...saved.vars, [variant]: generated.vars } };
+    writeSavedColorTheme(saved);
+  }
+  const key = `${themeId}|${JSON.stringify(overrides)}`;
+  if (key !== paintedKey) {
+    paintedKey = key;
+    appThemeRevision += 1;
+  }
+  const state = colorThemeState;
+  const theme = colorTheme ?? DEFAULT_COLOR_THEME;
+  if (
+    state.theme !== theme ||
+    state.custom !== (saved?.custom ?? null) ||
+    state.saved !== colorThemeIsSaved ||
+    state.adjusted.join() !== adjusted.join() ||
+    JSON.stringify(state.problems) !== JSON.stringify(problems)
+  ) {
+    colorThemeState = { theme, custom: saved?.custom ?? null, saved: colorThemeIsSaved, adjusted, problems };
+  }
+}
+
+const DEFAULT_COLOR_THEME: ThemeColorInput = Object.freeze({
+  base: DEFAULT_THEME.base,
+  accent: DEFAULT_THEME.accent,
+  contrast: DEFAULT_THEME.contrast,
+});
+
+export interface ColorThemeState {
+  /** The look on screen; the shipped palette's inputs when none is set. */
+  theme: ThemeColorInput;
+  custom: ThemeColorInput | null;
+  /** False while a session-only theme (setColorTheme) is showing. */
+  saved: boolean;
+  adjusted: string[];
+  problems: ThemeProblem[];
+}
+
+let colorThemeState: ColorThemeState = {
+  theme: DEFAULT_COLOR_THEME,
+  custom: null,
+  saved: true,
+  adjusted: [],
+  problems: [],
+};
+
+/** Stable between paints, for useSyncExternalStore. */
+export function getColorThemeState(): ColorThemeState {
+  return colorThemeState;
+}
+
+/** Changes on every repaint that can change token values; key JS token
+ *  reads (resolveTokenValue) on this, never on the mode alone. */
+export function getAppThemeRevision(): number {
+  return appThemeRevision;
+}
+
+/** Apply a generated colour theme for this session only, or null to go back
+ *  to the saved one (the shipped palette when none is saved). Resolves once
+ *  the generator has loaded and the theme is painted, with what the generator
+ *  could not solve, the tokens it had to move ("accent"
+ *  when a chosen accent was changed) and notes on input it replaced or clamped.
+ *  A call made while an earlier one waits for the generator wins. Input comes
+ *  from agents and the dev hook, so it goes through parseTheme: missing or
+ *  out-of-range fields take defaults and a bad value is never stored, since a
+ *  stored theme is regenerated on every later mode switch. */
+export async function setColorTheme(
+  input: unknown,
+): Promise<{ problems: ThemeProblem[]; adjusted: string[]; notes: string[] }> {
+  const request = ++colorThemeRequest;
+  let next: ThemeColorInput | null = null;
+  let notes: string[] = [];
+  if (input != null) {
+    const parsed = parseTheme(input);
+    const { base, accent, contrast } = parsed.theme;
+    next = { base, accent, contrast };
+    notes = parsed.notes;
+  }
+  if ((next || saved) && !generator) generator = await import("./theme-generator");
+  if (request === colorThemeRequest) {
+    colorTheme = next ?? saved?.theme ?? null;
+    colorThemeIsSaved = next === null;
+    refresh();
+  }
+  return { problems, adjusted, notes };
+}
+
+/** Save a colour theme on this Mac and show it, or null for the shipped
+ *  palette. A theme at Intensity 0 is still saved, so its hue stays put.
+ *  `custom` is remembered for the page's Custom tile (undefined keeps the
+ *  last one). Input goes through parseTheme like setColorTheme's. The look
+ *  changes once the generator has loaded; the latest call wins. */
+export async function saveColorTheme(input: unknown, options: { custom?: unknown } = {}): Promise<void> {
+  const request = ++colorThemeRequest;
+  const next = input == null ? null : colorInput(input);
+  const custom = options.custom === undefined ? saved?.custom : colorInput(options.custom);
+  if (next && !generator) generator = await import("./theme-generator");
+  if (request !== colorThemeRequest) return;
+  // Going back to the shipped palette keeps the Custom tile's look.
+  saved = next || custom ? { theme: next ?? DEFAULT_COLOR_THEME, ...(custom ? { custom } : {}), vars: {} } : null;
+  // A theme is written by paint() below together with its generated values,
+  // so a slider drag costs one write per step.
+  if (!next) writeSavedColorTheme(saved);
+  colorTheme = next;
+  colorThemeIsSaved = true;
+  refresh();
 }
 
 export function getPrefs(): AppearancePrefs {
@@ -235,7 +427,15 @@ export function subscribe(listener: () => void): () => void {
 // Apply on module load — runs before React mounts so first paint has
 // the user's last-saved prefs (no flash of default theme).
 if (typeof document !== "undefined") {
-  applyTheme(prefs, { systemPrefersDark: prefersDark });
+  paint();
+  // The cached values painted above may predate a generator change, so the
+  // saved theme is regenerated once the generator loads.
+  if (colorTheme) {
+    void import("./theme-generator").then((g) => {
+      generator ??= g;
+      refresh();
+    });
+  }
 }
 
 // Console-accessible API for ad-hoc theme testing without shipping a
@@ -245,6 +445,8 @@ if (typeof window !== "undefined") {
     getPrefs,
     setPrefs,
     subscribe,
+    setColorTheme,
+    saveColorTheme,
   };
 }
 
@@ -265,12 +467,34 @@ if (typeof window !== "undefined") {
     } else if (typeof mql.addListener === "function") {
       mql.addListener(onSystemChange);
     }
+    // Chromium delivers no change event while the window is hidden or
+    // occluded, so an OS flip made then is missed; re-check on show and focus.
+    const onPageShown = () => {
+      if (stored.mode === "system" && systemPrefersDark() !== prefersDark) refresh();
+    };
+    window.addEventListener("focus", onPageShown);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", onPageShown);
+    }
   }
 
   // Cross-window sync — when another Zeros window writes prefs, mirror
   // them here so both windows stay aligned without IPC plumbing. The
   // payload goes through the same normalizeStored as the load path.
   window.addEventListener("storage", (e) => {
+    if (e.key === COLOR_THEME_STORAGE_KEY) {
+      saved = readSavedColorTheme();
+      if (!colorThemeIsSaved) return;
+      colorTheme = saved?.theme ?? null;
+      if (colorTheme && !generator) {
+        void import("./theme-generator").then((g) => {
+          generator = g;
+          refresh();
+        });
+      }
+      refresh();
+      return;
+    }
     if (e.key !== STORAGE_KEY || !e.newValue) return;
     try {
       stored = normalizeStored(JSON.parse(e.newValue));

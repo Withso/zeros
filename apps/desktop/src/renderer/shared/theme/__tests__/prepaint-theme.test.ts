@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 
+const CACHED_DARK = "hsl(220 10% 8%)"; // check:ui ignore-line -- test data: a cached generated token value
+const CACHED_LIGHT = "hsl(220 20% 96%)"; // check:ui ignore-line -- test data: a cached generated token value
+
 const html = readFileSync("index.html", "utf8");
 const prepaintScript = html.match(
   /<!-- Pre-bundle theme stamp[\s\S]*?<script>([\s\S]*?)<\/script>/,
@@ -13,13 +16,15 @@ function stamp(options: {
   storedMode?: string;
   durableMode?: string;
   systemPrefersDark?: boolean;
+  savedTheme?: unknown;
 }) {
   const attributes = new Map<string, string>();
+  const style = new Map<string, string>();
   const stored =
     options.storedMode === undefined
       ? null
       : JSON.stringify({ mode: options.storedMode });
-  const window = {
+  const window: Record<string, unknown> = {
     __ZEROS_APPEARANCE_MODE__: options.durableMode,
     matchMedia: () => ({ matches: options.systemPrefersDark ?? true }),
   };
@@ -28,12 +33,18 @@ function stamp(options: {
       documentElement: {
         setAttribute: (name: string, value: string) =>
           void attributes.set(name, value),
+        style: { setProperty: (name: string, value: string) => void style.set(name, value) },
       },
     },
-    localStorage: { getItem: () => stored },
+    localStorage: {
+      getItem: (key: string) =>
+        key === "zeros.appearance.theme.v1"
+          ? options.savedTheme === undefined ? null : JSON.stringify(options.savedTheme)
+          : stored,
+    },
     window,
   });
-  return attributes;
+  return Object.assign(attributes, { style, painted: window.__ZEROS_PREPAINT_VARS__ });
 }
 
 describe("pre-bundle theme stamp", () => {
@@ -61,5 +72,21 @@ describe("pre-bundle theme stamp", () => {
     });
     expect(attributes.get("data-theme")).toBe("light");
     expect(attributes.has("data-theme-palette")).toBe(false);
+  });
+
+  it("paints the saved theme's cached values for the variant it stamps", () => {
+    const savedTheme = {
+      theme: { base: { hue: 220, intensity: 60 } },
+      vars: {
+        dark: { "--nav-bg": CACHED_DARK, "--bg1": "url(x)" },
+        light: { "--nav-bg": CACHED_LIGHT },
+      },
+    };
+    const light = stamp({ storedMode: "light", savedTheme });
+    expect(Object.fromEntries(light.style)).toEqual({ "--nav-bg": CACHED_LIGHT });
+    expect(light.painted).toEqual(["--nav-bg"]);
+    const dark = stamp({ storedMode: "dark", savedTheme });
+    expect(Object.fromEntries(dark.style)).toEqual({ "--nav-bg": CACHED_DARK });
+    expect(stamp({ storedMode: "dark" }).style.size).toBe(0);
   });
 });

@@ -10,7 +10,7 @@ import type {
 
 export type ProviderUsageData = Pick<
   ProviderUsageSnapshot,
-  "windows" | "plan" | "organization" | "identity"
+  "windows" | "plan" | "organization" | "identity" | "teams" | "teamId"
 >;
 type Window = ProviderUsageSnapshot["windows"][number];
 const record = (value: unknown): Record<string, unknown> =>

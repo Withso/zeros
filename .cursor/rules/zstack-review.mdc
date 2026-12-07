@@ -69,6 +69,9 @@ reproduce each candidate against the base.
   second uses 40% of it. The worker role's pool has two connections.
 - Background loops are state-aware: archived and stopped resources are not
   polled at running cadence.
+- Cloud paths meet `agents/zstack/playbooks/cloud-cost.md`: no transaction per
+  request, notice, event or poll for authority, liveness or delivery; workspace
+  reads go between Mac and VM; a new recurring transaction names its budget.
 - A pipeline that publishes an artifact on every change ships its retention in
   the same change, keeping what a live deployment may still fetch.
 
@@ -104,3 +107,14 @@ reproduce each candidate against the base.
 List findings most severe first. Each one gets a one-line claim, the evidence
 and a concrete failure scenario. Then list what was verified as correct, so the
 integrator knows the review's scope.
+
+## Public output
+
+Findings posted to a PR, issue or commit are public and permanent, and GitHub
+keeps edit history. Before posting, check the text against RULES.md §9:
+- Report security findings privately to the owner or in a draft advisory. On
+  the PR, say at most that a security finding was reported privately.
+- Quote only the lines a finding needs. For a credential in a diff, give the
+  line and say to rotate it; never repeat the value.
+- No exploit steps, payloads, personal or organization data, agent session
+  links, attribution footers, or products and brands Zeros does not use.

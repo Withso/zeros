@@ -53,6 +53,24 @@ describe("engine GitHub credential working copy", () => {
     expect(JSON.stringify(notify.mock.calls)).not.toContain("app-secret");
   });
 
+  // The second rejection, after the host's refresh, is told apart so the host keeps the App connection
+  // without refreshing it again on every background read.
+  it("reports a rejection of the retried credential as credential-rejected", async () => {
+    const notify = vi.fn();
+    seedGithubCredential({
+      method: "github-app",
+      accessToken: "app-secret",
+      gitHost: "github.com",
+      gitHttpUsername: "x-access-token",
+    });
+    setGithubCredentialChangeNotifier(notify);
+
+    await expect(engineGithubTokenStore.clearAfterRejection!("app-secret")).resolves.toBe(true);
+
+    expect(getSeededGithubCredential()).toBeNull();
+    expect(notify.mock.calls).toEqual([[{ method: "github-app", reason: "credential-rejected" }]]);
+  });
+
   it("preserves method metadata when a token is refreshed", async () => {
     seedGithubCredential({
       method: "github-app",

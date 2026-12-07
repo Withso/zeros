@@ -8,7 +8,7 @@ import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } 
 import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace-account-access";
 import { requestCloudWorkspaceOpen, subscribeCloudWorkspaceOpens } from "./cloud-workspace-open-intent";
 import { startAccountStream } from "./cloud-account-stream";
-import type { AccountStreamState } from "../../../shared/cloud-account-stream";
+import type { AccountStreamLiveSnapshot, AccountStreamState } from "../../../shared/cloud-account-stream";
 import { canOpenCloudWorkspace } from "./cloud-workspace-wake";
 import { getSession, getStoredAuthUser, onAuthStateChange, onStoredIdentityChange, type AuthSessionInfo } from "../features/auth/auth-store";
 import { getTeamStoreState, subscribeOrganizationSnapshots } from "../features/team/team-store";
@@ -20,6 +20,7 @@ import {
   cloudCatalogGeneration,
   cloudWorkspaceOwnerGeneration,
   cloudWorkspaceStopVersion,
+  refreshCloudWorkspace,
   refreshCloudWorkspaceCatalog,
   refreshCloudWorkspaceStreamSnapshot,
   subscribeCloudWorkspaces,
@@ -32,6 +33,7 @@ import { useSessionsStore } from "../features/agent/sessions-store";
 import { warmCloudWorkspaceDestination } from "./cloud-workspace-warmup";
 import { attachSelectedCloudWorkspace } from "./selected-cloud-workspace-attach";
 import { clearWorkbenchConnectionFailure, recordWorkbenchConnectionFailure } from "./workbench-availability";
+import { refreshCloudGitRefsFromHint } from "./cloud-git-refs-hint";
 import {
   CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents,
 } from "./cloud-catalog-events";
@@ -70,13 +72,25 @@ function ActiveCloudWorkspaceLifecycle() {
       repairPending = true;
       return refresh();
     };
-    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, modeChanged: () => schedule() },
+    // A hint names its workspace: read that document. The whole list stays the repair for gaps, deletions and wide bursts.
+    // A hint that cannot read now (hidden window, signed out) leaves the repair pending for the window's return.
+    const readHinted = async (targets: Array<{ organizationId: string; workspaceId: string }>) => {
+      if (!canRefresh()) return requestRepair();
+      await Promise.all(targets.map(target => refreshCloudWorkspace(target, "catalog_hint")));
+    };
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: requestRepair, workspaces: readHinted,
+      gitRefs: target => refreshCloudGitRefsFromHint(cloudWorkspaceKey(target)), modeChanged: () => schedule() },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
     // account-stream-v1: main's socket follows the catalog's non-archived workspaces (inert until the server offers it).
     const stopAccountStream = startAccountStream({ listen: nativeListen,
       follow: workspaces => nativeInvoke("cloud_account_stream_follow", { workspaces }),
       state: () => nativeInvoke<AccountStreamState>("cloud_account_stream_state", {}),
-      behind: (target, chatId) => nativeInvoke<boolean>("cloud_account_stream_behind", { ...target, chatId }) });
+      behind: (target, chatId) => nativeInvoke<boolean>("cloud_account_stream_behind", { ...target, chatId }),
+      live: () => nativeInvoke<AccountStreamLiveSnapshot>("cloud_account_stream_live", {}),
+      began: (target, at) => {
+        const folder = cloudWorkspaceKey(target), state = useWorkspaceStore.getState();
+        if ((state.workspaceActivityByFolder[folder] ?? 0) < at) state.dispatch({ type: "RECORD_WORKSPACE_ACTIVITY", folder, at });
+      } });
     const pruneChats = (confirmedRemovals: readonly string[] = []) => {
       const state = useWorkspaceStore.getState();
       const removed = new Set(confirmedRemovals);
@@ -254,11 +268,16 @@ function ActiveCloudWorkspaceLifecycle() {
           pending.owner !== cloudWorkspaceOwnerGeneration(pending.target) ||
           pending.stopVersion !== cloudWorkspaceStopVersion(pending.target) || !canOpenCloudWorkspace(pending.target))) cancel();
     };
+    // Only the selected workspace of a focused window starts (Conductor's keep-alive rule): an open that arrives
+    // unfocused, such as a link handled in the background, waits for focus and lapses if the view changes first.
+    let deferred: string | undefined;
     const off = subscribeCloudWorkspaceOpens((target, wakeIntent, reason) => {
       changed();
       const key = cloudWorkspaceKey(target), bridge = runtime();
       if (!bridge || !ownsView(key) || pending?.key === key || !hasCloudWorkspaceAccountAccess(target.organizationId) ||
           !canOpenCloudWorkspace(target)) return;
+      if (document.hasFocus?.() === false) { deferred = key; return; }
+      deferred = undefined;
       cancel();
       const intent = { key, target, account: cloudCatalogGeneration(), owner: cloudWorkspaceOwnerGeneration(target),
         stopVersion: cloudWorkspaceStopVersion(target), controller: new AbortController() };
@@ -274,6 +293,12 @@ function ActiveCloudWorkspaceLifecycle() {
       const key = event.target.closest("[data-cloud-workspace-surface]")?.getAttribute("data-cloud-workspace-surface");
       if (key && ownsView(key)) requestCloudWorkspaceOpen(key, "interaction");
     };
+    const focused = () => {
+      const key = deferred;
+      deferred = undefined;
+      if (key && ownsView(key)) requestCloudWorkspaceOpen(key);
+    };
+    window.addEventListener("focus", focused);
     const offSelection = useWorkspaceStore.subscribe(changed);
     const offCatalog = subscribeCloudWorkspaces(changed);
     document.addEventListener("visibilitychange", changed);
@@ -281,6 +306,7 @@ function ActiveCloudWorkspaceLifecycle() {
     document.addEventListener("keydown", interact, { capture: true, passive: true });
     return () => {
       cancel(); off(); offSelection(); offCatalog();
+      window.removeEventListener("focus", focused);
       document.removeEventListener("visibilitychange", changed);
       document.removeEventListener("pointerdown", interact, true);
       document.removeEventListener("keydown", interact, true);
