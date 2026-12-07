@@ -318,10 +318,10 @@ export class CloudExecutionContexts {
     return requested;
   }
 
-  /** One transaction for every admission read (each statement still sees the latest commits); the final assert there
-   * catches an authority change that lands while it runs. The enqueue transaction asserts again before it writes. */
-  async preflightPrompt(id: string, userId: string, input: CloudV2Prompt, user?: AuthedUser): Promise<PromptExecutionAdmission | undefined> {
-    return withSystemTx(this.pool, async tx => {
+  /** One transaction for every admission read (each statement still sees the latest commits): the enqueue's own when
+   * given, ahead of its workspace lock (these reads take no locks). The enqueue transaction asserts again before it writes. */
+  async preflightPrompt(id: string, userId: string, input: CloudV2Prompt, user?: AuthedUser, transaction?: Tx): Promise<PromptExecutionAdmission | undefined> {
+    const read = async (tx: Tx): Promise<PromptExecutionAdmission | undefined> => {
       if (!await this.active(id, tx)) return undefined;
       const proof = await this.deps.authority.admit(id, userId, { user, transaction: tx });
       const agent = await this.agent(tx, id, input.chatId, input.agentId);
@@ -342,7 +342,8 @@ export class CloudExecutionContexts {
       // No final assert here (statements-1): enqueue's transaction re-validates every output under the workspace lock
       // (assertPrompt) before it writes anything.
       return { ...proof, runBound: false, agent, selection, ...(parent ? { parentContextId: parent.id } : {}) };
-    });
+    };
+    return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
 
   async creationPrompt(tx: Tx, proof: ExecutionAdmission, input: Pick<CloudV2Prompt, "chatId" | "agentId">): Promise<PromptExecutionAdmission> {
@@ -636,31 +637,34 @@ export class CloudExecutionContexts {
           !["dispatching", "accepted"].includes(row.state) ||
           row.execution_parent_context_id !== null && linkedMode(row) === "follow-up") throw actorChanged();
     };
-    const context = prepared?.context ?? await withSystemTx(this.pool, async tx => {
+    const read = async (tx: Tx) => {
       const workspace = await this.worker(tx, identity);
       const current = await this.context(tx, input.contextId, workspace.id);
       await dispatch(tx, current);
       // Another lease would re-deliver the sender's environment, MCP and API material.
       if (senderEnded(current)) throw actorChanged();
       return current;
-    });
+    };
+    let prior = prepared?.context;
     // begin's proof serves the first attempt only; a lifetime retry admits afresh.
     let reuse = prepared?.proof;
     return withExecutionLifetimeRetry(async () => {
       let proof!: ExecutionAdmission;
+      // The context, admission and the login are short, lock-free reads in one transaction. Material stays in its own:
+      // resolving it must never hold locks a revocation is waiting for (concurrency.integration.test.ts).
+      let login: Awaited<ReturnType<CloudExecutionLogins["select"]>> | undefined;
+      if (reuse && prior) { proof = reuse; reuse = undefined; assertExecutionLifetime(proof.until); }
+      else login = await withSystemTx(this.pool, async tx => {
+        prior ??= await read(tx);
+        proof = await this.admission(prior, EXECUTION_MINIMUM_LIFETIME_MS, tx);
+        assertExecutionLifetime(proof.until);
+        return this.deps.logins.select(prior.org_id, prior.user_id!, prior.agent!, prior.selection!, tx);
+      });
+      const context = prior!;
       const check = async (tx?: Tx) => {
         const read = async (value: Tx) => { await this.assertContext(value, context, proof); await dispatch(value, context); };
         await (tx ? read(tx) : withSystemTx(this.pool, read));
       };
-      // Admission and the login are short reads in one transaction. Material stays in its own: resolving it must never
-      // hold locks a revocation is waiting for (concurrency.integration.test.ts).
-      let login: Awaited<ReturnType<CloudExecutionLogins["select"]>> | undefined;
-      if (reuse) { proof = reuse; reuse = undefined; assertExecutionLifetime(proof.until); }
-      else login = await withSystemTx(this.pool, async tx => {
-        proof = await this.admission(context, EXECUTION_MINIMUM_LIFETIME_MS, tx);
-        assertExecutionLifetime(proof.until);
-        return this.deps.logins.select(context.org_id, context.user_id!, context.agent!, context.selection!, tx);
-      });
       const material = context.material ? null : await this.deps.material(context, check);
       return withSystemTx(this.pool, async tx => {
         const workspace = await this.worker(tx, identity, true);
