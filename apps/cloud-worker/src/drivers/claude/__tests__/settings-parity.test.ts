@@ -27,3 +27,16 @@ it.each([undefined, "", "low", " medium ", "high", "xhigh", "ultracode", "max", 
     expect(h.queries).toHaveLength(1);
   } finally { await driver.dispose(); }
 });
+
+it.each([["Learning", { outputStyle: "Learning" }], [undefined, {}]] as const)("starts Claude with output style %s like Local", async (outputStyle, expected) => {
+  const h = harness(), driver = new ClaudeDriver({ query: h.query, executable: "/fixture/claude", environment: {} });
+  try {
+    await driver.open({ ...input, ...(outputStyle ? { outputStyle } : {}) });
+    const turn = driver.prompt(text("one")), query = h.queries[0], sent = await query.read();
+    const settings = query.args.options.settings as Record<string, unknown>;
+    expect(Object.fromEntries(Object.entries(settings).filter(([key]) => key === "outputStyle"))).toEqual(expected);
+    await driver.updateConfig({ fast: false });
+    expect(query.flagSettings.at(-1)).not.toHaveProperty("outputStyle");
+    query.push(result(sent.uuid)); await turn;
+  } finally { await driver.dispose(); }
+});

@@ -33,11 +33,11 @@ describe("remote agent spawn env authority clamp", () => {
 
   it("carries validated Claude preferences through remote spawn and live config without widening authority", () => {
     const receiver = { pty: { isWithinAllowed: () => false } };
-    const env = { ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1", NODE_OPTIONS: "untrusted" };
-    const expected = { ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1" };
+    const env = { ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1", ZEROS_CLAUDE_OUTPUT_STYLE: "Learning", NODE_OPTIONS: "untrusted" };
+    const expected = { ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1", ZEROS_CLAUDE_OUTPUT_STYLE: "Learning" };
     expect(scrub.call(receiver, env)).toEqual(expected);
     expect((ZerosEngine.prototype as unknown as RelayScrubber).scrubRelayUpdateConfigEnv.call(receiver, env)).toEqual(expected);
-    const invalid = { ZEROS_CLAUDE_AUTO_MEMORY: "yes", ZEROS_CLAUDE_IDLE_COMPACTION: "true" };
+    const invalid = { ZEROS_CLAUDE_AUTO_MEMORY: "yes", ZEROS_CLAUDE_IDLE_COMPACTION: "true", ZEROS_CLAUDE_OUTPUT_STYLE: "Pirate" };
     expect(scrub.call(receiver, invalid)).toBeUndefined();
     expect((ZerosEngine.prototype as unknown as RelayScrubber).scrubRelayUpdateConfigEnv.call(receiver, invalid)).toEqual({});
   });

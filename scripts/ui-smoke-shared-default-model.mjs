@@ -29,26 +29,22 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
     await pill.click();
     if (state.id === "saved") await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
     else await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveAttribute("aria-valuetext", "Off");
-    await page.getByTestId("selected-model-browser").hover();
-    const catalog = page.getByTestId("model-catalog-sidecar");
-    const defaultRow = catalog.locator(`[data-model-catalog-item][data-model-value="${state.model}"]`);
-    await expect(defaultRow.locator("[data-default-model-indicator]")).toHaveCount(1);
-    await expect(catalog.locator("[data-default-model-indicator]")).toHaveCount(1);
-    if (state.id === "saved") {
-      await expect(defaultRow).toHaveAttribute("aria-disabled", "true");
-      await expect(defaultRow.getByRole("button")).toBeDisabled();
-      await expect(catalog.getByRole("group", { name: "Claude Code", exact: true }).locator("[data-model-catalog-item]")).toHaveCount(1);
-    }
+    // The default seeds the Dock; a signed-out provider's model stays, dimmed.
+    const dockButton = page.getByRole("group", { name: "Dock" }).getByRole("button", { name: new RegExp(`^${state.name.replace(".", "\\.")}`) });
+    await expect(dockButton).toHaveCount(1);
+    if (state.id === "saved") await expect(dockButton).toHaveAttribute("aria-disabled", "true");
+    else await expect(dockButton).not.toHaveAttribute("aria-disabled", "true");
     const selection = await page.evaluate(() => globalThis.defaultPolicyFixture.selection());
     check(`${placement}/${theme}/${state.id} preserves explicit versus implicit preference`, state.id === "saved"
       ? selection?.model === state.model : selection === null);
-    check(`${placement}/${theme}/${state.id} new-chat pill and single catalog star agree`, true);
+    check(`${placement}/${theme}/${state.id} new-chat pill and the Dock agree`, true);
 
     await page.goto(`${harness}?${query}&settings`);
     const settings = page.locator("#default-model-settings");
-    await expect(settings.locator("[data-default-agent-picker]")).toHaveText(state.agent);
+    const dock = settings.getByRole("list", { name: "Dock" });
+    await expect(dock.getByRole("button", { name: `${state.name}, default`, exact: true })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(settings.locator("[data-default-model-picker]")).toHaveText(state.name);
+    await expect(dock.getByText("Default", { exact: true })).toHaveCount(1);
     check(`${placement}/${theme}/${state.id} Settings uses the same effective default`, true);
   }
 
@@ -57,7 +53,7 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local`);
   await expect(page.locator("[data-model-pill-label]")).toHaveText("Opus 5.5 Medium");
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local&settings`);
-  await expect(page.locator("#default-model-settings [data-default-agent-picker]")).toHaveText("Claude Code");
+  await expect(page.getByRole("list", { name: "Dock" }).getByRole("button", { name: "Opus 5.5, default", exact: true })).toBeVisible();
   check("An organization-owned Local workspace follows the same birth policy", true);
 }
 
@@ -71,23 +67,20 @@ export async function runUnavailableModelSmoke({ page, harnessBase, check }) {
       await expect(page.getByRole("radio")).toHaveCount(0);
       const availabilityFilter = page.getByRole("button", { name: "Show available models", exact: true });
       await expect(availabilityFilter).toHaveCount(0);
-      await page.getByTestId("selected-model-browser").hover();
-      const catalog = page.getByTestId("model-catalog-sidecar");
-      const row = catalog.locator('[data-model-catalog-item][data-model-value="grok-4.7"]');
+      const search = page.getByPlaceholder("Search all models");
+      await search.fill("grok 4.7");
+      const row = page.getByRole("option", { name: /Grok 4\.7/ });
       await expect(row).toHaveAttribute("aria-disabled", "true");
-      await expect(row.getByRole("button", { name: /^Select/ })).toBeDisabled();
       await expect(row.getByText("Unavailable for this account.", { exact: true })).toHaveCount(0);
       await expect(row.locator("[data-model-row-details]")).toHaveAttribute("title", "Unavailable for this account.");
       await expect(availabilityFilter).toHaveCount(0);
-      const availableModel = catalog.locator('[data-model-catalog-item][data-model-value="composer-2.5"]').getByRole("button", { name: /^Select/ });
-      await expect(availableModel).toBeEnabled();
+      await search.fill("composer");
+      const availableModel = page.getByRole("option", { name: /^Select Composer 2\.5/ });
+      await expect(availableModel).not.toHaveAttribute("aria-disabled", "true");
       await availableModel.click({ position: { x: 12, y: 12 } });
       await expect(page.locator("[data-model-pill-name]")).toHaveText("Composer 2.5");
       await page.getByRole("button", { name: /^Model:/ }).click();
-      await page.getByTestId("selected-model-browser").hover();
-      await expect(row.getByRole("button", { name: /^Select/ })).toBeDisabled();
-      await expect(availabilityFilter).toHaveCount(0);
-      await page.getByPlaceholder("Search models…").fill("grok");
+      await search.fill("grok");
       await expect(page.getByRole("option", { name: /Grok 4\.7/ })).toHaveAttribute("aria-disabled", "true");
       await expect(availabilityFilter).toHaveCount(0);
       check(`${scope}/${theme} unavailable models stay explained and eligible models are selectable without a filter`, true);
@@ -136,10 +129,8 @@ async function runModelSpeedSmoke(page, harness) {
     await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
     await slider.press("Home");
     await expect(slider).toHaveAttribute("aria-valuetext", "Off");
-    await page.getByTestId("selected-model-browser").hover();
-    const catalog = page.getByTestId("model-catalog-sidecar");
-    await expect(catalog.getByText("Cyber", { exact: true })).toHaveCount(owner === "organization" ? 1 : 0);
-    await expect(catalog.getByText("Daybreak Red", { exact: true })).toHaveCount(owner === "organization" ? 1 : 0);
+    await page.getByPlaceholder("Search all models").fill("Daybreak");
+    await expect(page.getByRole("option", { name: /Daybreak Red/ })).toHaveCount(owner === "organization" ? 1 : 0);
   }
 }
 

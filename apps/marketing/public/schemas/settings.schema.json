@@ -999,6 +999,17 @@
             "idle_compaction_enabled": {
               "type": "boolean",
               "description": "Allow Claude Code to compact long conversations while idle (off by default)."
+            },
+            "output_style": {
+              "type": "string",
+              "enum": [
+                "Default",
+                "Proactive",
+                "Concise",
+                "Explanatory",
+                "Learning"
+              ],
+              "description": "Claude Code output style for new chats. Default leaves your own Claude configuration in charge."
             }
           },
           "description": "Claude-specific model defaults."

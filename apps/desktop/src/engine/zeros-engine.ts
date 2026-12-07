@@ -1,4 +1,5 @@
 import { CURSOR_MCP_SERVERS_BLOCKED } from "@zeros/protocol/cursor-mcp-policy";
+import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
@@ -454,6 +455,7 @@ const REMOTE_AGENT_SAFE_ZEROS_ENV = new Set([
   "ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES",
   "ZEROS_CLAUDE_AUTO_MEMORY",
   "ZEROS_CLAUDE_IDLE_COMPACTION",
+  CLAUDE_OUTPUT_STYLE_ENV_VAR,
   "ZEROS_FAST_MODE",
   "ZEROS_SPEED",
   "ZEROS_MODEL_CONTEXT",
@@ -7050,6 +7052,7 @@ export class ZerosEngine {
       if (name.startsWith("ZEROS_")) {
         if (!REMOTE_AGENT_SAFE_ZEROS_ENV.has(name)) continue;
         if ((name === "ZEROS_CLAUDE_AUTO_MEMORY" || name === "ZEROS_CLAUDE_IDLE_COMPACTION") && value !== "0" && value !== "1") continue;
+        if (name === CLAUDE_OUTPUT_STYLE_ENV_VAR && !isClaudeOutputStyle(value)) continue;
         if (name === "ZEROS_ADDITIONAL_DIRS") {
           const clamped = clampRemoteAdditionalDirectories(value, (candidate) =>
             this.pty.isWithinAllowed(candidate),
@@ -7138,6 +7141,7 @@ export class ZerosEngine {
       "ZEROS_CLAUDE_IDLE_TIMEOUT_MINUTES",
       "ZEROS_CLAUDE_AUTO_MEMORY",
       "ZEROS_CLAUDE_IDLE_COMPACTION",
+      CLAUDE_OUTPUT_STYLE_ENV_VAR,
       "ANTHROPIC_MODEL",
       "OPENAI_MODEL",
       "CURSOR_MODEL",
@@ -7146,6 +7150,7 @@ export class ZerosEngine {
     for (const [name, value] of Object.entries(env)) {
       if (RELAY_SAFE_KEYS.has(name)) {
         if ((name === "ZEROS_CLAUDE_AUTO_MEMORY" || name === "ZEROS_CLAUDE_IDLE_COMPACTION") && value !== "0" && value !== "1") continue;
+        if (name === CLAUDE_OUTPUT_STYLE_ENV_VAR && !isClaudeOutputStyle(value)) continue;
         out[name] = value;
         continue;
       }

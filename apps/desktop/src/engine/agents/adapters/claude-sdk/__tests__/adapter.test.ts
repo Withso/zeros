@@ -5639,6 +5639,37 @@ describe("ClaudeSdkAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it.each([
+    [undefined, undefined],
+    ["Default", undefined],
+    ["explanatory", undefined],
+    ["Explanatory", "Explanatory"],
+    ["Learning", "Learning"],
+  ])("starts with a known output style only, and never sends Default (%s)", async (value, expected) => {
+    const { queryFn, captured } = makeScriptedQuery([[initMsg("output-style"), resultOk("output-style")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: value === undefined ? undefined : { ZEROS_CLAUDE_OUTPUT_STYLE: value } });
+      await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
+      if (expected) expect(captured[0].settings).toHaveProperty("outputStyle", expected);
+      else expect(captured[0].settings).not.toHaveProperty("outputStyle");
+    } finally { await adapter.dispose(); }
+  });
+
+  it("keeps a running chat's output style when the setting changes", async () => {
+    const { queryFn, captured, control } = makeScriptedQuery([[initMsg("output-style-live")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_CLAUDE_OUTPUT_STYLE: "Concise" } });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] });
+      await tick();
+      expect(captured[0].settings).toHaveProperty("outputStyle", "Concise");
+      await adapter.updateConfig({ sessionId: session.sessionId, env: { ZEROS_CLAUDE_OUTPUT_STYLE: "Learning" } });
+      for (const applied of control.flagSettings) expect(applied).not.toHaveProperty("outputStyle");
+      expect(captured).toHaveLength(1);
+    } finally { await adapter.dispose(); }
+  });
+
   it("buildOptions sends an EMPTY additionalDirectories array (not omitted) when env is absent or malformed", async () => {
     const { queryFn, captured } = makeScriptedQuery([
       [initMsg("sdk-1"), resultOk("sdk-1")],

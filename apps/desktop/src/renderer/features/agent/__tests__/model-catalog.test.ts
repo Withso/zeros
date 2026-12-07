@@ -4,7 +4,7 @@
 // → the pill renders null.
 
 import { describe, expect, it, vi } from "vitest";
-import { setClaudeAutoMemoryEnabled, setClaudeIdleCompactionEnabled } from "../reliability-settings";
+import { setClaudeAutoMemoryEnabled, setClaudeIdleCompactionEnabled, setClaudeOutputStyle } from "../reliability-settings";
 
 import {
   agentFamily,
@@ -1396,7 +1396,11 @@ describe("envForChatSettings — permission posture carriage", () => {
       setClaudeAutoMemoryEnabled(false);
       setClaudeIdleCompactionEnabled(true);
       expect(env("claude")).toMatchObject({ ZEROS_CLAUDE_AUTO_MEMORY: "0", ZEROS_CLAUDE_IDLE_COMPACTION: "1" });
+      expect(env("claude")).not.toHaveProperty("ZEROS_CLAUDE_OUTPUT_STYLE");
+      setClaudeOutputStyle("Explanatory");
+      expect(env("claude")).toMatchObject({ ZEROS_CLAUDE_OUTPUT_STYLE: "Explanatory" });
       for (const agentId of ["codex", "cursor"]) {
+        expect(env(agentId)).not.toHaveProperty("ZEROS_CLAUDE_OUTPUT_STYLE");
         expect(env(agentId)).not.toHaveProperty("ZEROS_CLAUDE_AUTO_MEMORY");
         expect(env(agentId)).not.toHaveProperty("ZEROS_CLAUDE_IDLE_COMPACTION");
       }

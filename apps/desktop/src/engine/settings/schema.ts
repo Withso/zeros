@@ -1,5 +1,6 @@
 
 import { z } from "zod";
+import { CLAUDE_OUTPUT_STYLES } from "@zeros/protocol/claude-output-style";
 import { foldRetiredAgentControl } from "./retired-agent-control";
 import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
 import { GITHUB_AUTH_METHODS } from "@zeros/protocol/github-auth";
@@ -407,6 +408,9 @@ const claudeModelsSchema = z
     idle_compaction_enabled: z
       .boolean()
       .describe("Allow Claude Code to compact long conversations while idle (off by default)."),
+    output_style: z
+      .enum(CLAUDE_OUTPUT_STYLES)
+      .describe("Claude Code output style for new chats. Default leaves your own Claude configuration in charge."),
   })
   .partial();
 const codexModelsSchema = z

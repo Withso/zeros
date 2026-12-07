@@ -1,6 +1,8 @@
 // Development-only navigation fixture using the real repository page and store.
 // Transport reads are synthetic; no checkout or Design file is modified.
 import "../../../../../styles/zeros-tokens.css";
+import { refreshAgents } from "../features/agent/agents-cache";
+import type { BridgeRegistryAgent } from "../platform/bridge/messages";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 import React from "react";
@@ -203,6 +205,7 @@ Object.assign(window, {
   repoSettingsOpenProject: openProjectState,
   repoSettingsOpenSelection: openSelection,
   repoSettingsSeedProjects: seedProjects,
+  repoSettingsSeedAgents: (list: BridgeRegistryAgent[]) => refreshAgents(async () => list),
   repoSettingsRequests: requests,
   repoSettingsCloneRequests: cloneRequests,
   repoSettingsProjects: projects,

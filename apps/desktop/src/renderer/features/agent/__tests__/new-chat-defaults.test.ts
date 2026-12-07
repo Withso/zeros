@@ -36,10 +36,12 @@ import {
   getClaudeAutoMemoryEnabled,
   getClaudeIdleTimeoutMinutes,
   getClaudeIdleCompactionEnabled,
+  getClaudeOutputStyle,
   isClaudeWakeupBeyondIdleTimeout,
   setClaudeAutoMemoryEnabled,
   setClaudeIdleTimeoutMinutes,
   setClaudeIdleCompactionEnabled,
+  setClaudeOutputStyle,
 } from "../reliability-settings";
 import {
   resolveModelConfiguration,
@@ -269,6 +271,29 @@ describe("Claude idle compaction preferences", () => {
     expect(pendingAgentPreferences().get(key)?.value).toBe(false);
     hydrateModelsFromSettings({ claude_code: { idle_compaction_enabled: false } }, true);
     expect(getClaudeIdleCompactionEnabled()).toBe(false);
+  });
+});
+
+describe("Claude output style", () => {
+  beforeEach(() => installLocalStorage());
+  afterEach(() => {
+    delete (globalThis as { localStorage?: Storage }).localStorage;
+  });
+
+  it("defaults to Default, ignores unknown names, and round-trips through settings.toml", () => {
+    hydrateModelsFromSettings({}, true);
+    expect(getClaudeOutputStyle()).toBe("Default");
+    setSetting("claude-output-style", "Pirate");
+    expect(getClaudeOutputStyle()).toBe("Default");
+    setClaudeOutputStyle("Learning");
+    expect(hasModelDefaults()).toBe(true);
+    mirrorModelsToSettings();
+    expect(pendingAgentPreferences().get(JSON.stringify(["models", "claude_code", "output_style"]))?.value).toBe("Learning");
+    acceptAgentPreferences({}, pendingAgentPreferences());
+    hydrateModelsFromSettings({ claude_code: { output_style: "learning" } }, true);
+    expect(getClaudeOutputStyle()).toBe("Default");
+    hydrateModelsFromSettings({ claude_code: { output_style: "Concise" } }, true);
+    expect(getClaudeOutputStyle()).toBe("Concise");
   });
 });
 

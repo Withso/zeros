@@ -141,11 +141,11 @@ export async function runTooltipSmoke({ page, harnessBase, check }) {
     expect(await page.evaluate(() => window.__tooltipOverlayActive)).toBe(true);
     await model.click();
     await page.clock.runFor(2_000);
-    await expect(page.getByPlaceholder("Search models…")).toBeVisible();
+    await expect(page.getByPlaceholder("Search all models")).toBeVisible();
     await expect(tooltip).toHaveCount(0);
     await page.mouse.click(900, 600);
     await page.clock.runFor(250);
-    await expect(page.getByPlaceholder("Search models…")).toHaveCount(0);
+    await expect(page.getByPlaceholder("Search all models")).toHaveCount(0);
     await expect(tooltip).toHaveCount(0);
     expect(await page.evaluate(() => window.__tooltipOverlayActive)).toBe(
       false,

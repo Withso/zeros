@@ -178,6 +178,7 @@ import {
 } from "./contained-process";
 import type { PreparedBoundary } from "../../containment/types";
 import { defaultMacClaudeOAuthAuthority } from "../../containment/claude-oauth-authority";
+import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
 
 /** Which CLI tier we last logged, so the breadcrumb lands once per engine boot
  *  (and again if the tier ever changes mid-run) instead of once per turn. */
@@ -3193,6 +3194,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     delete carried[CLAUDE_IDLE_TIMEOUT_ENV_VAR];
     delete carried[CLAUDE_AUTO_MEMORY_ENV_VAR];
     delete carried[CLAUDE_IDLE_COMPACTION_ENV_VAR];
+    delete carried[CLAUDE_OUTPUT_STYLE_ENV_VAR];
     state.env = { ...carried, ...opts.env };
     delete state.env.CLAUDE_FALLBACK_MODEL;
     delete state.env.CLAUDE_MAX_BUDGET_USD;
@@ -4733,6 +4735,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ...(maxEffort ? { effort: maxEffort } : {}),
       settings: {
         ...settings,
+        // Only at process start: a style change mid-conversation would rewrite
+        // the system prompt under an existing transcript.
+        ...startupOutputStyle(env),
         showThinkingSummaries: true,
         ...(settingSources.includes("project")
           ? { pluginConfigs: CLAUDE_INSTRUCTION_FILES }
@@ -4880,6 +4885,13 @@ const MODES = [
     description: "Auto-approve EVERYTHING. Disables all permission checks.",
   },
 ] as const;
+
+/** The chosen output style; Default sends nothing so the user's own Claude
+ *  configuration applies. */
+function startupOutputStyle(env: Record<string, string> | undefined): Pick<Settings, "outputStyle"> {
+  const style = env?.[CLAUDE_OUTPUT_STYLE_ENV_VAR];
+  return isClaudeOutputStyle(style) && style !== DEFAULT_CLAUDE_OUTPUT_STYLE ? { outputStyle: style } : {};
+}
 
 /** A LoadSessionResponse that re-advertises the mode list, so a resumed
  *  chat's permission pill uses the agent modes (and routes "Full Access"
