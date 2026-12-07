@@ -137,6 +137,26 @@ export class CloudGithubConnectionStore {
     tx: Tx,
     scope: CredentialScope,
   ): Promise<Snapshot> {
+    const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
+    const rows = (
+      await tx.query<Row>(
+        "SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method",
+        [scope.organizationId, scope.userId],
+      )
+    ).rows;
+    const generation = fingerprintOf(organizationId,userId,actor,rows);
+    return { scope: { organizationId, userId }, actor, generation, rows };
+  }
+
+  /** The snapshot's generation alone: rechecks run around every GitHub call and never need credential material. */
+  private async generation(tx: Tx, scope: CredentialScope): Promise<string> {
+    const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
+    const rows = (await tx.query<FingerprintRow>(`SELECT id,method,generation,github_user_id
+      FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method`, [scope.organizationId, scope.userId])).rows;
+    return fingerprintOf(organizationId,userId,actor,rows);
+  }
+
+  private async confirmedActor(tx: Tx, scope: CredentialScope) {
     const confirmed = (
       await tx.query<Actor & { organization_id: string; user_id: string }>(
         `SELECT ${actorColumns}
@@ -155,14 +175,7 @@ export class CloudGithubConnectionStore {
       user_id: userId,
       ...actor
     } = confirmed;
-    const rows = (
-      await tx.query<Row>(
-        "SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method",
-        [scope.organizationId, scope.userId],
-      )
-    ).rows;
-    const generation = fingerprintOf(organizationId,userId,actor,rows);
-    return { scope: { organizationId, userId }, actor, generation, rows };
+    return { organizationId, userId, actor };
   }
 
   /** Presence projects at most 200 people at once. Read only generation
@@ -213,7 +226,7 @@ export class CloudGithubConnectionStore {
     return row.selected_id && row.selected_login ? githubGitAuthor(row, { id: row.selected_id, login: row.selected_login }) : null;
   }
   async fingerprint(scope: CloudGithubConnectionScope, tx?: Tx): Promise<string> {
-    return (await (tx ? this.snapshot(tx, scope) : this.read(scope))).generation;
+    return tx ? this.generation(tx, scope) : withSystemTx(this.pool, tx => this.generation(tx, scope));
   }
   async assertCurrent(
     scope: CloudGithubConnectionScope,
@@ -231,7 +244,7 @@ export class CloudGithubConnectionStore {
       `SELECT pg_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0)) /* lock_purpose='cloud-github-connection' */`,
       [scope.organizationId, scope.userId],
     );
-    if ((await this.snapshot(tx, scope)).generation !== generation)
+    if ((await this.generation(tx, scope)) !== generation)
       throw changed();
   }
   async status(
@@ -437,7 +450,7 @@ export class CloudGithubConnectionStore {
       // Starting a new attempt invalidates older callbacks without changing the
       // selected method or discarding its usable credential.
       await this.selection(tx, value.scope, value.actor.selected_method);
-      const generation = (await this.snapshot(tx, scope)).generation;
+      const generation = await this.generation(tx, scope);
       await tx.query(
         "DELETE FROM cloud_github_oauth_states WHERE org_id=$1 AND owner_user_id=$2",
         [scope.organizationId, scope.userId],

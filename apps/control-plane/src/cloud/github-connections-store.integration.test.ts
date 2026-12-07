@@ -196,6 +196,27 @@ database("cloud GitHub connection ownership and rotation", () => {
       }),
     ).toBe(canonical);
   });
+  it("rechecks a connection's generation without reading its credential material", async () => {
+    await save(app);
+    const generation = (await store.status(scope())).generation;
+    const statements: string[] = [];
+    const original = pg.Client.prototype.query;
+    const query = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const text = args[0];
+      statements.push(typeof text === "string" ? text : String((text as { text?: string } | null)?.text ?? ""));
+      return Reflect.apply(original, this, args) as never;
+    });
+    try {
+      expect(await store.fingerprint(scope())).toBe(generation);
+      await store.assertCurrent(scope(), generation);
+      await withSystemTx(pool, tx => store.lockCurrent(tx, scope(), generation));
+    } finally {
+      query.mockRestore();
+    }
+    const credentialReads = statements.filter(text => /\bFROM cloud_github_credentials\b/.test(text));
+    expect(credentialReads).toHaveLength(3);
+    for (const text of credentialReads) expect(text).not.toMatch(/SELECT \*|ciphertext|nonce|auth_tag/);
+  });
   it("binds saved credentials to the confirmed database identity", async () => {
     const alias = {
       organizationId: organizationId.toUpperCase(),
