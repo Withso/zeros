@@ -594,7 +594,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
-    liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
+    liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true,
     promptReceipts: v2.promptOutbox === true && !!roles.relay,
     retireLocalSender: (id, userId, epoch, sessionId) => store.prompts.retireLocalSender(id, userId, epoch, sessionId),
     store, timing, authorizeSource, continueSource, ...(securityEvents ? { securityEvents } : {}),
@@ -659,7 +659,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
         await github.identities.primary(workspace));
     } } : {}),
-    promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
+    promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true,
     waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
     channels: ["zeros_cloud_v2_prompts"],

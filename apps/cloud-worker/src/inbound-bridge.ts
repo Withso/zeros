@@ -9,7 +9,7 @@ import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_
 import { DIRECT_GRANT_LIFE, SYNC_BRIDGE_PATH, SYNC_BRIDGE_PROTOCOL, SYNC_LIMITS, SyncRenewFrameSchema } from "@zeros/protocol/workspace-sync";
 import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_TYPES, TERMINAL_LIMITS, TERMINAL_SERVER_FRAME_TYPES,
   TerminalRenewFrameSchema } from "@zeros/protocol/cloud-v2-terminal";
-import { DIRECT_GITHUB_PR_OPERATION, DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, READ_OPERATIONS, ReadRenewFrameSchema } from "@zeros/protocol/cloud-v2-reads";
+import { DIRECT_READ_REFUSED_CODE, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS, READ_OPERATIONS, ReadRenewFrameSchema } from "@zeros/protocol/cloud-v2-reads";
 import { readWorkerPublicKeys, WorkerTokenVerifier } from "./worker-auth";
 
 interface Options {
@@ -63,7 +63,7 @@ const TERMINAL_IN: ReadonlySet<string> = new Set(TERMINAL_CLIENT_FRAME_TYPES), T
 const READ_IN: ReadonlySet<string> = new Set(["WORKSPACE_REQUEST", "CONNECTED", "HEARTBEAT"]);
 /** ... and hears only replies and readiness: nothing broadcast (agent events, watches, terminal output). */
 const READ_OUT: ReadonlySet<string> = new Set(["WORKSPACE_RESPONSE", "WORKSPACE_ERROR", "ENGINE_READY", "CONNECTION_REJECTED"]);
-const READ_OPS: ReadonlySet<string> = new Set([...READ_OPERATIONS, DIRECT_GITHUB_PR_OPERATION]);
+const READ_OPS: ReadonlySet<string> = new Set(READ_OPERATIONS);
 type ReadCensus = { opened: number; closed: Record<string, number>; answered: Record<string, number>; refused: Record<string, number> };
 const emptyReadCensus = (): ReadCensus => ({ opened: 0, closed: {}, answered: {}, refused: {} });
 const bump = (counts: Record<string, number>, key: string) => { counts[key] = (counts[key] ?? 0) + 1; };

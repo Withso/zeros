@@ -42,9 +42,6 @@ export const CHECKOUT_FAILURE_CAUSE_FEATURE = "checkout-failure-cause-v1";
 /** checkout-upstream-v1: checkout reports carry the branch's upstream head, sent only with config.checkoutUpstream,
  * so a push the worker sees reaches every Mac as a catalog hint. */
 export const CHECKOUT_UPSTREAM_FEATURE = "checkout-upstream-v1";
-/** direct-github-v1, mirrored from packages/protocol/src/cloud-v2-reads.ts: the worker answers github.prRead on its
- * read sockets with config.directGithub. */
-export const DIRECT_GITHUB_FEATURE = "direct-github-v1";
 export const CloudV2CheckoutFailureSchema = z.object({
   step: z.enum(["clone", "fetch", "switch", "merge", "show-ref", "symbolic-ref", "rev-parse", "for-each-ref", "update-ref",
     "check-ref-format", "ls-remote", "cat-file", "status", "config", "merge-base", "other", "prepare"]),
@@ -239,8 +236,6 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     bootTimings: z.literal(1).optional(),
     checkoutFailureCause: z.literal(1).optional(),
     checkoutUpstream: z.literal(1).optional(),
-    /** direct-github-v1: the worker answers github.prRead on its read sockets. */
-    directGithub: z.literal(1).optional(),
     gitIdentity: CloudV2GitIdentitySchema.nullable().optional(),
     gitIdentitySource: z.enum(["creator", "actor"]).optional(),
   githubPullRequests: z.literal(1).optional(),
