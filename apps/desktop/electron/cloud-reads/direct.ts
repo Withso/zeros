@@ -1,5 +1,6 @@
-import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS,
-  type ReadGrantReply } from "@zeros/protocol/cloud-v2-reads";
+import { DIRECT_READ_REFUSED_CODE, isDirectReadFrame, READ_BRIDGE_PATH, READ_BRIDGE_PROTOCOL, READ_LIMITS } from "@zeros/protocol/cloud-v2-reads";
+import type { DirectGrantLifeReply } from "@zeros/protocol/workspace-sync";
+import { directGrantLifeMs, RENEW_UNDER_MS } from "../direct-grant-life";
 import { MAC_DIRECT_READ_OPS, type CloudReadDialReply, type CloudReadRelayReason, type CloudReadRequestReply } from "../../shared/cloud-reads";
 
 /** Grant, dial and the worker's ENGINE_READY; past it the workspace keeps reading over the relay. */
@@ -12,6 +13,11 @@ const STALL_MS = 5_000;
 const PROBE_TIMEOUT_MS = 3_000;
 /** A refused renewal is tried again this long after each failure, then given up: the socket closes at its deadline. */
 const RENEW_RETRY_MS = [5_000, 10_000];
+/** A socket's life from a grant's receipt: direct-grant-life-v1's when the reply carries one, else READ_LIMITS.renewMs. */
+const grantLife = (reply: DirectGrantLifeReply) => directGrantLifeMs(reply) ?? READ_LIMITS.renewMs;
+/** Renew once under RENEW_UNDER_MS of the socket's life remains, never sooner than renewEveryMs after the grant. */
+const renewAt = (link: { grantedAt: number; deadlineAt: number }) =>
+  Math.max(link.grantedAt + READ_LIMITS.renewEveryMs, link.deadlineAt - RENEW_UNDER_MS);
 /** Main ends a socket this long past its deadline when the worker's close never arrived (a sleep or network change). */
 const DEADLINE_GRACE_MS = 3_000;
 /** Close codes main records for sockets it ends itself. */
@@ -35,7 +41,7 @@ export interface ReadSocket {
 }
 export interface DirectReadDeps {
   /** A fresh single-use read grant (POST …/read/grant with this Mac's device headers); throws the route's refusal. */
-  grant(workspaceId: string): Promise<ReadGrantReply>;
+  grant(workspaceId: string): Promise<DirectGrantLifeReply>;
   dial(url: string, protocol: string, headers: Record<string, string>): ReadSocket;
   /** The socket closed: the renderer's next read for this workspace goes over the relay. */
   closed(workspaceId: string): void;
@@ -53,8 +59,9 @@ interface Link {
   connecting?: Promise<CloudReadDialReply>;
   pending: Map<string, (reply: CloudReadRequestReply) => void>;
   sentAt: Map<string, number>;
-  /** When the newest grant was received; the worker's deadline is READ_LIMITS.renewMs after it was signed. */
+  /** When the newest grant was received here, and when the worker closes the socket on it, on this Mac's clock. */
   grantedAt: number;
+  deadlineAt: number;
   /** A kept request was sent since the newest grant: the only thing that renews. */
   requested: boolean;
   renewing: boolean;
@@ -102,7 +109,7 @@ export class DirectReads {
     if (link?.socket && link.instanceId) return Promise.resolve({ open: true, instanceId: link.instanceId });
     if (link?.connecting) return link.connecting;
     if (this.held(workspaceId, revision)) return Promise.resolve({ open: false });
-    const next: Link = { workspaceId, ...(revision !== undefined ? { revision } : {}), pending: new Map(), sentAt: new Map(), grantedAt: 0,
+    const next: Link = { workspaceId, ...(revision !== undefined ? { revision } : {}), pending: new Map(), sentAt: new Map(), grantedAt: 0, deadlineAt: 0,
       requested: false, renewing: false, renewNextAt: 0, renewFailures: 0, renewGaveUp: false, lastPong: 0, ended: false };
     this.links.set(workspaceId, next);
     next.connecting = this.connect(next).finally(() => { next.connecting = undefined; });
@@ -118,7 +125,7 @@ export class DirectReads {
     const link = this.links.get(workspaceId), socket = link?.socket;
     if (!link || !socket || socket.readyState !== 1 || !link.instanceId) return relay("not_open");
     if (link.instanceId !== input.instanceId) return relay("instance");
-    if (this.now() >= link.grantedAt + READ_LIMITS.renewMs - EXPIRY_MARGIN_MS && !link.renewing) { this.retire(link); return relay("expiring"); }
+    if (this.now() >= link.deadlineAt - EXPIRY_MARGIN_MS && !link.renewing) { this.retire(link); return relay("expiring"); }
     if (link.pending.has(id)) return relay("invalid");
     const raw = JSON.stringify(frame);
     if (raw.length > MAX_FRAME_CHARS) return relay("invalid");
@@ -194,13 +201,13 @@ export class DirectReads {
     let socket: ReadSocket | undefined, timer: ReturnType<typeof setTimeout> | undefined;
     const budget = new Promise<"timeout">(resolve => { timer = setTimeout(() => resolve("timeout"), DIAL_BUDGET_MS); });
     const attempt = (async (): Promise<{ instanceId: string } | { reason: string; status?: number }> => {
-      let grant: ReadGrantReply;
+      let grant: DirectGrantLifeReply;
       try { grant = await this.deps.grant(link.workspaceId); }
       catch (error) { const refusal = grantRefusal(error); this.countGrantRefused(refusal.code); return { reason: refusal.code, status: refusal.status }; }
       this.passed(); this.countGrant();
       if (link.ended) return { reason: "ended" };
       const url = new URL(grant.url); url.protocol = "wss:"; url.pathname = READ_BRIDGE_PATH;
-      link.grantedAt = this.now();
+      link.grantedAt = this.now(); link.deadlineAt = link.grantedAt + grantLife(grant);
       const opened = this.deps.dial(url.toString(), READ_BRIDGE_PROTOCOL, { Cookie: `_port_auth=${grant.portAuth}`, "X-Zeros-Worker-Auth": grant.grant });
       socket = opened;
       return new Promise(resolve => {
@@ -241,7 +248,7 @@ export class DirectReads {
       link.lastPong = this.now();
       this.watchStall(link);
     });
-    link.renewNextAt = link.grantedAt + READ_LIMITS.renewEveryMs;
+    link.renewNextAt = renewAt(link);
     this.armRenew(link);
     this.armDeadline(link);
   }
@@ -296,11 +303,12 @@ export class DirectReads {
       this.deps.log(`deadline_passed ws=${link.workspaceId.slice(0, 8)}`);
       socket.terminate();
       this.closed(link, DEADLINE_CLOSE);
-    }, Math.max(0, link.grantedAt + READ_LIMITS.renewMs + DEADLINE_GRACE_MS - this.now()));
+    }, Math.max(0, link.deadlineAt + DEADLINE_GRACE_MS - this.now()));
     link.deadline.unref?.();
   }
 
-  /** Renew at most once per renewEveryMs, and only after a kept request since the newest grant; an idle socket is left
+  /** Renew when under RENEW_UNDER_MS of the socket's life remains, at most once per renewEveryMs, and only after a
+   * kept request since the newest grant; an idle socket is left
    * to close at its deadline (4001). A refused renewal is retried on RENEW_RETRY_MS, never once per read. */
   private armRenew(link: Link): void {
     clearTimeout(link.renewTimer);
@@ -316,8 +324,8 @@ export class DirectReads {
       link.renewing = false;
       if (link.socket !== socket || socket.readyState !== 1) return;
       socket.send(JSON.stringify({ t: "renew", grant: next.grant }));
-      link.grantedAt = this.now(); link.renewFailures = 0;
-      link.renewNextAt = link.grantedAt + READ_LIMITS.renewEveryMs;
+      link.grantedAt = this.now(); link.deadlineAt = link.grantedAt + grantLife(next); link.renewFailures = 0;
+      link.renewNextAt = renewAt(link);
       this.holds.delete(link.workspaceId);
       this.armRenew(link);
       this.armDeadline(link);

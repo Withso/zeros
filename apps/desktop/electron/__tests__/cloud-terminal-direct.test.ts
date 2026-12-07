@@ -1,10 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
 import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_LIMITS } from "@zeros/protocol/cloud-v2-terminal";
 import { DIRECT_TERMINAL_OPEN_BUDGET_MS, DirectTerminals, terminalGrantReason, type TerminalSocket } from "../cloud-terminal/direct";
 
 const W = "22222222-2222-4222-8222-222222222222", W2 = "33333333-3333-4333-8333-333333333333";
 const PORT_AUTH = "port-auth-secret-0123456789", GRANT = "grant.secret.value";
-const reply = (n = 0) => ({ url: "https://worker-abc.example.test/", portAuth: `${PORT_AUTH}${n}`, grant: `${GRANT}${n}`, expiresAt: "2026-12-05T00:00:00.000Z" });
+/** A grant as the control plane mints it: accepted for 60 s after signing; with `deadline` (direct-grant-life-v1), its
+ * socket closes that long after signing. `skew`: the control plane's clock less this Mac's. */
+type Life = { deadline?: number; skew?: number };
+const reply = (n = 0, life: Life = {}) => {
+  const signed = Date.now() + (life.skew ?? 0);
+  return { url: "https://worker-abc.example.test/", portAuth: `${PORT_AUTH}${n}`, grant: `${GRANT}${n}`, expiresAt: new Date(signed + 60_000).toISOString(),
+    ...(life.deadline !== undefined ? { deadlineAt: new Date(signed + life.deadline).toISOString() } : {}) };
+};
 const refusal = (status: number, code: string) => Object.assign(new Error(`refused ${code}`), { status, code });
 
 class FakeSocket implements TerminalSocket {
@@ -27,10 +35,10 @@ class FakeSocket implements TerminalSocket {
   ping() { this.pings++; if (this.answers) queueMicrotask(() => this.emit("pong")); }
 }
 
-function fixture(options: { autoOpen?: boolean; network?: { up: boolean } } = {}) {
+function fixture(options: { autoOpen?: boolean; network?: { up: boolean } } & Life = {}) {
   const sockets: FakeSocket[] = [];
   let mints = 0;
-  const grant = vi.fn(async (_workspaceId: string) => reply(mints++));
+  const grant = vi.fn(async (_workspaceId: string) => reply(mints++, options));
   const frames: Array<{ workspaceId: string; frame: Record<string, unknown> }> = [];
   const reconnected: string[] = [], census: string[] = [], logs: string[] = [];
   const direct = new DirectTerminals({
@@ -144,6 +152,54 @@ describe("one socket per workspace", () => {
     expect(JSON.parse(f.sockets[0]!.sent.at(-1)!)).toEqual({ t: "renew", grant: `${GRANT}1` });
     await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs);
     expect(f.grant).toHaveBeenCalledTimes(3);
+  });
+
+  it("a grant with a 270 s deadline renews once under 60 s remain (210 s), not every minute", async () => {
+    const f = fixture({ deadline: 270_000 });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    await vi.advanceTimersByTimeAsync(210_000 - 1);
+    expect(f.grant).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(f.sockets[0]!.sent.at(-1)!)).toEqual({ t: "renew", grant: `${GRANT}1` });
+    // The next renewal follows the new grant's deadline.
+    await vi.advanceTimersByTimeAsync(210_000);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([["40 s ahead", -40_000], ["40 s behind", 40_000], ["10 minutes ahead", -600_000]])(
+    "this Mac's clock %s of the control plane's changes nothing: the schedule runs from receipt", async (_name, skew) => {
+      for (const deadline of [undefined, 270_000]) {
+        const f = fixture({ skew, ...(deadline ? { deadline } : {}) });
+        await f.direct.open({ workspaceId: W, sessionId: "t1" });
+        const renewAt = deadline ? deadline - 60_000 : TERMINAL_LIMITS.renewEveryMs;
+        await vi.advanceTimersByTimeAsync(renewAt - 1);
+        expect(f.grant).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(f.grant).toHaveBeenCalledTimes(2);
+        f.direct.reset();
+      }
+    });
+
+  it("without a deadline (an older control plane, or the flag off) it renews once a minute, as before", async () => {
+    const f = fixture();
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs);
+    expect(f.grant).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs);
+    expect(f.grant).toHaveBeenCalledTimes(3);
+  });
+
+  it("a renewal that fails every retry is tried again at the next minute's tick", async () => {
+    const f = fixture({ deadline: 270_000 });
+    await f.direct.open({ workspaceId: W, sessionId: "t1" });
+    f.grant.mockRejectedValue(refusal(503, "unavailable"));
+    await vi.advanceTimersByTimeAsync(210_000 + 20_000);
+    expect(f.grant).toHaveBeenCalledTimes(5);
+    f.grant.mockImplementation(async () => reply(9));
+    await vi.advanceTimersByTimeAsync(TERMINAL_LIMITS.renewEveryMs - 20_000);
+    expect(f.grant).toHaveBeenCalledTimes(6);
+    expect(JSON.parse(f.sockets[0]!.sent.at(-1)!)).toEqual({ t: "renew", grant: `${GRANT}9` });
   });
 
   it("closes the socket with the last terminal and stops renewing", async () => {

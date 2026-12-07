@@ -1,5 +1,6 @@
-import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_TYPES, TERMINAL_LIMITS, TERMINAL_SERVER_FRAME_TYPES,
-  type TerminalGrantReply } from "@zeros/protocol/cloud-v2-terminal";
+import { TERMINAL_BRIDGE_PATH, TERMINAL_BRIDGE_PROTOCOL, TERMINAL_CLIENT_FRAME_TYPES, TERMINAL_LIMITS, TERMINAL_SERVER_FRAME_TYPES } from "@zeros/protocol/cloud-v2-terminal";
+import type { DirectGrantLifeReply } from "@zeros/protocol/workspace-sync";
+import { directGrantLifeMs, RENEW_UNDER_MS } from "../direct-grant-life";
 
 /** Grant plus dial for a new terminal's direct socket; past it the terminal uses the relay. */
 export const DIRECT_TERMINAL_OPEN_BUDGET_MS = 3_000;
@@ -8,8 +9,11 @@ const REDIAL_BUDGET_MS = 10_000;
 const REDIAL_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 20_000, 30_000];
 /** At most one mint per workspace in this time after a passing refusal (the route allows 12 a minute). */
 const RETRY_AFTER_MS = 60_000;
-/** A failed renewal is tried again this long after its tick, well inside the worker's 90 s deadline. */
+/** A failed renewal is tried again this long after its tick, well inside the worker's deadline. */
 const RENEW_RETRY_AT_MS = [5_000, 10_000, 20_000];
+/** A socket's life from a grant's receipt: direct-grant-life-v1's when the reply carries one, else the fixed one (the
+ * worker closes it TERMINAL_LIMITS.renewMs after signing, less 30 s of skew), which keeps the minute cadence. */
+const grantLife = (reply: DirectGrantLifeReply) => directGrantLifeMs(reply) ?? TERMINAL_LIMITS.renewMs - 30_000;
 const MAX_FRAME_CHARS = 4 * 1024 * 1024;
 /** While a socket is open, how often main reads whether the Mac is online. */
 const NETWORK_CHECK_MS = 2_000;
@@ -59,7 +63,7 @@ export interface TerminalSocket {
 }
 export interface DirectTerminalDeps {
   /** A fresh single-use terminal grant (POST …/terminal/grant with this Mac's device headers); throws the route's refusal. */
-  grant(workspaceId: string): Promise<TerminalGrantReply>;
+  grant(workspaceId: string): Promise<DirectGrantLifeReply>;
   dial(url: string, protocol: string, headers: Record<string, string>): TerminalSocket;
   /** A worker frame for one of this workspace's attached terminals (or a synthesized lost-host exit). */
   frame(workspaceId: string, frame: Record<string, unknown>): void;
@@ -76,7 +80,8 @@ interface Link {
   sessions: Set<string>;
   socket?: TerminalSocket;
   connecting?: Promise<DirectTerminalReason | null>;
-  renew?: ReturnType<typeof setInterval>;
+  /** The next renewal tick: once under RENEW_UNDER_MS of the socket's life remains. */
+  renew?: ReturnType<typeof setTimeout>;
   renewRetry?: ReturnType<typeof setTimeout>;
   redial?: ReturnType<typeof setTimeout>;
   probe?: ReturnType<typeof setTimeout>;
@@ -204,12 +209,14 @@ export class DirectTerminals {
   /** Grant, then dial, within the budget. Null on success (the link's socket is open and renewing). */
   private async connect(link: Link, budgetMs: number): Promise<DirectTerminalReason | null> {
     let socket: TerminalSocket | undefined, timer: ReturnType<typeof setTimeout> | undefined, abandoned = false;
+    let grantedAt = 0, life = 0;
     const deadline = new Promise<DirectTerminalReason>(resolve => { timer = setTimeout(() => resolve("dial_timeout"), budgetMs); });
     const attempt = (async (): Promise<DirectTerminalReason | null> => {
-      let grant: TerminalGrantReply;
+      let grant: DirectGrantLifeReply;
       try { grant = await this.deps.grant(link.workspaceId); }
       catch (error) { return this.grantReason(error); }
       this.granted = true;
+      grantedAt = Date.now(); life = grantLife(grant);
       // Past the budget nobody would terminate this socket; it would hold one of the worker's few until its deadline.
       if (link.ended || abandoned) return "dial_failed";
       const url = new URL(grant.url); url.protocol = "wss:"; url.pathname = TERMINAL_BRIDGE_PATH;
@@ -228,21 +235,16 @@ export class DirectTerminals {
       socket?.terminate();
       return result ?? "dial_failed";
     }
-    this.attach(link, socket!);
+    this.attach(link, socket!, grantedAt, life);
     return null;
   }
 
-  private attach(link: Link, socket: TerminalSocket): void {
+  private attach(link: Link, socket: TerminalSocket, grantedAt: number, life: number): void {
     link.socket = socket; link.attempt = 0;
     socket.on("message", (data, binary) => { if (!binary && link.socket === socket) this.receive(link, String(data)); });
     socket.on("close", () => { if (link.socket === socket) this.dropped(link); });
     socket.on("pong", () => { if (link.socket === socket) this.answered(link, socket); });
-    clearInterval(link.renew);
-    link.renew = setInterval(() => {
-      if (!this.viewed(link.workspaceId)) { link.renewSkipped = true; return; }
-      clearTimeout(link.renewRetry); this.renew(link, socket, Date.now(), 0);
-    }, TERMINAL_LIMITS.renewEveryMs);
-    link.renew.unref?.();
+    this.scheduleRenew(link, socket, grantedAt, life);
     this.watchNetwork();
     this.deps.log("direct_open");
   }
@@ -281,10 +283,26 @@ export class DirectTerminals {
     this.renew(link, socket, Date.now(), 0);
   }
 
+  /** The next tick for the newest grant. A tick that cannot renew (no view shown, or every retry failed) ticks again
+   * renewEveryMs later, as a fixed cadence would. */
+  private scheduleRenew(link: Link, socket: TerminalSocket, grantedAt: number, life: number): void {
+    clearTimeout(link.renew);
+    const at = Math.max(grantedAt + TERMINAL_LIMITS.renewEveryMs, grantedAt + life - RENEW_UNDER_MS);
+    link.renew = setTimeout(() => {
+      if (link.socket !== socket || link.ended) return;
+      const now = Date.now();
+      this.scheduleRenew(link, socket, now, TERMINAL_LIMITS.renewEveryMs);
+      if (!this.viewed(link.workspaceId)) { link.renewSkipped = true; return; }
+      clearTimeout(link.renewRetry); this.renew(link, socket, now, 0);
+    }, Math.max(0, at - Date.now()));
+    link.renew.unref?.();
+  }
+
   private renew(link: Link, socket: TerminalSocket, tickAt: number, attempt: number): void {
     void this.deps.grant(link.workspaceId).then(next => {
       this.granted = true;
       if (link.socket === socket) { link.suspect = false; link.renewDue = false; }
+      if (link.socket === socket && !link.ended) { const now = Date.now(); this.scheduleRenew(link, socket, now, grantLife(next)); }
       if (link.socket === socket && socket.readyState === 1) socket.send(JSON.stringify({ t: "renew", grant: next.grant }));
     }, error => {
       const reason = this.grantReason(error);
@@ -316,7 +334,7 @@ export class DirectTerminals {
   }
 
   private dropped(link: Link): void {
-    clearInterval(link.renew); clearTimeout(link.renewRetry); clearTimeout(link.probe);
+    clearTimeout(link.renew); clearTimeout(link.renewRetry); clearTimeout(link.probe);
     link.renew = undefined; link.renewRetry = undefined; link.probe = undefined; link.socket = undefined;
     link.suspect = false; link.renewDue = false; link.renewSkipped = false;
     if (link.ended) return;
@@ -364,7 +382,7 @@ export class DirectTerminals {
 
   private close(link: Link): void {
     link.ended = true;
-    clearInterval(link.renew); clearTimeout(link.redial); clearTimeout(link.renewRetry); clearTimeout(link.probe);
+    clearTimeout(link.renew); clearTimeout(link.redial); clearTimeout(link.renewRetry); clearTimeout(link.probe);
     link.renew = undefined; link.redial = undefined; link.renewRetry = undefined; link.probe = undefined;
     const socket = link.socket;
     link.socket = undefined; link.sessions.clear();
