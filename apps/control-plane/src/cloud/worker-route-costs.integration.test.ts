@@ -76,6 +76,71 @@ suite("worker route transaction costs (legacy workspace)", () => {
   });
 });
 
+suite("environment reload long poll cost (legacy workspace)", () => {
+  let pool: pg.Pool, listeners: pg.Pool, f: ExecutionFixture;
+  const features = () => `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},workspace-environment-reload-v1`;
+  // This suite's LISTEN session is named, so ending it never touches another file's session in the shared database.
+  const listenerName = `environment-reload-cost-${randomUUID().slice(0, 8)}`;
+  beforeAll(() => {
+    pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 });
+    listeners = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4, application_name: listenerName });
+  });
+  afterAll(async () => { await pool.end(); await listeners.end(); });
+  afterEach(async () => { await f?.close(); });
+  const setup = async (environmentReloadQuiet: boolean) => {
+    f = await executionFixture(pool, { teamOwnership: true, environmentReloadQuiet, listenerPool: listeners });
+    await f.cp.loginChanges.start();
+    expect((await f.hello(features())).status).toBe(200);
+  };
+  /** One held poll's transactions; `during` runs while it waits. */
+  const held = async (waitMs: number, during?: () => Promise<void>) => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(async () => {
+      const pending = f.worker("environment-reload", { known: [], waitMs }, { features: features() });
+      if (during) { await new Promise(resolve => setTimeout(resolve, 150)); await during(); }
+      return pending;
+    }, summary => { transactions = summary.transactions; });
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toEqual({ updates: [] });
+    return transactions;
+  };
+  const notify = () => pool.query("SELECT pg_notify('zeros_cloud_environment_reload',$1)", [f.workspace.id]).then(() => {});
+
+  it("reads twice when a held poll runs out with the flag off (today)", async () => {
+    await setup(false);
+    expect(await held(400)).toBe(2);
+  });
+
+  it("answers a held poll that runs out with no wake in one transaction, under a healthy LISTEN session", async () => {
+    await setup(true);
+    expect(await held(400)).toBe(1);
+    expect(await held(400)).toBe(1);
+  });
+
+  it("reads again after a reload notice, which ends the wait early", { timeout: 30_000 }, async () => {
+    await setup(true);
+    const started = Date.now();
+    expect(await held(20_000, notify)).toBe(2);
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("reads again when the LISTEN session is lost during the wait, or was not listening", async () => {
+    await setup(true);
+    // A lost connection, as the database or network would end it: the session's disconnect wakes the held poll.
+    const lose = async () => {
+      const ended = await pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+        WHERE datname=current_database() AND application_name=$1 AND query ILIKE '%LISTEN %zeros_cloud_environment_reload%'`, [listenerName]);
+      expect(ended.rowCount).toBe(1);
+    };
+    const started = Date.now();
+    expect(await held(20_000, lose)).toBe(2);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    // Stopped, the session is not listening when the next poll starts.
+    await f.cp.loginChanges.stop();
+    expect(await held(400)).toBe(2);
+  }, 30_000);
+});
+
 suite("worker activity cost (legacy workspace)", () => {
   let pool: pg.Pool, f: ExecutionFixture;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });

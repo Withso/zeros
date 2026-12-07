@@ -10,6 +10,7 @@ export type CloudPromptPollBoot = { id: string; requestOrder: number };
  * while a worker waits, and a hint never creates or wakes a VM. */
 export class CloudV2PromptSignals {
   private readonly waiters = new Map<string, Set<() => void>>();
+  private readonly wakes = new WeakMap<() => void, () => void>();
   private readonly longPolls = new Map<string, { boot: CloudPromptPollBoot | undefined; dispose(): void }>();
   private count = 0;
   constructor(private readonly options: { singleLongPollPerKey?: boolean } = {}) {}
@@ -23,7 +24,7 @@ export class CloudV2PromptSignals {
     const listeners = this.waiters.get(workspaceId) ?? new Set<() => void>();
     if (this.count >= MAX_WAITERS || listeners.size >= MAX_WORKSPACE_WAITERS || long && this.longPolls.has(workspaceId))
       throw new HttpError(429, "prompt_polls_full", "Too many delivery polls");
-    let resolve!: () => void, settled = false;
+    let resolve!: () => void, settled = false, woken = false;
     const wait = new Promise<void>(done => { resolve = done; });
     const dispose = () => {
       if (settled) return;
@@ -35,10 +36,13 @@ export class CloudV2PromptSignals {
     };
     const timer = setTimeout(dispose, Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, Math.max(0, milliseconds))); timer.unref();
     if (long) this.longPolls.set(workspaceId, { boot, dispose });
+    const wake = () => { if (!settled) woken = true; dispose(); };
+    this.wakes.set(dispose, wake);
     listeners.add(dispose); this.waiters.set(workspaceId, listeners); this.count++;
     if (signal.aborted) dispose(); else signal.addEventListener("abort", dispose, { once: true });
-    return { wait, dispose };
+    /** `woken`: a wake (a notice, or every waiter at a LISTEN change) ended the wait, not its timer, abort or dispose. */
+    return { wait, dispose, woken: () => woken };
   }
-  wake(workspaceId: string): void { for (const wake of [...this.waiters.get(workspaceId) ?? []]) wake(); }
+  wake(workspaceId: string): void { for (const dispose of [...this.waiters.get(workspaceId) ?? []]) (this.wakes.get(dispose) ?? dispose)(); }
   wakeAll(): void { for (const id of [...this.waiters.keys()]) this.wake(id); }
 }

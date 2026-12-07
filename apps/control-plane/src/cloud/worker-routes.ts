@@ -98,7 +98,10 @@ export type CloudV2WorkerRouteDeps = {
     read(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]>;
     /** The first read with the worker's session read as the first statement of its transaction. */
     readWith?<W extends CloudV2Workspace>(session: (tx: Tx) => Promise<W | null>, admit: (workspace: W) => boolean, known: readonly string[]): Promise<{ workspace: W; updates: EnvironmentReloadReply["updates"] } | null>;
-    wait(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void };
+    wait(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void; woken?(): boolean };
+    /** CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED: the LISTEN session carrying the reload channel is healthy. Absent or
+     * false, a held poll always reads again when its wait ends. */
+    listening?(): boolean;
   };
   /** workspace-repositories-v1: a repository after the first reports its own seeding. */
   repositoryEnvironmentReport?(token: string, bootId: string, repository: string, value: CloudEnvironmentReport): Promise<void>;
@@ -666,6 +669,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const fold = !c.req.header("x-zeros-runtime-handoff") && !!reload.readWith && !!deps.store.workerSessionIn && smallWorkerBody(c);
     let workspace: CloudV2WorkerSession, token: string, bootId: string, first: EnvironmentReloadReply["updates"] | undefined;
     let known: readonly string[], waiter: ReturnType<typeof reload.wait> | undefined;
+    // Before the first read: a notice committed after it can only arrive while this session is listening.
+    const listening = reload.listening?.() === true;
     if (fold) {
       ({ token, bootId } = credentials(c));
       const request = await body(c, EnvironmentReloadRequestSchema);
@@ -689,7 +694,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     try {
       let updates = first ?? await reload.read(workspace, known);
-      if (!updates.length && waiter) { await heldOpen(waiter.wait); updates = await reload.read(workspace, known); }
+      if (!updates.length && waiter) {
+        await heldOpen(waiter.wait);
+        // A wait that ran out with no wake, under a LISTEN session healthy from before the first read until now, saw
+        // no change: a save notifies this workspace, and a LISTEN loss or recovery wakes every waiter. It needs no read.
+        const quiet = listening && waiter.woken?.() === false && reload.listening?.() === true;
+        if (!quiet) updates = await reload.read(workspace, known);
+      }
       if (updates.length) {
         await deps.continueSource?.(workspace, workspace);
         const current = await currentSession(deps, token, bootId, c.req.header("x-zeros-runtime-handoff"));
