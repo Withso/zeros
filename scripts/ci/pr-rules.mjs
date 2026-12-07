@@ -46,7 +46,11 @@ const EMAIL = /\b[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g;
 const PUBLIC_EMAIL_DOMAIN =
   /^(?:example\.(?:com|org|net)|(?:[a-z0-9-]+\.)*(?:example|test|invalid|localhost)|(?:users\.)?noreply\.github\.com)$/i;
 
-const visibleText = body => body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+// A review bot appends its own summary between these markers after the author
+// writes the description; it is not counted as the author's sections or length.
+const BOT_SUMMARY =
+  /<!-- This is an auto-generated comment: release notes by [^>]*?-->[\s\S]*?<!-- end of auto-generated comment: release notes by [^>]*?-->/g;
+const visibleText = body => body.replace(BOT_SUMMARY, "").replace(/<!--[\s\S]*?(?:-->|$)/g, "");
 
 function headings(body) {
   const found = [];

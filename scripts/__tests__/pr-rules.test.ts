@@ -71,6 +71,17 @@ describe("pr rules: description sections", () => {
         .toContain("use only the RULES.md §9 section headings");
   });
 
+  it("ignores a review bot's marked summary block for headings and length, but not for safe text", () => {
+    const block = (text: string) => [
+      "<!-- This is an auto-generated comment: release notes by bot.example -->",
+      "## Summary by Bot", `* ${text}`,
+      "<!-- end of auto-generated comment: release notes by bot.example -->",
+    ].join("\n");
+    expect(checkPullRequest(pr({ body: body(`\n${block("x".repeat(MAX_DESCRIPTION_LENGTH))}\n`) }))).toEqual([]);
+    expect(checkPullRequest(pr({ body: body(`\n${block(`Reported by ${email}`)}\n`) })).join("\n")).toContain("email address");
+    expect(checkPullRequest(pr({ body: body("\n## Summary by Bot\n") })).join("\n")).toContain("section headings");
+  });
+
   it("limits the visible description to MAX_DESCRIPTION_LENGTH characters", () => {
     const fill = (length: number) => body() + "x".repeat(length - body().length);
     expect(fill(MAX_DESCRIPTION_LENGTH).trim()).toHaveLength(MAX_DESCRIPTION_LENGTH);
