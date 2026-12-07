@@ -1213,6 +1213,26 @@ describe("cloud v2 relay", () => {
     for (const frame of frames.filter(frame => frame.t === "config")) expect(frame.environmentReload).toBe(expected);
   });
 
+  it.each([
+    { feature: "", served: true, acting: false, expected: undefined },
+    { feature: "direct-github-v10", served: true, acting: false, expected: undefined },
+    { feature: "direct-github-v1", served: false, acting: false, expected: undefined },
+    { feature: "direct-github-v1", served: true, acting: false, expected: 1 },
+    { feature: "direct-github-v1", served: true, acting: true, expected: undefined },
+  ])("offers direct GitHub reads on initial and refreshed relay config: $feature, served=$served, acting=$acting", async ({ feature, served, acting, expected }) => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1,${feature}`); });
+    deps.directGithub = served;
+    const original = deps.config;
+    deps.config = async workspace => ({ ...await original(workspace), ...(acting ? { actingUser: 1 } : {}) });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    for (const frame of frames.filter(frame => frame.t === "config")) expect(frame.directGithub).toBe(expected);
+  });
+
   it.each(["","notify-user-v10","notify-user-v1"])("negotiates NotifyUser with durable outbox on initial and refreshed config: %s",async features => {
     workerServer.on("headers",headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;

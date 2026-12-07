@@ -3,7 +3,7 @@ import { ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zer
 import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { DIRECT_TERMINALS_FEATURE } from "@zeros/protocol/cloud-v2-terminal";
-import { DIRECT_READS_FEATURE } from "@zeros/protocol/cloud-v2-reads";
+import { DIRECT_GITHUB_FEATURE, DIRECT_READS_FEATURE } from "@zeros/protocol/cloud-v2-reads";
 import { DIRECT_GRANT_LIFE_FEATURE } from "@zeros/protocol/workspace-sync";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
@@ -55,4 +55,6 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   /** Accepts a Mac's read grant on its own path, for read-list requests only (inert until the control plane mints one). */
   DIRECT_READS_FEATURE,
   /** Keeps a terminal or read socket for its grant's `life` claim, at most 300 s (inert until the control plane mints one). */
-  DIRECT_GRANT_LIFE_FEATURE].join(",");
+  DIRECT_GRANT_LIFE_FEATURE,
+  /** Answers github.prRead on a read socket with the workspace owner's token (with config.directGithub). */
+  DIRECT_GITHUB_FEATURE].join(",");
