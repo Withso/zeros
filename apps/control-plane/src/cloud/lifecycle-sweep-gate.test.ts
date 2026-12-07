@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudV2Lifecycle, type CloudV2LifecycleDeps, type CloudV2LifecycleWorkspace } from "./lifecycle.js";
 import type { CloudV2SweepDue } from "./sweep-probe.js";
 
-const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false };
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false,
+  providerStop: false, checkpointRetry: false, maintenanceWake: false };
 
 function stopping(): CloudV2LifecycleWorkspace & { attempts: number } {
   const at = new Date().toISOString();
@@ -15,7 +16,7 @@ function stopping(): CloudV2LifecycleWorkspace & { attempts: number } {
 }
 
 function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWorkspace & { attempts: number })[] = [],
-  next: () => number | null | undefined = () => null) {
+  next: () => number | null | undefined = () => null, extra: Partial<Record<string, unknown>> = {}) {
   const store = {
     idleSince: vi.fn(async () => []),
     claimPending: vi.fn(async (_limit: number, _lease: number, exclude: readonly string[] = [], states: readonly string[] = []) =>
@@ -27,6 +28,8 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     defer: vi.fn(async () => {}),
     restoreReturningPrivate: vi.fn(async () => 0), archiveDepartedPrivate: vi.fn(async () => []), startRetentionClocks: vi.fn(async () => 0),
     archiveInactive: vi.fn(async () => ({ archived: [], notices: 0 })),
+    claimCheckpointRetry: vi.fn(async () => null), claimMaintenanceWake: vi.fn(async () => null),
+    maintenanceBacklog: vi.fn(async () => ({ deadlines: [], usedToday: 0 })), clearStaleMaintenance: vi.fn(async () => 0),
   };
   const prompts = { wakePending: vi.fn(async () => {}), prune: vi.fn(async () => {}) };
   const executionActivations = { tick: vi.fn(async () => {}) };
@@ -37,7 +40,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
   let release!: (value: boolean) => void;
   const stopWorker = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
   const lifecycle = new CloudV2Lifecycle({ store, prompts, executionActivations, runtimeUpdates, builds, readyCopyBuilds, sweepProbe, stopWorker, healFailed: true,
-    now: () => Date.now(), sleep: async () => {}, compute: { stop: vi.fn(async () => {}) } } as unknown as CloudV2LifecycleDeps);
+    now: () => Date.now(), sleep: async () => {}, compute: { stop: vi.fn(async () => {}) }, ...extra } as unknown as CloudV2LifecycleDeps);
   const counts = () => ({
     probe: sweepProbe.read.mock.calls.length, activations: executionActivations.tick.mock.calls.length, runtime: runtimeUpdates.tick.mock.calls.length,
     wake: prompts.wakePending.mock.calls.length, idle: store.idleSince.mock.calls.length, claims: store.claimPending.mock.calls.length,
@@ -156,6 +159,25 @@ describe("lifecycle sweep gate", () => {
       due = { ...NONE, readyCopies: true };
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.counts()).toEqual({ probe: 6, ...FULL, activations: 2, runtime: 2, wake: 2, idle: 2, claims: 4, computers: 2, computerTimers: 7, copies: 2 });
+    } finally { await stop(); }
+  });
+
+  it.each([true, false])("runs the provider-stop scan, checkpoint retry and maintenance wake only when the probe finds their work (probeClaims %s)", async probeClaims => {
+    vi.useFakeTimers();
+    let due = NONE;
+    const providerStop = { scan: vi.fn(async () => {}) };
+    const f = setup(async () => due, [], () => null, { providerStop, checkpoints: {}, checkpointRetry: true, retention: true, ...(probeClaims ? { probeClaims } : {}) });
+    const scans = () => [providerStop.scan.mock.calls.length, f.store.claimCheckpointRetry.mock.calls.length, f.store.claimMaintenanceWake.mock.calls.length];
+    const stop = f.lifecycle.start();
+    try {
+      // The first sweep is a full pass: all three run.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(scans()).toEqual([1, 1, 1]);
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(scans()).toEqual(probeClaims ? [1, 1, 1] : [4, 4, 4]);
+      due = { ...NONE, providerStop: true, checkpointRetry: true, maintenanceWake: true };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(scans()).toEqual(probeClaims ? [2, 2, 2] : [5, 5, 5]);
     } finally { await stop(); }
   });
 

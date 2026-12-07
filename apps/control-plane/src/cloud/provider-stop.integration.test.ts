@@ -5,6 +5,8 @@ import { withSystemTx } from "../db.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { CloudProviderError } from "./provider-error.js";
 import { ProviderStopCheck } from "./provider-stop.js";
+import { cloudV2ProviderStopDueTerm } from "./lifecycle.js";
+import { CloudV2SweepProbe } from "./sweep-probe.js";
 import type { CloudV2ProviderStopBinding } from "./store.js";
 
 // Boat archived a resumed VM on its own (Alpha 2026-11-18, d84e98b8): the workspace stayed `running` and its waiting
@@ -154,6 +156,17 @@ database("Boat archived a running VM on its own", () => {
     await withSystemTx(pool, tx => tx.query(`UPDATE cloud_v2_prompt_outbox SET updated_at=clock_timestamp()-interval '2 minutes',lease_until=NULL
       WHERE workspace_id=$1`, [f.workspace.id]));
     expect(await f.cp.store.providerStopSuspects()).toEqual([await binding()]);
+  });
+
+  it("answers the sweep probe's provider-stop term exactly when the scan finds a suspect", async () => {
+    const probe = async () => (await new CloudV2SweepProbe(pool, { providerStop: cloudV2ProviderStopDueTerm }).due(new Date())).providerStop;
+    expect(await probe()).toBe(false);
+    expect((await f.send(f.prompt())).status).toBe(201);
+    expect(await probe()).toBe(false);
+    await withSystemTx(pool, tx => tx.query(`UPDATE cloud_v2_prompt_outbox SET updated_at=clock_timestamp()-interval '2 minutes',lease_until=NULL
+      WHERE workspace_id=$1`, [f.workspace.id]));
+    expect(await probe()).toBe(true);
+    expect(await f.cp.store.providerStopSuspects()).toHaveLength(1);
   });
 
   it("refuses Boat's answer when it predates our resume or our worker was active after it", async () => {

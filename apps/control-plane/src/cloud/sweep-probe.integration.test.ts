@@ -6,14 +6,16 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Computers } from "./computer.js";
 import { postgresNotificationSubscription } from "../postgres-notifications.js";
-import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2HealDueTerm, cloudV2LeasesDueTerm, cloudV2LifecycleDue, type CloudV2LifecycleDeps } from "./lifecycle.js";
+import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2CheckpointRetryDueTerm, cloudV2HealDueTerm, cloudV2LeasesDueTerm,
+  cloudV2LifecycleDue, cloudV2MaintenanceWakeDueTerm, cloudV2ProviderStopDueTerm, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import { CloudV2ReadyCopies, READY_COPY_EXPIRY_MS } from "./ready-copies.js";
 import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store } from "./store.js";
 import { CloudV2SweepProbe, type CloudV2SweepCategory, type CloudV2SweepDue } from "./sweep-probe.js";
 import { sql } from "../sql-fragment.js";
 
 const SHA = "b".repeat(64);
-const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false };
+const NONE: CloudV2SweepDue = { lifecycle: false, computers: false, readyCopies: false, bases: false, sharedBase: false, leases: false, heal: false,
+  providerStop: false, checkpointRetry: false, maintenanceWake: false };
 const hash = (value: string) => createHash("sha256").update(value).digest();
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -29,6 +31,7 @@ suite("cloud sweep probe", () => {
   const probe = (now = new Date()) => new CloudV2SweepProbe(pool, {
     lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA), readyCopies: () => copies.due(now),
     bases: () => computers.basesDue(), sharedBase: () => sql`false`, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+    providerStop: cloudV2ProviderStopDueTerm, checkpointRetry: () => cloudV2CheckpointRetryDueTerm(false), maintenanceWake: cloudV2MaintenanceWakeDueTerm,
   }).due(now);
   const only = (category: CloudV2SweepCategory) => ({ ...NONE, [category]: true });
   const q = (text: string, values: unknown[] = []) => pool.query(text, values);
@@ -216,6 +219,34 @@ suite("cloud sweep probe", () => {
     });
   });
 
+  // Each term answers what its claim would take, from the claim's own source.
+  describe("checkpoint retry and maintenance wake", () => {
+    const stoppedMachine = (ago: string) => q(`UPDATE cloud_v2_workspaces SET boat_sandbox_id='sb-1', stopped_at=clock_timestamp()-$2::interval,
+      machine_stopped_at=clock_timestamp()-$2::interval WHERE id=$1`, [workspace, ago]);
+    const retry = { leaseMs: 60_000, firstDelayMs: 10 * 60_000, windowMs: 12 * 86_400_000 };
+    const wake = { perHour: 4, perDay: 40, staleMs: 10 * 60_000 };
+
+    it("reports a stop without a checkpoint once its first delay passes, and not while the claim holds its lease", async () => {
+      await stoppedMachine("5 minutes");
+      expect(await probe()).toEqual(NONE);
+      expect(await store.claimCheckpointRetry(retry)).toBeNull();
+      await stoppedMachine("11 minutes");
+      expect(await probe()).toEqual(only("checkpointRetry"));
+      expect((await store.claimCheckpointRetry(retry))?.id).toBe(workspace);
+      expect(await probe()).toEqual(NONE);
+    });
+
+    it("reports a sleeping machine due its maintenance wake, and not once the claim has taken it", async () => {
+      await stoppedMachine("9 days");
+      expect((await probe()).maintenanceWake).toBe(false);
+      expect(await store.claimMaintenanceWake({ attempt: randomUUID(), ...wake })).toBeNull();
+      await stoppedMachine("11 days");
+      expect((await probe()).maintenanceWake).toBe(true);
+      expect((await store.claimMaintenanceWake({ attempt: randomUUID(), ...wake }))?.id).toBe(workspace);
+      expect((await probe()).maintenanceWake).toBe(false);
+    });
+  });
+
   describe("heal", () => {
     const fail = (code: string, extra = "") => q(`UPDATE cloud_v2_workspaces SET state='failed', error_code=$2, running_at=clock_timestamp(),
       boat_sandbox_id='sb-1', updated_at=clock_timestamp()${extra} WHERE id=$1`, [workspace, code]);
@@ -259,7 +290,8 @@ suite("cloud sweep probe", () => {
   it("makes only its own category due when a source cannot build its expression", async () => {
     const due = await new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, computers: () => computers.due(SHA),
       readyCopies: () => copies.due(new Date()), bases: () => { throw new Error("unavailable"); }, sharedBase: () => sql`false`,
-      leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm }).due(new Date());
+      leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm, providerStop: cloudV2ProviderStopDueTerm,
+      checkpointRetry: () => cloudV2CheckpointRetryDueTerm(false), maintenanceWake: cloudV2MaintenanceWakeDueTerm }).due(new Date());
     expect(due).toEqual(only("bases"));
   });
 

@@ -47,7 +47,8 @@ import { createDevGithubChooser } from "./dev-github-chooser.js";
 import { executeDevFixturePr } from "./dev-github-pr.js";
 import { assertCloudGithubPrContext } from "./github-pr-service.js";
 import { HISTORY_OPS, readCloudV2History, type HistoryStore } from "./history.js";
-import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2HealDueTerm, cloudV2LeasesDueTerm, cloudV2LifecycleDue, type CloudV2TimingRecord } from "./lifecycle.js";
+import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, cloudV2CheckpointRetryDueTerm, cloudV2HealDueTerm, cloudV2LeasesDueTerm, cloudV2LifecycleDue,
+  cloudV2MaintenanceWakeDueTerm, cloudV2ProviderStopDueTerm, type CloudV2TimingRecord } from "./lifecycle.js";
 import { CloudV2SweepProbe } from "./sweep-probe.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
 import { runtimeStorageClient } from "./runtime-source.js";
@@ -934,7 +935,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(builder ? { builds: builder } : {}),
     ...(readyCopyForks ? { readyCopies: readyCopyForks } : {}),
     ...(readyCopyBuilder ? { readyCopyBuilds: readyCopyBuilder } : {}),
+    ...(config.workerEventScheduling ? { probeClaims: true } : {}),
     sweepProbe: new CloudV2SweepProbe(pool, { lifecycle: cloudV2LifecycleDue, leases: cloudV2LeasesDueTerm, heal: cloudV2HealDueTerm,
+      providerStop: cloudV2ProviderStopDueTerm, checkpointRetry: () => cloudV2CheckpointRetryDueTerm(v2.retention === true),
+      maintenanceWake: cloudV2MaintenanceWakeDueTerm,
       ...(builder ? { computers: () => builder.due(), bases: () => builder.basesDue(), sharedBase: now => builder.sharedBaseDue(now) } : {}),
       ...(readyCopyBuilder ? { readyCopies: () => readyCopyBuilder.due() } : {}) }, CLOUD_V2_LIFECYCLE_NEXT_DUE_MS),
     store,
