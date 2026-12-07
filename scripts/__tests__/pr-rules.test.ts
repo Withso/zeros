@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTOMATION_BOTS,
   checkPullRequest,
+  MAX_DESCRIPTION_LENGTH,
   MAX_TITLE_LENGTH,
   PR_SCOPES,
   PR_SECTIONS,
@@ -64,6 +65,21 @@ describe("pr rules: description sections", () => {
     expect(checkPullRequest(pr({ body: text }))).toEqual([]);
   });
 
+  it("rejects headings other than the RULES.md §9 sections", () => {
+    for (const heading of ["### Root cause", "## Summary", "# Overview"])
+      expect(checkPullRequest(pr({ body: body(`\n${heading}\n\nText.\n`) })).join("\n"))
+        .toContain("use only the RULES.md §9 section headings");
+  });
+
+  it("limits the visible description to MAX_DESCRIPTION_LENGTH characters", () => {
+    const fill = (length: number) => body() + "x".repeat(length - body().length);
+    expect(fill(MAX_DESCRIPTION_LENGTH).trim()).toHaveLength(MAX_DESCRIPTION_LENGTH);
+    expect(checkPullRequest(pr({ body: fill(MAX_DESCRIPTION_LENGTH) }))).toEqual([]);
+    expect(checkPullRequest(pr({ body: fill(MAX_DESCRIPTION_LENGTH + 1) })).join("\n"))
+      .toContain(`keep it to ${MAX_DESCRIPTION_LENGTH} characters or fewer (it is ${MAX_DESCRIPTION_LENGTH + 1})`);
+    expect(checkPullRequest(pr({ body: `<!--${"x".repeat(MAX_DESCRIPTION_LENGTH)}-->\n${body()}` }))).toEqual([]);
+  });
+
   it("does not count headings inside code fences, HTML comments, quotes or lists", () => {
     const hidden = PR_SECTIONS.map(section => `## ${section}`).join("\n");
     for (const text of [
@@ -77,6 +93,7 @@ describe("pr rules: description sections", () => {
 
   it("lets repository automation keep its own title and description format", () => {
     expect(checkPullRequest(pr({ automationAuthor: true, title: "Update dependency x to v2", body: "" }))).toEqual([]);
+    expect(checkPullRequest(pr({ automationAuthor: true, body: `### Release notes\n${"x".repeat(MAX_DESCRIPTION_LENGTH)}` }))).toEqual([]);
   });
 });
 

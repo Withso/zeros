@@ -317,7 +317,8 @@ commit message, and runs again when the title or description is edited.
   problem in a short paragraph and links issues (`Closes #123`). What changes
   lists what a person will notice and marks internal-only changes. Tests
   lists the commands actually run with their results, and what was not run
-  and why. Keep it readable in about a minute.
+  and why. Keep it readable in about a minute: at most 3,000 characters, with
+  no headings other than these sections.
 - Screenshots only when a visible change cannot be shown in words: a Before
   and After table, a short recording only for motion or interaction, light
   and dark only when colors change. None for refactors, backend, CI or docs.

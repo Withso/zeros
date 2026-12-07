@@ -24,7 +24,9 @@ export const PR_SECTIONS = [
   "Why", "What changes", "Tests", "Rollout",
   "Local workspace impact", "Cloud workspace impact",
 ];
+export const OPTIONAL_PR_SECTIONS = ["Screenshots", "Notes for reviewers"];
 export const MAX_TITLE_LENGTH = 72;
+export const MAX_DESCRIPTION_LENGTH = 3000;
 // Repository automation keeps its generated title and description format.
 // Agent apps open PRs on a person's behalf and follow every rule.
 export const AUTOMATION_BOTS = [
@@ -44,11 +46,12 @@ const EMAIL = /\b[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g;
 const PUBLIC_EMAIL_DOMAIN =
   /^(?:example\.(?:com|org|net)|(?:[a-z0-9-]+\.)*(?:example|test|invalid|localhost)|(?:users\.)?noreply\.github\.com)$/i;
 
+const visibleText = body => body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+
 function headings(body) {
-  const visible = body.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const found = new Set();
+  const found = [];
   let fence = null;
-  for (const line of visible.split(/\r?\n/)) {
+  for (const line of visibleText(body).split(/\r?\n/)) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
     if (fence) {
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
@@ -58,16 +61,28 @@ function headings(body) {
       fence = marker;
       continue;
     }
-    const heading = /^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line)?.[1];
-    if (heading)
-      found.add(heading.replace(/[*_`]/g, "").trim().replace(/\s+/g, " ").replace(/:$/, "").toLowerCase());
+    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/.exec(line);
+    if (heading) found.push({
+      level: heading[1].length,
+      text: heading[2].replace(/[*_`]/g, "").trim().replace(/\s+/g, " ").replace(/:$/, "").toLowerCase(),
+    });
   }
   return found;
 }
 
-function missingPrSections(body) {
+function descriptionProblems(body) {
   const found = headings(body);
-  return PR_SECTIONS.filter(section => !found.has(section.toLowerCase()));
+  const names = new Set(found.map(heading => heading.text));
+  const problems = [];
+  const missing = PR_SECTIONS.filter(section => !names.has(section.toLowerCase()));
+  if (missing.length) problems.push(`description: add the missing sections: ${missing.join(", ")}`);
+  const allowed = new Set([...PR_SECTIONS, ...OPTIONAL_PR_SECTIONS].map(section => section.toLowerCase()));
+  if (found.some(heading => !allowed.has(heading.text)))
+    problems.push("description: use only the RULES.md §9 section headings; turn other headings into bullets");
+  const length = visibleText(body).trim().length;
+  if (length > MAX_DESCRIPTION_LENGTH)
+    problems.push(`description: keep it to ${MAX_DESCRIPTION_LENGTH} characters or fewer (it is ${length})`);
+  return problems;
 }
 
 function titleProblems(title) {
@@ -106,8 +121,7 @@ function textProblems(where, text) {
 /** Every RULES.md §9 problem in a pull request; safe-text rules apply to automation too. */
 export function checkPullRequest({ title = "", body = "", automationAuthor = false, commits = [] }) {
   const problems = automationAuthor ? [] : titleProblems(title);
-  const missing = automationAuthor ? [] : missingPrSections(body);
-  if (missing.length) problems.push(`description: add the missing sections: ${missing.join(", ")}`);
+  if (!automationAuthor) problems.push(...descriptionProblems(body));
   problems.push(...textProblems("title", title), ...textProblems("description", body));
   for (const commit of commits)
     problems.push(...textProblems(`commit ${String(commit.sha ?? "").slice(0, 9)}`, String(commit.message ?? "")));
