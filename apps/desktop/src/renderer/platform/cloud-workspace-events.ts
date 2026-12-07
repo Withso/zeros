@@ -4,6 +4,7 @@ import { getOrganizationStoreGeneration } from "../features/team/team-store";
 import { CONTROL_PLANE_URL, ControlPlaneError } from "../features/team/control-plane";
 import { controlPlaneFetch } from "../features/update/control-plane-fetch";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
+import { cloudRequestCensus } from "./cloud-request-census";
 
 // This passive stream never wakes or keeps a VM alive; without a replay cursor, ready and changed both invalidate reads.
 export type CloudWorkspaceEvent =
@@ -39,6 +40,7 @@ export async function* readCloudWorkspaceEvents(target: CloudWorkspaceTarget, si
   const session = await getSession();
   if (epoch !== getOrganizationStoreGeneration()) throw new Error("Your account changed while loading cloud workspaces");
   if (!session) throw new ControlPlaneError(401, "signed_out", "Sign in to use cloud workspaces");
+  cloudRequestCensus.route("workspace_events");
   const response = await controlPlaneFetch(`${CONTROL_PLANE_URL}/v1/cloud-v2/workspaces/${encodeURIComponent(uuid.parse(target.workspaceId))}/events`, {
     method: "GET", redirect: "error", cache: "no-store", signal,
     headers: { authorization: `Bearer ${session.access_token}`, accept: "text/event-stream", "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1" },

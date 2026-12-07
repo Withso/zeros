@@ -22,13 +22,16 @@ export type CloudPrReadFallback = `${CloudPrReadPart}.${CloudPrLookupReason}`;
 export type CloudPrDeclineReason = "no_session" | "not_app_connection" | "no_pin" | "other_pin" | "no_credential" | "other_account"
   | "unauthorized" | "forbidden" | "inexact" | "changed" | "invalid_request" | "hosted_dev";
 
-/** One of main's other control-plane requests (device channel, commands, connected Macs, grants, tokens, the account
- * security stream). Closed names. */
+/** One of the other control-plane requests main or the renderer sends (device channel, commands, connected Macs, grants,
+ * tokens, the account security stream; the renderer's catalog, account, organization settings, relay connect, workspace
+ * events and Cloud Computer reads). Closed names. */
 export type CloudControlRoute =
   | "device_register" | "device_unregister" | "device_heartbeat" | "device_events" | "device_connections"
   | "command_get" | "command_received" | "command_claim" | "command_result" | "command_ack"
   | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "terminal_grant" | "read_grant"
-  | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events";
+  | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events"
+  | "github_oauth_refresh" | "account_me" | "org_settings" | "catalog_list" | "relay_connect" | "workspace_events"
+  | "computer_repositories" | "computer_repositories_warm";
 
 export const CLOUD_REQUEST_WINDOW_MS = 60_000;
 export interface CloudRequestWindow {
@@ -49,7 +52,7 @@ export interface CloudRequestWindow {
   /** Cloud terminal opens by transport: `direct` (this Mac's socket to the VM) or `relay.<reason>`; present only in a
    * window that has one. */
   terminals?: Record<string, number>;
-  /** Main's other control-plane requests, by route; present only in a window that has one. */
+  /** Other control-plane requests, by route; present only in a window that has one. */
   routes?: Partial<Record<CloudControlRoute, number>>;
 }
 const OPERATION = /^[a-z][A-Za-z]{0,31}\.[a-z][A-Za-z]{0,31}$/;
