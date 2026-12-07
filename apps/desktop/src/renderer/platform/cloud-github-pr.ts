@@ -1,4 +1,5 @@
 import { cloudRequestCensus } from "./cloud-request-census";
+import { noteCloudGithubPrWrite } from "./cloud-github-pr-writes";
 import {
   CLOUD_GITHUB_PR_OPERATIONS,
   CLOUD_GITHUB_PR_WRITES,
@@ -338,6 +339,7 @@ export function requestCloudGithubPr(
     return Promise.reject(new Error("GitHub is busy. Try again shortly."));
   // Counted when sent, not when joined: the census line names which operations reach the control plane from this Mac.
   cloudRequestCensus.github(op);
+  if (write) noteCloudGithubPrWrite();
   const pending = transport()
     .then(async ({ cloudAccountRequest }) => {
       if (!current()) throw changed();
@@ -466,6 +468,7 @@ export function requestCloudGithubPr(
       throw error;
     })
     .finally(() => {
+      if (write) noteCloudGithubPrWrite();
       if (flights.get(flightKey) === pending) flights.delete(flightKey);
     });
   if (!write && mode !== "fresh") flights.set(flightKey, pending);

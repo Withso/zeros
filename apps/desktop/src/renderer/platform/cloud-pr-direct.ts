@@ -9,7 +9,8 @@
 
 import { isElectron, nativeInvoke } from "./runtime";
 import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
-import { cloudGithubPrDocumentRevision, cloudGithubPrPin } from "./cloud-github-pr-capability";
+import { cloudGithubPrWriteVersion } from "./cloud-github-pr-writes";
+import { cloudGithubPrDocumentRevision, cloudGithubPrHead, cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import type { PR, PrChecksResult, PrCommitSummary, PrTimelineItem } from "./git";
 import type { PrInlineReview } from "@zeros/protocol/github-review";
@@ -60,7 +61,58 @@ export function cloudPrDocumentRevision(workspaceId: string): number {
 
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
 export function resetCloudPrDirect(): void {
-  declined.clear(); batches.clear(); discoveries.clear();
+  declined.clear(); batches.clear(); discoveries.clear(); settledReads.clear(); observedHeads.clear();
+}
+
+// One refresh per push. A push reaches this Mac as several signals seconds apart (the worker's ref notice, the
+// catalog's pull_request hint, the document re-read after a sync); each moves the read lifetime, and every PR surface
+// re-reads. Surfaces reacting to one signal already share its read in flight. A read whose lifetime only such a signal
+// moved reuses the settled one, for a short while, while the catalog's head for its repository is the head a PR read
+// saw, under the same account, connection, pin and writes, and only for a part read no earlier than that PR read.
+// A read under an unchanged lifetime (an explicit refresh, a poll) and anything else reads again.
+const REUSE_MS = 10_000;
+const settledReads = new Map<string, { seq: number; at: number; lifetime: string; value: unknown }>();
+const observedHeads = new Map<string, { seq: number; head: string }>();
+let readSeq = 0;
+
+/** As `request`, a workspace that is not routable as a cloud PR scope reuses nothing. */
+function reuseGroup(workspaceId: string, prNumber: number): { group: string; head: string | null } | null {
+  try {
+    const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber });
+    if (!scope) return null;
+    const key = scope.repository?.key ?? cloudWorkspaceKey(scope.target);
+    const pin = cloudGithubPrPin(key), markers = cloudPrChangeMarkers(workspaceId, prNumber);
+    if (!pin || !markers) return null;
+    return { group: JSON.stringify([markers.connection, markers.generation ?? null, cloudGithubPrWriteVersion(), workspaceId,
+      pin.repositoryId, pin.branch, prNumber]), head: cloudGithubPrHead(key) };
+  } catch { return null; }
+}
+
+function reused<T>(workspaceId: string, prNumber: number, part: string, read: () => Promise<T> | null): Promise<T> | null {
+  const reuse = reuseGroup(workspaceId, prNumber);
+  if (!reuse) return read();
+  const key = JSON.stringify([reuse.group, part]);
+  const lifetime = lifetimeOf(workspaceId, prNumber)?.key;
+  if (!lifetime) return read();
+  const held = settledReads.get(key), seen = observedHeads.get(reuse.group);
+  if (held && seen && reuse.head && seen.head === reuse.head && held.seq >= seen.seq && held.lifetime !== lifetime &&
+      Date.now() - held.at <= REUSE_MS)
+    return Promise.resolve(held.value as T);
+  const seq = ++readSeq, at = Date.now();
+  const pending = read();
+  return pending && pending.then(value => {
+    if (reuseGroup(workspaceId, prNumber)?.group !== reuse.group) return value;
+    settledReads.delete(key);
+    settledReads.set(key, { seq, at, lifetime, value });
+    while (settledReads.size > 128) settledReads.delete(settledReads.keys().next().value!);
+    const head = part === "pr" && value && typeof value === "object" ? (value as { headSha?: unknown }).headSha : undefined;
+    if (typeof head === "string" && (observedHeads.get(reuse.group)?.seq ?? 0) < seq) {
+      observedHeads.delete(reuse.group);
+      observedHeads.set(reuse.group, { seq, head });
+      while (observedHeads.size > 64) observedHeads.delete(observedHeads.keys().next().value!);
+    }
+    return value;
+  });
 }
 
 /** The workspace repository a read is for, without a PR: the route needs none to name the repository. */
@@ -148,6 +200,11 @@ export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, 
  * under the account, connection generation and catalog pin lifetime it started in, checked as the fallback starts. */
 export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number,
   server: () => Promise<T> | null): Promise<T> | null {
+  return reused(workspaceId, prNumber, part, () => readCloudPrOnce(workspaceId, part, prNumber, server));
+}
+
+function readCloudPrOnce<T>(workspaceId: string, part: Part, prNumber: number,
+  server: () => Promise<T> | null): Promise<T> | null {
   const lifetime = lifetimeOf(workspaceId, prNumber)?.key ?? null;
   let reason: "declined_recently" | "not_readable" = "not_readable";
   const direct = readCloudPrDirect(workspaceId, part, prNumber, why => { reason = why; }) as Promise<T> | null;
@@ -169,6 +226,10 @@ export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number
  * model); through `server` when this Mac cannot read it or main declines. Null only where `server` is null, so the
  * caller's own route applies. Bound to the lifetime it started in, as a PR read is. */
 export function readCloudPrReviewDiff<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
+  return reused(workspaceId, prNumber, "diff", () => readCloudPrReviewDiffOnce(workspaceId, prNumber, server));
+}
+
+function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
   const unreadable = () => {
     const read = server();
     if (read) cloudRequestCensus.prRead("diff", "not_readable");
