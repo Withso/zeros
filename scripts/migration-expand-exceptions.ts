@@ -2,6 +2,31 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0299_cloud_fence_before_rewrites.sql": {
+    "fence-before-rewrites": [
+      `CREATE OR REPLACE TRIGGER execution_workspace_fence AFTER UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW WHEN ((OLD.state, OLD.archived_at, OLD.access_epoch, OLD.stop_generation, OLD.worker_boot_id, OLD.worker_token_hash,
+    OLD.execution_mode) IS DISTINCT FROM (NEW.state, NEW.archived_at, NEW.access_epoch, NEW.stop_generation, NEW.worker_boot_id,
+    NEW.worker_token_hash, NEW.execution_mode)
+    OR NEW.state NOT IN ('creating','starting','running') OR NEW.archived_at IS NOT NULL)
+  EXECUTE FUNCTION fence_cloud_execution_authority();`,
+      `CREATE OR REPLACE TRIGGER local_command_workspace_fence AFTER UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW WHEN (NEW.state NOT IN ('creating','starting','running') OR NEW.archived_at IS NOT NULL
+    OR NEW.access_epoch IS DISTINCT FROM OLD.access_epoch OR NEW.stop_generation IS DISTINCT FROM OLD.stop_generation
+    OR NEW.worker_boot_id IS DISTINCT FROM OLD.worker_boot_id)
+  EXECUTE FUNCTION erase_local_commands();`,
+      `CREATE OR REPLACE TRIGGER cloud_v2_prompts_authority AFTER UPDATE ON cloud_v2_workspaces
+  FOR EACH ROW WHEN (NEW.access_epoch IS DISTINCT FROM OLD.access_epoch OR NEW.state IS DISTINCT FROM OLD.state)
+  EXECUTE FUNCTION fence_cloud_v2_prompts();`,
+      `CREATE OR REPLACE TRIGGER execution_user_fence AFTER UPDATE ON users
+  FOR EACH ROW WHEN (OLD.auth_revision IS DISTINCT FROM NEW.auth_revision OR OLD.auth_status IS DISTINCT FROM NEW.auth_status
+    OR OLD.deleted_at IS DISTINCT FROM NEW.deleted_at)
+  EXECUTE FUNCTION fence_cloud_execution_authority();`,
+      `CREATE OR REPLACE TRIGGER authority_event_revoked AFTER UPDATE ON cloud_v2_execution_contexts
+  FOR EACH ROW WHEN (OLD.state = 'active' AND NEW.state = 'revoked' AND NEW.reason IN ('access_revoked','actor_changed','cancelled'))
+  EXECUTE FUNCTION record_cloud_authority_event();`,
+    ],
+  },
   "0297_cloud_v2_account_stream_wakes.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_account_organizations() FROM PUBLIC;"],
   },
