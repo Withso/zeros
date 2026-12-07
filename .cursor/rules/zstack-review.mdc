@@ -69,6 +69,9 @@ reproduce each candidate against the base.
   second uses 40% of it. The worker role's pool has two connections.
 - Background loops are state-aware: archived and stopped resources are not
   polled at running cadence.
+- Cloud paths meet `agents/zstack/playbooks/cloud-cost.md`: no transaction per
+  request, notice, event or poll for authority, liveness or delivery; workspace
+  reads go between Mac and VM; a new recurring transaction names its budget.
 - A pipeline that publishes an artifact on every change ships its retention in
   the same change, keeping what a live deployment may still fetch.
 
