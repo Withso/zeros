@@ -1,7 +1,8 @@
 import { HttpError } from "../../authz.js";
 import type { AccountStreamTopicRequest } from "../account-stream-contract.js";
 import type { AccountStreamTopic } from "../account-stream.js";
-import { LocalDeviceBindingSchema } from "./contract.js";
+import { DEVICE_SOCKET_LIVENESS_FEATURE, LocalDeviceBindingSchema } from "./contract.js";
+import { DEVICE_HELD_HEARTBEAT_MS } from "./devices.js";
 import { DeviceTopicGate, deviceRetryMs, sleep, transientDeviceFailure } from "./device-gate.js";
 import { endDeviceStream, openDeviceStream, runDeviceStream, stoppedReason, type DeviceStreamStop } from "./device-stream.js";
 import type { CloudLocalDeviceRoutes } from "./routes.js";
@@ -27,8 +28,14 @@ const STOPS: ReadonlySet<unknown> = new Set<DeviceStreamStop>(["token_end", "rev
 /** The socket's stop, carried as its sink signal's abort reason; anything else is the client's close. */
 const stopOf = (reason: unknown) => STOPS.has(reason) ? reason as DeviceStreamStop : undefined;
 
-export function createDeviceTopic(deps: CloudLocalDeviceRoutes, options: { gate?: DeviceTopicGate; now?: () => number; random?: () => number } = {}):
-  AccountStreamTopic<DeviceRequest> {
+/**
+ * `heartbeat` (CLOUD_V2_DEVICE_TOPIC_HEARTBEAT): the socket's ping proves the Mac live, so the topic offers
+ * device-socket-liveness-v1 and its Mac stops the heartbeat POST, which under the lease only read presence. The
+ * stream's safety read, its one path to the inputs no hint covers (a connection's 12-hour window, Hold and entitlement
+ * clocks), runs every DEVICE_HELD_HEARTBEAT_MS instead of 10 minutes: such a change reaches the Mac within 30 minutes.
+ */
+export function createDeviceTopic(deps: CloudLocalDeviceRoutes, options: { gate?: DeviceTopicGate; now?: () => number; random?: () => number;
+  heartbeat?: boolean } = {}): AccountStreamTopic<DeviceRequest> {
   // One per replica: every socket's device stream shares its slots.
   const gate = options.gate ?? new DeviceTopicGate(), now = options.now ?? Date.now, random = options.random ?? Math.random;
   return {
@@ -82,6 +89,7 @@ export function createDeviceTopic(deps: CloudLocalDeviceRoutes, options: { gate?
       void runDeviceStream(deps, stream, { user: sink.user, identity, options: choices, tokenEnd: Number.POSITIVE_INFINITY, signal: controller.signal,
         tokenEndNow: () => (sink.user().authentication.tokenExpiresAt ?? Number.POSITIVE_INFINITY) * 1000,
         aborted: () => controller.signal.aborted, abortedAs: () => ending,
+        ...(options.heartbeat ? { safetyMs: DEVICE_HELD_HEARTBEAT_MS } : {}),
         gate: (work, how) => gate.run(work, how?.closing ? undefined : controller.signal, how?.priority === true, how?.urgent),
         retry: (error, attempt, isReady) => {
           if (!transientDeviceFailure(error)) return undefined;
@@ -107,7 +115,8 @@ export function createDeviceTopic(deps: CloudLocalDeviceRoutes, options: { gate?
       const first = await ready;
       clearTimeout(firstRead);
       if (!first) { controller.abort(); return { ended: outcome?.startsWith("revoked:") ? "revoked" : gaveUp ? "signals_unhealthy" : "unavailable" }; }
-      return { ready: first, stop: reason => { ending = reason; controller.abort(); } };
+      return { ready: first, ...(options.heartbeat ? { features: [DEVICE_SOCKET_LIVENESS_FEATURE] } : {}),
+        stop: reason => { ending = reason; controller.abort(); } };
     },
   };
 }

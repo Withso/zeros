@@ -69,10 +69,10 @@ describe("account stream client in main", () => {
   describe("topics-v1: event streams as topics on the socket, with their own routes as the fallback", () => {
     const URL = "wss://api.example.test/v2/cloud/account-stream";
     const DEVICE = { deviceId: W1, registrationId: W2, instanceId: W3 };
-    type Seen = { subscribed: Array<Record<string, unknown>>; messages: Array<[string, unknown, number | undefined]>; interrupted: number; why: string[]; fallback: string[] };
+    type Seen = { subscribed: Array<Record<string, unknown>>; features: Array<readonly string[] | undefined>; messages: Array<[string, unknown, number | undefined]>; interrupted: number; why: string[]; fallback: string[] };
     const register = (h: ReturnType<typeof harness>, name: "security" | "device", request: () => Record<string, unknown>, options?: { routeFirst?: boolean }) => {
-      const seen: Seen = { subscribed: [], messages: [], interrupted: 0, why: [], fallback: [] };
-      const handle = h.client.topic(name, { request: request as never, subscribed: ready => seen.subscribed.push(ready),
+      const seen: Seen = { subscribed: [], features: [], messages: [], interrupted: 0, why: [], fallback: [] };
+      const handle = h.client.topic(name, { request: request as never, subscribed: (ready, features) => { seen.subscribed.push(ready); seen.features.push(features); },
         message: (event, data, offset) => seen.messages.push([event, data, offset]), interrupted: reason => { seen.interrupted++; seen.why.push(reason); },
         fallback: reason => seen.fallback.push(reason) }, options);
       return { seen, handle };
@@ -88,7 +88,10 @@ describe("account stream client in main", () => {
       const device = register(h, "device", () => ({ topic: "device", device: DEVICE }));
       await h.connect({}, {}, ["topics-v1"]);
       expect(topicFrames(h.socket())).toEqual([{ type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 4 }, { topic: "device", device: DEVICE }] }]);
-      answer(h.socket(), "security", "t1"); answer(h.socket(), "device", "t1");
+      answer(h.socket(), "security", "t1");
+      h.socket().frame({ type: "topic.subscribed", id: "t1", topic: "device", ready: { cursor: 1 }, features: ["device-socket-liveness-v1"] });
+      expect(device.seen.features).toEqual([["device-socket-liveness-v1"]]);
+      expect(security.seen.features).toEqual([[]]);
       h.socket().frame({ type: "topic.message", topic: "security", event: "security", data: { kind: "x" }, offset: 5 });
       h.socket().frame({ type: "topic.message", topic: "device", event: "heartbeat", data: {} });
       expect([security.seen.subscribed, security.seen.messages, device.seen.messages]).toEqual([[{ cursor: 1 }],

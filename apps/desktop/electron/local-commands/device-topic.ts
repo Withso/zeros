@@ -1,4 +1,4 @@
-import { LocalCommandEventSchemas, type LocalCommandDevice } from "@zeros/protocol/local-commands";
+import { DEVICE_SOCKET_LIVENESS_FEATURE, LocalCommandEventSchemas, type LocalCommandDevice } from "@zeros/protocol/local-commands";
 import type { AccountStreamTopicFallback, AccountStreamTopicHandler } from "../cloud-account-stream/topics";
 import type { DeviceEvent } from "./control";
 
@@ -48,7 +48,11 @@ export function deviceTopicEvents(deps: {
       const handle = deps.topic("device", {
         request: () => ({ topic: "device", device: { deviceId: device.deviceId, registrationId: device.registrationId, instanceId: device.instanceId },
           options: { syncWanted: true, syncHints: true, heldHeartbeat: true, notifyTurnKey: true } }),
-        subscribed: ready => { unanswered = 0; topic.push(parse("ready", ready) ?? { end: true }); },
+        subscribed: (ready, features) => {
+          unanswered = 0;
+          const parsed = parse("ready", ready);
+          topic.push(parsed ? { ...parsed, ...(features?.includes(DEVICE_SOCKET_LIVENESS_FEATURE) ? { socketLiveness: true } : {}) } : { end: true });
+        },
         message: (event, data) => { const parsed = parse(event, data); if (parsed) topic.push(parsed); },
         // Before ready nothing was delivered: the topic subscribes again or falls back by itself, and a revocation is
         // reported as this interrupt and then its fallback.

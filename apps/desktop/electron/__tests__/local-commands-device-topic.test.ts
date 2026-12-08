@@ -53,6 +53,21 @@ describe("device events over the account stream's device topic", () => {
     expect(h.routes).toEqual([]);
   });
 
+  it("marks the ready socket-live only where the topic offers device-socket-liveness-v1", async () => {
+    const h = harness(), offered = h.connect();
+    await settle();
+    h.last().handler.subscribed(ready, ["device-socket-liveness-v1", "a-later-feature"]);
+    await settle();
+    expect(offered.seen).toEqual([{ event: "ready", data: ready, socketLiveness: true }]);
+    offered.abort(); await offered.run;
+    const plain = h.connect();
+    await settle();
+    h.last().handler.subscribed(ready, []);
+    await settle();
+    expect(plain.seen).toEqual([{ event: "ready", data: ready }]);
+    plain.abort(); await plain.run;
+  });
+
   it("drops an event the route would not send, and anything before ready", async () => {
     const h = harness(), c = h.connect();
     await settle();

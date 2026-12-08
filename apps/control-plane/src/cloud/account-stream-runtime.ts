@@ -30,8 +30,9 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
     /** AUTH_EVENTS_TOPIC (accountStreamSecurityTopic): the `security` topic, served only while topics-v1 is offered. */
     security?: AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> | undefined },
   verdicts?: SignInVerdicts, sessions?: SessionVerdicts,
-  /** CLOUD_V2_DEVICE_TOPIC, with topics-v1: the device events route's dependencies, served as the device topic. */
-  device?: CloudLocalDeviceRoutes): AccountStream {
+  /** CLOUD_V2_DEVICE_TOPIC, with topics-v1: the device events route's dependencies, served as the device topic;
+   * `heartbeat`: CLOUD_V2_DEVICE_TOPIC_HEARTBEAT. */
+  device?: CloudLocalDeviceRoutes, deviceOptions: { heartbeat?: boolean } = {}): AccountStream {
   // The upgrade and an in-band renewal share one verification: the same authenticator, method and path. reauth-v1's
   // also serves this process's kept session verdicts (AUTH_SESSION_VERDICTS), which the upgrade never does.
   const verify = (authenticate: ReturnType<typeof createRequestAuthenticator>) => async (authorization: string | undefined) => {
@@ -57,7 +58,7 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
     ...(options.wakes === "shadow" || options.wakes === "on" ? { wakes: options.wakes } : {}),
     // topics-v1: a topic not served here ends `unavailable` and the desktop reads its own route.
     ...(options.topics ? { topics: { ...(options.security ? { security: options.security } : {}),
-      ...(device ? { device: createDeviceTopic(device) } : {}) } } : {}),
+      ...(device ? { device: createDeviceTopic(device, deviceOptions.heartbeat ? { heartbeat: true } : {}) } : {}) } } : {}),
     ...(options.drain ? { drain: options.drain } : {}),
     log: line => console.log(line),
   });

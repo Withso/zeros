@@ -293,6 +293,22 @@ suite("cloud database budget per call", () => {
           ws.close(); socketStream.close();
           await new Promise(resolve => server.close(resolve));
         }
+        // With CLOUD_V2_DEVICE_TOPIC_HEARTBEAT, an idle held topic stream's whole cost is this read every 30 minutes
+        // (device-topic.test.ts pins the cadence; its Mac sends no heartbeat POST): ~0.03 tx a minute. A hint read is
+        // the same read, so a hint stands in for the 30-minute clock here.
+        const safety = "device.topic-safety-read(heartbeat)";
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const beating = await scope.run(safety, () => createDeviceTopic({ devices: f.devices, signals: f.signals, push: true, presenceLease: lease,
+          tokenHandoff: true }, { heartbeat: true }).open({ topic: "device", device: { deviceId: device.deviceId, registrationId: device.registrationId,
+          instanceId: device.instanceId } }, { user: () => f.owner, message: () => undefined, end: () => undefined }));
+        if (!("stop" in beating)) throw new Error(`device topic ended: ${beating.ended}`);
+        try {
+          await new Promise(resolve => setTimeout(resolve, 300));
+          counts.set(safety, 0); statements.set(safety, 0);
+          await pool.query("SELECT pg_notify('zeros_local_commands',json_build_object('userId',$1::uuid,'deviceId',$2::uuid)::text)", [f.owner.id, device.deviceId]);
+          await new Promise(resolve => setTimeout(resolve, 1_000));
+          measured[safety] = { transactions: counts.get(safety)!, statements: statements.get(safety)! };
+        } finally { beating.stop(); }
       } finally { lease.close(); }
       // A relay app client's 30 s renewal, by time and then held by a lease (CLOUD_V2_RELAY_CLIENT_LEASE).
       const relayLease = new ProcessLease(pool, PROCESS_LEASE_HOLDERS), relay = new RuntimeHandoffStore(pool), held = new RuntimeHandoffStore(pool, { lease: relayLease });

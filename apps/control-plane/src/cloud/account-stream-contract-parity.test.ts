@@ -128,6 +128,7 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       { type: "reauthenticated", id: "r", closesAt: 1_765_000_300_000 },
       { type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS, features: [ACCOUNT_STREAM_TOPICS_FEATURE] },
       { type: "topic.subscribed", id: "t", topic: "security", ready: { cursor: 7, features: ["catalog-events-v1"] } },
+      { type: "topic.subscribed", id: "t", topic: "device", ready: {}, features: ["device-socket-liveness-v1"] },
       { type: "topic.message", topic: "security", event: "security", data: { kind: "session.revoked" }, offset: 8 },
       { type: "topic.message", topic: "device", event: "heartbeat", data: {} },
       ...ACCOUNT_STREAM_TOPIC_ENDS.map(code => ({ type: "topic.ended" as const, topic: "device" as const, code })),

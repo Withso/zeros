@@ -1553,6 +1553,18 @@ describe("account stream", () => {
       expect(log.at(-1)).toContain("topic_subscribes=2 topic_unavailable=2");
     });
 
+    it("names a topic's own features on its `topic.subscribed`, and sends none where it offers none", async () => {
+      const offering: AccountStreamTopic = { open: async () => ({ ready: {}, features: ["device-socket-liveness-v1"], stop: () => {} }) };
+      const plain: AccountStreamTopic = { open: async () => ({ ready: { cursor: 1 }, stop: () => {} }) };
+      await start(undefined, { topics: { device: offering, security: plain } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: DEVICE }, { topic: "security" }] });
+      await vi.waitFor(() => expect(topicFrames(client)).toEqual([
+        { type: "topic.subscribed", id: "t1", topic: "device", ready: {}, features: ["device-socket-liveness-v1"] },
+        { type: "topic.subscribed", id: "t1", topic: "security", ready: { cursor: 1 } }]));
+    });
+
     it("refuses a frame naming one topic twice", async () => {
       await start(undefined, { topics: {} });
       const client = await open("mac-a");
