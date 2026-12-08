@@ -169,7 +169,7 @@ describe("account stream client in main", () => {
       await h.connect({}, {}, ["topics-v1"]);
       h.socket().frame({ type: "topic.ended", id: "t0", topic: "security", code: "unavailable" });
       answer(h.socket(), "security", "t0");
-      expect([security.seen.fallback, security.seen.subscribed]).toEqual([[], []]);
+      expect([security.seen.fallback, security.seen.subscribed, security.seen.interrupted]).toEqual([[], [], 0]);
       answer(h.socket(), "security", "t1"); answer(h.socket(), "device", "t1");
       h.socket().frame({ type: "topic.ended", topic: "device", code: "revoked" });
       expect([device.seen.interrupted, device.seen.fallback]).toEqual([1, ["revoked"]]);
