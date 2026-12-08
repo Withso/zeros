@@ -82,10 +82,10 @@ describe("account stream client in main", () => {
 
     it("subscribes every topic in one frame after a ready that offers topics-v1, and delivers what follows", async () => {
       const h = harness();
+      h.client.start(URL);
       let cursor = 4;
       const security = register(h, "security", () => ({ topic: "security", afterOffset: cursor }));
       const device = register(h, "device", () => ({ topic: "device", device: DEVICE }));
-      h.client.start(URL);
       await h.connect({}, {}, ["topics-v1"]);
       expect(topicFrames(h.socket())).toEqual([{ type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 4 }, { topic: "device", device: DEVICE }] }]);
       answer(h.socket(), "security", "t1"); answer(h.socket(), "device", "t1");
@@ -104,33 +104,34 @@ describe("account stream client in main", () => {
 
     it("falls back at once on a server without topics-v1, or one that does not serve the topic", async () => {
       const h = harness();
+      h.client.start(URL);
       const security = register(h, "security", () => ({ topic: "security" }));
       const device = register(h, "device", () => ({ topic: "device", device: DEVICE }));
-      h.client.start(URL);
       await h.connect({}, {}, ["reauth-v1"]);
       expect([security.seen.fallback, device.seen.fallback, topicFrames(h.socket())]).toEqual([["not_offered"], ["not_offered"], []]);
       const later = register(h, "security", () => ({ topic: "security" }));
       expect(later.seen.fallback).toEqual(["not_offered"]);
       const g = harness();
-      const served = register(g, "security", () => ({ topic: "security" }));
       g.client.start(URL);
+      const served = register(g, "security", () => ({ topic: "security" }));
       await g.connect({}, {}, ["topics-v1"]);
       g.socket().frame({ type: "topic.ended", id: "t1", topic: "security", code: "unavailable" });
       expect(served.seen.fallback).toEqual(["not_served"]);
       expect(g.logs).toContain("[account-stream-client] topic=security fallback=not_served");
     });
 
-    it("falls back when the socket is not ready, or the subscribe not answered, within 10 s", async () => {
+    it("falls back when no stream is offered, the socket is not ready, or the subscribe not answered, within 10 s", async () => {
       const h = harness();
-      const security = register(h, "security", () => ({ topic: "security" }));
+      expect(register(h, "device", () => ({ topic: "device", device: DEVICE })).seen.fallback).toEqual(["stopped"]);
       h.client.start(URL);
+      const security = register(h, "security", () => ({ topic: "security" }));
       await h.advance(9_999);
       expect(security.seen.fallback).toEqual([]);
       await h.advance(1);
       expect(security.seen.fallback).toEqual(["socket"]);
       const g = harness();
-      const device = register(g, "device", () => ({ topic: "device", device: DEVICE }));
       g.client.start(URL);
+      const device = register(g, "device", () => ({ topic: "device", device: DEVICE }));
       await g.connect({}, {}, ["topics-v1"]);
       await g.advance(10_000);
       expect(device.seen.fallback).toEqual(["subscribe"]);
@@ -141,8 +142,8 @@ describe("account stream client in main", () => {
 
     it("subscribes again after a topic ends, with backoff, and falls back on the third end in 10 minutes", async () => {
       const h = harness();
-      const security = register(h, "security", () => ({ topic: "security" }));
       h.client.start(URL);
+      const security = register(h, "security", () => ({ topic: "security" }));
       await h.connect({}, {}, ["topics-v1"]);
       answer(h.socket(), "security", "t1");
       h.socket().frame({ type: "topic.ended", topic: "security", code: "unavailable" });
@@ -163,9 +164,9 @@ describe("account stream client in main", () => {
 
     it("ignores stale answers, hands a revoked topic to its consumer, and falls back when the offer ends", async () => {
       const h = harness();
+      h.client.start(URL);
       const security = register(h, "security", () => ({ topic: "security" }));
       const device = register(h, "device", () => ({ topic: "device", device: DEVICE }));
-      h.client.start(URL);
       await h.connect({}, {}, ["topics-v1"]);
       h.socket().frame({ type: "topic.ended", id: "t0", topic: "security", code: "unavailable" });
       answer(h.socket(), "security", "t0");
@@ -181,8 +182,8 @@ describe("account stream client in main", () => {
 
     it("unsubscribes on close, and a second registration replaces the first", async () => {
       const h = harness();
-      const first = register(h, "security", () => ({ topic: "security" }));
       h.client.start(URL);
+      const first = register(h, "security", () => ({ topic: "security" }));
       await h.connect({}, {}, ["topics-v1"]);
       answer(h.socket(), "security", "t1");
       const second = register(h, "security", () => ({ topic: "security", afterOffset: 9 }));

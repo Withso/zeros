@@ -137,7 +137,7 @@ export class AccountStreamClient {
     this.censusTimer = this.set(this.tick, CENSUS_MS, true);
     this.topics = new AccountStreamTopics({
       set: (run, ms) => this.set(run, ms), clear: timer => this.clear(timer), now: () => this.now(),
-      random: () => this.deps.random?.() ?? Math.random(), log: line => this.deps.log(line),
+      random: () => this.deps.random?.() ?? Math.random(), log: line => this.deps.log(line), started: () => this.url !== null,
       send: frame => {
         const socket = this.socket;
         if (!socket || !this.open || !this.ready || socket.readyState !== OPEN) return false;

@@ -9,7 +9,8 @@ const RESUBSCRIBE_FIRST_MS = 2_000;
 const RESUBSCRIBE_MAX_MS = 30_000;
 
 /** Why a topic went back to its own route. Each is final for that registration: a later sign-in or app start registers
- * again. `not_offered`: the socket's server has no topics-v1. `not_served`: it answered the subscribe `unavailable`. */
+ * again. `not_offered`: the socket's server has no topics-v1. `not_served`: it answered the subscribe `unavailable`.
+ * `stopped`: no account stream is offered now (not yet, signed out, or withdrawn). */
 export type AccountStreamTopicFallback = "not_offered" | "not_served" | "socket" | "subscribe" | "ended_repeatedly" | "stopped" | "revoked";
 
 export interface AccountStreamTopicHandler {
@@ -31,6 +32,8 @@ type Host = {
   clear(timer: Timer | null): void;
   now(): number;
   random(): number;
+  /** An account stream was offered and not withdrawn: a socket is open or being dialled. */
+  started(): boolean;
   /** Sends on the current socket; false when no socket is ready to take it. */
   send(frame: Record<string, unknown>): boolean;
   log(line: string): void;
@@ -58,7 +61,9 @@ export class AccountStreamTopics {
     if (previous) this.fallback(previous, "stopped");
     const entry: Entry = { name, handler, phase: "waiting", timer: null, retry: null, ends: [], attempt: 0 };
     this.entries.set(name, entry);
-    if (this.offered === false) this.fallback(entry, "not_offered");
+    // No account stream offered (yet): its route now, rather than a wait for a socket nobody is dialling.
+    if (!this.host.started()) this.fallback(entry, "stopped");
+    else if (this.offered === false) this.fallback(entry, "not_offered");
     else if (this.offered) this.subscribe([entry]);
     else this.wait(entry);
     return { close: () => {
