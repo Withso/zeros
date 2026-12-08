@@ -97,6 +97,13 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: "1" })).toThrow();
   });
 
+  it("keeps auth event resumes off unless AUTH_EVENTS_RESUME is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).authEventsResume).toBe(false);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: " On " }).authEventsResume).toBe(true);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: "off" }).authEventsResume).toBe(false);
+    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: "1" })).toThrow();
+  });
+
   it("keeps scoped security event wakes off unless SECURITY_EVENT_SCOPED_WAKES is on, and refuses other values", () => {
     expect(loadConfig(baseEnv()).securityEventScopedWakes).toBe(false);
     expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: " On " }).securityEventScopedWakes).toBe(true);

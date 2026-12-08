@@ -319,20 +319,21 @@ describe("account-stream-v1 offer on the account events stream", () => {
 });
 
 describe("catalog continuity at bearer renewal", () => {
-  async function fixture(firstTokenSeconds = 32) {
+  async function fixture(firstTokenSeconds = 32, features: string[] = ["catalog-events-v1"]) {
     vi.useFakeTimers();
     const snapshot = { account: { id: "account", status: "active", revision: 1 }, session: { id: "s", status: "active" },
       organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4 };
     const emit = vi.fn(), clearSession = vi.fn(() => true), after: number[] = [];
-    let snapshotGate: Promise<void> | undefined;
+    let snapshotGate: Promise<void> | undefined, snapshots = 0, eventsStatus = 200;
     let body!: ReadableStreamDefaultController<Uint8Array>;
     const monitor = new WorkOSDesktopSecurityMonitor({
       baseUrl: "https://api.example.test", emit, clearSession,
       getSession: async () => ({ provider: "workos", accountId: snapshot.account.id, sessionId: snapshot.session.id,
         accessToken: "." + Buffer.from(JSON.stringify({ exp: Math.floor(Date.now()/1000) + (after.length ? 300 : firstTokenSeconds) })).toString("base64url") + "." }),
       fetch: async (url, init) => {
-        if (String(url).endsWith("/snapshot")) { await snapshotGate; return Response.json(snapshot); }
+        if (String(url).endsWith("/snapshot")) { snapshots++; await snapshotGate; return Response.json(snapshot); }
         after.push(Number(new URL(String(url)).searchParams.get("after")));
+        if (eventsStatus !== 200) return Response.json({ error: { code: "session_revoked" } }, { status: eventsStatus });
         return new Response(new ReadableStream({ start(controller) {
           body = controller;
           init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")), { once: true });
@@ -341,14 +342,15 @@ describe("catalog continuity at bearer renewal", () => {
     });
     const frame = (event: string, data: object) => body.enqueue(new TextEncoder().encode(
       'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
-    const ready = () => frame("ready", { features: ["catalog-events-v1"], cursor: after.at(-1) });
+    const ready = () => frame("ready", { features, cursor: after.at(-1) });
     const event = (kind: string, sequence: number) => frame(kind, { sequence, kind, accountRevision: null, dataRevision: null,
       authorizationRevision: null, organizationId: "org", createdAt: "2026-01-01", payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } });
     await monitor.revalidate("launch", true);
     ready();
     await vi.advanceTimersByTimeAsync(0);
     const modes = () => emit.mock.calls.filter(([name]) => name === "cloud-catalog-stream").map(([,v]) => v.catalogEvents);
-    return { snapshot, emit, clearSession, after, ready, event, frame, modes, monitor, pauseSnapshot: (gate: Promise<void>) => { snapshotGate = gate; }, drop: () => body.close() };
+    return { snapshot, emit, clearSession, after, ready, event, frame, modes, monitor, pauseSnapshot: (gate: Promise<void>) => { snapshotGate = gate; },
+      drop: () => body.close(), snapshots: () => snapshots, refuseEvents: (status: number) => { eventsStatus = status; } };
   }
   afterEach(() => vi.useRealTimers());
   it.each(["unchanged", "advanced", "revoked"])("resumes the consumed cursor during renewal (%s)", async scenario => {
@@ -465,6 +467,67 @@ describe("catalog continuity at bearer renewal", () => {
       expect(f.modes()).toEqual([true]);
       expect(f.emit.mock.calls.some(([name]) => name === "cloud-catalog-changed")).toBe(false);
     } finally { await f.monitor.stop(); }
+  });
+  describe("security-resume-v1 (AUTH_EVENTS_RESUME)", () => {
+    const RESUME = ["catalog-events-v1", "security-resume-v1"];
+    it("reopens a planned renewal at the consumed cursor without a snapshot, keeping the catalog live", async () => {
+      const f = await fixture(32, RESUME);
+      try {
+        f.event("organization.data_changed", 5);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(f.after).toEqual([4, 5]);
+        expect(f.snapshots()).toBe(1);
+        f.ready();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.modes()).toEqual([true]);
+        f.event("session.revoked", 6);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.clearSession).toHaveBeenCalledOnce();
+      } finally { await f.monitor.stop(); }
+    });
+    it("takes the snapshot at a renewal when the stream did not offer it", async () => {
+      const f = await fixture(32);
+      try {
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(f.after).toEqual([4, 4]);
+        expect(f.snapshots()).toBe(2);
+      } finally { await f.monitor.stop(); }
+    });
+    it.each(["unplanned drop", "session changed"])("still takes the snapshot after a %s", async reason => {
+      const f = await fixture(32, RESUME);
+      try {
+        if (reason === "unplanned drop") f.drop();
+        if (reason === "session changed") f.snapshot.session.id = "other";
+        await vi.advanceTimersByTimeAsync(3000);
+        // A resume binds only the session its stream was opened for; another one goes back through the snapshot.
+        expect(f.snapshots()).toBe(2);
+        expect(f.after).toEqual([4, 4]);
+      } finally { await f.monitor.stop(); }
+    });
+    it("signs out when the resumed stream is refused", async () => {
+      const f = await fixture(32, RESUME);
+      try {
+        f.refuseEvents(401);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(f.snapshots()).toBe(1);
+        expect(f.clearSession).toHaveBeenCalledOnce();
+      } finally { await f.monitor.stop(); }
+    });
+    it("keeps ten quiet minutes of renewals to the launch snapshot", async () => {
+      const f = await fixture(300, RESUME);
+      try {
+        let streams = 1;
+        for (let second = 1; second <= 600; second++) {
+          await vi.advanceTimersByTimeAsync(1000);
+          if (f.after.length !== streams) { streams = f.after.length; f.ready(); }
+          if (second % 60 === 0) f.frame("heartbeat", {});
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.after.length).toBeGreaterThanOrEqual(3);
+        expect(f.snapshots()).toBe(1);
+        expect(f.modes()).toEqual([true]);
+      } finally { await f.monitor.stop(); }
+    });
   });
   it.each(["network", "late", "scope", "identity", "cursor reset"])("requires repair after %s", async reason => {
     const f = await fixture();

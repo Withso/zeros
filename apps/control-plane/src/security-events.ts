@@ -522,16 +522,21 @@ export function waitForSecurityEventWake(
   });
 }
 
+export const SECURITY_RESUME_FEATURE = "security-resume-v1";
+
 export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
-  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean;
+  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean; resume?: boolean;
     /** Tests only: the heartbeat (a minute) and, while delivery is proven, the safety read (10 minutes). */
     streamTiming?: { heartbeatMs: number; safetyMs: number } } = {},
 ): Hono {
   const heartbeatMs = offers.streamTiming?.heartbeatMs ?? HEARTBEAT_MS, safetyMs = offers.streamTiming?.safetyMs ?? SAFETY_READ_MS;
   const app = new Hono();
-  const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : [])],
+  // security-resume-v1: this route checks the session and replays from the cursor on every open, so a planned renewal
+  // needs no snapshot first (AUTH_EVENTS_RESUME).
+  const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : []),
+    ...(offers.resume ? [SECURITY_RESUME_FEATURE] : [])],
     ...(offers.accountStreamUrl ? { accountStreamUrl: offers.accountStreamUrl } : {}) };
   app.get("/v1/auth/snapshot", async (c) =>
     c.json(await getSecuritySnapshot(pool, c.get("user"))),

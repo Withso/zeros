@@ -295,6 +295,13 @@ function securityFrameData(data: string): Record<string, unknown> | null {
 }
 
 /** Older servers omit the catalog hint feature from their ready frame. */
+/** security-resume-v1 (AUTH_EVENTS_RESUME): a planned renewal may reopen at its cursor without a snapshot. The stream
+ * itself checks the session and replays every event after the cursor, so the snapshot would only repeat that. */
+export function readyOffersResume(data: string): boolean {
+  const features = securityFrameData(data)?.features;
+  return Array.isArray(features) && features.includes("security-resume-v1");
+}
+
 export function readyAnnouncesCatalogEvents(data: string): boolean {
   const features = securityFrameData(data)?.features;
   return Array.isArray(features) && features.includes("catalog-events-v1");
@@ -455,6 +462,9 @@ export class WorkOSDesktopSecurityMonitor {
   private reconnectAttempt = 0;
   private renewalTimer: NodeJS.Timeout | undefined;
   private renewalDeadline = 0;
+  /** The open stream's ready offered security-resume-v1, and the binding it was opened for. */
+  private resumeOffered = false;
+  private streamBinding: { accountId: string; sessionId: string } | null = null;
 
   private endRenewal(): void {
     clearTimeout(this.renewalTimer);
@@ -532,6 +542,7 @@ export class WorkOSDesktopSecurityMonitor {
   revalidate(
     _reason: string,
     force = false,
+    resume = false,
   ): Promise<"active" | "signed_out" | "transient" | "idle"> {
     if (this.stopped) return Promise.resolve("idle");
     if (
@@ -547,7 +558,7 @@ export class WorkOSDesktopSecurityMonitor {
       if (force) this.rerunRequested = true;
       return this.revalidation;
     }
-    const task = this.revalidateNow().finally(() => {
+    const task = (resume ? this.resumeNow() : this.revalidateNow()).finally(() => {
       if (this.revalidation === task) this.revalidation = null;
       if (this.rerunRequested && !this.stopped) {
         this.rerunRequested = false;
@@ -556,6 +567,20 @@ export class WorkOSDesktopSecurityMonitor {
     });
     this.revalidation = task;
     return task;
+  }
+
+  /** A planned renewal on a stream that offered security-resume-v1: reopen at the consumed cursor with the current
+   * token. Anything else (another session, the handoff window passed) goes through the snapshot. */
+  private async resumeNow(): Promise<"active" | "signed_out" | "transient" | "idle"> {
+    const generation = this.streamGeneration, binding = this.streamBinding;
+    let session: DesktopSecuritySession | null;
+    try { session = await this.options.getSession(); } catch { return "transient"; }
+    if (this.stopped) return "idle";
+    if (!binding || !this.renewalTimer || this.now() >= this.renewalDeadline || generation !== this.streamGeneration
+      || session?.provider !== "workos" || session.accountId !== binding.accountId || session.sessionId !== binding.sessionId)
+      return this.revalidateNow();
+    if (this.connectStreams) this.connectStream(session, binding, this.cursor);
+    return "active";
   }
 
   private async revalidateNow(): Promise<
@@ -663,6 +688,8 @@ export class WorkOSDesktopSecurityMonitor {
     const generation = this.streamGeneration;
     const controller = new AbortController();
     this.streamAbort = controller;
+    this.resumeOffered = false;
+    this.streamBinding = binding;
     const expiresAt = accessTokenExpiration(session.accessToken);
     const lifetime = Math.max(
       MIN_STREAM_LIFETIME_MS,
@@ -718,7 +745,7 @@ export class WorkOSDesktopSecurityMonitor {
         }
         this.streamAbort = null;
         if (!planned) this.catalogDisconnected();
-        this.scheduleReconnect();
+        this.scheduleReconnect(planned && this.resumeOffered);
       });
   }
 
@@ -767,6 +794,7 @@ export class WorkOSDesktopSecurityMonitor {
           if (this.renewalTimer && (securityFrameData(frame.data)?.cursor !== after || this.now() >= this.renewalDeadline))
             this.catalogDisconnected();
           this.endRenewal();
+          this.resumeOffered = readyOffersResume(frame.data);
           this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
           // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
           // token rollover); only a ready frame without the offer, or the end of the session, stops it.
@@ -806,13 +834,13 @@ export class WorkOSDesktopSecurityMonitor {
     publishCloudCatalogSignal({ kind: "stream", live: on });
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(resume = false): void {
     if (this.stopped || this.reconnectTimer) return;
     const delay = Math.min(60_000, 1_000 * 2 ** this.reconnectAttempt);
     this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 6);
     this.reconnectTimer = timeout(delay, () => {
       this.reconnectTimer = null;
-      void this.revalidate("reconnect", true).then((outcome) => {
+      void this.revalidate("reconnect", true, resume).then((outcome) => {
         if (outcome === "transient") {
           this.catalogDisconnected();
           this.scheduleReconnect();
