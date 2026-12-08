@@ -397,6 +397,65 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
       expect(await reachable(mac)).toBe(true);
     });
 
+    describe("token end handoff (CLOUD_V2_DEVICE_TOKEN_HANDOFF)", () => {
+      /** A stream whose token ends in about 3 s (the leases here outlive it); `ended` resolves once the route has finished. */
+      const shortLived = async (mac: Mac, app?: ReturnType<LocalCommandsFixture["routes"]>) => {
+        f.owner.authentication.tokenExpiresAt = Math.floor(Date.now()/1000)+4;
+        try {
+          const stream = await localDeviceStream(f, mac, app); streams.push(stream);
+          await stream.event("ready");
+          return { stream, ended: stream.event("never").catch(() => undefined) };
+        } finally { f.owner.authentication.tokenExpiresAt = Math.floor(Date.now()/1000)+3600; }
+      };
+      it("leaves a held stream's row for the Mac's reopen at token end, with no close write", async () => {
+        const lease = processLease({ ttlMs: 30_000 });
+        f = await localCommandsFixture(pool, { push: true, presenceLease: lease, tokenHandoff: true });
+        const mac = await register(), close = vi.spyOn(f.devices, "closeStream");
+        const { ended } = await shortLived(mac);
+        const first = (await row(mac)).liveness_stream_id!;
+        await ended;
+        expect(close).not.toHaveBeenCalled();
+        expect(await row(mac)).toMatchObject({ liveness_stream_id: first, presence_stream_id: first, presence_process_id: lease.current });
+        expect(await reachable(mac)).toBe(true);
+        // The reopen takes the row over under its own stream, held by the same lease.
+        const second = await localDeviceStream(f, mac); streams.push(second);
+        await second.event("ready");
+        const next = await row(mac);
+        expect(next.liveness_stream_id).not.toBe(first);
+        expect(next).toMatchObject({ presence_stream_id: next.liveness_stream_id, presence_process_id: lease.current });
+        // The released hold of the first stream is not cleared from under its successor.
+        await lease.tick();
+        expect(await row(mac)).toMatchObject({ presence_stream_id: next.liveness_stream_id, presence_process_id: lease.current });
+        expect(await reachable(mac)).toBe(true);
+      }, 15_000);
+      it("stops counting a Mac that never reopens at the lease's next reconciliation", async () => {
+        const lease = processLease({ ttlMs: 30_000, reconcileEvery: 1 });
+        f = await localCommandsFixture(pool, { push: true, presenceLease: lease, tokenHandoff: true });
+        const mac = await register();
+        await (await shortLived(mac)).ended;
+        expect(await reachable(mac)).toBe(true);
+        await lease.tick();
+        expect(await row(mac)).toMatchObject({ presence_process_id: null, presence_stream_id: null });
+        expect(await reachable(mac)).toBe(false);
+      }, 15_000);
+      it.each([
+        ["without the flag", false, true, "token"],
+        ["for a stream no lease holds", true, false, "token"],
+        ["when the Mac closes it", true, true, "client"],
+      ] as const)("still closes the stream %s", async (_name, handoff, leased, end) => {
+        const lease = processLease({ ttlMs: 30_000 });
+        f = await localCommandsFixture(pool, { push: true, ...(leased ? { presenceLease: lease } : {}), tokenHandoff: handoff });
+        const mac = await register(), close = vi.spyOn(f.devices, "closeStream");
+        if (end === "token") await (await shortLived(mac)).ended;
+        else {
+          const stream = await localDeviceStream(f, mac); await stream.event("ready"); await stream.close();
+        }
+        await expect.poll(() => close.mock.calls.length).toBe(1);
+        await expect.poll(async () => (await row(mac)).liveness_stream_id).toBeNull();
+        expect(await reachable(mac)).toBe(false);
+      }, 15_000);
+    });
+
     it("keeps the stream open through a lost lease: its hold moves to the new one", async () => {
       const lease = processLease();
       f = await localCommandsFixture(pool, { push: true, presenceLease: lease });

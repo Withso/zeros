@@ -94,6 +94,14 @@ it("keeps device presence leases off until a deployment enables them, and refuse
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_LEASE: "off" }).cloudV2?.devicePresenceLease).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_LEASE: "1" })).toThrow("CLOUD_V2_DEVICE_PRESENCE_LEASE");
 });
+it("keeps the device token-end handoff off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.deviceTokenHandoff).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: " On " }).cloudV2?.deviceTokenHandoff).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "off" }).cloudV2?.deviceTokenHandoff).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "1" })).toThrow("CLOUD_V2_DEVICE_TOKEN_HANDOFF");
+});
 it("keeps relay client leases off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

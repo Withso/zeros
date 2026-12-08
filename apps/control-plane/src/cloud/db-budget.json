@@ -58,6 +58,14 @@
     "relay.client-renewal(lease)": {
       "transactions": 0,
       "statements": 0
+    },
+    "device.token-rollover": {
+      "transactions": 2,
+      "statements": 4
+    },
+    "device.token-rollover(handoff)": {
+      "transactions": 1,
+      "statements": 3
     }
   },
   "authEvents": {
