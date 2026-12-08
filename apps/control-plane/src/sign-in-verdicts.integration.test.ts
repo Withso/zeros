@@ -11,7 +11,7 @@ import { AUTH_CLAIM_NAMESPACE } from "./auth-token-contract.js";
 import { ExecutionAuthorizationCache } from "./cloud/execution/authorization-cache.js";
 import type { Config } from "./config.js";
 import { withSystemTx } from "./db.js";
-import { SIGN_IN_VERDICT_INPUTS, startSignInVerdicts, type SignInVerdictRuntime } from "./sign-in-verdicts.js";
+import { SIGN_IN_VERDICT_INPUTS, SIGN_IN_VERDICT_TRIGGER_CHECK, SIGN_IN_VERDICT_TRIGGERS, startSignInVerdicts, type SignInVerdictRuntime } from "./sign-in-verdicts.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -44,7 +44,7 @@ database("in-memory sign-in verdicts", () => {
       .setJti(randomUUID()).setIssuedAt(now).setExpirationTime(now + lifetime).sign(privateKey);
   };
   const started = async () => {
-    runtime = startSignInVerdicts("on", listenerPool, { log: () => {} }, { pool, intervalMs: 300 });
+    runtime = startSignInVerdicts("on", listenerPool, { log: () => {}, error: () => {} }, { pool, intervalMs: 300 });
     await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
     return runtime!;
   };
@@ -82,7 +82,7 @@ database("in-memory sign-in verdicts", () => {
     const sessions: pg.PoolClient[] = [];
     own.on("acquire", client => sessions.push(client));
     try {
-      runtime = startSignInVerdicts("on", own, { log: () => {} }, { pool, intervalMs: 300 });
+      runtime = startSignInVerdicts("on", own, { log: () => {}, error: () => {} }, { pool, intervalMs: 300 });
       await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
       const check = signIn(runtime.verdicts), who = person(), bearer = await token(who);
       await check(bearer);
@@ -93,6 +93,27 @@ database("in-memory sign-in verdicts", () => {
         WHERE provider='workos' AND provider_session_id=$1`, [who.sid]));
       expect(await refusedWithin(() => check(bearer), 1_500)).toMatchObject({ status: 401, code: "session_revoked" });
     } finally { await runtime?.stop(); runtime = undefined; await own.end(); }
+  });
+
+  it("counts all seven 0293 triggers, one table each of the check's inputs", async () => {
+    expect((await pool.query(SIGN_IN_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(7);
+    expect(new Set(SIGN_IN_VERDICT_TRIGGERS.map(([table]) => table))).toEqual(new Set(SIGN_IN_VERDICT_INPUTS));
+  });
+
+  it.each(SIGN_IN_VERDICT_TRIGGERS.map(([table, name]) => [table, name]))("keeps nothing while %s's %s is disabled", async (table, name) => {
+    const errors: string[] = [];
+    await pool.query(`ALTER TABLE ${table} DISABLE TRIGGER ${name}`);
+    try {
+      expect((await pool.query(SIGN_IN_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(6);
+      runtime = startSignInVerdicts("on", listenerPool, { log: () => {}, error: line => errors.push(line) }, { pool, intervalMs: 300 });
+      await vi.waitFor(() => expect(errors.join()).toContain("6 of 7"), { timeout: 5_000 });
+      expect(runtime.healthy()).toBe(false);
+      const check = signIn(runtime.verdicts), bearer = await token(person());
+      await check(bearer);
+      expect(await transactions(() => check(bearer))).toBeGreaterThan(0);
+      expect(runtime.verdicts.size).toBe(0);
+    } finally { await pool.query(`ALTER TABLE ${table} ENABLE TRIGGER ${name}`); }
+    await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
   });
 
   it("checks the database once per token, then refuses as soon as the session is revoked", async () => {

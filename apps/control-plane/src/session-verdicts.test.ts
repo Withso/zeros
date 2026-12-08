@@ -9,7 +9,8 @@ vi.mock("./postgres-notifications.js", () => ({
     return { healthy: () => subscription.healthy, start: async () => {}, stop: async () => {} };
   },
 }));
-const { createSessionVerdicts, SESSION_VERDICT_TRIGGERS, sessionVerdictKey, startSessionVerdicts } = await import("./session-verdicts.js");
+const { createSessionVerdicts, sessionVerdictKey, startSessionVerdicts } = await import("./session-verdicts.js");
+const { SIGN_IN_VERDICT_TRIGGERS } = await import("./sign-in-verdicts.js");
 
 const identity = (overrides: Partial<AuthenticatedIdentityInput> = {}, session: Partial<NonNullable<AuthenticatedIdentityInput["session"]>> = {}) => ({
   provider: "workos", providerSubject: "user_1", email: "a@example.test", displayName: "A", avatarUrl: null, ...overrides,
@@ -123,14 +124,14 @@ describe("the session verdict runtime", () => {
   const started = async () => {
     const runtime = startSessionVerdicts("on", pool, { pool: {} as pg.Pool }, logger)!;
     const options = subscription.options!;
-    options.deliveryProof.check.result(SESSION_VERDICT_TRIGGERS.length);
+    options.deliveryProof.check.result(SIGN_IN_VERDICT_TRIGGERS.length);
     const keep = async (who = identity(), user = verdict(who)) => runtime.verdicts.resolve(who, async () => user, TOKEN_LIFE);
     return { runtime, options, keep, size: () => runtime.verdicts.cache.size };
   };
 
   it("keeps nothing until the trigger check finds all seven 0293 triggers, and drops everything when one goes missing", async () => {
     const runtime = startSessionVerdicts("on", pool, { pool: {} as pg.Pool }, logger)!, check = subscription.options!.deliveryProof.check;
-    expect(SESSION_VERDICT_TRIGGERS).toHaveLength(7);
+    expect(SIGN_IN_VERDICT_TRIGGERS).toHaveLength(7);
     expect(runtime.healthy()).toBe(false);
     check.result(7);
     expect(runtime.healthy()).toBe(true);
