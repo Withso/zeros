@@ -3,7 +3,7 @@ import { IOS_PUSH_FEATURE } from "./ios-push/contract.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type pg from "pg";
-import { postgresNotificationSubscription, type PostgresNotificationSubscription } from "./postgres-notifications.js";
+import { DELIVERY_PROOF_INTERVAL_MS, postgresNotificationSubscription, type DeliveryProof, type PostgresNotificationSubscription } from "./postgres-notifications.js";
 
 import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
@@ -17,6 +17,10 @@ import { CloudWorkerScheduler, type WorkerWakes } from "./worker-scheduler.js";
 export const SECURITY_STREAM_SCOPE_CHANNEL = "zeros_security_stream_scope";
 const EVENT_PAGE_SIZE = 100;
 const HEARTBEAT_MS = 60_000;
+/** AUTH_EVENTS_PUSH: while delivery is proven, an idle stream still rereads this often, whatever it was told. */
+const SAFETY_READ_MS = 10 * 60_000;
+/** A proof transition wakes every account stream of a replica at once: spread those rereads. */
+const PROOF_WAKE_SPREAD_MS = 5_000;
 const TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKEW_MS = 10_000;
 const MAX_CURSOR = Number.MAX_SAFE_INTEGER;
 const activePublications=new WeakMap<pg.Pool,Promise<number>>();
@@ -381,19 +385,26 @@ export class PostgresSecurityEventBroker {
   /** The revision of the last wake for everyone, and of each organization's (`o:`) and person's (`u:`) last scoped wake. */
   private everyoneAt = 0;
   private readonly scopedAt = new Map<string, number>();
+  private readonly proof: boolean;
+  private readonly spreadMs: number;
 
   /** `securityScopes` (SECURITY_EVENT_SCOPED_WAKES): a security event that names its person or organization wakes only
-   * the account streams of that person or organization (by each stream's own scope), and every authority subscriber. */
-  constructor(pool: pg.Pool, options: { securityScopes?: boolean } = {}) {
+   * the account streams of that person or organization (by each stream's own scope), and every authority subscriber.
+   * `deliveryProof` (AUTH_EVENTS_PUSH): delivering() means this session is heard, so an idle account stream may wait for
+   * a wake instead of rereading every minute; losing proof and regaining it wake every subscriber to reread. */
+  constructor(pool: pg.Pool, options: { securityScopes?: boolean; deliveryProof?: DeliveryProof } = {}) {
+    this.proof = Boolean(options.deliveryProof);
+    this.spreadMs = options.deliveryProof ? Math.min(PROOF_WAKE_SPREAD_MS, options.deliveryProof.intervalMs ?? DELIVERY_PROOF_INTERVAL_MS) : 0;
     this.listener = postgresNotificationSubscription(pool, {
       channels: ["zeros_security_event", "zeros_cloud_v2_catalog", SECURITY_STREAM_SCOPE_CHANNEL],
       reconnect: false,
+      ...(options.deliveryProof ? { deliveryProof: options.deliveryProof, onReady: () => this.wakeSubscribers(true, true) } : {}),
       onNotification: notice => notice.channel === "zeros_cloud_v2_catalog"
         ? this.scoped("o", CATALOG_SCOPE.exec(notice.payload ?? "")?.[1])
         : notice.channel === SECURITY_STREAM_SCOPE_CHANNEL ? this.scoped("u", PERSON_SCOPE.exec(notice.payload ?? "")?.[1])
         : options.securityScopes ? this.securityScoped(securityEventScope(notice.payload))
         : this.wakeSubscribers(),
-      onDisconnect: () => this.wakeSubscribers(),
+      onDisconnect: () => this.wakeSubscribers(true, this.proof),
     });
   }
 
@@ -411,8 +422,14 @@ export class PostgresSecurityEventBroker {
     return () => this.subscribers.delete(wake);
   }
 
+  /** The LISTEN session is up; a stream ends without it. With deliveryProof it may not be proven yet. */
   healthy(): boolean {
-    return this.listener.healthy();
+    return this.listener.listening();
+  }
+
+  /** Proven to hear its notices (deliveryProof): only then may an idle stream skip its minute reread. */
+  delivering(): boolean {
+    return this.proof && this.listener.healthy();
   }
 
   revision(): number {
@@ -453,10 +470,13 @@ export class PostgresSecurityEventBroker {
       || scope.organizations.some(id => within.organizations.has(id))).map(([wake]) => wake), ...this.authoritySubscribers]);
   }
 
-  private wakeSubscribers(authority = true): void {
+  /** `spread`: a proof transition. Account streams wake over a few seconds; authority subscribers at once. */
+  private wakeSubscribers(authority = true, spread = false): void {
     this.wakeRevision += 1;
     this.everyoneAt = this.wakeRevision;
-    this.wake([...this.subscribers.keys(), ...(authority ? this.authoritySubscribers : [])]);
+    if (!spread || !this.spreadMs) { this.wake([...this.subscribers.keys(), ...(authority ? this.authoritySubscribers : [])]); return; }
+    for (const wake of this.subscribers.keys()) setTimeout(() => this.wake([wake]), Math.random() * this.spreadMs).unref();
+    if (authority) this.wake([...this.authoritySubscribers]);
   }
 
   private wake(wakes: readonly Wake[]): void {
@@ -483,6 +503,7 @@ export function waitForSecurityEventWake(
   beforeReplay: number,
   maxWaitMs = HEARTBEAT_MS,
   within?: SecurityStreamScope,
+  heartbeatMs = HEARTBEAT_MS,
 ): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
@@ -495,7 +516,7 @@ export function waitForSecurityEventWake(
       resolve();
     };
     const unsubscribe = broker.subscribe(finish, "all", within);
-    const timer = setTimeout(finish, Math.max(0, Math.min(HEARTBEAT_MS, maxWaitMs)));
+    const timer = setTimeout(finish, Math.max(0, Math.min(heartbeatMs, maxWaitMs)));
     signal.addEventListener("abort", finish, { once: true });
     if (signal.aborted || broker.wokeSince(beforeReplay, within)) finish();
   });
@@ -504,8 +525,11 @@ export function waitForSecurityEventWake(
 export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
-  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean } = {},
+  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean;
+    /** Tests only: the heartbeat (a minute) and, while delivery is proven, the safety read (10 minutes). */
+    streamTiming?: { heartbeatMs: number; safetyMs: number } } = {},
 ): Hono {
+  const heartbeatMs = offers.streamTiming?.heartbeatMs ?? HEARTBEAT_MS, safetyMs = offers.streamTiming?.safetyMs ?? SAFETY_READ_MS;
   const app = new Hono();
   const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : [])],
     ...(offers.accountStreamUrl ? { accountStreamUrl: offers.accountStreamUrl } : {}) };
@@ -555,8 +579,17 @@ export function createSecurityEventRoutes(
           if (!broker.healthy()) break;
           // Catalog notices of other organizations do not wake this stream, so it waits at most until the provider
           // session ends; a shortened session, joining or leaving an organization wake it through its scope channel.
-          await waitForSecurityEventWake(broker, signal, beforeReplay, Math.min(tokenEnd-TOKEN_END_MARGIN_MS-Date.now(), sessionWait), within);
-          if (!ended()) await stream.writeSSE({ event: "heartbeat", data: "{}" });
+          // While delivery is proven (AUTH_EVENTS_PUSH) it keeps its minute heartbeat without rereading, until a wake
+          // (a notice, or proof lost or regained), the session's end or the safety read; otherwise it rereads each minute.
+          const sessionAt = Date.now() + sessionWait, safetyAt = Date.now() + safetyMs;
+          for (;;) {
+            const proven = broker.delivering();
+            await waitForSecurityEventWake(broker, signal, beforeReplay,
+              Math.min(tokenEnd-TOKEN_END_MARGIN_MS, sessionAt, proven ? safetyAt : Number.POSITIVE_INFINITY) - Date.now(), within, heartbeatMs);
+            if (ended()) break;
+            await stream.writeSSE({ event: "heartbeat", data: "{}" });
+            if (!proven || !broker.delivering() || broker.wokeSince(beforeReplay, within) || Date.now() >= Math.min(sessionAt, safetyAt)) break;
+          }
         }
       } finally { controller.abort(); }
     });

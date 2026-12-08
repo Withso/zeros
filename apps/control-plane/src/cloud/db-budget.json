@@ -49,5 +49,15 @@
       "transactions": 0,
       "statements": 0
     }
+  },
+  "authEvents": {
+    "auth.events-minute": {
+      "transactions": 2,
+      "statements": 5
+    },
+    "auth.events-minute(push)": {
+      "transactions": 0,
+      "statements": 0
+    }
   }
 }

@@ -9,6 +9,10 @@ import { localCommandsFixture } from "./local-commands/test-fixture.js";
 import { DEVICE_PRESENCE_HOLDER, PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { createCloudV2ProxyRoutes } from "./proxy.js";
+import { Hono } from "hono";
+import { ensureUser } from "../auth.js";
+import { createPool } from "../db.js";
+import { createSecurityEventRoutes, PostgresSecurityEventBroker } from "../security-events.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
@@ -20,7 +24,9 @@ import { createCloudV2ProxyRoutes } from "./proxy.js";
 type Budget = { actions: Record<string, number>; turn: number; workerSessionCache: Record<string, number>;
   creatorProxy: Record<string, number>; authorityRevisionCache: Record<string, number>;
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
-  idle: Record<string, { transactions: number; statements: number }> };
+  idle: Record<string, { transactions: number; statements: number }>;
+  /** One heartbeat of an idle /v1/auth/events stream, without AUTH_EVENTS_PUSH and with proven delivery. */
+  authEvents: Record<string, { transactions: number; statements: number }> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
 
 const scope = new AsyncLocalStorage<string>();
@@ -213,5 +219,48 @@ suite("cloud database budget per call", () => {
         expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
       }
     } finally { await f.signals.close(); }
+  }, 60_000);
+
+  it("keeps an idle auth events stream's heartbeat within its ceiling", async () => {
+    const suffix = randomUUID(), now = Math.floor(Date.now()/1000);
+    const user = await ensureUser(pool, { provider: "workos", providerSubject: `user_budget_${suffix}`, email: `budget-${suffix}@example.test`,
+      displayName: "Budget", session: { id: `session_${suffix}`, clientKind: "desktop", authTime: now, tokenExpiresAt: now+3_600 } });
+    await pool.query(`INSERT INTO auth_sessions(provider_session_id,provider_sub,user_id,client_kind,last_token_expires_at,provider_session_expires_at)
+      VALUES($1,$2,$3,'desktop',now()+interval '1 hour',now()+interval '1 day')`, [user.authentication.sessionId, user.identity.subject, user.id]);
+    const measured: Record<string, { transactions: number; statements: number }> = {};
+    // A heartbeat every 400 ms stands in for the minute; each sample is taken halfway between two heartbeats, after the
+    // reread that follows a heartbeat has finished.
+    const heartbeat = async (name: string, proof: boolean) => {
+      const listener = createPool(process.env.TEST_DATABASE_URL!, { maxConnections: 1, applicationName: "zeros-budget-listener" });
+      const proofPool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 1 });
+      const broker = new PostgresSecurityEventBroker(listener, proof ? { deliveryProof: { pool: proofPool, intervalMs: 300 } } : {});
+      const controller = new AbortController();
+      try {
+        await broker.start();
+        if (proof) await vi.waitFor(() => expect(broker.delivering()).toBe(true), { timeout: 3_000 });
+        const app = new Hono();
+        app.use("*", async (c, next) => { c.set("user", user); await next(); });
+        app.route("/", createSecurityEventRoutes(pool, broker, { streamTiming: { heartbeatMs: 400, safetyMs: 600_000 } }));
+        counts.set(name, 0); statements.set(name, 0);
+        const response = await scope.run(name, () => app.request("/v1/auth/events", { signal: controller.signal }));
+        const reader = response.body!.getReader(), decoder = new TextDecoder();
+        let text = "";
+        const beats = async (n: number) => {
+          while (text.split("event: heartbeat").length - 1 < n) { const chunk = await reader.read(); if (chunk.done) throw new Error("ended"); text += decoder.decode(chunk.value); }
+        };
+        const sample = () => ({ transactions: counts.get(name)!, statements: statements.get(name)! });
+        await beats(1); await new Promise(resolve => setTimeout(resolve, 200));
+        const first = sample();
+        await beats(2); await new Promise(resolve => setTimeout(resolve, 200));
+        const second = sample();
+        measured[name] = { transactions: second.transactions - first.transactions, statements: second.statements - first.statements };
+        await reader.cancel().catch(() => {});
+      } finally { controller.abort(); await broker.stop(); await listener.end(); await proofPool.end(); }
+    };
+    await heartbeat("auth.events-minute", false);
+    await heartbeat("auth.events-minute(push)", true);
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.authEvents).sort());
+    for (const [name, ceiling] of Object.entries(budget.authEvents)) expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
   }, 60_000);
 });
