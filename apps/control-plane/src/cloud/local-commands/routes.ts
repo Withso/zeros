@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -19,7 +20,7 @@ import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema }
 /** `push` (CLOUD_V2_DEVICE_EVENTS_PUSH): the events stream reads the database on hints, not on every heartbeat.
  * `renewPresence` (CLOUD_V2_DEVICE_PRESENCE_RENEW, with `push`): a heartbeat renews required presence with one keyed write.
  * `presenceLease` (CLOUD_V2_DEVICE_PRESENCE_LEASE): a stream is held by this process's lease, so its presence needs no
- * renewal at all; losing the lease ends the stream and the Mac reopens it. */
+ * renewal at all. A lost lease is replaced and its holds moved, so the stream stays open. */
 export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands;
   notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean; presenceLease?: ProcessLease };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
@@ -148,15 +149,24 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
     const includeNotificationTurnKey = c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1";
-    // Without a lease (none configured, or it cannot be renewed) the stream renews its presence as before.
-    const processId = deps.presenceLease ? await deps.presenceLease.acquire().catch(() => null) : null;
-    const initial = await deps.devices.openStream(user, identity, processId);
+    // The hold is registered before the stream's row is written, so this process's reconciliation never clears it.
+    // Without a lease (none configured, or none can be written) the stream renews its presence as before.
+    const lease = deps.presenceLease, candidate = randomUUID(), releaseHold = lease?.hold(candidate);
+    const processId = lease ? await lease.acquire().catch(() => null) : null;
+    let initial: Awaited<ReturnType<CloudLocalDevices["openStream"]>>;
+    try { initial = await deps.devices.openStream(user, identity, processId, candidate); }
+    catch (error) { releaseHold?.(); throw error; }
+    const held = Boolean(initial.leased && initial.streamId);
+    if (!held) releaseHold?.();
+    // A held row whose close fails is cleared by the lease's next reconciliation.
+    const close = async (streamId: string) => {
+      if (held) releaseHold!();
+      try { await deps.devices.closeStream(user, identity, streamId); }
+      catch (error) { if (held) lease!.orphan(); throw error; }
+    };
     try { await deps.signals.start(); }
     catch (error) {
-      if (initial.streamId) {
-        try { await deps.devices.closeStream(user, identity, initial.streamId); }
-        catch (closeError) { if (initial.leased) deps.presenceLease?.orphan(initial.streamId); throw closeError; }
-      }
+      if (initial.streamId) await close(initial.streamId);
       throw error;
     }
     return streamSSE(c, async stream => {
@@ -165,9 +175,6 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       localCommandDiagnostic({ event: "channel_opened", userId: user.id, ...identity });
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
-      let leaseLost = false;
-      const held = Boolean(initial.leased && initial.streamId && processId);
-      const release = held ? deps.presenceLease!.hold(processId!, initial.streamId!, () => { leaseLost = true; controller.abort(); }) : undefined;
       let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false, woken = false, beatsSinceRead = 0;
       let snapshot: Awaited<ReturnType<CloudLocalDevices["snapshot"]>> | undefined;
       const unsubscribeDevice = c.req.header(SYNC_WANTED_HEADER) === "1"
@@ -250,13 +257,12 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             woken = waiter.woken();
           } finally { waiter.dispose(); }
         }
-        if (leaseLost) closeReason = "lease_lost";
-        else if (stream.aborted || signal.aborted) closeReason = "client_closed";
+        if (stream.aborted || signal.aborted) closeReason = "client_closed";
         else if (Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS) closeReason = "token_end";
       } catch (error) {
         // The database clock may pass the token's end before this one does.
         const tokenEnded = error instanceof HttpError && error.status === 401 && Date.now() >= tokenEnd-TOKEN_END_SKEW_MS;
-        closeReason = leaseLost ? "lease_lost" : stream.aborted || signal.aborted ? "client_closed" : tokenEnded ? "token_end" : "error";
+        closeReason = stream.aborted || signal.aborted ? "client_closed" : tokenEnded ? "token_end" : "error";
         if (!tokenEnded && !stream.aborted && !signal.aborted && error instanceof HttpError && [401,404,409].includes(error.status)) {
           const code = error.status === 401 ? "session_revoked" : "device_registration_changed";
           closeReason = `revoked:${code}`;
@@ -264,10 +270,10 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
           catch { closeReason = stream.aborted || signal.aborted ? "client_closed" : "error"; }
         }
       } finally {
-        unsubscribe?.(); unsubscribeDevice?.(); release?.(); controller.abort();
+        unsubscribe?.(); unsubscribeDevice?.(); controller.abort();
         if (initial.streamId) {
-          try { await deps.devices.closeStream(user, identity, initial.streamId); }
-          catch { closeReason = "error"; if (held) deps.presenceLease!.orphan(initial.streamId); }
+          try { await close(initial.streamId); }
+          catch { closeReason = "error"; }
         }
         localCommandDiagnostic({ event: "channel_closed", userId: user.id, ...identity, reason: closeReason, secondsOpen: (performance.now()-openedAt)/1000 });
       }

@@ -152,7 +152,7 @@ export async function answerCloudV2Offline(store: HistoryStore,
 /** How long a new replica waits before returning creates early. */
 export const CLOUD_V2_ASYNC_CREATE_DELAY_MS = 10 * 60_000;
 
-export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool) {
+export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool, leasePool: pg.Pool = pool) {
   const v2 = config.cloudV2;
   if (!v2) return null;
   // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
@@ -188,7 +188,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
     securityScopes: config.securityEventScopedWakes === true, ...(v2.deviceEventsPush ? { deliveryProof: { pool } } : {}) });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
-  const presenceLease = v2.devicePresenceLease ? new ProcessLease(pool, [DEVICE_PRESENCE_HOLDER], { logger: console }) : undefined;
+  const presenceLease = v2.devicePresenceLease ? new ProcessLease(leasePool, [DEVICE_PRESENCE_HOLDER], { logger: console }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
@@ -1045,6 +1045,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
+    processLease: presenceLease,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: () => {

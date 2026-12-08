@@ -30,7 +30,7 @@ if (config.tracesUrl) {
 // the HTTP API and never start durable queue consumers (realtime.md).
 const servesApi = processRole !== "worker";
 const servesHttpApi = processRole === "api" || processRole === "combined";
-const { pool, workerPool, listenerPool, cloud: cloudPool, advisoryLockPool } = createServerPools(config, processRole);
+const { pool, workerPool, listenerPool, cloud: cloudPool, advisoryLockPool, leasePool: createLeasePool } = createServerPools(config, processRole);
 if (config.development && "generation" in config.development) {
   await assertHostedDatabaseOwnership(pool, config.development);
 }
@@ -94,12 +94,13 @@ const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 // worker pool's query slots.
 const computerLockPool = runtimeReady && config.cloudV2 && cloudV2Lifecycle
   ? advisoryLockPool() : null;
+const leasePool = runtimeReady && config.cloudV2?.devicePresenceLease ? createLeasePool() : null;
 // Before cloud v2: its account stream joins this process's one cache (startSignInVerdicts is per listener pool).
 const signInVerdicts = runtimeReady && servesApi ? startSignInVerdicts(config.signInCache, listenerPool) : undefined;
 const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,
-}, securityEventBroker, listenerPool, ...(computerLockPool ? [computerLockPool] : [])) : null;
+}, securityEventBroker, listenerPool, computerLockPool ?? undefined, leasePool ?? undefined) : null;
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands() ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
@@ -146,6 +147,8 @@ function shutdown(signal: string): void {
   cloudV2?.accountStream?.close();
   cloudV2?.promptSignals.wakeAll();
   const backgroundStopped = Promise.allSettled([
+    // What this process held stops counting now; the Macs reopen on another replica.
+    cloudV2?.processLease?.expire() ?? Promise.resolve(),
     cloudV2?.stopLiveRecovery() ?? Promise.resolve(),
     cloudV2?.api.credentials.close() ?? Promise.resolve(),
     cloudV2?.localCommandSignals.close() ?? Promise.resolve(),
@@ -165,6 +168,7 @@ function shutdown(signal: string): void {
       const pools = new Set([pool, listenerPool]);
       if (workerPool) pools.add(workerPool);
       if (computerLockPool) pools.add(computerLockPool);
+      if (leasePool) pools.add(leasePool);
       await Promise.all([...pools].map(value => value.end()));
     }).finally(() => { clearTimeout(deadline); process.exit(0); });
   });

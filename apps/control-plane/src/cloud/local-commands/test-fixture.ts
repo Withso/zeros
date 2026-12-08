@@ -42,16 +42,21 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     repository: "example/project", branch: "work", baseBranch: "main", computerBuildId: null });
   const workspaceId = workspace.id;
   await store.transition(workspaceId, ["creating"], "stopped");
-  const app = new Hono();
-  app.use("*", async (c, next) => { c.set("user", c.req.header("x-test-actor") === other.id ? other : owner); await next(); });
-  app.onError((error, c) => {
-    if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
-    throw error;
-  });
-  app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
-    localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
-      ...(options.presenceLease ? { presenceLease: options.presenceLease } : {}) }, remoteHead: async () => null,
-    bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+  /** One control-plane process's routes; another call is another process on the same database. */
+  const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease) => {
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", c.req.header("x-test-actor") === other.id ? other : owner); await next(); });
+    app.onError((error, c) => {
+      if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
+      throw error;
+    });
+    app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
+      localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
+        ...(presenceLease ? { presenceLease } : {}) }, remoteHead: async () => null,
+      bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
+    return app;
+  };
+  const app = routes();
   const call = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -68,13 +73,13 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const prompt = (chatId = "chat", userMessageId = randomUUID()) => ({ chatId, userMessageId, agentId: "codex" as const,
     prompt: [{ type: "text" as const, text: "Fixture prompt" }], startedAt: 1234 });
   const submit = (input = prompt(), headers: Record<string, string> = {}) => call(`/v1/cloud-v2/workspaces/${workspaceId}/prompts`, "POST", input, headers);
-  return { pool, store, devices, signals, requests, notifications, owner, other, organizationId, workspaceId, app, call, register, prompt, submit };
+  return { pool, store, devices, signals, requests, notifications, owner, other, organizationId, workspaceId, app, routes, call, register, prompt, submit };
 }
 export type LocalCommandsFixture = Awaited<ReturnType<typeof localCommandsFixture>>;
 
-export async function localDeviceStream(f: LocalCommandsFixture, mac: Awaited<ReturnType<LocalCommandsFixture["register"]>>) {
+export async function localDeviceStream(f: LocalCommandsFixture, mac: Awaited<ReturnType<LocalCommandsFixture["register"]>>, app = f.app) {
   const controller = new AbortController();
-  const response = await f.app.request(`/v1/cloud-v2/devices/${mac.device.deviceId}/events`, { headers: mac.headers, signal: controller.signal });
+  const response = await app.request(`/v1/cloud-v2/devices/${mac.device.deviceId}/events`, { headers: mac.headers, signal: controller.signal });
   expect(response.status).toBe(200);
   const reader = response.body!.getReader(), decoder = new TextDecoder();
   let buffered = "";

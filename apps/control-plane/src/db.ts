@@ -174,7 +174,7 @@ function observeOwnedConnection(client: Tx) {
 export function createPool(
   databaseUrl: string,
   options: { maxConnections?: number; applicationName?: string; keepAlive?: boolean;
-    workload?: "api" | "worker" | "listener" | "retirement-lock" | "advisory-lock" } = {},
+    workload?: "api" | "worker" | "listener" | "retirement-lock" | "advisory-lock" | "lease" } = {},
 ): pg.Pool {
   const interactive = options.workload === "api";
   const Pool = interactive ? DeadlinePool : pg.Pool;
@@ -184,14 +184,15 @@ export function createPool(
     // pg treats an empty string as absent and falls back to PGOPTIONS.
     // Explicit NONE retains the login's authority without ambient role choice.
     options: "-c role=none",
-    max: options.maxConnections ?? (interactive ? 6 : options.workload === "retirement-lock" ? 1 : options.workload ? 2 : 10),
+    max: options.maxConnections ?? (interactive ? 6 : options.workload === "retirement-lock" || options.workload === "lease" ? 1 : options.workload ? 2 : 10),
     // Hosted PlanetScale connections require sslmode=verify-full. Honor the
     // validated URL so local PostgreSQL development remains supported.
     //
     // API requests fail fast. Workers and operator callers retain their
     // existing deadlines; their independent capacity cannot consume API slots.
-    statement_timeout: interactive ? 5_000 : 30_000,
-    connectionTimeoutMillis: interactive ? 1_000 : 10_000,
+    // A process lease renewal must finish well inside its TTL, and fails fast so it can retry.
+    statement_timeout: interactive ? 5_000 : options.workload === "lease" ? 5_000 : 30_000,
+    connectionTimeoutMillis: interactive ? 1_000 : options.workload === "lease" ? 5_000 : 10_000,
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
     ...(options.workload === "worker" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),

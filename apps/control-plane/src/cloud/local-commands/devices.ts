@@ -108,7 +108,7 @@ export class CloudLocalDevices {
           const updated = await tx.query<{ reachable_until: Date }>(`UPDATE local_command_devices d
             SET reachable_until=clock_timestamp()+interval '65 seconds',updated_at=clock_timestamp()
             WHERE user_id=$1 AND device_id=$2 AND registration_id=$3 AND instance_id=$4 AND liveness_stream_id=$5
-              AND revoked_at IS NULL AND ${presenceSql} AND NOT ${DEVICE_LEASE_HELD}
+              AND revoked_at IS NULL AND ${presenceSql} AND ${DEVICE_LEASE_HELD} IS NOT TRUE
               AND (reachable_until IS NULL OR reachable_until<clock_timestamp()+interval '50 seconds') RETURNING reachable_until`,
           [user.id, binding.deviceId, binding.registrationId, binding.instanceId, streamId]);
           if (updated.rows[0]) row.reachable_until = updated.rows[0].reachable_until;
@@ -140,11 +140,12 @@ export class CloudLocalDevices {
   }
 
   /** `processId`: this process's lease (CLOUD_V2_DEVICE_PRESENCE_LEASE). The new stream is held by it only while the
-   * database still has it live; `leased` reports whether it was. */
-  openStream(user: AuthedUser, binding: LocalDeviceBinding, processId: string | null = null) {
+   * database still has it live; `leased` reports whether it was. `candidate`: the stream id, so the caller can register
+   * its hold before this commits. */
+  openStream(user: AuthedUser, binding: LocalDeviceBinding, processId: string | null = null, candidate: string = randomUUID()) {
     return withSystemTx(this.pool, async tx => {
       const row = await this.verify(tx, user, binding, true);
-      const streamId = streamLiveness(row) ? randomUUID() : null;
+      const streamId = streamLiveness(row) ? candidate : null;
       // Online needs no renewal: a stream ends just before its access token
       // and the Mac reopens it at once, so a stream that never closed (a
       // crashed control plane, a Mac without liveness) stops counting soon after.
@@ -198,7 +199,7 @@ export class CloudLocalDevices {
             registration_id=EXCLUDED.registration_id,instance_id=EXCLUDED.instance_id,registration_request_id=EXCLUDED.registration_request_id,
             registration_hash=EXCLUDED.registration_hash,name=EXCLUDED.name,reason_instance_id=EXCLUDED.reason_instance_id,
             liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,machine_id=EXCLUDED.machine_id,
-            revoked_at=NULL,reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp()`,
+            revoked_at=NULL,reachable_until=NULL,online_until=NULL,presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp()`,
         [user.id, deviceId, user.authentication.sessionId, registrationId, instanceId, input.requestId, hash, input.name,
           input.capabilities.some(value => value === LOCAL_COMMANDS_REASON_FEATURE) ? instanceId : null,
           input.capabilities.some(value => value === DEVICE_LIVENESS_FEATURE) ? instanceId : null, machineId]);
@@ -225,7 +226,7 @@ export class CloudLocalDevices {
       LIMIT 1 FOR UPDATE OF d SKIP LOCKED`, [userId, deviceId, machineId])).rows[0];
     if (!candidate) return null;
     const revoked = await tx.query(`UPDATE local_command_devices d SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,
-      updated_at=clock_timestamp() WHERE d.user_id=$1 AND d.device_id=$2 AND d.revoked_at IS NULL AND ${IDLE}`, [userId, candidate.device_id]);
+      presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp() WHERE d.user_id=$1 AND d.device_id=$2 AND d.revoked_at IS NULL AND ${IDLE}`, [userId, candidate.device_id]);
     return revoked.rowCount ? candidate.device_id : null;
   }
 
@@ -245,7 +246,8 @@ export class CloudLocalDevices {
   unregister(user: AuthedUser, binding: LocalDeviceBinding) {
     return withSystemTx(this.pool, async tx => {
       await this.verify(tx, user, binding, true);
-      await tx.query("UPDATE local_command_devices SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2", [user.id, binding.deviceId]);
+      await tx.query(`UPDATE local_command_devices SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,
+        presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2`, [user.id, binding.deviceId]);
     });
   }
 
@@ -255,7 +257,7 @@ export class CloudLocalDevices {
       if (!row.presence_required) return presence(row);
       await tx.query(`UPDATE local_command_devices d SET reachable_until=clock_timestamp()+interval '65 seconds',updated_at=clock_timestamp()
         WHERE user_id=$1 AND device_id=$2 AND registration_id=$3 AND instance_id=$4 AND revoked_at IS NULL
-          AND ${presenceSql} AND NOT ${DEVICE_LEASE_HELD} AND (reachable_until IS NULL OR reachable_until<clock_timestamp()+interval '50 seconds')`,
+          AND ${presenceSql} AND ${DEVICE_LEASE_HELD} IS NOT TRUE AND (reachable_until IS NULL OR reachable_until<clock_timestamp()+interval '50 seconds')`,
       [user.id, binding.deviceId, binding.registrationId, binding.instanceId]);
       return presence(await this.verify(tx, user, binding));
     });

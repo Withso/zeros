@@ -5,7 +5,7 @@ import { LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_OUTCOMES, type LocalComman
 
 const TARGET_REASONS = ["sender_invalid", "not_connected", "not_reachable", "registration_changed", "ambiguous_name"] as const;
 export type LocalTargetReason = typeof TARGET_REASONS[number];
-const CHANNEL_REASONS = ["token_end", "revoked:session_revoked", "revoked:device_registration_changed", "client_closed", "signals_unhealthy", "lease_lost", "error"] as const;
+const CHANNEL_REASONS = ["token_end", "revoked:session_revoked", "revoked:device_registration_changed", "client_closed", "signals_unhealthy", "error"] as const;
 export type LocalChannelCloseReason = typeof CHANNEL_REASONS[number];
 type Ids = { userId?: string | null; deviceId?: string | null; registrationId?: string; instanceId?: string; workspaceId?: string; requestId?: string };
 export type LocalCommandDiagnostic = Ids & (
