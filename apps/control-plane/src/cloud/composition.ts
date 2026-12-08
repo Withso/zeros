@@ -541,7 +541,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const asyncCreateFrom = Date.now() + (v2.asyncCreateDelayMs ?? (config.deploymentChannel === "development" ? 0 : CLOUD_V2_ASYNC_CREATE_DELAY_MS));
   const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true,
     securityScopes: config.securityEventScopedWakes === true });
+  // Proxy-token verdicts on this process's own LISTEN subscription (authority-revision-cache.ts); undefined when off. The
+  // same flag folds a send's two checks into one statement (routes.ts promptGate).
+  const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
+    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const routes: CloudV2RouteDeps = {
+    ...(v2.authorityRevisionCache === "on" || v2.authorityRevisionCache === "shadow" ? { promptGate: v2.authorityRevisionCache,
+      promptGateMismatch: (id: string, reason: string) => authorityRevisions?.cache.mismatch(id, reason) } : {}),
     ...(devChatWrites ? { devChatWrites } : {}),
     retention: v2.retention === true,
     actingUserDefault: v2.actingUserDefault === true,
@@ -578,9 +584,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workspaceSync,
     workspaceGithubReadTokens,
   };
-  // Proxy-token verdicts on this process's own LISTEN subscription (authority-revision-cache.ts); undefined when off.
-  const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
-    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
   const api = { credentials: apiCredentials,
     service: new CloudApiService({ store, routes, credentials: apiCredentials, appBaseUrl: new URL(config.inviteLinkBase).origin }) };

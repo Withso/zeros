@@ -85,6 +85,10 @@ const ChatEditSchema = z.object({ title: CloudV2SessionNameSchema.transform(valu
   .strict().refine(value => value.title !== undefined || value.archived !== undefined);
 
 export type CloudV2RouteDeps = {
+  /** CLOUD_V2_AUTHORITY_REVISION_CACHE: a send's active-mode and creator checks in one statement (store.promptGate); shadow
+   * runs both and reports a disagreement to `promptGateMismatch`. */
+  promptGate?: "shadow" | "on";
+  promptGateMismatch?: (workspaceId: string, reason: string) => void;
   devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
@@ -94,7 +98,7 @@ export type CloudV2RouteDeps = {
   workspaceSync?: CloudWorkspaceSync;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
-  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
+  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "promptGate" | "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
   computers: Pick<CloudV2Computers, "requireMember" | "requireAdmin" | "overview" | "enqueue" | "buildConfigured" | "buildSourceTargets" | "saveRecipe" | "discardRecipe" | "reactivate" | "log" | "logRepositories" | "ensureBase" | "baseState">
@@ -182,14 +186,36 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
    * worker reports activity, so those routes keep their measured transaction budgets. Never fails or delays
    * the call beyond one statement. */
   const personActivity = (id: string) => deps.store.personActivity?.(id).catch(() => {});
+  // promptGate: one statement per request answers active(), the team routes' isCreator and the prompt routes' creator
+  // check, each with the same predicate as the read it replaces. Shadow keeps the separate reads and reports differences.
+  const promptGate = deps.promptGate && deps.execution && deps.store.promptGate ? deps.promptGate : undefined;
+  const gates = new WeakMap<Context, ReturnType<NonNullable<CloudV2RouteDeps["store"]["promptGate"]>>>();
+  const gateOf = (c: Context, id: string) => {
+    let pending = gates.get(c);
+    if (!pending) { pending = deps.store.promptGate!(id, c.get("user").id); gates.set(c, pending); }
+    return pending;
+  };
+  const differs = (id: string, field: string) => (gate: boolean, read: boolean) => {
+    if (gate !== read) deps.promptGateMismatch?.(id, `prompt-gate:${field}`);
+    return read;
+  };
   const activeWorkspace = (c: Context, id: string) => {
     let pending = activeWorkspaces.get(c);
     if (!pending) {
-      pending = deps.execution?.active(id, undefined, c.get("user").id) ?? Promise.resolve(false);
+      const read = () => deps.execution?.active(id, undefined, c.get("user").id) ?? Promise.resolve(false);
+      pending = promptGate === "on" ? gateOf(c, id).then(gate => gate.active)
+        : promptGate === "shadow" ? Promise.all([gateOf(c, id), read()]).then(([gate, active]) => differs(id, "active")(gate.active, active))
+        : read();
       activeWorkspaces.set(c, pending);
     }
     return pending;
   };
+  const isCreator = promptGate && deps.teamSharing ? async (c: Context, id: string) => {
+    const sharing = deps.teamSharing!;
+    if (promptGate === "on") return (await gateOf(c, id)).creator;
+    const [gate, creator] = await Promise.all([gateOf(c, id), sharing.authority.isCreator(id, c.get("user").id)]);
+    return differs(id, "creator")(gate.creator, creator);
+  } : undefined;
   const connectionWorkspace = (c: Context, id: string) => {
     let pending = connections.get(c);
     if (!pending) {
@@ -201,7 +227,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
     workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits);
   if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
-    async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id)));
+    async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id), isCreator));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
@@ -218,9 +244,20 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   };
   if (deps.promptOutbox) {
     if (!deps.store.prompts) throw new Error("Cloud prompt store is required");
+    // The prompt routes skip their creator check when this answers true: the workspace is active, or (promptGate on)
+    // the same statement found the creator's access. Shadow runs that check itself and compares.
+    const admitted = promptGate ? async (c: Context, id: string) => {
+      const [gate, active] = await Promise.all([gateOf(c, id), activeWorkspace(c, id)]);
+      if (promptGate === "on") return active || gate.owned;
+      if (active) return true;
+      let owned = true;
+      try { await deps.store.promptContext(id, c.get("user").id); } catch (error) { owned = false; differs(id, "owned")(gate.owned, owned); throw error; }
+      differs(id, "owned")(gate.owned, owned);
+      return true;
+    } : activeWorkspace;
     app.route("/", createCloudV2PromptRoutes(deps.store.prompts, async (id, userId) => {
       await deps.store.promptContext(id, userId);
-    }, activeWorkspace));
+    }, admitted));
   }
   const json = bodyLimit({ maxSize: 16 * 1024, onError: c => c.json({ error: { code: "payload_too_large", message: "Request is too large" } }, 413) });
   const { create: createWorkspace, buildRepository, computerUnavailable } = createCloudWorkspaceOperations(deps);

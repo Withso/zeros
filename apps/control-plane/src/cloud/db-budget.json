@@ -24,6 +24,14 @@
     "proxy.request(first)": 2,
     "proxy.request(repeat)": 1
   },
+  "creatorTurn": {
+    "mac.send": 4,
+    "worker.prompts/begin": 1
+  },
+  "creatorTurnCached": {
+    "mac.send": 2,
+    "worker.prompts/begin": 1
+  },
   "idle": {
     "device.presence-minute(snapshot)": {
       "transactions": 1,

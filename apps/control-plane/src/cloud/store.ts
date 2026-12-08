@@ -986,6 +986,18 @@ export class CloudV2Store {
     }));
   }
 
+  /** One statement for a request's routing checks: execution's active() for this viewer, the team routes' isCreator
+   * hint, and promptContext's creator access. No row reads as none of them. */
+  async promptGate(id: string, userId: string): Promise<{ active: boolean; creator: boolean; owned: boolean }> {
+    const user = SqlFragment.uuid(userId.toLowerCase());
+    const { rows } = await withSystemStatement<{ active: boolean; creator: boolean; owned: boolean }>(this.pool,
+      sql`SELECT (w.execution_mode='active' AND (w.private_owner_user_id IS NULL OR w.private_owner_user_id=${user})) AS active,
+          w.creator_user_id=${user} AS creator,
+          (w.creator_user_id=${user} AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL}) AS owned
+        FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(id.toLowerCase())}`);
+    return { active: rows[0]?.active === true, creator: rows[0]?.creator === true, owned: rows[0]?.owned === true };
+  }
+
   async promptContext(id: string, userId: string) {
     const { rows } = await withSystemStatement<Row & { access_epoch: string; login_revision: string }>(this.pool,
       sql`SELECT ${WORKSPACE_COLUMNS_SQL}, access_epoch::text, login_revision::text FROM cloud_v2_workspaces w

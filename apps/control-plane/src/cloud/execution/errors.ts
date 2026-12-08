@@ -13,6 +13,11 @@ export const actorBusy = (reason: ActorBusyReason, workspaceId?: string) => new 
 export class ExecutionInactive extends HttpError {
   constructor() { const error = executionWorkerRequired(); super(error.status, error.code, error.message); }
 }
+/** The prompt outbox's begin, asked to refuse an active workspace (refuseActive), found one: the route answers with
+ * execution's begin instead. Same wire as ExecutionInactive should it ever escape. */
+export class ExecutionActive extends HttpError {
+  constructor() { const error = executionWorkerRequired(); super(error.status, error.code, error.message); }
+}
 /** The vault refused to renew a Codex login: only a reconnect helps. Keeps executionUnavailable's wire for every
  * caller; the proxy's replay after a provider 401 answers it as agent_login_expired. */
 export class CodexRenewalRefused extends HttpError {

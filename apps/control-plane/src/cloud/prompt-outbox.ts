@@ -18,6 +18,7 @@ import type { CloudExecutionContexts, PromptExecutionAdmission } from "./executi
 import { executionIntentAuthority } from "./execution/authority.js";
 import { memberOnHoldSql } from "../organization-seats.js";
 import { assertNoExecutionTransition } from "./execution/activation-state.js";
+import { ExecutionActive } from "./execution/errors.js";
 import { CLOUD_RECOVERY_TURN_HOLD, assertRecoveryTurnReady } from "./recovery-state.js";
 import { cacheCounter } from "./history-cache.js";
 
@@ -435,9 +436,13 @@ export class CloudV2PromptOutbox {
     });
   }
 
-  async begin(token: string, bootId: string, input: { userMessageId: string; deliveryId: string; dispatchId: string }): Promise<{ dispatch: boolean; state: CloudV2PromptState }> {
+  /** refuseActive: throw ExecutionActive, before any write, when the locked workspace is in active execution mode. */
+  async begin(token: string, bootId: string, input: { userMessageId: string; deliveryId: string; dispatchId: string },
+    options?: { refuseActive?: boolean }): Promise<{ dispatch: boolean; state: CloudV2PromptState }> {
     return withSystemTx(this.pool, async tx => {
-      const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
+      const workspace = await this.worker(tx, token, bootId, input.userMessageId);
+      if (options?.refuseActive && workspace.execution_mode === "active") throw new ExecutionActive();
+      const row = this.row(workspace);
       assertRecoveryTurnReady(workspace.recoveryHeld);
       if (terminal(row.state)) return { dispatch: false, state: row.state };
       if (workspace.chatDeleted) throw new HttpError(409, "conversation_deleted", "This conversation was deleted");

@@ -25,7 +25,9 @@ async function body<T>(c: Context, schema: z.ZodType<T>, optional = false): Prom
 const empty = z.object({}).strict();
 
 export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: Context, value: Awaited<ReturnType<CloudTeamSharing["get"]>>) => unknown,
-  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
+  executionActive?: (c: Context, workspaceId: string) => Promise<boolean>,
+  /** The Creator routing hint, when the caller already reads it (routes.ts promptGate). */
+  isCreator?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id";
   const owns = (c: Context) => c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
   const marker = (c: Context) => owns(c) ? { teamOwnership: 1 as const } : {};
@@ -114,7 +116,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   const creator = share(async (c,next) => {
     const id = uuid(c.req.param("id")!), user = c.get("user");
     if (executionActive ? await executionActive(c,id) : await sharing.workspaces.prompts.execution?.active(id,undefined,user.id)) return next();
-    if (await sharing.authority.isCreator(id,user.id)) return next();
+    if (await (isCreator ? isCreator(c,id) : sharing.authority.isCreator(id,user.id))) return next();
     const proof = await sharing.authority.admit(id,user);
     if (proof.view.role !== "creator") throw teamReadOnly();
     return next();
