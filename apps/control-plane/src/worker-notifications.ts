@@ -6,7 +6,11 @@ const channels = {
   workos: "zeros_account_maintenance_work",
   security: "zeros_security_publication_work",
 } as const;
-export type WorkerNotificationHandlers = Partial<Record<keyof typeof channels, () => void>>;
+/** Execution maintenance deadlines (0302): the payload is the deadline in epoch milliseconds. */
+export const EXECUTION_DUE_CHANNEL = "zeros_cloud_v2_execution_due";
+export type WorkerNotificationHandlers = Partial<Record<keyof typeof channels, () => void>> & {
+  executionDue?: (at: number) => void;
+};
 
 /** Hints share the process's dedicated LISTEN session. Notifications contain
  * no identity or authority: workers re-read and claim through their normal
@@ -22,11 +26,16 @@ export function startWorkerNotifications(
     const wake = workers[key as keyof typeof channels];
     return wake ? [{ channel, wake }] : [];
   });
-  if (!subscriptions.length) return async () => {};
+  const due = workers.executionDue;
+  if (!subscriptions.length && !due) return async () => {};
   const listener = postgresNotificationSubscription(pool, {
-    channels: subscriptions.map(entry => entry.channel),
+    channels: [...subscriptions.map(entry => entry.channel), ...due ? [EXECUTION_DUE_CHANNEL] : []],
     ...(wakes && deliveryProof ? { deliveryProof } : {}),
     onNotification: notice => {
+      if (notice.channel === EXECUTION_DUE_CHANNEL) {
+        if (due && /^\d{1,15}$/.test(notice.payload ?? "")) due(Number(notice.payload));
+        return;
+      }
       if (notice.payload === "") subscriptions.find(entry => entry.channel === notice.channel)?.wake();
     },
     onReady: () => { for (const entry of subscriptions) entry.wake(); wakes?.changed(); },

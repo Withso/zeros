@@ -102,7 +102,7 @@ const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   lifecycle: cloudV2Lifecycle,
 }, securityEventBroker, listenerPool, ...(leasePool ? [computerLockPool ?? undefined, leasePool] : computerLockPool ? [computerLockPool] : [])) : null;
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
-const stopLocalCommands = cloudV2?.startLocalCommands() ?? (async () => {});
+const stopLocalCommands = cloudV2?.startLocalCommands(workerWakes) ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});
 const app = createApp(config, pool, emailConfig, {
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
@@ -125,6 +125,7 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
     stopWorkerNotifications = startWorkerNotifications(listenerPool, {
       security: () => publisher.notify(),
       ...(workosSync ? { workos: () => workosSync.notify() } : {}),
+      ...(workerWakes && cloudV2 && cloudV2Lifecycle ? { executionDue: (at: number) => cloudV2.execution.maintenance.dueAt(at) } : {}),
     }, console, workerWakes, workerWakes ? { pool: cloudPool } : undefined);
   }
   console.log(`[control-plane] listening on :${info.port}`);

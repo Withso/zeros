@@ -48,6 +48,14 @@ export class CloudWorkerScheduler {
     this.notify();
   }
 
+  /** A hinted deadline (epoch ms): work may be due then, so read no later than that. It only brings the next read
+   * forward. Coming from another clock, it is a hint, and the read decides what is due. */
+  notifyAt(at: number): void {
+    if (!this.started || this.stopped || !Number.isFinite(at) || at >= this.workAt) return;
+    this.workAt = at;
+    if (!this.active && !this.pending) this.schedule();
+  }
+
   notify(): void {
     if (!this.started || this.stopped || this.pending) return;
     this.pending = true;
@@ -73,7 +81,7 @@ export class CloudWorkerScheduler {
           // An empty queue only needs this read. Do not open a claim/write
           // transaction until the durable deadline says work can be due.
           if (delay === null || !Number.isFinite(delay) || delay > 0) {
-            if (delay !== null && Number.isFinite(delay)) this.workAt = Date.now() + Math.max(100, delay);
+            if (delay !== null && Number.isFinite(delay)) this.workAt = Math.min(this.workAt, Date.now() + Math.max(100, delay));
             return;
           }
         }
@@ -88,7 +96,7 @@ export class CloudWorkerScheduler {
       const delay = await this.readNextDelayMs();
       // Another replica may hold an already-due claim. Debounce that case;
       // eligibility and ownership still come only from the normal transaction.
-      if (delay !== null && Number.isFinite(delay)) this.workAt = Date.now() + Math.max(100, delay);
+      if (delay !== null && Number.isFinite(delay)) this.workAt = Math.min(this.workAt, Date.now() + Math.max(100, delay));
     }).catch(this.onError).finally(() => {
       this.active = undefined;
       if (!this.stopped) this.schedule();

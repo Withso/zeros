@@ -36,6 +36,21 @@ describe("background worker notifications", () => {
     expect(first.release).toHaveBeenCalledExactlyOnceWith(true);
   });
 
+  it("passes execution deadlines (epoch ms) to their handler only, and drops anything else", async () => {
+    vi.useFakeTimers();
+    const session = client(), due = vi.fn(), security = vi.fn();
+    const stop = startWorkerNotifications({ connect: vi.fn().mockResolvedValue(session) } as unknown as pg.Pool, { security, executionDue: due });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.query).toHaveBeenCalledWith(`BEGIN; ${PROTOCOL_DATABASE_CONTEXT}; LISTEN zeros_security_publication_work; LISTEN zeros_cloud_v2_execution_due; COMMIT`);
+    security.mockClear();
+    for (const payload of ["1790000000000", "", "-1", "1.5", "1e12", "9".repeat(16), "abc"]) {
+      session.emit("notification", { channel: "zeros_cloud_v2_execution_due", payload });
+    }
+    expect(due.mock.calls).toEqual([[1_790_000_000_000]]);
+    expect(security).not.toHaveBeenCalled();
+    await stop();
+  });
+
   it("reconnects after errors without returning LISTEN sessions to the request pool", async () => {
     const { first, second, workos, security, stop } = fixture();
     await vi.advanceTimersByTimeAsync(0);
