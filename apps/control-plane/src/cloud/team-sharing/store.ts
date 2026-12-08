@@ -25,12 +25,12 @@ export class CloudTeamSharing {
   readonly ownership: CloudTeamOwnership;
   private readonly detailOneTransaction: boolean;
   constructor(readonly pool: pg.Pool, readonly workspaces: CloudV2Store, readonly github: Github, listenerPool = pool, now?: () => number,
-    options: { ownership?: boolean; securityScopes?: boolean; detailOneTransaction?: boolean } = {}) {
+    options: { ownership?: boolean; securityScopes?: boolean; detailOneTransaction?: boolean; changeParts?: boolean } = {}) {
     this.detailOneTransaction = options.detailOneTransaction === true;
     configureCloudTeamOwnership(pool, options.ownership === true);
     this.authority = new CloudTeamAuthority(pool,github.source,github.connections.store);
-    this.signals = new CloudTeamSignals(listenerPool, { securityScopes: options.securityScopes === true });
-    this.events = new CloudTeamEvents(this,this.signals,now);
+    this.signals = new CloudTeamSignals(listenerPool, { securityScopes: options.securityScopes === true, changeParts: options.changeParts === true });
+    this.events = new CloudTeamEvents(this,this.signals,now,options.changeParts === true);
     this.ownership = new CloudTeamOwnership(this, options.ownership === true);
   }
 

@@ -320,6 +320,9 @@ export type CloudV2Config = {
   /** A team workspace's detail read admits and builds its document in one transaction instead of two.
    * CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION=true; default off. */
   teamDetailOneTransaction?: boolean;
+  /** Team events streams say which part changed (detail or history) in `changed`, from 0308's part notices:
+   * CLOUD_V2_TEAM_CHANGE_PARTS=true; default off. */
+  teamChangeParts?: boolean;
   /** live-v1 on the account stream: each chat's turn state, and the worker's waiting report that feeds it.
    * CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED=true; default off. */
   accountStreamLive?: boolean;
@@ -480,6 +483,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStream && !["true", "false"].includes(accountStream)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_ENABLED must be true or false");
   const teamDetailOneTransaction = env.CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION?.trim().toLowerCase();
   if (teamDetailOneTransaction && !["true", "false"].includes(teamDetailOneTransaction)) throw new Error("Invalid environment: CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION must be true or false");
+  const teamChangeParts = env.CLOUD_V2_TEAM_CHANGE_PARTS?.trim().toLowerCase();
+  if (teamChangeParts && !["true", "false"].includes(teamChangeParts)) throw new Error("Invalid environment: CLOUD_V2_TEAM_CHANGE_PARTS must be true or false");
   const accountStreamDelta = env.CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED?.trim().toLowerCase();
   if (accountStreamDelta && !["true", "false"].includes(accountStreamDelta)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_DELTA_ENABLED must be true or false");
   const accountStreamLive = env.CLOUD_V2_ACCOUNT_STREAM_LIVE_ENABLED?.trim().toLowerCase();
@@ -610,6 +615,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStream: accountStream === "true",
     accountStreamDelta: accountStreamDelta === "true",
     teamDetailOneTransaction: teamDetailOneTransaction === "true",
+    teamChangeParts: teamChangeParts === "true",
     accountStreamLive: accountStreamLive === "true",
     accountStreamRenew: accountStreamRenew === "true",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",

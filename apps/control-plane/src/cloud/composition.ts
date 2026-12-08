@@ -542,7 +542,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // a lifecycle scan interval before returning creates early, as for #903.
   const asyncCreateFrom = Date.now() + (v2.asyncCreateDelayMs ?? (config.deploymentChannel === "development" ? 0 : CLOUD_V2_ASYNC_CREATE_DELAY_MS));
   const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true,
-    securityScopes: config.securityEventScopedWakes === true, detailOneTransaction: v2.teamDetailOneTransaction === true });
+    securityScopes: config.securityEventScopedWakes === true, detailOneTransaction: v2.teamDetailOneTransaction === true,
+    changeParts: v2.teamChangeParts === true });
   // Proxy-token verdicts on this process's own LISTEN subscription (authority-revision-cache.ts); undefined when off. The
   // same flag folds a send's two checks into one statement (routes.ts promptGate).
   const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,

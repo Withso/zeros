@@ -13,7 +13,8 @@ const AUTHORITY_INTERVAL_MS = 60_000, TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKE
  * content authorization; this channel never opens the executable bridge. */
 export class CloudTeamEvents {
   readonly presence: CloudTeamPresence;
-  constructor(readonly sharing: CloudTeamSharing, readonly signals: CloudTeamSignals, private readonly now = () => Date.now()) {
+  constructor(readonly sharing: CloudTeamSharing, readonly signals: CloudTeamSignals, private readonly now = () => Date.now(),
+    private readonly changeParts = false) {
     this.presence = new CloudTeamPresence(sharing.authority);
   }
 
@@ -61,18 +62,21 @@ export class CloudTeamEvents {
             if (first) {
               // Ready requests a new snapshot. A hint received after sending
               // it may be newer than that snapshot, including under backpressure.
-              pending.delete("changed");
+              pending.delete("changed"); pending.delete("detail"); pending.delete("history");
               await stream.writeSSE({ event: "ready",data: JSON.stringify({ teamSharing: 1 }) });
             }
             if (encoded !== previousPresence) await stream.writeSSE({ event: "presence",data: encoded });
             previousPresence = encoded;
           }
-          if (pending.delete("changed")) {
+          const all = pending.delete("changed"), detail = pending.delete("detail"), history = pending.delete("history");
+          if (all || detail || history) {
             // Idle sockets carry no data. A content hint needs a current check
             // even when a separate revocation notification was lost.
             await this.sharing.authority.assert(proof);
             if (this.now()>=tokenEnd-TOKEN_END_MARGIN_MS) break;
-            await stream.writeSSE({ event: "changed",data: JSON.stringify({ workspaceId }) });
+            // CLOUD_V2_TEAM_CHANGE_PARTS: `parts` says which reads changed; older desktops ignore it and read both.
+            const parts = all || !this.changeParts ? ["detail","history"] : [...detail ? ["detail"] : [],...history ? ["history"] : []];
+            await stream.writeSSE({ event: "changed",data: JSON.stringify({ workspaceId,...this.changeParts ? { parts } : {} }) });
           }
           if (this.now()>=nextHeartbeat) { await stream.writeSSE({ event: "heartbeat",data: "{}" }); nextHeartbeat = this.now()+HEARTBEAT_MS; }
           first = false;
