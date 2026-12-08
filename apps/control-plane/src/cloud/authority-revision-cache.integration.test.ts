@@ -63,6 +63,10 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     ["the creator's account is suspended", x => pool.query("UPDATE users SET auth_status='suspended' WHERE id=$1", [x.creator.id])],
     ["the token is cut short", x => pool.query("UPDATE cloud_v2_tokens SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND kind='proxy'", [x.workspace.id])],
     ["the workspace stops", x => pool.query("UPDATE cloud_v2_workspaces SET state='stopping' WHERE id=$1", [x.workspace.id])],
+    ["the token is deleted", x => pool.query("DELETE FROM cloud_v2_tokens WHERE workspace_id=$1 AND kind='proxy'", [x.workspace.id])],
+    ["the workspace moves to shared execution", x => pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [x.workspace.id])],
+    ["cloud is turned off for the organization", x => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [x.organizationId])],
+    ["the organization is deleted", x => pool.query("UPDATE organizations SET deleted_at=clock_timestamp() WHERE id=$1", [x.organizationId])],
   ];
 
   it("reads the token's authority twice per request with the flag off", async () => {
@@ -109,6 +113,61 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     expect(upstream).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["access_epoch", "UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1"],
+    ["login_revision", "UPDATE cloud_v2_workspaces SET login_revision=login_revision+1 WHERE id=$1"],
+  ])("does not start the upstream when the workspace's %s moves while the vault read is held", async (_name, bump) => {
+    await setup("on");
+    expect((await request()).status).toBe(200);
+    let entered!: () => void, release!: () => void;
+    const held = new Promise<void>(resolve => { entered = resolve; }), barrier = new Promise<void>(resolve => { release = resolve; });
+    logins = async () => { entered(); await barrier; };
+    const pending = request();
+    await held;
+    try { await pool.query(bump, [f.workspace.id]); await settle(); } finally { release(); }
+    expect((await pending).code).toBe("proxy_token_invalid");
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a cached token once it expires, with no write", async () => {
+    await setup("on");
+    token = (await f.cp.store.issueToken({ workspaceId: f.workspace.id, kind: "proxy", userId: null, ttlMs: 1_500 })).token;
+    expect((await request()).status).toBe(200);
+    expect((await request()).transactions).toBeLessThan(2);
+    await new Promise(resolve => setTimeout(resolve, 1_600));
+    expect((await request()).code).toBe("proxy_token_invalid");
+  });
+
+  it("refuses a cached verdict once the creator's Hold window opens, with no write at that instant", async () => {
+    await setup("on");
+    await pool.query(`INSERT INTO organization_member_seat_periods(org_id,user_id,pro_periods,hold_periods)
+      VALUES($1,$2,tstzmultirange(),tstzmultirange(tstzrange(now()+interval '1500 milliseconds',NULL)))
+      ON CONFLICT (org_id,user_id) DO UPDATE SET pro_periods=EXCLUDED.pro_periods, hold_periods=EXCLUDED.hold_periods`, [f.organizationId, f.creator.id]);
+    await settle();
+    expect((await request()).status).toBe(200);
+    expect((await request()).transactions).toBeLessThan(2);
+    await new Promise(resolve => setTimeout(resolve, 1_600));
+    expect((await request()).code).toBe("proxy_token_invalid");
+  });
+
+  it("keeps nothing loaded before its trigger check turned true", async () => {
+    const cache = (await setup("on", { heartbeatMs: 300 }))!;
+    const owner = await pool.connect();
+    try {
+      await owner.query("ALTER TABLE cloud_v2_tokens DISABLE TRIGGER zz_cloud_v2_proxy_token");
+      await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 5_000 });
+      // A load that starts now, then a write that no trigger reports, then the check turns true before the load stores.
+      const started = cache.begin();
+      await owner.query("UPDATE cloud_v2_tokens SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND kind='proxy'", [f.workspace.id]);
+      await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_proxy_token");
+      await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 5_000 });
+      cache.store(proxyTokenKey(token), started, { session: { id: f.workspace.id, organizationId: f.organizationId, creatorUserId: f.creator.id,
+        state: "running", accessEpoch: "1", loginRevision: "1" }, known: "*", remainingMs: 60_000,
+        scopes: { workspaceId: f.workspace.id, organizationId: f.organizationId, userIds: [f.creator.id] } });
+      expect(cache.size).toBe(0);
+    } finally { await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_proxy_token"); owner.release(); }
+  });
+
   it.each(revocations)("refuses within the proof window when %s while its LISTEN session is deaf, and still after recovery", { timeout: 20_000 }, async (_name, revoke) => {
     // A pool of its own: a replaced deaf session backs off the next replacement on the same listener.
     const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2, application_name: `${listenerName}-deaf` });
@@ -135,12 +194,12 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     const cache = (await setup("on", { heartbeatMs: 300 }))!;
     const owner = await pool.connect();
     try {
-      await owner.query("ALTER TABLE cloud_v2_tokens DISABLE TRIGGER zz_cloud_v2_worker_session");
+      await owner.query("ALTER TABLE cloud_v2_tokens DISABLE TRIGGER zz_cloud_v2_proxy_token");
       await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 5_000 });
       await request();
       expect((await request()).transactions).toBeGreaterThanOrEqual(3);
       expect(errors.some(line => /authority-revision-cache disabled: \d+ of 8 proxy token authority triggers/.test(line))).toBe(true);
-    } finally { await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_worker_session"); owner.release(); }
+    } finally { await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_proxy_token"); owner.release(); }
   });
 
   it("serves the live read in shadow mode and logs a mismatch with its reason, never the token", async () => {
@@ -153,9 +212,9 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     const owner = await pool.connect();
     try {
       await owner.query("BEGIN");
-      await owner.query("ALTER TABLE cloud_v2_tokens DISABLE TRIGGER zz_cloud_v2_worker_session");
+      await owner.query("ALTER TABLE cloud_v2_tokens DISABLE TRIGGER zz_cloud_v2_proxy_token");
       await owner.query("UPDATE cloud_v2_tokens SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND kind='proxy'", [f.workspace.id]);
-      await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_worker_session");
+      await owner.query("ALTER TABLE cloud_v2_tokens ENABLE TRIGGER zz_cloud_v2_proxy_token");
       await owner.query("COMMIT");
     } finally { owner.release(); }
     expect((await request()).status).toBe(401);
@@ -220,23 +279,20 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     }
 
     // The other tables' triggers are the 0300 ones, pinned by worker-session-cache.integration.test.ts against the
-    // same declarations; the token table's is pinned here.
-    const triggers = (await pool.query<{ relname: string; tgtype: number; tgenabled: string; args: string[]; attributes: number; qualified: boolean }>(
-      `SELECT c.relname, t.tgtype, t.tgenabled::text AS tgenabled, coalesce(array_length(t.tgattr::int2[], 1), 0) AS attributes, t.tgqual IS NOT NULL AS qualified,
-         array_remove(string_to_array(encode(t.tgargs, 'escape'), chr(92) || '000'), '') AS args
+    // same declarations; the token table's own (0302) is pinned here, and its columns by the notice test below.
+    const triggers = (await pool.query<{ relname: string; tgname: string; tgtype: number; tgenabled: string; attributes: number; qualified: boolean }>(
+      `SELECT c.relname, t.tgname, t.tgtype, t.tgenabled::text AS tgenabled, coalesce(array_length(t.tgattr::int2[], 1), 0) AS attributes, t.tgqual IS NOT NULL AS qualified
        FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid
-       WHERE NOT t.tgisinternal AND p.proname='notify_cloud_v2_worker_session' AND t.tgname='zz_cloud_v2_worker_session'`)).rows;
-    for (const table of Object.keys(declared)) expect(triggers.filter(row => row.relname === table).length, `${table} has one worker-session trigger`).toBe(1);
+       WHERE NOT t.tgisinternal AND (p.proname='notify_cloud_v2_worker_session' AND t.tgname='zz_cloud_v2_worker_session'
+         OR p.proname='notify_cloud_v2_proxy_token' AND t.tgname='zz_cloud_v2_proxy_token')`)).rows;
+    for (const table of Object.keys(declared)) expect(triggers.filter(row => row.relname === table).length, `${table} has one notifying trigger`).toBe(1);
     const tokens = triggers.find(row => row.relname === "cloud_v2_tokens")!;
-    expect({ enabled: tokens.tgenabled, rowLevel: (tokens.tgtype & 1) !== 0, before: (tokens.tgtype & 2) !== 0, insert: (tokens.tgtype & 4) !== 0,
+    expect({ name: tokens.tgname, enabled: tokens.tgenabled, rowLevel: (tokens.tgtype & 1) !== 0, before: (tokens.tgtype & 2) !== 0, insert: (tokens.tgtype & 4) !== 0,
       delete: (tokens.tgtype & 8) !== 0, update: (tokens.tgtype & 16) !== 0, attributes: tokens.attributes, qualified: tokens.qualified })
-      .toEqual({ enabled: "O", rowLevel: true, before: false, insert: false, delete: true, update: true, attributes: 0, qualified: false });
-    const [kind, idColumn, ...covered] = tokens.args;
-    expect([kind, idColumn]).toEqual(["w", "workspace_id"]);
-    expect(AUTHORITY_REVISION_CACHE_INPUTS.cloud_v2_tokens.columns.filter(column => !covered.includes(column))).toEqual([]);
+      .toEqual({ name: "zz_cloud_v2_proxy_token", enabled: "O", rowLevel: true, before: false, insert: false, delete: true, update: true, attributes: 0, qualified: false });
   });
 
-  it("notifies the workspace when a token's deciding columns change or it is deleted, and not for a use", async () => {
+  it("notifies the workspace when a live proxy token's deciding columns change or it is deleted, and not for a use, another kind or the expired sweep", async () => {
     await setup("off");
     const observer = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
     await observer.connect();
@@ -252,11 +308,19 @@ suite("proxy token verdicts for the creator's model proxy", () => {
         await vi.waitFor(() => expect(seen).toContain(end), { timeout: 5_000 });
         return seen.slice(seen.indexOf(start) + 1, seen.indexOf(end));
       };
-      const where = "workspace_id=$1 AND kind='proxy'";
+      const where = "workspace_id=$1 AND kind='proxy'", notice = [`w:${f.workspace.id}`];
       expect(await between(() => pool.query(`UPDATE cloud_v2_tokens SET used_at=clock_timestamp() WHERE ${where}`, [f.workspace.id]))).toEqual([]);
-      expect(await between(() => pool.query(`UPDATE cloud_v2_tokens SET expires_at=expires_at - interval '1 second' WHERE ${where}`, [f.workspace.id])))
-        .toEqual([`w:${f.workspace.id}`]);
-      expect(await between(() => pool.query(`DELETE FROM cloud_v2_tokens WHERE ${where}`, [f.workspace.id]))).toEqual([`w:${f.workspace.id}`]);
+      // A live proxy token's expiry and hash (its kind cannot change: cloud_v2_tokens_api_material), and its delete.
+      expect(await between(() => pool.query(`UPDATE cloud_v2_tokens SET expires_at=expires_at - interval '1 second' WHERE ${where}`, [f.workspace.id]))).toEqual(notice);
+      expect(await between(() => pool.query(`UPDATE cloud_v2_tokens SET token_hash=sha256(token_hash) WHERE ${where}`, [f.workspace.id]))).toEqual(notice);
+      expect(await between(() => pool.query(`DELETE FROM cloud_v2_tokens WHERE ${where}`, [f.workspace.id]))).toEqual(notice);
+      // Another kind, and the sweep of tokens expired long ago (issueToken's), send nothing.
+      await f.cp.store.issueToken({ workspaceId: f.workspace.id, kind: "connect", userId: f.creator.id, ttlMs: 60_000 });
+      expect(await between(() => pool.query("UPDATE cloud_v2_tokens SET expires_at=clock_timestamp() WHERE workspace_id=$1 AND kind='connect'", [f.workspace.id]))).toEqual([]);
+      await f.cp.store.issueToken({ workspaceId: f.workspace.id, kind: "proxy", userId: null, ttlMs: 60_000 });
+      await pool.query(`UPDATE cloud_v2_tokens SET expires_at=clock_timestamp() - interval '2 hours' WHERE ${where}`, [f.workspace.id]);
+      expect(await between(() => pool.query("DELETE FROM cloud_v2_tokens WHERE expires_at < clock_timestamp() - interval '1 hour'"))).toEqual([]);
+      expect(await between(() => f.cp.store.issueToken({ workspaceId: f.workspace.id, kind: "proxy", userId: null, ttlMs: 60_000 }))).toEqual([]);
     } finally { await observer.end(); }
   });
 });

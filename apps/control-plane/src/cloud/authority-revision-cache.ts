@@ -4,8 +4,9 @@ import { withSystemTx } from "../db.js";
 import type { CloudV2Store } from "./store.js";
 import {
   type CachedWorkerSession, startVerdictCache, WORKER_SESSION_CACHE_INPUTS, WORKER_SESSION_CHANNEL, workerSessionBounds,
-  type WorkerSessionCache, type WorkerSessionCacheMode, type WorkerSessionCacheRuntime,
+  type WorkerSessionCache, type WorkerSessionCacheMode, type WorkerSessionCacheRuntime, workerSessionTriggerCheck,
 } from "./worker-session-cache.js";
+import { sql } from "../sql-fragment.js";
 
 // Proxy-token verdicts (CLOUD_V2_AUTHORITY_REVISION_CACHE=off|shadow|on, default off).
 //
@@ -14,8 +15,8 @@ import {
 // entry is one successful read (token, workspace, the creator's live access) and its clock bounds from one
 // transaction. While it is fresh both checks are answered from memory, so a request costs its login read alone. The
 // entry is keyed by the token's hash and depends on the workspace, its organization, and its creator and owner: the
-// 0300 triggers, and the same trigger on cloud_v2_tokens, notify zeros_cloud_v2_worker_session in every writing
-// transaction, which drops it. It is served only while this process's subscription has delivery proof and its trigger check
+// 0300 triggers, and 0302's on cloud_v2_tokens, notify zeros_cloud_v2_worker_session in every writing transaction,
+// which drops it. It is served only while this process's subscription has delivery proof and its trigger check
 // finds every one of those triggers, as worker-session-cache.ts; a load that overlapped an invalidation of its scopes
 // is not kept. A clock-driven change (a Hold window, an entitlement's validity, the token's own expiry) ends it at its
 // next boundary. Entries also end after WORKER_SESSION_MAX_AGE_MS. Refusals are never kept.
@@ -27,7 +28,9 @@ export type AuthorityRevisionCacheMode = WorkerSessionCacheMode;
 
 /** Every table the proxy token read and its bounds read touch, and the columns that can change their answer. The
  * guard tests measure the reads against this list and check each table's trigger. Only the token row is new here; the
- * rest are the 0300 worker-session inputs the same live-access predicate reads. */
+ * rest are the 0300 worker-session inputs the same live-access predicate reads. The guard sees the tables read inside
+ * cloud_organization_enabled, organization_member_on_hold and account_pro_active, but not their columns (a plan does
+ * not show a SQL function's predicates): those come from the functions' definitions. */
 export const AUTHORITY_REVISION_CACHE_INPUTS = {
   cloud_v2_tokens: { columns: ["workspace_id", "token_hash", "kind", "expires_at"], insert: false },
   cloud_v2_workspaces: WORKER_SESSION_CACHE_INPUTS.cloud_v2_workspaces,
@@ -38,7 +41,15 @@ export const AUTHORITY_REVISION_CACHE_INPUTS = {
   account_entitlements: WORKER_SESSION_CACHE_INPUTS.account_entitlements,
   staff_pro_benefits: WORKER_SESSION_CACHE_INPUTS.staff_pro_benefits,
 } as const satisfies Record<string, { columns: readonly string[] | "all"; insert: boolean }>;
-export const AUTHORITY_REVISION_TRIGGER_TABLES: readonly string[] = Object.keys(AUTHORITY_REVISION_CACHE_INPUTS);
+/** The tables whose 0300 trigger the run-time check counts; cloud_v2_tokens carries its own (0302). */
+export const AUTHORITY_REVISION_TRIGGER_TABLES: readonly string[] = Object.keys(AUTHORITY_REVISION_CACHE_INPUTS).filter(table => table !== "cloud_v2_tokens");
+/** The 0300 triggers on AUTHORITY_REVISION_TRIGGER_TABLES plus cloud_v2_tokens' 0302 trigger: present, enabled,
+ * row-level, AFTER UPDATE and DELETE, unconditional and without a column list. */
+const AUTHORITY_REVISION_TRIGGER_CHECK = sql`SELECT (${workerSessionTriggerCheck(AUTHORITY_REVISION_TRIGGER_TABLES)}) + (SELECT count(*)::int
+  FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid
+  WHERE t.tgname='zz_cloud_v2_proxy_token' AND p.proname='notify_cloud_v2_proxy_token' AND t.tgenabled IN ('O','A')
+    AND (t.tgtype & 1)=1 AND (t.tgtype & 66)=0 AND (t.tgtype & 24)=24 AND t.tgqual IS NULL AND cardinality(t.tgattr::int2[])=0
+    AND c.relnamespace='public'::regnamespace AND c.relname='cloud_v2_tokens')`;
 
 /** What the proxy relies on from a verified token. */
 export type ProxyTokenWorkspace = { id: string; organizationId: string; creatorUserId: string | null; accessEpoch: string; loginRevision: string };
@@ -98,5 +109,6 @@ function verdict(value: ProxyTokenWorkspace): ProxyTokenWorkspace {
 export function startAuthorityRevisionCache(mode: AuthorityRevisionCacheMode | undefined, listenerPool: pg.Pool, queryPool: pg.Pool,
   options: { logger?: Pick<Console, "log" | "error">; heartbeatMs?: number } = {}): WorkerSessionCacheRuntime | undefined {
   return startVerdictCache(mode, listenerPool, queryPool, { ...options, name: "authority-revision-cache", channels: [WORKER_SESSION_CHANNEL],
-    tables: AUTHORITY_REVISION_TRIGGER_TABLES, subject: "proxy token authority", consequence: "every proxy request reads" });
+    tables: AUTHORITY_REVISION_TRIGGER_TABLES, subject: "proxy token authority", consequence: "every proxy request reads",
+    check: { query: AUTHORITY_REVISION_TRIGGER_CHECK, expected: AUTHORITY_REVISION_TRIGGER_TABLES.length + 1 } });
 }

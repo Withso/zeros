@@ -284,18 +284,23 @@ export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined
  * adds its own trigger check (one statement per proof window) but no beat. */
 export function startVerdictCache(mode: WorkerSessionCacheMode | undefined, listenerPool: pg.Pool, queryPool: pg.Pool,
   options: { logger?: Pick<Console, "log" | "error">; heartbeatMs?: number; name: string; channels: readonly string[];
-    tables: readonly string[]; subject: string; consequence: string }): WorkerSessionCacheRuntime | undefined {
+    tables: readonly string[]; subject: string; consequence: string;
+    /** A check that counts more triggers than the 0300 ones on `tables`, and the count it must reach. */
+    check?: { query: SqlFragment; expected: number } }): WorkerSessionCacheRuntime | undefined {
   if (!mode || mode === "off") return undefined;
   const logger = options.logger ?? console, heartbeatMs = options.heartbeatMs ?? WORKER_SESSION_HEARTBEAT_MS, name = options.name;
+  const check = options.check ?? { query: workerSessionTriggerCheck(options.tables), expected: options.tables.length };
   let triggers = false;
   const cache = new WorkerSessionCache({ mode, name, healthy: () => listener.healthy() && triggers, log: line => logger.log(line) });
   const checked = (value: unknown) => {
     cache.counters.triggerChecks += 1;
-    const complete = value === options.tables.length;
+    const complete = value === check.expected;
     if (complete === triggers) return;
+    // Either way, nothing loaded before now may be kept: a write made while a trigger was missing sent no notice, so a
+    // load that started before the check turned true could still be stored afterwards.
+    cache.flush();
     if (!complete) {
-      cache.flush();
-      logger.error(`[cloud-v2] ${name} disabled: ${Number(value)} of ${options.tables.length} ${options.subject} ` +
+      logger.error(`[cloud-v2] ${name} disabled: ${Number(value)} of ${check.expected} ${options.subject} ` +
         `triggers are present, enabled and row-level; ${options.consequence}`);
     } else logger.log(`[cloud-v2] ${name} triggers verified`);
     triggers = complete;
@@ -304,7 +309,7 @@ export function startVerdictCache(mode: WorkerSessionCacheMode | undefined, list
     channels: options.channels,
     deliveryProof: { pool: queryPool, intervalMs: heartbeatMs,
       heard: () => { cache.counters.heartbeatsSeen += 1; },
-      check: { query: workerSessionTriggerCheck(options.tables), result: checked, failed: () => { cache.counters.triggerCheckFailures += 1; } } },
+      check: { query: check.query, result: checked, failed: () => { cache.counters.triggerCheckFailures += 1; } } },
     // Proof arriving (at connect or after a lapse) or lost: notices may have been missed, so nothing cached survives.
     onReady: () => cache.flush(),
     onDisconnect: () => cache.flush(),
