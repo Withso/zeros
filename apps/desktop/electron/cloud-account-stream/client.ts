@@ -1,9 +1,10 @@
-import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED_CODE,
+import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_TOPICS_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED_CODE,
   ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION,
   parseAccountStreamServerFrame, type AccountStreamChatRevision, type AccountStreamLive, type AccountStreamServerFrame,
 } from "@zeros/protocol/cloud-v2-account-stream";
 import type { AccountStreamLiveChat, AccountStreamLiveSnapshot, AccountStreamNotice, AccountStreamState,
   AccountStreamWorkspaceProof } from "../../shared/cloud-account-stream";
+import { AccountStreamTopics, type AccountStreamTopicHandler } from "./topics";
 
 /** The part of a `ws` WebSocket the client uses. `refused` carries an HTTP status that refused the upgrade. */
 export interface AccountStreamSocket {
@@ -129,8 +130,28 @@ export class AccountStreamClient {
   private readonly sentAt: number[] = [];
   private readonly coalesced = new Map<string, { notice: Extract<AccountStreamNotice, { kind: "messages" }>; timer: Timer }>();
 
+  /** topics-v1: the event streams this client carries as topics, and when each falls back to its own route. */
+  private readonly topics: AccountStreamTopics;
+
   constructor(private readonly deps: AccountStreamClientDeps) {
     this.censusTimer = this.set(this.tick, CENSUS_MS, true);
+    this.topics = new AccountStreamTopics({
+      set: (run, ms) => this.set(run, ms), clear: timer => this.clear(timer), now: () => this.now(),
+      random: () => this.deps.random?.() ?? Math.random(), log: line => this.deps.log(line), started: () => this.url !== null,
+      send: frame => {
+        const socket = this.socket;
+        if (!socket || !this.open || !this.ready || socket.readyState !== OPEN) return false;
+        // Counted with subscribes: the server closes a stream past 30 requests a minute, whatever they are.
+        socket.send(JSON.stringify(frame)); this.sentAt.push(this.now());
+        return true;
+      },
+    });
+  }
+
+  /** topics-v1: carries an event stream on this socket while the server offers it; `fallback` says when to use the
+   * stream's own route instead. */
+  topic(name: Parameters<AccountStreamTopics["add"]>[0], handler: AccountStreamTopicHandler): { close(): void } {
+    return this.topics.add(name, handler);
   }
   private readonly tick = (): void => {
     this.report();
@@ -156,13 +177,18 @@ export class AccountStreamClient {
   /** The ready frame of the account events stream offered this URL. Starting again with the same URL is a no-op. */
   start(url: string): void {
     if (this.url === url && !this.halted) return;
-    this.stop();
+    this.halt();
     this.url = url; this.halted = false; this.attempt = 0; this.revoked = 0; this.rejected = undefined;
     void this.connect();
   }
 
   /** The offer ended (signed out, or the server stopped advertising): close, and prove nothing. */
   stop(): void {
+    this.halt();
+    this.topics.stopped();
+  }
+
+  private halt(): void {
     this.url = null; this.generation++;
     this.clear(this.reconnectTimer); this.reconnectTimer = null;
     this.drop(1000, "stopped");
@@ -307,6 +333,7 @@ export class AccountStreamClient {
     this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.noticed.clear(); this.liveChats.clear();
     if (changed) this.publish();
     this.publishLive();
+    this.topics.dropped();
     // A reconnect may take a while: a refresh waiting on this socket's answer reads as before instead.
     for (const entry of this.waiting) { this.clear(entry.timer); entry.resolve(undefined); }
     this.waiting.clear();
@@ -358,7 +385,7 @@ export class AccountStreamClient {
         this.liveOffered = frame.features?.includes(ACCOUNT_STREAM_LIVE_FEATURE) === true;
         this.renewOffered = frame.features?.includes(ACCOUNT_STREAM_RENEW_FEATURE) === true;
         this.reauthOffered = frame.features?.includes(ACCOUNT_STREAM_REAUTH_FEATURE) === true;
-        if (!this.ready) { this.ready = true; this.sendFollow(); }
+        if (!this.ready) { this.ready = true; this.sendFollow(); this.topics.ready(frame.features?.includes(ACCOUNT_STREAM_TOPICS_FEATURE) === true); }
         this.publish(); this.publishLive(); this.settle(); return;
       case "state":
         this.proofGeneration++;
@@ -377,6 +404,7 @@ export class AccountStreamClient {
       case "receipt": this.receipt(frame); return;
       case "live": this.liveFrame(frame); return;
       case "expiring": void this.renew(); return;
+      case "topic.subscribed": case "topic.message": case "topic.ended": this.topics.frame(frame); return;
       case "renewed": case "reauthenticated":
         if (typeof this.renewing === "object" && this.renewing?.id === frame.id) {
           this.token = this.renewing.token; this.renewing = null; this.census.renewed++;

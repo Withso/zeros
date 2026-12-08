@@ -22,12 +22,26 @@ export const ACCOUNT_STREAM_RENEW_FEATURE = "renew-v1";
  * A refusal closes ACCOUNT_STREAM_REAUTH_REFUSED_CODE: refresh the token and reconnect. */
 export const ACCOUNT_STREAM_REAUTH_FEATURE = "reauth-v1";
 export const ACCOUNT_STREAM_REAUTH_REFUSED_CODE = 4004;
+/** topics-v1: the server-sent event streams as topics on this socket; send `topic.*` only after it is advertised. A
+ * topic that ends `unavailable` is read from its own route instead. Topic `ready`, events and data are the route's. */
+export const ACCOUNT_STREAM_TOPICS_FEATURE = "topics-v1";
+export const ACCOUNT_STREAM_TOPIC_NAMES = ["security", "device"] as const;
+export type AccountStreamTopicName = typeof ACCOUNT_STREAM_TOPIC_NAMES[number];
+export const ACCOUNT_STREAM_TOPIC_ENDS = ["unavailable", "signals_unhealthy", "revoked", "unsubscribed"] as const;
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
 const workspaces = z.array(uuid).min(1).max(ACCOUNT_STREAM_IDS_PER_REQUEST);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const chatId = z.string().min(1).max(256);
+
+export const AccountStreamTopicRequestSchema = z.discriminatedUnion("topic", [
+  z.object({ topic: z.literal("security"), afterOffset: revision.optional() }).strict(),
+  z.object({ topic: z.literal("device"), device: z.object({ deviceId: uuid, registrationId: uuid, instanceId: uuid }).strict(),
+    options: z.object({ syncWanted: z.boolean(), syncHints: z.boolean(), heldHeartbeat: z.boolean(), notifyTurnKey: z.boolean() })
+      .partial().strict().optional() }).strict(),
+]);
+export type AccountStreamTopicRequest = z.infer<typeof AccountStreamTopicRequestSchema>;
 
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   /** `live` (live-v1): this socket wants live states, in this and later baselines and as `live` frames. */
@@ -40,6 +54,10 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("renew"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
   /** reauth-v1: the same account's fresh access token for this socket's session. Never logged. */
   z.object({ type: z.literal("reauthenticate"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
+  /** topics-v1: each topic at most once. */
+  z.object({ type: z.literal("topic.subscribe"), id: requestId, topics: z.array(AccountStreamTopicRequestSchema).min(1).max(ACCOUNT_STREAM_TOPIC_NAMES.length)
+    .refine(topics => new Set(topics.map(entry => entry.topic)).size === topics.length, "Duplicate account-stream topic") }).strict(),
+  z.object({ type: z.literal("topic.unsubscribe"), id: requestId, topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES) }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
@@ -103,10 +121,19 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("renewed"), id: requestId, closesAt: revision }),
   /** reauth-v1: the `reauthenticate` was accepted; the socket now closes at `closesAt` unless reauthenticated again. */
   z.object({ type: z.literal("reauthenticated"), id: requestId, closesAt: revision }),
+  /** topics-v1: the topic is open; `ready` is its route's ready data, read by that route's own parser. */
+  z.object({ type: z.literal("topic.subscribed"), id: requestId, topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES), ready: z.record(z.string(), z.unknown()) }),
+  /** topics-v1: one event of the topic's route; `data` is read by that route's own parser. */
+  z.object({ type: z.literal("topic.message"), topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES), event: z.string().min(1).max(64), data: z.unknown(),
+    offset: revision.optional() }),
+  /** topics-v1: the topic ended; the socket stays open. A code this client does not know reads as `unavailable`. */
+  z.object({ type: z.literal("topic.ended"), topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES), id: requestId.optional(),
+    code: z.string().max(64).transform(code => (ACCOUNT_STREAM_TOPIC_ENDS as readonly string[]).includes(code)
+      ? code as typeof ACCOUNT_STREAM_TOPIC_ENDS[number] : "unavailable") }),
 ]);
 export type AccountStreamServerFrame = z.infer<typeof AccountStreamServerFrameSchema>;
 const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta", "live",
-  "expiring", "renewed", "reauthenticated"]);
+  "expiring", "renewed", "reauthenticated", "topic.subscribed", "topic.message", "topic.ended"]);
 
 /** `ignored`: a frame type this client does not know. `invalid`: a known type that does not parse, or not JSON. */
 export function parseAccountStreamServerFrame(text: string):

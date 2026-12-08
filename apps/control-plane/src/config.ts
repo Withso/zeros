@@ -333,6 +333,10 @@ export type CloudV2Config = {
    * AUTH_SESSION_VERDICTS where it has a verdict, and sign-in hints that close a revoked socket at once.
    * CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED=true; default off. */
   accountStreamReauth?: boolean;
+  /** topics-v1 on the account stream (cloud/account-stream.ts): the desktop's event streams as topics on its socket, and
+   * the socket's URL in /v1/auth/snapshot so a desktop can open it first. Topics not yet served end `unavailable`.
+   * CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED=true; default off. */
+  accountStreamTopics?: boolean;
   /** Wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow|on; default off. shadow listens on
    * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s; on
    * releases under that proof, so a notice no wake has named needs no recheck transaction. */
@@ -498,6 +502,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const accountStreamRenew = env.CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED?.trim().toLowerCase();
   const accountStreamReauth = env.CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED?.trim().toLowerCase();
   if (accountStreamReauth && !["true", "false"].includes(accountStreamReauth)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED must be true or false");
+  const accountStreamTopics = env.CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED?.trim().toLowerCase();
+  if (accountStreamTopics && !["true", "false"].includes(accountStreamTopics)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED must be true or false");
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
@@ -625,6 +631,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamLive: accountStreamLive === "true",
     accountStreamRenew: accountStreamRenew === "true",
     accountStreamReauth: accountStreamReauth === "true",
+    accountStreamTopics: accountStreamTopics === "true",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",

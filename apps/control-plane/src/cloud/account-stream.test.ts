@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { AuthedUser } from "../auth.js";
 import { ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, type AccountStreamChatRevision,
-  type AccountStreamDelta, type AccountStreamServerFrame } from "./account-stream-contract.js";
-import { ACCOUNT_STREAM_CHANNELS, AccountStream, accountStreamChannels, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead } from "./account-stream.js";
+  type AccountStreamDelta, type AccountStreamServerFrame, type AccountStreamTopicRequest } from "./account-stream-contract.js";
+import { ACCOUNT_STREAM_CHANNELS, AccountStream, accountStreamChannels, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead,
+  type AccountStreamTopic, type AccountStreamTopicSink } from "./account-stream.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
@@ -1359,6 +1360,132 @@ describe("account stream", () => {
         await settle(off);
         expect(sessionReads()).toBe(before);
       });
+    });
+  });
+
+  describe("topics-v1: the desktop's event streams as topics on the socket", () => {
+    const DEVICE = { deviceId: W1, registrationId: W2, instanceId: W3 };
+    const topicFrames = (client: Client) => client.frames.filter(value => value.type.startsWith("topic."));
+    const send = (client: Client, frame: Record<string, unknown>) => client.ws.send(JSON.stringify(frame));
+    /** A topic whose opens a test controls: each open waits for `gate`, then answers `answer`. */
+    class FakeTopic implements AccountStreamTopic {
+      opens: Array<{ request: unknown; sink: AccountStreamTopicSink }> = [];
+      stops = 0;
+      gate: Promise<void> | null = null;
+      answer: "ready" | "unavailable" | "throw" = "ready";
+      async open(request: AccountStreamTopicRequest, sink: AccountStreamTopicSink) {
+        this.opens.push({ request, sink });
+        if (this.gate) await this.gate;
+        if (this.answer === "throw") throw new Error("broker down");
+        if (this.answer === "unavailable") return { ended: "unavailable" as const };
+        return { ready: { cursor: 7 }, stop: () => { this.stops++; } };
+      }
+    }
+
+    it("is advertised only while on; while off a topic frame closes 4003 as on older servers", async () => {
+      await start(undefined, { topics: {} });
+      const on = await open("mac-a");
+      expect((await frame(on, "ready")).features).toEqual(["topics-v1"]);
+      await stop();
+      await start();
+      const off = await open("mac-a");
+      expect((await frame(off, "ready")).features).toBeUndefined();
+      send(off, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security" }] });
+      expect(await off.closed).toMatchObject({ code: 4003 });
+    });
+
+    it("ends each topic it does not serve `unavailable`, keeping the socket and counting it", async () => {
+      await start(undefined, { topics: {} });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      const reads = authority.calls.length;
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 3 }, { topic: "device", device: DEVICE }] });
+      await vi.waitFor(() => expect(topicFrames(client)).toEqual([
+        { type: "topic.ended", id: "t1", topic: "security", code: "unavailable" },
+        { type: "topic.ended", id: "t1", topic: "device", code: "unavailable" }]));
+      await settle(client);
+      expect(client.ws.readyState).toBe(WebSocket.OPEN);
+      // Nothing served yet reads nothing.
+      expect(authority.calls.length).toBe(reads);
+      stream["report"]();
+      expect(log.at(-1)).toContain("topic_subscribes=2 topic_unavailable=2");
+    });
+
+    it("refuses a frame naming one topic twice", async () => {
+      await start(undefined, { topics: {} });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security" }, { topic: "security", afterOffset: 1 }] });
+      expect(await client.closed).toMatchObject({ code: 4003 });
+    });
+
+    it("answers with the route's ready, then delivers messages sent during the open, in order, then later ones", async () => {
+      const security = new FakeTopic();
+      let release!: () => void;
+      security.gate = new Promise(resolve => { release = resolve; });
+      await start(undefined, { topics: { security } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 3 }] });
+      await vi.waitFor(() => expect(security.opens).toHaveLength(1));
+      expect(security.opens[0]!.request).toEqual({ topic: "security", afterOffset: 3 });
+      expect(security.opens[0]!.sink.user().id).toBe(PERSON);
+      security.opens[0]!.sink.message("security", { kind: "a" }, 4);
+      security.opens[0]!.sink.message("heartbeat", {});
+      release();
+      await vi.waitFor(() => expect(topicFrames(client)).toHaveLength(3));
+      security.opens[0]!.sink.message("security", { kind: "b" }, 5);
+      await vi.waitFor(() => expect(topicFrames(client)).toEqual([
+        { type: "topic.subscribed", id: "t1", topic: "security", ready: { cursor: 7 } },
+        { type: "topic.message", topic: "security", event: "security", data: { kind: "a" }, offset: 4 },
+        { type: "topic.message", topic: "security", event: "heartbeat", data: {} },
+        { type: "topic.message", topic: "security", event: "security", data: { kind: "b" }, offset: 5 }]));
+    });
+
+    it("leaves an open topic as it is on a second subscribe, and ends it on unsubscribe, a sink end or the socket's close", async () => {
+      const security = new FakeTopic(), device = new FakeTopic();
+      await start(undefined, { topics: { security, device } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security" }, { topic: "device", device: DEVICE, options: { heldHeartbeat: true } }] });
+      await vi.waitFor(() => expect(topicFrames(client)).toHaveLength(2));
+      send(client, { type: "topic.subscribe", id: "t2", topics: [{ topic: "security" }] });
+      await settle(client);
+      expect([security.opens.length, topicFrames(client).length]).toEqual([1, 2]);
+      send(client, { type: "topic.unsubscribe", id: "u1", topic: "security" });
+      await vi.waitFor(() => expect(topicFrames(client).at(-1)).toEqual({ type: "topic.ended", id: "u1", topic: "security", code: "unsubscribed" }));
+      expect(security.stops).toBe(1);
+      send(client, { type: "topic.unsubscribe", id: "u2", topic: "security" });
+      device.opens[0]!.sink.end("signals_unhealthy");
+      await vi.waitFor(() => expect(topicFrames(client).at(-1)).toEqual({ type: "topic.ended", topic: "device", code: "signals_unhealthy" }));
+      device.opens[0]!.sink.message("presence", {});
+      await settle(client);
+      expect(topicFrames(client)).toHaveLength(4);
+      expect([device.stops, client.ws.readyState]).toEqual([1, WebSocket.OPEN]);
+      send(client, { type: "topic.subscribe", id: "t3", topics: [{ topic: "device", device: DEVICE }] });
+      await vi.waitFor(() => expect(device.opens).toHaveLength(2));
+      client.ws.close();
+      await client.closed;
+      await vi.waitFor(() => expect(device.stops).toBe(2));
+    });
+
+    it("ends `unavailable` when the open fails or refuses, and stops an open that answers after the socket closed", async () => {
+      const security = new FakeTopic(), device = new FakeTopic();
+      security.answer = "throw"; device.answer = "unavailable";
+      await start(undefined, { topics: { security, device } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security" }, { topic: "device", device: DEVICE }] });
+      await vi.waitFor(() => expect(topicFrames(client).map(value => value.type === "topic.ended" && value.code)).toEqual(["unavailable", "unavailable"]));
+      device.answer = "ready";
+      let release!: () => void;
+      device.gate = new Promise(resolve => { release = resolve; });
+      send(client, { type: "topic.subscribe", id: "t2", topics: [{ topic: "device", device: DEVICE }] });
+      await vi.waitFor(() => expect(device.opens).toHaveLength(2));
+      client.ws.close();
+      await client.closed;
+      release();
+      await vi.waitFor(() => expect(device.stops).toBe(1));
     });
   });
 

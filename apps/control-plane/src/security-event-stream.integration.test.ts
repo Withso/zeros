@@ -41,6 +41,25 @@ database("security event stream token lifetime through the router and PostgreSQL
     expect(await ready(offered)).toContain('"features":["catalog-events-v1","account-stream-v1"],"accountStreamUrl":"wss://realtime.example.test/v2/cloud/account-stream"}');
   });
 
+  it("names the account stream in the snapshot only with topics-v1 offered, leaving the snapshot otherwise unchanged", async () => {
+    const URL = "wss://realtime.example.test/v2/cloud/account-stream";
+    const snapshot = async (offers: Parameters<typeof createSecurityEventRoutes>[2]) => {
+      const routes = new Hono();
+      routes.use("*", async (c, next) => { c.set("user", user); await next(); });
+      routes.route("/", createSecurityEventRoutes(pool, broker, offers));
+      const response = await routes.request("/v1/auth/snapshot");
+      expect(response.status).toBe(200);
+      return await response.json() as Record<string, unknown>;
+    };
+    const plain = await snapshot({ accountStreamUrl: URL });
+    expect(plain).not.toHaveProperty("accountStreamUrl");
+    expect(plain).not.toHaveProperty("accountStreamFeatures");
+    expect(await snapshot({ topics: true })).not.toHaveProperty("accountStreamUrl");
+    const offered = await snapshot({ accountStreamUrl: URL, topics: true });
+    expect(offered).toMatchObject({ accountStreamUrl: URL, accountStreamFeatures: ["topics-v1"], account: plain.account, cursor: plain.cursor });
+    expect(Object.keys(offered).sort()).toEqual([...Object.keys(plain), "accountStreamFeatures", "accountStreamUrl"].sort());
+  });
+
   it("announces security-resume-v1 only with AUTH_EVENTS_RESUME, and a resumed stream replays from its cursor", async () => {
     const read = async (routes: Hono, path = "/v1/auth/events") => {
       const controller = new AbortController(), response = await routes.request(path, { signal: controller.signal });

@@ -1,4 +1,4 @@
-import { ACCOUNT_STREAM_FEATURE } from "./cloud/account-stream-contract.js";
+import { ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_TOPICS_FEATURE } from "./cloud/account-stream-contract.js";
 import { IOS_PUSH_FEATURE } from "./ios-push/contract.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -537,6 +537,9 @@ export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
   offers: { accountStreamUrl?: string; iosPushRegistration?: boolean; resume?: boolean; delivery?: boolean;
+    /** topics-v1 (CLOUD_V2_ACCOUNT_STREAM_TOPICS): the snapshot names the account stream, so a desktop can open it before
+     * (or instead of) this route's stream; the socket's own `ready` says which topics it serves. */
+    topics?: boolean;
     /** AUTH_EVENTS_CATALOG_SCOPE: replay with listSecurityEvents' catalogScope. */
     catalogScope?: boolean;
     /** Tests only: the heartbeat (a minute) and, while delivery is proven, the safety read (10 minutes). */
@@ -549,8 +552,10 @@ export function createSecurityEventRoutes(
   const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : []),
     ...(offers.resume ? [SECURITY_RESUME_FEATURE] : []), ...(offers.delivery ? [CATALOG_DELIVERY_FEATURE] : [])],
     ...(offers.accountStreamUrl ? { accountStreamUrl: offers.accountStreamUrl } : {}) };
+  const snapshotOffer = offers.topics && offers.accountStreamUrl
+    ? { accountStreamUrl: offers.accountStreamUrl, accountStreamFeatures: [ACCOUNT_STREAM_TOPICS_FEATURE] } : {};
   app.get("/v1/auth/snapshot", async (c) =>
-    c.json(await getSecuritySnapshot(pool, c.get("user"))),
+    c.json({ ...await getSecuritySnapshot(pool, c.get("user")), ...snapshotOffer }),
   );
   app.get("/v1/auth/events", async (c) => {
     const user = c.get("user");

@@ -4,6 +4,7 @@ import { ACCOUNT_STREAM_PROTOCOL } from "@zeros/protocol/cloud-v2-account-stream
 import { ACCOUNT_STREAM_IDLE, ACCOUNT_STREAM_LIVE_EVENT, ACCOUNT_STREAM_LIVE_IDLE, ACCOUNT_STREAM_NOTICE_EVENT, ACCOUNT_STREAM_STATE_EVENT,
   AccountStreamFollowSchema, type AccountStreamFollow, type AccountStreamLiveSnapshot, type AccountStreamState } from "../../shared/cloud-account-stream";
 import { AccountStreamClient, type AccountStreamClientDeps, type AccountStreamSocket, type AccountStreamTarget } from "./client";
+import type { AccountStreamTopicHandler } from "./topics";
 
 /** The same dial as workspace sync: bearer header, the stream's subprotocol, no redirects, a bounded handshake. A
  * refused upgrade is reported with its HTTP status, so the client can tell a refused token from a malformed request. */
@@ -41,6 +42,12 @@ export function installAccountStream(deps: Install): AccountStreamClient {
 export function accountStreamOffer(url: string | null): void {
   if (!client) return;
   if (url) client.start(url); else client.stop();
+}
+/** topics-v1: carries an event stream on the socket while the server offers it; without a client, its own route. */
+export function accountStreamTopic(name: Parameters<AccountStreamClient["topic"]>[0], handler: AccountStreamTopicHandler): { close(): void } {
+  if (client) return client.topic(name, handler);
+  handler.fallback("stopped");
+  return { close: () => {} };
 }
 /** A different account or session: what the socket proved belonged to the previous one. */
 export function accountStreamSessionChanged(): void { client?.stop(); }

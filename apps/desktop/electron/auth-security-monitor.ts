@@ -1,3 +1,4 @@
+import { ACCOUNT_STREAM_TOPICS_FEATURE } from "@zeros/protocol/cloud-v2-account-stream";
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { logSignedOut, type SignedOutReason } from "./auth-signed-out-log";
 import { publishCloudCatalogSignal } from "./cloud-catalog-signals";
@@ -317,10 +318,26 @@ export function readyOffersAccountStream(data: string, baseUrl: string): string 
   if (!data || data.length > MAX_SSE_EVENT_BYTES) return null;
   try {
     const ready = JSON.parse(data) as { features?: unknown; accountStreamUrl?: unknown } | null;
-    if (!Array.isArray(ready?.features) || !ready.features.includes("account-stream-v1") || typeof ready.accountStreamUrl !== "string") return null;
-    // The socket carries the account's bearer token: only to the API's own host and port, never to a neighbour
-    // under a shared suffix.
-    const url = new URL(ready.accountStreamUrl), api = new URL(baseUrl);
+    if (!Array.isArray(ready?.features) || !ready.features.includes("account-stream-v1")) return null;
+    return accountStreamUrl(ready.accountStreamUrl, baseUrl);
+  } catch { return null; }
+}
+
+/** topics-v1: the snapshot names the account stream when the server can carry this desktop's event streams on it, so
+ * the socket opens without waiting for this monitor's own stream. Held to the same URL rules as the ready offer. */
+export function snapshotOffersAccountStream(body: unknown, baseUrl: string): string | null {
+  const root = record(body);
+  const features = root?.accountStreamFeatures;
+  if (!Array.isArray(features) || !features.includes(ACCOUNT_STREAM_TOPICS_FEATURE)) return null;
+  return accountStreamUrl(root?.accountStreamUrl, baseUrl);
+}
+
+// The socket carries the account's bearer token: only over wss, to the API's own host and port, never to a neighbour
+// under a shared suffix.
+function accountStreamUrl(value: unknown, baseUrl: string): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value), api = new URL(baseUrl);
     if (url.protocol !== "wss:" || url.username || url.password || url.host !== api.host) return null;
     return url.href;
   } catch { return null; }
@@ -669,7 +686,8 @@ export class WorkOSDesktopSecurityMonitor {
         await response.body?.cancel().catch(() => undefined);
         return "transient";
       }
-      const snapshot = parseSnapshot(await boundedJson(response));
+      const body = await boundedJson(response);
+      const snapshot = parseSnapshot(body);
       if (!snapshot) return "transient";
       if (
         snapshot.account.id !== binding.accountId ||
@@ -701,6 +719,9 @@ export class WorkOSDesktopSecurityMonitor {
       this.lastSnapshot = snapshot;
       this.snapshotAt = this.now(); this.resumes = 0;
       if (!replay) this.cursor = snapshot.cursor;
+      // topics-v1: open the socket now; this stream's own ready still confirms or withdraws the offer.
+      const offered = snapshotOffersAccountStream(body, this.baseUrl);
+      if (offered) this.options.accountStream?.(offered);
       if (this.connectStreams) this.connectStream(session, binding, this.cursor);
       return "active";
     } catch {

@@ -8,6 +8,7 @@ import {
   desktopSecurityEventAction,
   readyAnnouncesCatalogEvents,
   readyOffersAccountStream,
+  snapshotOffersAccountStream,
   cloudCatalogChange,
 } from "../auth-security-monitor";
 
@@ -310,6 +311,32 @@ describe("account-stream-v1 offer on the account events stream", () => {
       "wss://zeros.build.example.test/s", "wss://user:pass@api-alpha.zeros.build/s", "https://api-alpha.zeros.build/s", "not a url"])
       expect(readyOffersAccountStream(ready({ features: ["account-stream-v1"], accountStreamUrl: other }), API), other).toBeNull();
     expect(readyOffersAccountStream("not json", API)).toBeNull();
+  });
+
+  it("opens the account stream from the snapshot only where it offers topics-v1, under the ready offer's URL rules", async () => {
+    const url = `wss://${new URL(API).host}/v2/cloud/account-stream`;
+    expect(snapshotOffersAccountStream({ accountStreamUrl: url, accountStreamFeatures: ["topics-v1"] }, API)).toBe(url);
+    expect(snapshotOffersAccountStream({ accountStreamUrl: url }, API)).toBeNull();
+    expect(snapshotOffersAccountStream({ accountStreamUrl: url, accountStreamFeatures: ["account-stream-v1"] }, API)).toBeNull();
+    expect(snapshotOffersAccountStream({ accountStreamFeatures: ["topics-v1"] }, API)).toBeNull();
+    for (const other of [url.replace("wss:", "ws:"), "wss://evil.example.test/v2/cloud/account-stream",
+      url.replace("wss://", "wss://user:pass@"), url.replace(new URL(API).host, `${new URL(API).hostname}:444`), "not a url"])
+      expect(snapshotOffersAccountStream({ accountStreamUrl: other, accountStreamFeatures: ["topics-v1"] }, API), other).toBeNull();
+    expect(snapshotOffersAccountStream(null, API)).toBeNull();
+
+    const snapshot = { account: { id: "account", status: "active", revision: 1 }, session: { id: "session", status: "active" },
+      organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4 };
+    const opened = async (body: Record<string, unknown>) => {
+      const accountStream = vi.fn();
+      const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: API, connectStreams: false, emit: vi.fn(), clearSession: vi.fn(() => false),
+        getSession: async () => ({ provider: "workos", accessToken: "access", accountId: "account", sessionId: "session" }), accountStream,
+        fetch: async () => Response.json(body) } as never);
+      expect(await monitor.revalidate("launch", true)).toBe("active");
+      return accountStream.mock.calls;
+    };
+    expect(await opened({ ...snapshot, accountStreamUrl: url, accountStreamFeatures: ["topics-v1"] })).toEqual([[url]]);
+    expect(await opened(snapshot)).toEqual([]);
+    expect(await opened({ ...snapshot, accountStreamUrl: "wss://evil.example.test/x", accountStreamFeatures: ["topics-v1"] })).toEqual([]);
   });
 
   it("ends the offer when the session is gone or revoked, never by itself signing out", async () => {

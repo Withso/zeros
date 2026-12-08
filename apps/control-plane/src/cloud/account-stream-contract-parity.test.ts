@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED, ACCOUNT_STREAM_TOPIC_ENDS, ACCOUNT_STREAM_TOPIC_NAMES, ACCOUNT_STREAM_TOPICS_FEATURE, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, AccountStreamClientFrameSchema,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
 import { CLOUD_V2_LIVE_STATES } from "./chat-live.js";
 
@@ -7,7 +7,8 @@ type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } 
 type Protocol = { AccountStreamClientFrameSchema: Schema; parseAccountStreamServerFrame(text: string): { ok: boolean; frame?: unknown };
   ACCOUNT_STREAM_FEATURE: string; ACCOUNT_STREAM_PATH: string; ACCOUNT_STREAM_PROTOCOL: string;
   ACCOUNT_STREAM_IDS_PER_REQUEST: number; ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION: number;
-  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number; ACCOUNT_STREAM_LIVE_FEATURE: string; ACCOUNT_STREAM_RENEW_FEATURE: string; ACCOUNT_STREAM_REAUTH_FEATURE: string; ACCOUNT_STREAM_REAUTH_REFUSED_CODE: number; ACCOUNT_STREAM_LIVE_STATES: readonly string[] };
+  ACCOUNT_STREAM_DELTA_FEATURE: string; ACCOUNT_STREAM_WATCHES_PER_CONNECTION: number; ACCOUNT_STREAM_LIVE_FEATURE: string; ACCOUNT_STREAM_RENEW_FEATURE: string; ACCOUNT_STREAM_REAUTH_FEATURE: string; ACCOUNT_STREAM_REAUTH_REFUSED_CODE: number; ACCOUNT_STREAM_LIVE_STATES: readonly string[];
+  ACCOUNT_STREAM_TOPICS_FEATURE: string; ACCOUNT_STREAM_TOPIC_NAMES: readonly string[]; ACCOUNT_STREAM_TOPIC_ENDS: readonly string[] };
 let protocol: Protocol;
 beforeAll(async () => {
   const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
@@ -29,6 +30,8 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     expect(protocol.ACCOUNT_STREAM_RENEW_FEATURE).toBe(ACCOUNT_STREAM_RENEW_FEATURE);
     expect([protocol.ACCOUNT_STREAM_REAUTH_FEATURE, protocol.ACCOUNT_STREAM_REAUTH_REFUSED_CODE]).toEqual([ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED.code]);
     expect(protocol.ACCOUNT_STREAM_LIVE_STATES).toEqual(CLOUD_V2_LIVE_STATES);
+    expect([protocol.ACCOUNT_STREAM_TOPICS_FEATURE, protocol.ACCOUNT_STREAM_TOPIC_NAMES, protocol.ACCOUNT_STREAM_TOPIC_ENDS])
+      .toEqual([ACCOUNT_STREAM_TOPICS_FEATURE, ACCOUNT_STREAM_TOPIC_NAMES, ACCOUNT_STREAM_TOPIC_ENDS]);
   });
 
   it.each([
@@ -71,6 +74,21 @@ describe("the desktop's account-stream parser and the server's own schema", () =
     { frame: { type: "reauthenticate", id: "r", token: "t".repeat(16_385) }, valid: false },
     { frame: { type: "reauthenticate", id: "r", token: "two words" }, valid: false },
     { frame: { type: "reauthenticate", id: "r", token: "t", sessionId: "s" }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "security" }] }, valid: true },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "security", afterOffset: 0 }, { topic: "device", device: { deviceId: W, registrationId: W, instanceId: W },
+      options: { syncWanted: true, syncHints: true, heldHeartbeat: true, notifyTurnKey: false } }] }, valid: true },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "device", device: { deviceId: W, registrationId: W, instanceId: W } }] }, valid: true },
+    { frame: { type: "topic.subscribe", id: "t", topics: [] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "security" }, { topic: "security" }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "chat" }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "security", afterOffset: -1 }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "security", after: 1 }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "device", device: { deviceId: W, registrationId: W } }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "device", device: { deviceId: "d", registrationId: W, instanceId: W } }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "device", device: { deviceId: W, registrationId: W, instanceId: W }, options: { teamSharing: true } }] }, valid: false },
+    { frame: { type: "topic.subscribe", id: "t", topics: [{ topic: "security" }], token: "t" }, valid: false },
+    { frame: { type: "topic.unsubscribe", id: "u", topic: "device" }, valid: true },
+    { frame: { type: "topic.unsubscribe", id: "u", topic: "chat" }, valid: false },
     { frame: null, valid: false },
   ])("accept and refuse a client frame alike: $frame", ({ frame, valid }) => {
     const server = AccountStreamClientFrameSchema.safeParse(frame), desktop = protocol.AccountStreamClientFrameSchema.safeParse(frame);
@@ -108,12 +126,22 @@ describe("the desktop's account-stream parser and the server's own schema", () =
       { type: "expiring", closesAt: 1_765_000_000_000 },
       { type: "renewed", id: "r", closesAt: 1_765_000_300_000 },
       { type: "reauthenticated", id: "r", closesAt: 1_765_000_300_000 },
+      { type: "ready", state: "live", limits: ACCOUNT_STREAM_LIMITS, features: [ACCOUNT_STREAM_TOPICS_FEATURE] },
+      { type: "topic.subscribed", id: "t", topic: "security", ready: { cursor: 7, features: ["catalog-events-v1"] } },
+      { type: "topic.message", topic: "security", event: "security", data: { kind: "session.revoked" }, offset: 8 },
+      { type: "topic.message", topic: "device", event: "heartbeat", data: {} },
+      ...ACCOUNT_STREAM_TOPIC_ENDS.map(code => ({ type: "topic.ended" as const, topic: "device" as const, code })),
+      { type: "topic.ended", id: "t", topic: "security", code: "unavailable" },
     ];
     for (const frame of frames) expect(protocol.parseAccountStreamServerFrame(JSON.stringify(frame)), frame.type).toEqual({ ok: true, frame });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "content", workspaceId: W }))).toEqual({ ok: false, reason: "ignored" });
     expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "messages", workspaceId: W, chatId: "a", revision: -1 })))
       .toEqual({ ok: false, reason: "invalid" });
     expect(protocol.parseAccountStreamServerFrame("{")).toEqual({ ok: false, reason: "invalid" });
+    expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "topic.ended", topic: "device", code: "drained" })), "an end code added later")
+      .toEqual({ ok: true, frame: { type: "topic.ended", topic: "device", code: "unavailable" } });
+    expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "topic.message", topic: "security", event: "", data: {} })), "no event name")
+      .toEqual({ ok: false, reason: "invalid" });
     for (const [name, value] of [["an unknown state", { state: "thinking" }], ["revision 0", { revision: 0 }], ["a sender that is not an id", { turn: { userId: "me" } }]] as const)
       expect(protocol.parseAccountStreamServerFrame(JSON.stringify({ type: "live", workspaceId: W, chatId: "a", revision: 1, state: "idle", ...value })), name)
         .toEqual({ ok: false, reason: "invalid" });

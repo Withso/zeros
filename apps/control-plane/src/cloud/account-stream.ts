@@ -3,9 +3,9 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED, ACCOUNT_STREAM_TOPICS_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
   AccountStreamClientFrameSchema, type AccountStreamChatRevision, type AccountStreamClientFrame, type AccountStreamDelta,
-  type AccountStreamServerFrame } from "./account-stream-contract.js";
+  type AccountStreamServerFrame, type AccountStreamTopicEnd, type AccountStreamTopicName, type AccountStreamTopicRequest } from "./account-stream-contract.js";
 import { authorizationHint } from "./execution/authorization-cache.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, parsePromptReceiptNotice } from "./prompt-receipts.js";
@@ -67,9 +67,29 @@ export type AccountStreamDeps = {
    * compares the real answer with what it would have released, counting hits, loads and mismatches. on: a proof no
    * wake has named releases for ACCOUNT_STREAM_PROOF_MAX_AGE_MS, and until the provider session's end. */
   wakes?: "off" | "shadow" | "on";
+  /** topics-v1 (CLOUD_V2_ACCOUNT_STREAM_TOPICS), present only while its flag is on: the topics this replica serves. A
+   * topic absent here ends `unavailable` on subscribe, and the client reads that stream from its own route. */
+  topics?: { [Name in AccountStreamTopicName]?: AccountStreamTopic<Extract<AccountStreamTopicRequest, { topic: Name }>> };
   /** Tests only: the backoff bounds after a failed session batch (default SESSION_RETRY_MS). */
   sessionRetryMs?: { min: number; max: number };
 };
+
+/** topics-v1: what a topic's server side may do on one socket. */
+export type AccountStreamTopicSink = {
+  /** The socket's person as last verified: the upgrade's, or its latest reauthentication's. */
+  user(): AuthedUser;
+  /** One event of the topic's route, unchanged; `offset` where the route numbers its events. */
+  message(event: string, data: unknown, offset?: number): void;
+  /** Ends the topic on this socket, which stays open. */
+  end(code: AccountStreamTopicEnd): void;
+};
+/** topics-v1: one topic's server side. `open` answers a subscribe with the route's `ready` data and how to stop, or why
+ * it cannot be served now. Messages sent before it answers are delivered after `topic.subscribed`, in order. */
+export interface AccountStreamTopic<Request extends AccountStreamTopicRequest = AccountStreamTopicRequest> {
+  open(request: Request, sink: AccountStreamTopicSink): Promise<{ ready: Record<string, unknown>; stop(): void } | { ended: AccountStreamTopicEnd }>;
+}
+/** topics-v1: one topic on one socket, from its subscribe until it ends. */
+type OpenTopic = { stop: () => void; opened: boolean; early: Array<{ event: string; data: unknown; offset?: number }> };
 
 /** The relay's legacy authority window (relay.ts LEGACY_AUTHORITY_WINDOW_MS). */
 export const ACCOUNT_STREAM_AUTHORITY_WINDOW_MS = 5_000;
@@ -145,6 +165,8 @@ type Stream = {
   watches: Map<string, Watch>;
   /** Workspaces with a watched change waiting for its read: their later notices wait behind it, in order. */
   awaiting: Map<string, number>;
+  /** topics-v1: the topics open or opening on this socket. */
+  topics: Map<AccountStreamTopicName, OpenTopic>;
   /** Watched changes back in the queue with their read's answer; null sends the plain notice. */
   resolved: WeakMap<Notice, DeltaRead | null>;
   deltaSent: Array<{ at: number; bytes: number }>;
@@ -175,7 +197,8 @@ export class AccountStream {
   private readonly followers = new Map<string, Set<Stream>>();
   /** `connections` is the minute's peak; `dropped` the streams ended for a missed pong, which the peak never shows. */
   private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0, dropped: 0,
-    reauths: 0, sessionChecks: 0, sessionReads: 0, sessionFailures: 0 };
+    reauths: 0, sessionChecks: 0, sessionReads: 0, sessionFailures: 0,
+    topicSubscribes: 0, topicUnavailable: 0 };
   /** reauth-v1 refusals by reason; never a token or a session id. */
   private readonly reauthRefusals = new Map<string, number>();
   /** Shadow: rechecks the longer proof would have skipped (hits) or still needed (loads); skipped answers narrower than
@@ -397,7 +420,7 @@ export class AccountStream {
     this.people.set(person.id, person);
     const stream: Stream = { ws, user, person, followed: new Set(), pending: new Set(), session, queue: [], generation: 0,
       reading: false, scheduled: false, behind: false, alive: true, live: false, active: new Map(), requests: Promise.resolve(), requestTimes: [],
-      watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [] };
+      watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [], topics: new Map() };
     person.streams.add(stream);
     this.census.connections = Math.max(this.census.connections, this.connections());
     this.census.people = Math.max(this.census.people, this.streamingPeople());
@@ -407,8 +430,10 @@ export class AccountStream {
     ws.on("close", () => this.detach(stream));
     ws.on("message", (data, binary) => {
       const frame = binary ? null : parse(data);
-      // An unadvertised reauthenticate is refused as older servers refuse an unknown frame.
-      if (!frame || frame.type === "reauthenticate" && !this.deps.reauth) { ws.close(4003, "invalid_frame"); return; }
+      // An unadvertised reauthenticate or topic frame is refused as older servers refuse an unknown frame.
+      if (!frame || frame.type === "reauthenticate" && !this.deps.reauth || frame.type.startsWith("topic.") && !this.deps.topics) {
+        ws.close(4003, "invalid_frame"); return;
+      }
       const now = this.now();
       stream.requestTimes = stream.requestTimes.filter(at => now - at < RATE_WINDOW_MS);
       if (stream.requestTimes.length >= this.limits.requestsPerMinute) { ws.close(4029, "rate_limited"); return; }
@@ -417,9 +442,9 @@ export class AccountStream {
       stream.requests = stream.requests.then(() => this.request(stream, frame)).catch(() => ws.close(1011, "stream_unavailable"));
     });
     this.send(stream, { type: "ready", state: this.healthy ? "live" : "paused", limits: this.limits,
-      ...(this.deps.delta || this.deps.live || this.deps.renew || this.deps.reauth ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
+      ...(this.deps.delta || this.deps.live || this.deps.renew || this.deps.reauth || this.deps.topics ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
         ...(this.deps.live ? [ACCOUNT_STREAM_LIVE_FEATURE] : []), ...(this.deps.renew ? [ACCOUNT_STREAM_RENEW_FEATURE] : []),
-        ...(this.deps.reauth ? [ACCOUNT_STREAM_REAUTH_FEATURE] : [])] } : {}) });
+        ...(this.deps.reauth ? [ACCOUNT_STREAM_REAUTH_FEATURE] : []), ...(this.deps.topics ? [ACCOUNT_STREAM_TOPICS_FEATURE] : [])] } : {}) });
   }
 
   /** The socket closes 4002 just before its token ends; with renew-v1 the client is told a minute earlier. */
@@ -554,6 +579,49 @@ export class AccountStream {
     this.sessionRetry.unref?.();
   }
 
+  /**
+   * topics-v1: opens each named topic this replica serves, answering `topic.subscribed` with the route's `ready`, or
+   * `topic.ended` (`unavailable` for one it does not serve now). A topic already open on this socket is left as it is:
+   * its earlier subscribe answered it. A topic's messages reach the socket only after its `topic.subscribed`.
+   */
+  private async subscribeTopics(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "topic.subscribe" }>): Promise<void> {
+    for (const request of frame.topics) {
+      const name = request.topic;
+      if (stream.topics.has(name)) continue;
+      this.census.topicSubscribes++;
+      const topic = this.deps.topics?.[name] as AccountStreamTopic | undefined;
+      if (!topic) { this.census.topicUnavailable++; this.send(stream, { type: "topic.ended", id: frame.id, topic: name, code: "unavailable" }); continue; }
+      const open: OpenTopic = { stop: () => {}, opened: false, early: [] };
+      stream.topics.set(name, open);
+      const current = () => stream.topics.get(name) === open;
+      const sink: AccountStreamTopicSink = {
+        user: () => stream.user,
+        message: (event, data, offset) => {
+          if (!current()) return;
+          if (!open.opened) { open.early.push({ event, data, ...(offset === undefined ? {} : { offset }) }); return; }
+          this.send(stream, { type: "topic.message", topic: name, event, data, ...(offset === undefined ? {} : { offset }) });
+        },
+        end: code => { if (current()) this.endTopic(stream, name, open, code); },
+      };
+      let answer: Awaited<ReturnType<AccountStreamTopic["open"]>>;
+      try { answer = await topic.open(request, sink); } catch { answer = { ended: "unavailable" }; }
+      if (!current() || stream.ws.readyState !== WebSocket.OPEN) { if ("stop" in answer) answer.stop(); continue; }
+      if ("ended" in answer) { this.endTopic(stream, name, open, answer.ended, frame.id); continue; }
+      open.stop = answer.stop;
+      open.opened = true;
+      this.send(stream, { type: "topic.subscribed", id: frame.id, topic: name, ready: answer.ready });
+      for (const early of open.early.splice(0)) this.send(stream, { type: "topic.message", topic: name, ...early });
+    }
+  }
+
+  private endTopic(stream: Stream, name: AccountStreamTopicName, open: OpenTopic, code: AccountStreamTopicEnd, id?: string): void {
+    stream.topics.delete(name);
+    open.early = [];
+    try { open.stop(); } catch { /* the topic is ended either way */ }
+    if (code === "unavailable") this.census.topicUnavailable++;
+    if (stream.ws.readyState === WebSocket.OPEN) this.send(stream, { type: "topic.ended", topic: name, code, ...(id ? { id } : {}) });
+  }
+
   private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
     switch (frame.type) {
       case "subscribe":
@@ -563,6 +631,12 @@ export class AccountStream {
       case "watch": this.watch(stream, frame); return;
       case "renew": return this.renew(stream, frame);
       case "reauthenticate": return this.reauthenticate(stream, frame);
+      case "topic.subscribe": return this.subscribeTopics(stream, frame);
+      case "topic.unsubscribe": {
+        const open = stream.topics.get(frame.topic);
+        if (open) this.endTopic(stream, frame.topic, open, "unsubscribed", frame.id);
+        return;
+      }
       case "unwatch":
         this.unwatch(stream, frame.workspaceId.toLowerCase(), frame.chatId);
         this.send(stream, { type: "unwatched", id: frame.id });
@@ -631,6 +705,8 @@ export class AccountStream {
   private detach(stream: Stream): void {
     clearTimeout(stream.tokenTimer); clearTimeout(stream.renewTimer);
     this.sessionQueue.delete(stream);
+    for (const open of stream.topics.values()) { try { open.stop(); } catch { /* closing either way */ } }
+    stream.topics.clear();
     const person = stream.person;
     person.streams.delete(stream);
     for (const workspaceId of [...stream.followed, ...stream.pending]) this.unfollow(stream, workspaceId);
@@ -1066,15 +1142,17 @@ export class AccountStream {
     const refusals = [...this.reauthRefusals].map(([reason, count]) => `${reason}:${count}`).join(",");
     const reauthPart = this.deps.reauth ? ` reauths=${this.census.reauths} reauth_refusals=${refusals || "0"} session_checks=${this.census.sessionChecks}` +
       ` session_reads=${this.census.sessionReads} session_failures=${this.census.sessionFailures}` : "";
+    const topicPart = this.deps.topics ? ` topic_subscribes=${this.census.topicSubscribes} topic_unavailable=${this.census.topicUnavailable}` : "";
     const wake = this.wakeCensus;
     const wakePart = this.deps.wakes === "shadow" ? ` wakes=shadow hits=${wake.hits} loads=${wake.loads} mismatches=${wake.mismatches} aged=${wake.aged}`
       : this.deps.wakes === "on" ? ` wakes=on extended=${wake.extended}` : "";
     // open and dropped go last: readers of the earlier fields are unchanged.
     if (connections || notices || rechecks || resyncs || dropped || this.deps.delta && (watching || delta.reads))
-      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared} open=${live} dropped=${dropped}${reauthPart}`);
+      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared} open=${live} dropped=${dropped}${reauthPart}${topicPart}`);
     this.census.connections = open; this.census.people = people; this.census.notices = 0; this.census.rechecks = 0; this.census.rechecksShared = 0; this.census.resyncs = 0;
     this.census.renewals = 0; this.census.renewRefusals = 0; this.census.dropped = 0;
     this.census.reauths = 0; this.census.sessionChecks = 0; this.census.sessionReads = 0; this.census.sessionFailures = 0;
+    this.census.topicSubscribes = 0; this.census.topicUnavailable = 0;
     this.reauthRefusals.clear();
     Object.assign(this.wakeCensus, { hits: 0, loads: 0, mismatches: 0, aged: 0, extended: 0 });
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });

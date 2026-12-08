@@ -58,12 +58,32 @@ export const ACCOUNT_STREAM_RENEW_FEATURE = "renew-v1";
  * the client then signs in again through its full reconnect. */
 export const ACCOUNT_STREAM_REAUTH_FEATURE = "reauth-v1";
 export const ACCOUNT_STREAM_REAUTH_REFUSED = { code: 4004, reason: "reauth_refused" } as const;
+/** topics-v1 (CLOUD_V2_ACCOUNT_STREAM_TOPICS): the desktop's server-sent event streams carried on this socket as topics
+ * (Conductor's subscribe.batch), advertised in `ready.features` while the flag is on. A client sends `topic.*` frames
+ * only after it is advertised. A topic this server does not serve now ends `unavailable`, and the client uses that
+ * stream's own route instead. Each topic's `ready`, events and data are that route's, unchanged. */
+export const ACCOUNT_STREAM_TOPICS_FEATURE = "topics-v1";
+export const ACCOUNT_STREAM_TOPIC_NAMES = ["security", "device"] as const;
+export type AccountStreamTopicName = typeof ACCOUNT_STREAM_TOPIC_NAMES[number];
+/** Why a topic ended on a socket that stays open: the route's own reasons for closing its stream, and an unsubscribe. */
+export const ACCOUNT_STREAM_TOPIC_ENDS = ["unavailable", "signals_unhealthy", "revoked", "unsubscribed"] as const;
+export type AccountStreamTopicEnd = typeof ACCOUNT_STREAM_TOPIC_ENDS[number];
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
 const workspaces = z.array(uuid).min(1).max(ACCOUNT_STREAM_LIMITS.idsPerRequest);
 const chatId = z.string().min(1).max(256);
 const revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+/** topics-v1: `afterOffset` is the security stream's `?after=` cursor; the device topic names the device as the route's
+ * headers do, and the route's opt-ins. */
+export const AccountStreamTopicRequestSchema = z.discriminatedUnion("topic", [
+  z.object({ topic: z.literal("security"), afterOffset: revision.optional() }).strict(),
+  z.object({ topic: z.literal("device"), device: z.object({ deviceId: uuid, registrationId: uuid, instanceId: uuid }).strict(),
+    options: z.object({ syncWanted: z.boolean(), syncHints: z.boolean(), heldHeartbeat: z.boolean(), notifyTurnKey: z.boolean() })
+      .partial().strict().optional() }).strict(),
+]);
+export type AccountStreamTopicRequest = z.infer<typeof AccountStreamTopicRequestSchema>;
 
 /** Strict, so a later field (per-chat content in C2) is refused by an older server rather than ignored. */
 export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
@@ -77,6 +97,11 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("renew"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
   /** reauth-v1: the same, answered `reauthenticated` or closed ACCOUNT_STREAM_REAUTH_REFUSED. Never logged. */
   z.object({ type: z.literal("reauthenticate"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
+  /** topics-v1: each topic at most once, answered per topic by `topic.subscribed` or `topic.ended`. */
+  z.object({ type: z.literal("topic.subscribe"), id: requestId, topics: z.array(AccountStreamTopicRequestSchema).min(1).max(ACCOUNT_STREAM_TOPIC_NAMES.length)
+    .refine(topics => new Set(topics.map(entry => entry.topic)).size === topics.length, "Duplicate account-stream topic") }).strict(),
+  /** topics-v1: answered `topic.ended` with `unsubscribed`, or nothing where the topic is not subscribed. */
+  z.object({ type: z.literal("topic.unsubscribe"), id: requestId, topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES) }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
@@ -127,4 +152,10 @@ export type AccountStreamServerFrame =
   /** renew-v1: that `renew` was accepted; the new `closesAt` follows the fresh token's end. */
   | { type: "renewed"; id: string; closesAt: number }
   /** reauth-v1: that `reauthenticate` was accepted; the new `closesAt` follows the fresh token's end. */
-  | { type: "reauthenticated"; id: string; closesAt: number };
+  | { type: "reauthenticated"; id: string; closesAt: number }
+  /** topics-v1: the topic is open on this socket; `ready` is its route's `ready` data. Its messages follow this frame. */
+  | { type: "topic.subscribed"; id: string; topic: AccountStreamTopicName; ready: Record<string, unknown> }
+  /** topics-v1: one event of the topic's route, unchanged; `offset` where the route numbers its events (security's `id`). */
+  | { type: "topic.message"; topic: AccountStreamTopicName; event: string; data: unknown; offset?: number }
+  /** topics-v1: the topic ended on this socket, which stays open; `id` names the request it answers, if any. */
+  | { type: "topic.ended"; topic: AccountStreamTopicName; code: AccountStreamTopicEnd; id?: string };
