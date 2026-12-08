@@ -2,6 +2,7 @@ import { hasCloudWorkspaceAccountAccess } from "../features/team/cloud-workspace
 import { ControlPlaneError } from "../features/team/control-plane";
 import { cloudWorkspaceKey, type CloudWorkspaceTarget } from "../platform/bridge/cloud-workspace-key";
 import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
+import { CATALOG_SETTLED_FALLBACK_MS, catalogHintsTrusted, catalogTrustEpoch, subscribeCatalogTrust } from "./cloud-catalog-events";
 import {
   canReadCloudWorkspace,
   cloudCatalogGeneration,
@@ -140,19 +141,31 @@ export async function wakeCloudWorkspace(
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const waitForProgress = async (previous: CloudWorkspaceDocument) => {
+    let offTrust = () => {};
     const progress = new Promise<void>((resolve, reject) => {
       let reading = false;
       onProgress = current => { if (current !== previous) resolve(); };
-      // Catalog/runtime publications settle immediately, including while a
-      // detail refresh is hung. Poll only when no exact-workspace event arrives.
-      if (!reading && timer === undefined) timer = setTimeout(() => {
+      const read = () => {
         timer = undefined;
         reading = true;
         void refreshCloudWorkspace(target, "wake").then(() => resolve(), reject);
-      }, 2_000);
+      };
+      // Catalog/runtime publications settle immediately, including while a
+      // detail refresh is hung. Poll only when no exact-workspace event arrives:
+      // after two seconds, or CATALOG_SETTLED_FALLBACK_MS while catalog hints are
+      // pushed under proof, back to two at once when that trust ends.
+      const startedAt = Date.now(), hints = catalogTrustEpoch();
+      const trusted = catalogHintsTrusted(hints, startedAt + CATALOG_SETTLED_FALLBACK_MS);
+      if (!reading && timer === undefined) timer = setTimeout(read, trusted ? CATALOG_SETTLED_FALLBACK_MS : 2_000);
+      if (trusted) offTrust = subscribeCatalogTrust(() => {
+        if (timer === undefined || catalogHintsTrusted(hints, startedAt + CATALOG_SETTLED_FALLBACK_MS)) return;
+        offTrust();
+        clearTimeout(timer);
+        timer = setTimeout(read, Math.max(0, startedAt + 2_000 - Date.now()));
+      });
     });
     try { await wait(progress); }
-    finally { onProgress = undefined; clearTimeout(timer); timer = undefined; }
+    finally { onProgress = undefined; offTrust(); clearTimeout(timer); timer = undefined; }
   };
   // Compute drain/create/setup are server-owned progress, not agent admission
   // time. Keep waiting without a short client deadline; bound even hung IPC

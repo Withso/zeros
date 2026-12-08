@@ -69,6 +69,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "on"]).default("off"),
   ),
+  /** /v1/auth/events offers catalog-delivery-v1: ready and heartbeats state whether delivery is proven, so a desktop
+   * settles lifecycle waits on catalog hints while it is (security-events.ts). Default off. */
+  AUTH_EVENTS_CATALOG_DELIVERY: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -244,6 +250,8 @@ export type Config = {
   authEventsPush?: boolean;
   /** AUTH_EVENTS_RESUME: /v1/auth/events offers security-resume-v1. */
   authEventsResume?: boolean;
+  /** AUTH_EVENTS_CATALOG_DELIVERY: /v1/auth/events offers catalog-delivery-v1. */
+  authEventsCatalogDelivery?: boolean;
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1325,6 +1333,7 @@ export function loadConfig(
     securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
     authEventsPush: e.AUTH_EVENTS_PUSH === "on",
     authEventsResume: e.AUTH_EVENTS_RESUME === "on",
+    authEventsCatalogDelivery: e.AUTH_EVENTS_CATALOG_DELIVERY === "on",
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

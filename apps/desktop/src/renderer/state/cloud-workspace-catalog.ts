@@ -28,6 +28,7 @@ import { registerSharingRoleLookup, subscribeWorkspaceReadOnly } from "../platfo
 import type { Project } from "./projects-store";
 import { clearCloudComposerPrs } from "./read-caches";
 import { forgetSidebarRepositoryFilter, sidebarRepositoryFilterOwner } from "./sidebar-list-preferences";
+import { CATALOG_SETTLED_FALLBACK_MS, catalogHintsTrusted, catalogTrustEpoch, subscribeCatalogTrust } from "./cloud-catalog-events";
 
 export const cloudWorkspaceDetails =
   new KeyedAsyncCache<CloudWorkspaceDocument>(128);
@@ -661,6 +662,7 @@ export async function waitForCloudWorkspaceLifecycle(
       clearTimeout(timer);
       clearTimeout(safety);
       off();
+      offTrust();
     };
     const fail = (error: unknown) => {
       if (settled) return;
@@ -682,7 +684,15 @@ export async function waitForCloudWorkspaceLifecycle(
         }
       } catch (error) { fail(error); }
     };
-    const poll = () => {
+    // catalog-delivery-v1: while hints are pushed under proof, the hint-driven read settles the wait and this one reads
+    // only after CATALOG_SETTLED_FALLBACK_MS without a confirmed document. A dropped, renewed, polled or stale stream
+    // returns it to the one-second poll at once, for the rest of the wait.
+    let hints = catalogTrustEpoch(), confirmed = cloudWorkspaceDocument(target), confirmedAt = Date.now();
+    const onHints = () => {
+      if (hints !== null && !catalogHintsTrusted(hints, Date.now() + CATALOG_SETTLED_FALLBACK_MS)) hints = null;
+      return hints !== null;
+    };
+    const poll = (delay?: number) => {
       if (settled) return;
       if (reading || timer !== undefined) return;
       timer = setTimeout(() => {
@@ -692,13 +702,32 @@ export async function waitForCloudWorkspaceLifecycle(
         reading = true;
         void refreshCloudWorkspace(target, "lifecycle").then(() => {
           reading = false;
+          confirmedAt = Date.now();
           observe();
           if (!settled) poll();
         }, fail);
-      }, 1_000);
+      }, delay ?? (onHints() ? Math.max(0, confirmedAt + CATALOG_SETTLED_FALLBACK_MS - Date.now()) : 1_000));
+    };
+    const rearm = (delay?: number) => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      poll(delay);
     };
     // Exact catalog events can finish even while the fallback read is hung.
-    const off = subscribeCloudWorkspaces(observe);
+    const off = subscribeCloudWorkspaces(() => {
+      observe();
+      if (settled || hints === null) return;
+      const current = cloudWorkspaceDocument(target);
+      if (current === confirmed) return;
+      confirmed = current;
+      confirmedAt = Date.now();
+      rearm();
+    });
+    const offTrust = hints === null ? () => {} : subscribeCatalogTrust(() => {
+      if (settled || hints === null || onHints()) return;
+      rearm(Math.max(0, confirmedAt + 1_000 - Date.now()));
+    });
     observe();
     if (!settled) poll();
   });

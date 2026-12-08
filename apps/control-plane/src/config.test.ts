@@ -104,6 +104,13 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: "1" })).toThrow();
   });
 
+  it("keeps catalog delivery statements off unless AUTH_EVENTS_CATALOG_DELIVERY is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).authEventsCatalogDelivery).toBe(false);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_DELIVERY: " On " }).authEventsCatalogDelivery).toBe(true);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_DELIVERY: "off" }).authEventsCatalogDelivery).toBe(false);
+    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_DELIVERY: "1" })).toThrow();
+  });
+
   it("keeps scoped security event wakes off unless SECURITY_EVENT_SCOPED_WAKES is on, and refuses other values", () => {
     expect(loadConfig(baseEnv()).securityEventScopedWakes).toBe(false);
     expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: " On " }).securityEventScopedWakes).toBe(true);

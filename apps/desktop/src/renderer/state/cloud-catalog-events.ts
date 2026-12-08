@@ -6,6 +6,37 @@ export function catalogRefreshDelayMs(catalogEvents: boolean, lifecyclePending: 
 
 type Listen = (name: string, handler: (payload: unknown) => void) => Promise<() => void>;
 
+/** catalog-delivery-v1 (AUTH_EVENTS_CATALOG_DELIVERY): while the server pushes catalog hints under proof, a lifecycle or
+ * wake wait settles on the hint-driven read and reads for itself only after this long without a confirmed document. */
+export const CATALOG_SETTLED_FALLBACK_MS = 3_000;
+/** The stream's minute heartbeat plus slack: older contact no longer proves delivery. */
+export const CATALOG_DELIVERY_CONTACT_MS = 75_000;
+type CatalogTrust = { epoch: number; contactAt: number } | null;
+let catalogTrust: CatalogTrust = null;
+const trustListeners = new Set<() => void>();
+function setCatalogTrust(payload: unknown): void {
+  const state = payload as { catalogEvents?: unknown; delivery?: unknown; epoch?: unknown; contactAt?: unknown } | null;
+  const next: CatalogTrust = state?.catalogEvents === true && state.delivery === "proven" && typeof state.epoch === "number"
+    && typeof state.contactAt === "number" ? { epoch: state.epoch, contactAt: state.contactAt } : null;
+  if (next?.epoch === catalogTrust?.epoch && next?.contactAt === catalogTrust?.contactAt) return;
+  catalogTrust = next;
+  for (const listener of trustListeners) listener();
+}
+/** The stream epoch a wait may trust catalog hints under, or null: no stream, delivery not proven, or contact stale. */
+export function catalogTrustEpoch(at: number = Date.now()): number | null {
+  return catalogTrust && at - catalogTrust.contactAt < CATALOG_DELIVERY_CONTACT_MS ? catalogTrust.epoch : null;
+}
+/** Whether hints are still trusted at `at` under the epoch a wait began with: any drop, reconnect, renewal, polled
+ * delivery or stale contact since then ends it. */
+export function catalogHintsTrusted(epoch: number | null, at: number = Date.now()): boolean {
+  return epoch !== null && catalogTrustEpoch(at) === epoch;
+}
+/** Every change of the stream's stated delivery, epoch or contact. */
+export function subscribeCatalogTrust(listener: () => void): () => void {
+  trustListeners.add(listener);
+  return () => { trustListeners.delete(listener); };
+}
+
 /** At most one catalog read per burst of change hints: the first hint waits this long to gather the burst; hints that
  * arrive while a read is in flight give one trailing read this long after it ends. */
 export const CATALOG_HINT_COALESCE_MS = 1_000;
@@ -68,6 +99,7 @@ export function watchCloudCatalogEvents(listen: Listen, on: {
   };
   let announced = false;
   const apply = (payload: unknown) => {
+    setCatalogTrust(payload);
     const next = (payload as { catalogEvents?: unknown } | null)?.catalogEvents === true;
     if (next === active) return;
     active = next;
@@ -84,7 +116,7 @@ export function watchCloudCatalogEvents(listen: Listen, on: {
     hint(target, typeof change.change === "string" ? change.change : "");
     if (change.change === "pull_request" && !stopped) on.gitRefs?.(target);
   });
-  return { active: () => active, catchUp: now, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
+  return { active: () => active, catchUp: now, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); setCatalogTrust(null); } };
 }
 
 
