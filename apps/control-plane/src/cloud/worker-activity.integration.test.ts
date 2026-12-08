@@ -9,12 +9,13 @@ suite("worker activity report", () => {
   let pool: pg.Pool, f: ExecutionFixture;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
   afterAll(async () => pool.end());
-  beforeEach(async () => {
-    f = await executionFixture(pool, { teamOwnership: true });
+  const setup = async (options: Parameters<typeof executionFixture>[1] = {}) => {
+    f = await executionFixture(pool, { teamOwnership: true, ...options });
     await f.login(f.creator, "claude"); await f.activate();
     expect((await f.hello()).status).toBe(200);
     await pool.query("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
-  });
+  };
+  beforeEach(() => setup());
   afterEach(async () => { vi.restoreAllMocks(); await f?.close(); });
   const logins = async () => (await pool.query("SELECT creator_agent_logins FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].creator_agent_logins;
 
@@ -36,7 +37,10 @@ suite("worker activity report", () => {
     expect(JSON.stringify(await logins())).toContain("codex");
   });
 
-  it("keeps the active mark when the login refresh fails", async () => {
+  it.each([["without the worker session cache", "off"], ["with the worker session cache on", "on"]] as const)("keeps the active mark when the login refresh fails %s", async (_name, cache) => {
+    // With the cache the report confirms availability instead of refreshing it: that read fails here.
+    if (cache === "on") { await f.close(); await setup({ workerSessionCache: "on" }); }
+    vi.spyOn(f.cp.execution.deps.logins, "confirmAvailability").mockRejectedValue(new Error("provider outage"));
     await pool.query("UPDATE cloud_v2_workspaces SET active_at=now()-interval '1 hour' WHERE id=$1", [f.workspace.id]);
     vi.spyOn(f.cp.execution.deps.logins, "refreshAvailability").mockRejectedValue(new Error("provider outage"));
     expect((await f.worker("activity", { idle: false })).status).toBe(500);

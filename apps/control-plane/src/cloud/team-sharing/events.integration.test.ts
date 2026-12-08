@@ -14,10 +14,13 @@ database("passive team transcript events", () => {
   const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
   const controllers: AbortController[] = [];
   const pumps: Promise<void>[] = [];
+  /** Restores what a test patched even when it times out mid-way, so its patch cannot hang the tests after it. */
+  const restores: Array<() => void> = [];
   const replicas: CloudTeamSharing[] = [];
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL,max: 6 }); });
   beforeEach(async () => { now = Date.now(); f = await teamSharingFixture(pool,{ eventNow: () => now }); });
   afterEach(async () => {
+    for (const restore of restores.splice(0)) restore();
     for (const controller of controllers.splice(0)) controller.abort();
     await Promise.all(readers.splice(0).map(reader => reader.cancel()));
     await Promise.all(pumps.splice(0));
@@ -148,6 +151,7 @@ database("passive team transcript events", () => {
       await write.call(this,message);
       if (message.event === "ready") { entered(); await held; }
     });
+    restores.push(() => { release(); transport.mockRestore(); });
     const controller = new AbortController(); controllers.push(controller);
     const response = await f.app.request(`/v1/cloud-v2/workspaces/${f.workspace.id}/events`,{ signal: controller.signal,
       headers: { "X-Zeros-Team-Sharing": "1","x-test-actor": f.viewer.id } });
@@ -158,7 +162,9 @@ database("passive team transcript events", () => {
     await reached;
     let changed!: () => void;
     const hint = new Promise<void>(resolve => { changed=resolve; });
-    const unsubscribe = f.sharing.signals.subscribe(f.workspace.id,event => { if (event === "changed") changed(); });
+    // With CLOUD_V2_TEAM_CHANGE_PARTS a title write arrives as its part, `detail`.
+    const unsubscribe = f.sharing.signals.subscribe(f.workspace.id,event => { if (event === "changed" || event === "detail") changed(); });
+    restores.push(unsubscribe);
     try {
       await pool.query("UPDATE cloud_v2_workspaces SET title='After ready' WHERE id=$1",[f.workspace.id]);
       await hint;
