@@ -17,8 +17,8 @@ export type AccountStreamTopicFallback = "not_offered" | "not_served" | "socket"
 export interface AccountStreamTopicHandler {
   /** The subscribe entry for this topic now; asked on every (re)subscribe, so the security cursor stays current. */
   request(): AccountStreamTopicRequest;
-  /** The topic is open on this socket; `ready` is its route's ready data. */
-  subscribed(ready: Record<string, unknown>): void;
+  /** The topic is open on this socket; `ready` is its route's ready data, `features` what the topic offers beyond it. */
+  subscribed(ready: Record<string, unknown>, features?: readonly string[]): void;
   message(event: string, data: unknown, offset?: number): void;
   /** Delivery stopped: the topic ended on an open socket (`ended`), or the socket closed (`socket`). It subscribes again by
    * itself and says `subscribed`. */
@@ -92,7 +92,7 @@ export class AccountStreamTopics {
       if (entry.phase !== "subscribing" || frame.id !== entry.request) return;
       this.host.clear(entry.timer); entry.timer = null;
       entry.phase = "subscribed"; entry.attempt = 0; entry.routeFirst = false;
-      entry.handler.subscribed(frame.ready);
+      entry.handler.subscribed(frame.ready, frame.features ?? []);
       return;
     }
     if (frame.type === "topic.message") { if (entry.phase === "subscribed") entry.handler.message(frame.event, frame.data, frame.offset); return; }

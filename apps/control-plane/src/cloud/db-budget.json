@@ -70,6 +70,10 @@
     "device.token-rollover(topic)": {
       "transactions": 0,
       "statements": 0
+    },
+    "device.topic-safety-read(heartbeat)": {
+      "transactions": 1,
+      "statements": 2
     }
   },
   "authEvents": {

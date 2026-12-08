@@ -11,6 +11,8 @@ export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 /** A stream opened with LOCAL_COMMAND_SYNC_HINTS_HEADER may name this in ready: each forwarded change of this Mac's
  * connections then arrives as a `sync` event, so a quiet reopen needs no connections read. */
 export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
+/** On the device topic's `topic.subscribed`: the socket proves the Mac live, so it sends no heartbeat POST. */
+export const DEVICE_SOCKET_LIVENESS_FEATURE = "device-socket-liveness-v1";
 export const LOCAL_COMMAND_SYNC_HINTS_HEADER = "X-Zeros-Device-Sync-Hints";
 /** X-Zeros-Client-Features opt-in: Macs rows carry machineId and online. */
 export const MAC_MACHINES_FEATURE = "mac-machines-v1";

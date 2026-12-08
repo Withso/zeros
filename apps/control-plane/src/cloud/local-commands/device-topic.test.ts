@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import type { AccountStreamTopicEnd } from "../account-stream-contract.js";
+import type { ProcessLease } from "../process-lease.js";
 import { CloudV2PromptSignals } from "../prompt-signals.js";
+import { DEVICE_SOCKET_LIVENESS_FEATURE } from "./contract.js";
 import { DeviceTopicGate } from "./device-gate.js";
 import { createDeviceTopic } from "./device-topic.js";
 import { CloudLocalDevices } from "./devices.js";
-import { deviceSignal } from "./signals.js";
+import { deviceSignal, type CloudLocalCommandSignals } from "./signals.js";
 
 const PERSON = "44444444-4444-4444-8444-444444444444";
 const device = (index = 1) => ({ deviceId: `11111111-1111-4111-8111-${String(index).padStart(12, "0")}`,
@@ -325,5 +327,58 @@ describe("the device topic's gate under load", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(f.closeStream).toHaveBeenCalledTimes(12);
     expect(peak).toBe(3);
+  });
+});
+
+/** A held device topic whose access can change with no hint: it reads only on hints and its safety interval. */
+async function held(heartbeat: boolean) {
+  const identity = device(), user = person();
+  const devices = new CloudLocalDevices({} as pg.Pool), waits = new CloudV2PromptSignals();
+  let access = true;
+  const value = () => ({ device: { ...identity, name: "Fixture", capabilities: ["local-commands-v1" as const] },
+    presence: { presenceRequired: access, reachableUntil: access ? new Date(Date.now()+65_000).toISOString() : null }, hasRequests: false, checkedAt: new Date().toISOString() });
+  vi.spyOn(devices, "openStream").mockResolvedValue({ streamId: "stream", leased: true, checkedAt: new Date().toISOString() });
+  vi.spyOn(devices, "closeStream").mockResolvedValue();
+  const snapshot = vi.spyOn(devices, "snapshot").mockImplementation(async () => value());
+  const lease = { acquire: vi.fn(async () => "lease"), orphan: vi.fn(), hold: vi.fn(() => ({ confirm: vi.fn(), release: vi.fn() })) };
+  const signals = { start: async () => {}, healthy: () => true, delivering: () => true, wait: waits.wait.bind(waits),
+    deviceChanges: () => () => {}, sessionChanged: () => () => {} };
+  const messages: Array<{ event: string; data: unknown }> = [];
+  const opened = await createDeviceTopic({ devices, signals: signals as unknown as CloudLocalCommandSignals, push: true,
+    presenceLease: lease as unknown as ProcessLease, tokenHandoff: true }, { gate: new DeviceTopicGate(3, 0), ...(heartbeat ? { heartbeat: true } : {}) })
+    .open({ topic: "device", device: identity }, { user: () => user, message: (event, data) => { messages.push({ event, data }); }, end: () => {} });
+  if (!("stop" in opened)) throw new Error("ended");
+  stops.push(() => opened.stop());
+  snapshot.mockClear();
+  return { opened, snapshot, messages, loseAccess: () => { access = false; } };
+}
+
+describe("the device topic's heartbeat (CLOUD_V2_DEVICE_TOPIC_HEARTBEAT)", () => {
+  it("offers device-socket-liveness-v1 and rereads a held stream every 30 minutes instead of 10", async () => {
+    const t = await held(true);
+    expect(t.opened.features).toEqual([DEVICE_SOCKET_LIVENESS_FEATURE]);
+    await vi.advanceTimersByTimeAsync(30 * 60_000 - 1);
+    expect(t.snapshot).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.snapshot).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(t.snapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells the Mac of an access change no hint covers (a Hold, an entitlement or a connection's window) within 30 minutes", async () => {
+    const t = await held(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    t.loseAccess();
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(t.messages.filter(message => message.event === "heartbeat").at(-1)?.data).toMatchObject({ presence: { presenceRequired: false } });
+  });
+
+  it("without it, offers nothing and keeps the ten-minute safety read", async () => {
+    const t = await held(false);
+    expect(t.opened.features).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(t.snapshot).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(t.snapshot).toHaveBeenCalledTimes(3);
   });
 });

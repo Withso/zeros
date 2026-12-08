@@ -17,7 +17,8 @@ export class DeviceControlError extends Error {
 }
 
 type EventName = keyof typeof LocalCommandEventSchemas;
-export type DeviceEvent = { [K in EventName]: { event: K; data: z.infer<(typeof LocalCommandEventSchemas)[K]> } }[EventName];
+/** `socketLiveness` (a ready from the device topic offering device-socket-liveness-v1): no heartbeat POST is needed. */
+export type DeviceEvent = { [K in EventName]: { event: K; data: z.infer<(typeof LocalCommandEventSchemas)[K]>; socketLiveness?: boolean } }[EventName];
 
 const ERROR_BYTES = 8192, REPLY_BYTES = 256 * 1024;
 const repository = z.string().max(201).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/);

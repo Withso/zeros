@@ -353,6 +353,9 @@ export type CloudV2Config = {
    * socket, with no reopen at each token renewal. Needs CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED.
    * CLOUD_V2_DEVICE_TOPIC_ENABLED=true; default off. */
   deviceTopic?: boolean;
+  /** CLOUD_V2_DEVICE_TOPIC_HEARTBEAT: with deviceTopic, a held topic stream rereads every 30 minutes instead of 10 and
+   * offers device-socket-liveness-v1, after which the Mac stops its heartbeat POST. Default off. */
+  deviceTopicHeartbeat?: boolean;
   /** Wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow|on; default off. shadow listens on
    * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s; on
    * releases under that proof, so a notice no wake has named needs no recheck transaction. */
@@ -594,6 +597,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceTokenHandoff)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOKEN_HANDOFF must be off or on");
   const deviceSyncHints = env.CLOUD_V2_DEVICE_SYNC_HINTS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceSyncHints)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_SYNC_HINTS must be off or on");
+  const deviceTopicHeartbeat = env.CLOUD_V2_DEVICE_TOPIC_HEARTBEAT?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(deviceTopicHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOPIC_HEARTBEAT must be off or on");
   const deviceHeldHeartbeat = env.CLOUD_V2_DEVICE_HELD_HEARTBEAT?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceHeldHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_HELD_HEARTBEAT must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
@@ -654,6 +659,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamTopics: accountStreamTopics === "true",
     deployDrain: deployDrain === "true",
     deviceTopic: deviceTopic === "true",
+    deviceTopicHeartbeat: deviceTopicHeartbeat === "on",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",

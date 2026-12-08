@@ -723,7 +723,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
     // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
     v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined,
-    deviceTopicRoutes(v2, presenceLease, routes.localDevices)) : null;
+    deviceTopicRoutes(v2, presenceLease, routes.localDevices), { heartbeat: v2.deviceTopicHeartbeat === true }) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, accountStreamSubscription(accountStream,
     { live: v2.accountStreamLive === true && v2.promptOutbox === true, wakes: v2.accountStreamWakes ?? "off", reauth: v2.accountStreamReauth === true },
     { pool })) : null;

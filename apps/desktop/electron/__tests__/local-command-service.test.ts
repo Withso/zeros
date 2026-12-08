@@ -332,6 +332,30 @@ describe("R1 device-liveness-v1", () => {
   });
 });
 
+describe("device-socket-liveness-v1 (the device topic's socket proves the Mac live)", () => {
+  const ready = { event: "ready" as const, data: { deviceId, registrationId: device.registrationId, instanceId: device.instanceId,
+    presence: { presenceRequired: true, reachableUntil: null }, heartbeatIntervalMs: 1_800_000 as const, features: ["device-liveness-v1" as const] } };
+
+  it("sends no heartbeat POST while its stream offers it, and beats again on a stream that does not", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const s = await setup();
+    const beats = () => s.calls.filter(call => call === "heartbeat").length;
+    s.push({ ...ready, socketLiveness: true });
+    for (let minute = 0; minute < 61; minute++) {
+      s.push({ event: "heartbeat", data: { at: new Date(Date.now()).toISOString(), presence: { presenceRequired: true, reachableUntil: null } } });
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(beats()).toBe(0);
+    // The route's stream (or an older server's topic) carries no such offer: the POST resumes at once.
+    s.push(null);
+    await vi.advanceTimersByTimeAsync(10_000);
+    s.push(ready);
+    await vi.advanceTimersByTimeAsync(1);
+    await wait(() => expect(beats()).toBe(1));
+    await s.service.stop();
+  });
+});
+
 describe("idle is quiet: the device stream hints sync only when something it reads changed", () => {
   it("hints on ready and on a presenceRequired flip, never on a presence frame that only extends reachableUntil", async () => {
     const root = await mkdtemp(join(tmpdir(), "local-command-hints-")); directories.push(root);

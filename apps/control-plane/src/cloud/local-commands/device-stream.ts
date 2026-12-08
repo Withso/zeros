@@ -100,6 +100,8 @@ export async function runDeviceStream(deps: CloudLocalDeviceRoutes, opened: Open
   tokenEndNow?(): number;
   /** Why an aborted stream ended, where it is not the client's close (DeviceStreamStop). */
   abortedAs?(): DeviceStreamStop | undefined;
+  /** How often a stream with pushes rereads for inputs no hint covers; STREAM_SAFETY_MS unless a device topic's says. */
+  safetyMs?: number;
   /** A device topic's: database work through the replica's gate (device-gate.ts). `priority`: a delivery to a stream
    * woken by its own device's hint; `urgent` makes it one if that hint arrives while it waits. `closing`: the close,
    * which an abort does not cancel. */
@@ -146,7 +148,7 @@ export async function runDeviceStream(deps: CloudLocalDeviceRoutes, opened: Open
         // Required presence is renewed by this read, or by the keyed renewal, so it keeps the heartbeat cadence; a
         // stream held by the process lease needs neither. A LISTEN session that is up but not proven to deliver
         // (deliveryProof) reads at every heartbeat, as without pushes.
-        const due = heartbeat && beatsSinceRead+1 >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS;
+        const due = heartbeat && beatsSinceRead+1 >= (input.safetyMs ?? STREAM_SAFETY_MS)/STREAM_FALLBACK_MS;
         const renew = !held && deps.push && deps.renewPresence && initial.streamId && heartbeat && snapshot?.presence.presenceRequired;
         let read = !deps.push || !deps.signals.delivering() || !snapshot || woken || observedChange || pendingNotifications.size > 0 || due
           || heartbeat && snapshot.presence.presenceRequired && !renew && !held;

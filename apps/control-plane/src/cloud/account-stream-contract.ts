@@ -154,7 +154,8 @@ export type AccountStreamServerFrame =
   /** reauth-v1: that `reauthenticate` was accepted; the new `closesAt` follows the fresh token's end. */
   | { type: "reauthenticated"; id: string; closesAt: number }
   /** topics-v1: the topic is open on this socket; `ready` is its route's `ready` data. Its messages follow this frame. */
-  | { type: "topic.subscribed"; id: string; topic: AccountStreamTopicName; ready: Record<string, unknown> }
+  /** `features`: what the topic offers beyond its route's ready (device-socket-liveness-v1); older clients ignore it. */
+  | { type: "topic.subscribed"; id: string; topic: AccountStreamTopicName; ready: Record<string, unknown>; features?: string[] }
   /** topics-v1: one event of the topic's route, unchanged; `offset` where the route numbers its events (security's `id`). */
   | { type: "topic.message"; topic: AccountStreamTopicName; event: string; data: unknown; offset?: number }
   /** topics-v1: the topic ended on this socket, which stays open; `id` names the request it answers, if any. */

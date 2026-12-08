@@ -96,7 +96,8 @@ export interface AccountStreamTopic<Request extends AccountStreamTopicRequest = 
   /** `stop("token_end")`: the socket ended for its token (4002, or a refused reauthentication), and its client reopens.
    * `stop("revoked")`: the socket was refused its session (4001). `stop("deploy_drain")`: a deploy's drain closed the
    * socket (1012), and its client reopens on another replica. */
-  open(request: Request, sink: AccountStreamTopicSink): Promise<{ ready: Record<string, unknown>; stop(reason?: AccountStreamTopicStop): void } | { ended: AccountStreamTopicEnd }>;
+  open(request: Request, sink: AccountStreamTopicSink): Promise<{ ready: Record<string, unknown>; features?: string[]; stop(reason?: AccountStreamTopicStop): void }
+    | { ended: AccountStreamTopicEnd }>;
 }
 /** topics-v1: one topic on one socket, from its subscribe until it ends. */
 export type AccountStreamTopicStop = "token_end" | "revoked" | "deploy_drain";
@@ -648,7 +649,8 @@ export class AccountStream {
       if ("ended" in answer) { this.endTopic(stream, name, open, answer.ended, frame.id); continue; }
       open.stop = answer.stop;
       open.opened = true;
-      if (!this.send(stream, { type: "topic.subscribed", id: frame.id, topic: name, ready: answer.ready })) { this.lostTopic(stream, name, open); continue; }
+      if (!this.send(stream, { type: "topic.subscribed", id: frame.id, topic: name, ready: answer.ready,
+        ...(answer.features?.length ? { features: answer.features } : {}) })) { this.lostTopic(stream, name, open); continue; }
       for (const early of open.early.splice(0)) if (!this.topicMessage(stream, name, open, early)) break;
     }
   }

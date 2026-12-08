@@ -6,6 +6,8 @@ export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
 export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
+/** On the device topic's `topic.subscribed`: the socket proves the Mac live, so it sends no heartbeat POST. */
+export const DEVICE_SOCKET_LIVENESS_FEATURE = "device-socket-liveness-v1";
 export const DEVICE_SYNC_HINTS_HEADER = "x-zeros-device-sync-hints";
 export const DEVICE_HELD_HEARTBEAT_HEADER = "x-zeros-device-held-heartbeat";
 export const MAC_MACHINES_FEATURE = "mac-machines-v1";

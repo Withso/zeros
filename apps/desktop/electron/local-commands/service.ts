@@ -66,6 +66,8 @@ export class LocalCommandService {
   private quietReopen = false;
   /** A stream is open and said ready: only then is this Mac deliverable, so only then does it beat. */
   private streamLive = false;
+  /** device-socket-liveness-v1 on this stream: its socket proves the Mac live, so no heartbeat POST is sent. */
+  private socketLiveness = false;
   /** device-sync-hints-v1: the latest ready announced it and no stream has ended uncleanly since. */
   private syncPushes = false;
   private loop?: Promise<void>;
@@ -260,7 +262,7 @@ export class LocalCommandService {
   }
   private async beat(): Promise<void> {
     const device = this.device;
-    if (!device || !this.presence.presenceRequired || !this.streamLive) return;
+    if (!device || !this.presence.presenceRequired || !this.streamLive || this.socketLiveness) return;
     // One beat per second at most (a reconnect and a presence flip can coincide).
     if (Date.now() - this.lastBeatAt < 1_000) return;
     this.lastBeatAt = Date.now();
@@ -274,6 +276,8 @@ export class LocalCommandService {
   private onEvent(event: DeviceEvent): void {
     // Closed diagnostics on every channel open: the interval and features the ready named (no ids or tokens).
     if (event.event === "ready") this.log(`ready heartbeat_interval_ms=${event.data.heartbeatIntervalMs} features=${(event.data as { features?: readonly string[] }).features?.join(",") || "none"}`);
+    // Each stream's ready says it again: the next (the route's, an older server's) may not offer it.
+    if (event.event === "ready") this.socketLiveness = event.socketLiveness === true;
     if (event.event === "ready" && event.data.heartbeatIntervalMs !== this.heartbeatMs) {
       this.heartbeatMs = event.data.heartbeatIntervalMs;
       if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = undefined; }

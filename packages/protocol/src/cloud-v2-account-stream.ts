@@ -122,7 +122,8 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
   /** reauth-v1: the `reauthenticate` was accepted; the socket now closes at `closesAt` unless reauthenticated again. */
   z.object({ type: z.literal("reauthenticated"), id: requestId, closesAt: revision }),
   /** topics-v1: the topic is open; `ready` is its route's ready data, read by that route's own parser. */
-  z.object({ type: z.literal("topic.subscribed"), id: requestId, topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES), ready: z.record(z.string(), z.unknown()) }),
+  z.object({ type: z.literal("topic.subscribed"), id: requestId, topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES), ready: z.record(z.string(), z.unknown()),
+    features: z.array(z.string().min(1).max(64)).max(8).optional() }),
   /** topics-v1: one event of the topic's route; `data` is read by that route's own parser. */
   z.object({ type: z.literal("topic.message"), topic: z.enum(ACCOUNT_STREAM_TOPIC_NAMES), event: z.string().min(1).max(64), data: z.unknown(),
     offset: revision.optional() }),
