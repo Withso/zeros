@@ -19,6 +19,8 @@ import { createCloudV2ProxyRoutes } from "./proxy.js";
  * same with CLOUD_V2_AUTHORITY_REVISION_CACHE=on (authority-revision-cache.ts). */
 type Budget = { actions: Record<string, number>; turn: number; workerSessionCache: Record<string, number>;
   creatorProxy: Record<string, number>; authorityRevisionCache: Record<string, number>;
+  /** A creator (legacy) workspace's send and begin, flags off and with CLOUD_V2_AUTHORITY_REVISION_CACHE=on. */
+  creatorTurn: Record<string, number>; creatorTurnCached: Record<string, number>;
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
   idle: Record<string, { transactions: number; statements: number }> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
@@ -159,6 +161,37 @@ suite("cloud database budget per call", () => {
       }
     } finally { await f.close(); }
     const report = JSON.stringify(measured);
+    for (const [name, ceiling] of Object.entries(budget[section])) {
+      expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+      expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+    }
+  }, 60_000);
+
+  it.each([["creatorTurn", "off"], ["creatorTurnCached", "on"]] as const)("keeps a creator workspace's send and begin within %s", async (section, mode) => {
+    const f = await executionFixture(pool, { teamOwnership: true, authorityRevisionCache: mode });
+    const measured: Record<string, number> = {};
+    const call = async (name: string, run: () => Promise<Response>) => {
+      counts.set(name, 0);
+      const response = await scope.run(name, run);
+      expect(response.status, `${name} ${await response.clone().text()}`).toBeLessThan(300);
+      measured[name] = counts.get(name)!;
+      return response;
+    };
+    try {
+      await f.login(f.creator, "codex");
+      // A creator-only workspace's worker: no shared execution.
+      const features = f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+      expect((await f.hello(features)).status).toBe(200);
+      const input = f.prompt(randomUUID(), { agentId: "codex" });
+      await call("mac.send", () => f.send(input));
+      const pulled = await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features });
+      const delivery = (await pulled.json() as { prompts: Array<{ deliveryId: string }> }).prompts[0]!;
+      expect((await f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId: delivery.deliveryId }, { features })).status).toBe(200);
+      await call("worker.prompts/begin", () => f.worker("prompts/begin", { userMessageId: input.userMessageId, deliveryId: delivery.deliveryId,
+        dispatchId: randomUUID() }, { features }));
+    } finally { await f.close(); }
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget[section]).sort());
     for (const [name, ceiling] of Object.entries(budget[section])) {
       expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
       expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);

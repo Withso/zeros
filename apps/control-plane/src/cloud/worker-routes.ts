@@ -40,7 +40,7 @@ import { DIRECT_GRANT_LIFE_FEATURE, DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATU
 import { heldOpen } from "../request-timing.js";
 
 import type { CloudExecutionContexts } from "./execution/store.js";
-import { ActorBusy, ExecutionInactive, executionWorkerRequired } from "./execution/errors.js";
+import { ActorBusy, ExecutionActive, ExecutionInactive, executionWorkerRequired } from "./execution/errors.js";
 import { BusyLog } from "./execution/busy-log.js";
 import { activationBusy } from "./execution/activation-state.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
@@ -835,6 +835,18 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const outbox = deps.store.prompts;
     if (!outbox) throw new Error("Cloud prompt store is required");
     let promptPullOrder = 0;
+    // The execution mode this process last saw for a worker (token hash and boot), from its pull's session read or a
+    // begin. A hint only: a worker hinted legacy begins through the outbox with refuseActive, which reads the mode
+    // under the workspace lock and, if active, falls back to execution's begin, so a stale hint costs a transaction,
+    // never a different answer. Without the hint, begin tries execution first, as before.
+    const legacyWorkers = new Set<string>();
+    const noteMode = (token: string, bootId: string, mode: string | undefined) => {
+      const key = workerSessionKey(token, bootId);
+      legacyWorkers.delete(key);
+      if (mode === "active") return;
+      legacyWorkers.add(key);
+      if (legacyWorkers.size > 4_096) legacyWorkers.delete(legacyWorkers.values().next().value!);
+    };
     app.post(`${CLOUD_V2_WORKER_API}/prompts/pull`, async c => {
       // An older boot's slow auth or body read must not evict a successor's poll.
       const requestOrder = ++promptPullOrder;
@@ -904,6 +916,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         }
       };
       const reply = async (batch: CloudV2PromptPullReply) => {
+        if (deps.execution) noteMode(auth.token, auth.bootId, auth.workspace.executionMode);
         const value = await forWorker(batch);
         if (auth.workspace.boatSandboxId) void deps.outboundProof?.({ workspaceId: auth.workspace.id, bootId: auth.bootId,
           sandboxId: auth.workspace.boatSandboxId, accessEpoch: auth.workspace.accessEpoch }).catch(() => {});
@@ -927,10 +940,14 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const auth = credentials(c);
       const input = await body(c, CloudV2PromptBeginSchema);
       const features = workerFeatures(c);
+      const reuseContextId = deps.execution && features.has(SHARED_TURN_FOLLOW_UPS_FEATURE) ? c.req.header(SHARED_TURN_CONTEXT_HEADER) : undefined;
+      if (reuseContextId !== undefined && !z.uuid().safeParse(reuseContextId).success) throw new HttpError(400, "invalid_request", "Invalid worker request");
+      if (deps.execution && legacyWorkers.has(workerSessionKey(auth.token, auth.bootId))) {
+        try { return c.json(await outbox.begin(auth.token, auth.bootId, input, { refuseActive: true })); }
+        catch (error) { if (!(error instanceof ExecutionActive)) throw error; noteMode(auth.token, auth.bootId, "active"); }
+      }
       if (deps.execution) {
         try {
-          const reuseContextId = features.has(SHARED_TURN_FOLLOW_UPS_FEATURE) ? c.req.header(SHARED_TURN_CONTEXT_HEADER) : undefined;
-          if (reuseContextId !== undefined && !z.uuid().safeParse(reuseContextId).success) throw new HttpError(400, "invalid_request", "Invalid worker request");
           const attempt = reuseContextId ? { ...input, reuseContextId } : input;
           if (!features.has(BEGIN_LEASE_FEATURE)) return c.json(await deps.execution.begin(auth, attempt));
           const { reply, missed } = await deps.execution.beginWithLease(auth, attempt);
@@ -940,6 +957,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         } catch (error) {
           if (error instanceof ActorBusy && error.workspaceId) busy.record("begin", error.workspaceId, error.reason);
           if (!(error instanceof ExecutionInactive)) throw error;
+          noteMode(auth.token, auth.bootId, "legacy");
         }
       }
       return c.json(await outbox.begin(auth.token, auth.bootId, input));
