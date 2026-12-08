@@ -1804,12 +1804,19 @@ export class CloudV2Store {
   }
 
   async verifyProxyToken(token: string): Promise<(CloudV2Workspace & { accessEpoch?: string; loginRevision?: string }) | null> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<Row & { access_epoch: string; login_revision: string }>(
-      `SELECT ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},w.access_epoch::text,w.login_revision::text FROM cloud_v2_tokens t JOIN cloud_v2_workspaces w ON w.id = t.workspace_id
+    return withSystemTx(this.pool, tx => this.verifyProxyTokenIn(tx, token));
+  }
+
+  /** verifyProxyToken's read in a caller's transaction; `tokenRemainingMs` is the token's life left by this transaction's clock. */
+  async verifyProxyTokenIn(tx: Tx, token: string): Promise<(CloudV2Workspace & { accessEpoch: string; loginRevision: string; tokenRemainingMs: number }) | null> {
+    const { rows } = await tx.query<Row & { access_epoch: string; login_revision: string; token_remaining_ms: number }>(
+      `SELECT ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},w.access_epoch::text,w.login_revision::text,
+         (extract(epoch FROM t.expires_at - now()) * 1000)::float8 AS token_remaining_ms
+       FROM cloud_v2_tokens t JOIN cloud_v2_workspaces w ON w.id = t.workspace_id
        WHERE t.token_hash = $1 AND t.kind = 'proxy' AND t.expires_at > clock_timestamp() AND w.state = 'running' AND w.execution_mode<>'active' AND ${LIVE_ACCESS}`,
-      [hashCloudV2Token(token)],
-    ));
-    return rows[0] ? { ...workspace(rows[0]), accessEpoch: rows[0].access_epoch, loginRevision: rows[0].login_revision } : null;
+      [hashCloudV2Token(token)]);
+    const row = rows[0];
+    return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, tokenRemainingMs: row.token_remaining_ms } : null;
   }
 
   /** Milliseconds until a lifecycle row next becomes claimable, by the

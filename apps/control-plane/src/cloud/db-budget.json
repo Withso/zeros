@@ -17,6 +17,13 @@
     "worker.environment-reload(first)": 1,
     "worker.environment-reload(repeat)": 0
   },
+  "creatorProxy": {
+    "proxy.request": 3
+  },
+  "authorityRevisionCache": {
+    "proxy.request(first)": 2,
+    "proxy.request(repeat)": 1
+  },
   "idle": {
     "device.presence-minute(snapshot)": {
       "transactions": 1,

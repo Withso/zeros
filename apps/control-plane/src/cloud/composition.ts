@@ -56,6 +56,7 @@ import { runtimeStorageClient } from "./runtime-source.js";
 import { activeRuntimeQualification } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
+import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-revision-cache.js";
 import { CloudV2Relay } from "./relay.js";
 import { ACCOUNT_STREAM_CHANNELS, ACCOUNT_STREAM_WAKE_CHANNELS } from "./account-stream.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
@@ -577,7 +578,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workspaceSync,
     workspaceGithubReadTokens,
   };
-  const proxy: CloudV2ProxyDeps = { store, execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
+  // Proxy-token verdicts on this process's own LISTEN subscription (authority-revision-cache.ts); undefined when off.
+  const authorityRevisions = startAuthorityRevisionCache(v2.authorityRevisionCache, listenerPool, pool,
+    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
+  const proxy: CloudV2ProxyDeps = { store: proxyTokenVerifier(pool, store, authorityRevisions?.cache), execution, logins, authorizeSource, continueSource, ...(keys ? { refreshCodex: createCloudV2CodexRefresh(pool, keys) } : {}) };
   const api = { credentials: apiCredentials,
     service: new CloudApiService({ store, routes, credentials: apiCredentials, appBaseUrl: new URL(config.inviteLinkBase).origin }) };
   const workerRoute = async (id: string) => {
@@ -807,7 +811,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   readReport?.unref();
   const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start(), environmentReloadProof?.start()]); }, stop: async () => {
     executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport);
-    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop(), environmentReloadProof?.stop()]);
+    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop(), environmentReloadProof?.stop(), authorityRevisions?.stop()]);
     await Promise.all([...executionHints.values()].map(value => value.flight));
   } };
   void loginChanges?.start().catch(() => {}); // The shared listener retries and re-reads onReady.
@@ -1059,7 +1063,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.wake(); },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
-  return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
+  return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     processLease,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
