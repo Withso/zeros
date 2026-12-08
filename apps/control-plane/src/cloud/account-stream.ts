@@ -10,6 +10,7 @@ import { authorizationHint } from "./execution/authorization-cache.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, parsePromptReceiptNotice } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL, parseLiveNotice } from "./chat-live.js";
+import type { DeliveryProof } from "../postgres-notifications.js";
 
 /** What the history read (`history`) and the prompt receipt read (`receipts`) answer for one person and workspace. */
 export type AccountStreamGrant = { organizationId: string; history: boolean; receipts: boolean;
@@ -29,6 +30,9 @@ export interface AccountStreamAuthority {
   /** One transaction: the socket's session and every named workspace, with their chats when a baseline is asked for. */
   /** `baseline.live`: name the chats' live states (live-v1). */
   read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number; live?: boolean }): Promise<AccountStreamRead>;
+  /** reauth-v1: whether each socket's session still holds, as `read` answers `session`, in one statement. Without it
+   * the stream reads them one at a time. */
+  sessions?(users: readonly AuthedUser[]): Promise<boolean[]>;
   /** Shadow wakes only: the current facts that refuse this person or workspace, for a mismatch's log line. */
   diagnose?(user: AuthedUser, workspaceId: string | null): Promise<string[]>;
 }
@@ -63,6 +67,8 @@ export type AccountStreamDeps = {
    * compares the real answer with what it would have released, counting hits, loads and mismatches. on: a proof no
    * wake has named releases for ACCOUNT_STREAM_PROOF_MAX_AGE_MS, and until the provider session's end. */
   wakes?: "off" | "shadow" | "on";
+  /** Tests only: the backoff bounds after a failed session batch (default SESSION_RETRY_MS). */
+  sessionRetryMs?: { min: number; max: number };
 };
 
 /** The relay's legacy authority window (relay.ts LEGACY_AUTHORITY_WINDOW_MS). */
@@ -81,6 +87,23 @@ export function accountStreamChannels(flags: { live: boolean; wakes: "off" | "sh
 export const ACCOUNT_STREAM_PROOF_MAX_AGE_MS = 60_000;
 /** A token renewal is a clean reconnect before the token ends, as the account events stream does. */
 const TOKEN_END_MARGIN_MS = 2_000;
+/** reauth-v1: sockets per session batch, and the jittered backoff after a failed one. */
+const SESSION_BATCH = 250;
+const SESSION_RETRY_MS = { min: 1_000, max: 30_000 };
+/** The replica's LISTEN subscription for the stream. reauth-v1 adds deliveryProof: a reauthenticated socket relies on its
+ * sign-in hints, so a session that is up but no longer hearing counts as lost once its proof lapses (paused, then every
+ * socket's session read again on regaining it), bounding a missed revocation by the proof window as the kept verdicts are. */
+export function accountStreamSubscription(stream: Pick<AccountStream, "notifications" | "notice">,
+  flags: Parameters<typeof accountStreamChannels>[0], proof: DeliveryProof) {
+  return {
+    channels: accountStreamChannels(flags),
+    ...(flags.reauth ? { deliveryProof: proof } : {}),
+    onReady: () => stream.notifications(true),
+    onDisconnect: () => stream.notifications(false),
+    onNotification: (notice: { channel: string; payload?: string | undefined }) => stream.notice(notice.channel, notice.payload),
+  };
+}
+
 /** renew-v1: `expiring` goes this long before the close, so a client has time to refresh its token first. */
 const RENEW_LEAD_MS = 60_000;
 const HEARTBEAT_MS = 30_000;
@@ -119,8 +142,6 @@ type Stream = {
   requests: Promise<void>; requestTimes: number[];
   tokenTimer?: ReturnType<typeof setTimeout> | undefined;
   renewTimer?: ReturnType<typeof setTimeout> | undefined;
-  /** reauth-v1: a session read for a sign-in hint is running; `again` when another hint arrived during it. */
-  verifying?: { again: boolean } | undefined;
   watches: Map<string, Watch>;
   /** Workspaces with a watched change waiting for its read: their later notices wait behind it, in order. */
   awaiting: Map<string, number>;
@@ -154,7 +175,7 @@ export class AccountStream {
   private readonly followers = new Map<string, Set<Stream>>();
   /** `connections` is the minute's peak; `dropped` the streams ended for a missed pong, which the peak never shows. */
   private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0, dropped: 0,
-    reauths: 0, sessionChecks: 0 };
+    reauths: 0, sessionChecks: 0, sessionReads: 0, sessionFailures: 0 };
   /** reauth-v1 refusals by reason; never a token or a session id. */
   private readonly reauthRefusals = new Map<string, number>();
   /** Shadow: rechecks the longer proof would have skipped (hits) or still needed (loads); skipped answers narrower than
@@ -175,6 +196,11 @@ export class AccountStream {
   private healthy = false;
   private closed = false;
   private upgrading = 0;
+  /** reauth-v1: sockets a sign-in hint named, waiting for the one session batch in flight or its retry. */
+  private readonly sessionQueue = new Set<Stream>();
+  private sessionDraining = false;
+  private sessionRetry: ReturnType<typeof setTimeout> | undefined;
+  private sessionFailureStreak = 0;
 
   constructor(private readonly deps: AccountStreamDeps) {
     this.limits = { ...ACCOUNT_STREAM_LIMITS, ...deps.limits };
@@ -255,6 +281,7 @@ export class AccountStream {
     this.closed = true;
     clearInterval(this.heartbeat); clearInterval(this.reporting);
     for (const reader of this.readers.values()) clearTimeout(reader.timer);
+    clearTimeout(this.sessionRetry);
     this.report();
     for (const stream of this.streams()) stream.ws.close(1012, "restarting");
     this.server.close();
@@ -380,7 +407,8 @@ export class AccountStream {
     ws.on("close", () => this.detach(stream));
     ws.on("message", (data, binary) => {
       const frame = binary ? null : parse(data);
-      if (!frame) { ws.close(4003, "invalid_frame"); return; }
+      // An unadvertised reauthenticate is refused as older servers refuse an unknown frame.
+      if (!frame || frame.type === "reauthenticate" && !this.deps.reauth) { ws.close(4003, "invalid_frame"); return; }
       const now = this.now();
       stream.requestTimes = stream.requestTimes.filter(at => now - at < RATE_WINDOW_MS);
       if (stream.requestTimes.length >= this.limits.requestsPerMinute) { ws.close(4029, "rate_limited"); return; }
@@ -440,16 +468,18 @@ export class AccountStream {
    * else read) and kept only for that call. It extends this socket only for the same account, identity, stored session
    * and client, and only to a later end. Any refusal or failure closes ACCOUNT_STREAM_REAUTH_REFUSED, and the client
    * signs in again through its full reconnect. The socket's session proof is not renewed by it: notices past the
-   * authority window still read the session.
+   * authority window still read the session. A committed sign-in change closes it through its hint; a deaf LISTEN
+   * session loses deliveryProof within its window (composition.ts), and regaining it reads every socket's session.
    */
   private async reauthenticate(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "reauthenticate" }>): Promise<void> {
     const refuse = (reason: string) => {
       this.reauthRefusals.set(reason, (this.reauthRefusals.get(reason) ?? 0) + 1);
       stream.ws.close(ACCOUNT_STREAM_REAUTH_REFUSED.code, ACCOUNT_STREAM_REAUTH_REFUSED.reason);
     };
-    if (!this.deps.reauth) { refuse("off"); return; }
+    const verify = this.deps.reauth;
+    if (!verify) return;
     let answer: { user: AuthedUser } | { status: number };
-    try { answer = await this.deps.reauth(`Bearer ${frame.token}`); } catch { refuse("unavailable"); return; }
+    try { answer = await verify(`Bearer ${frame.token}`); } catch { refuse("unavailable"); return; }
     if (!("user" in answer)) { refuse(`status_${answer.status}`); return; }
     const current = stream.user, next = answer.user;
     if (next.id !== current.id || next.identity.provider !== current.identity.provider || next.identity.subject !== current.identity.subject) {
@@ -467,27 +497,61 @@ export class AccountStream {
     this.send(stream, { type: "reauthenticated", id: frame.id, closesAt: next.authentication.tokenExpiresAt * 1000 - TOKEN_END_MARGIN_MS });
   }
 
-  /** reauth-v1: re-read the sessions of one person's sockets (undefined: everyone's), after a sign-in hint. */
+  /** reauth-v1: queue the sessions of one person's sockets (undefined: everyone's) for a read, after a sign-in hint. */
   private verifySessions(userId: string | undefined): void {
     const people = userId ? [this.people.get(userId)] : [...this.people.values()];
-    for (const person of people) for (const stream of person?.streams ?? []) void this.verifySession(stream);
+    for (const person of people) for (const stream of person?.streams ?? []) this.sessionQueue.add(stream);
+    this.drainSessions();
   }
 
-  /** One session read at a time per socket; a hint during it reads once more after it. A refused session closes 4001,
-   * and a failed read closes too: the socket would otherwise outlive a change it could not check. */
-  private async verifySession(stream: Stream): Promise<void> {
-    if (stream.verifying) { stream.verifying.again = true; return; }
-    const verifying: { again: boolean } = stream.verifying = { again: true };
-    try {
-      while (verifying.again && stream.ws.readyState === WebSocket.OPEN) {
-        verifying.again = false;
-        this.census.sessionChecks++;
-        let read: AccountStreamRead;
-        try { read = await this.deps.authority.read(stream.user, []); }
-        catch { stream.ws.close(1013, "verification_unavailable"); return; }
-        if (!read.session) { stream.ws.close(4001, "access_revoked"); return; }
-      }
-    } finally { stream.verifying = undefined; }
+  /**
+   * One batch of at most SESSION_BATCH sockets in flight, so a hint naming everyone (a regained LISTEN session, an
+   * unreadable payload) holds one pooled connection for a few statements, not one read per socket at once. A socket a
+   * hint names during its read is queued again and read after it. A refused session closes 4001. A failed batch stays
+   * queued and is retried after a jittered backoff rather than closed: closing would turn a pool timeout into a
+   * reconnect storm, and each socket's next reauthenticate or token end still bounds it.
+   */
+  private drainSessions(): void {
+    if (this.sessionDraining || this.sessionRetry || this.closed || !this.sessionQueue.size) return;
+    this.sessionDraining = true;
+    void (async () => {
+      try {
+        while (this.sessionQueue.size && !this.closed) {
+          const batch: Stream[] = [];
+          for (const stream of this.sessionQueue) {
+            if (batch.length >= SESSION_BATCH) break;
+            this.sessionQueue.delete(stream);
+            if (stream.ws.readyState === WebSocket.OPEN) batch.push(stream);
+          }
+          if (!batch.length) continue;
+          this.census.sessionReads++; this.census.sessionChecks += batch.length;
+          let live: boolean[];
+          try { live = await this.readSessions(batch.map(stream => stream.user)); } catch {
+            this.census.sessionFailures++;
+            for (const stream of batch) if (stream.ws.readyState === WebSocket.OPEN) this.sessionQueue.add(stream);
+            this.retrySessions();
+            return;
+          }
+          this.sessionFailureStreak = 0;
+          batch.forEach((stream, index) => { if (live[index] !== true) stream.ws.close(4001, "access_revoked"); });
+        }
+      } finally { this.sessionDraining = false; }
+    })();
+  }
+
+  private async readSessions(users: AuthedUser[]): Promise<boolean[]> {
+    const authority = this.deps.authority;
+    if (authority.sessions) return authority.sessions(users);
+    const live: boolean[] = [];
+    for (const user of users) live.push((await authority.read(user, [])).session);
+    return live;
+  }
+
+  private retrySessions(): void {
+    const { min, max } = this.deps.sessionRetryMs ?? SESSION_RETRY_MS;
+    const ceiling = Math.min(max, min * 2 ** this.sessionFailureStreak++);
+    this.sessionRetry = setTimeout(() => { this.sessionRetry = undefined; this.drainSessions(); }, ceiling / 2 + Math.random() * ceiling / 2);
+    this.sessionRetry.unref?.();
   }
 
   private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
@@ -566,6 +630,7 @@ export class AccountStream {
 
   private detach(stream: Stream): void {
     clearTimeout(stream.tokenTimer); clearTimeout(stream.renewTimer);
+    this.sessionQueue.delete(stream);
     const person = stream.person;
     person.streams.delete(stream);
     for (const workspaceId of [...stream.followed, ...stream.pending]) this.unfollow(stream, workspaceId);
@@ -999,7 +1064,8 @@ export class AccountStream {
       ` delta_timed_out=${delta.timedOut}` : "";
     const renewPart = this.deps.renew ? ` renewals=${renewals} renew_refusals=${renewRefusals}` : "";
     const refusals = [...this.reauthRefusals].map(([reason, count]) => `${reason}:${count}`).join(",");
-    const reauthPart = this.deps.reauth ? ` reauths=${this.census.reauths} reauth_refusals=${refusals || "0"} session_checks=${this.census.sessionChecks}` : "";
+    const reauthPart = this.deps.reauth ? ` reauths=${this.census.reauths} reauth_refusals=${refusals || "0"} session_checks=${this.census.sessionChecks}` +
+      ` session_reads=${this.census.sessionReads} session_failures=${this.census.sessionFailures}` : "";
     const wake = this.wakeCensus;
     const wakePart = this.deps.wakes === "shadow" ? ` wakes=shadow hits=${wake.hits} loads=${wake.loads} mismatches=${wake.mismatches} aged=${wake.aged}`
       : this.deps.wakes === "on" ? ` wakes=on extended=${wake.extended}` : "";
@@ -1008,7 +1074,8 @@ export class AccountStream {
       this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared} open=${live} dropped=${dropped}${reauthPart}`);
     this.census.connections = open; this.census.people = people; this.census.notices = 0; this.census.rechecks = 0; this.census.rechecksShared = 0; this.census.resyncs = 0;
     this.census.renewals = 0; this.census.renewRefusals = 0; this.census.dropped = 0;
-    this.census.reauths = 0; this.census.sessionChecks = 0; this.reauthRefusals.clear();
+    this.census.reauths = 0; this.census.sessionChecks = 0; this.census.sessionReads = 0; this.census.sessionFailures = 0;
+    this.reauthRefusals.clear();
     Object.assign(this.wakeCensus, { hits: 0, loads: 0, mismatches: 0, aged: 0, extended: 0 });
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }

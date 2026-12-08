@@ -19,6 +19,8 @@ const history = (workspaceId: string, chatId: string, revision: number) => JSON.
 const receipt = (workspaceId: string, chatId: string, revision: number) => JSON.stringify({ workspaceId, chatId, revision, epoch: "1" });
 
 class FakeAuthority implements AccountStreamAuthority {
+  /** reauth-v1's batch read, when a test supplies one; without it the stream reads sessions one at a time. */
+  sessions?: (users: readonly AuthedUser[]) => Promise<boolean[]>;
   calls: Array<{ session: string | null; ids: string[]; baseline: boolean }> = [];
   /** Whether each baseline asked for live states. */
   lives: boolean[] = [];
@@ -1079,10 +1081,10 @@ describe("account stream", () => {
         ...(client ? { clientKind: client as "web" } : {}) } } };
     };
     let reauths: string[];
-    const startReauth = async (options: { reauth?: boolean; renew?: boolean } = {}) => {
+    const startReauth = async (options: { reauth?: boolean; renew?: boolean; extra?: Partial<AccountStreamDeps> } = {}) => {
       await stop();
       reauths = [];
-      stream = new AccountStream({ authenticate: async request => verify(String(request.headers.authorization ?? "")),
+      stream = new AccountStream({ ...options.extra, authenticate: async request => verify(String(request.headers.authorization ?? "")),
         ...(options.renew ? { renew: async (authorization: string) => verify(authorization) } : {}),
         ...(options.reauth !== false ? { reauth: async (authorization: string) => { reauths.push(authorization); return verify(authorization); } } : {}),
         authority, monotonic: () => clock, now: () => wall, log: line => log.push(line) });
@@ -1169,7 +1171,7 @@ describe("account stream", () => {
       expect(await client.closed).toEqual({ code: 4004, reason: "reauth_refused" });
     });
 
-    it("closes 4004 when the verifier fails or the feature is off, and keeps `renew` refusals at 4002", async () => {
+    it("closes 4004 when the verifier fails, 4003 for an unadvertised frame as older servers do, and keeps `renew` refusals at 4002", async () => {
       await startReauth();
       stream["deps"].reauth = async () => { throw new Error("database unavailable"); };
       const failing = await open("mac-a", `${PERSON}:${ending(30_000)}`);
@@ -1180,12 +1182,46 @@ describe("account stream", () => {
       const off = await open("mac-a", `${PERSON}:${ending(30_000)}`);
       await frame(off, "ready");
       reauth(off, `mac-a:${PERSON}:${ending(600_000)}`);
-      expect(await off.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+      expect(await off.closed).toEqual({ code: 4003, reason: "invalid_frame" });
       await startReauth({ renew: true });
       const legacy = await open("mac-a", `${PERSON}:${ending(30_000)}`);
       await frame(legacy, "ready");
       legacy.ws.send(JSON.stringify({ type: "renew", id: "r1", token: `mac-b:${PERSON}:${ending(600_000)}` }));
       expect(await legacy.closed).toEqual({ code: 4002, reason: "token_expired" });
+    });
+
+    it("closes 4004 for a socket opened without a stored session, even when the new token has none either", async () => {
+      await startReauth();
+      const unbound = (verified: { user: AuthedUser } | { status: number }) => "user" in verified
+        ? { user: { ...verified.user, authentication: { ...verified.user.authentication, sessionId: null } } } : verified;
+      stream["deps"].authenticate = async request => unbound(verify(String(request.headers.authorization ?? "")));
+      stream["deps"].reauth = async (authorization: string) => unbound(verify(authorization));
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      reauth(client, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await client.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+      stream["report"]();
+      expect(log.at(-1)).toContain("reauth_refusals=session:1");
+    });
+
+    it("keeps nothing from a reauthenticate that answers after its socket closed", async () => {
+      await startReauth();
+      let release!: () => void, asked!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; }), pending = new Promise<void>(resolve => { asked = resolve; });
+      stream["deps"].reauth = async (authorization: string) => { asked(); await gate; return verify(authorization); };
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      const [held] = [...(stream as unknown as { people: Map<string, { streams: Set<{ user: AuthedUser }> }> }).people.get(PERSON)!.streams];
+      reauth(client, `mac-a:${PERSON}:${ending(600_000)}`);
+      await pending;
+      client.ws.close();
+      await client.closed;
+      await vi.waitFor(() => expect((stream as unknown as { people: Map<string, unknown> }).people.has(PERSON)).toBe(false));
+      release();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(held!.user.authentication.tokenExpiresAt).toBe(Number(ending(30_000)));
+      stream["report"]();
+      expect(log.at(-1)).toContain("reauths=0 reauth_refusals=0");
     });
 
     it("adds zeros_sign_in to the replica's LISTEN channels while on, once with wakes", () => {
@@ -1224,7 +1260,7 @@ describe("account stream", () => {
         expect([mine.ws.readyState, theirs.ws.readyState]).toEqual([WebSocket.OPEN, WebSocket.OPEN]);
       });
 
-      it("read once more for a hint that arrives during a read, and close when the read fails", async () => {
+      it("read once more for a hint that arrives during a read", async () => {
         await startReauth();
         const client = await open("mac-a", `${PERSON}:${ending(600_000)}`);
         await frame(client, "ready");
@@ -1237,10 +1273,72 @@ describe("account stream", () => {
         await vi.waitFor(() => expect(sessionReads()).toBe(2));
         await settle(client);
         expect(sessionReads()).toBe(2);
-        authority.read = async () => { throw new Error("database unavailable"); };
-        stream.notice("zeros_sign_in", `u:${PERSON}`);
-        expect(await client.closed).toEqual({ code: 1013, reason: "verification_unavailable" });
       });
+
+      it("keep the sockets of a failed read open and read them again after a backoff, closing only the refused", async () => {
+        await startReauth({ extra: { sessionRetryMs: { min: 20, max: 40 } } });
+        const kept = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        const revoked = await open("mac-b", `${PERSON}:${ending(600_000)}`);
+        await frame(kept, "ready"); await frame(revoked, "ready");
+        const read = authority.read.bind(authority);
+        let failures = 2;
+        authority.read = async (...args) => { if (failures > 0) { failures--; throw new Error("timeout exceeded when trying to connect"); } return read(...args); };
+        authority.revoked.add("mac-b");
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        expect(await revoked.closed).toEqual({ code: 4001, reason: "access_revoked" });
+        expect(kept.ws.readyState).toBe(WebSocket.OPEN);
+        stream["report"]();
+        expect(log.at(-1)).toMatch(/session_checks=\d+ session_reads=3 session_failures=2/);
+      });
+
+      it("drop a closed socket from the queue at once, rather than holding it until the read in flight ends", async () => {
+        await startReauth();
+        const first = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        const second = await open("mac-b", `bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:${ending(600_000)}`);
+        await frame(first, "ready"); await frame(second, "ready");
+        let release!: () => void;
+        authority.gate = new Promise(resolve => { release = resolve; });
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        await vi.waitFor(() => expect(sessionReads()).toBe(1));
+        stream.notice("zeros_sign_in", "u:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+        const queue = (stream as unknown as { sessionQueue: Set<unknown> }).sessionQueue;
+        expect(queue.size).toBe(1);
+        second.ws.close();
+        await second.closed;
+        await vi.waitFor(() => expect(queue.size).toBe(0));
+        authority.gate = null; release();
+        await settle(first);
+        expect(sessionReads()).toBe(1);
+      });
+
+      it("read a burst of everyone's sessions in bounded batches, one at a time, with no 1013 under pool timeouts", async () => {
+        const batches: number[] = [];
+        let inFlight = 0, peak = 0, failures = 1;
+        authority.sessions = async users => {
+          inFlight++; peak = Math.max(peak, inFlight);
+          await new Promise(resolve => setTimeout(resolve, 5));
+          inFlight--;
+          if (failures > 0) { failures--; throw new Error("timeout exceeded when trying to connect"); }
+          batches.push(users.length);
+          return users.map(value => value.authentication.sessionId !== "mac-revoked");
+        };
+        await startReauth({ extra: { sessionRetryMs: { min: 10, max: 20 } } });
+        const person = (index: number) => `${index.toString(16).padStart(8, "0")}-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
+        const clients = await Promise.all(Array.from({ length: 300 }, (_, index) => open(index === 7 ? "mac-revoked" : "mac-a",
+          `${person(index)}:${ending(600_000)}`)));
+        await Promise.all(clients.map(client => frame(client, "ready")));
+        const closes: number[] = [];
+        for (const client of clients) void client.closed.then(({ code }) => closes.push(code));
+        stream.notifications(false);
+        stream.notifications(true);
+        stream.notice("zeros_sign_in", "garbage");
+        await vi.waitFor(() => expect(batches.reduce((sum, size) => sum + size, 0)).toBe(300));
+        await vi.waitFor(() => expect(closes).toEqual([4001]));
+        expect(peak).toBe(1);
+        expect(batches).toEqual([250, 50]);
+        expect(authority.calls.filter(call => !call.baseline && call.ids.length === 0)).toEqual([]);
+        await Promise.all(clients.map(client => { client.ws.close(); return client.closed; }));
+      }, 20_000);
 
       it("read every socket's session when the LISTEN session is regained, and nothing while reauth-v1 is off", async () => {
         await startReauth();
@@ -1248,6 +1346,8 @@ describe("account stream", () => {
         await frame(client, "ready");
         authority.revoked.add("mac-a");
         stream.notifications(false);
+        await settle(client);
+        expect(sessionReads()).toBe(0);
         stream.notifications(true);
         expect(await client.closed).toEqual({ code: 4001, reason: "access_revoked" });
         authority.revoked.clear();

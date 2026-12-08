@@ -14,7 +14,9 @@ import { startSessionVerdicts, type SessionVerdictRuntime } from "../session-ver
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, type AccountStreamServerFrame } from "./account-stream-contract.js";
 import { createAccountStream } from "./account-stream-runtime.js";
-import { accountStreamChannels, type AccountStream } from "./account-stream.js";
+import type { AuthedUser } from "../auth.js";
+import { AccountStreamStore } from "./account-stream-authority.js";
+import { accountStreamSubscription, type AccountStream } from "./account-stream.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const ISSUER = "https://identity.example.test/user_management/client_desktop", AUDIENCE = "https://api.example.test";
@@ -27,11 +29,12 @@ type Client = { ws: WebSocket; frames: AccountStreamServerFrame[]; closed: Promi
 database("account stream reauthentication through PostgreSQL", () => {
   let pool: pg.Pool, listenerPool: pg.Pool, proofPool: pg.Pool, jwks: Server, privateKey: KeyLike, otherKey: KeyLike, config: Config;
   let stream: AccountStream, server: Server, listener: PostgresNotificationSubscription, sessions: SessionVerdictRuntime | undefined, port = 0;
-  const apiClients = new Set<pg.Client>();
+  const apiClients = new Set<pg.Client>(), listenerSessions: pg.PoolClient[] = [];
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 });
     pool.on("connect", client => apiClients.add(client as pg.Client));
     listenerPool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 3 });
+    listenerPool.on("acquire", client => listenerSessions.push(client));
     proofPool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2 });
     const keys = await generateKeyPair("RS256");
     privateKey = keys.privateKey; otherKey = (await generateKeyPair("RS256")).privateKey;
@@ -59,9 +62,9 @@ database("account stream reauthentication through PostgreSQL", () => {
     }
     stream = createAccountStream(config, pool, { snapshots: async () => new Map() } as never,
       { receipts: false, renew: options.renew === true, reauth: options.reauth, wakes: "off" }, undefined, sessions?.verdicts);
-    listener = postgresNotificationSubscription(listenerPool, { channels: accountStreamChannels({ live: false, wakes: "off", reauth: true }),
-      onReady: () => stream.notifications(true), onDisconnect: () => stream.notifications(false),
-      onNotification: notice => stream.notice(notice.channel, notice.payload) });
+    // As composition.ts wires it: with reauth-v1 the subscription proves it hears, on the same proof pool as the verdicts.
+    listener = postgresNotificationSubscription(listenerPool, accountStreamSubscription(stream,
+      { live: false, wakes: "off", reauth: options.reauth }, { pool: proofPool, intervalMs: 300 }));
     await listener.start();
     await vi.waitFor(() => expect(listener.healthy()).toBe(true));
     server = createServer();
@@ -172,6 +175,71 @@ database("account stream reauthentication through PostgreSQL", () => {
     await revoke(who.sid);
     await vi.waitFor(async () => expect((sessions!.verdicts.cache.size)).toBe(0));
     expect(await renew(client, await token(who))).toEqual({ code: 4004, reason: "reauth_refused" });
+  });
+
+  /** Each open socket's verified person, as the stream holds it. */
+  const held = () => [...(stream as unknown as { people: Map<string, { streams: Set<{ user: AuthedUser }> }> }).people.values()]
+    .flatMap(entry => [...entry.streams].map(value => value.user));
+
+  it("reads many sockets' sessions in one statement, each as the single read answers it", async () => {
+    await replica({ reauth: true, verdicts: false });
+    const people = Array.from({ length: 5 }, person);
+    for (const who of people) await open(await token(who));
+    const users = held();
+    expect(users).toHaveLength(5);
+    const store = new AccountStreamStore(pool, { snapshots: async () => new Map() } as never, { receipts: false });
+    const bySession = (sid: string) => users.find(value => value.authentication.sessionId === sid)!;
+    await revoke(people[1]!.sid);
+    await withSystemTx(pool, tx => tx.query("UPDATE users SET auth_status='suspended' WHERE id=$1", [bySession(people[2]!.sid).id]));
+    const other = bySession(people[3]!.sid), cases: AuthedUser[] = [...users,
+      { ...other, authentication: { ...other.authentication, clientKind: "web" } },
+      { ...other, authentication: { ...other.authentication, sessionId: null } },
+      { ...other, authentication: { ...other.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) - 1 } },
+      { ...other, accountRevision: other.accountRevision + 1 }];
+    const single = await Promise.all(cases.map(async value => (await store.read(value, [])).session));
+    expect(single.filter(Boolean).length).toBeGreaterThan(0);
+    expect(single.filter(value => !value).length).toBeGreaterThanOrEqual(4);
+    let batched: boolean[] = [];
+    const cost = await counted(async () => { batched = await store.sessions(cases); });
+    expect(batched).toEqual(single);
+    expect(cost).toEqual({ transactions: 1, statements: 1 });
+    expect(await store.sessions([])).toEqual([]);
+  });
+
+  it("reads every socket's session in one transaction when its LISTEN session is regained", async () => {
+    await replica({ reauth: true, verdicts: false });
+    const people = Array.from({ length: 30 }, person), clients: Client[] = [];
+    for (const who of people) clients.push(await open(await token(who)));
+    await revoke(people[4]!.sid);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const cost = await counted(async () => {
+      stream.notifications(false);
+      stream.notifications(true);
+      expect(await clients[4]!.closed).toEqual({ code: 4001, reason: "access_revoked" });
+    });
+    expect(cost).toEqual({ transactions: 1, statements: 1 });
+    expect(clients.filter(client => client.ws.readyState === WebSocket.OPEN)).toHaveLength(29);
+  }, 30_000);
+
+  it("closes a revoked socket once a deaf LISTEN session loses its proof and is heard again", async () => {
+    // No verdict runtime: the stream's own deliveryProof is the only thing that can notice the session went deaf.
+    await replica({ reauth: true, verdicts: false });
+    const who = person(), client = await open(await token(who));
+    await listenerSessions.at(-1)!.query("UNLISTEN *");
+    await revoke(who.sid);
+    await vi.waitFor(() => expect(client.frames.some(frame => frame.type === "state" && frame.state === "paused")).toBe(true), { timeout: 5_000 });
+    expect(await client.closed).toEqual({ code: 4001, reason: "access_revoked" });
+  }, 20_000);
+
+  it("never serves the upgrade itself from a kept session verdict", async () => {
+    await replica({ reauth: true });
+    const who = person(), client = await open(await token(who));
+    await renew(client, await token(who));
+    await expect.poll(async () => (await counted(async () => renew(client, await token(who)))).transactions, { timeout: 5_000 }).toBe(0);
+    let second: Client | undefined;
+    const cost = await counted(async () => { second = await open(await token(who)); });
+    expect(second!.ws.readyState).toBe(WebSocket.OPEN);
+    expect(cost.transactions).toBeGreaterThan(0);
   });
 
   it("offers no reauth-v1 while the flag is off", async () => {

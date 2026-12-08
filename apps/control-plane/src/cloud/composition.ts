@@ -60,7 +60,7 @@ import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-revision-cache.js";
 import { appAccessReader, startAppAccessCache } from "./app-access-cache.js";
 import { CloudV2Relay } from "./relay.js";
-import { accountStreamChannels } from "./account-stream.js";
+import { accountStreamSubscription } from "./account-stream.js";
 import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
@@ -710,13 +710,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
     // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
     v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined) : null;
-  const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
-    channels: accountStreamChannels({ live: v2.accountStreamLive === true && v2.promptOutbox === true, wakes: v2.accountStreamWakes ?? "off",
-      reauth: v2.accountStreamReauth === true }),
-    onReady: () => accountStream.notifications(true),
-    onDisconnect: () => accountStream.notifications(false),
-    onNotification: notice => accountStream.notice(notice.channel, notice.payload),
-  }) : null;
+  const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, accountStreamSubscription(accountStream,
+    { live: v2.accountStreamLive === true && v2.promptOutbox === true, wakes: v2.accountStreamWakes ?? "off", reauth: v2.accountStreamReauth === true },
+    { pool })) : null;
   void accountStreamChanges?.start().catch(() => {});
   const executionHints = new Map<string, { pending: boolean; flight: Promise<void> }>();
   let executionClosing = false;
