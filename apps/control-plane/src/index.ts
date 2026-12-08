@@ -2,6 +2,7 @@
 // queues and cloud VM lifecycle run only in worker/combined processes.
 import { serve } from "@hono/node-server";
 import { createCloudV2 } from "./cloud/composition.js";
+import { deployDrainWindowMs } from "./cloud/deploy-drain.js";
 import { workerPollingOptions } from "./worker-polling-config.js";
 import { WorkerWakeSource } from "./worker-scheduler.js";
 import { startWorkerNotifications } from "./worker-notifications.js";
@@ -146,8 +147,21 @@ server.on("upgrade", (request, socket, head) => {
 function shutdown(signal: string): void {
   if (shuttingDown) return;
   shuttingDown = true;
-  stopGithubCleanup();
   console.log(`[control-plane] ${signal}; draining`);
+  const deadline = setTimeout(() => process.exit(1), 15_000 + (config.shutdownDrainMs ?? 0));
+  deadline.unref();
+  const drainMs = cloudV2?.deployDrain ? deployDrainWindowMs(config.shutdownDrainMs) : 0;
+  if (!drainMs) { stop(deadline); return; }
+  // CLOUD_V2_DEPLOY_DRAIN: upgrades are refused from here, while account-stream sockets and device streams end one by one
+  // across the window with everything they rely on still running. The lease outlives them, so a Mac stays reachable
+  // until it reopens on another replica; only then does the rest stop.
+  console.log(`[control-plane] spreading closes over ${drainMs} ms`);
+  cloudV2!.processLease?.drain();
+  void cloudV2!.deployDrain!.start(drainMs).then(() => stop(deadline));
+}
+
+function stop(deadline: ReturnType<typeof setTimeout>): void {
+  stopGithubCleanup();
   cloudV2?.runtimeUpdates.close();
   cloudV2?.connections?.close();
   cloudV2?.accountStream?.close();
@@ -167,8 +181,6 @@ function shutdown(signal: string): void {
     signInVerdicts?.stop() ?? Promise.resolve(),
     sessionVerdicts?.stop() ?? Promise.resolve(),
   ]);
-  const deadline = setTimeout(() => process.exit(1), 15_000 + (config.shutdownDrainMs ?? 0));
-  deadline.unref();
   server.close(() => {
     void backgroundStopped.then(async () => {
       await shutdownControlPlaneTracing(2_000);

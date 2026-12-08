@@ -15,6 +15,7 @@ import type { CloudNotifyUser, NotificationHint } from "../notify-user/store.js"
 import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
 import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
 import type { ProcessLease } from "../process-lease.js";
+import type { DeployDrain } from "../deploy-drain.js";
 import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema } from "../workspace-sync/contract.js";
 
 /** `push` (CLOUD_V2_DEVICE_EVENTS_PUSH): the events stream reads the database on hints, not on every heartbeat.
@@ -25,6 +26,10 @@ export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: Clou
   notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean; presenceLease?: ProcessLease;
   /** CLOUD_V2_DEVICE_TOKEN_HANDOFF: a lease-held stream that ends at its token's end leaves its row to the Mac's reopen. */
   tokenHandoff?: boolean;
+  /** CLOUD_V2_DEPLOY_DRAIN: at SIGTERM each stream ends at its own point in the drain's window. A held stream only drops
+   * its hold, as at token end: its row stays under this process's lease, which lives until the drain is over, so the
+   * Mac stays reachable until it reopens on another process. */
+  drain?: DeployDrain;
   /** CLOUD_V2_DEVICE_SYNC_HINTS: offer device-sync-hints-v1 to streams that opt in. */
   syncHints?: boolean;
   /** CLOUD_V2_DEVICE_HELD_HEARTBEAT: name DEVICE_HELD_HEARTBEAT_MS to an opted-in stream the lease holds. */
@@ -181,6 +186,8 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       let closeReason: LocalChannelCloseReason = "client_closed";
       localCommandDiagnostic({ event: "channel_opened", userId: user.id, ...identity });
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
+      let drained = false;
+      const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); });
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
       let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false, woken = false, beatsSinceRead = 0;
       let snapshot: Awaited<ReturnType<CloudLocalDevices["snapshot"]>> | undefined;
@@ -271,12 +278,12 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             woken = waiter.woken();
           } finally { waiter.dispose(); }
         }
-        if (stream.aborted || signal.aborted) closeReason = "client_closed";
+        if (stream.aborted || signal.aborted) closeReason = drained ? "deploy_drain" : "client_closed";
         else if (Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS) closeReason = "token_end";
       } catch (error) {
         // The database clock may pass the token's end before this one does.
         const tokenEnded = error instanceof HttpError && error.status === 401 && Date.now() >= tokenEnd-TOKEN_END_SKEW_MS;
-        closeReason = stream.aborted || signal.aborted ? "client_closed" : tokenEnded ? "token_end" : "error";
+        closeReason = stream.aborted || signal.aborted ? drained ? "deploy_drain" : "client_closed" : tokenEnded ? "token_end" : "error";
         if (!tokenEnded && !stream.aborted && !signal.aborted && error instanceof HttpError && [401,404,409].includes(error.status)) {
           const code = error.status === 401 ? "session_revoked" : "device_registration_changed";
           closeReason = `revoked:${code}`;
@@ -287,12 +294,13 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
         unsubscribe?.(); unsubscribeDevice?.(); unsubscribeSession?.(); controller.abort();
         // The Mac reopens a token_end stream at once, and its open rewrites the row, so a held stream only drops its hold
         // here. If the Mac never returns, the lease's next reconciliation clears the row it no longer holds.
-        if (initial.streamId && held && deps.tokenHandoff && closeReason === "token_end") hold!.release();
+        if (initial.streamId && held && (deps.tokenHandoff && closeReason === "token_end" || closeReason === "deploy_drain")) hold!.release();
         else if (initial.streamId) {
           try { await close(initial.streamId); }
           catch { closeReason = "error"; }
         }
         localCommandDiagnostic({ event: "channel_closed", userId: user.id, ...identity, reason: closeReason, secondsOpen: (performance.now()-openedAt)/1000 });
+        leaveDrain?.();
       }
     });
   });

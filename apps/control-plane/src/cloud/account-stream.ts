@@ -10,6 +10,7 @@ import { authorizationHint } from "./execution/authorization-cache.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, parsePromptReceiptNotice } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL, parseLiveNotice } from "./chat-live.js";
+import type { DeployDrain } from "./deploy-drain.js";
 import type { DeliveryProof } from "../postgres-notifications.js";
 
 /** What the history read (`history`) and the prompt receipt read (`receipts`) answer for one person and workspace. */
@@ -72,6 +73,9 @@ export type AccountStreamDeps = {
   topics?: { [Name in AccountStreamTopicName]?: AccountStreamTopic<Extract<AccountStreamTopicRequest, { topic: Name }>> };
   /** Tests only: the backoff bounds after a failed session batch (default SESSION_RETRY_MS). */
   sessionRetryMs?: { min: number; max: number };
+  /** CLOUD_V2_DEPLOY_DRAIN: at SIGTERM each socket closes 1012 at its own point in the drain's window, and a socket
+   * admitted once it has started closes at once. */
+  drain?: DeployDrain;
 };
 
 /** topics-v1: what a topic's server side may do on one socket. */
@@ -169,6 +173,8 @@ type Stream = {
   topics: Map<AccountStreamTopicName, OpenTopic>;
   /** topics-v1: a `topic.ended` the socket could not take while behind, sent once it drains. */
   owedEnds?: Map<AccountStreamTopicName, AccountStreamTopicEnd>;
+  /** CLOUD_V2_DEPLOY_DRAIN: leaves the deploy drain once the socket has closed. */
+  drained?: (() => void) | undefined;
   /** Watched changes back in the queue with their read's answer; null sends the plain notice. */
   resolved: WeakMap<Notice, DeltaRead | null>;
   deltaSent: Array<{ at: number; bytes: number }>;
@@ -406,6 +412,7 @@ export class AccountStream {
     const { answer: result, proof, woken, done } = read;
     const session = "status" in result || !woken(result.user.id) ? proof : { at: -Infinity, wake: proof.wake };
     done();
+    if (this.deps.drain?.draining) return refuse(503);
     if ("status" in result) return refuse(result.status);
     const user = result.user, now = this.now();
     const recent = (this.admissions.get(user.id) ?? []).filter(at => now - at < RATE_WINDOW_MS);
@@ -418,12 +425,14 @@ export class AccountStream {
   }
 
   private attach(ws: WebSocket, user: AuthedUser, person: Person, session: Proof): void {
-    if (this.closed || person.streams.size >= this.limits.connectionsPerPerson) { ws.close(4029, "too_many_streams"); return; }
+    if (this.closed || this.deps.drain?.draining) { ws.close(1012, "restarting"); return; }
+    if (person.streams.size >= this.limits.connectionsPerPerson) { ws.close(4029, "too_many_streams"); return; }
     this.people.set(person.id, person);
     const stream: Stream = { ws, user, person, followed: new Set(), pending: new Set(), session, queue: [], generation: 0,
       reading: false, scheduled: false, behind: false, alive: true, live: false, active: new Map(), requests: Promise.resolve(), requestTimes: [],
       watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [], topics: new Map() };
     person.streams.add(stream);
+    stream.drained = this.deps.drain?.enroll(() => ws.close(1012, "restarting"));
     this.census.connections = Math.max(this.census.connections, this.connections());
     this.census.people = Math.max(this.census.people, this.streamingPeople());
     this.expiry(stream);
@@ -734,6 +743,7 @@ export class AccountStream {
 
   private detach(stream: Stream): void {
     clearTimeout(stream.tokenTimer); clearTimeout(stream.renewTimer);
+    stream.drained?.();
     this.sessionQueue.delete(stream);
     for (const open of stream.topics.values()) { try { open.stop(); } catch { /* closing either way */ } }
     stream.topics.clear();

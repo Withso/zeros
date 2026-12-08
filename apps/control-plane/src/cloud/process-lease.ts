@@ -72,6 +72,7 @@ export class ProcessLease {
   private readonly confirmed = new Set<string>();
   private reconcileDue = false;
   private closed = false;
+  private draining = false;
   private renewals = 0;
   private timer: ReturnType<typeof setInterval> | undefined;
   private retry: ReturnType<typeof setTimeout> | undefined;
@@ -118,11 +119,19 @@ export class ProcessLease {
     this.ticking ??= this.run().finally(() => {
       this.ticking = undefined;
       if (this.closed) return;
-      if (!this.held && !this.reconcileDue && !this.retry) { this.stopTimer(); return; }
+      if (!this.held && !this.reconcileDue && !this.retry && !this.draining) { this.stopTimer(); return; }
       // A tick that outlasted the interval swallowed that interval's renewal: renew now rather than a period late.
       if (this.id && !this.retry && this.now() - this.renewedAt >= this.renewMs) void this.tick();
     });
     return this.ticking;
+  }
+
+  /** A deploy drain (CLOUD_V2_DEPLOY_DRAIN): the lease keeps renewing, held or not, until `expire`, and reconciles
+   * nothing, so a stream that ended for the drain stays reachable on its row until its Mac reopens on another process. */
+  drain(): void {
+    if (this.closed || this.draining) return;
+    this.draining = true;
+    if (this.id) this.schedule();
   }
 
   /** Stops renewing for good; the row expires on its own. */
@@ -154,7 +163,7 @@ export class ProcessLease {
     if (dead) {
       try { await this.sweep(); } catch (error) { this.warn("sweep failed", error); }
     }
-    if (this.id && (this.reconcileDue || ++this.renewals % this.reconcileEvery === 0)) {
+    if (this.id && !this.draining && (this.reconcileDue || ++this.renewals % this.reconcileEvery === 0)) {
       this.reconcileDue = false;
       try { await this.reconcile(); } catch (error) { this.reconcileDue = true; this.warn("reconciliation failed", error); }
     }

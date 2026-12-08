@@ -3,13 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
   sessionVerdicts: "off", startSessionVerdicts: vi.fn(), sessionVerdictsStop: vi.fn(async () => {}),
-  role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, presenceLease: false, relayLease: false, authEventsPush: false, workosEnabled: true, maintenance: false, migrationState: "current",
+  role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, presenceLease: false, relayLease: false, deployDrain: false, drainSeconds: 0, authEventsPush: false, workosEnabled: true, maintenance: false, migrationState: "current",
   apiPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   workerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   listenerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   lockPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   leasePool: { query: vi.fn(), connect: vi.fn(), end: vi.fn(), on: vi.fn() },
-  processLease: { expire: vi.fn(async () => {}) },
+  processLease: { expire: vi.fn(async () => {}), drain: vi.fn() },
+  drain: { start: vi.fn(async (_ms: number) => {}) },
   createPool: vi.fn(), serve: vi.fn(), createApp: vi.fn(() => ({ fetch: vi.fn() })),
   startWorkos: vi.fn(), workos: { notify: vi.fn(), stop: vi.fn(async () => {}) },
   notifications: vi.fn(), stopNotifications: vi.fn(async () => {}),
@@ -39,6 +40,7 @@ vi.mock("./config.js", async original => {
     CLOUD_V2_ENABLED: String(f.cloudEnabled), BOAT_API_KEY: "synthetic-never-used",
     CLOUD_V2_PROMPT_OUTBOX_ENABLED: String(f.promptOutbox), CLOUD_V2_DEVICE_PRESENCE_LEASE: f.presenceLease ? "on" : "off",
     CLOUD_V2_RELAY_CLIENT_LEASE: f.relayLease ? "on" : "off",
+    CLOUD_V2_DEPLOY_DRAIN_ENABLED: String(f.deployDrain), CONTROL_PLANE_DRAIN_SECONDS: String(f.drainSeconds),
     AUTH_EVENTS_PUSH: f.authEventsPush ? "on" : "off", AUTH_SESSION_VERDICTS: f.sessionVerdicts,
     CLOUD_V2_API_URL: "https://api.example.test", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test",
     CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://storage.example.test",
@@ -73,7 +75,7 @@ beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
   f.sessionVerdicts = "off";
   f.startSessionVerdicts.mockImplementation((mode: string) => mode === "off" ? undefined : { verdicts: { mode }, stop: f.sessionVerdictsStop });
-  f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.presenceLease = false; f.relayLease = false; f.authEventsPush = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
+  f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.presenceLease = false; f.relayLease = false; f.deployDrain = false; f.drainSeconds = 0; f.authEventsPush = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
   Object.assign(f.channels, { development: true, alpha: true, production: true });
   oldTerm = process.listeners("SIGTERM"); oldInt = process.listeners("SIGINT");
   for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool, f.leasePool]) {
@@ -92,6 +94,7 @@ beforeEach(() => {
     startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals,
     startAuthority: () => async () => {},
     teamSharing: f.teamSharing, ...(config.cloudV2.devicePresenceLease || config.cloudV2.relayClientLease ? { processLease: f.processLease } : {}),
+    ...(config.cloudV2.deployDrain ? { deployDrain: f.drain } : {}),
     promptChanges: config.cloudV2.promptOutbox ? f.promptChanges : null, promptSignals: f.promptSignals,
   } : null);
   f.serve.mockImplementation((_options, ready) => { ready({ port: 8080 }); return f.server; });
@@ -248,6 +251,38 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.processLease.expire.mock.invocationCallOrder[0]).toBeLessThan(f.leasePool.end.mock.invocationCallOrder[0]!);
     expect(f.leasePool.end).toHaveBeenCalledOnce();
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it("spreads closes over the drain window with CLOUD_V2_DEPLOY_DRAIN, refusing upgrades, and ends the lease only after it", async () => {
+    f.cloudEnabled = true; f.presenceLease = true; f.deployDrain = true; f.drainSeconds = 20;
+    let finish!: () => void;
+    f.drain.start.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    await import("./index.js");
+    const upgrade = f.server.on.mock.calls.find(call => call[0] === "upgrade")![1] as (request: unknown, socket: { destroy(): void }) => void;
+    const shutdown = process.listeners("SIGTERM").find(listener => !oldTerm.includes(listener))!;
+    shutdown("SIGTERM"); await vi.advanceTimersByTimeAsync(0);
+    expect(f.drain.start).toHaveBeenCalledExactlyOnceWith(15_000);
+    expect(f.processLease.drain).toHaveBeenCalledOnce();
+    const socket = { destroy: vi.fn() };
+    upgrade({ url: "/v1/cloud-v2/account-stream", headers: {} }, socket);
+    expect(socket.destroy).toHaveBeenCalledOnce();
+    // Everything the draining connections rely on keeps running until the drain is over.
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect([f.processLease.expire, f.relay.close, f.localCommandSignals.close, f.broker.stop, f.server.close].map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0, 0]);
+    finish(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.processLease.expire).toHaveBeenCalledOnce();
+    expect(f.processLease.expire.mock.invocationCallOrder[0]).toBeLessThan(f.leasePool.end.mock.invocationCallOrder[0]!);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it.each([["the flag is off", false, 20], ["CONTROL_PLANE_DRAIN_SECONDS leaves no window", true, 5]])("closes at once when %s", async (_name, on, seconds) => {
+    f.cloudEnabled = true; f.presenceLease = true; f.deployDrain = on; f.drainSeconds = seconds;
+    vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    await import("./index.js");
+    const shutdown = process.listeners("SIGTERM").find(listener => !oldTerm.includes(listener))!;
+    shutdown("SIGTERM"); await vi.advanceTimersByTimeAsync(0);
+    expect([f.drain.start.mock.calls.length, f.processLease.drain.mock.calls.length, f.processLease.expire.mock.calls.length]).toEqual([0, 0, 1]);
   });
 
   it("gives the relay client lease the same one pool", async () => {

@@ -10,6 +10,7 @@ import { ACCOUNT_STREAM_CHANNELS, AccountStream, accountStreamChannels, type Acc
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
+import { DeployDrain } from "./deploy-drain.js";
 
 const W1 = "11111111-1111-4111-8111-111111111111", W2 = "22222222-2222-4222-8222-222222222222", W3 = "33333333-3333-4333-8333-333333333333";
 const ORG = "99999999-9999-4999-8999-999999999999", PERSON = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -137,6 +138,27 @@ describe("account stream", () => {
     await start();
   });
   afterEach(stop);
+
+  describe("deploy drain (CLOUD_V2_DEPLOY_DRAIN)", () => {
+    it("closes each socket 1012 at its own point across the window, and refuses an upgrade once it started", async () => {
+      await stop();
+      let turn = 0;
+      const drain = new DeployDrain({ random: () => (turn++ % 12) / 12 });
+      await start(undefined, { drain });
+      const clients = await Promise.all(Array.from({ length: 12 }, (_, index) => open("mac-a", `person-${index}`)));
+      await Promise.all(clients.map(client => frame(client, "ready")));
+      const started = Date.now(), closes: Array<{ code: number; at: number }> = [];
+      for (const client of clients) void client.closed.then(({ code }) => { closes.push({ code, at: Date.now() - started }); });
+      const drained = drain.start(1_200);
+      await expect(open("mac-a", "person-late")).rejects.toThrow("status 503");
+      await drained;
+      expect(closes.map(close => close.code)).toEqual(Array(12).fill(1012));
+      const at = closes.map(close => close.at).sort((a, b) => a - b);
+      // Twelve points 100 ms apart, not one burst.
+      expect(at.at(-1)! - at[0]!).toBeGreaterThanOrEqual(900);
+      expect(at.at(-1)!).toBeLessThan(1_200 + 500);
+    });
+  });
 
   describe("admission", () => {
     it("is the request authenticator alone: no stream read, and a refusal is an HTTP status", async () => {

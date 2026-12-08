@@ -171,6 +171,9 @@ it("keeps account-stream content off until a deployment enables it, and refuses 
   expect(loadConfig(base).cloudV2?.accountStreamTopics).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED: "true" }).cloudV2?.accountStreamTopics).toBe(true);
   expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED: "yes" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED must be true or false");
+  expect(loadConfig(base).cloudV2?.deployDrain).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEPLOY_DRAIN_ENABLED: " True " }).cloudV2?.deployDrain).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEPLOY_DRAIN_ENABLED: "on" })).toThrow("CLOUD_V2_DEPLOY_DRAIN_ENABLED must be true or false");
   expect(() => loadConfig({ ...base, CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED: "on" })).toThrow("CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED");
   expect(loadConfig(base).cloudV2?.directGrantLife).toBe(false);
   expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GRANT_LIFE_ENABLED: " TRUE " }).cloudV2?.directGrantLife).toBe(true);

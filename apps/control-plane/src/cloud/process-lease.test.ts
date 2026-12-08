@@ -225,6 +225,27 @@ describe("shutdown", () => {
   });
 });
 
+describe("deploy drain", () => {
+  it("keeps renewing with nothing held and reconciles nothing until it expires", async () => {
+    const l = lease({ reconcileEvery: 1 }); await l.acquire();
+    const hold = confirmed(l, "a"); await vi.advanceTimersByTimeAsync(0);
+    l.drain();
+    // The stream ends for the drain: its hold goes, its row stays for the Mac's reopen elsewhere.
+    hold.release(); statements.length = 0;
+    clock += 45_000; await vi.advanceTimersByTimeAsync(45_000);
+    expect(kinds()).toEqual(["renew", "renew", "renew"]);
+    // Even a reconciliation asked for waits: the drained streams' rows are left for their Macs' reopens.
+    l.orphan(); statements.length = 0;
+    clock += 30_000; await vi.advanceTimersByTimeAsync(30_000);
+    expect(kinds()).toEqual(["renew", "renew"]);
+    await l.expire();
+    expect(ran("expire")).toBe(1);
+    statements.length = 0;
+    clock += 60_000; await vi.advanceTimersByTimeAsync(60_000);
+    expect(statements).toEqual([]);
+  });
+});
+
 describe("idle", () => {
   it("stops renewing once nothing is held, and renews at once when something is held again", async () => {
     const l = lease(); await l.acquire();
