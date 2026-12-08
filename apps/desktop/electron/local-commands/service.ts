@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_LIMITS, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE,
+  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_LIMITS, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE,
   type LocalCommandDevice, type LocalCommandMacResult, type LocalCommandNotice, type LocalCommandPendingNotice, type LocalCommandPresence,
 } from "@zeros/protocol/local-commands";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
@@ -24,7 +24,8 @@ export interface LocalCommandServiceDeps {
   notify(approval: LocalCommandApprovalView): void;
   /** notify-user-v1: a `notify` event from the same device channel. */
   notifyUser?(event: NotifyUserEvent): void;
-  /** 12.z: a stream opened (ready) or the control plane forwarded a change (presence): what to sync may have changed. */
+  /** 12.z: a stream opened (ready) or the control plane forwarded a change (presence, or sync with
+   * device-sync-hints-v1): what to sync may have changed. */
   syncHint?(): void;
   sleep?(ms: number): Promise<void>;
   /** One `[local-commands]` line per state change: closed codes and id prefixes only. */
@@ -65,6 +66,8 @@ export class LocalCommandService {
   private quietReopen = false;
   /** A stream is open and said ready: only then is this Mac deliverable, so only then does it beat. */
   private streamLive = false;
+  /** device-sync-hints-v1: the latest ready announced it and no stream has ended uncleanly since. */
+  private syncPushes = false;
   private loop?: Promise<void>;
 
   constructor(private readonly deps: LocalCommandServiceDeps) {}
@@ -89,7 +92,7 @@ export class LocalCommandService {
     this.lifetime = undefined;
     lifetime?.abort();
     clearInterval(this.heartbeat); this.heartbeat = undefined;
-    this.presence = { presenceRequired: false, reachableUntil: null }; this.lastBeatAt = 0; this.streamLive = false;
+    this.presence = { presenceRequired: false, reachableUntil: null }; this.lastBeatAt = 0; this.streamLive = false; this.syncPushes = false;
     for (const controller of this.running.values()) controller.abort();
     for (const pending of this.pending.values()) clearTimeout(pending.timer);
     this.pending.clear(); this.publish();
@@ -113,6 +116,8 @@ export class LocalCommandService {
       [LOCAL_COMMAND_DEVICE_HEADERS.instanceId]: device.instanceId } : null;
   }
   currentDevice(): LocalCommandDevice | undefined { return this.device; }
+  /** device-sync-hints-v1 is live: each change of this Mac's connections arrives as a hint. */
+  syncPushed(): boolean { return this.syncPushes; }
   approvals(): LocalCommandApprovalView[] { return [...this.pending.values()].map(pending => pending.view); }
 
   /** This Mac's person decided. Accepted once, only for a request this Mac
@@ -169,6 +174,8 @@ export class LocalCommandService {
           await this.deps.identity.machineId?.(accountId));
         if (signal.aborted) return;
         this.device = reply.device; attempt = 0; limitedAttempt = 0;
+        // A new registration fences this Mac's connections before its stream listens, so its ready must hint.
+        this.syncPushes = false;
         // Closed diagnostics only: how many capabilities this registration carries (device-liveness-v1 is the 3rd).
         this.log(`registered capabilities=${registration.capabilities.length}`);
         this.setPresence(reply.presence);
@@ -221,6 +228,8 @@ export class LocalCommandService {
           clearTimeout(watchdog);
           // A closed stream delivers nothing: stop claiming reachability until the next ready.
           this.streamLive = false; clearInterval(this.heartbeat); this.heartbeat = undefined;
+          // Only a clean end after ready (a token rollover) keeps pushes live into the next stream.
+          if (reason !== "ended" || first) this.syncPushes = false;
         }
         if (signal.aborted) return;
         this.log(`channel closed reason=${reason} open_s=${Math.round((Date.now() - opened) / 1000)}`);
@@ -271,10 +280,19 @@ export class LocalCommandService {
     if (event.event === "ready" || event.event === "presence") {
       const was = this.presence.presenceRequired;
       this.setPresence(event.event === "ready" ? event.data.presence : event.data);
+      let reopened = false;
+      if (event.event === "ready") {
+        const pushes = (event.data.features ?? []).includes(DEVICE_SYNC_HINTS_FEATURE);
+        // Both streams of one registration pushed every change, and only a clean reopen's ~1 s gap lies between
+        // them: the follower's pushed-mode poll covers a change committed in that gap.
+        reopened = pushes && this.syncPushes;
+        this.syncPushes = pushes;
+      }
       // Idle is quiet: sync re-reads its connections after a (re)connect or when presence actually flips, never on a
       // presence frame that only extends reachableUntil.
-      if (event.event === "ready" || this.presence.presenceRequired !== was) this.deps.syncHint?.();
+      if (event.event === "ready" ? !reopened : this.presence.presenceRequired !== was) this.deps.syncHint?.();
     }
+    else if (event.event === "sync") this.deps.syncHint?.();
     else if (event.event === "heartbeat") this.setPresence(event.data.presence);
     // notify-user-v1 shares this channel; it never touches the journal or approvals.
     else if (event.event === "notify") this.deps.notifyUser?.(event.data);

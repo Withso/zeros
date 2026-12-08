@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "vitest";
-import { LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_LIMITS, LOCAL_COMMAND_OUTCOMES, LOCAL_DEVICE_HEADERS,
+import { DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, LOCAL_COMMAND_FAILURE_REASONS, LOCAL_COMMAND_LIMITS, LOCAL_COMMAND_OUTCOMES, LOCAL_DEVICE_HEADERS,
   LOCAL_MACHINE_HEADER, LocalMachineIdSchema, MAC_MACHINES_FEATURE,
   LocalCommandInputSchema, LocalCommandResultSchema, LocalMacResultSchema, LocalDeviceRegistrationSchema } from "./contract.js";
 import { NewLocalCommandSchema } from "./requests.js";
@@ -35,6 +35,9 @@ it("matches feature, limits, outcomes, closed failure reasons and device headers
   expect(LOCAL_COMMAND_FAILURE_REASONS).toEqual(protocol.LOCAL_COMMAND_FAILURE_REASONS);
   expect(LOCAL_DEVICE_HEADERS).toEqual(Object.values(protocol.LOCAL_COMMAND_DEVICE_HEADERS).map(value => String(value).toLowerCase()));
   expect(MAC_MACHINES_FEATURE).toEqual(protocol.MAC_MACHINES_FEATURE);
+  expect(DEVICE_LIVENESS_FEATURE).toEqual(protocol.DEVICE_LIVENESS_FEATURE);
+  expect(DEVICE_SYNC_HINTS_FEATURE).toEqual(protocol.DEVICE_SYNC_HINTS_FEATURE);
+  expect(DEVICE_SYNC_HINTS_HEADER).toEqual(protocol.LOCAL_COMMAND_SYNC_HINTS_HEADER.toLowerCase());
   expect(LOCAL_MACHINE_HEADER).toEqual(protocol.LOCAL_COMMAND_MACHINE_HEADER);
   for (const value of ["a".repeat(64), "A".repeat(64), "a".repeat(63), "g".repeat(64), ""])
     parity(LocalMachineIdSchema, protocol.LocalCommandMachineIdSchema, value, value === "a".repeat(64));

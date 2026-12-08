@@ -29,7 +29,8 @@ const PAUSED_WITH_CATALOG_MS = 10 * 60_000;
 
 /** Order 3 in main: folders stay on this Mac, writes happen only here, and the
  * renderer sees statuses and this Mac's own sync folders. */
-export function installWorkspaceSync(local: { enabled: boolean; control: DeviceControl; device(): LocalCommandDevice | undefined; onSyncHint(listener: () => void): () => void }): { dispose(): Promise<void> } {
+export function installWorkspaceSync(local: { enabled: boolean; control: DeviceControl; device(): LocalCommandDevice | undefined; onSyncHint(listener: () => void): () => void;
+  syncPushed?(): boolean }): { dispose(): Promise<void> } {
   const store = { get: getAppSetting, set: setAppSetting };
   let ownerGeneration = 0;
   const ownerKey = () => {
@@ -98,6 +99,7 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
     identityKey: ownerKey,
     mkdir: folder => mkdir(folder, { recursive: true, mode: 0o755 }).then(() => {}),
     channel: syncChannelFolder(zerosWorkspacesRoot()), now: Date.now, log: line => console.info(`[workspace-sync] ${line}`),
+    pushed: () => local.syncPushed?.() === true,
   });
   const stopHints = local.onSyncHint(() => { void follower.hint(); });
   let changing = Promise.resolve(), resetRequested = false;

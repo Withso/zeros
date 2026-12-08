@@ -5,6 +5,8 @@ import { z } from "zod";
 export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
+export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
+export const DEVICE_SYNC_HINTS_HEADER = "x-zeros-device-sync-hints";
 export const MAC_MACHINES_FEATURE = "mac-machines-v1";
 export const LOCAL_MACHINE_HEADER = "X-Zeros-Machine-Id";
 export const LocalMachineIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
