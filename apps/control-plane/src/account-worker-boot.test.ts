@@ -2,6 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
+  sessionVerdicts: "off", startSessionVerdicts: vi.fn(), sessionVerdictsStop: vi.fn(async () => {}),
   role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, presenceLease: false, relayLease: false, authEventsPush: false, workosEnabled: true, maintenance: false, migrationState: "current",
   apiPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   workerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
@@ -38,7 +39,7 @@ vi.mock("./config.js", async original => {
     CLOUD_V2_ENABLED: String(f.cloudEnabled), BOAT_API_KEY: "synthetic-never-used",
     CLOUD_V2_PROMPT_OUTBOX_ENABLED: String(f.promptOutbox), CLOUD_V2_DEVICE_PRESENCE_LEASE: f.presenceLease ? "on" : "off",
     CLOUD_V2_RELAY_CLIENT_LEASE: f.relayLease ? "on" : "off",
-    AUTH_EVENTS_PUSH: f.authEventsPush ? "on" : "off",
+    AUTH_EVENTS_PUSH: f.authEventsPush ? "on" : "off", AUTH_SESSION_VERDICTS: f.sessionVerdicts,
     CLOUD_V2_API_URL: "https://api.example.test", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test",
     CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://storage.example.test",
     CLOUD_V2_RUNTIME_STORE_BUCKET: "test", CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "fixture", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "fixture",
@@ -64,11 +65,14 @@ vi.mock("./security-events.js", () => ({
 }));
 vi.mock("./worker-notifications.js", () => ({ startWorkerNotifications: f.notifications }));
 vi.mock("./cloud/composition.js", () => ({ createCloudV2: f.cloud }));
+vi.mock("./session-verdicts.js", () => ({ startSessionVerdicts: f.startSessionVerdicts }));
 vi.mock("@hono/node-server", () => ({ serve: f.serve }));
 
 let oldTerm: ReturnType<typeof process.listeners>, oldInt: ReturnType<typeof process.listeners>;
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
+  f.sessionVerdicts = "off";
+  f.startSessionVerdicts.mockImplementation((mode: string) => mode === "off" ? undefined : { verdicts: { mode }, stop: f.sessionVerdictsStop });
   f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.presenceLease = false; f.relayLease = false; f.authEventsPush = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
   Object.assign(f.channels, { development: true, alpha: true, production: true });
   oldTerm = process.listeners("SIGTERM"); oldInt = process.listeners("SIGINT");
@@ -113,6 +117,24 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.createApp.mock.calls[0]![3]).toMatchObject({ securityEventBroker: f.broker });
     if (role === "api") expect(f.createApp.mock.calls[0]![3]).toMatchObject({ cloudApi: f.api });
     else expect(f.createApp.mock.calls[0]![3]).not.toHaveProperty("cloudApi");
+  });
+
+  it("starts AUTH_SESSION_VERDICTS on the listener pool with cloudPool's proof, hands it to the API, and stops it", async () => {
+    f.role = "api"; f.sessionVerdicts = "on";
+    await import("./index.js");
+    expect(f.startSessionVerdicts).toHaveBeenCalledExactlyOnceWith("on", f.listenerPool, { pool: f.apiPool });
+    expect(f.createApp.mock.calls[0]![3]).toMatchObject({ sessionVerdicts: { mode: "on" } });
+    vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    const shutdown = process.listeners("SIGTERM").find(listener => !oldTerm.includes(listener))!;
+    shutdown("SIGTERM"); await vi.advanceTimersByTimeAsync(0);
+    expect(f.sessionVerdictsStop).toHaveBeenCalledOnce();
+  });
+
+  it.each([["off", "api"], ["on", "worker"]])("does not start AUTH_SESSION_VERDICTS when %s in the %s role", async (mode, role) => {
+    f.role = role; f.sessionVerdicts = mode;
+    await import("./index.js");
+    if (role === "worker") expect(f.startSessionVerdicts).not.toHaveBeenCalled();
+    expect(f.createApp.mock.calls[0]?.[3] ?? {}).not.toHaveProperty("sessionVerdicts");
   });
 
   it("uses the worker pool and keeps account work enabled without cloud", async () => {

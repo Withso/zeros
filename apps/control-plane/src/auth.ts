@@ -160,8 +160,11 @@ export function createRequestAuthenticator(
       avatarUrl: string | null;
       session: AuthenticatedSessionInput;
     };
+    /** The verified token's exp - iat: the longest a session verdict checked for it may be served. */
+    let lifetimeMs: number;
     try {
       const claims = validateAuthTokenClaims(payload, workosContract);
+      lifetimeMs = (claims.expiresAt - claims.issuedAt) * 1000;
       identity = {
         provider: "workos",
         providerSubject: claims.providerSubject,
@@ -221,20 +224,22 @@ export function createRequestAuthenticator(
 
     const allowDeletionPending = isDeletionRecoveryRequest(request.method, request.path);
     const live = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending });
-    // AUTH_SESSION_VERDICTS: a kept verdict carries this token's own session context, never the earlier token's.
+    // AUTH_SESSION_VERDICTS: a kept verdict carries this token's own session context, never the earlier token's, and
+    // `until`, its check's own bound, which AUTH_SIGN_IN_CACHE's entry for this token must not outlive.
     const resolve = sessions && !allowDeletionPending
       ? async () => {
-          const user = await sessions.resolve(identity, live);
-          return { ...user, identity: { ...user.identity, verifiedEmail: identity.email }, authentication: authenticationContext(identity) };
+          const { user, until } = await sessions.resolve(identity, live, lifetimeMs);
+          return { user: { ...user, identity: { ...user.identity, verifiedEmail: identity.email }, authentication: authenticationContext(identity) },
+            until };
         }
-      : live;
+      : async () => ({ user: await live(), until: Number.POSITIVE_INFINITY });
     // Deletion recovery always reads live: it is the one path that admits a deletion-pending account.
     const user = verdicts && !allowDeletionPending
       ? await verdicts.get(signInVerdictKey(token), async () => {
-          const value = await resolve();
-          return { value, scopes: { userIds: [value.id] }, expiresAt: identity.session.tokenExpiresAt * 1000 };
+          const { user: value, until } = await resolve();
+          return { value, scopes: { userIds: [value.id] }, expiresAt: Math.min(identity.session.tokenExpiresAt * 1000, until) };
         })
-      : await resolve();
+      : (await resolve()).user;
     return { user, token, providerSubject: identity.providerSubject, tokenExpiresAt: identity.session.tokenExpiresAt };
   };
 }

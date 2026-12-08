@@ -10,7 +10,10 @@ import { createRequestAuthenticator, type AuthedUser, type RequestAuthentication
 import { AUTH_CLAIM_NAMESPACE } from "./auth-token-contract.js";
 import type { Config } from "./config.js";
 import { withSystemTx } from "./db.js";
-import { startSessionVerdicts, type SessionVerdictRuntime } from "./session-verdicts.js";
+import { ExecutionAuthorizationCache } from "./cloud/execution/authorization-cache.js";
+import { SIGN_IN_VERDICT_MAX_AGE_MS } from "./sign-in-verdicts.js";
+import { createSessionVerdicts, SESSION_VERDICT_TRIGGER_CHECK, SESSION_VERDICT_TRIGGERS, startSessionVerdicts, type SessionVerdict,
+  type SessionVerdictRuntime } from "./session-verdicts.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -47,12 +50,12 @@ database("session verdicts across token renewals", () => {
       .setJti(randomUUID()).setIssuedAt(now).setExpirationTime(now + 300 + ++renewal).sign(privateKey);
   };
   const started = async (pool_ = listenerPool) => {
-    runtime = startSessionVerdicts("on", pool_, { pool, intervalMs: 300 }, { log: () => {} });
+    runtime = startSessionVerdicts("on", pool_, { pool, intervalMs: 300 }, { log: () => {}, error: () => {} });
     await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
     return runtime!;
   };
-  const signIn = (sessions?: SessionVerdictRuntime["verdicts"]) => {
-    const authenticate = createRequestAuthenticator(config, pool, undefined, sessions);
+  const signIn = (sessions?: SessionVerdictRuntime["verdicts"], tokens?: ExecutionAuthorizationCache<AuthedUser>) => {
+    const authenticate = createRequestAuthenticator(config, pool, tokens, sessions);
     return async (bearer: string, path = "/v1/me"): Promise<AuthedUser> => {
       const result: RequestAuthentication = await authenticate({ authorization: `Bearer ${bearer}`, method: "GET", path });
       if ("status" in result) throw Object.assign(new Error("refused"), result.body.error, { status: result.status });
@@ -161,7 +164,7 @@ database("session verdicts across token renewals", () => {
     const unreachable = new pg.Pool({ connectionString: "postgres://postgres@127.0.0.1:1/none", max: 1, connectionTimeoutMillis: 200 });
     unreachable.on("error", () => {});
     try {
-      runtime = startSessionVerdicts("on", unreachable, { pool, intervalMs: 300 }, { log: () => {} });
+      runtime = startSessionVerdicts("on", unreachable, { pool, intervalMs: 300 }, { log: () => {}, error: () => {} });
       const check = signIn(runtime.verdicts), who = person();
       await check(await token(who));
       expect(await transactions(async () => { await check(await token(who)); await check(await token(who)); })).toBe(2);
@@ -173,8 +176,9 @@ database("session verdicts across token renewals", () => {
     const { verdicts } = await started(), check = signIn(verdicts), who = person();
     await kept(check, who);
     // A kept verdict that disagrees with its key (corruption, or a key that stopped binding the session) is not served.
-    const entries = (verdicts.cache as unknown as { entries: Map<string, { value: AuthedUser }> }).entries;
-    for (const entry of entries.values()) entry.value = { ...entry.value, authentication: { ...entry.value.authentication, sessionId: "session_forged" } };
+    const entries = (verdicts.cache as unknown as { entries: Map<string, { value: SessionVerdict }> }).entries;
+    for (const entry of entries.values()) entry.value = { ...entry.value,
+      user: { ...entry.value.user, authentication: { ...entry.value.user.authentication, sessionId: "session_forged" } } };
     let served!: AuthedUser;
     expect(await transactions(async () => { served = await check(await token(who)); })).toBeGreaterThan(0);
     expect(served.authentication.sessionId).toBe(who.sid);
@@ -189,5 +193,41 @@ database("session verdicts across token renewals", () => {
       VALUES($1,$2,$3,'desktop','revoked',now(),'test')`, [other.sid, who.sub, user.id]);
     await expect(check(await token(other))).rejects.toMatchObject({ status: 401, code: "session_revoked" });
     expect(await transactions(async () => check(await token(who)))).toBe(0);
+  });
+
+  it("never serves a kept session verdict past its own check's bound through AUTH_SIGN_IN_CACHE's per-token entry", async () => {
+    // Both caches on one fake clock, with every hint lost (no listener): only the bounds stand between a revocation and
+    // the next request. A token renewed at 238 s is kept per token only until the check at 0 s plus 300 s.
+    let now = 10_000_000;
+    const clock = { monotonic: () => now, wall: () => now };
+    const sessions = createSessionVerdicts({ mode: "on", healthy: () => true, ...clock });
+    const tokens = new ExecutionAuthorizationCache<AuthedUser>({ mode: "on", healthy: () => true, maxAgeMs: SIGN_IN_VERDICT_MAX_AGE_MS, ...clock });
+    const check = signIn(sessions, tokens), who = person();
+    await check(await token(who));
+    now += 238_000;
+    const renewed = await token(who);
+    expect(await transactions(async () => check(renewed))).toBe(0);
+    await withSystemTx(pool, tx => tx.query(`UPDATE auth_sessions SET status='revoked', revoked_at=now(), revocation_reason='test'
+      WHERE provider='workos' AND provider_session_id=$1`, [who.sid]));
+    now += 61_999;
+    await check(renewed);
+    now += 1;
+    await expect(check(renewed)).rejects.toMatchObject({ status: 401, code: "session_revoked" });
+  });
+
+  it("counts all seven 0293 triggers, and keeps nothing while one is disabled", async () => {
+    expect((await pool.query(SESSION_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(SESSION_VERDICT_TRIGGERS.length);
+    await pool.query("ALTER TABLE auth_sessions DISABLE TRIGGER sign_in_verdict_session");
+    try {
+      expect((await pool.query(SESSION_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(SESSION_VERDICT_TRIGGERS.length - 1);
+      runtime = startSessionVerdicts("on", listenerPool, { pool, intervalMs: 300 }, { log: () => {}, error: () => {} });
+      await delay(1_500);
+      expect(runtime!.healthy()).toBe(false);
+      const check = signIn(runtime!.verdicts), who = person();
+      await check(await token(who));
+      expect(await transactions(async () => check(await token(who)))).toBeGreaterThan(0);
+      expect(runtime!.verdicts.cache.size).toBe(0);
+    } finally { await pool.query("ALTER TABLE auth_sessions ENABLE TRIGGER sign_in_verdict_session"); }
+    await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
   });
 });
