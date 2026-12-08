@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import type pg from "pg";
 import type { AuthedUser } from "./auth.js";
 import { ExecutionAuthorizationCache, type ExecutionAuthorizationMode } from "./cloud/execution/authorization-cache.js";
-import { postgresNotificationSubscription } from "./postgres-notifications.js";
+import { postgresNotificationSubscription, type DeliveryProof } from "./postgres-notifications.js";
 
 // A verified WorkOS access token is already a short signed sign-in token (about five minutes). With AUTH_SIGN_IN_CACHE
 // on, the database half of a request's sign-in check runs once per token per process instead of once per request:
 // a successful check is kept in memory, keyed by the token's hash, until the token expires or SIGN_IN_VERDICT_MAX_AGE_MS
-// passes, and only while this process's LISTEN session is healthy. Every write that could change the verdict notifies
+// passes, and only while this process's LISTEN session is proven to hear (deliveryProof). Every write that could change the verdict notifies
 // `zeros_sign_in` in its own transaction (migration 0293), which drops that person's verdicts; a disconnect or an
 // unrecognized payload drops all of them. Refusals are never kept. The signature, expiry and claims are still verified
 // on every request.
@@ -36,9 +36,10 @@ export type SignInVerdictRuntime = { verdicts: SignInVerdicts; healthy: () => bo
 const running = new WeakMap<pg.Pool, SignInVerdictRuntime>();
 
 /** One cache and one subscription per listener pool, shared by the API middleware and the account stream. Undefined
- * when off: every request then runs the database check exactly as before. */
+ * when off: every request then runs the database check exactly as before. `proof`: the listener's deliveryProof query
+ * pool; a deaf session then lapses within the proof window instead of serving a revoked sign-in until max age. */
 export function startSignInVerdicts(mode: ExecutionAuthorizationMode | undefined, listenerPool: pg.Pool,
-  logger: Pick<Console, "log"> = console): SignInVerdictRuntime | undefined {
+  logger: Pick<Console, "log"> = console, proof?: DeliveryProof): SignInVerdictRuntime | undefined {
   if (!mode || mode === "off") return undefined;
   const existing = running.get(listenerPool);
   if (existing) return existing;
@@ -47,6 +48,8 @@ export function startSignInVerdicts(mode: ExecutionAuthorizationMode | undefined
     maxAgeMs: SIGN_IN_VERDICT_MAX_AGE_MS });
   const listener = postgresNotificationSubscription(listenerPool, {
     channels: [SIGN_IN_HINT_CHANNEL],
+    ...(proof ? { deliveryProof: proof } : {}),
+    // Proof arriving or lost: a hint may have been missed, so no verdict survives.
     onReady: () => cache.flush(),
     onDisconnect: () => cache.flush(),
     onNotification: notice => {

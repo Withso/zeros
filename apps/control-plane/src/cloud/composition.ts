@@ -656,7 +656,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       read: (workspace, known) => environments.reload(workspace, known),
       readWith: (session, admit, known) => environments.reloadWith(session, admit, known),
       wait: (id, ms, signal) => environmentSignals.wait(id, ms, signal),
-      ...(v2.environmentReloadQuiet ? { listening: () => loginListener.healthy() } : {}),
+      ...(v2.environmentReloadQuiet ? { listening: () => loginListener.healthy() && environmentReloadProof?.healthy() === true } : {}),
     },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),
     githubCheckout: (token,bootId,value) => github.metadata.checkout(token,bootId,value),
@@ -682,7 +682,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
-      renew: v2.accountStreamRenew === true, wakes: v2.accountStreamWakes ?? "off" }, startSignInVerdicts(config.signInCache, listenerPool)?.verdicts) : null;
+      renew: v2.accountStreamRenew === true, wakes: v2.accountStreamWakes ?? "off" }, startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
     channels: [...ACCOUNT_STREAM_CHANNELS, ...v2.accountStreamLive && v2.promptOutbox ? [CLOUD_V2_LIVE_CHANNEL] : [],
       ...(v2.accountStreamWakes ?? "off") !== "off" ? ACCOUNT_STREAM_WAKE_CHANNELS : []],
@@ -717,6 +717,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       after = ids.at(-1);
     }
   };
+  // A quiet environment reload trusts silence on this session, so it also needs the session proven to hear (deliveryProof),
+  // without deferring the login listener's own replays to that proof.
+  const environmentReloadProof = v2.environmentReloadQuiet ? postgresNotificationSubscription(listenerPool, {
+    channels: [CLOUD_ENVIRONMENT_RELOAD_CHANNEL], deliveryProof: { pool }, onNotification: () => {},
+    onReady: () => environmentSignals.wakeAll(), onDisconnect: () => environmentSignals.wakeAll(),
+  }) : undefined;
   const loginListener = postgresNotificationSubscription(listenerPool, {
     // The existing shared LISTEN connection carries these hints. No connection
     // or polling loop is added for permission-cache invalidation or readiness.
@@ -791,9 +797,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     if (census) console.log(`[cloud-v2] direct-reads ${JSON.stringify(census)}`);
   }, 60_000) : undefined;
   readReport?.unref();
-  const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start()]); }, stop: async () => {
+  const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start(), environmentReloadProof?.start()]); }, stop: async () => {
     executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport);
-    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop()]);
+    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop(), environmentReloadProof?.stop()]);
     await Promise.all([...executionHints.values()].map(value => value.flight));
   } };
   void loginChanges?.start().catch(() => {}); // The shared listener retries and re-reads onReady.
