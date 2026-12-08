@@ -377,6 +377,41 @@ describe("catalog continuity at bearer renewal", () => {
       expect(f.emit.mock.calls.filter(([name]) => name === "cloud-catalog-changed")).toHaveLength(scenario === "advanced" ? 2 : 1);
     } finally { await f.monitor.stop(); }
   });
+  it("states catalog delivery only while the server does, refreshes contact each heartbeat, and ends it with the stream", async () => {
+    const f = await fixture();
+    const states = () => f.emit.mock.calls.filter(([name]) => name === "cloud-catalog-stream").map(([, value]) => value);
+    try {
+      // Without catalog-delivery-v1 the renderer sees exactly the catalog-events-v1 announcements.
+      f.frame("heartbeat", {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states()).toEqual([{ catalogEvents: true }]);
+      f.frame("ready", { features: ["catalog-events-v1"], cursor: 4, delivery: "proven" });
+      await vi.advanceTimersByTimeAsync(0);
+      const proven = states().at(-1) as { epoch: number; contactAt: number };
+      expect(proven).toEqual({ catalogEvents: true, delivery: "proven", epoch: expect.any(Number), contactAt: Date.now() });
+      await vi.advanceTimersByTimeAsync(500);
+      f.frame("heartbeat", { delivery: "proven" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states().at(-1)).toEqual({ ...proven, contactAt: Date.now() });
+      expect((await import("../auth-security-monitor")).cloudCatalogStreamState()).toEqual({ ...proven, contactAt: Date.now() });
+      f.frame("heartbeat", { delivery: "polled" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states().at(-1)).toMatchObject({ catalogEvents: true, delivery: "polled", epoch: proven.epoch });
+      f.frame("heartbeat", { delivery: "proven" });
+      await vi.advanceTimersByTimeAsync(0);
+      // A planned renewal keeps catalog events on, but the ended stream's delivery ends at once with a new epoch.
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(states().at(-1)).toEqual({ catalogEvents: true });
+      f.frame("ready", { features: ["catalog-events-v1"], cursor: f.after.at(-1), delivery: "proven" });
+      await vi.advanceTimersByTimeAsync(0);
+      const renewed = states().at(-1) as { epoch: number };
+      expect(renewed).toMatchObject({ catalogEvents: true, delivery: "proven" });
+      expect(renewed.epoch).toBeGreaterThan(proven.epoch);
+      f.drop();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(states().at(-1)).toEqual({ catalogEvents: false });
+    } finally { await f.monitor.stop(); }
+  });
   it("hands main's own consumers the same hints and stream state the renderer receives", async () => {
     const { onCloudCatalogSignal, cloudCatalogLive } = await import("../cloud-catalog-signals");
     const signals: unknown[] = [];

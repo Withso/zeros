@@ -442,9 +442,22 @@ function exactEventStream(response: Response): boolean {
   );
 }
 
-/** The account stream's current catalog-events-v1 state, for a renderer that subscribes after it was announced. */
-let catalogEventsNow = false;
-export function cloudCatalogStreamState(): { catalogEvents: boolean } { return { catalogEvents: catalogEventsNow }; }
+/** catalog-delivery-v1: whether the server pushes this stream's notices under proof ("proven") or finds them by its
+ * minute reread ("polled"). */
+export type CatalogDelivery = "proven" | "polled";
+/** The account stream's catalog-events-v1 state. `delivery`, `epoch` and `contactAt` are present only while the server
+ * states delivery: `epoch` changes at every ready and every end of a stream, planned renewals included, and `contactAt`
+ * is the last ready or heartbeat. */
+export type CloudCatalogStreamState = { catalogEvents: boolean; delivery?: CatalogDelivery; epoch?: number; contactAt?: number };
+/** The current state, for a renderer that subscribes after it was announced. */
+let catalogStreamNow: CloudCatalogStreamState = { catalogEvents: false };
+export function cloudCatalogStreamState(): CloudCatalogStreamState { return { ...catalogStreamNow }; }
+
+/** The delivery a ready or heartbeat frame states; undefined when the server does not offer catalog-delivery-v1. */
+export function frameCatalogDelivery(data: string): CatalogDelivery | undefined {
+  const delivery = securityFrameData(data)?.delivery;
+  return delivery === "proven" || delivery === "polled" ? delivery : undefined;
+}
 
 export class WorkOSDesktopSecurityMonitor {
   private readonly fetchImpl: typeof fetch;
@@ -480,7 +493,16 @@ export class WorkOSDesktopSecurityMonitor {
 
   private catalogDisconnected(): void {
     this.endRenewal();
+    this.catalogStreamEnded(false);
     this.setCatalogEvents(false);
+  }
+
+  /** A stream ended, planned or not: hints it would have pushed may arrive late, so its stated delivery ends with it. */
+  private catalogStreamEnded(publish = true): void {
+    if (this.catalogDelivery === undefined) return;
+    this.catalogDelivery = undefined;
+    this.catalogEpoch++;
+    if (publish) this.publishCatalogStream(false);
   }
 
   constructor(private readonly options: WorkOSDesktopSecurityMonitorOptions) {
@@ -755,6 +777,7 @@ export class WorkOSDesktopSecurityMonitor {
           return;
         }
         this.streamAbort = null;
+        this.catalogStreamEnded();
         if (!planned) this.catalogDisconnected();
         this.scheduleReconnect(planned && this.resumeOffered);
       });
@@ -808,12 +831,22 @@ export class WorkOSDesktopSecurityMonitor {
       if (frame.event === "ready" || frame.event === "heartbeat") {
         this.lastContactAt = this.now();
         this.reconnectAttempt = 0;
+        const delivery = frameCatalogDelivery(frame.data);
+        if (frame.event === "heartbeat") {
+          this.catalogDelivery = delivery;
+          this.catalogContactAt = this.lastContactAt;
+          this.publishCatalogStream(true);
+        }
         if (frame.event === "ready") {
           if (this.renewalTimer && (securityFrameData(frame.data)?.cursor !== after || this.now() >= this.renewalDeadline))
             this.catalogDisconnected();
           this.endRenewal();
           this.resumeOffered = readyOffersResume(frame.data);
+          this.catalogEpoch++;
+          this.catalogDelivery = delivery;
+          this.catalogContactAt = this.lastContactAt;
           this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
+          this.publishCatalogStream(false);
           // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
           // token rollover); only a ready frame without the offer, or the end of the session, stops it.
           this.options.accountStream?.(readyOffersAccountStream(frame.data, this.baseUrl));
@@ -846,12 +879,33 @@ export class WorkOSDesktopSecurityMonitor {
   }
 
   private catalogEvents = false;
+  private catalogDelivery: CatalogDelivery | undefined;
+  private catalogEpoch = 0;
+  private catalogContactAt = 0;
+  private catalogPublished = "";
+  private catalogState(): CloudCatalogStreamState {
+    return this.catalogEvents && this.catalogDelivery
+      ? { catalogEvents: true, delivery: this.catalogDelivery, epoch: this.catalogEpoch, contactAt: this.catalogContactAt }
+      : { catalogEvents: this.catalogEvents };
+  }
   private setCatalogEvents(on: boolean): void {
-    catalogEventsNow = on;
+    catalogStreamNow = this.catalogState();
     if (on === this.catalogEvents) return;
     this.catalogEvents = on;
-    this.options.emit("cloud-catalog-stream", { catalogEvents: on });
+    catalogStreamNow = this.catalogState();
+    this.catalogPublished = JSON.stringify({ ...catalogStreamNow, contactAt: undefined });
+    this.options.emit("cloud-catalog-stream", catalogStreamNow);
     publishCloudCatalogSignal({ kind: "stream", live: on });
+  }
+  /** Only while the server states delivery: a change of it, or of the epoch, at once; and each heartbeat, so its contact
+   * stays current. Without the offer the renderer sees exactly the catalog-events-v1 announcements. */
+  private publishCatalogStream(contact: boolean): void {
+    const state = this.catalogState();
+    const key = JSON.stringify({ ...state, contactAt: undefined });
+    catalogStreamNow = state;
+    if (key === this.catalogPublished && !(contact && state.delivery)) return;
+    this.catalogPublished = key;
+    this.options.emit("cloud-catalog-stream", state);
   }
 
   private scheduleReconnect(resume = false): void {

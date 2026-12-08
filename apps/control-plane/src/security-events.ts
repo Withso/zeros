@@ -523,11 +523,14 @@ export function waitForSecurityEventWake(
 }
 
 export const SECURITY_RESUME_FEATURE = "security-resume-v1";
+/** catalog-delivery-v1: ready and every heartbeat state whether this stream's notices are pushed under proof ("proven")
+ * or found by its minute reread ("polled"). A desktop trusts catalog hints to settle a lifecycle wait only while proven. */
+export const CATALOG_DELIVERY_FEATURE = "catalog-delivery-v1";
 
 export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
-  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean; resume?: boolean;
+  offers: { accountStreamUrl?: string; iosPushRegistration?: boolean; resume?: boolean; delivery?: boolean;
     /** Tests only: the heartbeat (a minute) and, while delivery is proven, the safety read (10 minutes). */
     streamTiming?: { heartbeatMs: number; safetyMs: number } } = {},
 ): Hono {
@@ -536,7 +539,7 @@ export function createSecurityEventRoutes(
   // security-resume-v1: this route checks the session and replays from the cursor on every open, so a planned renewal
   // needs no snapshot first (AUTH_EVENTS_RESUME).
   const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : []),
-    ...(offers.resume ? [SECURITY_RESUME_FEATURE] : [])],
+    ...(offers.resume ? [SECURITY_RESUME_FEATURE] : []), ...(offers.delivery ? [CATALOG_DELIVERY_FEATURE] : [])],
     ...(offers.accountStreamUrl ? { accountStreamUrl: offers.accountStreamUrl } : {}) };
   app.get("/v1/auth/snapshot", async (c) =>
     c.json(await getSecuritySnapshot(pool, c.get("user"))),
@@ -559,7 +562,9 @@ export function createSecurityEventRoutes(
       try {
         const features = offers.iosPushRegistration && user.authentication.clientKind === "ios"
           ? [...ready.features, IOS_PUSH_FEATURE] : ready.features;
-        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, ...ready, features }), retry: 3_000 });
+        // AUTH_EVENTS_CATALOG_DELIVERY: losing or regaining proof wakes the stream, so its next heartbeat restates it at once.
+        const delivery = () => offers.delivery ? { delivery: broker.delivering() ? "proven" : "polled" } : {};
+        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, ...ready, features, ...delivery() }), retry: 3_000 });
         while (!ended()) {
           const beforeReplay = broker.revision();
           const published = await publishPendingSecurityEvents(pool);
@@ -592,7 +597,7 @@ export function createSecurityEventRoutes(
             await waitForSecurityEventWake(broker, signal, beforeReplay,
               Math.min(tokenEnd-TOKEN_END_MARGIN_MS, sessionAt, proven ? safetyAt : Number.POSITIVE_INFINITY) - Date.now(), within, heartbeatMs);
             if (ended()) break;
-            await stream.writeSSE({ event: "heartbeat", data: "{}" });
+            await stream.writeSSE({ event: "heartbeat", data: JSON.stringify(delivery()) });
             if (!proven || !broker.delivering() || broker.wokeSince(beforeReplay, within) || Date.now() >= Math.min(sessionAt, safetyAt)) break;
           }
         }

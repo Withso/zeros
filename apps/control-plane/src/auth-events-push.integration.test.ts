@@ -44,10 +44,10 @@ database("/v1/auth/events with proven delivery (AUTH_EVENTS_PUSH)", () => {
     if (proofMs) await vi.waitFor(() => expect(broker!.delivering()).toBe(true), { timeout: 3_000 });
     return broker;
   };
-  const open = async (timing: { heartbeatMs: number; safetyMs: number }) => {
+  const open = async (timing: { heartbeatMs: number; safetyMs: number }, offers: { delivery?: boolean } = {}) => {
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", user); await next(); });
-    app.route("/", createSecurityEventRoutes(pool, broker!, { streamTiming: timing }));
+    app.route("/", createSecurityEventRoutes(pool, broker!, { streamTiming: timing, ...offers }));
     const controller = new AbortController(), response = await app.request("/v1/auth/events", { signal: controller.signal });
     expect(response.status).toBe(200);
     const reader = response.body!.getReader(), decoder = new TextDecoder();
@@ -61,6 +61,39 @@ database("/v1/auth/events with proven delivery (AUTH_EVENTS_PUSH)", () => {
   const reads = () => { const spy = vi.spyOn(pool, "connect"); return () => spy.mock.calls.length; };
   const revoke = () => pool.query("INSERT INTO security_events(kind,user_id,provider_session_id) VALUES('session.revoked',$1,$2)",
     [user.id, user.authentication.sessionId]);
+
+  /** Each frame's data, in order, for one event name. */
+  const frames = (text: string, name: string) => text.split("\n\n").filter(block => block.includes(`event: ${name}\n`))
+    .map(block => JSON.parse(block.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).join("\n")) as Record<string, unknown>);
+
+  it("states catalog delivery on ready and every heartbeat only when offered (AUTH_EVENTS_CATALOG_DELIVERY)", { timeout: 20_000 }, async () => {
+    await start(300);
+    const plain = await open({ heartbeatMs: 150, safetyMs: 600_000 });
+    await vi.waitFor(() => expect(plain.heartbeats()).toBeGreaterThanOrEqual(2), { timeout: 3_000 });
+    expect(frames(plain.text(), "ready")[0]).not.toHaveProperty("delivery");
+    expect((frames(plain.text(), "ready")[0]!.features as string[])).not.toContain("catalog-delivery-v1");
+    expect(frames(plain.text(), "heartbeat").every(data => Object.keys(data).length === 0)).toBe(true);
+
+    const offered = await open({ heartbeatMs: 150, safetyMs: 600_000 }, { delivery: true });
+    await vi.waitFor(() => expect(offered.heartbeats()).toBeGreaterThanOrEqual(2), { timeout: 3_000 });
+    expect(frames(offered.text(), "ready")[0]).toMatchObject({ delivery: "proven" });
+    expect((frames(offered.text(), "ready")[0]!.features as string[])).toContain("catalog-delivery-v1");
+    expect(frames(offered.text(), "heartbeat").every(data => data.delivery === "proven")).toBe(true);
+
+    // A deaf LISTEN session loses proof: the stream wakes and its next heartbeat says so at once.
+    await sessions.at(-1)!.query("UNLISTEN *");
+    const started = Date.now();
+    await vi.waitFor(() => expect(frames(offered.text(), "heartbeat").at(-1)).toEqual({ delivery: "polled" }), { timeout: 5_000 });
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+
+  it("states polled delivery when the broker has no delivery proof", async () => {
+    await start();
+    const stream = await open({ heartbeatMs: 150, safetyMs: 600_000 }, { delivery: true });
+    await vi.waitFor(() => expect(stream.heartbeats()).toBeGreaterThanOrEqual(2), { timeout: 3_000 });
+    expect(frames(stream.text(), "ready")[0]).toMatchObject({ delivery: "polled" });
+    expect(frames(stream.text(), "heartbeat").every(data => data.delivery === "polled")).toBe(true);
+  });
 
   it("rereads at every heartbeat without the flag, as today", async () => {
     await start();

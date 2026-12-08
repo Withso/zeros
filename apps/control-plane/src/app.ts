@@ -463,6 +463,7 @@ export function createApp(
       pool,
       dependencies.securityEventBroker ?? new PostgresSecurityEventBroker(pool),
       { iosPushRegistration: !!pushKeys, ...(config.authEventsResume ? { resume: true } : {}),
+        ...(config.authEventsCatalogDelivery ? { delivery: true } : {}),
         ...(config.cloudV2?.accountStream ? { accountStreamUrl: `${config.cloudV2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}` } : {}) },
     ),
   );
