@@ -23,6 +23,9 @@ import { sql } from "../sql-fragment.js";
 //
 // Like the active path's cached re-checks (execution/authorization-cache.ts), a revocation takes effect at the first
 // request after its notice arrives, not at its commit.
+// That includes the second check before the upstream send: a request whose vault read spans a change that ends the
+// token's authority (an activation, a revocation) may still start upstream if the notice has not arrived yet, which is
+// milliseconds under delivery proof. Without proof nothing is served from memory and both checks read live.
 
 export type AuthorityRevisionCacheMode = WorkerSessionCacheMode;
 
