@@ -37,8 +37,8 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(drivers.splice(0).map(driver => driver.dispose())); });
 
-const managed = (allowedApprovalPolicies: string[] | null, allowedSandboxModes: string[] | null) =>
-  ({ supportsIndependentSpeedModes: true, requirements: { allowedApprovalPolicies, allowedSandboxModes } });
+const managed = (allowedApprovalPolicies: string[] | null, allowedSandboxModes: string[] | null, allowedApprovalsReviewers: string[] | null = null) =>
+  ({ supportsIndependentSpeedModes: true, requirements: { allowedApprovalPolicies, allowedSandboxModes, allowedApprovalsReviewers } });
 
 async function open(modeId: "read-only" | "full-access") {
   const driver = new CodexDriver({ command: "offline-codex", args: [], environment: {} });
@@ -51,6 +51,23 @@ async function open(modeId: "read-only" | "full-access") {
 }
 
 describe("cloud Codex managed requirements", () => {
+  it.each(["read-only", "full-access"] as const)("routes approval requests to the person on thread and turn in %s mode", async (modeId) => {
+    const { driver } = await open(modeId);
+    await driver.prompt([{ type: "text", text: "Work" }]).catch(() => {});
+
+    expect(params("thread/start")).toMatchObject({ approvalsReviewer: "user" });
+    expect(params("turn/start")).toMatchObject({ approvalsReviewer: "user" });
+  });
+
+  it("leaves the reviewer to managed policy when it does not allow the person", async () => {
+    native.requirements = managed(null, null, ["auto_review"]);
+    const { driver } = await open("read-only");
+    await driver.prompt([{ type: "text", text: "Work" }]).catch(() => {});
+
+    expect(params("thread/start")).not.toHaveProperty("approvalsReviewer");
+    expect(params("turn/start")).not.toHaveProperty("approvalsReviewer");
+  });
+
   it("starts in the nearest allowed mode and reports it when Full access is blocked", async () => {
     native.requirements = managed(["on-request"], ["read-only", "workspace-write"]);
     const { events } = await open("full-access");

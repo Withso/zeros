@@ -104,6 +104,18 @@ export function codexModePolicy(modeId: CodexPermissionModeId): CodexPermissionP
 export interface CodexPolicyRequirements {
   allowedApprovalPolicies?: readonly unknown[] | null;
   allowedSandboxModes?: readonly unknown[] | null;
+  allowedApprovalsReviewers?: readonly unknown[] | null;
+}
+
+/** Every Zeros mode answers approvals through the person's own prompt. An
+ * unset reviewer lets Codex pick automatic review for eligible sessions, so
+ * it is sent on thread and turn; managed policy that excludes the person
+ * keeps its own reviewer. */
+export function codexApprovalsReviewer(
+  requirements: CodexPolicyRequirements | null | undefined,
+): { approvalsReviewer: "user" } | Record<string, never> {
+  const allowed = requirements?.allowedApprovalsReviewers;
+  return Array.isArray(allowed) && !allowed.includes("user") ? {} : { approvalsReviewer: "user" };
 }
 
 /** Most to least restrictive. Read-only with on-request still asks before any
