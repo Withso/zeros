@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudEnvironments } from "./environment-store.js";
 import { CloudV2Store } from "./store.js";
 import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
+import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { RuntimeAdoption } from "./runtime-adoption.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -240,6 +241,182 @@ suite("private runtime handoff", () => {
     const newBoot = randomUUID(); await f.store.beginWorkerHello(f.token, newBoot); await f.store.acceptWorkerHello(f.token, newBoot);
     await f.updates.recordRuntime(f.token, newBoot, f.h.previous_sha256);
     expect((await pool.query("SELECT worker_runtime_unknown_activity FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].worker_runtime_unknown_activity).toBe(false);
+  });
+
+  describe("app clients held by a process lease (CLOUD_V2_RELAY_CLIENT_LEASE)", () => {
+    const leases: ProcessLease[] = [];
+    afterEach(() => { for (const lease of leases.splice(0)) lease.close(); vi.restoreAllMocks(); });
+    const leased = (options: ConstructorParameters<typeof ProcessLease>[2] = {}) => {
+      // renewMs above ttlMs: acquire() always asks the database, and the timer never fires during a test.
+      const lease = new ProcessLease(pool, PROCESS_LEASE_HOLDERS, { ttlMs: 30_000, renewMs: 60_000, graceMs: 500, ...options });
+      leases.push(lease);
+      return { lease, updates: new RuntimeHandoffStore(pool, { lease }) };
+    };
+    /** Every key the lease holds, pending or confirmed. */
+    const holds = (lease: ProcessLease) => { const inner = lease as unknown as { pending: Set<string>; confirmed: Set<string> };
+      return new Set([...inner.pending, ...inner.confirmed]); };
+    const confirmedKeys = (lease: ProcessLease) => (lease as unknown as { confirmed: Set<string> }).confirmed;
+    const client = async (workspaceId: string, clientId: string) => (await pool.query<{ process_id: string | null; expires_at: Date; live: boolean }>(
+      "SELECT process_id,expires_at,expires_at>clock_timestamp() AS live FROM cloud_worker_runtime_clients WHERE workspace_id=$1 AND client_id=$2",
+      [workspaceId, clientId])).rows[0];
+    const unknown = async (workspaceId: string) => (await pool.query<{ worker_runtime_unknown_activity: boolean }>(
+      "SELECT worker_runtime_unknown_activity FROM cloud_v2_workspaces WHERE id=$1", [workspaceId])).rows[0]!.worker_runtime_unknown_activity;
+    const expire = (workspaceId: string) => pool.query(
+      "UPDATE cloud_worker_runtime_clients SET expires_at=clock_timestamp()-interval '1 second' WHERE workspace_id=$1", [workspaceId]);
+    const lapse = (id: string | null, ago = "1 millisecond") => pool.query(
+      `UPDATE cloud_control_plane_leases SET expires_at=clock_timestamp()-interval '${ago}' WHERE process_id=$1`, [id]);
+
+    it("admits under the lease and renews without a write", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID();
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      const admitted = await client(f.workspace.id, id);
+      expect(admitted?.process_id).toBe(lease.current);
+      await lease.tick();
+      const spy = vi.spyOn(pool, "connect");
+      expect(await updates.renewClient(f.workspace.id, id)).toBe(true);
+      expect(spy).not.toHaveBeenCalled();
+      expect(await client(f.workspace.id, id)).toEqual(admitted);
+    });
+
+    it("registers the hold before the row is written", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID();
+      const acquire = lease.acquire.bind(lease);
+      let seen = false;
+      vi.spyOn(lease, "acquire").mockImplementation(async () => { seen = holds(lease).has(id); return acquire(); });
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      expect(seen).toBe(true);
+    });
+
+    it("keeps a held client live past its expiry: another process's admission neither deletes it nor marks unknown activity, and it still blocks commit", async () => {
+      const f = await fixture(false), { updates } = leased(), id = randomUUID();
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      await expire(f.workspace.id);
+      const other = randomUUID();
+      expect(await f.updates.admitClient(f.workspace.id, other)).toBe(true);
+      await f.updates.releaseClient(f.workspace.id, other);
+      expect(await client(f.workspace.id, id)).toBeDefined();
+      expect(await unknown(f.workspace.id)).toBe(false);
+      expect(await f.commit()).toBe(false);
+      await updates.releaseClient(f.workspace.id, id);
+      expect(await client(f.workspace.id, id)).toBeUndefined();
+      expect(await f.commit()).toBe(true);
+    });
+
+    it("treats a dead process's clients as expired: the next admission deletes them and marks unknown activity, as a missed renewal does today", async () => {
+      const f = await fixture(false), a = leased(), id = randomUUID();
+      expect(await a.updates.admitClient(f.workspace.id, id)).toBe(true);
+      await expire(f.workspace.id);
+      a.lease.close(); await lapse(a.lease.current);
+      expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(true);
+      expect(await client(f.workspace.id, id)).toBeUndefined();
+      expect(await unknown(f.workspace.id)).toBe(true);
+      expect(await f.commit()).toBe(false);
+    });
+
+    it("a survivor's sweep ends a dead process's hold but keeps the row, so its expiry still marks unknown activity", async () => {
+      const f = await fixture(false), a = leased(), b = leased(), id = randomUUID();
+      expect(await a.updates.admitClient(f.workspace.id, id)).toBe(true);
+      const dead = a.lease.current!;
+      a.lease.close(); await lapse(dead, "1 second");
+      await b.lease.acquire(); await b.lease.tick();
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: null });
+      expect((await pool.query("SELECT 1 FROM cloud_control_plane_leases WHERE process_id=$1", [dead])).rowCount).toBe(0);
+      await expire(f.workspace.id);
+      expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(true);
+      expect(await unknown(f.workspace.id)).toBe(true);
+    });
+
+    it("moves a live client to a new lease when the old one is lost, even after a sweep cleared it, still without a renewal write", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), other = leased(), id = randomUUID();
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      const lost = lease.current!;
+      await lapse(lost, "1 second");
+      await other.lease.acquire(); await other.lease.tick();
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: null });
+      await lease.tick();
+      expect(lease.current).not.toBe(lost);
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: lease.current });
+      await expire(f.workspace.id);
+      expect(await updates.renewClient(f.workspace.id, id)).toBe(true);
+      expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(true);
+      expect(await client(f.workspace.id, id)).toBeDefined();
+      expect(await unknown(f.workspace.id)).toBe(false);
+    });
+
+    it("puts a confirmed client back under the lease at the next reconciliation, whatever cleared it", async () => {
+      const f = await fixture(false), { lease, updates } = leased({ reconcileEvery: 1 }), id = randomUUID();
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      await lease.tick();
+      await pool.query("UPDATE cloud_worker_runtime_clients SET process_id=NULL WHERE client_id=$1", [id]);
+      await lease.tick();
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: lease.current });
+    });
+
+    it("holds a client only under a live lease: a lapsed one is replaced before admission", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID();
+      const lapsed = await lease.acquire();
+      await lapse(lapsed);
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      expect(lease.current).not.toBe(lapsed);
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: lease.current, live: true });
+    });
+
+    it("writes no hold when the lease lapses between acquisition and admission, and renews that client by time", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID(), lapsed = await lease.acquire();
+      await lapse(lapsed);
+      vi.spyOn(lease, "acquire").mockResolvedValueOnce(lapsed);
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: null, live: true });
+      expect(holds(lease).has(id)).toBe(false);
+      const before = (await client(f.workspace.id, id))!.expires_at;
+      expect(await updates.renewClient(f.workspace.id, id)).toBe(true);
+      expect((await client(f.workspace.id, id))!.expires_at.getTime()).toBeGreaterThan(before.getTime());
+    });
+
+    it("writes no hold when the lease cannot be acquired, and renews that client by time", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID();
+      vi.spyOn(lease, "acquire").mockRejectedValueOnce(new Error("down"));
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: null, live: true });
+      expect(holds(lease).size).toBe(0);
+      await expire(f.workspace.id);
+      expect(await updates.renewClient(f.workspace.id, id)).toBe(false);
+    });
+
+    it("releases the hold when admission waits for a handoff or fails", async () => {
+      const f = await fixture(false), { lease, updates } = leased();
+      expect(await f.commit()).toBe(true);
+      expect(await updates.admitClient(f.workspace.id, randomUUID())).toBe(false);
+      expect(holds(lease).size).toBe(0);
+      await expect(updates.admitClient(randomUUID(), randomUUID())).rejects.toThrow();
+      expect(holds(lease).size).toBe(0);
+    });
+
+    it("ends the hold on release", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID();
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      expect(confirmedKeys(lease).has(id)).toBe(true);
+      await updates.releaseClient(f.workspace.id, id);
+      expect(holds(lease).size).toBe(0);
+      expect(await client(f.workspace.id, id)).toBeUndefined();
+    });
+
+    it("hands a client whose release failed to the lease, whose next renewal reconciles the hold away", async () => {
+      const f = await fixture(false), { lease, updates } = leased(), id = randomUUID();
+      expect(await updates.admitClient(f.workspace.id, id)).toBe(true);
+      await lease.tick();
+      vi.spyOn(pool, "connect").mockRejectedValueOnce(new Error("down") as never);
+      await expect(updates.releaseClient(f.workspace.id, id)).rejects.toThrow("down");
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: lease.current });
+      await lease.tick();
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: null });
+    });
+
+    it("leaves the column alone without a lease (flag off)", async () => {
+      const f = await fixture(false), id = randomUUID();
+      expect(await f.updates.admitClient(f.workspace.id, id)).toBe(true);
+      expect(await client(f.workspace.id, id)).toMatchObject({ process_id: null });
+    });
   });
 
   it("gives a failed rollback a fresh bounded private boot without reusing its proof", async () => {

@@ -6,7 +6,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
 import { localCommandsFixture } from "./local-commands/test-fixture.js";
-import { DEVICE_PRESENCE_HOLDER, ProcessLease } from "./process-lease.js";
+import { DEVICE_PRESENCE_HOLDER, PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
+import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
@@ -166,6 +167,16 @@ suite("cloud database budget per call", () => {
         await minute("process.lease-renewal", () => lease.tick());
         expect(lease.current).toBe(id);
       } finally { lease.close(); }
+      // A relay app client's 30 s renewal, by time and then held by a lease (CLOUD_V2_RELAY_CLIENT_LEASE).
+      const relayLease = new ProcessLease(pool, PROCESS_LEASE_HOLDERS), relay = new RuntimeHandoffStore(pool), held = new RuntimeHandoffStore(pool, { lease: relayLease });
+      try {
+        const timed = randomUUID(), leased = randomUUID();
+        expect(await relay.admitClient(f.workspaceId, timed)).toBe(true);
+        expect(await held.admitClient(f.workspaceId, leased)).toBe(true);
+        await relayLease.tick();
+        await minute("relay.client-renewal", async () => expect(await relay.renewClient(f.workspaceId, timed)).toBe(true));
+        await minute("relay.client-renewal(lease)", async () => expect(await held.renewClient(f.workspaceId, leased)).toBe(true));
+      } finally { relayLease.close(); }
       const report = JSON.stringify(measured);
       expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.idle).sort());
       for (const [name, ceiling] of Object.entries(budget.idle)) {
