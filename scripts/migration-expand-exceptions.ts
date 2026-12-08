@@ -58,6 +58,9 @@ BEGIN
 END;
 $$;`],
   },
+  "0306_cloud_v2_app_access_session_notices.sql": {
+    "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_app_access_session() FROM PUBLIC;"],
+  },
   "0304_cloud_v2_execution_due_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
   },

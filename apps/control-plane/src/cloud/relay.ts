@@ -10,6 +10,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
 import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
+import { type AppAccess, type AppAccessRead, appAccessKey, appAccessMismatch } from "./app-access-cache.js";
+import type { WorkerSessionCacheEntry } from "./worker-session-cache.js";
 import type { CloudV2Store, CloudV2Workspace, CloudV2WorkerBinding, CloudV2AppGrant } from "./store.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import { isCloudV2Token } from "./tokens.js";
@@ -56,6 +58,8 @@ export type CloudV2RelayDeps = {
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
     Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
   securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe">;
+  /** CLOUD_V2_APP_ACCESS_CACHE (app-access-cache.ts): a creator room's verdict outlives its window while its entry holds. */
+  appAccess?: AppAccess;
   /** proof, when present, comes from this room's current allowed database read. */
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
   apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
@@ -120,6 +124,8 @@ type Room = {
   authorityFlight?: Promise<Authority>; authorityCheckAt: number;
   /** App frames and the relay's own re-checks skip the read until this time, at this security revision. */
   authorizedUntil?: number; authorizedRevision?: number; authorizedProof?: CloudSourceProof;
+  /** The app-access entry of the read that set this window, the sessions it found live, and when a hit was last counted. */
+  authorityEntry?: WorkerSessionCacheEntry; authoritySessions?: ReadonlySet<string>; authoritySparedUntil?: number;
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
   readyWaitAbort?: AbortController;
@@ -373,8 +379,23 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
 
   private fresh(room: Room): boolean {
-    return !room.revoked && room.authorizedRevision === this.securityRevision && (this.deps.now?.() ?? Date.now()) < (room.authorizedUntil ?? 0);
+    if (room.revoked || room.authorizedRevision !== this.securityRevision) return false;
+    const now = this.deps.now?.() ?? Date.now();
+    if (now < (room.authorizedUntil ?? 0)) return true;
+    if (this.deps.appAccess?.cache.mode !== "on" || !this.entryHolds(room)) return false;
+    // One hit per window it spares, not per frame.
+    if (now >= (room.authoritySparedUntil ?? 0)) { this.deps.appAccess.cache.counters.hits += 1; room.authoritySparedUntil = now + LEGACY_AUTHORITY_WINDOW_MS; }
+    return true;
   }
+  /** A creator room's entry is still current: nothing invalidated it, it has not aged out, and its subscription is proven. */
+  private entryHolds(room: Room): boolean {
+    const access = this.deps.appAccess, entry = room.authorityEntry;
+    if (!access || !entry) return false;
+    if (!room.acting && access.cache.still(appAccessKey(room.workspace.id), entry)) return true;
+    delete room.authorityEntry;
+    return false;
+  }
+  private forget(room: Room): void { delete room.authorizedUntil; delete room.authorityEntry; }
   /** The relay's own re-checks share the app frame window; outside it they read. */
   private current(room: Room): Promise<Authority> {
     return this.fresh(room) ? Promise.resolve("allowed") : this.authorized(room);
@@ -395,11 +416,23 @@ export class CloudV2Relay implements PromptReceiptSink {
     const readStartedAt = this.deps.now?.() ?? Date.now();
     const sessions = new Set([...room.clients.values()].flatMap(client => client.sessionId ? [client.sessionId] : []));
     if (admittingSessionId) sessions.add(admittingSessionId);
-    let snapshot;
-    try { snapshot = await this.deps.store.appAccessSnapshot(room.workspace.id, room.acting ? [] : [...sessions]); }
+    let snapshot, cached: AppAccessRead | null | undefined;
+    const access = this.deps.appAccess;
+    // Shadow: whether the cache would have answered this reread from memory, and with what.
+    const served = access?.cache.mode === "shadow" && !admission && room.authorizedRevision === revision && this.entryHolds(room)
+      ? { entry: room.authorityEntry!, sessions: room.authoritySessions } : undefined;
+    const begun = access && !admission && !room.acting && access.cache.healthy() ? access.cache.begin() : undefined;
+    try {
+      if (begun) { cached = await access!.read(room.workspace.id, [...sessions]); snapshot = cached?.snapshot ?? null; }
+      else snapshot = await this.deps.store.appAccessSnapshot(room.workspace.id, room.acting ? [] : [...sessions]);
+    }
     catch {
       if (!admission) this.revoke(room, 1013, "workspace_verification_unavailable");
       return "unavailable";
+    }
+    if (served) {
+      const reason = appAccessMismatch(served.entry, served.sessions, sessions, snapshot);
+      if (reason) access!.cache.mismatch(room.workspace.id, reason);
     }
     if (room.revoked) return "unavailable";
     if (revision !== this.securityRevision) return this.authorize(room, admittingSessionId, admission);
@@ -462,15 +495,24 @@ export class CloudV2Relay implements PromptReceiptSink {
         room.authorizedRevision = revision;
         if (snapshot.loginRevision !== undefined) room.authorizedProof = { accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision };
         else delete room.authorizedProof;
-      } else delete room.authorizedUntil;
+        delete room.authorityEntry;
+        const creatorUserId = room.workspace.creatorUserId;
+        // Only a creator room's window is the legacy one; an acting room's clients bound their own.
+        if (begun && cached && clientsUntil === undefined && creatorUserId && snapshot.loginRevision !== undefined) {
+          const entry = access!.cache.store(appAccessKey(room.workspace.id), begun, { known: "*", scopes: cached.scopes, remainingMs: cached.remainingMs,
+            session: { id: room.workspace.id, organizationId: room.workspace.organizationId, creatorUserId, state: room.workspace.state,
+              accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision } });
+          if (entry) { room.authorityEntry = entry; room.authoritySessions = live; }
+        }
+      } else this.forget(room);
     }
     return "allowed";
   }
-  private revalidate(): void { for (const room of this.rooms.values()) { delete room.authorizedUntil; void this.authorized(room); } }
+  private revalidate(): void { for (const room of this.rooms.values()) { this.forget(room); void this.authorized(room); } }
   readonly revalidateSources = AsyncResource.bind((scope: { organizationId?: string; ownerUserId?: string }): void => {
     this.securityRevision++;
     for (const room of this.rooms.values()) if ((!scope.organizationId || room.workspace.organizationId === scope.organizationId) &&
-      (!scope.ownerUserId || room.workspace.creatorUserId === scope.ownerUserId || room.acting)) { delete room.authorizedUntil; void this.authorized(room); }
+      (!scope.ownerUserId || room.workspace.creatorUserId === scope.ownerUserId || room.acting)) { this.forget(room); void this.authorized(room); }
   }, "cloud-v2-source-wake");
   private watch(socket: WebSocket): void { this.alive.add(socket); socket.on("pong", () => this.alive.add(socket)); }
   private heartbeat(): void {
@@ -863,7 +905,7 @@ export class CloudV2Relay implements PromptReceiptSink {
           (scope.organizationId && scope.organizationId !== room.workspace.organizationId)))) return;
       const ws = room.worker;
       // Changed credentials are delivered only after a fresh authority read.
-      delete room.authorizedUntil;
+      this.forget(room);
       await this.refreshConfig(room, ws, Date.now() - room.configAt >= CONFIG_REFRESH_MS).catch(() => ws.close(1011, "config_unavailable"));
     }));
   }, "cloud-v2-login-wake");
@@ -1012,7 +1054,7 @@ export class CloudV2Relay implements PromptReceiptSink {
         send(ws, { type: "CLOUD_PROMPT_RECEIPTS", state: this.promptReceiptsHealthy ? "live" : "paused" });
       }
       // The window predates this session's expiry; the next app frame re-reads.
-      delete room.authorizedUntil;
+      this.forget(room);
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
       else {
         if (wake && !explicitWake(ws)) { room.wakeAllowed = true; this.wake(room); }

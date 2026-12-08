@@ -51,6 +51,7 @@ export type CachedWorkerSession = Pick<CloudV2WorkerSession, "id" | "organizatio
 export type WorkerSessionScopes = { workspaceId: string; organizationId: string; userIds: readonly string[] };
 /** `known` is a knownDigest, or "*" for an active workspace, whose reload never reads pins. `expiresAt` is monotonic. */
 type Entry = { session: CachedWorkerSession; known: string; scopes: WorkerSessionScopes; expiresAt: number; loadedAt: number };
+export type WorkerSessionCacheEntry = Readonly<Entry>;
 type Counters = { hits: number; loads: number; stale: number; invalidations: number; flushes: number; bypasses: number; mismatches: number;
   /** Proof beats heard by this process; trigger checks run and failed (once per proof window). */
   heartbeatsSeen: number; triggerChecks: number; triggerCheckFailures: number };
@@ -153,22 +154,24 @@ export class WorkerSessionCache {
    * the time from the read's own database clock to its next clock boundary (null: none); measured from the load's
    * start, it ends the entry no later than that boundary whatever the skew between the two clocks. */
   store(key: string, started: { sequence: number; startedAt: number }, value: { session: CachedWorkerSession; known: string;
-    scopes: WorkerSessionScopes; remainingMs: number | null }): void {
+    scopes: WorkerSessionScopes; remainingMs: number | null }): WorkerSessionCacheEntry | undefined {
     const now = this.monotonic();
     const expiresAt = started.startedAt + Math.min(value.remainingMs ?? Infinity, this.options.maxAgeMs ?? WORKER_SESSION_MAX_AGE_MS);
     if (!Number.isFinite(expiresAt) || !this.options.healthy() || now - started.startedAt >= MAX_LOAD_MS || this.flushedAt > started.sequence ||
         scopeKeys(value.scopes).some(scope => (this.moved.get(scope)?.sequence ?? 0) > started.sequence) || now >= expiresAt) {
       this.counters.stale += 1;
-      return;
+      return undefined;
     }
     this.remove(key);
-    this.entries.set(key, { session: value.session, known: value.known, scopes: value.scopes, expiresAt, loadedAt: started.startedAt });
+    const entry = { session: value.session, known: value.known, scopes: value.scopes, expiresAt, loadedAt: started.startedAt };
+    this.entries.set(key, entry);
     for (const scope of scopeKeys(value.scopes)) {
       const keys = this.byScope.get(scope) ?? new Set<string>();
       keys.add(key); this.byScope.set(scope, keys);
     }
     // Oldest first: entries are kept in load order.
     while (this.entries.size > (this.options.maxEntries ?? MAX_ENTRIES)) this.remove(this.entries.keys().next().value!);
+    return this.entries.get(key);
   }
 
   /** Shadow mode: the live read disagreed with a cached verdict. */
@@ -286,12 +289,18 @@ export function startVerdictCache(mode: WorkerSessionCacheMode | undefined, list
   options: { logger?: Pick<Console, "log" | "error">; heartbeatMs?: number; name: string; channels: readonly string[];
     tables: readonly string[]; subject: string; consequence: string;
     /** A check that counts more triggers than the 0300 ones on `tables`, and the count it must reach. */
-    check?: { query: SqlFragment; expected: number } }): WorkerSessionCacheRuntime | undefined {
+    check?: { query: SqlFragment; expected: number };
+    /** Reads a notice on `channels`; defaults to workerSessionHint. */
+    hint?: typeof workerSessionHint;
+    /** Longest life of an entry; defaults to WORKER_SESSION_MAX_AGE_MS. */
+    maxAgeMs?: number }): WorkerSessionCacheRuntime | undefined {
   if (!mode || mode === "off") return undefined;
   const logger = options.logger ?? console, heartbeatMs = options.heartbeatMs ?? WORKER_SESSION_HEARTBEAT_MS, name = options.name;
   const check = options.check ?? { query: workerSessionTriggerCheck(options.tables), expected: options.tables.length };
   let triggers = false;
-  const cache = new WorkerSessionCache({ mode, name, healthy: () => listener.healthy() && triggers, log: line => logger.log(line) });
+  const cache = new WorkerSessionCache({ mode, name, healthy: () => listener.healthy() && triggers, log: line => logger.log(line),
+    ...(options.maxAgeMs ? { maxAgeMs: options.maxAgeMs } : {}) });
+  const hint = options.hint ?? workerSessionHint;
   const checked = (value: unknown) => {
     cache.counters.triggerChecks += 1;
     const complete = value === check.expected;
@@ -314,11 +323,11 @@ export function startVerdictCache(mode: WorkerSessionCacheMode | undefined, list
     onReady: () => cache.flush(),
     onDisconnect: () => cache.flush(),
     onNotification: notice => {
-      const hint = workerSessionHint(notice.channel, notice.payload);
-      if (hint === "flush") return cache.flush();
+      const scope = hint(notice.channel, notice.payload);
+      if (scope === "flush") return cache.flush();
       // An N-1 process's own heartbeat on this channel; proof now travels on the listener pool's beat.
-      if ("heartbeat" in hint) return;
-      cache.invalidate(hint);
+      if ("heartbeat" in scope) return;
+      cache.invalidate(scope);
     },
   });
   const report = setInterval(() => {

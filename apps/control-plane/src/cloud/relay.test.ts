@@ -12,6 +12,8 @@ import { CloudLiveRecovery } from "./live-recovery.js";
 import type { CloudV2Workspace } from "./store.js";
 import { newCloudV2Token } from "./tokens.js";
 import { HttpError } from "../authz.js";
+import { APP_ACCESS_SAFETY_MS } from "./app-access-cache.js";
+import { WorkerSessionCache } from "./worker-session-cache.js";
 
 const workspaceId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const ticket = newCloudV2Token("connect").token;
@@ -611,6 +613,115 @@ describe("cloud v2 relay", () => {
       release();
       await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
       expect(frames).toEqual([]);
+    });
+  });
+
+  describe("app access cache (CLOUD_V2_APP_ACCESS_CACHE)", () => {
+    let now: number, healthy: boolean, cache: WorkerSessionCache;
+    const setup = (mode: "on" | "shadow") => {
+      now = 1000; healthy = true; deps.now = () => now;
+      cache = new WorkerSessionCache({ mode, healthy: () => healthy, monotonic: () => now, maxAgeMs: APP_ACCESS_SAFETY_MS });
+      deps.appAccess = { cache, read: vi.fn(async (_id: string, sessions: readonly string[]) => authorized ? {
+        snapshot: { accessEpoch, loginRevision, activeSessionIds: sessions.filter(id => !revokedSessions.has(id)) },
+        scopes: { workspaceId, organizationId: workspaceId, userIds: [workspaceId] }, remainingMs: null } : null) };
+    };
+    const reads = () => vi.mocked(deps.appAccess!.read).mock.calls.length + vi.mocked(deps.store.appAccessSnapshot).mock.calls.length;
+    const ready = async () => {
+      const w = await worker(), a = sockets[0]!, frames: any[] = [];
+      w.on("message", raw => { const value = JSON.parse(String(raw)); if (value.t === "frame") frames.push(value.frame); });
+      await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+      // The connect's own read, at 1000, keeps the entry.
+      expect(deps.appAccess!.read).toHaveBeenCalledOnce();
+      vi.mocked(deps.appAccess!.read).mockClear(); vi.mocked(deps.store.appAccessSnapshot).mockClear();
+      const send = async (id: string) => { const before = frames.length; a.send(JSON.stringify({ type: "PING", id })); await vi.waitFor(() => expect(frames.length).toBe(before + 1)); };
+      return { w, a, frames, send };
+    };
+
+    it("forwards past the window without a read while the entry holds, until the safety reread", async () => {
+      setup("on");
+      const { send } = await ready();
+      for (let step = 0; step < 11; step++) { now += 5_000; await send(`p${step}`); }
+      expect(reads()).toBe(0);
+      expect(cache.counters.hits).toBe(11);
+      now += 5_001; await send("safety");
+      expect(deps.appAccess!.read).toHaveBeenCalledOnce();
+    });
+
+    it("rereads at the next frame after a notice for the workspace or its creator, not another person's", async () => {
+      setup("on");
+      const { send } = await ready();
+      now += 5_000; cache.invalidate({ userId: "00000000-0000-4000-8000-000000000001" }); await send("other");
+      expect(reads()).toBe(0);
+      cache.invalidate({ userId: workspaceId }); await send("creator");
+      expect(deps.appAccess!.read).toHaveBeenCalledOnce();
+      now += 5_000; cache.invalidate({ workspaceId }); await send("workspace");
+      expect(deps.appAccess!.read).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the legacy window while the cache is unhealthy, and keeps entries again once it is proven", async () => {
+      setup("on");
+      const { send } = await ready();
+      healthy = false; now += 5_000; await send("unhealthy");
+      expect(deps.store.appAccessSnapshot).toHaveBeenCalledOnce();
+      now += 5_000; await send("still");
+      expect(deps.store.appAccessSnapshot).toHaveBeenCalledTimes(2);
+      expect(deps.appAccess!.read).not.toHaveBeenCalled();
+      healthy = true; now += 5_000; await send("again");
+      expect(deps.appAccess!.read).toHaveBeenCalledOnce();
+      now += 5_000; await send("held");
+      expect(reads()).toBe(3);
+    });
+
+    it("closes a revoked session at its security event, inside an entry", async () => {
+      setup("on");
+      const { a } = await ready();
+      now += 20_000;
+      revokedSessions.add("session-a");
+      notification.emit("notification", { channel: "zeros_security_event" });
+      await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
+    });
+
+    it("rereads after a sibling joins, so the sibling's session expiry bounds the next entry", async () => {
+      setup("on");
+      const { w, send } = await ready();
+      const opens: any[] = [];
+      w.on("message", raw => { const value = JSON.parse(String(raw)); if (value.t === "open") opens.push(value); });
+      now += 5_000; ticketSession = "session-b";
+      await app();
+      await vi.waitFor(() => expect(opens).toHaveLength(1));
+      vi.mocked(deps.store.appAccessSnapshot).mockClear();
+      await send("after-join");
+      expect(deps.appAccess!.read).toHaveBeenCalledWith(workspaceId, expect.arrayContaining(["session-a", "session-b"]));
+    });
+
+    it("bounds an entry by the clock boundary its read found", async () => {
+      setup("on");
+      vi.mocked(deps.appAccess!.read).mockImplementation(async (_id, sessions) => ({
+        snapshot: { accessEpoch, loginRevision, activeSessionIds: [...sessions] },
+        scopes: { workspaceId, organizationId: workspaceId, userIds: [workspaceId] }, remainingMs: 12_000 }));
+      const { send } = await ready();
+      now += 5_000; await send("inside");
+      expect(reads()).toBe(0);
+      now += 7_000; await send("boundary");
+      expect(deps.appAccess!.read).toHaveBeenCalledOnce();
+    });
+
+    it("shadow rereads every window and reports what the entry would have hidden", async () => {
+      setup("shadow");
+      const logged: string[] = [];
+      cache = new WorkerSessionCache({ mode: "shadow", healthy: () => healthy, monotonic: () => now, maxAgeMs: APP_ACCESS_SAFETY_MS, log: line => logged.push(line) });
+      deps.appAccess!.cache = cache;
+      const { a, send } = await ready();
+      now += 5_000; await send("same");
+      expect(deps.appAccess!.read).toHaveBeenCalledOnce();
+      expect(cache.counters.mismatches).toBe(0);
+      // A revocation with no notice reaches the shadow reread: the client closes and the mismatch is counted.
+      now += 5_000; revokedSessions.add("session-a");
+      a.send(JSON.stringify({ type: "PING", id: "revoked" }));
+      await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
+      expect(cache.counters.mismatches).toBe(1);
+      expect(cache.mismatchReasons.get("session")).toBe(1);
+      expect(logged.join("\n")).not.toContain("session-a");
     });
   });
 
