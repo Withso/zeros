@@ -8,6 +8,7 @@ import { ACCOUNT_STREAM_PATH } from "./account-stream-contract.js";
 import { AccountStreamStore } from "./account-stream-authority.js";
 import { readAccountStreamDelta } from "./account-stream-delta.js";
 import { AccountStream, type AccountStreamTopic } from "./account-stream.js";
+import type { DeployDrain } from "./deploy-drain.js";
 import type { CloudTeamAuthority } from "./team-sharing/authority.js";
 import { createSecurityEventTopic, type PostgresSecurityEventBroker } from "../security-events.js";
 
@@ -23,7 +24,7 @@ export function accountStreamSecurityTopic(config: Config, pool: pg.Pool, broker
 
 /** The stream as a realtime replica serves it: admitted by the API's own bearer authentication. */
 export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<CloudTeamAuthority, "snapshots">,
-  options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean; reauth?: boolean; topics?: boolean; wakes?: "off" | "shadow" | "on";
+  options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean; reauth?: boolean; topics?: boolean; wakes?: "off" | "shadow" | "on"; drain?: DeployDrain;
     /** AUTH_EVENTS_TOPIC (accountStreamSecurityTopic): the `security` topic, served only while topics-v1 is offered. */
     security?: AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> | undefined },
   verdicts?: SignInVerdicts, sessions?: SessionVerdicts): AccountStream {
@@ -52,6 +53,7 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
     ...(options.wakes === "shadow" || options.wakes === "on" ? { wakes: options.wakes } : {}),
     // topics-v1: a topic not served here ends `unavailable` and the desktop reads its own route.
     ...(options.topics ? { topics: { ...(options.security ? { security: options.security } : {}) } } : {}),
+    ...(options.drain ? { drain: options.drain } : {}),
     log: line => console.log(line),
   });
 }

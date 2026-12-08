@@ -10,6 +10,7 @@ import { CloudV2Store } from "../store.js";
 import { CloudV2Computers } from "../computer.js";
 import { createCloudV2Routes } from "../routes.js";
 import type { ProcessLease } from "../process-lease.js";
+import type { DeployDrain } from "../deploy-drain.js";
 import { CloudLocalDevices } from "./devices.js";
 import { CloudLocalCommandSignals } from "./signals.js";
 import type { LocalDevice } from "./contract.js";
@@ -18,7 +19,7 @@ import { CloudNotifyUser } from "../notify-user/store.js";
 
 /** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
 export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease;
-  tokenHandoff?: boolean } = {}) {
+  tokenHandoff?: boolean; drain?: DeployDrain } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
@@ -44,7 +45,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
   const workspaceId = workspace.id;
   await store.transition(workspaceId, ["creating"], "stopped");
   /** One control-plane process's routes; another call is another process on the same database. */
-  const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease) => {
+  const routes = (presenceLease: ProcessLease | null | undefined = options.presenceLease, drain: DeployDrain | null | undefined = options.drain) => {
     const app = new Hono();
     app.use("*", async (c, next) => { c.set("user", c.req.header("x-test-actor") === other.id ? other : owner); await next(); });
     app.onError((error, c) => {
@@ -53,7 +54,7 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     });
     app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
       localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
-        ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}) }, remoteHead: async () => null,
+        ...(presenceLease ? { presenceLease } : {}), ...(options.tokenHandoff ? { tokenHandoff: true } : {}), ...(drain ? { drain } : {}) }, remoteHead: async () => null,
       bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
     return app;
   };

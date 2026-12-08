@@ -3,6 +3,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCloudV2WorkerRoutes } from "../worker-routes.js";
 import { DEVICE_PRESENCE_HOLDER, ProcessLease } from "../process-lease.js";
+import { DeployDrain } from "../deploy-drain.js";
 import { DEVICE_REACHABLE } from "./devices.js";
 import { localCommandsFixture, localDeviceStream, type LocalCommandsFixture } from "./test-fixture.js";
 
@@ -453,6 +454,75 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
         await expect.poll(() => close.mock.calls.length).toBe(1);
         await expect.poll(async () => (await row(mac)).liveness_stream_id).toBeNull();
         expect(await reachable(mac)).toBe(false);
+      }, 15_000);
+    });
+
+    describe("deploy drain (CLOUD_V2_DEPLOY_DRAIN)", () => {
+      /** A held stream on a draining process; `ended` resolves once the route has finished with it. */
+      const draining = async (options: ConstructorParameters<typeof ProcessLease>[2] = {}) => {
+        const lease = processLease({ ttlMs: 30_000, reconcileEvery: 1, ...options }), drain = new DeployDrain({ random: () => 0.5 });
+        f = await localCommandsFixture(pool, { push: true, presenceLease: lease, drain });
+        const mac = await register(), close = vi.spyOn(f.devices, "closeStream");
+        const stream = await localDeviceStream(f, mac); streams.push(stream);
+        await stream.event("ready");
+        const first = await row(mac);
+        expect(first.presence_process_id).toBe(lease.current);
+        return { lease, drain, mac, close, first, ended: stream.event("never").then(() => "ended", () => "ended") };
+      };
+
+      it("keeps a Mac reachable from its stream's drain until it reopens on another process, then ends the lease", async () => {
+        const { lease, drain, mac, close, first, ended } = await draining();
+        const id = lease.current!;
+        lease.drain();
+        const drained = drain.start(400);
+        expect(await ended).toBe("ended");
+        await drained;
+        // The stream ended without its close write: the row stays under the live lease, and a renewal does not reconcile it away.
+        expect(close).not.toHaveBeenCalled();
+        await lease.tick();
+        expect(await row(mac)).toMatchObject({ liveness_stream_id: first.liveness_stream_id, presence_stream_id: first.liveness_stream_id, presence_process_id: id });
+        expect(await leaseRow(id)).toEqual({ live: true });
+        expect(await reachable(mac)).toBe(true);
+        // The Mac reopens on the next replica, under that process's lease.
+        const next = processLease({ ttlMs: 30_000 });
+        const reopened = await localDeviceStream(f, mac, f.routes(next, null)); streams.push(reopened);
+        await reopened.event("ready");
+        expect((await row(mac)).presence_process_id).toBe(next.current);
+        await lease.expire();
+        expect(await leaseRow(id)).toEqual({ live: false });
+        expect(await reachable(mac)).toBe(true);
+      }, 15_000);
+
+      it("stops counting a Mac that never reopens once the drained process ends its lease", async () => {
+        const { lease, drain, mac } = await draining();
+        lease.drain();
+        await drain.start(200);
+        expect(await reachable(mac)).toBe(true);
+        await lease.expire();
+        expect(await reachable(mac)).toBe(false);
+      }, 15_000);
+
+      it("still stops counting the Mac within the lease's TTL when the process is killed during the drain", async () => {
+        const { lease, drain, mac } = await draining({ ttlMs: 1_500 });
+        lease.drain();
+        await drain.start(200);
+        // SIGKILL: no expiry, no more renewals.
+        lease.close();
+        const killed = Date.now();
+        await vi.waitFor(async () => expect(await reachable(mac)).toBe(false), { timeout: 5_000, interval: 50 });
+        expect(Date.now() - killed).toBeLessThanOrEqual(1_500 + 500);
+      }, 15_000);
+
+      it("closes a stream no lease holds, as before", async () => {
+        const drain = new DeployDrain({ random: () => 0 });
+        f = await localCommandsFixture(pool, { push: true, drain });
+        const mac = await register(), close = vi.spyOn(f.devices, "closeStream");
+        const stream = await localDeviceStream(f, mac); streams.push(stream);
+        await stream.event("ready");
+        const ended = stream.event("never").then(() => "ended", () => "ended");
+        await drain.start(100);
+        expect(await ended).toBe("ended");
+        await expect.poll(() => close.mock.calls.length).toBe(1);
       }, 15_000);
     });
 
