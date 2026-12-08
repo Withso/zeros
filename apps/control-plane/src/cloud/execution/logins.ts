@@ -5,6 +5,7 @@ import { openCloudAgentCredential, parseCloudAgentCredential, type CloudAgentCre
 import type { CloudV2Agent } from "../contract.js";
 import { DatabaseCodexAuthRenewal, type CodexCredentialVersion } from "../../agent-credentials/codex-auth-renewal.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
+import { workerSessionBounds } from "../worker-session-cache.js";
 import { cloudAgentModels } from "../../agent-credentials/agent-models.js";
 import { HttpError } from "../../authz.js";
 import { actorChanged, AgentLoginRequired, CodexRenewalRefused, executionUnavailable, workspaceCreatorRequired } from "./errors.js";
@@ -94,7 +95,7 @@ export class CloudExecutionLogins {
   }
 
   private async presentationSnapshot(tx: Tx, workspaceId: string) {
-    const row = (await tx.query<{ login_revision: string; org_id: string; connections: PresentedConnection[] }>(`SELECT w.login_revision::text,w.org_id,
+    const row = (await tx.query<{ login_revision: string; org_id: string; creator_user_id: string | null; connections: PresentedConnection[] }>(`SELECT w.login_revision::text,w.org_id,w.creator_user_id,
       coalesce((SELECT jsonb_agg(jsonb_build_object('provider',c.provider,'models',c.models,'all_models',c.all_models))
         FROM organization_members m JOIN users u ON u.id=m.user_id
         JOIN cloud_agent_organization_connections c ON c.org_id=m.org_id AND c.owner_user_id=m.user_id
@@ -113,22 +114,42 @@ export class CloudExecutionLogins {
 
   async refreshPresentation(workspaceId: string, transaction?: Tx): Promise<{ loginRevision: string; presentation: AgentPresentation } | null> {
     const refresh = async (tx: Tx) => {
-      const row = await this.presentationSnapshot(tx, workspaceId);
-      if (!row) return null;
-      const presentation = row.presentation;
-      const available = presentation.agentLogins;
-      const updated = await tx.query<{ revision: string }>(`UPDATE cloud_v2_workspaces
-        SET creator_agent_logins=$2,login_revision=login_revision+1
-        WHERE id=$1 AND creator_agent_logins IS DISTINCT FROM $2::jsonb RETURNING login_revision::text AS revision`, [workspaceId, available]);
-      if (updated.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_logins',$1)",
-        [JSON.stringify({ ownerUserId: null, organizationId: row.org_id, availabilityOnly: true })]);
-      return { loginRevision: updated.rows[0]?.revision ?? row.login_revision, presentation };
+      const refreshed = await this.refreshIn(tx, workspaceId);
+      return refreshed && { loginRevision: refreshed.loginRevision, presentation: refreshed.row.presentation };
     };
-    if (transaction) return refresh(transaction);
-    // Only a changed public map writes. Serializable snapshots prevent a late
-    // read on another replica from replacing a newer map at the same revision.
+    return transaction ? refresh(transaction) : this.serializable(refresh);
+  }
+
+  /** The refresh, also saying whether it wrote and, from its own clock, the time to the creator's next Hold or
+   * entitlement boundary (null: none), for a caller that remembers the result (activity-logins.ts). */
+  async confirmAvailability(workspaceId: string): Promise<{ loginRevision: string; changed: boolean; organizationId: string;
+    creatorUserId: string | null; remainingMs: number | null } | null> {
+    return this.serializable(async tx => {
+      const refreshed = await this.refreshIn(tx, workspaceId);
+      if (!refreshed) return null;
+      const { org_id: organizationId, creator_user_id: creatorUserId } = refreshed.row;
+      const bounds = creatorUserId ? await workerSessionBounds(tx, { organizationId, creatorUserId }) : { remainingMs: 0 };
+      return { loginRevision: refreshed.loginRevision, changed: refreshed.changed, organizationId, creatorUserId, remainingMs: bounds.remainingMs };
+    });
+  }
+
+  private async refreshIn(tx: Tx, workspaceId: string) {
+    const row = await this.presentationSnapshot(tx, workspaceId);
+    if (!row) return null;
+    const available = row.presentation.agentLogins;
+    const updated = await tx.query<{ revision: string }>(`UPDATE cloud_v2_workspaces
+      SET creator_agent_logins=$2,login_revision=login_revision+1
+      WHERE id=$1 AND creator_agent_logins IS DISTINCT FROM $2::jsonb RETURNING login_revision::text AS revision`, [workspaceId, available]);
+    if (updated.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_logins',$1)",
+      [JSON.stringify({ ownerUserId: null, organizationId: row.org_id, availabilityOnly: true })]);
+    return { row, changed: !!updated.rowCount, loginRevision: updated.rows[0]?.revision ?? row.login_revision };
+  }
+
+  /** Only a changed public map writes. Serializable snapshots prevent a late
+   * read on another replica from replacing a newer map at the same revision. */
+  private async serializable<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      try { return await withSystemTx(this.pool, refresh, { serializable: true }); }
+      try { return await withSystemTx(this.pool, work, { serializable: true }); }
       catch (error) { if (!(error && typeof error === "object" && "code" in error && error.code === "40001") || attempt === 2) throw error; }
     }
     throw executionUnavailable();
