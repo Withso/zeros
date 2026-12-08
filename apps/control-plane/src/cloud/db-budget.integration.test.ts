@@ -308,6 +308,32 @@ suite("cloud database budget per call", () => {
     };
     await heartbeat("auth.events-minute", false);
     await heartbeat("auth.events-minute(push)", true);
+    // A desktop's planned token renewal (every few minutes): a snapshot, then a stream that replays from its cursor up to
+    // its first heartbeat. With security-resume-v1 (AUTH_EVENTS_RESUME) the desktop skips the snapshot.
+    const renewal = async (name: string, snapshot: boolean) => {
+      const listener = createPool(process.env.TEST_DATABASE_URL!, { maxConnections: 1, applicationName: "zeros-budget-listener" });
+      const proofPool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 1 });
+      const broker = new PostgresSecurityEventBroker(listener, { deliveryProof: { pool: proofPool, intervalMs: 300 } });
+      const controller = new AbortController();
+      try {
+        await broker.start();
+        await vi.waitFor(() => expect(broker.delivering()).toBe(true), { timeout: 3_000 });
+        const app = new Hono();
+        app.use("*", async (c, next) => { c.set("user", user); await next(); });
+        app.route("/", createSecurityEventRoutes(pool, broker, { resume: !snapshot, streamTiming: { heartbeatMs: 400, safetyMs: 600_000 } }));
+        counts.set(name, 0); statements.set(name, 0);
+        let cursor = 0;
+        if (snapshot) cursor = (await (await scope.run(name, () => app.request("/v1/auth/snapshot"))).json() as { cursor: number }).cursor;
+        const response = await scope.run(name, () => app.request(`/v1/auth/events?after=${cursor}`, { signal: controller.signal }));
+        const reader = response.body!.getReader(), decoder = new TextDecoder();
+        let text = "";
+        while (!text.includes("event: heartbeat")) { const chunk = await reader.read(); if (chunk.done) throw new Error("ended"); text += decoder.decode(chunk.value); }
+        measured[name] = { transactions: counts.get(name)!, statements: statements.get(name)! };
+        await reader.cancel().catch(() => {});
+      } finally { controller.abort(); await broker.stop(); await listener.end(); await proofPool.end(); }
+    };
+    await renewal("auth.renewal", true);
+    await renewal("auth.renewal(resume)", false);
     const report = JSON.stringify(measured);
     expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.authEvents).sort());
     for (const [name, ceiling] of Object.entries(budget.authEvents)) expect(measured[name], `${name}: ${report}`).toEqual(ceiling);

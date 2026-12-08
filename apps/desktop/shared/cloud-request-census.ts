@@ -30,6 +30,7 @@ export type CloudControlRoute =
   | "command_get" | "command_received" | "command_claim" | "command_result" | "command_ack"
   | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "terminal_grant" | "read_grant"
   | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events"
+  | "auth_events_resume"
   | "github_oauth_refresh" | "account_me" | "org_settings" | "catalog_list" | "relay_connect" | "workspace_events"
   | "computer_repositories" | "computer_repositories_warm";
 

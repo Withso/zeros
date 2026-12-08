@@ -63,6 +63,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "on"]).default("off"),
   ),
+  /** /v1/auth/events offers security-resume-v1: a desktop's planned token renewal reopens at its cursor without a
+   * snapshot (security-events.ts). Default off. */
+  AUTH_EVENTS_RESUME: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -236,6 +242,8 @@ export type Config = {
   /** AUTH_EVENTS_PUSH: the security broker proves its LISTEN session (deliveryProof), and an idle /v1/auth/events
    * stream rereads only when woken or at its 10-minute safety read while that proof holds. */
   authEventsPush?: boolean;
+  /** AUTH_EVENTS_RESUME: /v1/auth/events offers security-resume-v1. */
+  authEventsResume?: boolean;
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1305,6 +1313,7 @@ export function loadConfig(
     signInCache: e.AUTH_SIGN_IN_CACHE,
     securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
     authEventsPush: e.AUTH_EVENTS_PUSH === "on",
+    authEventsResume: e.AUTH_EVENTS_RESUME === "on",
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

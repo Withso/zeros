@@ -9,6 +9,10 @@ const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_SSE_EVENT_BYTES = 64 * 1024;
 const MAX_STREAM_LIFETIME_MS = 15 * 60_000;
 const RENEWAL_HANDOFF_MS = 5_000;
+/** The snapshot is the periodic reconciliation (identity, scope written without an event, cursor sanity): resumes
+ * replace it for at most this many renewals or this long. */
+const MAX_RESUMES = 8;
+const MAX_RESUME_AGE_MS = 30 * 60_000;
 const MIN_STREAM_LIFETIME_MS = 1_000;
 
 const SECURITY_EVENT_KINDS = new Set([
@@ -294,6 +298,13 @@ function securityFrameData(data: string): Record<string, unknown> | null {
   try { return record(JSON.parse(data)); } catch { return null; }
 }
 
+/** security-resume-v1 (AUTH_EVENTS_RESUME): a planned renewal may reopen at its cursor without a snapshot. The stream
+ * itself checks the session and replays every event after the cursor, so the snapshot would only repeat that. */
+export function readyOffersResume(data: string): boolean {
+  const features = securityFrameData(data)?.features;
+  return Array.isArray(features) && features.includes("security-resume-v1");
+}
+
 /** Older servers omit the catalog hint feature from their ready frame. */
 export function readyAnnouncesCatalogEvents(data: string): boolean {
   const features = securityFrameData(data)?.features;
@@ -445,6 +456,8 @@ export class WorkOSDesktopSecurityMonitor {
   private lastContactAt = 0;
   private cursor = 0;
   private lastSnapshot: SecuritySnapshot | null = null;
+  private snapshotAt = 0;
+  private resumes = 0;
   private rerunRequested = false;
   private revalidation: Promise<
     "active" | "signed_out" | "transient" | "idle"
@@ -455,6 +468,9 @@ export class WorkOSDesktopSecurityMonitor {
   private reconnectAttempt = 0;
   private renewalTimer: NodeJS.Timeout | undefined;
   private renewalDeadline = 0;
+  /** The open stream's ready offered security-resume-v1, and the binding it was opened for. */
+  private resumeOffered = false;
+  private streamBinding: { accountId: string; sessionId: string } | null = null;
 
   private endRenewal(): void {
     clearTimeout(this.renewalTimer);
@@ -532,6 +548,7 @@ export class WorkOSDesktopSecurityMonitor {
   revalidate(
     _reason: string,
     force = false,
+    resume = false,
   ): Promise<"active" | "signed_out" | "transient" | "idle"> {
     if (this.stopped) return Promise.resolve("idle");
     if (
@@ -547,7 +564,7 @@ export class WorkOSDesktopSecurityMonitor {
       if (force) this.rerunRequested = true;
       return this.revalidation;
     }
-    const task = this.revalidateNow().finally(() => {
+    const task = (resume ? this.resumeNow() : this.revalidateNow()).finally(() => {
       if (this.revalidation === task) this.revalidation = null;
       if (this.rerunRequested && !this.stopped) {
         this.rerunRequested = false;
@@ -556,6 +573,22 @@ export class WorkOSDesktopSecurityMonitor {
     });
     this.revalidation = task;
     return task;
+  }
+
+  /** A planned renewal on a stream that offered security-resume-v1: reopen at the consumed cursor with the current
+   * token. Anything else (another session, the handoff window passed) goes through the snapshot. */
+  private async resumeNow(): Promise<"active" | "signed_out" | "transient" | "idle"> {
+    const generation = this.streamGeneration, binding = this.streamBinding;
+    let session: DesktopSecuritySession | null;
+    try { session = await this.options.getSession(); } catch { return "transient"; }
+    if (this.stopped) return "idle";
+    if (!binding || !this.renewalTimer || this.now() >= this.renewalDeadline || generation !== this.streamGeneration
+      || session?.provider !== "workos" || session.accountId !== binding.accountId || session.sessionId !== binding.sessionId
+      || this.resumes >= MAX_RESUMES || this.now() - this.snapshotAt >= MAX_RESUME_AGE_MS)
+      return this.revalidateNow();
+    this.resumes++;
+    if (this.connectStreams) this.connectStream(session, binding, this.cursor, true);
+    return "active";
   }
 
   private async revalidateNow(): Promise<
@@ -643,6 +676,7 @@ export class WorkOSDesktopSecurityMonitor {
       const replay = sameScope && this.renewalTimer && this.now() < this.renewalDeadline && this.cursor <= snapshot.cursor;
       if (!replay) this.catalogDisconnected();
       this.lastSnapshot = snapshot;
+      this.snapshotAt = this.now(); this.resumes = 0;
       if (!replay) this.cursor = snapshot.cursor;
       if (this.connectStreams) this.connectStream(session, binding, this.cursor);
       return "active";
@@ -657,12 +691,15 @@ export class WorkOSDesktopSecurityMonitor {
     session: DesktopSecuritySession,
     binding: { accountId: string; sessionId: string },
     after: number,
+    resumed = false,
   ): void {
     this.disconnectStream();
     if (this.stopped) return;
     const generation = this.streamGeneration;
     const controller = new AbortController();
     this.streamAbort = controller;
+    this.resumeOffered = false;
+    this.streamBinding = binding;
     const expiresAt = accessTokenExpiration(session.accessToken);
     const lifetime = Math.max(
       MIN_STREAM_LIFETIME_MS,
@@ -697,6 +734,7 @@ export class WorkOSDesktopSecurityMonitor {
       generation,
       controller,
       armWatchdog,
+      resumed,
     )
       .catch((error) => {
         if (!controller.signal.aborted) {
@@ -718,7 +756,7 @@ export class WorkOSDesktopSecurityMonitor {
         }
         this.streamAbort = null;
         if (!planned) this.catalogDisconnected();
-        this.scheduleReconnect();
+        this.scheduleReconnect(planned && this.resumeOffered);
       });
   }
 
@@ -729,8 +767,9 @@ export class WorkOSDesktopSecurityMonitor {
     generation: number,
     controller: AbortController,
     armWatchdog: () => void,
+    resumed: boolean,
   ): Promise<void> {
-    mainCloudRequestCensus.route("auth_events");
+    mainCloudRequestCensus.route(resumed ? "auth_events_resume" : "auth_events");
     const response = await this.fetchImpl(
       `${this.baseUrl}/v1/auth/events?after=${encodeURIComponent(String(after))}`,
       {
@@ -743,6 +782,12 @@ export class WorkOSDesktopSecurityMonitor {
       },
     );
     if (response.status === 401 || response.status === 403) {
+      if (resumed) {
+        // A resumed open stands in for the snapshot, so its refusal keeps the snapshot's reason code and log.
+        const code = record(record(await boundedJson(response).catch(() => null))?.error)?.code;
+        this.terminate(binding, typeof code === "string" ? code : "authorization_rejected", { kind: "snapshot_401", status: response.status });
+        return;
+      }
       await response.body?.cancel().catch(() => undefined);
       this.terminate(binding, "authorization_rejected", { kind: "revoked", status: response.status });
       return;
@@ -767,6 +812,7 @@ export class WorkOSDesktopSecurityMonitor {
           if (this.renewalTimer && (securityFrameData(frame.data)?.cursor !== after || this.now() >= this.renewalDeadline))
             this.catalogDisconnected();
           this.endRenewal();
+          this.resumeOffered = readyOffersResume(frame.data);
           this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
           // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
           // token rollover); only a ready frame without the offer, or the end of the session, stops it.
@@ -775,7 +821,9 @@ export class WorkOSDesktopSecurityMonitor {
         return;
       }
       const event = parseSecurityEvent(frame.data);
-      if (!event || event.kind !== frame.event) return;
+      // The unsequenced session.revoked (authority lost) is only a hint; the stream then ends and its reconnect must
+      // judge the session through the snapshot, never a resume.
+      if (!event || event.kind !== frame.event) { if (frame.event === "session.revoked") this.resumeOffered = false; return; }
       this.lastContactAt = this.now();
       this.reconnectAttempt = 0;
       this.cursor = Math.max(this.cursor, event.sequence);
@@ -806,13 +854,13 @@ export class WorkOSDesktopSecurityMonitor {
     publishCloudCatalogSignal({ kind: "stream", live: on });
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(resume = false): void {
     if (this.stopped || this.reconnectTimer) return;
     const delay = Math.min(60_000, 1_000 * 2 ** this.reconnectAttempt);
     this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 6);
     this.reconnectTimer = timeout(delay, () => {
       this.reconnectTimer = null;
-      void this.revalidate("reconnect", true).then((outcome) => {
+      void this.revalidate("reconnect", true, resume).then((outcome) => {
         if (outcome === "transient") {
           this.catalogDisconnected();
           this.scheduleReconnect();

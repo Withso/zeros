@@ -76,6 +76,14 @@
     "auth.events-minute(push)": {
       "transactions": 0,
       "statements": 0
+    },
+    "auth.renewal": {
+      "transactions": 4,
+      "statements": 13
+    },
+    "auth.renewal(resume)": {
+      "transactions": 2,
+      "statements": 5
     }
   }
 }

@@ -41,6 +41,55 @@ database("security event stream token lifetime through the router and PostgreSQL
     expect(await ready(offered)).toContain('"features":["catalog-events-v1","account-stream-v1"],"accountStreamUrl":"wss://realtime.example.test/v2/cloud/account-stream"}');
   });
 
+  it("announces security-resume-v1 only with AUTH_EVENTS_RESUME, and a resumed stream replays from its cursor", async () => {
+    const read = async (routes: Hono, path = "/v1/auth/events") => {
+      const controller = new AbortController(), response = await routes.request(path, { signal: controller.signal });
+      const reader = response.body!.getReader();
+      try { return new TextDecoder().decode((await reader.read()).value); } finally { controller.abort(); await reader.cancel().catch(() => {}); }
+    };
+    expect(await read(app)).not.toContain("security-resume-v1");
+    const resuming = new Hono();
+    resuming.use("*", async (c, next) => { c.set("user", user); await next(); });
+    resuming.route("/", createSecurityEventRoutes(pool, broker, { resume: true }));
+    expect(await read(resuming)).toContain('"features":["catalog-events-v1","security-resume-v1"]');
+    // A resume skips the snapshot: the stream itself replays what committed after the cursor the client already holds.
+    const cursor = (await (await resuming.request("/v1/auth/snapshot")).json()).cursor as number;
+    await pool.query("INSERT INTO security_events(kind,user_id,provider_session_id) VALUES('session.revoked',$1,$2)",
+      [user.id, user.authentication.sessionId]);
+    const controller = new AbortController(), response = await resuming.request(`/v1/auth/events?after=${cursor}`, { signal: controller.signal });
+    const reader = response.body!.getReader(), decoder = new TextDecoder();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      let text = "";
+      while (!text.includes("event: session.revoked\n")) { const chunk = await reader.read(); if (chunk.done) break; text += decoder.decode(chunk.value); }
+      expect(text).toContain(`"cursor":${cursor}`);
+      expect(text).toContain("event: session.revoked\n");
+    } finally { clearTimeout(timeout); controller.abort(); await reader.cancel().catch(() => {}); }
+  });
+
+  it("replays a membership removal committed between a resumed stream's cursor and its open", async () => {
+    const org = randomUUID();
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal) VALUES($1,$2,'Leaving',$3,false)", [org, `leaving-${org}`, user.id]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [org, user.id]);
+    const resuming = new Hono();
+    resuming.use("*", async (c, next) => { c.set("user", user); await next(); });
+    resuming.route("/", createSecurityEventRoutes(pool, broker, { resume: true }));
+    const cursor = (await (await resuming.request("/v1/auth/snapshot")).json()).cursor as number;
+    // As the member-removal route commits it: the membership row and its security event in one transaction.
+    await pool.query(`WITH removed AS (DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2 RETURNING org_id)
+      INSERT INTO security_events(kind,user_id,org_id,authorization_revision,payload)
+      SELECT 'organization.access_revoked',$2,org_id,1,jsonb_build_object('reason','zeros_member_removed') FROM removed`, [org, user.id]);
+    const controller = new AbortController(), response = await resuming.request(`/v1/auth/events?after=${cursor}`, { signal: controller.signal });
+    const reader = response.body!.getReader(), decoder = new TextDecoder();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      let text = "";
+      while (!text.includes("event: organization.access_revoked\n")) { const chunk = await reader.read(); if (chunk.done) break; text += decoder.decode(chunk.value); }
+      expect(text).toContain("event: organization.access_revoked\n");
+      expect(text).toContain(`"organizationId":"${org}"`);
+    } finally { clearTimeout(timeout); controller.abort(); await reader.cancel().catch(() => {}); }
+  });
+
   it("announces catalog events and replays a committed writer across the snapshot-to-stream gap", async () => {
     const org = randomUUID(), controller = new AbortController();
     await grantTestPro(pool, user.id);
