@@ -83,8 +83,8 @@ describe("account stream", () => {
   let server: http.Server, stream: AccountStream, authority: FakeAuthority, clock: number, wall: number, port: number, delta: FakeDelta;
   let authentications = 0;
   const log: string[] = [];
-  const open = (session: string, id = PERSON) => new Promise<Client>((resolve, reject) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}${ACCOUNT_STREAM_PATH}`, ACCOUNT_STREAM_PROTOCOL, { headers: { authorization: `Bearer ${session}:${id}` } });
+  const open = (session: string, id = PERSON, autoPong = true) => new Promise<Client>((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${ACCOUNT_STREAM_PATH}`, ACCOUNT_STREAM_PROTOCOL, { headers: { authorization: `Bearer ${session}:${id}` }, autoPong });
     const frames: AccountStreamServerFrame[] = [];
     const closed = new Promise<{ code: number; reason: string }>(done => ws.on("close", (code, reason) => done({ code, reason: reason.toString() })));
     ws.on("message", data => frames.push(JSON.parse(data.toString())));
@@ -474,7 +474,7 @@ describe("account stream", () => {
       await frame(mac, "messages"); await frame(other, "messages");
       expect(authority.calls.length - before).toBe(2);
       stream.close();
-      expect(log.at(-1)).toMatch(/ rechecks=2 .* people=1 rechecks_shared=2$/);
+      expect(log.at(-1)).toMatch(/ rechecks=2 .* people=1 rechecks_shared=2 open=2 dropped=0$/);
     });
 
     it("counts connections, notices, re-checks and resyncs once a minute, and logs nothing for an idle minute", async () => {
@@ -491,7 +491,29 @@ describe("account stream", () => {
       stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
       await frame(client, "messages");
       stream.close();
-      expect(log.at(-1)).toBe("[account-stream] minute connections=1 notices=1 rechecks=1 resyncs=0 people=1 rechecks_shared=0");
+      expect(log.at(-1)).toBe("[account-stream] minute connections=1 notices=1 rechecks=1 resyncs=0 people=1 rechecks_shared=0 open=1 dropped=0");
+    });
+  });
+
+  describe("census of streams that end unseen", () => {
+    it("counts a stream ended for a missed pong and reports the streams open at the minute, which the peak hides", async () => {
+      await stop();
+      vi.useFakeTimers({ toFake: ["setInterval"] });
+      try {
+        await start();
+        const live = await open("mac-a"), dead = await open("mac-b", PERSON, false);
+        await frame(live, "ready"); await frame(dead, "ready");
+        // The first beat pings both; only the live one answers before the next.
+        vi.advanceTimersByTime(30_000);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        vi.advanceTimersByTime(30_000);
+        expect((await dead.closed).code).toBe(1006);
+        expect(log.at(-1)).toMatch(/^\[account-stream\] minute connections=2 .* open=1 dropped=1$/);
+        for (const _beat of [1, 2]) { await new Promise(resolve => setTimeout(resolve, 100)); vi.advanceTimersByTime(30_000); }
+        // The peak still names two connections for the minute the dead one ended in; the open count does not.
+        expect(log.at(-1)).toMatch(/ open=1 dropped=0$/);
+        expect(live.ws.readyState).toBe(WebSocket.OPEN);
+      } finally { vi.useRealTimers(); }
     });
   });
 
@@ -884,7 +906,8 @@ describe("account stream", () => {
         await frame(client, "messages");
         vi.advanceTimersByTime(60_000);
         const bytes = Buffer.byteLength(JSON.stringify(sent));
-        expect(log.at(-1)).toBe(`[account-stream] minute connections=1 notices=2 rechecks=0 resyncs=0 watches=1 delta_reads=2 deltas=1 delta_bytes=${bytes} delta_skipped_size=1 delta_skipped_pressure=0 delta_not_applicable=0 delta_timed_out=0 people=1 rechecks_shared=0`);
+        // One advance runs both beats, so the stream cannot answer the first ping and is dropped.
+        expect(log.at(-1)).toBe(`[account-stream] minute connections=1 notices=2 rechecks=0 resyncs=0 watches=1 delta_reads=2 deltas=1 delta_bytes=${bytes} delta_skipped_size=1 delta_skipped_pressure=0 delta_not_applicable=0 delta_timed_out=0 people=1 rechecks_shared=0 open=0 dropped=1`);
       } finally { vi.useRealTimers(); }
     });
   });
