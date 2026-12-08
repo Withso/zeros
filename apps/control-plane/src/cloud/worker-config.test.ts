@@ -119,6 +119,14 @@ it("keeps checkpoint retries off until a deployment enables them, and refuses am
   expect(() => loadConfig({ ...base, CLOUD_V2_CHECKPOINT_RETRY_ENABLED: "1" })).toThrow("CLOUD_V2_CHECKPOINT_RETRY_ENABLED");
 });
 
+it("keeps the team detail read in two transactions until a deployment enables one, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.teamDetailOneTransaction).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION: "true" }).cloudV2?.teamDetailOneTransaction).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION: "1" })).toThrow("CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION");
+});
+
 it("keeps account-stream content off until a deployment enables it, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
