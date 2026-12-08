@@ -145,6 +145,14 @@ it("keeps the team detail read in two transactions until a deployment enables on
   expect(() => loadConfig({ ...base, CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION: "1" })).toThrow("CLOUD_V2_TEAM_DETAIL_ONE_TRANSACTION");
 });
 
+it("keeps team change parts off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.teamChangeParts).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_TEAM_CHANGE_PARTS: "true" }).cloudV2?.teamChangeParts).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_TEAM_CHANGE_PARTS: "1" })).toThrow("CLOUD_V2_TEAM_CHANGE_PARTS");
+});
+
 it("keeps account-stream content off until a deployment enables it, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

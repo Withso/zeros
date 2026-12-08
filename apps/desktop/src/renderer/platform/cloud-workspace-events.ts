@@ -7,9 +7,11 @@ import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 import { cloudRequestCensus } from "./cloud-request-census";
 
 // This passive stream never wakes or keeps a VM alive; without a replay cursor, ready and changed both invalidate reads.
+export type CloudWorkspaceChangePart = "detail" | "history";
 export type CloudWorkspaceEvent =
   | { event: "ready" }
-  | { event: "changed" }
+  /** `parts` (CLOUD_V2_TEAM_CHANGE_PARTS): which reads changed. Without it, both did. */
+  | { event: "changed"; parts?: CloudWorkspaceChangePart[] }
   | { event: "presence"; userIds: string[]; total: number }
   | { event: "heartbeat" }
   | { event: "revoked"; code: string };
@@ -17,12 +19,17 @@ export type CloudWorkspaceEvent =
 const uuid = z.string().uuid();
 const Presence = z.object({ userIds: z.array(uuid).max(200), total: z.number().int().min(0).max(1_000_000) }).passthrough();
 const Revoked = z.object({ code: z.string().max(64) }).passthrough();
+const Changed = z.object({ parts: z.array(z.enum(["detail", "history"])).min(1).max(8) }).passthrough();
 const MAX_FRAME_BYTES = 64 * 1024;
 
 function parseEvent(name: string, data: string): CloudWorkspaceEvent | null {
   let body: unknown = {};
   try { body = data ? JSON.parse(data) : {}; } catch { return null; }
-  if (name === "ready" || name === "changed" || name === "heartbeat") return { event: name };
+  if (name === "changed") {
+    const parsed = Changed.safeParse(body);
+    return parsed.success ? { event: name, parts: (["detail", "history"] as const).filter(part => parsed.data.parts.includes(part)) } : { event: name };
+  }
+  if (name === "ready" || name === "heartbeat") return { event: name };
   if (name === "presence") {
     const parsed = Presence.safeParse(body);
     return parsed.success ? { event: "presence", userIds: [...new Set(parsed.data.userIds)], total: parsed.data.total } : null;
@@ -87,8 +94,8 @@ export async function* readCloudWorkspaceEvents(target: CloudWorkspaceTarget, si
 }
 
 export interface CloudWorkspaceEventHandlers {
-  /** ready or changed: read the document and history again (coalesced). */
-  invalidate(): void;
+  /** ready or changed: read the document and history again, or only the named `parts`. */
+  invalidate(parts?: readonly CloudWorkspaceChangePart[]): void;
   presence(userIds: readonly string[], total: number): void;
   ended(code: string): void;
 }
@@ -137,7 +144,7 @@ export function watchCloudWorkspaceEvents(target: CloudWorkspaceTarget, handlers
           feed();
           if (stop.signal.aborted) return;
           if (event.event === "ready") { ready = true; failures = 0; handlers.invalidate(); }
-          else if (event.event === "changed") handlers.invalidate();
+          else if (event.event === "changed") { if (event.parts) handlers.invalidate(event.parts); else handlers.invalidate(); }
           else if (event.event === "presence") {
             const key = JSON.stringify([[...event.userIds].sort(), event.total]);
             if (key !== presence) { presence = key; handlers.presence(event.userIds, event.total); }

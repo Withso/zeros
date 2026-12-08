@@ -30,6 +30,16 @@ describe("the workspace events stream", () => {
     expect(new Headers(fetchMock.mock.calls[0]![1].headers).get("x-zeros-team-sharing")).toBe("1");
   });
 
+  it("keeps a changed event's named parts (CLOUD_V2_TEAM_CHANGE_PARTS) and reads both for anything else", async () => {
+    const frames = [`{"workspaceId":"x","parts":["history"]}`, `{"workspaceId":"x","parts":["detail","history","detail"]}`,
+      `{"workspaceId":"x","parts":[]}`, `{"workspaceId":"x","parts":["code"]}`, `{"workspaceId":"x","parts":"history"}`, `{"workspaceId":"x"}`];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(frames.map(data => `event: changed\ndata: ${data}\n\n`).join(""))));
+    const seen: CloudWorkspaceEvent[] = [];
+    for await (const event of readCloudWorkspaceEvents(target, new AbortController().signal)) seen.push(event);
+    expect(seen).toEqual([{ event: "changed", parts: ["history"] }, { event: "changed", parts: ["detail", "history"] },
+      { event: "changed" }, { event: "changed" }, { event: "changed" }, { event: "changed" }]);
+  });
+
   it("throws the status of a refused stream", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
     const stream = readCloudWorkspaceEvents(target, new AbortController().signal);
@@ -63,6 +73,13 @@ describe("watching a teammate's workspace", () => {
     await vi.waitFor(() => expect(h.handlers.presence).toHaveBeenCalledTimes(2));
     expect(h.handlers.invalidate).toHaveBeenCalledTimes(2);
     expect(h.handlers.presence.mock.calls).toEqual([[[alex, sam], 2], [[alex], 1]]);
+    h.stop();
+  });
+
+  it("hands a changed event's parts to invalidate, and none for ready or a bare changed", async () => {
+    const h = harness([[{ event: "ready" }, { event: "changed", parts: ["history"] }, { event: "changed" }, { event: "presence", userIds: [alex], total: 1 }, "hang"]]);
+    await vi.waitFor(() => expect(h.handlers.presence).toHaveBeenCalledTimes(1));
+    expect(h.handlers.invalidate.mock.calls).toEqual([[], [["history"]], []]);
     h.stop();
   });
 

@@ -292,6 +292,46 @@ database("passive team transcript events", () => {
     expect(listeners.rows[0].n).toBe(1);
   });
 
+  it("with change parts, names history-only, detail-only and mixed writes, and keeps an older trigger's notice whole", async () => {
+    await f.sharing.signals.close();
+    f = await teamSharingFixture(pool,{ eventNow: () => now,changeParts: true });
+    const stream = await open();
+    const parts = async (write: () => Promise<unknown>) => {
+      const from = stream.frames.length; await write();
+      await stream.wait("changed",() => true,from);
+      // A transaction's part notices may reach the stream as one frame or two.
+      await new Promise(resolve => setTimeout(resolve,50));
+      const frames = stream.frames.slice(from).filter(frame => frame.event === "changed");
+      for (const frame of frames) expect(frame.data.workspaceId).toBe(f.workspace.id);
+      return [...new Set(frames.flatMap(frame => frame.data.parts as string[]))].sort();
+    };
+    expect(await parts(() => pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,'chat',$2)",[f.workspace.id,{ id: "chat",title: "First" }]))).toEqual(["history"]);
+    expect(await parts(() => pool.query("INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms) VALUES($1,'chat','m','text','payload',1)",[f.workspace.id]))).toEqual(["history"]);
+    expect(await parts(() => pool.query("UPDATE cloud_v2_workspaces SET title='Renamed' WHERE id=$1",[f.workspace.id]))).toEqual(["detail"]);
+    expect(await parts(() => pool.query("INSERT INTO cloud_v2_workspace_pins(workspace_id,org_id,user_id) VALUES($1,$2,$3)",[f.workspace.id,f.workspace.organizationId,f.viewer.id]))).toEqual(["detail"]);
+    expect(await parts(async () => {
+      const tx = await pool.connect();
+      try {
+        await tx.query("BEGIN");
+        await tx.query("UPDATE cloud_v2_messages SET payload='new' WHERE workspace_id=$1",[f.workspace.id]);
+        await tx.query("UPDATE cloud_v2_workspaces SET title='Again' WHERE id=$1",[f.workspace.id]);
+        await tx.query("COMMIT");
+      } finally { tx.release(); }
+    })).toEqual(["detail","history"]);
+    expect(await parts(() => pool.query("SELECT pg_notify('zeros_cloud_v2_team',$1)",[f.workspace.id]))).toEqual(["detail","history"]);
+  });
+
+  it("without change parts, keeps changed as the bare workspace id for every write", async () => {
+    const stream = await open();
+    for (const write of [
+      () => pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,'chat',$2)",[f.workspace.id,{ id: "chat",title: "First" }]),
+      () => pool.query("UPDATE cloud_v2_workspaces SET title='Renamed' WHERE id=$1",[f.workspace.id]),
+    ]) {
+      const from = stream.frames.length; await write();
+      expect(await stream.wait("changed",() => true,from)).toEqual({ workspaceId: f.workspace.id });
+    }
+  });
+
   it("ends on a LISTEN gap so reconnect takes an authoritative snapshot", async () => {
     const stream = await open();
     const listener = (await pool.query("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND query ~ '(^|;[[:space:]]*)LISTEN '")).rows[0];

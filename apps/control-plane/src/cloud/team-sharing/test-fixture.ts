@@ -13,7 +13,7 @@ import { createCloudGithubServices } from "../github-composition.js";
 import { createCloudV2Routes } from "../routes.js";
 import { CloudTeamSharing } from "./store.js";
 
-export async function teamSharingFixture(pool: pg.Pool, options: { eventNow?: () => number; ownership?: boolean; personal?: boolean; detailOneTransaction?: boolean } = {}) {
+export async function teamSharingFixture(pool: pg.Pool, options: { eventNow?: () => number; ownership?: boolean; personal?: boolean; detailOneTransaction?: boolean; changeParts?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
   // personal: the organization is the creator's Personal one (its only member), with the switch on.
   configureCloudPersonal(pool, options.personal === true);
@@ -59,7 +59,8 @@ export async function teamSharingFixture(pool: pg.Pool, options: { eventNow?: ()
     repository: "example/project",sourceRepositoryId: "42",branch: "mine",baseBranch: "main",computerBuildId: null });
   for (const item of [workspace,own]) await store.transition(item.id,["creating"],"stopped");
   const app = new Hono();
-  const sharing = new CloudTeamSharing(pool,store,github,pool,options.eventNow,{ ownership: options.ownership === true, detailOneTransaction: options.detailOneTransaction === true });
+  const sharing = new CloudTeamSharing(pool,store,github,pool,options.eventNow,{ ownership: options.ownership === true, detailOneTransaction: options.detailOneTransaction === true,
+    changeParts: options.changeParts === true });
   app.use("*",async (c,next) => { c.set("user",actors.get(c.req.header("x-test-actor") ?? "") ?? viewer); await next(); });
   app.onError((error,c) => {
     if (error instanceof HttpError) return c.json({ error: { code: error.code } },error.status);
