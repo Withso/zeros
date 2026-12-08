@@ -6,6 +6,7 @@ import { hashCloudV2Token } from "./tokens.js";
 import { CLOUD_V2_LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL } from "./workspace-access.js";
 import { sql } from "../sql-fragment.js";
 import { CloudEnvironmentReportSchema, type CloudEnvironmentReport } from "./environment-contract.js";
+import { processLeaseLive, type ProcessLease, type ProcessLeaseHold } from "./process-lease.js";
 
 export type RuntimeHandoff = {
   workspace_id: string; id: string; sandbox_id: string; token_hash: Buffer; creator_user_id: string;
@@ -52,7 +53,11 @@ export const RUNTIME_HANDOFF_SESSION = `(
 /** The workspace row serializes handoff commitment, relay admission and durable
  * outbox claims. No provider or source lookup runs under that lock. */
 export class RuntimeHandoffStore {
-  constructor(private readonly pool: pg.Pool) {}
+  /** The holds of the clients this process's lease holds, by workspace and client. */
+  private readonly held = new Map<string, ProcessLeaseHold>();
+  /** `lease` (CLOUD_V2_RELAY_CLIENT_LEASE): an admitted client stays live while this process's lease does, so the
+   * relay's 30 s renewal writes nothing. A client admitted without a live lease renews by time, as without it. */
+  constructor(private readonly pool: pg.Pool, private readonly options: { lease?: ProcessLease } = {}) {}
 
   async recordRuntime(token: string, bootId: string, sha256: string, transaction?: Tx): Promise<void> {
     if (!/^[a-f0-9]{64}$/.test(sha256)) throw unavailable();
@@ -266,24 +271,45 @@ export class RuntimeHandoffStore {
   }
 
   async admitClient(workspaceId: string, clientId: string): Promise<boolean> {
-    return withSystemTx(this.pool, async tx => {
-      const live = await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND ${CLOUD_V2_LIVE_ACCESS} FOR UPDATE`, [workspaceId]);
-      if (!live.rowCount) throw unavailable();
-      if ((await tx.query(`SELECT 1 FROM cloud_worker_runtime_handoffs WHERE workspace_id=$1 AND state IN ${active}`, [workspaceId])).rowCount) return false;
-      const expired = await tx.query("DELETE FROM cloud_worker_runtime_clients WHERE workspace_id=$1 AND expires_at<=clock_timestamp()", [workspaceId]);
-      if (expired.rowCount) await tx.query("UPDATE cloud_v2_workspaces SET worker_runtime_unknown_activity=true WHERE id=$1", [workspaceId]);
-      const count = (await tx.query<{ count: number }>("SELECT count(*)::int FROM cloud_worker_runtime_clients WHERE workspace_id=$1", [workspaceId])).rows[0]!.count;
-      if (count >= 64) throw unavailable();
-      await tx.query(`INSERT INTO cloud_worker_runtime_clients(workspace_id,client_id,boot_id,expires_at)
-        SELECT id,$2,worker_boot_id,clock_timestamp()+interval '90 seconds' FROM cloud_v2_workspaces WHERE id=$1
-        ON CONFLICT(workspace_id,client_id) DO UPDATE SET expires_at=excluded.expires_at`, [workspaceId, clientId]);
-      return true;
-    });
+    const lease = this.options.lease, key = `${workspaceId}:${clientId}`;
+    // Registered before the row is written, so a reconciliation never clears a hold being admitted.
+    const hold = lease?.hold(clientId), processId = lease ? await lease.acquire().catch(() => null) : null;
+    let held = false;
+    try {
+      const admitted = await withSystemTx(this.pool, async tx => {
+        const live = await tx.query(`SELECT id FROM cloud_v2_workspaces w WHERE id=$1 AND ${CLOUD_V2_LIVE_ACCESS} FOR UPDATE`, [workspaceId]);
+        if (!live.rowCount) throw unavailable();
+        if ((await tx.query(`SELECT 1 FROM cloud_worker_runtime_handoffs WHERE workspace_id=$1 AND state IN ${active}`, [workspaceId])).rowCount) return false;
+        // A row its process's live lease holds is live whatever its expiry, whichever flag this process runs with.
+        const expired = await tx.query(`DELETE FROM cloud_worker_runtime_clients c WHERE c.workspace_id=$1 AND c.expires_at<=clock_timestamp()
+          AND NOT ${processLeaseLive("c.process_id")}`, [workspaceId]);
+        if (expired.rowCount) await tx.query("UPDATE cloud_v2_workspaces SET worker_runtime_unknown_activity=true WHERE id=$1", [workspaceId]);
+        const count = (await tx.query<{ count: number }>("SELECT count(*)::int FROM cloud_worker_runtime_clients WHERE workspace_id=$1", [workspaceId])).rows[0]!.count;
+        if (count >= 64) throw unavailable();
+        const inserted = await tx.query<{ process_id: string | null }>(`INSERT INTO cloud_worker_runtime_clients(workspace_id,client_id,boot_id,expires_at,process_id)
+          SELECT id,$2,worker_boot_id,clock_timestamp()+interval '90 seconds',CASE WHEN ${processLeaseLive("$3::uuid")} THEN $3::uuid END
+          FROM cloud_v2_workspaces WHERE id=$1
+          ON CONFLICT(workspace_id,client_id) DO UPDATE SET expires_at=excluded.expires_at,process_id=excluded.process_id
+          RETURNING process_id`, [workspaceId, clientId, processId]);
+        held = Boolean(inserted.rows[0]?.process_id);
+        return true;
+      });
+      return admitted;
+    } finally {
+      // Holds share one entry per key: a re-admission keeps the first handle, and one release ends the hold.
+      if (held && hold) { hold.confirm(); if (!this.held.has(key)) this.held.set(key, hold); }
+      else { const prior = this.held.get(key); this.held.delete(key); (prior ?? hold)?.release(); }
+    }
   }
   async releaseClient(workspaceId: string, clientId: string): Promise<void> {
-    await withSystemTx(this.pool, tx => tx.query("DELETE FROM cloud_worker_runtime_clients WHERE workspace_id=$1 AND client_id=$2", [workspaceId, clientId]));
+    const key = `${workspaceId}:${clientId}`, hold = this.held.get(key);
+    this.held.delete(key); hold?.release();
+    try { await withSystemTx(this.pool, tx => tx.query("DELETE FROM cloud_worker_runtime_clients WHERE workspace_id=$1 AND client_id=$2", [workspaceId, clientId])); }
+    catch (error) { if (hold) this.options.lease?.orphan(); throw error; }
   }
+  /** A held client writes nothing: its process's lease keeps it live, and moves it to a new lease if the old one is lost. */
   async renewClient(workspaceId: string, clientId: string): Promise<boolean> {
+    if (this.held.has(`${workspaceId}:${clientId}`)) return true;
     return withSystemTx(this.pool, async tx => Boolean((await tx.query(`UPDATE cloud_worker_runtime_clients SET expires_at=clock_timestamp()+interval '90 seconds'
       WHERE workspace_id=$1 AND client_id=$2 AND expires_at>clock_timestamp()`, [workspaceId, clientId])).rowCount));
   }

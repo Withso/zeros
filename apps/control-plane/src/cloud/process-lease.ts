@@ -12,7 +12,7 @@ export const PROCESS_LEASE_RETRY_MS = 2_000;
  * already stopped counting it at expiry). */
 export const PROCESS_LEASE_SWEEP_GRACE_MS = 60_000;
 
-/** SQL: the process lease named by `column` is live by the database clock. Readers combine it with the holder's own
+/** SQL: the process lease named by `column` (qualify it: the lease table has its own `process_id`) is live by the database clock. Readers combine it with the holder's own
  * columns; a lease that lapsed counts as dead even before any sweep. */
 export const processLeaseLive = (column: string) =>
   `EXISTS (SELECT 1 FROM cloud_control_plane_leases l WHERE l.process_id=${column} AND l.expires_at>clock_timestamp())`;
@@ -27,6 +27,14 @@ export const DEVICE_PRESENCE_HOLDER: ProcessLeaseHolder = { table: "local_comman
   repoint: `UPDATE local_command_devices SET presence_process_id=$1,presence_stream_id=liveness_stream_id
     WHERE liveness_stream_id=ANY($2::uuid[]) AND revoked_at IS NULL
       AND (presence_process_id IS DISTINCT FROM $1 OR presence_stream_id IS DISTINCT FROM liveness_stream_id)` };
+/** A relay app client's runtime admission (CLOUD_V2_RELAY_CLIENT_LEASE). Ending a hold keeps the row, which then
+ * expires by its own time: the next admission marks unknown activity, exactly as after a missed renewal. Client ids
+ * are per connection, so a confirmed key names one row. */
+export const RELAY_CLIENT_HOLDER: ProcessLeaseHolder = { table: "cloud_worker_runtime_clients", process: "process_id",
+  key: "client_id", clear: "process_id=NULL",
+  repoint: "UPDATE cloud_worker_runtime_clients SET process_id=$1 WHERE client_id=ANY($2::uuid[]) AND process_id IS DISTINCT FROM $1" };
+/** Every lease sweeps and reconciles every holder, whichever of them its process uses. */
+export const PROCESS_LEASE_HOLDERS: readonly ProcessLeaseHolder[] = [DEVICE_PRESENCE_HOLDER, RELAY_CLIENT_HOLDER];
 
 /** A connection's hold: `confirm` once its row is written under the lease, `release` when it ends (or was never held). */
 export type ProcessLeaseHold = { confirm(): void; release(): void };

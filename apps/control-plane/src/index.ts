@@ -94,7 +94,7 @@ const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 // worker pool's query slots.
 const computerLockPool = runtimeReady && config.cloudV2 && cloudV2Lifecycle
   ? advisoryLockPool() : null;
-const leasePool = runtimeReady && config.cloudV2?.devicePresenceLease ? createLeasePool() : null;
+const leasePool = runtimeReady && (config.cloudV2?.devicePresenceLease || config.cloudV2?.relayClientLease) ? createLeasePool() : null;
 // Before cloud v2: its account stream joins this process's one cache (startSignInVerdicts is per listener pool).
 const signInVerdicts = runtimeReady && servesApi ? startSignInVerdicts(config.signInCache, listenerPool, console, { pool: cloudPool }) : undefined;
 const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {

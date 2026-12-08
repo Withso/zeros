@@ -2,7 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
-  role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, presenceLease: false, workosEnabled: true, maintenance: false, migrationState: "current",
+  role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, presenceLease: false, relayLease: false, workosEnabled: true, maintenance: false, migrationState: "current",
   apiPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   workerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   listenerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
@@ -37,6 +37,7 @@ vi.mock("./config.js", async original => {
     CLOUD_V2_WORKER_SIGNING_KEY: generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
     CLOUD_V2_ENABLED: String(f.cloudEnabled), BOAT_API_KEY: "synthetic-never-used",
     CLOUD_V2_PROMPT_OUTBOX_ENABLED: String(f.promptOutbox), CLOUD_V2_DEVICE_PRESENCE_LEASE: f.presenceLease ? "on" : "off",
+    CLOUD_V2_RELAY_CLIENT_LEASE: f.relayLease ? "on" : "off",
     CLOUD_V2_API_URL: "https://api.example.test", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test",
     CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://storage.example.test",
     CLOUD_V2_RUNTIME_STORE_BUCKET: "test", CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "fixture", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "fixture",
@@ -67,7 +68,7 @@ vi.mock("@hono/node-server", () => ({ serve: f.serve }));
 let oldTerm: ReturnType<typeof process.listeners>, oldInt: ReturnType<typeof process.listeners>;
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
-  f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.presenceLease = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
+  f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.presenceLease = false; f.relayLease = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
   Object.assign(f.channels, { development: true, alpha: true, production: true });
   oldTerm = process.listeners("SIGTERM"); oldInt = process.listeners("SIGINT");
   for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool, f.leasePool]) {
@@ -85,7 +86,7 @@ beforeEach(() => {
     runtimeUpdates: f.runtimeUpdates, stopLiveRecovery: f.stopLiveRecovery,
     startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals,
     startAuthority: () => async () => {},
-    teamSharing: f.teamSharing, ...(config.cloudV2.devicePresenceLease ? { processLease: f.processLease } : {}),
+    teamSharing: f.teamSharing, ...(config.cloudV2.devicePresenceLease || config.cloudV2.relayClientLease ? { processLease: f.processLease } : {}),
     promptChanges: config.cloudV2.promptOutbox ? f.promptChanges : null, promptSignals: f.promptSignals,
   } : null);
   f.serve.mockImplementation((_options, ready) => { ready({ port: 8080 }); return f.server; });
@@ -224,6 +225,13 @@ describe("account workers and cloud v2 boot composition", () => {
     expect(f.processLease.expire.mock.invocationCallOrder[0]).toBeLessThan(f.leasePool.end.mock.invocationCallOrder[0]!);
     expect(f.leasePool.end).toHaveBeenCalledOnce();
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it("gives the relay client lease the same one pool", async () => {
+    f.role = "realtime"; f.cloudEnabled = true; f.relayLease = true;
+    await import("./index.js"); await vi.advanceTimersByTimeAsync(0);
+    expect(f.createPool.mock.calls.filter(call => call[1].workload === "lease")).toHaveLength(1);
+    expect(f.cloud).toHaveBeenCalledExactlyOnceWith(expect.anything(), f.apiPool, { relay: true, lifecycle: false }, f.broker, f.listenerPool, undefined, f.leasePool);
   });
 
   it("gives a realtime process with the lease on its lease pool without a lock pool", async () => {

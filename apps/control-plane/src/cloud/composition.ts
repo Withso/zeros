@@ -87,7 +87,7 @@ import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
-import { DEVICE_PRESENCE_HOLDER, ProcessLease } from "./process-lease.js";
+import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
 import { CloudLocalCommands } from "./local-commands/requests.js";
 import { startLocalCommandMaintenance } from "./local-commands/maintenance.js";
@@ -190,7 +190,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // Device pushes and event-scheduled maintenance both trust silence on this session.
     ...(v2.deviceEventsPush || config.workerEventScheduling ? { deliveryProof: { pool } } : {}) });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
-  const presenceLease = v2.devicePresenceLease ? new ProcessLease(leasePool, [DEVICE_PRESENCE_HOLDER], { logger: console }) : undefined;
+  // One lease per process, whichever flags use it.
+  const processLease = v2.devicePresenceLease || v2.relayClientLease ? new ProcessLease(leasePool, PROCESS_LEASE_HOLDERS, { logger: console }) : undefined;
+  const presenceLease = v2.devicePresenceLease ? processLease : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
@@ -364,7 +366,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     if (isDevFixture(workspace)) { await fixtureRun(workspace); return; }
     return github.authorizeSource(workspace, options);
   };
-  const runtimeHandoffs = new RuntimeHandoffStore(pool);
+  const runtimeHandoffs = new RuntimeHandoffStore(pool, v2.relayClientLease && processLease ? { lease: processLease } : {});
   const runtimeUpdates = new RuntimeAdoption({ handoffs: runtimeHandoffs, store, compute, runtimeForWorkspace,
     drainActive: () => buildDrainActive(pool), logger: console });
   const continueSource: typeof github.continueSource = async (workspace, proof) => {
@@ -1057,7 +1059,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
-    processLease: presenceLease,
+    processLease,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => () => authorityBarrier.close(),
     startLocalCommands: () => {

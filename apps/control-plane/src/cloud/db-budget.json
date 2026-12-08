@@ -33,6 +33,14 @@
     "process.lease-renewal": {
       "transactions": 1,
       "statements": 1
+    },
+    "relay.client-renewal": {
+      "transactions": 1,
+      "statements": 1
+    },
+    "relay.client-renewal(lease)": {
+      "transactions": 0,
+      "statements": 0
     }
   }
 }
