@@ -21,6 +21,8 @@ import { executionIntentAuthority } from "./authority.js";
 export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boolean; relay?: boolean; actingUserDefault?: boolean; runtimeCanaryKey?: string; teamOwnership?: boolean; personal?: boolean; live?: boolean; authCache?: "off" | "shadow" | "on"; readyCopies?: boolean; environmentReloadQuiet?: boolean; workerSessionCache?: "off" | "shadow" | "on"; workerSessionHeartbeatMs?: number;
   /** The LISTEN session's own pool, so a suite can end that session alone (others share the test database). */
   listenerPool?: pg.Pool;
+  /** WORKER_EVENT_SCHEDULING: background scans at rest trust the (proven) LISTEN session. */
+  workerEventScheduling?: boolean;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
   sharedBase?: boolean } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
@@ -28,7 +30,7 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
   const signing = generateKeyPairSync("ed25519");
   vi.stubGlobal("fetch", seed.fetcher);
   const config = {
-    github: null, deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite",
+    github: null, deploymentChannel: "alpha", ...(options.workerEventScheduling ? { workerEventScheduling: true } : {}), inviteLinkBase: "https://app.example.test/invite",
     cloudAgentCredentials: { settingsSecretKeyV1: keys.keys[1] },
     cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", promptOutbox: true,
       ...(options.actingUserDefault === undefined ? {} : { actingUserDefault: options.actingUserDefault }),

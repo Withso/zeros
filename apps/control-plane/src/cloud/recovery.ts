@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { WORKER_SAFETY_POLL_MS } from "../worker-scheduler.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import type { CloudV2Compute } from "./boat.js";
 import { BoatBootPendingError, BoatCreateRejectedError } from "./boat-client.js";
@@ -51,6 +52,10 @@ export type CloudRecoveryDeps = {
   ready(workspace: CloudV2LifecycleWorkspace, attempt: RecoveryAttempt): Promise<boolean>;
   logger?: Pick<Console, "warn">;
   now?: () => number;
+  /** WORKER_EVENT_SCHEDULING: the LISTEN session carrying RECOVERY_CHANNEL. While it is healthy the scan at rest waits
+   * the safety interval: every insert, phase or next-attempt change notifies (0250), and a lease's end is a deadline
+   * the scan already reads. The owner wakes this on that session's loss. */
+  listener?: { healthy(): boolean };
 };
 
 export class CloudRecovery {
@@ -81,7 +86,7 @@ export class CloudRecovery {
   }
   private async poll(): Promise<void> {
     this.scanning = true;
-    let next = SCAN_MS;
+    let next = this.deps.listener?.healthy() ? Math.max(SCAN_MS, WORKER_SAFETY_POLL_MS) : SCAN_MS;
     try {
       for (const row of await this.deps.store.due(8)) {
         if (this.flights.has(row.id)) continue;

@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudRecovery } from "./recovery.js";
+import { WORKER_SAFETY_POLL_MS } from "../worker-scheduler.js";
 import { CHECKPOINT_PARTIAL, SUBMODULE_UNRESTORED } from "./checkpoint.js";
 import type { RecoveryAttempt } from "./recovery-store.js";
 
@@ -187,5 +188,46 @@ describe("fresh checkpoint recovery coordinator", () => {
     f.compute.delete.mockRejectedValue(new Error("synthetic provider failure"));
     await f.recovery.run(f.attempt.id);
     expect(f.store.deletedSandbox).not.toHaveBeenCalled(); expect(f.store.purge).not.toHaveBeenCalled();
+  });
+});
+
+describe("the recovery scan at rest (WORKER_EVENT_SCHEDULING)", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const scanning = (listener?: { healthy: boolean }) => {
+    vi.useFakeTimers();
+    const f = fixture(), due = vi.fn(async (): Promise<{ id: string; delay: number }[]> => []);
+    Object.assign(f.store, { due });
+    if (listener) (f.recovery as unknown as { deps: { listener: { healthy(): boolean } } }).deps.listener = { healthy: () => listener.healthy };
+    return { recovery: f.recovery, due, stop: f.recovery.start() };
+  };
+
+  it("scans at the safety interval while its LISTEN session is up, and at once on a hint", async () => {
+    const { recovery, due, stop } = scanning({ healthy: true });
+    await vi.advanceTimersByTimeAsync(0); expect(due).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(WORKER_SAFETY_POLL_MS - 1); expect(due).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1); expect(due).toHaveBeenCalledTimes(2);
+    recovery.wake(); await vi.advanceTimersByTimeAsync(0); expect(due).toHaveBeenCalledTimes(3);
+    await stop();
+  });
+
+  it("still scans at a recovery's own deadline inside the safety interval", async () => {
+    const { due, stop } = scanning({ healthy: true });
+    due.mockResolvedValueOnce([{ id: randomUUID(), delay: 90_000 }]);
+    await vi.advanceTimersByTimeAsync(89_999); expect(due).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1); expect(due).toHaveBeenCalledTimes(2);
+    await stop();
+  });
+
+  it("scans each minute once the session is lost, as without event scheduling", async () => {
+    const listener = { healthy: true };
+    const { recovery, due, stop } = scanning(listener);
+    await vi.advanceTimersByTimeAsync(0);
+    listener.healthy = false; recovery.wake(); await vi.advanceTimersByTimeAsync(0);
+    expect(due).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000); expect(due).toHaveBeenCalledTimes(3);
+    await stop();
+    const plain = scanning();
+    await vi.advanceTimersByTimeAsync(60_000); expect(plain.due).toHaveBeenCalledTimes(2);
+    await plain.stop();
   });
 });

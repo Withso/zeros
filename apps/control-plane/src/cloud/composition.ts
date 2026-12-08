@@ -841,6 +841,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const recovery = roles.lifecycle ? new CloudRecovery({
     store: recoveryStore, compute, runtime, publicKeys: signer.publicKeys, checkpoints,
+    ...(config.workerEventScheduling ? { listener: { healthy: (): boolean => lifecycleChanges?.healthy() === true } } : {}),
     authorize: async workspace => {
       if (!workspace.recoveryAttemptId || !await lifecycleExecution(execution, workspace, { recoveryId: workspace.recoveryAttemptId }))
         throw new HttpError(409, "recovery_binding_changed", "Workspace recovery changed.");
@@ -1046,6 +1047,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const lifecycleChanges = lifecycle ? postgresNotificationSubscription(listenerPool, {
     channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL],
     onReady: () => { lifecycle.wake(); recovery?.wake(); },
+    // Event scheduling: recovery's scan at rest trusts this session, so it must be proven to hear (deliveryProof); losing
+    // proof or the session returns that scan to each minute, and proof returning replays through onReady.
+    ...(config.workerEventScheduling ? { deliveryProof: { pool }, onDisconnect: () => recovery?.wake() } : {}),
     onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.wake(); },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
