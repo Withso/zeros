@@ -415,6 +415,9 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_SYNC_HINTS: a device stream that opts in sends `sync` for each forwarded change of its Mac's
    * connections (device-sync-hints-v1), so the Mac rereads them only then. Default off. */
   deviceSyncHints?: boolean;
+  /** CLOUD_V2_DEVICE_HELD_HEARTBEAT: with devicePresenceLease, an opted-in desktop whose stream the lease holds is told to
+   * heartbeat every 30 minutes instead of 5. Default off. */
+  deviceHeldHeartbeat?: boolean;
   /** CLOUD_V2_RELAY_CLIENT_LEASE: a relay app client's runtime admission is held by this process's lease
    * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. Default off. */
   relayClientLease?: boolean;
@@ -539,6 +542,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceTokenHandoff)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOKEN_HANDOFF must be off or on");
   const deviceSyncHints = env.CLOUD_V2_DEVICE_SYNC_HINTS?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(deviceSyncHints)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_SYNC_HINTS must be off or on");
+  const deviceHeldHeartbeat = env.CLOUD_V2_DEVICE_HELD_HEARTBEAT?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(deviceHeldHeartbeat)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_HELD_HEARTBEAT must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(relayClientLease)) throw new Error("Invalid environment: CLOUD_V2_RELAY_CLIENT_LEASE must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
@@ -622,6 +627,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     devicePresenceLease: devicePresenceLease === "on",
     deviceTokenHandoff: deviceTokenHandoff === "on",
     deviceSyncHints: deviceSyncHints === "on",
+    deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     actingUserDefault: actingUserDefault === "1",

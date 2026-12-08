@@ -17,7 +17,10 @@ export const MAC_MACHINES_FEATURE = "mac-machines-v1";
 /** Registration header (ignored by older control planes): this Mac's per-account machine hash. */
 export const LOCAL_COMMAND_MACHINE_HEADER = "X-Zeros-Machine-Id";
 export const LocalCommandMachineIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
-const heartbeatIntervalMs = z.union([z.literal(25_000), z.literal(300_000)]);
+/** Desktop opt-in header: a stream the server's process lease holds may then name the 30-minute interval in ready,
+ * since the lease, not the heartbeat, keeps that Mac reachable. */
+export const LOCAL_COMMAND_HELD_HEARTBEAT_HEADER = "X-Zeros-Device-Held-Heartbeat";
+const heartbeatIntervalMs = z.union([z.literal(25_000), z.literal(300_000), z.literal(1_800_000)]);
 export const LOCAL_COMMAND_LIMITS = {
   commandChars: 16_384, cwdChars: 4096, textChars: 1000, reasonChars: 280, macChars: 128,
   defaultTimeoutMs: 60_000, timeoutMs: 120_000, extendedTimeoutMs: 1_800_000,

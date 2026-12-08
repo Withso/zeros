@@ -6,10 +6,10 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
+import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
-import { CloudLocalDevices, DEVICE_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS } from "./devices.js";
+import { CloudLocalDevices, DEVICE_HEARTBEAT_MS, DEVICE_HELD_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS } from "./devices.js";
 import { CloudLocalCommandSignals, deviceSignal } from "./signals.js";
 import type { CloudNotifyUser, NotificationHint } from "../notify-user/store.js";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
@@ -26,7 +26,9 @@ export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: Clou
   /** CLOUD_V2_DEVICE_TOKEN_HANDOFF: a lease-held stream that ends at its token's end leaves its row to the Mac's reopen. */
   tokenHandoff?: boolean;
   /** CLOUD_V2_DEVICE_SYNC_HINTS: offer device-sync-hints-v1 to streams that opt in. */
-  syncHints?: boolean };
+  syncHints?: boolean;
+  /** CLOUD_V2_DEVICE_HELD_HEARTBEAT: name DEVICE_HELD_HEARTBEAT_MS to an opted-in stream the lease holds. */
+  heldHeartbeat?: boolean };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
 export function localRouteError(error: Error, c: Context): Response {
   // PostgreSQL errors may include a failing row, including encrypted material
@@ -228,7 +230,8 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             const encodedPresence = JSON.stringify(snapshot.presence);
             if (first) {
               await stream.writeSSE({ event: "ready", data: JSON.stringify({ ...identity, presence: snapshot.presence,
-                heartbeatIntervalMs: initial.streamId ? DEVICE_LIVENESS_HEARTBEAT_MS : DEVICE_HEARTBEAT_MS,
+                heartbeatIntervalMs: !initial.streamId ? DEVICE_HEARTBEAT_MS
+                  : held && deps.heldHeartbeat && c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" ? DEVICE_HELD_HEARTBEAT_MS : DEVICE_LIVENESS_HEARTBEAT_MS,
                 ...(initial.streamId || syncHints ? { features: [...(initial.streamId ? [DEVICE_LIVENESS_FEATURE] : []),
                   ...(syncHints ? [DEVICE_SYNC_HINTS_FEATURE] : [])] } : {}) }) });
               first = false;
