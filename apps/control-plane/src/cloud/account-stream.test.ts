@@ -1469,6 +1469,32 @@ describe("account stream", () => {
       await vi.waitFor(() => expect(device.stops).toBe(2));
     });
 
+    it("ends a topic whose message a slow reader could not take, and tells it once the socket drains", async () => {
+      const security = new FakeTopic();
+      await start({ bufferedBytes: 1_000 }, { topics: { security } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 3 }] });
+      await vi.waitFor(() => expect(topicFrames(client)).toHaveLength(1));
+      const sink = security.opens[0]!.sink;
+      sink.message("security", { kind: "a" }, 4);
+      await vi.waitFor(() => expect(topicFrames(client)).toHaveLength(2));
+      let buffered = 10_000;
+      const [server] = [...(stream as unknown as { people: Map<string, { streams: Set<{ ws: WebSocket }> }> }).people.values()].flatMap(person => [...person.streams]);
+      Object.defineProperty(server!.ws, "bufferedAmount", { get: () => buffered });
+      // Lost: the client's cursor stays at 4, and nothing after this may reach it on this subscription.
+      sink.message("security", { kind: "b" }, 5);
+      expect(security.stops).toBe(1);
+      sink.message("security", { kind: "c" }, 6);
+      buffered = 0;
+      (stream as unknown as { ping(): void }).ping();
+      await vi.waitFor(() => expect(topicFrames(client).at(-1)).toEqual({ type: "topic.ended", topic: "security", code: "signals_unhealthy" }));
+      expect(topicFrames(client).filter(value => value.type === "topic.message").map(value => value.type === "topic.message" && value.offset)).toEqual([4]);
+      send(client, { type: "topic.subscribe", id: "t2", topics: [{ topic: "security", afterOffset: 4 }] });
+      await vi.waitFor(() => expect(security.opens).toHaveLength(2));
+      expect(security.opens[1]!.request).toEqual({ topic: "security", afterOffset: 4 });
+    });
+
     it("ends `unavailable` when the open fails or refuses, and stops an open that answers after the socket closed", async () => {
       const security = new FakeTopic(), device = new FakeTopic();
       security.answer = "throw"; device.answer = "unavailable";

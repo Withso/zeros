@@ -724,3 +724,114 @@ describe("catalog continuity at bearer renewal", () => {
     } finally { await f.monitor.stop(); }
   });
 });
+
+describe("the security topic on the account stream (AUTH_EVENTS_TOPIC)", () => {
+  const API = "https://api.example.test", URL_ = "wss://api.example.test/v2/cloud/account-stream";
+  type Handler = Parameters<NonNullable<ConstructorParameters<typeof WorkOSDesktopSecurityMonitor>[0]["securityTopic"]>>[0];
+  async function fixture() {
+    const snapshot = { account: { id: "account", status: "active", revision: 1 }, session: { id: "session", status: "active" },
+      organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4, accountStreamUrl: URL_, accountStreamFeatures: ["topics-v1"] };
+    const emit = vi.fn(), clearSession = vi.fn(() => true), accountStream = vi.fn(), routes: number[] = [], handlers: Handler[] = [], closes: number[] = [];
+    let snapshots = 0, snapshotStatus = 200;
+    const monitor = new WorkOSDesktopSecurityMonitor({
+      baseUrl: API, emit, clearSession, accountStream, logger: { warn: vi.fn(), error: vi.fn(), log: vi.fn() },
+      getSession: async () => ({ provider: "workos", accountId: "account", sessionId: "session", accessToken: "access" }),
+      securityTopic: handler => { const index = handlers.push(handler) - 1; return { close: () => { closes.push(index); } }; },
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/snapshot")) {
+          snapshots++;
+          return snapshotStatus === 200 ? Response.json(snapshot) : Response.json({ error: { code: "session_revoked" } }, { status: snapshotStatus });
+        }
+        routes.push(Number(new URL(String(url)).searchParams.get("after")));
+        return new Response(new ReadableStream({ start(controller) {
+          init?.signal?.addEventListener("abort", () => controller.error(new Error("aborted")), { once: true });
+        } }), { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+    const event = (kind: string, sequence: number) => ({ sequence, kind, accountRevision: null, dataRevision: null, authorizationRevision: null,
+      organizationId: "org", createdAt: "2026-01-01", payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } });
+    expect(await monitor.revalidate("launch", true)).toBe("active");
+    return { monitor, emit, clearSession, accountStream, routes, handlers, closes, event, snapshots: () => snapshots,
+      refuseSnapshot: (status: number) => { snapshotStatus = status; } };
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+  afterEach(() => vi.useRealTimers());
+
+  it("carries the stream on the topic from the consumed cursor, and opens the route there only after a fallback", async () => {
+    const f = await fixture();
+    try {
+      expect([f.handlers.length, f.routes]).toEqual([1, []]);
+      const topic = f.handlers[0]!;
+      expect(topic.request()).toEqual({ topic: "security", afterOffset: 4 });
+      topic.subscribed({ cursor: 4, features: ["catalog-events-v1", "account-stream-v1"], accountStreamUrl: URL_ });
+      expect(f.accountStream).toHaveBeenLastCalledWith(URL_);
+      topic.message("organization.data_changed", f.event("organization.data_changed", 5), 5);
+      expect(f.emit).toHaveBeenCalledWith("cloud-catalog-changed", expect.objectContaining({ workspaceId: "ws" }));
+      // A resubscribe (after an interruption) asks for what follows the last event delivered.
+      topic.interrupted();
+      expect(topic.request()).toEqual({ topic: "security", afterOffset: 5 });
+      topic.fallback("not_served");
+      await settle();
+      expect(f.routes).toEqual([5]);
+      expect(f.snapshots()).toBe(1);
+      // This session's stream stays on the route: a later check does not register the topic again.
+      await f.monitor.revalidate("online", true);
+      expect(f.handlers).toHaveLength(1);
+    } finally { await f.monitor.stop(); }
+  });
+
+  it("signs out on a revocation the topic delivers, and has the snapshot judge a topic that ended revoked", async () => {
+    const f = await fixture();
+    try {
+      f.handlers[0]!.subscribed({ cursor: 4, features: ["catalog-events-v1"] });
+      f.handlers[0]!.message("session.revoked", f.event("session.revoked", 5), 5);
+      expect(f.clearSession).toHaveBeenCalledOnce();
+      expect(f.closes).toEqual([0]);
+    } finally { await f.monitor.stop(); }
+
+    const g = await fixture();
+    try {
+      g.handlers[0]!.subscribed({ cursor: 4, features: ["catalog-events-v1"] });
+      // The unsequenced hint is not itself a sign-out: the snapshot decides.
+      g.handlers[0]!.message("session.revoked", { reason: "authentication_changed" });
+      expect(g.clearSession).not.toHaveBeenCalled();
+      g.refuseSnapshot(401);
+      g.handlers[0]!.interrupted();
+      g.handlers[0]!.fallback("revoked");
+      await vi.waitFor(() => expect(g.clearSession).toHaveBeenCalledOnce());
+      expect([g.snapshots(), g.routes]).toEqual([2, []]);
+    } finally { await g.monitor.stop(); }
+  });
+
+  it("falls back to the route when the topic goes silent past two heartbeats", async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    try {
+      f.handlers[0]!.subscribed({ cursor: 4, features: ["catalog-events-v1"] });
+      await vi.advanceTimersByTimeAsync(140_000);
+      f.handlers[0]!.message("heartbeat", {});
+      await vi.advanceTimersByTimeAsync(140_000);
+      expect([f.closes, f.routes]).toEqual([[], []]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(f.closes).toEqual([0]);
+      expect(f.routes).toEqual([4]);
+    } finally { await f.monitor.stop(); }
+  });
+
+  it("uses the route when the snapshot offers no topics", async () => {
+    const accountStream = vi.fn(), securityTopic = vi.fn(), routes: string[] = [];
+    const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: API, emit: vi.fn(), clearSession: vi.fn(() => false), accountStream, securityTopic,
+      getSession: async () => ({ provider: "workos", accountId: "account", sessionId: "session", accessToken: "access" }),
+      fetch: async (url: string) => {
+        if (String(url).endsWith("/snapshot")) return Response.json({ account: { id: "account", status: "active", revision: 1 },
+          session: { id: "session", status: "active" }, organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4 });
+        routes.push(String(url));
+        return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+      } } as never);
+    try {
+      expect(await monitor.revalidate("launch", true)).toBe("active");
+      await settle();
+      expect([securityTopic.mock.calls.length, routes.length]).toEqual([0, 1]);
+    } finally { await monitor.stop(); }
+  });
+});

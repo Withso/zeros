@@ -86,6 +86,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "on"]).default("off"),
   ),
+  /** The account stream serves /v1/auth/events as its `security` topic (security-events.ts createSecurityEventTopic).
+   * Served only with AUTH_EVENTS_PUSH and CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED also on. Default off. */
+  AUTH_EVENTS_TOPIC: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -267,6 +273,8 @@ export type Config = {
   authEventsCatalogDelivery?: boolean;
   /** AUTH_EVENTS_CATALOG_SCOPE: /v1/auth/events reads catalog hints with catalogScope. */
   authEventsCatalogScope?: boolean;
+  /** AUTH_EVENTS_TOPIC: the account stream's `security` topic, while AUTH_EVENTS_PUSH is also on. */
+  authEventsTopic?: boolean;
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1377,6 +1385,7 @@ export function loadConfig(
     authEventsResume: e.AUTH_EVENTS_RESUME === "on",
     authEventsCatalogDelivery: e.AUTH_EVENTS_CATALOG_DELIVERY === "on",
     authEventsCatalogScope: e.AUTH_EVENTS_CATALOG_SCOPE === "on",
+    authEventsTopic: e.AUTH_EVENTS_TOPIC === "on",
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

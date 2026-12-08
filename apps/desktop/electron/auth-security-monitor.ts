@@ -3,6 +3,7 @@ import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { logSignedOut, type SignedOutReason } from "./auth-signed-out-log";
 import { publishCloudCatalogSignal } from "./cloud-catalog-signals";
 import { mainCloudRequestCensus } from "./cloud-request-census";
+import type { AccountStreamTopicFallback, AccountStreamTopicHandler } from "./cloud-account-stream/topics";
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const SECURITY_SILENCE_MS = 60_000;
 const SSE_WATCHDOG_MS = 150_000; // Two one-minute heartbeats plus scheduling slack.
@@ -110,6 +111,8 @@ export type WorkOSDesktopSecurityMonitorOptions = {
   connectStreams?: boolean;
   /** account-stream-v1: the URL a ready frame offered, or null when the offer ended (signed out, or not offered). */
   accountStream?(url: string | null): void;
+  /** topics-v1: carries this stream as the account stream's `security` topic while the socket serves it. */
+  securityTopic?(handler: AccountStreamTopicHandler): { close(): void };
 };
 
 function timeout(delayMs: number, callback: () => void): NodeJS.Timeout {
@@ -565,6 +568,9 @@ export class WorkOSDesktopSecurityMonitor {
     this.streamGeneration += 1;
     this.streamAbort?.abort();
     this.streamAbort = null;
+    this.topic?.close();
+    this.topic = null;
+    clearTimeout(this.topicWatchdog);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
   }
@@ -722,7 +728,7 @@ export class WorkOSDesktopSecurityMonitor {
       // topics-v1: open the socket now; this stream's own ready still confirms or withdraws the offer.
       const offered = snapshotOffersAccountStream(body, this.baseUrl);
       if (offered) this.options.accountStream?.(offered);
-      if (this.connectStreams) this.connectStream(session, binding, this.cursor);
+      if (this.connectStreams && !(offered && this.connectTopic(binding))) this.connectStream(session, binding, this.cursor);
       return "active";
     } catch {
       return "transient";
@@ -850,54 +856,117 @@ export class WorkOSDesktopSecurityMonitor {
         return;
       }
       armWatchdog();
-      if (frame.event === "ready" || frame.event === "heartbeat") {
-        this.lastContactAt = this.now();
-        this.reconnectAttempt = 0;
-        const delivery = frameCatalogDelivery(frame.data);
-        if (frame.event === "heartbeat") {
-          this.catalogDelivery = delivery;
-          this.catalogContactAt = this.lastContactAt;
-          this.publishCatalogStream(true);
-        }
-        if (frame.event === "ready") {
-          if (this.renewalTimer && (securityFrameData(frame.data)?.cursor !== after || this.now() >= this.renewalDeadline))
-            this.catalogDisconnected();
-          this.endRenewal();
-          this.resumeOffered = readyOffersResume(frame.data);
-          this.catalogEpoch++;
-          this.catalogDelivery = delivery;
-          this.catalogContactAt = this.lastContactAt;
-          this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
-          this.publishCatalogStream(false);
-          // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
-          // token rollover); only a ready frame without the offer, or the end of the session, stops it.
-          this.options.accountStream?.(readyOffersAccountStream(frame.data, this.baseUrl));
-        }
-        return;
-      }
-      const event = parseSecurityEvent(frame.data);
-      // The unsequenced session.revoked (authority lost) is only a hint; the stream then ends and its reconnect must
-      // judge the session through the snapshot, never a resume.
-      if (!event || event.kind !== frame.event) { if (frame.event === "session.revoked") this.resumeOffered = false; return; }
+      this.securityFrame(frame, binding, after);
+    });
+  }
+
+  /** One frame of this account's security stream, from the route's SSE or the account stream's topic. */
+  private securityFrame(frame: DesktopSecurityFrame, binding: { accountId: string; sessionId: string }, after: number): void {
+    if (frame.event === "ready" || frame.event === "heartbeat") {
       this.lastContactAt = this.now();
       this.reconnectAttempt = 0;
-      this.cursor = Math.max(this.cursor, event.sequence);
-      // A cloud workspace change on a catalog-events-v1 stream refreshes that organization's catalog, not /v1/me.
-      const catalog = this.catalogEvents ? cloudCatalogChange(event) : null;
-      if (catalog) {
-        this.options.emit("cloud-catalog-changed", catalog);
-        // Archive and sync followers read the document, which an upstream-only move leaves unchanged.
-        if (catalog.detail !== false) publishCloudCatalogSignal({ kind: "hint", workspaceId: catalog.workspaceId });
-        return;
+      const delivery = frameCatalogDelivery(frame.data);
+      if (frame.event === "heartbeat") {
+        this.catalogDelivery = delivery;
+        this.catalogContactAt = this.lastContactAt;
+        this.publishCatalogStream(true);
       }
-      const action = desktopSecurityEventAction(event.kind);
-      if (action === "sign_out") {
-        this.terminate(binding, event.kind);
-        return;
+      if (frame.event === "ready") {
+        if (this.renewalTimer && (securityFrameData(frame.data)?.cursor !== after || this.now() >= this.renewalDeadline))
+          this.catalogDisconnected();
+        this.endRenewal();
+        this.resumeOffered = readyOffersResume(frame.data);
+        this.catalogEpoch++;
+        this.catalogDelivery = delivery;
+        this.catalogContactAt = this.lastContactAt;
+        this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
+        this.publishCatalogStream(false);
+        // Each ready frame restates the offer. The account socket outlives this stream's own reconnects (every
+        // token rollover); only a ready frame without the offer, or the end of the session, stops it.
+        this.options.accountStream?.(readyOffersAccountStream(frame.data, this.baseUrl));
       }
-      if (action === "refresh") {
-        this.options.emit("auth-security-event", event);
-      }
+      return;
+    }
+    const event = parseSecurityEvent(frame.data);
+    // The unsequenced session.revoked (authority lost) is only a hint; the stream then ends and its reconnect must
+    // judge the session through the snapshot, never a resume.
+    if (!event || event.kind !== frame.event) { if (frame.event === "session.revoked") this.resumeOffered = false; return; }
+    this.lastContactAt = this.now();
+    this.reconnectAttempt = 0;
+    this.cursor = Math.max(this.cursor, event.sequence);
+    // A cloud workspace change on a catalog-events-v1 stream refreshes that organization's catalog, not /v1/me.
+    const catalog = this.catalogEvents ? cloudCatalogChange(event) : null;
+    if (catalog) {
+      this.options.emit("cloud-catalog-changed", catalog);
+      // Archive and sync followers read the document, which an upstream-only move leaves unchanged.
+      if (catalog.detail !== false) publishCloudCatalogSignal({ kind: "hint", workspaceId: catalog.workspaceId });
+      return;
+    }
+    const action = desktopSecurityEventAction(event.kind);
+    if (action === "sign_out") {
+      this.terminate(binding, event.kind);
+      return;
+    }
+    if (action === "refresh") {
+      this.options.emit("auth-security-event", event);
+    }
+  }
+
+  /** topics-v1: the open `security` topic registration, and a session whose registration fell back: until the next
+   * sign-in (or app start) its stream uses the route. */
+  private topic: { close(): void } | null = null;
+  private topicWatchdog: NodeJS.Timeout | undefined;
+  private topicFellBack: string | null = null;
+
+  /**
+   * AUTH_EVENTS_TOPIC: while the snapshot offers topics-v1, this account's security events arrive on the account
+   * stream's `security` topic instead of the route's own stream, resuming from the consumed cursor on every subscribe.
+   * The socket renews its own token, so the topic has no lifetime. The route opens only after the topic falls back.
+   */
+  private connectTopic(binding: { accountId: string; sessionId: string }): boolean {
+    if (!this.options.securityTopic || this.topicFellBack === binding.sessionId) return false;
+    this.disconnectStream();
+    if (this.stopped) return true;
+    const generation = this.streamGeneration;
+    const live = () => !this.stopped && generation === this.streamGeneration;
+    // As the route's watchdog: a topic that stops speaking (it heartbeats each minute) is not trusted to carry revocations.
+    const armWatchdog = () => {
+      clearTimeout(this.topicWatchdog);
+      this.topicWatchdog = timeout(SSE_WATCHDOG_MS, () => { if (live()) this.topicFallback(binding, "silent"); });
+    };
+    const frame = (event: string, data: unknown, offset?: number) => {
+      const text = JSON.stringify(data);
+      if (text === undefined || Buffer.byteLength(text, "utf8") > MAX_SSE_EVENT_BYTES) return;
+      this.securityFrame({ event, id: offset === undefined ? null : String(offset), data: text }, binding, this.cursor);
+    };
+    this.topic = this.options.securityTopic({
+      request: () => ({ topic: "security", afterOffset: this.cursor }),
+      subscribed: ready => { if (!live()) return; armWatchdog(); frame("ready", ready); },
+      message: (event, data, offset) => { if (!live()) return; armWatchdog(); frame(event, data, offset); },
+      interrupted: () => {
+        if (!live()) return;
+        clearTimeout(this.topicWatchdog);
+        this.catalogDisconnected();
+      },
+      fallback: reason => { if (live()) this.topicFallback(binding, reason); },
+    });
+    return true;
+  }
+
+  /** The topic stopped carrying this stream: the route resumes from the consumed cursor with the session's current token.
+   * A revocation, or another session by now, is judged by the snapshot first. */
+  private topicFallback(binding: { accountId: string; sessionId: string }, reason: AccountStreamTopicFallback | "silent"): void {
+    this.topicFellBack = binding.sessionId;
+    this.disconnectStream();
+    this.catalogDisconnected();
+    this.logger.log?.(`[auth-security] security topic fell back: ${reason}`);
+    const next = this.streamGeneration;
+    if (reason === "revoked") { void this.revalidate("topic_revoked", true); return; }
+    void this.options.getSession().catch(() => null).then(session => {
+      if (this.stopped || next !== this.streamGeneration) return;
+      if (session?.provider === "workos" && session.accountId === binding.accountId && session.sessionId === binding.sessionId) {
+        if (this.connectStreams) this.connectStream(session, binding, this.cursor);
+      } else void this.revalidate("topic_fallback", true);
     });
   }
 

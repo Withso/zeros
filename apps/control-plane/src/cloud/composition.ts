@@ -19,7 +19,7 @@ import type pg from "pg";
 import { workerSourceConfiguration } from "./worker-source.js";
 import { withSystemTx, type Tx } from "../db.js";
 import type { WorkerWakes } from "../worker-scheduler.js";
-import type { PostgresSecurityEventBroker } from "../security-events.js";
+import { createSecurityEventTopic, type PostgresSecurityEventBroker } from "../security-events.js";
 import { startSignInVerdicts } from "../sign-in-verdicts.js";
 import { startSessionVerdicts } from "../session-verdicts.js";
 import type { Config } from "../config.js";
@@ -62,6 +62,7 @@ import { appAccessReader, startAppAccessCache } from "./app-access-cache.js";
 import { CloudV2Relay } from "./relay.js";
 import { accountStreamSubscription } from "./account-stream.js";
 import { createAccountStream } from "./account-stream-runtime.js";
+import { ACCOUNT_STREAM_PATH } from "./account-stream-contract.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
 import { CloudRecoveryStore, RECOVERY_CHANNEL } from "./recovery-store.js";
@@ -708,7 +709,12 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
       renew: v2.accountStreamRenew === true, reauth: v2.accountStreamReauth === true, topics: v2.accountStreamTopics === true,
-      wakes: v2.accountStreamWakes ?? "off" },
+      wakes: v2.accountStreamWakes ?? "off",
+      // The topic's ready restates what /v1/auth/events offers (app.ts), so a desktop on the topic keeps the same offers.
+      ...(v2.accountStreamTopics && config.authEventsTopic && config.authEventsPush && securityEvents ? { security: createSecurityEventTopic(pool, securityEvents, {
+        accountStreamUrl: `${v2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}`,
+        ...(config.authEventsResume ? { resume: true } : {}), ...(config.authEventsCatalogDelivery ? { delivery: true } : {}),
+        ...(config.authEventsCatalogScope ? { catalogScope: true } : {}) }) } : {}) },
     startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
     // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
     v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined) : null;
