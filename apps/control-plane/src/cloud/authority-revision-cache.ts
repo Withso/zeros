@@ -15,7 +15,7 @@ import { sql } from "../sql-fragment.js";
 // entry is one successful read (token, workspace, the creator's live access) and its clock bounds from one
 // transaction. While it is fresh both checks are answered from memory, so a request costs its login read alone. The
 // entry is keyed by the token's hash and depends on the workspace, its organization, and its creator and owner: the
-// 0300 triggers, and 0302's on cloud_v2_tokens, notify zeros_cloud_v2_worker_session in every writing transaction,
+// 0300 triggers, and 0305's on cloud_v2_tokens, notify zeros_cloud_v2_worker_session in every writing transaction,
 // which drops it. It is served only while this process's subscription has delivery proof and its trigger check
 // finds every one of those triggers, as worker-session-cache.ts; a load that overlapped an invalidation of its scopes
 // is not kept. A clock-driven change (a Hold window, an entitlement's validity, the token's own expiry) ends it at its
@@ -41,9 +41,9 @@ export const AUTHORITY_REVISION_CACHE_INPUTS = {
   account_entitlements: WORKER_SESSION_CACHE_INPUTS.account_entitlements,
   staff_pro_benefits: WORKER_SESSION_CACHE_INPUTS.staff_pro_benefits,
 } as const satisfies Record<string, { columns: readonly string[] | "all"; insert: boolean }>;
-/** The tables whose 0300 trigger the run-time check counts; cloud_v2_tokens carries its own (0302). */
+/** The tables whose 0300 trigger the run-time check counts; cloud_v2_tokens carries its own (0305). */
 export const AUTHORITY_REVISION_TRIGGER_TABLES: readonly string[] = Object.keys(AUTHORITY_REVISION_CACHE_INPUTS).filter(table => table !== "cloud_v2_tokens");
-/** The 0300 triggers on AUTHORITY_REVISION_TRIGGER_TABLES plus cloud_v2_tokens' 0302 trigger: present, enabled,
+/** The 0300 triggers on AUTHORITY_REVISION_TRIGGER_TABLES plus cloud_v2_tokens' 0305 trigger: present, enabled,
  * row-level, AFTER UPDATE and DELETE, unconditional and without a column list. */
 const AUTHORITY_REVISION_TRIGGER_CHECK = sql`SELECT (${workerSessionTriggerCheck(AUTHORITY_REVISION_TRIGGER_TABLES)}) + (SELECT count(*)::int
   FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid

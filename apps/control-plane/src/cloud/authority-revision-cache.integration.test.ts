@@ -279,7 +279,7 @@ suite("proxy token verdicts for the creator's model proxy", () => {
     }
 
     // The other tables' triggers are the 0300 ones, pinned by worker-session-cache.integration.test.ts against the
-    // same declarations; the token table's own (0302) is pinned here, and its columns by the notice test below.
+    // same declarations; the token table's own (0305) is pinned here, and its columns by the notice test below.
     const triggers = (await pool.query<{ relname: string; tgname: string; tgtype: number; tgenabled: string; attributes: number; qualified: boolean }>(
       `SELECT c.relname, t.tgname, t.tgtype, t.tgenabled::text AS tgenabled, coalesce(array_length(t.tgattr::int2[], 1), 0) AS attributes, t.tgqual IS NOT NULL AS qualified
        FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid
