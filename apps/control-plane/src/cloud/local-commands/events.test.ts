@@ -16,7 +16,8 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks();
 });
 
-async function open(options: { push?: boolean; renew?: boolean; lease?: boolean; leased?: boolean; leaseDown?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean } = {}) {
+async function open(options: { push?: boolean; renew?: boolean; lease?: boolean; leased?: boolean; leaseDown?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean;
+  syncHints?: boolean; headers?: Record<string, string> } = {}) {
   const identity = { deviceId: "11111111-1111-4111-8111-111111111111", registrationId: "22222222-2222-4222-8222-222222222222",
     instanceId: "33333333-3333-4333-8333-333333333333" };
   const user = { id: "44444444-4444-4444-8444-444444444444", authentication: { sessionId: "session", tokenExpiresAt: Date.now()/1000+(options.tokenSeconds ?? 3600) } } as AuthedUser;
@@ -32,14 +33,18 @@ async function open(options: { push?: boolean; renew?: boolean; lease?: boolean;
   const snapshot = vi.spyOn(devices, "snapshot").mockResolvedValue(value);
   let lease = Date.now() + 65_000;
   const renewPresence = vi.spyOn(devices, "renewPresence").mockImplementation(async () => { lease = Date.now() + 65_000; return new Date(lease).toISOString(); });
-  const signals = { start: async () => {}, healthy: () => true, delivering: options.delivering ?? (() => true), wait: waits.wait.bind(waits) };
+  const deviceListeners = new Set<() => void>(), sessionListeners = new Set<() => void>();
+  const signals = { start: async () => {}, healthy: () => true, delivering: options.delivering ?? (() => true), wait: waits.wait.bind(waits),
+    deviceChanges: (_user: string, _device: string, notify: () => void) => { deviceListeners.add(notify); return () => { deviceListeners.delete(notify); }; },
+    sessionChanged: (changed: () => void) => { sessionListeners.add(changed); return () => { sessionListeners.delete(changed); }; } };
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", user); await next(); });
   app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}),
-    ...(options.renew ? { renewPresence: true } : {}), ...(options.lease ? { presenceLease: presenceLease as unknown as ProcessLease } : {}) }));
+    ...(options.renew ? { renewPresence: true } : {}), ...(options.lease ? { presenceLease: presenceLease as unknown as ProcessLease } : {}),
+    ...(options.syncHints ? { syncHints: true } : {}) }));
   const controller = new AbortController();
   const response = await app.request(`/v1/cloud-v2/devices/${identity.deviceId}/events`, { signal: controller.signal,
-    headers: { "x-zeros-device-id": identity.deviceId, "x-zeros-device-registration": identity.registrationId, "x-zeros-device-instance": identity.instanceId } });
+    headers: { "x-zeros-device-id": identity.deviceId, "x-zeros-device-registration": identity.registrationId, "x-zeros-device-instance": identity.instanceId, ...options.headers } });
   expect(response.status).toBe(200);
   const reader = response.body!.getReader(), decoder = new TextDecoder();
   let output = "";
@@ -49,7 +54,10 @@ async function open(options: { push?: boolean; renew?: boolean; lease?: boolean;
   await vi.advanceTimersByTimeAsync(0);
   expect(output).toContain("event: ready");
   return { snapshot, value, renewPresence, openStream, closeStream, presenceLease, release, confirm, lease: () => lease, wake: () => waits.wakeAll(), output: () => output,
-    heartbeats: () => output.split("event: heartbeat").length - 1, closed: () => closed };
+    heartbeats: () => output.split("event: heartbeat").length - 1, closed: () => closed,
+    syncs: () => output.split("event: sync\n").length - 1, ready: () => JSON.parse(/event: ready\ndata: (.*)\n/.exec(output)![1]!),
+    deviceChange: () => { for (const notify of deviceListeners) notify(); waits.wakeAll(); },
+    sessionChange: () => { for (const changed of sessionListeners) changed(); waits.wakeAll(); }, listeners: () => sessionListeners.size + deviceListeners.size };
 }
 
 it("keeps device snapshot and reachability SQL idle until the sixty-second fallback", async () => {
@@ -222,5 +230,39 @@ describe("with a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)", () => {
     expect(f.closed()).toBe(true);
     expect(f.release.mock.invocationCallOrder[0]).toBeLessThan(f.closeStream.mock.invocationCallOrder[0]!);
     expect(f.presenceLease.orphan).toHaveBeenCalledOnce();
+  });
+});
+
+describe("device-sync-hints-v1 (CLOUD_V2_DEVICE_SYNC_HINTS)", () => {
+  const OPT_IN = { "x-zeros-sync-wanted": "1", "x-zeros-device-sync-hints": "1" };
+  it("announces the feature to an opted-in stream and sends sync for each forwarded change", async () => {
+    const f = await open({ push: true, syncHints: true, headers: OPT_IN });
+    expect(f.ready().features).toEqual(["device-liveness-v1", "device-sync-hints-v1"]);
+    expect(f.syncs()).toBe(0);
+    f.deviceChange(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.syncs()).toBe(1);
+    // A wake that is not a forwarded change (a request, a notification) sends no sync.
+    f.wake(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.syncs()).toBe(1);
+  });
+  it("sends sync when its LISTEN session changes, since a change may have been missed", async () => {
+    const f = await open({ push: true, syncHints: true, headers: OPT_IN });
+    f.sessionChange(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.syncs()).toBe(1);
+  });
+  it.each([["the flag", { headers: OPT_IN }], ["the opt-in header", { syncHints: true, headers: { "x-zeros-sync-wanted": "1" } }]] as const)(
+    "without %s announces nothing new and sends no sync", async (_missing, options) => {
+      const f = await open({ push: true, ...options });
+      expect(f.ready().features).toEqual(["device-liveness-v1"]);
+      f.deviceChange(); f.sessionChange(); await vi.advanceTimersByTimeAsync(0);
+      expect(f.syncs()).toBe(0);
+      expect(f.output()).toContain("event: presence");
+    });
+  it("stops listening when the stream closes", async () => {
+    const f = await open({ push: true, syncHints: true, headers: OPT_IN, tokenSeconds: 40 });
+    expect(f.listeners()).toBe(2);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(f.closed()).toBe(true);
+    expect(f.listeners()).toBe(0);
   });
 });

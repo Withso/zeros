@@ -102,6 +102,13 @@ it("keeps the device token-end handoff off until a deployment enables it, and re
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "off" }).cloudV2?.deviceTokenHandoff).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_TOKEN_HANDOFF: "1" })).toThrow("CLOUD_V2_DEVICE_TOKEN_HANDOFF");
 });
+it("keeps device sync hints off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.deviceSyncHints).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_SYNC_HINTS: " On " }).cloudV2?.deviceSyncHints).toBe(true);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_SYNC_HINTS: "yes" })).toThrow("CLOUD_V2_DEVICE_SYNC_HINTS must be off or on");
+});
 it("keeps relay client leases off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

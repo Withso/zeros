@@ -25,6 +25,8 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   dispose(): Promise<void>; enabled: boolean; control: DeviceControl; device(): LocalCommandDevice | undefined;
   /** 12.z: the device channel's hints for workspace sync. */
   onSyncHint(listener: () => void): () => void;
+  /** device-sync-hints-v1 is live on the device channel. */
+  syncPushed(): boolean;
 } {
   const syncHints = new Set<() => void>();
   const enabled = !IS_LOCAL_DEVELOPMENT && cloudWorkspaceDesktopCapabilityEnabled();
@@ -135,5 +137,6 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   });
   return { enabled, control, device: () => service.currentDevice(),
     onSyncHint: listener => { syncHints.add(listener); return () => { syncHints.delete(listener); }; },
+    syncPushed: () => service.syncPushed(),
     dispose: async () => { stopSessionWatch(); stopSignOut(); stopNotificationWatch(); closeNotifications(); await service.stop(); } };
 }

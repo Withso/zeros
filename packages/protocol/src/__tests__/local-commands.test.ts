@@ -104,7 +104,7 @@ describe("order 2 wire v1.1 shapes", () => {
   });
 
   it("names the SSE events exactly and bounds worker, claim and setting bodies", () => {
-    expect(Object.keys(LocalCommandEventSchemas).sort()).toEqual(["heartbeat", "notify", "presence", "ready", "request", "revoked"]);
+    expect(Object.keys(LocalCommandEventSchemas).sort()).toEqual(["heartbeat", "notify", "presence", "ready", "request", "revoked", "sync"]);
     expect(LocalCommandEventSchemas.ready.safeParse({ deviceId: uuid, registrationId: other, instanceId: uuid, presence, heartbeatIntervalMs: 25000 }).success).toBe(true);
     expect(LocalCommandEventSchemas.revoked.safeParse({ code: "session_revoked" }).success).toBe(true);
     expect(LocalCommandEventSchemas.revoked.safeParse({ code: "other" }).success).toBe(false);
@@ -114,6 +114,21 @@ describe("order 2 wire v1.1 shapes", () => {
     expect(LocalCommandClaimSchema.safeParse({ decision: "approve" }).success).toBe(true);
     expect(LocalCommandClaimSchema.safeParse({ decision: "always" }).success).toBe(false);
     expect(LocalCommandOrganizationSettingSchema.parse({ localCommandsEnabled: false })).toEqual({ localCommandsEnabled: false });
+  });
+});
+
+describe("device-sync-hints-v1", () => {
+  it("lets ready name it beside liveness, and gives sync an empty strict body", async () => {
+    const { DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, LOCAL_COMMAND_SYNC_HINTS_HEADER, LocalCommandEventSchemas } = await import("../local-commands");
+    const ready = { deviceId: uuid, registrationId: other, instanceId: uuid, presence, heartbeatIntervalMs: 300000 };
+    expect(DEVICE_SYNC_HINTS_FEATURE).toBe("device-sync-hints-v1");
+    expect(LOCAL_COMMAND_SYNC_HINTS_HEADER).toBe("X-Zeros-Device-Sync-Hints");
+    for (const features of [[DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE], [DEVICE_SYNC_HINTS_FEATURE], [DEVICE_LIVENESS_FEATURE]])
+      expect(LocalCommandEventSchemas.ready.safeParse({ ...ready, features }).success).toBe(true);
+    for (const features of [["other"], [DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_LIVENESS_FEATURE]])
+      expect(LocalCommandEventSchemas.ready.safeParse({ ...ready, features }).success).toBe(false);
+    expect(LocalCommandEventSchemas.sync.safeParse({}).success).toBe(true);
+    expect(LocalCommandEventSchemas.sync.safeParse({ workspaceId: uuid }).success).toBe(false);
   });
 });
 

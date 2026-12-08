@@ -6,7 +6,7 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DEVICE_LIVENESS_FEATURE, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
+import { DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
 import { CloudLocalDevices, DEVICE_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS } from "./devices.js";
@@ -24,7 +24,9 @@ import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema }
 export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands;
   notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean; presenceLease?: ProcessLease;
   /** CLOUD_V2_DEVICE_TOKEN_HANDOFF: a lease-held stream that ends at its token's end leaves its row to the Mac's reopen. */
-  tokenHandoff?: boolean };
+  tokenHandoff?: boolean;
+  /** CLOUD_V2_DEVICE_SYNC_HINTS: offer device-sync-hints-v1 to streams that opt in. */
+  syncHints?: boolean };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
 export function localRouteError(error: Error, c: Context): Response {
   // PostgreSQL errors may include a failing row, including encrypted material
@@ -182,6 +184,10 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       let snapshot: Awaited<ReturnType<CloudLocalDevices["snapshot"]>> | undefined;
       const unsubscribeDevice = c.req.header(SYNC_WANTED_HEADER) === "1"
         ? deps.signals.deviceChanges(user.id, identity.deviceId, () => { deviceChanged = true; }) : undefined;
+      // device-sync-hints-v1: each forwarded change is also a `sync` event, so the Mac reads its connections only then.
+      // A NOTIFY can be lost while LISTEN reconnects, so a LISTEN session change counts as one.
+      const syncHints = !!unsubscribeDevice && deps.syncHints === true && c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1";
+      const unsubscribeSession = syncHints ? deps.signals.sessionChanged(() => { deviceChanged = true; }) : undefined;
       // An access token lives minutes and the session outlives it. The channel
       // ends cleanly just before its token does, so the Mac reconnects with a
       // fresh one; "revoked" is kept for a session that is really gone.
@@ -223,9 +229,11 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             if (first) {
               await stream.writeSSE({ event: "ready", data: JSON.stringify({ ...identity, presence: snapshot.presence,
                 heartbeatIntervalMs: initial.streamId ? DEVICE_LIVENESS_HEARTBEAT_MS : DEVICE_HEARTBEAT_MS,
-                ...(initial.streamId ? { features: [DEVICE_LIVENESS_FEATURE] } : {}) }) });
+                ...(initial.streamId || syncHints ? { features: [...(initial.streamId ? [DEVICE_LIVENESS_FEATURE] : []),
+                  ...(syncHints ? [DEVICE_SYNC_HINTS_FEATURE] : [])] } : {}) }) });
               first = false;
             } else if (observedChange || encodedPresence !== previousPresence) await stream.writeSSE({ event: "presence", data: encodedPresence });
+            if (syncHints && observedChange) await stream.writeSSE({ event: "sync", data: "{}" });
             previousPresence = encodedPresence;
             if (deps.requests && read) {
               const notices = snapshot.hasRequests ? await deps.requests.notices(user,identity) : [], retained = new Set(notices.map(value => value.requestId));
@@ -273,7 +281,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
           catch { closeReason = stream.aborted || signal.aborted ? "client_closed" : "error"; }
         }
       } finally {
-        unsubscribe?.(); unsubscribeDevice?.(); controller.abort();
+        unsubscribe?.(); unsubscribeDevice?.(); unsubscribeSession?.(); controller.abort();
         // The Mac reopens a token_end stream at once, and its open rewrites the row, so a held stream only drops its hold
         // here. If the Mac never returns, the lease's next reconciliation clears the row it no longer holds.
         if (initial.streamId && held && deps.tokenHandoff && closeReason === "token_end") hold!.release();

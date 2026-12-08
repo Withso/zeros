@@ -8,6 +8,10 @@ export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
 /** A capable registration uses stream liveness with the fallback interval named by ready. */
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
+/** A stream opened with LOCAL_COMMAND_SYNC_HINTS_HEADER may name this in ready: each forwarded change of this Mac's
+ * connections then arrives as a `sync` event, so a quiet reopen needs no connections read. */
+export const DEVICE_SYNC_HINTS_FEATURE = "device-sync-hints-v1";
+export const LOCAL_COMMAND_SYNC_HINTS_HEADER = "X-Zeros-Device-Sync-Hints";
 /** X-Zeros-Client-Features opt-in: Macs rows carry machineId and online. */
 export const MAC_MACHINES_FEATURE = "mac-machines-v1";
 /** Registration header (ignored by older control planes): this Mac's per-account machine hash. */
@@ -137,8 +141,9 @@ export const LocalCommandResultReplySchema = z.object({ outcome: z.enum(LOCAL_CO
 /** Account-level device channel events, by exact SSE event name. */
 export const LocalCommandEventSchemas = {
   ready: z.object({ deviceId: uuid, registrationId: uuid, instanceId: uuid, presence: LocalCommandPresenceSchema, heartbeatIntervalMs,
-    features: z.array(z.literal(DEVICE_LIVENESS_FEATURE)).max(1).optional() }).strict(),
+    features: z.array(z.enum([DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE])).max(2).optional() }).strict(),
   presence: LocalCommandPresenceSchema,
+  sync: z.object({}).strict(),
   request: LocalCommandNoticeSchema,
   heartbeat: z.object({ at: iso, presence: LocalCommandPresenceSchema }).strict(),
   revoked: z.object({ code: z.enum(["session_revoked", "device_registration_changed"]) }).strict(),

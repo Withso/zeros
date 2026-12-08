@@ -5,7 +5,7 @@ const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-2
 const row = (workspaceId: string, syncWanted: boolean, extra: Record<string, unknown> = {}) =>
   ({ workspaceId, repository: "Withso/zeros", number: 19, name: "Fix login", syncWanted, ...extra });
 
-function fixture(pages: Array<{ connections: ReturnType<typeof row>[]; nextCursor: string | null } | Error>, running: string[] = []) {
+function fixture(pages: Array<{ connections: ReturnType<typeof row>[]; nextCursor: string | null } | Error>, running: string[] = [], pushed?: () => boolean) {
   let now = 1_000_000;
   const runs = new Set(running), calls: string[] = [], cursors: Array<string | undefined> = [];
   const deps: SyncWantedDeps = {
@@ -14,7 +14,7 @@ function fixture(pages: Array<{ connections: ReturnType<typeof row>[]; nextCurso
     folderFor: () => undefined,
     enable: vi.fn(async (workspaceId: string, folder: string) => { calls.push(`enable ${workspaceId.slice(0, 1)} ${folder}`); runs.add(workspaceId); }),
     disable: vi.fn(async (workspaceId: string) => { calls.push(`disable ${workspaceId.slice(0, 1)}`); runs.delete(workspaceId); }),
-    channel: "/Users/alex/zeros-alpha", now: () => now, log: () => {},
+    channel: "/Users/alex/zeros-alpha", now: () => now, log: () => {}, ...(pushed ? { pushed } : {}),
   };
   return { follower: new SyncWantedFollower(deps), calls, cursors, runs, advance: (ms: number) => { now += ms; } };
 }
@@ -127,5 +127,25 @@ describe("the periodic read is only a staleness bound", () => {
     f.follower.stop();
     await step(10 * 60_000);
     expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("waits 30 minutes between timer reads while the device stream pushes each change (device-sync-hints-v1)", async () => {
+    vi.useFakeTimers();
+    let pushed = true;
+    const f = fixture(Array.from({ length: 10 }, () => ({ connections: [], nextCursor: null })), [], () => pushed);
+    const list = (f.follower as unknown as { deps: SyncWantedDeps }).deps.list as ReturnType<typeof vi.fn>;
+    const step = async (ms: number) => { f.advance(ms); await vi.advanceTimersByTimeAsync(ms); };
+    f.follower.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    await step(30 * 60_000 - 60_000);
+    expect(list).toHaveBeenCalledTimes(1);
+    await step(60_000);
+    expect(list).toHaveBeenCalledTimes(2);
+    // Pushes lost: the five-minute bound applies again at the next check.
+    pushed = false;
+    await step(5 * 60_000);
+    expect(list).toHaveBeenCalledTimes(3);
+    f.follower.stop();
   });
 });

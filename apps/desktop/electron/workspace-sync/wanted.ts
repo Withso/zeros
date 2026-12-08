@@ -24,8 +24,12 @@ export interface SyncWantedDeps {
   now(): number;
   log(line: string): void;
   mkdir?(folder: string): Promise<void>;
+  /** device-sync-hints-v1: the device stream hints every change of this Mac's connections. */
+  pushed?(): boolean;
 }
 
+/** With pushes, the timer only bounds a change committed in a token-rollover reopen's ~1 s gap. */
+const PUSHED_PERIOD_MS = 30 * 60_000;
 const MIN_INTERVAL_MS = 10_000, PERIOD_MS = 5 * 60_000, UNSUPPORTED_MS = 30 * 60_000, MAX_PAGES = 50;
 /** How often the staleness bound is checked; a check that finds a read within PERIOD_MS reads nothing. */
 const CHECK_MS = 60_000;
@@ -51,7 +55,9 @@ export class SyncWantedFollower {
   start(): void {
     void this.refresh();
     if (this.timer) return;
-    this.timer = setInterval(() => { if (this.deps.now() - this.lastAt >= PERIOD_MS) void this.refresh(); }, CHECK_MS);
+    this.timer = setInterval(() => {
+      if (this.deps.now() - this.lastAt >= (this.deps.pushed?.() ? PUSHED_PERIOD_MS : PERIOD_MS)) void this.refresh();
+    }, CHECK_MS);
     this.timer.unref?.();
   }
   stop(): void { clearInterval(this.timer); this.timer = undefined; this.generation++; this.flight = undefined; }

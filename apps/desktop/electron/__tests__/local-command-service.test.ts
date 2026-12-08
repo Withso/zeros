@@ -353,6 +353,80 @@ describe("idle is quiet: the device stream hints sync only when something it rea
   });
 });
 
+describe("device-sync-hints-v1: the stream pushes each change, so a quiet reopen reads nothing", () => {
+  const ready = (features?: Array<"device-liveness-v1" | "device-sync-hints-v1">) => ({ event: "ready" as const, data: { deviceId, registrationId: device.registrationId,
+    instanceId: device.instanceId, presence: { presenceRequired: false, reachableUntil: null }, heartbeatIntervalMs: 300_000 as const, ...(features ? { features } : {}) } });
+  const PUSHED = ["device-liveness-v1", "device-sync-hints-v1"] as Array<"device-liveness-v1" | "device-sync-hints-v1">;
+  async function hinted(prepare?: (h: ReturnType<typeof harness>) => void) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const root = await mkdtemp(join(tmpdir(), "local-command-sync-hints-")); directories.push(root);
+    const h = harness({ journalRoot: root });
+    prepare?.(h);
+    let hints = 0;
+    const service = new LocalCommandService({ ...h.deps, syncHint: () => { hints++; } });
+    await service.start();
+    await wait(() => expect(h.calls).toContain("register"));
+    const reopen = async (next: ReturnType<typeof ready>) => { await vi.advanceTimersByTimeAsync(6_000); h.push(null); await vi.advanceTimersByTimeAsync(1); h.push(next); await vi.advanceTimersByTimeAsync(1); };
+    return { ...h, service, hints: () => hints, reopen, settle: () => vi.advanceTimersByTimeAsync(1) };
+  }
+  it("hints on each sync event", async () => {
+    const s = await hinted();
+    s.push(ready(PUSHED)); await s.settle();
+    expect(s.hints()).toBe(1);
+    s.push({ event: "sync", data: {} }); s.push({ event: "sync", data: {} }); await s.settle();
+    expect(s.hints()).toBe(3);
+    await s.service.stop();
+  });
+  it("skips the hint on a clean reopen when both streams pushed, and reports pushes live across it", async () => {
+    const s = await hinted();
+    expect(s.service.syncPushed()).toBe(false);
+    s.push(ready(PUSHED)); await s.settle();
+    expect([s.hints(), s.service.syncPushed()]).toEqual([1, true]);
+    await s.reopen(ready(PUSHED));
+    expect([s.hints(), s.service.syncPushed()]).toEqual([1, true]);
+    await s.service.stop();
+    expect(s.service.syncPushed()).toBe(false);
+  });
+  it.each([["the earlier stream did not push", [undefined, PUSHED]], ["the new stream does not push", [PUSHED, ["device-liveness-v1"]]]] as const)(
+    "still hints on a clean reopen when %s", async (_case, [before, after]) => {
+      const s = await hinted();
+      s.push(ready(before ? [...before] : undefined)); await s.settle();
+      await s.reopen(ready([...after]));
+      expect(s.hints()).toBe(2);
+      expect(s.service.syncPushed()).toBe((after as readonly string[]).includes("device-sync-hints-v1"));
+      await s.service.stop();
+    });
+  it("hints after a clean reopen that registers again (capability renegotiation)", async () => {
+    let refuse = true;
+    const s = await hinted(h => (h.deps.control.register as ReturnType<typeof vi.fn>).mockImplementation(async (_name: unknown, registration: { capabilities: string[] }) => {
+      h.calls.push("register");
+      if (refuse && registration.capabilities.length === 3) { refuse = false; throw new DeviceControlError(400, "invalid_request"); }
+      return { device, presence: { presenceRequired: false, reachableUntil: null }, heartbeatIntervalMs: 25_000 as const };
+    }));
+    await wait(() => expect(s.calls.filter(call => call === "register").length).toBe(2));
+    s.push(ready(PUSHED)); await s.settle();
+    const hints = s.hints(), registers = s.calls.filter(call => call === "register").length;
+    // The pushed stream stays open past the 30-minute mark; its clean end offers the full set again.
+    vi.setSystemTime(Date.now() + 31 * 60_000);
+    s.push(null); await vi.advanceTimersByTimeAsync(1);
+    await wait(() => expect(s.calls.filter(call => call === "register").length).toBe(registers + 1));
+    s.push(ready(PUSHED)); await s.settle();
+    expect(s.hints()).toBe(hints + 1);
+    await s.service.stop();
+  });
+  it("hints after a stream that ended before its ready, and stops reporting pushes in between", async () => {
+    const s = await hinted();
+    s.push(ready(PUSHED)); await s.settle();
+    await vi.advanceTimersByTimeAsync(6_000); s.push(null); await vi.advanceTimersByTimeAsync(1);
+    s.push(null); await vi.advanceTimersByTimeAsync(1);
+    expect(s.service.syncPushed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    s.push(ready(PUSHED)); await s.settle();
+    expect(s.hints()).toBe(2);
+    await s.service.stop();
+  });
+});
+
 describe("device ready diagnostics", () => {
   it("logs the ready's heartbeat interval and features on every channel open, with no ids or tokens", async () => {
     const root = await mkdtemp(join(tmpdir(), "local-command-ready-log-")); directories.push(root);
