@@ -617,11 +617,10 @@ describe("cloud v2 relay", () => {
   });
 
   describe("app access cache (CLOUD_V2_APP_ACCESS_CACHE)", () => {
-    let now: number, proven: boolean, healthy: boolean, cache: WorkerSessionCache;
+    let now: number, healthy: boolean, cache: WorkerSessionCache;
     const setup = (mode: "on" | "shadow") => {
-      now = 1000; proven = true; healthy = true; deps.now = () => now;
+      now = 1000; healthy = true; deps.now = () => now;
       cache = new WorkerSessionCache({ mode, healthy: () => healthy, monotonic: () => now, maxAgeMs: APP_ACCESS_SAFETY_MS });
-      vi.spyOn(broker, "delivering").mockImplementation(() => proven);
       deps.appAccess = { cache, read: vi.fn(async (_id: string, sessions: readonly string[]) => authorized ? {
         snapshot: { accessEpoch, loginRevision, activeSessionIds: sessions.filter(id => !revokedSessions.has(id)) },
         scopes: { workspaceId, organizationId: workspaceId, userIds: [workspaceId] }, remainingMs: null } : null) };
@@ -659,16 +658,14 @@ describe("cloud v2 relay", () => {
       expect(deps.appAccess!.read).toHaveBeenCalledTimes(2);
     });
 
-    it("keeps the legacy window while security events are unproven or the cache is unhealthy", async () => {
+    it("keeps the legacy window while the cache is unhealthy, and keeps entries again once it is proven", async () => {
       setup("on");
       const { send } = await ready();
-      proven = false; now += 5_000; await send("unproven");
-      expect(reads()).toBe(1);
+      healthy = false; now += 5_000; await send("unhealthy");
       expect(deps.store.appAccessSnapshot).toHaveBeenCalledOnce();
-      proven = true; healthy = false; now += 5_000; await send("unhealthy");
+      now += 5_000; await send("still");
       expect(deps.store.appAccessSnapshot).toHaveBeenCalledTimes(2);
       expect(deps.appAccess!.read).not.toHaveBeenCalled();
-      // Proof back: the next window reads through the cache and keeps an entry again.
       healthy = true; now += 5_000; await send("again");
       expect(deps.appAccess!.read).toHaveBeenCalledOnce();
       now += 5_000; await send("held");

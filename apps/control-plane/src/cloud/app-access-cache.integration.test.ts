@@ -29,14 +29,19 @@ suite("app-room authority verdicts for the relay", () => {
     await vi.waitFor(() => expect(runtime!.cache.healthy()).toBe(true), { timeout: 10_000 });
     return { cache: runtime!.cache, reader: appAccessReader(pool, f.cp.store, runtime!.cache) };
   };
-  /** Stores the read the relay would keep, as relay.ts does after an allowed window. */
+  /** Stores the read the relay would keep, as relay.ts does after an allowed window. A notice of an earlier write still
+   * in flight makes the cache refuse the load as overlapped, so this reads again until one is kept. */
   const keep = async (access: Awaited<ReturnType<typeof setup>>) => {
-    const begun = access.cache.begin();
-    const read = (await access.reader.read(f.workspace.id, [LIVE_SESSION]))!;
-    expect(read.snapshot.activeSessionIds).toEqual([LIVE_SESSION]);
-    const entry = access.cache.store(appAccessKey(f.workspace.id), begun, { known: "*", scopes: read.scopes, remainingMs: read.remainingMs,
-      session: { id: f.workspace.id, organizationId: f.workspace.organizationId, creatorUserId: f.creator.id, state: "running", accessEpoch: read.snapshot.accessEpoch } });
-    expect(entry).toBeDefined();
+    let entry: ReturnType<typeof access.cache.store>;
+    await vi.waitFor(async () => {
+      const begun = access.cache.begin();
+      const read = (await access.reader.read(f.workspace.id, [LIVE_SESSION]))!;
+      expect(read.snapshot.activeSessionIds).toEqual([LIVE_SESSION]);
+      entry = access.cache.store(appAccessKey(f.workspace.id), begun, { known: "*", scopes: read.scopes, remainingMs: read.remainingMs,
+        session: { id: f.workspace.id, organizationId: f.workspace.organizationId, creatorUserId: f.creator.id, state: "running",
+          accessEpoch: read.snapshot.accessEpoch, loginRevision: read.snapshot.loginRevision! } });
+      expect(entry).toBeDefined();
+    }, { timeout: 5_000 });
     return entry!;
   };
 
@@ -64,6 +69,53 @@ suite("app-room authority verdicts for the relay", () => {
     entry = await keep(access);
     await pool.query("UPDATE auth_sessions SET provider_session_expires_at=clock_timestamp()+interval '1 minute' WHERE provider_session_id=$1", [LIVE_SESSION]);
     await vi.waitFor(() => expect(access.cache.still(appAccessKey(f.workspace.id), entry)).toBe(false), { timeout: 5_000 });
+  });
+
+  it("drops the creator's entry when a session ends with no security event, an identity is disabled or a session is deleted", async () => {
+    const access = await setup();
+    const key = appAccessKey(f.workspace.id);
+    const invalidate = vi.spyOn(access.cache, "invalidate");
+    const dropped = async (entry: Awaited<ReturnType<typeof keep>>) => {
+      await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ userId: f.creator.id }), { timeout: 5_000 });
+      expect(access.cache.healthy()).toBe(true);
+      expect(access.cache.still(key, entry)).toBe(false);
+    };
+    // Notices arrive in commit order: once this marker is heard, every earlier write's notice has been, so only the
+    // write after keep() can drop its entry.
+    const kept = async () => {
+      const marker = randomUUID();
+      await pool.query("SELECT pg_notify('zeros_cloud_v2_worker_session', $1)", [`w:${marker}`]);
+      await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ workspaceId: marker }), { timeout: 5_000 });
+      const entry = await keep(access); invalidate.mockClear(); return entry;
+    };
+    // As zeros-dev-auth-repository.ts revoke(): status and revoked_at only.
+    let entry = await kept();
+    await pool.query("UPDATE auth_sessions SET status='revoked', revoked_at=clock_timestamp() WHERE provider_session_id=$1", [LIVE_SESSION]);
+    await dropped(entry);
+    await pool.query("UPDATE auth_sessions SET status='active', revoked_at=NULL WHERE provider_session_id=$1", [LIVE_SESSION]);
+    entry = await kept();
+    await pool.query("UPDATE user_identities SET status='revoked', disabled_at=clock_timestamp() WHERE user_id=$1 AND status='active'", [f.creator.id]);
+    await dropped(entry);
+    await pool.query("UPDATE user_identities SET status='active', disabled_at=NULL WHERE user_id=$1 AND status='revoked'", [f.creator.id]);
+    entry = await kept();
+    await pool.query("DELETE FROM auth_sessions WHERE provider_session_id=$1", [LIVE_SESSION]);
+    await dropped(entry);
+  });
+
+  it("sends nothing for a session's bookkeeping writes", async () => {
+    await setup();
+    const observer = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+    await observer.connect();
+    try {
+      const heard: string[] = [];
+      observer.on("notification", notice => { if (notice.payload === f.creator.id) heard.push(notice.channel); });
+      await observer.query("LISTEN zeros_security_stream_scope");
+      await pool.query(`UPDATE auth_sessions SET last_seen_at=clock_timestamp(), last_token_expires_at=clock_timestamp()+interval '5 minutes',
+        provider_session_expires_at=provider_session_expires_at+interval '1 minute' WHERE provider_session_id=$1`, [LIVE_SESSION]);
+      await pool.query("UPDATE user_identities SET last_provider_event_at=clock_timestamp() WHERE user_id=$1", [f.creator.id]);
+      await pool.query("UPDATE auth_sessions SET status='revoked', revoked_at=clock_timestamp() WHERE provider_session_id=$1", [LIVE_SESSION]);
+      await vi.waitFor(() => expect(heard).toEqual(["zeros_security_stream_scope"]), { timeout: 5_000 });
+    } finally { await observer.end(); }
   });
 
   it("drops the entry at a 0300 notice for its workspace", async () => {

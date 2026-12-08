@@ -57,7 +57,7 @@ export type CloudV2RelayDeps = {
   execution?: CloudExecutionContexts;
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
     Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
-  securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe"> & Partial<Pick<PostgresSecurityEventBroker, "delivering">>;
+  securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe">;
   /** CLOUD_V2_APP_ACCESS_CACHE (app-access-cache.ts): a creator room's verdict outlives its window while its entry holds. */
   appAccess?: AppAccess;
   /** proof, when present, comes from this room's current allowed database read. */
@@ -387,11 +387,11 @@ export class CloudV2Relay implements PromptReceiptSink {
     if (now >= (room.authoritySparedUntil ?? 0)) { this.deps.appAccess.cache.counters.hits += 1; room.authoritySparedUntil = now + LEGACY_AUTHORITY_WINDOW_MS; }
     return true;
   }
-  /** The room's entry is still current, and session revocations are proven to reach this process's security revision. */
+  /** A creator room's entry is still current: nothing invalidated it, it has not aged out, and its subscription is proven. */
   private entryHolds(room: Room): boolean {
     const access = this.deps.appAccess, entry = room.authorityEntry;
     if (!access || !entry) return false;
-    if (this.deps.securityEvents?.delivering?.() && access.cache.still(appAccessKey(room.workspace.id), entry)) return true;
+    if (!room.acting && access.cache.still(appAccessKey(room.workspace.id), entry)) return true;
     delete room.authorityEntry;
     return false;
   }
@@ -421,7 +421,7 @@ export class CloudV2Relay implements PromptReceiptSink {
     // Shadow: whether the cache would have answered this reread from memory, and with what.
     const served = access?.cache.mode === "shadow" && !admission && room.authorizedRevision === revision && this.entryHolds(room)
       ? { entry: room.authorityEntry!, sessions: room.authoritySessions } : undefined;
-    const begun = access && !admission && !room.acting && access.cache.healthy() && this.deps.securityEvents?.delivering?.() ? access.cache.begin() : undefined;
+    const begun = access && !admission && !room.acting && access.cache.healthy() ? access.cache.begin() : undefined;
     try {
       if (begun) { cached = await access!.read(room.workspace.id, [...sessions]); snapshot = cached?.snapshot ?? null; }
       else snapshot = await this.deps.store.appAccessSnapshot(room.workspace.id, room.acting ? [] : [...sessions]);
