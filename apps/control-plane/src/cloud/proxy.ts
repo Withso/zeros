@@ -7,7 +7,8 @@ import { HttpError } from "../authz.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { Hono, type Context } from "hono";
 import type { CloudV2AgentLogins } from "./agent-logins.js";
-import type { CloudV2Store, CloudV2Workspace } from "./store.js";
+import type { CloudV2Workspace } from "./store.js";
+import type { ProxyTokenWorkspace } from "./authority-revision-cache.js";
 import { isCloudV2Token } from "./tokens.js";
 import { OpenAiModelAvailability } from "./model-availability.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
@@ -23,7 +24,8 @@ const DROP = new Set([
 
 export type CloudV2ProxyDeps = {
   execution?: CloudExecutionContexts;
-  store: Pick<CloudV2Store, "verifyProxyToken">;
+  /** The store, or proxyTokenVerifier (authority-revision-cache.ts). */
+  store: { verifyProxyToken(token: string): Promise<ProxyTokenWorkspace | null> };
   logins: CloudV2AgentLogins;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
   continueSource?(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation>;

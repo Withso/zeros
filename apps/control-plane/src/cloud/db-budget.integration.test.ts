@@ -8,13 +8,17 @@ import { executionFixture } from "./execution/test-fixture.js";
 import { localCommandsFixture } from "./local-commands/test-fixture.js";
 import { DEVICE_PRESENCE_HOLDER, PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
+import { createCloudV2ProxyRoutes } from "./proxy.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
  * Ratchet: a call over its ceiling fails, and a call under it fails until the ceiling is lowered. */
 /** `workerSessionCache`: environment-reload with CLOUD_V2_WORKER_SESSION_CACHE=on (worker-session-cache.ts); the turn
  * above runs with it off. */
+/** `creatorProxy`: one model request through a creator (legacy) workspace's proxy, flags off; `authorityRevisionCache`: the
+ * same with CLOUD_V2_AUTHORITY_REVISION_CACHE=on (authority-revision-cache.ts). */
 type Budget = { actions: Record<string, number>; turn: number; workerSessionCache: Record<string, number>;
+  creatorProxy: Record<string, number>; authorityRevisionCache: Record<string, number>;
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
   idle: Record<string, { transactions: number; statements: number }> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
@@ -134,6 +138,32 @@ suite("cloud database budget per call", () => {
       expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
     }
   }, 120_000);
+
+  it.each([["creatorProxy", "off"], ["authorityRevisionCache", "on"]] as const)("keeps a creator's proxy request within %s", async (section, mode) => {
+    const f = await executionFixture(pool, { teamOwnership: true, authorityRevisionCache: mode });
+    const measured: Record<string, number> = {};
+    try {
+      await f.login(f.creator, "codex");
+      expect((await f.hello()).status).toBe(200);
+      const cache = f.cp.authorityRevisions?.cache;
+      if (cache) await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 10_000 });
+      const { token } = await f.cp.store.issueToken({ workspaceId: f.workspace.id, kind: "proxy", userId: null, ttlMs: 60_000 });
+      const app = createCloudV2ProxyRoutes({ ...f.cp.proxy, fetch: (async () => Response.json({ ok: true })) as typeof fetch });
+      const names = Object.keys(budget[section]);
+      for (const name of names) {
+        counts.set(name, 0);
+        const response = await scope.run(name, () => app.request("/v2/cloud/proxy/openai/responses", { method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" }));
+        expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+        measured[name] = counts.get(name)!;
+      }
+    } finally { await f.close(); }
+    const report = JSON.stringify(measured);
+    for (const [name, ceiling] of Object.entries(budget[section])) {
+      expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+      expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+    }
+  }, 60_000);
 
   it("keeps an idle device stream's presence minute within its ceiling", async () => {
     const f = await localCommandsFixture(pool, { push: true });

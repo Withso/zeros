@@ -65,6 +65,10 @@ it("keeps execution token verdicts out of memory until a deployment opts in, and
   expect(loadConfig({ ...base, CLOUD_V2_WORKER_SESSION_CACHE: " Shadow " }).cloudV2?.workerSessionCache).toBe("shadow");
   expect(loadConfig({ ...base, CLOUD_V2_WORKER_SESSION_CACHE: "on" }).cloudV2?.workerSessionCache).toBe("on");
   expect(() => loadConfig({ ...base, CLOUD_V2_WORKER_SESSION_CACHE: "true" })).toThrow("CLOUD_V2_WORKER_SESSION_CACHE");
+  expect(loadConfig(base).cloudV2?.authorityRevisionCache).toBe("off");
+  expect(loadConfig({ ...base, CLOUD_V2_AUTHORITY_REVISION_CACHE: " Shadow " }).cloudV2?.authorityRevisionCache).toBe("shadow");
+  expect(loadConfig({ ...base, CLOUD_V2_AUTHORITY_REVISION_CACHE: "on" }).cloudV2?.authorityRevisionCache).toBe("on");
+  expect(() => loadConfig({ ...base, CLOUD_V2_AUTHORITY_REVISION_CACHE: "true" })).toThrow("CLOUD_V2_AUTHORITY_REVISION_CACHE");
 });
 it("keeps device events reading on every heartbeat until a deployment opts in, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
