@@ -82,6 +82,14 @@ it("keeps keyed device presence renewal off until a deployment enables it, and r
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_RENEW: "off" }).cloudV2?.devicePresenceRenew).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_RENEW: "true" })).toThrow("CLOUD_V2_DEVICE_PRESENCE_RENEW");
 });
+it("keeps device presence leases off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.devicePresenceLease).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_LEASE: " On " }).cloudV2?.devicePresenceLease).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_LEASE: "off" }).cloudV2?.devicePresenceLease).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_LEASE: "1" })).toThrow("CLOUD_V2_DEVICE_PRESENCE_LEASE");
+});
 it("keeps checkpoint retries off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

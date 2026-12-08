@@ -25,6 +25,14 @@
     "device.presence-minute(renew)": {
       "transactions": 1,
       "statements": 1
+    },
+    "device.safety-read(lease)": {
+      "transactions": 1,
+      "statements": 2
+    },
+    "process.lease-renewal": {
+      "transactions": 1,
+      "statements": 1
     }
   }
 }

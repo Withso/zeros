@@ -14,7 +14,7 @@ vi.mock("pg", () => ({
   },
 }));
 
-import { createPool, createMigrationPool, withSystemTx, withUserTx } from "./db.js";
+import { DATABASE_TICK_IDLE_TIMEOUT_MS, createPool, createMigrationPool, withSystemTx, withUserTx } from "./db.js";
 import { parameterizedUserContext, userContextWithLiteral } from "./db-context.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -55,6 +55,10 @@ describe("database connection resilience", () => {
     expect(pools.options.at(-1)).toMatchObject({ max: 1, connectionTimeoutMillis: 10_000, statement_timeout: 30_000 });
     createPool("postgres://operator@database.test/zeros", { workload: "advisory-lock" });
     expect(pools.options.at(-1)).toMatchObject({ max: 2, connectionTimeoutMillis: 10_000, statement_timeout: 30_000 });
+    createPool("postgres://operator@database.test/zeros", { workload: "lease" });
+    // Kept between renewals (every 15 s), never reopened for each.
+    expect(pools.options.at(-1)).toMatchObject({ max: 1, connectionTimeoutMillis: 5_000, statement_timeout: 5_000,
+      idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS, keepAlive: true });
     createPool("postgres://operator@database.test/zeros", { workload: "listener" });
     expect(pools.options.at(-1)).toMatchObject({ max: 2 });
     createMigrationPool("postgres://operator@database.test/zeros");

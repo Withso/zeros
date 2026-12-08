@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -13,12 +14,15 @@ import { CloudLocalCommandSignals, deviceSignal } from "./signals.js";
 import type { CloudNotifyUser, NotificationHint } from "../notify-user/store.js";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
 import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
+import type { ProcessLease } from "../process-lease.js";
 import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema } from "../workspace-sync/contract.js";
 
 /** `push` (CLOUD_V2_DEVICE_EVENTS_PUSH): the events stream reads the database on hints, not on every heartbeat.
- * `renewPresence` (CLOUD_V2_DEVICE_PRESENCE_RENEW, with `push`): a heartbeat renews required presence with one keyed write. */
+ * `renewPresence` (CLOUD_V2_DEVICE_PRESENCE_RENEW, with `push`): a heartbeat renews required presence with one keyed write.
+ * `presenceLease` (CLOUD_V2_DEVICE_PRESENCE_LEASE): a stream is held by this process's lease, so its presence needs no
+ * renewal at all. A lost lease is replaced and its holds moved, so the stream stays open. */
 export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands;
-  notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean };
+  notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean; presenceLease?: ProcessLease };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
 export function localRouteError(error: Error, c: Context): Response {
   // PostgreSQL errors may include a failing row, including encrypted material
@@ -145,10 +149,25 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
     const includeNotificationTurnKey = c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1";
-    const initial = await deps.devices.openStream(user, identity);
+    // The hold is registered before the stream's row is written, so this process's reconciliation never clears it.
+    // Without a lease (none configured, or none can be written) the stream renews its presence as before.
+    const lease = deps.presenceLease, candidate = randomUUID(), hold = lease?.hold(candidate);
+    const processId = lease ? await lease.acquire().catch(() => null) : null;
+    let initial: Awaited<ReturnType<CloudLocalDevices["openStream"]>>;
+    try { initial = await deps.devices.openStream(user, identity, processId, candidate); }
+    catch (error) { hold?.release(); throw error; }
+    const held = Boolean(initial.leased && initial.streamId);
+    // Only a confirmed hold is moved to a new lease or repaired by reconciliation; an unleased open is never adopted.
+    if (held) hold!.confirm(); else hold?.release();
+    // A held row whose close fails is cleared by the lease's next reconciliation.
+    const close = async (streamId: string) => {
+      if (held) hold!.release();
+      try { await deps.devices.closeStream(user, identity, streamId); }
+      catch (error) { if (held) lease!.orphan(); throw error; }
+    };
     try { await deps.signals.start(); }
     catch (error) {
-      if (initial.streamId) await deps.devices.closeStream(user, identity, initial.streamId);
+      if (initial.streamId) await close(initial.streamId);
       throw error;
     }
     return streamSSE(c, async stream => {
@@ -183,12 +202,13 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             const observedChange = deviceChanged; deviceChanged = false;
             // With pushes, every input of the snapshot that a hint covers (device and session fences, connected Macs,
             // requests, notifications, security events, a LISTEN reconnect) wakes this stream, so it reads only then.
-            // Required presence is renewed by this read, or by the keyed renewal, so it keeps the heartbeat cadence.
-            // A LISTEN session that is up but not proven to deliver (deliveryProof) reads at every heartbeat, as without pushes.
+            // Required presence is renewed by this read, or by the keyed renewal, so it keeps the heartbeat cadence; a
+            // stream held by the process lease needs neither. A LISTEN session that is up but not proven to deliver
+            // (deliveryProof) reads at every heartbeat, as without pushes.
             const due = heartbeat && ++beatsSinceRead >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS;
-            const renew = deps.push && deps.renewPresence && initial.streamId && heartbeat && snapshot?.presence.presenceRequired;
+            const renew = !held && deps.push && deps.renewPresence && initial.streamId && heartbeat && snapshot?.presence.presenceRequired;
             let read = !deps.push || !deps.signals.delivering() || !snapshot || woken || observedChange || pendingNotifications.size > 0 || due
-              || heartbeat && snapshot.presence.presenceRequired && !renew;
+              || heartbeat && snapshot.presence.presenceRequired && !renew && !held;
             woken = false;
             if (!read && renew) {
               const reachableUntil = await deps.devices.renewPresence(user, identity, initial.streamId!);
@@ -253,7 +273,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       } finally {
         unsubscribe?.(); unsubscribeDevice?.(); controller.abort();
         if (initial.streamId) {
-          try { await deps.devices.closeStream(user, identity, initial.streamId); }
+          try { await close(initial.streamId); }
           catch { closeReason = "error"; }
         }
         localCommandDiagnostic({ event: "channel_closed", userId: user.id, ...identity, reason: closeReason, secondsOpen: (performance.now()-openedAt)/1000 });

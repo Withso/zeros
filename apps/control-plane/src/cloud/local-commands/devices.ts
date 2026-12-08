@@ -4,6 +4,7 @@ import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamAuthority, securityStreamParameters } from "../../security-events.js";
+import { processLeaseLive } from "../process-lease.js";
 import { CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "../workspace-access.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
 import type { DeviceSyncConnectionsReply, SyncFlags } from "../workspace-sync/contract.js";
@@ -19,7 +20,8 @@ export const limited = () => new HttpError(429, "local_commands_limited", "Local
 export type DeviceRow = { user_id: string; device_id: string; provider_session_id: string; registration_id: string; instance_id: string;
   registration_request_id: string; registration_hash: Buffer; name: string; revoked_at: Date | null; reachable_until: Date | null;
   presence_required: boolean; has_requests: boolean; checked_at: Date; reason_instance_id: string | null;
-  liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null };
+  liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null;
+  presence_lease_until: Date | null };
 const DEVICE_CAP = 20;
 /** Live registrations of the person other than device $2: the cap counts these. */
 const OTHER_LIVE = `FROM local_command_devices d
@@ -28,8 +30,13 @@ const OTHER_LIVE = `FROM local_command_devices d
     AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp())
     AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`;
 const OTHER_LIVE_DEVICES = `SELECT count(*) ${OTHER_LIVE}`;
+/** The device's current stream is held by a live process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE): reachable without
+ * renewing reachable_until. Replacing or closing the stream, revocation, or the lease lapsing ends it at once. */
+const DEVICE_LEASE_HELD = `(d.revoked_at IS NULL AND d.presence_stream_id=d.liveness_stream_id AND ${processLeaseLive("d.presence_process_id")})`;
+/** Every reader of reachability uses this, whatever its own flags: a lease-held device stays reachable on any process. */
+export const DEVICE_REACHABLE = `(d.reachable_until>clock_timestamp() OR ${DEVICE_LEASE_HELD})`;
 /** A device a new registration at the cap may evict: no open stream, nothing it has not acknowledged, unseen for 7 days. */
-const IDLE = `(d.online_until IS NULL OR d.online_until<=clock_timestamp()) AND (d.reachable_until IS NULL OR d.reachable_until<=clock_timestamp())
+const IDLE = `(d.online_until IS NULL OR d.online_until<=clock_timestamp()) AND NOT coalesce(${DEVICE_REACHABLE},false)
   AND greatest(d.updated_at,d.online_until)<clock_timestamp()-interval '7 days'
   AND NOT EXISTS (SELECT 1 FROM local_command_requests r WHERE r.sender_user_id=d.user_id AND r.target_device_id=d.device_id
     AND r.target_registration_id=d.registration_id AND r.device_ack_at IS NULL)`;
@@ -43,8 +50,11 @@ const device = (row: DeviceRow): LocalDevice => ({ deviceId: row.device_id, regi
   name: row.name, capabilities: streamLiveness(row) ? [LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE, DEVICE_LIVENESS_FEATURE]
     : row.reason_instance_id === row.instance_id
     ? [LOCAL_COMMANDS_FEATURE, LOCAL_COMMANDS_REASON_FEATURE] : [LOCAL_COMMANDS_FEATURE] });
-const presence = (row: DeviceRow): LocalDevicePresence => ({ presenceRequired: row.presence_required,
-  reachableUntil: row.presence_required ? row.reachable_until?.toISOString() ?? null : null });
+const presence = (row: DeviceRow): LocalDevicePresence => {
+  const until = [row.reachable_until, row.presence_lease_until].filter(value => value !== null && value !== undefined)
+    .sort((a, b) => b.getTime() - a.getTime())[0];
+  return { presenceRequired: row.presence_required, reachableUntil: row.presence_required ? until?.toISOString() ?? null : null };
+};
 
 export async function localUserAuthority(tx: Tx, user: AuthedUser, desktop = false): Promise<void> {
   if (desktop && (user.authentication?.clientKind !== "desktop" || !user.authentication.sessionId))
@@ -78,6 +88,8 @@ export class CloudLocalDevices {
 
   async verify(tx: Tx, user: AuthedUser, binding: LocalDeviceBinding, lock = false): Promise<DeviceRow> {
     const row = (await tx.query<DeviceRow>(`SELECT d.*,clock_timestamp() AS checked_at,${presenceSql} AS presence_required,
+      CASE WHEN ${DEVICE_LEASE_HELD} THEN (SELECT l.expires_at FROM cloud_control_plane_leases l WHERE l.process_id=d.presence_process_id) END
+        AS presence_lease_until,
       EXISTS (SELECT 1 FROM local_command_requests r WHERE r.sender_user_id=d.user_id AND r.target_device_id=d.device_id
         AND r.target_registration_id=d.registration_id AND r.device_ack_at IS NULL) AS has_requests FROM local_command_devices d
       WHERE user_id=$1 AND device_id=$2 ${lock ? "FOR UPDATE OF d" : ""}`, [user.id, binding.deviceId])).rows[0];
@@ -92,11 +104,11 @@ export class CloudLocalDevices {
       const row = await this.verify(tx, user, binding, streamId !== undefined);
       if (streamId !== undefined) {
         if (!streamLiveness(row) || row.liveness_stream_id !== streamId) throw changed();
-        if (row.presence_required) {
+        if (row.presence_required && !row.presence_lease_until) {
           const updated = await tx.query<{ reachable_until: Date }>(`UPDATE local_command_devices d
             SET reachable_until=clock_timestamp()+interval '65 seconds',updated_at=clock_timestamp()
             WHERE user_id=$1 AND device_id=$2 AND registration_id=$3 AND instance_id=$4 AND liveness_stream_id=$5
-              AND revoked_at IS NULL AND ${presenceSql}
+              AND revoked_at IS NULL AND ${presenceSql} AND ${DEVICE_LEASE_HELD} IS NOT TRUE
               AND (reachable_until IS NULL OR reachable_until<clock_timestamp()+interval '50 seconds') RETURNING reachable_until`,
           [user.id, binding.deviceId, binding.registrationId, binding.instanceId, streamId]);
           if (updated.rows[0]) row.reachable_until = updated.rows[0].reachable_until;
@@ -127,24 +139,30 @@ export class CloudLocalDevices {
     });
   }
 
-  openStream(user: AuthedUser, binding: LocalDeviceBinding) {
+  /** `processId`: this process's lease (CLOUD_V2_DEVICE_PRESENCE_LEASE). The new stream is held by it only while the
+   * database still has it live; `leased` reports whether it was. `candidate`: the stream id, so the caller can register
+   * its hold before this commits. */
+  openStream(user: AuthedUser, binding: LocalDeviceBinding, processId: string | null = null, candidate: string = randomUUID()) {
     return withSystemTx(this.pool, async tx => {
       const row = await this.verify(tx, user, binding, true);
-      const streamId = streamLiveness(row) ? randomUUID() : null;
+      const streamId = streamLiveness(row) ? candidate : null;
       // Online needs no renewal: a stream ends just before its access token
       // and the Mac reopens it at once, so a stream that never closed (a
       // crashed control plane, a Mac without liveness) stops counting soon after.
-      await tx.query(`UPDATE local_command_devices SET liveness_stream_id=coalesce($3,liveness_stream_id),
+      const updated = await tx.query<{ leased: boolean }>(`UPDATE local_command_devices SET liveness_stream_id=coalesce($3,liveness_stream_id),
         online_until=coalesce(to_timestamp($4::double precision),clock_timestamp()+interval '15 minutes')+interval '2 minutes'
-        WHERE user_id=$1 AND device_id=$2`, [user.id, binding.deviceId, streamId, user.authentication.tokenExpiresAt]);
-      return { streamId, checkedAt: row.checked_at.toISOString() };
+        ${processId ? `,presence_process_id=CASE WHEN $3::uuid IS NOT NULL AND ${processLeaseLive("$5::uuid")} THEN $5::uuid END,
+        presence_stream_id=CASE WHEN $3::uuid IS NOT NULL AND ${processLeaseLive("$5::uuid")} THEN $3::uuid END` : ""}
+        WHERE user_id=$1 AND device_id=$2 RETURNING presence_process_id IS NOT NULL AND presence_stream_id=$3::uuid AS leased`,
+      [user.id, binding.deviceId, streamId, user.authentication.tokenExpiresAt, ...(processId ? [processId] : [])]);
+      return { streamId, checkedAt: row.checked_at.toISOString(), leased: updated.rows[0]?.leased === true };
     });
   }
 
   closeStream(user: AuthedUser, binding: LocalDeviceBinding, streamId: string) {
     // A replaced stream can finish after its successor has acquired the row.
     return withSystemTx(this.pool, tx => tx.query(`UPDATE local_command_devices SET liveness_stream_id=NULL,
-      reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2 AND registration_id=$3
+      reachable_until=NULL,online_until=NULL,presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2 AND registration_id=$3
       AND instance_id=$4 AND liveness_stream_id=$5 AND provider_session_id=$6`,
     [user.id, binding.deviceId, binding.registrationId, binding.instanceId, streamId, user.authentication.sessionId]));
   }
@@ -181,7 +199,7 @@ export class CloudLocalDevices {
             registration_id=EXCLUDED.registration_id,instance_id=EXCLUDED.instance_id,registration_request_id=EXCLUDED.registration_request_id,
             registration_hash=EXCLUDED.registration_hash,name=EXCLUDED.name,reason_instance_id=EXCLUDED.reason_instance_id,
             liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,machine_id=EXCLUDED.machine_id,
-            revoked_at=NULL,reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp()`,
+            revoked_at=NULL,reachable_until=NULL,online_until=NULL,presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp()`,
         [user.id, deviceId, user.authentication.sessionId, registrationId, instanceId, input.requestId, hash, input.name,
           input.capabilities.some(value => value === LOCAL_COMMANDS_REASON_FEATURE) ? instanceId : null,
           input.capabilities.some(value => value === DEVICE_LIVENESS_FEATURE) ? instanceId : null, machineId]);
@@ -208,7 +226,7 @@ export class CloudLocalDevices {
       LIMIT 1 FOR UPDATE OF d SKIP LOCKED`, [userId, deviceId, machineId])).rows[0];
     if (!candidate) return null;
     const revoked = await tx.query(`UPDATE local_command_devices d SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,
-      updated_at=clock_timestamp() WHERE d.user_id=$1 AND d.device_id=$2 AND d.revoked_at IS NULL AND ${IDLE}`, [userId, candidate.device_id]);
+      presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp() WHERE d.user_id=$1 AND d.device_id=$2 AND d.revoked_at IS NULL AND ${IDLE}`, [userId, candidate.device_id]);
     return revoked.rowCount ? candidate.device_id : null;
   }
 
@@ -228,7 +246,8 @@ export class CloudLocalDevices {
   unregister(user: AuthedUser, binding: LocalDeviceBinding) {
     return withSystemTx(this.pool, async tx => {
       await this.verify(tx, user, binding, true);
-      await tx.query("UPDATE local_command_devices SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2", [user.id, binding.deviceId]);
+      await tx.query(`UPDATE local_command_devices SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,
+        presence_process_id=NULL,presence_stream_id=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2`, [user.id, binding.deviceId]);
     });
   }
 
@@ -238,7 +257,7 @@ export class CloudLocalDevices {
       if (!row.presence_required) return presence(row);
       await tx.query(`UPDATE local_command_devices d SET reachable_until=clock_timestamp()+interval '65 seconds',updated_at=clock_timestamp()
         WHERE user_id=$1 AND device_id=$2 AND registration_id=$3 AND instance_id=$4 AND revoked_at IS NULL
-          AND ${presenceSql} AND (reachable_until IS NULL OR reachable_until<clock_timestamp()+interval '50 seconds')`,
+          AND ${presenceSql} AND ${DEVICE_LEASE_HELD} IS NOT TRUE AND (reachable_until IS NULL OR reachable_until<clock_timestamp()+interval '50 seconds')`,
       [user.id, binding.deviceId, binding.registrationId, binding.instanceId]);
       return presence(await this.verify(tx, user, binding));
     });
@@ -248,14 +267,14 @@ export class CloudLocalDevices {
     const { rows } = await tx.query<{ device_id: string; name: string; connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null; syncing: boolean | null; sync_wanted: boolean | null;
       machine_id: string | null; online_lease: boolean }>(
       `WITH devices AS (SELECT d.device_id,d.name,d.machine_id,coalesce(d.online_until>clock_timestamp(),false) AS online_lease,coalesce(${connectionLive},false) AS connected,
-        coalesce(${connectionLive} AND c.is_latest_sender,false) AS active,d.reachable_until,c.syncing,
+        coalesce(${connectionLive} AND c.is_latest_sender,false) AS active,coalesce(${DEVICE_REACHABLE},false) AS device_reachable,c.syncing,
         (c.registration_id=d.registration_id AND c.disconnected_at IS NULL AND c.sync_wanted) AS sync_wanted,
         CASE WHEN ${connectionLive} AND NOT c.is_latest_sender THEN greatest(c.connected_at,c.last_used_at)+interval '12 hours' END AS expires_at
         FROM local_command_devices d JOIN auth_sessions s ON s.provider='workos' AND s.provider_session_id=d.provider_session_id AND s.user_id=d.user_id
         LEFT JOIN cloud_v2_connected_macs c ON c.user_id=d.user_id AND c.device_id=d.device_id AND c.workspace_id=$2
         WHERE d.user_id=$1 AND d.revoked_at IS NULL AND s.status='active' AND s.revoked_at IS NULL
           AND (s.provider_session_expires_at IS NULL OR s.provider_session_expires_at>clock_timestamp()))
-       SELECT *,coalesce(connected AND reachable_until>clock_timestamp(),false) AS reachable FROM devices ORDER BY active DESC,name,device_id LIMIT 20`, [userId, workspaceId]);
+       SELECT *,connected AND device_reachable AS reachable FROM devices ORDER BY active DESC,name,device_id LIMIT 20`, [userId, workspaceId]);
     return rows.map(row => ({ deviceId: row.device_id, name: row.name, connected: row.connected, active: row.active,
       reachable: row.reachable, expiresAt: row.expires_at?.toISOString() ?? null,
       ...(includeSync ? { syncing: row.connected && row.syncing === true } : {}),

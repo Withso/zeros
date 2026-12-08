@@ -17,6 +17,8 @@ export type ServerPools = {
   listenerPool: pg.Pool;
   /** Cloud Computer build locks; their transactions read organizations. */
   advisoryLockPool(): pg.Pool;
+  /** The process lease's one connection (cloud/process-lease.ts): no request can delay a renewal. */
+  leasePool(): pg.Pool;
 };
 
 export function createServerPools(config: Config, processRole: NonNullable<Config["processRole"]>): ServerPools {
@@ -41,5 +43,6 @@ export function createServerPools(config: Config, processRole: NonNullable<Confi
   return {
     pool, workerPool, cloud: workerPool ?? pool, listenerPool,
     advisoryLockPool: () => configured(createPool(config.databaseUrl, { workload: "advisory-lock", applicationName: "zeros-computer-locks" })),
+    leasePool: () => configured(createPool(config.databaseUrl, { workload: "lease", applicationName: "zeros-process-lease" })),
   };
 }
