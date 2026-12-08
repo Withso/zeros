@@ -316,9 +316,24 @@ describe("a patch release's revocation fix (0255 there, 0270 here)", () => {
     expect(aliasRow.values[2]).toBe(PATCH);
     const body = readFileSync(path.join(MIGRATIONS_DIR, MAIN), "utf8");
     expect(calls.some(({ text }) => text.includes(body.slice(body.indexOf("CREATE OR REPLACE FUNCTION"))))).toBe(false);
-    // Nothing applied after the patch replaces the fixed function or the token trigger it works around.
-    const applied = calls.filter(({ text }) => !/schema_migrations/i.test(text)).map(({ text }) => text).join("\n");
-    expect(applied).not.toMatch(/revoke_cloud_v2_security_access|fence_cloud_api_tokens|cloud_api_token_lifetime/);
+    // Nothing main applies around the patch (its own 0255 to 0269) replaces the fixed function or the token trigger it
+    // works around. Later migrations run on every database, patched or not, after the fix.
+    const around = new Set(LADDER.filter(name => Number(name.slice(0, 4)) >= 255 && Number(name.slice(0, 4)) < 270)
+      .map(name => readFileSync(path.join(MIGRATIONS_DIR, name), "utf8")));
+    const applied = calls.filter(({ text }) => around.has(text)).map(({ text }) => text);
+    expect(applied).toHaveLength(around.size);
+    expect(applied.join("\n")).not.toMatch(/revoke_cloud_v2_security_access|fence_cloud_api_tokens|cloud_api_token_lifetime/);
+  });
+
+  it("keeps the fix in every later replacement of the function: only its notification payloads may change", () => {
+    const fn = (sql: string) => sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION revoke_cloud_v2_security_access"))
+      .split("\n$$;")[0]!.replace(/PERFORM pg_notify\('zeros_security_event',[^;]*;/g, "PERFORM pg_notify('zeros_security_event', <payload>);");
+    const fixed = fn(readFileSync(path.join(MIGRATIONS_DIR, MAIN), "utf8"));
+    expect(fixed).toContain("UPDATE public.cloud_v2_tokens");
+    const later = LADDER.filter(name => Number(name.slice(0, 4)) > 270)
+      .map(name => readFileSync(path.join(MIGRATIONS_DIR, name), "utf8"))
+      .filter(sql => /FUNCTION\s+(public\.)?revoke_cloud_v2_security_access/.test(sql));
+    for (const sql of later) expect(fn(sql)).toBe(fixed);
   });
 });
 
