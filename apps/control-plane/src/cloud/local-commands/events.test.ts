@@ -17,7 +17,7 @@ afterEach(async () => {
 });
 
 async function open(options: { push?: boolean; renew?: boolean; lease?: boolean; leased?: boolean; leaseDown?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean;
-  syncHints?: boolean; headers?: Record<string, string> } = {}) {
+  syncHints?: boolean; heldHeartbeat?: boolean; headers?: Record<string, string> } = {}) {
   const identity = { deviceId: "11111111-1111-4111-8111-111111111111", registrationId: "22222222-2222-4222-8222-222222222222",
     instanceId: "33333333-3333-4333-8333-333333333333" };
   const user = { id: "44444444-4444-4444-8444-444444444444", authentication: { sessionId: "session", tokenExpiresAt: Date.now()/1000+(options.tokenSeconds ?? 3600) } } as AuthedUser;
@@ -41,7 +41,8 @@ async function open(options: { push?: boolean; renew?: boolean; lease?: boolean;
   app.use("*", async (c, next) => { c.set("user", user); await next(); });
   app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}),
     ...(options.renew ? { renewPresence: true } : {}), ...(options.lease ? { presenceLease: presenceLease as unknown as ProcessLease } : {}),
-    ...(options.syncHints ? { syncHints: true } : {}) }));
+    ...(options.syncHints ? { syncHints: true } : {}),
+    ...(options.heldHeartbeat ? { heldHeartbeat: true } : {}) }));
   const controller = new AbortController();
   const response = await app.request(`/v1/cloud-v2/devices/${identity.deviceId}/events`, { signal: controller.signal,
     headers: { "x-zeros-device-id": identity.deviceId, "x-zeros-device-registration": identity.registrationId, "x-zeros-device-instance": identity.instanceId, ...options.headers } });
@@ -264,5 +265,23 @@ describe("device-sync-hints-v1 (CLOUD_V2_DEVICE_SYNC_HINTS)", () => {
     await vi.advanceTimersByTimeAsync(40_000);
     expect(f.closed()).toBe(true);
     expect(f.listeners()).toBe(0);
+  });
+});
+
+describe("held-presence heartbeat (CLOUD_V2_DEVICE_HELD_HEARTBEAT)", () => {
+  const OPT_IN = { "x-zeros-device-held-heartbeat": "1" };
+  it("names a 30-minute interval to an opted-in stream the process lease holds", async () => {
+    const f = await open({ push: true, lease: true, heldHeartbeat: true, headers: OPT_IN });
+    expect(f.ready().heartbeatIntervalMs).toBe(1_800_000);
+    expect(f.ready().features).toEqual(["device-liveness-v1"]);
+  });
+  it.each([
+    ["the lease did not take the stream", { lease: true, leased: false, heldHeartbeat: true, headers: OPT_IN }],
+    ["there is no lease", { heldHeartbeat: true, headers: OPT_IN }],
+    ["the flag is off", { lease: true, headers: OPT_IN }],
+    ["the desktop did not opt in", { lease: true, heldHeartbeat: true }],
+  ] as const)("keeps five minutes when %s", async (_case, options) => {
+    const f = await open({ push: true, ...options });
+    expect(f.ready().heartbeatIntervalMs).toBe(300_000);
   });
 });

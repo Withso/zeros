@@ -445,7 +445,7 @@ describe("device ready diagnostics", () => {
 });
 
 describe("idle is quiet: a token-rollover reopen", () => {
-  const readyFrame = (heartbeatIntervalMs: 25_000 | 300_000) => ({ event: "ready" as const, data: { deviceId, registrationId: device.registrationId, instanceId: device.instanceId,
+  const readyFrame = (heartbeatIntervalMs: 25_000 | 300_000 | 1_800_000) => ({ event: "ready" as const, data: { deviceId, registrationId: device.registrationId, instanceId: device.instanceId,
     presence: { presenceRequired: true, reachableUntil: null }, heartbeatIntervalMs } });
 
   it("sends no extra heartbeat when the last beat is still inside its interval", async () => {
@@ -462,6 +462,23 @@ describe("idle is quiet: a token-rollover reopen", () => {
     expect(beats()).toBe(1);
     await vi.advanceTimersByTimeAsync(25_000);
     expect(beats()).toBe(2);
+    await s.service.stop();
+  });
+
+  it("beats every 30 minutes, and not on rollover reopens, while the stream's lease holds its presence", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const s = await setup();
+    const beats = () => s.calls.filter(call => call === "heartbeat").length;
+    s.push(readyFrame(1_800_000));
+    await wait(() => expect(beats()).toBe(1));
+    // Each rollover restarts the interval; the first reopen past 30 minutes since the last beat reports presence.
+    for (let reopen = 1; reopen <= 8; reopen++) {
+      // The server's own heartbeat events keep the stream alive in between; only the clock matters here.
+      vi.setSystemTime(Date.now() + 4 * 60_000);
+      s.push(null); await vi.advanceTimersByTimeAsync(1);
+      s.push(readyFrame(1_800_000)); await vi.advanceTimersByTimeAsync(1);
+      expect([reopen, beats()]).toEqual([reopen, reopen < 8 ? 1 : 2]);
+    }
     await s.service.stop();
   });
 

@@ -582,7 +582,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     localDevices: { devices: localDevices, signals: localCommandSignals, requests: localCommands, notifications,
       ...(v2.deviceEventsPush ? { push: true } : {}), ...(v2.devicePresenceRenew ? { renewPresence: true } : {}),
       ...(presenceLease ? { presenceLease } : {}), ...(presenceLease && v2.deviceTokenHandoff ? { tokenHandoff: true } : {}),
-      ...(v2.deviceSyncHints ? { syncHints: true } : {}) },
+      ...(v2.deviceSyncHints ? { syncHints: true } : {}),
+      ...(presenceLease && v2.deviceHeldHeartbeat ? { heldHeartbeat: true } : {}) },
     workspaceSync,
     workspaceGithubReadTokens,
   };

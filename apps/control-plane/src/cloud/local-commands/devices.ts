@@ -13,6 +13,8 @@ import { localCommandDiagnostic } from "./diagnostics.js";
 
 export const DEVICE_HEARTBEAT_MS = 25_000;
 export const DEVICE_LIVENESS_HEARTBEAT_MS = 300_000;
+/** Named only to an opted-in stream the process lease holds: its reachability does not depend on the heartbeat. */
+export const DEVICE_HELD_HEARTBEAT_MS = 1_800_000;
 export const DEVICE_LEASE_MS = 65_000;
 export const notFound = () => new HttpError(404, "not_found", "Local command resource not found");
 const changed = () => new HttpError(409, "device_registration_changed", "This desktop registration is no longer current");

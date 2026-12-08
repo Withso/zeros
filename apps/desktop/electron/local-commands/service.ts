@@ -268,7 +268,8 @@ export class LocalCommandService {
     catch (error) { this.log(`heartbeat failed code=${codeOf(error)}`); /* The next beat or presence event repairs it. */ }
   }
 
-  /** The interval the latest ready named (device-liveness-v1: 5 min); an older control plane always says 25 s. */
+  /** The interval the latest ready named (device-liveness-v1: 5 min, or 30 min while the server's lease holds the stream); an
+   * older control plane always says 25 s. */
   private heartbeatMs = 25_000;
   private onEvent(event: DeviceEvent): void {
     // Closed diagnostics on every channel open: the interval and features the ready named (no ids or tokens).

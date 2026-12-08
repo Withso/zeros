@@ -132,6 +132,16 @@ describe("device-sync-hints-v1", () => {
   });
 });
 
+describe("held-presence heartbeat", () => {
+  it("lets ready name a 30-minute interval for an opted-in stream the lease holds", async () => {
+    const { LOCAL_COMMAND_HELD_HEARTBEAT_HEADER, LocalCommandEventSchemas } = await import("../local-commands");
+    const ready = { deviceId: uuid, registrationId: other, instanceId: uuid, presence };
+    expect(LOCAL_COMMAND_HELD_HEARTBEAT_HEADER).toBe("X-Zeros-Device-Held-Heartbeat");
+    for (const [heartbeatIntervalMs, valid] of [[25_000, true], [300_000, true], [1_800_000, true], [600_000, false]] as const)
+      expect(LocalCommandEventSchemas.ready.safeParse({ ...ready, heartbeatIntervalMs }).success).toBe(valid);
+  });
+});
+
 describe("wire v1.3: reason", () => {
   it("bounds reason to 1-280 characters after trim with no C0 controls", async () => {
     const { LocalCommandInputSchema: input, LOCAL_COMMAND_LIMITS: limits } = await import("../local-commands");
