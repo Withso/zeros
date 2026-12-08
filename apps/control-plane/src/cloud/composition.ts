@@ -21,6 +21,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import type { WorkerWakes } from "../worker-scheduler.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import { startSignInVerdicts } from "../sign-in-verdicts.js";
+import { startSessionVerdicts } from "../session-verdicts.js";
 import type { Config } from "../config.js";
 import { HttpError } from "../authz.js";
 import { recordWorkerPullRequest } from "./github-worker-pr.js";
@@ -59,8 +60,7 @@ import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-revision-cache.js";
 import { appAccessReader, startAppAccessCache } from "./app-access-cache.js";
 import { CloudV2Relay } from "./relay.js";
-import { ACCOUNT_STREAM_CHANNELS, ACCOUNT_STREAM_WAKE_CHANNELS } from "./account-stream.js";
-import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
+import { accountStreamSubscription } from "./account-stream.js";
 import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
@@ -707,14 +707,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
-      renew: v2.accountStreamRenew === true, wakes: v2.accountStreamWakes ?? "off" }, startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts) : null;
-  const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
-    channels: [...ACCOUNT_STREAM_CHANNELS, ...v2.accountStreamLive && v2.promptOutbox ? [CLOUD_V2_LIVE_CHANNEL] : [],
-      ...(v2.accountStreamWakes ?? "off") !== "off" ? ACCOUNT_STREAM_WAKE_CHANNELS : []],
-    onReady: () => accountStream.notifications(true),
-    onDisconnect: () => accountStream.notifications(false),
-    onNotification: notice => accountStream.notice(notice.channel, notice.payload),
-  }) : null;
+      renew: v2.accountStreamRenew === true, reauth: v2.accountStreamReauth === true, wakes: v2.accountStreamWakes ?? "off" },
+    startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
+    // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
+    v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined) : null;
+  const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, accountStreamSubscription(accountStream,
+    { live: v2.accountStreamLive === true && v2.promptOutbox === true, wakes: v2.accountStreamWakes ?? "off", reauth: v2.accountStreamReauth === true },
+    { pool })) : null;
   void accountStreamChanges?.start().catch(() => {});
   const executionHints = new Map<string, { pending: boolean; flight: Promise<void> }>();
   let executionClosing = false;

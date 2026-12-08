@@ -1,7 +1,8 @@
 import type pg from "pg";
 import type { AuthedUser } from "../auth.js";
 import { withSystemTx, type Tx } from "../db.js";
-import { SECURITY_STREAM_AUTHORITY, securityStreamParameters } from "../security-events.js";
+import { SECURITY_STREAM_AUTHORITY, securityStreamAuthoritySql, securityStreamParameters } from "../security-events.js";
+import { sql } from "../sql-fragment.js";
 import type { AccountStreamChatRevision, AccountStreamLive } from "./account-stream-contract.js";
 import type { AccountStreamAuthority, AccountStreamGrant, AccountStreamRead } from "./account-stream.js";
 import { HttpError } from "../authz.js";
@@ -14,6 +15,14 @@ const SESSION_SQL = `SELECT ${SECURITY_STREAM_AUTHORITY} AND ($5::text IS NULL O
   WHERE bound.provider='workos' AND bound.provider_session_id=$5 AND bound.client_kind::text IN ($7,'unknown'))) AS live,
   (SELECT (extract(epoch FROM ends.provider_session_expires_at)*1000)::float8 FROM auth_sessions ends
     WHERE ends.provider='workos' AND ends.provider_session_id=$5) AS session_ends_at`;
+
+/** reauth-v1: SESSION_SQL's `live` for many sockets in one statement, each row by its 1-based position. */
+const SESSIONS_SQL = sql`SELECT socket.position::int AS position, ${securityStreamAuthoritySql(sql`socket.user_id`, sql`socket.provider`,
+  sql`socket.subject`, sql`socket.revision`, sql`socket.session_id`, sql`socket.expires_at`)} AND (socket.session_id IS NULL OR EXISTS (
+    SELECT 1 FROM auth_sessions bound WHERE bound.provider='workos' AND bound.provider_session_id=socket.session_id
+      AND bound.client_kind::text IN (socket.client_kind,'unknown'))) AS live
+  FROM unnest($1::uuid[],$2::text[],$3::text[],$4::bigint[],$5::text[],$6::bigint[],$7::text[]) WITH ORDINALITY
+    AS socket(user_id,provider,subject,revision,session_id,expires_at,client_kind,position)`.text;
 
 /** Every table AccountStreamStore.read touches, and how a change to it reaches the stream (A2). The guard test
  * (account-stream-wakes.integration.test.ts) measures the tables the read touches, Personal and team, and fails on any
@@ -93,6 +102,21 @@ export class AccountStreamStore implements AccountStreamAuthority {
       }
       if (!baseline) return { session: true, sessionEndsAt, workspaces };
       return { session: true, sessionEndsAt, workspaces, chats: await chats(tx, workspaces, baseline.chats, this.options.live === true && baseline.live === true) };
+    }, { consistentRead: true });
+  }
+
+  /** reauth-v1: whether each socket's session still holds, in one statement; a missing row is refused. */
+  sessions(users: readonly AuthedUser[]): Promise<boolean[]> {
+    if (!users.length) return Promise.resolve([]);
+    const column = (pick: (user: AuthedUser) => unknown) => users.map(pick);
+    return withSystemTx(this.pool, async tx => {
+      const rows = (await tx.query<{ position: number; live: boolean }>(SESSIONS_SQL, [column(user => user.id),
+        column(user => user.identity.provider), column(user => user.identity.subject), column(user => user.accountRevision),
+        column(user => user.authentication.sessionId ?? null), column(user => user.authentication.tokenExpiresAt ?? null),
+        column(user => user.authentication.clientKind)])).rows;
+      const live = users.map(() => false);
+      for (const row of rows) live[row.position - 1] = row.live === true;
+      return live;
     }, { consistentRead: true });
   }
 

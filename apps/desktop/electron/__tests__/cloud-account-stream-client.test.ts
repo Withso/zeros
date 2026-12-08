@@ -132,6 +132,55 @@ describe("account stream client in main", () => {
     });
   });
 
+  describe("reauth-v1: Conductor's reauthenticate on the open socket", () => {
+    const URL = "wss://api.example.test/v2/cloud/account-stream";
+    const sent = (socket: FakeSocket, type: string) => socket.sent.filter(frame => frame.type === type);
+
+    it("prefers `reauthenticate` where it is offered, and keeps the socket on its answer", async () => {
+      const h = harness();
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["renew-v1", "reauth-v1"]);
+      const socket = h.socket();
+      socket.frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect(sent(socket, "renew")).toEqual([]);
+      expect(sent(socket, "reauthenticate")).toEqual([{ type: "reauthenticate", id: expect.any(String), token: "token-2" }]);
+      socket.frame({ type: "reauthenticated", id: sent(socket, "reauthenticate")[0]!.id, closesAt: 300_000 });
+      socket.frame({ type: "expiring", closesAt: 240_000 });
+      await h.flush();
+      expect(sent(socket, "reauthenticate").map(frame => frame.token)).toEqual(["token-2", "token-3"]);
+      expect([h.sockets.length, socket.subscribes().length]).toEqual([1, 1]);
+    });
+
+    it("sends only `renew` to a server that offers renew-v1 alone", async () => {
+      const h = harness();
+      h.client.start(URL);
+      await h.connect({}, {}, ["renew-v1"]);
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      expect([sent(h.socket(), "renew").length, sent(h.socket(), "reauthenticate").length]).toEqual([1, 0]);
+    });
+
+    it("after a refused reauthentication (4004) signs in again at once through the full reconnect", async () => {
+      const asked: Array<string | undefined> = [];
+      let next = 1;
+      const h = harness({ token: async rejected => { asked.push(rejected); return `token-${next++}`; } });
+      h.client.follow([{ organizationId: ORG, workspaceId: W1 }]);
+      h.client.start(URL);
+      await h.connect({}, {}, ["reauth-v1"]);
+      h.socket().frame({ type: "expiring", closesAt: 60_000 });
+      await h.flush();
+      // Offered alone, reauth-v1 is still answered.
+      expect(sent(h.socket(), "reauthenticate").map(frame => frame.token)).toEqual(["token-2"]);
+      h.socket().end(4004);
+      await h.flush();
+      // Not the backoff: the refusal names the token the socket used, and the reconnect dials at once.
+      expect(asked.at(-1)).toBe("token-1");
+      expect(h.sockets).toHaveLength(2);
+    });
+  });
+
   it("dials with the session's token and subscribes the follow set in batches of 256, again after every reconnect", async () => {
     const h = harness();
     h.client.follow(Array.from({ length: 300 }, (_, index) => ({ organizationId: ORG, workspaceId: ws(index) })));

@@ -53,6 +53,11 @@ export const ACCOUNT_STREAM_LIVE_FEATURE = "live-v1";
 /** renew-v1: in-band re-authentication, advertised in `ready.features` while the server's flag is on. A client sends
  * `renew` only after it is advertised (an older server refuses the frame and closes 4003). */
 export const ACCOUNT_STREAM_RENEW_FEATURE = "renew-v1";
+/** reauth-v1 (CLOUD_V2_ACCOUNT_STREAM_REAUTH): `reauthenticate` on the open socket, advertised in `ready.features` while
+ * the flag is on. A client sends it only after it is advertised. Any refusal closes ACCOUNT_STREAM_REAUTH_REFUSED, and
+ * the client then signs in again through its full reconnect. */
+export const ACCOUNT_STREAM_REAUTH_FEATURE = "reauth-v1";
+export const ACCOUNT_STREAM_REAUTH_REFUSED = { code: 4004, reason: "reauth_refused" } as const;
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
@@ -70,6 +75,8 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("unwatch"), id: requestId, workspaceId: uuid, chatId }).strict(),
   /** renew-v1: a fresh access token, verified exactly as the upgrade's bearer. Never logged. */
   z.object({ type: z.literal("renew"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
+  /** reauth-v1: the same, answered `reauthenticated` or closed ACCOUNT_STREAM_REAUTH_REFUSED. Never logged. */
+  z.object({ type: z.literal("reauthenticate"), id: requestId, token: z.string().min(1).max(16_384).regex(/^[\x21-\x7e]+$/) }).strict(),
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
@@ -118,4 +125,6 @@ export type AccountStreamServerFrame =
    * is accepted first. */
   | { type: "expiring"; closesAt: number }
   /** renew-v1: that `renew` was accepted; the new `closesAt` follows the fresh token's end. */
-  | { type: "renewed"; id: string; closesAt: number };
+  | { type: "renewed"; id: string; closesAt: number }
+  /** reauth-v1: that `reauthenticate` was accepted; the new `closesAt` follows the fresh token's end. */
+  | { type: "reauthenticated"; id: string; closesAt: number };
