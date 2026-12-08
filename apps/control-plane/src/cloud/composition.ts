@@ -57,6 +57,7 @@ import { activeRuntimeQualification } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-revision-cache.js";
+import { appAccessReader, startAppAccessCache } from "./app-access-cache.js";
 import { CloudV2Relay } from "./relay.js";
 import { ACCOUNT_STREAM_CHANNELS, ACCOUNT_STREAM_WAKE_CHANNELS } from "./account-stream.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
@@ -616,6 +617,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const workerSessions = startWorkerSessionCache(v2.workerSessionCache, listenerPool, pool,
     v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const refreshActivityLogins = activityLoginRefresh(execution.deps.logins, workerSessions?.cache);
+  // App-room authority verdicts on this process's own LISTEN subscription (app-access-cache.ts); undefined when off.
+  const appAccessCache = roles.relay ? startAppAccessCache(v2.appAccessCache, listenerPool, pool,
+    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {}) : undefined;
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
@@ -623,6 +627,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     promptReceipts: v2.promptOutbox === true && !!roles.relay,
     retireLocalSender: (id, userId, epoch, sessionId) => store.prompts.retireLocalSender(id, userId, epoch, sessionId),
     store, timing, authorizeSource, continueSource, ...(securityEvents ? { securityEvents } : {}),
+    ...(appAccessCache ? { appAccess: appAccessReader(pool, store, appAccessCache.cache) } : {}),
     runtimeAdmission: runtimeHandoffs,
     ...(liveRecovery ? { liveRecovery } : {}),
     reroute: workerReroute({ compute, store, sealPortToken: (token, id) => sealPortToken(token, id, keys) }),
@@ -816,7 +821,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   readReport?.unref();
   const loginChanges = { start: async () => { await Promise.all([loginListener.start(), authorizationListener?.start(), environmentReloadProof?.start()]); }, stop: async () => {
     executionClosing = true; clearInterval(authorizationReport); clearInterval(readReport);
-    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop(), environmentReloadProof?.stop(), authorityRevisions?.stop()]);
+    await Promise.all([loginListener.stop(), authorizationListener?.stop(), workerSessions?.stop(), environmentReloadProof?.stop(), authorityRevisions?.stop(), appAccessCache?.stop()]);
     await Promise.all([...executionHints.values()].map(value => value.flight));
   } };
   void loginChanges?.start().catch(() => {}); // The shared listener retries and re-reads onReady.

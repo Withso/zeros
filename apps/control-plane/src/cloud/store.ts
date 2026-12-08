@@ -643,6 +643,8 @@ const LIVE_SESSION = `s.provider = 'workos' AND s.user_id = w.creator_user_id
 
 const notFound = () => new HttpError(404, "not_found", "Cloud workspace not found");
 
+export type CloudV2AppAccessSnapshot = { accessEpoch: string; loginRevision?: string; validUntil?: number; activeSessionIds: string[] };
+
 export type CloudV2TransitionPatch = { boatSandboxId?: string | null; expectedSandboxId?: string | null; errorCode?: string | null; stopGeneration?: string;
   revoke?: boolean; unarchived?: boolean;
   /** Retention: Boat's own stoppedAt, read once the machine is archived. */
@@ -1414,19 +1416,30 @@ export class CloudV2Store {
 
   /** One read for a room's workspace authority and every attached session;
    * streaming must not add one database transaction per viewing device. */
-  async appAccessSnapshot(id: string, sessionIds: readonly string[]): Promise<{ accessEpoch: string; loginRevision?: string; validUntil?: number; activeSessionIds: string[] } | null> {
+  async appAccessSnapshot(id: string, sessionIds: readonly string[]): Promise<CloudV2AppAccessSnapshot | null> {
     const started = Date.now();
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ access_epoch: string; login_revision: string; active_session_ids: string[]; session_expires_at: Date | null; database_now: Date }>(
-      `SELECT access_epoch::text, login_revision::text, ARRAY(SELECT s.provider_session_id FROM auth_sessions s
+    const snapshot = await withSystemTx(this.pool, tx => this.appAccessSnapshotIn(tx, id, sessionIds));
+    if (!snapshot) return null;
+    const { accessEpoch, loginRevision, activeSessionIds, sessionRemainingMs } = snapshot;
+    return { accessEpoch, loginRevision, activeSessionIds, ...(sessionRemainingMs !== undefined ? { validUntil: started + sessionRemainingMs } : {}) };
+  }
+
+  /** appAccessSnapshot's statement in the caller's transaction; `sessionRemainingMs` runs from this transaction's clock
+   * to the earliest attached session's expiry. */
+  async appAccessSnapshotIn(tx: Tx, id: string, sessionIds: readonly string[]): Promise<{ accessEpoch: string; loginRevision: string;
+    activeSessionIds: string[]; organizationId: string; creatorUserId: string | null; sessionRemainingMs?: number } | null> {
+    const { rows } = await tx.query<{ access_epoch: string; login_revision: string; org_id: string; creator_user_id: string | null; active_session_ids: string[]; session_expires_at: Date | null; database_now: Date }>(
+      `SELECT access_epoch::text, login_revision::text, org_id::text, creator_user_id::text, ARRAY(SELECT s.provider_session_id FROM auth_sessions s
          WHERE s.provider_session_id = ANY($2::text[]) AND ${LIVE_SESSION}) AS active_session_ids,
          (SELECT min(s.provider_session_expires_at) FROM auth_sessions s
           WHERE s.provider_session_id = ANY($2::text[]) AND ${LIVE_SESSION}) AS session_expires_at,
          clock_timestamp() AS database_now
        FROM cloud_v2_workspaces w WHERE w.id = $1 AND w.state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}`,
-      [id, sessionIds]));
+      [id, sessionIds]);
     const row = rows[0];
     return row ? { accessEpoch: row.access_epoch, loginRevision: row.login_revision, activeSessionIds: row.active_session_ids,
-      ...(row.session_expires_at ? { validUntil: started + Math.max(0, row.session_expires_at.getTime() - row.database_now.getTime()) } : {}) } : null;
+      organizationId: row.org_id, creatorUserId: row.creator_user_id,
+      ...(row.session_expires_at ? { sessionRemainingMs: Math.max(0, row.session_expires_at.getTime() - row.database_now.getTime()) } : {}) } : null;
   }
 
   /** Internal only: private route data is deliberately absent from workspace(). */
