@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks();
 });
 
-async function open(options: { push?: boolean; renew?: boolean; presenceRequired?: boolean; tokenSeconds?: number } = {}) {
+async function open(options: { push?: boolean; renew?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean } = {}) {
   const identity = { deviceId: "11111111-1111-4111-8111-111111111111", registrationId: "22222222-2222-4222-8222-222222222222",
     instanceId: "33333333-3333-4333-8333-333333333333" };
   const user = { id: "44444444-4444-4444-8444-444444444444", authentication: { sessionId: "session", tokenExpiresAt: Date.now()/1000+(options.tokenSeconds ?? 3600) } } as AuthedUser;
@@ -28,7 +28,7 @@ async function open(options: { push?: boolean; renew?: boolean; presenceRequired
   const snapshot = vi.spyOn(devices, "snapshot").mockResolvedValue(value);
   let lease = Date.now() + 65_000;
   const renewPresence = vi.spyOn(devices, "renewPresence").mockImplementation(async () => { lease = Date.now() + 65_000; return new Date(lease).toISOString(); });
-  const signals = { start: async () => {}, healthy: () => true, wait: waits.wait.bind(waits) };
+  const signals = { start: async () => {}, healthy: () => true, delivering: options.delivering ?? (() => true), wait: waits.wait.bind(waits) };
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", user); await next(); });
   app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}),
@@ -71,6 +71,22 @@ describe("with device pushes (CLOUD_V2_DEVICE_EVENTS_PUSH)", () => {
     expect(f.snapshot).not.toHaveBeenCalled();
     expect(f.heartbeats()).toBe(9);
     expect(f.output()).toContain('"presence":{"presenceRequired":false,"reachableUntil":null}');
+  });
+
+  it("reads at every heartbeat while LISTEN is up but unproven (deaf), keeps the stream open, and idles again once proven", async () => {
+    let delivering = true;
+    const f = await open({ push: true, presenceRequired: false, delivering: () => delivering }); f.snapshot.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.snapshot).not.toHaveBeenCalled();
+    delivering = false;
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(f.snapshot).toHaveBeenCalledTimes(3);
+    expect(f.closed()).toBe(false);
+    delivering = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    f.snapshot.mockClear();
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(f.snapshot).not.toHaveBeenCalled();
   });
 
   it("rereads an idle stream at the ten-minute safety interval", async () => {

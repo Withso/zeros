@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type pg from "pg";
-import { withSystemTx, type Tx } from "../db.js";
-import { postgresNotificationSubscription } from "../postgres-notifications.js";
+import type { Tx } from "../db.js";
+import { DELIVERY_PROOF_INTERVAL_MS, postgresNotificationSubscription } from "../postgres-notifications.js";
+import { sql, SqlFragment } from "../sql-fragment.js";
 import { CLOUD_ENVIRONMENT_RELOAD_CHANNEL } from "./environment-store.js";
 import type { CloudV2WorkerSession } from "./store.js";
 
@@ -51,7 +52,8 @@ export type WorkerSessionScopes = { workspaceId: string; organizationId: string;
 /** `known` is a knownDigest, or "*" for an active workspace, whose reload never reads pins. `expiresAt` is monotonic. */
 type Entry = { session: CachedWorkerSession; known: string; scopes: WorkerSessionScopes; expiresAt: number; loadedAt: number };
 type Counters = { hits: number; loads: number; stale: number; invalidations: number; flushes: number; bypasses: number; mismatches: number;
-  heartbeats: number; heartbeatsSeen: number; heartbeatFailures: number };
+  /** Proof beats heard by this process; trigger checks run and failed (once per proof window). */
+  heartbeatsSeen: number; triggerChecks: number; triggerCheckFailures: number };
 
 /** The cache key: the token itself is never kept or logged. */
 export function workerSessionKey(token: string, bootId: string): string {
@@ -101,7 +103,7 @@ export class WorkerSessionCache {
   private sequence = 0;
   private flushedAt = 0;
   readonly counters: Counters = { hits: 0, loads: 0, stale: 0, invalidations: 0, flushes: 0, bypasses: 0, mismatches: 0,
-    heartbeats: 0, heartbeatsSeen: 0, heartbeatFailures: 0 };
+    heartbeatsSeen: 0, triggerChecks: 0, triggerCheckFailures: 0 };
   /** Shadow mode: mismatches by reason, for the census. */
   readonly mismatchReasons = new Map<string, number>();
 
@@ -248,82 +250,58 @@ export async function workerSessionBounds(tx: Tx, session: Pick<CloudV2WorkerSes
   return row ? { ownerUserId: row.owner_user_id, remainingMs: row.remaining_ms } : { ownerUserId: null, remainingMs: 0 };
 }
 
-export const WORKER_SESSION_HEARTBEAT_MS = 15_000;
+export const WORKER_SESSION_HEARTBEAT_MS = DELIVERY_PROOF_INTERVAL_MS;
 /** The tables whose 0300 trigger the heartbeat checks before the cache may serve anything. */
 export const WORKER_SESSION_TRIGGER_TABLES: readonly string[] = Object.entries(WORKER_SESSION_CACHE_INPUTS)
   .filter(([, input]) => input.columns === "all" || input.columns.length).map(([table]) => table);
-
-/** Proof that this process's LISTEN session hears the channel: its own heartbeat, sent through the query pool, arrived
- * within two intervals. A heartbeat that arrives after a longer gap means notices may have been missed meanwhile. */
-export class WorkerSessionDelivery {
-  private last: number | undefined;
-  constructor(private readonly intervalMs: number, private readonly now: () => number = () => performance.now()) {}
-  reset(): void { this.last = undefined; }
-  delivered(): boolean { return this.last !== undefined && this.now() - this.last <= 2 * this.intervalMs; }
-  /** Records an arrival; true when the gap since the previous one (or a reset) requires a flush. */
-  arrived(): boolean {
-    const gap = this.last === undefined || this.now() - this.last > 2 * this.intervalMs;
-    this.last = this.now();
-    return gap;
-  }
-}
+/** Present, enabled, row-level, AFTER, unconditional and without a column list, on each table: a count of tables. */
+const WORKER_SESSION_TRIGGER_CHECK = sql`SELECT count(DISTINCT c.relname)::int FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+  JOIN pg_proc p ON p.oid=t.tgfoid
+  WHERE t.tgname='zz_cloud_v2_worker_session' AND p.proname='notify_cloud_v2_worker_session' AND t.tgenabled IN ('O','A')
+    AND (t.tgtype & 1)=1 AND (t.tgtype & 66)=0 AND t.tgqual IS NULL AND cardinality(t.tgattr::int2[])=0
+    AND c.relnamespace='public'::regnamespace
+    AND c.relname IN (${SqlFragment.list(WORKER_SESSION_TRIGGER_TABLES.map(table => SqlFragment.text(table, /^[a-z_][a-z0-9_]*$/)))})`;
 
 export type WorkerSessionCacheRuntime = { cache: WorkerSessionCache; stop: () => Promise<void> };
 
-/** One cache, one LISTEN subscription and one heartbeat per process. Undefined when off: environment-reload runs exactly
- * as before. The cache serves only while the subscription is up, this process's last heartbeat arrived within two
- * intervals, and the last heartbeat's check found every 0300 trigger present, enabled and row-level; otherwise every
- * poll reads. The heartbeat is one transaction per process per interval, counted in the census. */
+/** One cache and one LISTEN subscription per process. Undefined when off: environment-reload runs exactly as before.
+ * The cache serves only while the subscription is healthy, which its deliveryProof makes mean that this process's
+ * listener heard its own beat within the proof window, and the last trigger check found every 0300 trigger present,
+ * enabled and row-level; otherwise every poll reads. Both ride on the listener's shared beat, not one of their own:
+ * per process, a beat every 10 s and this check once per 30 s window, about 8 transactions a minute, in the census. */
 export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined, listenerPool: pg.Pool, queryPool: pg.Pool,
   options: { logger?: Pick<Console, "log" | "error">; heartbeatMs?: number } = {}): WorkerSessionCacheRuntime | undefined {
   if (!mode || mode === "off") return undefined;
   const logger = options.logger ?? console, heartbeatMs = options.heartbeatMs ?? WORKER_SESSION_HEARTBEAT_MS;
-  const nonce = randomUUID(), delivery = new WorkerSessionDelivery(heartbeatMs);
-  let triggers = false, stopped = false;
-  const cache = new WorkerSessionCache({ mode, healthy: () => listener.healthy() && triggers && delivery.delivered(),
-    log: line => logger.log(line) });
-  const beat = async () => {
-    if (stopped) return;
-    try {
-      const row = (await withSystemTx(queryPool, tx => tx.query<{ triggers: number }>(
-        // Present, enabled, row-level, AFTER, unconditional and without a column list, on each table.
-        `SELECT pg_notify($1, $2) IS NULL AS sent, (SELECT count(DISTINCT c.relname)::int FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
-           JOIN pg_proc p ON p.oid=t.tgfoid
-         WHERE t.tgname='zz_cloud_v2_worker_session' AND p.proname='notify_cloud_v2_worker_session' AND t.tgenabled IN ('O','A')
-           AND (t.tgtype & 1)=1 AND (t.tgtype & 66)=0 AND t.tgqual IS NULL AND cardinality(t.tgattr::int2[])=0
-           AND c.relnamespace='public'::regnamespace AND c.relname=ANY($3::text[])) AS triggers`,
-        [WORKER_SESSION_CHANNEL, `h:${nonce}`, WORKER_SESSION_TRIGGER_TABLES]))).rows[0]!;
-      cache.counters.heartbeats += 1;
-      const complete = row.triggers === WORKER_SESSION_TRIGGER_TABLES.length;
-      if (complete !== triggers) {
-        if (!complete) {
-          cache.flush();
-          logger.error(`[cloud-v2] worker-session-cache disabled: ${row.triggers} of ${WORKER_SESSION_TRIGGER_TABLES.length} worker session ` +
-            "triggers are present, enabled and row-level; every environment-reload poll reads");
-        } else logger.log("[cloud-v2] worker-session-cache triggers verified");
-        triggers = complete;
-      }
-    } catch { cache.counters.heartbeatFailures += 1; }
+  let triggers = false;
+  const cache = new WorkerSessionCache({ mode, healthy: () => listener.healthy() && triggers, log: line => logger.log(line) });
+  const checked = (value: unknown) => {
+    cache.counters.triggerChecks += 1;
+    const complete = value === WORKER_SESSION_TRIGGER_TABLES.length;
+    if (complete === triggers) return;
+    if (!complete) {
+      cache.flush();
+      logger.error(`[cloud-v2] worker-session-cache disabled: ${Number(value)} of ${WORKER_SESSION_TRIGGER_TABLES.length} worker session ` +
+        "triggers are present, enabled and row-level; every environment-reload poll reads");
+    } else logger.log("[cloud-v2] worker-session-cache triggers verified");
+    triggers = complete;
   };
   const listener = postgresNotificationSubscription(listenerPool, {
     channels: WORKER_SESSION_CACHE_CHANNELS,
-    onReady: () => { delivery.reset(); cache.flush(); void beat(); },
-    onDisconnect: () => { delivery.reset(); cache.flush(); },
+    deliveryProof: { pool: queryPool, intervalMs: heartbeatMs,
+      heard: () => { cache.counters.heartbeatsSeen += 1; },
+      check: { query: WORKER_SESSION_TRIGGER_CHECK, result: checked, failed: () => { cache.counters.triggerCheckFailures += 1; } } },
+    // Proof arriving (at connect or after a lapse) or lost: notices may have been missed, so nothing cached survives.
+    onReady: () => cache.flush(),
+    onDisconnect: () => cache.flush(),
     onNotification: notice => {
       const hint = workerSessionHint(notice.channel, notice.payload);
       if (hint === "flush") return cache.flush();
-      if ("heartbeat" in hint) {
-        // Another process's heartbeat proves nothing about this session.
-        if (hint.heartbeat !== nonce) return;
-        cache.counters.heartbeatsSeen += 1;
-        if (delivery.arrived()) cache.flush();
-        return;
-      }
+      // An N-1 process's own heartbeat on this channel; proof now travels on the listener pool's beat.
+      if ("heartbeat" in hint) return;
       cache.invalidate(hint);
     },
   });
-  const heartbeat = setInterval(() => void beat(), heartbeatMs);
-  heartbeat.unref();
   const report = setInterval(() => {
     const counters = { ...cache.counters };
     if (!Object.values(counters).some(Boolean)) return;
@@ -334,9 +312,7 @@ export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined
       ...(counters.mismatches ? { mismatchReasons: reasons } : {}) })}`);
   }, 60_000);
   report.unref();
-  // The shared listener retries on its own; until it is ready, and a heartbeat has arrived, every poll reads.
-  const subscription = listener;
-  void subscription.start().catch(() => {});
-  void beat();
-  return { cache, stop: async () => { stopped = true; clearInterval(heartbeat); clearInterval(report); cache.flush(); await subscription.stop(); } };
+  // The shared listener retries on its own; until it is proven and the triggers are checked, every poll reads.
+  void listener.start().catch(() => {});
+  return { cache, stop: async () => { clearInterval(report); cache.flush(); await listener.stop(); } };
 }

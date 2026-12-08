@@ -28,8 +28,9 @@ database("event scheduling with PostgreSQL", () => {
   afterEach(async () => { for (const stop of stops.splice(0).reverse()) await stop(); await listener.end(); vi.restoreAllMocks(); });
   afterAll(() => pool.end());
 
-  /** The publisher with a 300 ms base fallback (as WORKER_POLL_INTERVALS_MS allows) and the given safety interval. */
-  async function start(safetyMs: number) {
+  /** The publisher with a 300 ms base fallback (as WORKER_POLL_INTERVALS_MS allows) and the given safety interval;
+   * `proofMs`: LISTEN health is also proven by a deliveryProof beat at that interval. */
+  async function start(safetyMs: number, proofMs?: number) {
     const wakes = Object.assign(new WorkerWakeSource(), { safetyMs });
     const reads = vi.fn();
     const counted = new Proxy(pool, { get(target, key, receiver) {
@@ -37,7 +38,8 @@ database("event scheduling with PostgreSQL", () => {
       return Reflect.get(target, key, receiver);
     } });
     const publisher = new SecurityEventPublisher(counted, { error: vi.fn() }, { intervalMs: 300, wakes });
-    stops.push(startWorkerNotifications(listener, { security: () => publisher.notify() }, { warn: vi.fn() }, wakes));
+    stops.push(startWorkerNotifications(listener, { security: () => publisher.notify() }, { warn: vi.fn() }, wakes,
+      proofMs ? { pool, intervalMs: proofMs } : undefined));
     stops.push(publisher.start());
     await vi.waitFor(() => expect(wakes.healthy()).toBe(true));
     return { wakes, reads };
@@ -63,6 +65,22 @@ database("event scheduling with PostgreSQL", () => {
     expect(reads).not.toHaveBeenCalled();
     await insert();
     await vi.waitFor(async () => expect(await delivered()).toBe(true), { timeout: 2_000 });
+  });
+
+  it("with deliveryProof, polls again within the proof window of LISTEN going deaf with its socket up, and publishes", async () => {
+    const sessions: pg.PoolClient[] = [];
+    listener.on("acquire", client => sessions.push(client));
+    const { wakes, reads } = await start(60_000, 300);
+    reads.mockClear();
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    // Beats go through the query pool, so only the publisher's reads are idle here.
+    const idle = reads.mock.calls.length;
+    await sessions.at(-1)!.query("UNLISTEN *");
+    await vi.waitFor(() => expect(wakes.healthy()).toBe(false), { timeout: 1_500 });
+    await insert();
+    await vi.waitFor(async () => expect(await delivered()).toBe(true), { timeout: 3_000 });
+    expect(reads.mock.calls.length).toBeGreaterThan(idle);
+    await vi.waitFor(() => expect(wakes.healthy()).toBe(true), { timeout: 5_000 });
   });
 
   it("publishes an event committed while LISTEN is down", async () => {

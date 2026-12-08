@@ -123,6 +123,8 @@ database.each([false, true])("negotiated device stream liveness (pushes %s)", pu
 
     it("rereads only the changed person's streams on a sign-in hint", async () => {
       const mac = await register(); await connect(mac);
+      // Proven first: proof arriving after the stream opens replays (rereads) every stream once.
+      await f.signals.start(); await vi.waitFor(() => expect(f.signals.delivering()).toBe(true), { timeout: 5_000 });
       const stream = await open(mac); await stream.event("ready");
       const snapshot = vi.spyOn(f.devices, "snapshot");
       await pool.query("UPDATE users SET display_name='Someone else' WHERE id=$1", [f.other.id]);

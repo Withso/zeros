@@ -21,10 +21,12 @@ suite("worker session verdicts for environment reload", () => {
   afterAll(async () => { await pool.end(); await listeners.end(); });
   afterEach(async () => { vi.restoreAllMocks(); await f?.close(); });
 
-  const setup = async (workerSessionCache: "off" | "shadow" | "on", options: { personal?: boolean; heartbeatMs?: number } = {}) => {
+  const setup = async (workerSessionCache: "off" | "shadow" | "on",
+    options: { personal?: boolean; heartbeatMs?: number; listenerPool?: pg.Pool } = {}) => {
     const heartbeat = options.heartbeatMs ? { workerSessionHeartbeatMs: options.heartbeatMs } : {};
-    f = await executionFixture(pool, options.personal ? { personal: true, workerSessionCache, listenerPool: listeners, ...heartbeat }
-      : { teamOwnership: true, workerSessionCache, listenerPool: listeners, ...heartbeat });
+    const listenerPool = options.listenerPool ?? listeners;
+    f = await executionFixture(pool, options.personal ? { personal: true, workerSessionCache, listenerPool, ...heartbeat }
+      : { teamOwnership: true, workerSessionCache, listenerPool, ...heartbeat });
     expect((await f.hello(features())).status).toBe(200);
     const cache = f.cp.workers.workerSessionCache;
     if (workerSessionCache !== "off") { await vi.waitFor(() => expect(cache?.healthy()).toBe(true), { timeout: 10_000 }); await settle(); }
@@ -111,27 +113,75 @@ suite("worker session verdicts for environment reload", () => {
     expect(after.transactions).toBe(1);
   });
 
-  it("serves nothing once this process's own heartbeat stops arriving, and again once it is back", async () => {
+  it("serves nothing once this process's own beat stops arriving, and again once it is back", async () => {
     const cache = (await setup("on", { heartbeatMs: 300 }))!;
-    // Another process's heartbeat on the shared channel proves nothing about this session.
+    // An N-1 process's heartbeat on this channel proves nothing about this session.
     await pool.query("SELECT pg_notify('zeros_cloud_v2_worker_session', $1)", [`h:${randomUUID()}`]);
     expect((await poll()).transactions).toBe(1);
     expect((await poll()).transactions).toBe(0);
     expect(cache.counters.heartbeatsSeen).toBeGreaterThanOrEqual(1);
-    // The heartbeat's own transactions fail (its connection is refused); every request's still succeeds.
+    // The listener pool's beat fails (its connection is refused); every request's still succeeds.
     const connect = pool.connect.bind(pool);
     let blocked = true;
-    vi.spyOn(pool, "connect").mockImplementation(((...args: unknown[]) => blocked && new Error().stack?.includes("worker-session-cache.ts")
+    vi.spyOn(pool, "connect").mockImplementation(((...args: unknown[]) => blocked && new Error().stack?.includes("postgres-notifications.ts")
       ? Promise.reject(new Error("fixture: heartbeat refused")) : (connect as (...a: unknown[]) => unknown)(...args)) as never);
     await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 5_000 });
     expect((await poll()).transactions).toBe(1);
     expect((await poll()).transactions).toBe(1);
     expect(cache.size).toBe(0);
-    expect(cache.counters.heartbeatFailures).toBeGreaterThanOrEqual(1);
+    await vi.waitFor(() => expect(cache.counters.triggerCheckFailures).toBeGreaterThanOrEqual(1), { timeout: 3_000 });
     blocked = false;
     await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 5_000 });
     expect((await poll()).transactions).toBe(1);
     expect((await poll()).transactions).toBe(0);
+  });
+
+  it("serves nothing while its LISTEN session is deaf with the socket up, and again once that session is replaced", async () => {
+    // A pool of its own: a replaced deaf session backs off the next replacement on the same listener.
+    const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2, application_name: `${listenerName}-deaf` });
+    const sessions: pg.PoolClient[] = [];
+    own.on("acquire", client => sessions.push(client));
+    try {
+      const cache = (await setup("on", { heartbeatMs: 300, listenerPool: own }))!;
+      expect((await poll()).transactions).toBe(1);
+      expect((await poll()).transactions).toBe(0);
+      const deaf = sessions.at(-1)!, before = sessions.length;
+      await deaf.query("UNLISTEN *");
+      // Lost within the proof window: every poll reads, and nothing cached survives.
+      await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 1_500 });
+      expect(cache.size).toBe(0);
+      expect((await poll()).transactions).toBe(1);
+      expect((await poll()).transactions).toBe(1);
+      await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 5_000 });
+      expect(sessions.length).toBeGreaterThan(before);
+      expect((await poll()).transactions).toBe(1);
+      expect((await poll()).transactions).toBe(0);
+    } finally { await f.close(); await own.end(); }
+  });
+
+  it.each([
+    ["the creator leaves the organization", (x: ExecutionFixture) => pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [x.organizationId, x.creator.id])],
+    ["another boot replaces the worker", (x: ExecutionFixture) => pool.query("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [x.workspace.id, randomUUID()])],
+  ])("refuses within the proof window when %s while its LISTEN session is deaf, and still after recovery", { timeout: 20_000 }, async (_name, revoke) => {
+    // A pool of its own: a replaced deaf session backs off the next replacement on the same listener.
+    const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2, application_name: `${listenerName}-deaf` });
+    const sessions: pg.PoolClient[] = [];
+    own.on("acquire", client => sessions.push(client));
+    try {
+      const cache = (await setup("on", { heartbeatMs: 300, listenerPool: own }))!;
+      expect((await poll()).transactions).toBe(1);
+      expect((await poll()).transactions).toBe(0);
+      await sessions.at(-1)!.query("UNLISTEN *");
+      // Its notice is lost: the cached verdict may answer until proof lapses, three beats after the last one heard.
+      await revoke(f);
+      const started = Date.now();
+      await vi.waitFor(async () => expect((await poll()).status).toBe(401), { timeout: 3_000, interval: 50 });
+      expect(Date.now() - started).toBeLessThan(1_500);
+      await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 5_000 });
+      const after = await poll();
+      expect(after.status).toBe(401);
+      expect(after.transactions).toBe(1);
+    } finally { await f.close(); await own.end(); }
   });
 
   it("serves nothing while any worker session trigger is disabled, and says so", async () => {

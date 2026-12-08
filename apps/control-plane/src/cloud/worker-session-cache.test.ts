@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CLOUD_ENVIRONMENT_RELOAD_CHANNEL } from "./environment-store.js";
 import { knownDigest, WORKER_SESSION_CACHE_INPUTS, WORKER_SESSION_CHANNEL, WORKER_SESSION_MAX_AGE_MS, WORKER_SESSION_TRIGGER_TABLES,
-  WorkerSessionCache, WorkerSessionDelivery, workerSessionHint, workerSessionKey, workerSessionMismatch,
+  WorkerSessionCache, workerSessionHint, workerSessionKey, workerSessionMismatch,
   type CachedWorkerSession } from "./worker-session-cache.js";
 import type { CloudV2WorkerSession } from "./store.js";
 
@@ -220,23 +220,6 @@ describe("worker session cache", () => {
     for (let i = 0; i <= 100_000; i += 1) h.cache.invalidate({ userId: `00000000-0000-4000-8000-${i.toString().padStart(12, "0")}` });
     expect(flush).toHaveBeenCalledTimes(1);
     expect(moved.size).toBeLessThanOrEqual(100_000);
-  });
-
-  it("proves delivery only while this process's heartbeat arrived within two intervals", () => {
-    let now = 0;
-    const delivery = new WorkerSessionDelivery(15_000, () => now);
-    expect(delivery.delivered()).toBe(false);
-    expect(delivery.arrived()).toBe(true);
-    expect(delivery.delivered()).toBe(true);
-    now += 15_000;
-    expect(delivery.arrived()).toBe(false);
-    now += 30_000;
-    expect(delivery.delivered()).toBe(true);
-    now += 1;
-    expect(delivery.delivered()).toBe(false);
-    expect(delivery.arrived()).toBe(true);
-    delivery.reset();
-    expect(delivery.delivered()).toBe(false);
   });
 
   it("requires a trigger on every table the cached reads filter or join on", () => {
