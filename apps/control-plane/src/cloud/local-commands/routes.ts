@@ -15,9 +15,10 @@ import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
 import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
 import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema } from "../workspace-sync/contract.js";
 
-/** `push` (CLOUD_V2_DEVICE_EVENTS_PUSH): the events stream reads the database on hints, not on every heartbeat. */
+/** `push` (CLOUD_V2_DEVICE_EVENTS_PUSH): the events stream reads the database on hints, not on every heartbeat.
+ * `renewPresence` (CLOUD_V2_DEVICE_PRESENCE_RENEW, with `push`): a heartbeat renews required presence with one keyed write. */
 export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands;
-  notifications?: CloudNotifyUser; push?: boolean };
+  notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
 export function localRouteError(error: Error, c: Context): Response {
   // PostgreSQL errors may include a failing row, including encrypted material
@@ -182,10 +183,17 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             const observedChange = deviceChanged; deviceChanged = false;
             // With pushes, every input of the snapshot that a hint covers (device and session fences, connected Macs,
             // requests, notifications, security events, a LISTEN reconnect) wakes this stream, so it reads only then.
-            // Required presence is renewed by this read, so it keeps the heartbeat cadence.
-            const read = !deps.push || !snapshot || woken || observedChange || pendingNotifications.size > 0
-              || heartbeat && (snapshot.presence.presenceRequired || ++beatsSinceRead >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS);
+            // Required presence is renewed by this read, or by the keyed renewal, so it keeps the heartbeat cadence.
+            const due = heartbeat && ++beatsSinceRead >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS;
+            const renew = deps.push && deps.renewPresence && initial.streamId && heartbeat && snapshot?.presence.presenceRequired;
+            let read = !deps.push || !snapshot || woken || observedChange || pendingNotifications.size > 0 || due
+              || heartbeat && snapshot.presence.presenceRequired && !renew;
             woken = false;
+            if (!read && renew) {
+              const reachableUntil = await deps.devices.renewPresence(user, identity, initial.streamId!);
+              if (reachableUntil) snapshot = { ...snapshot!, presence: { ...snapshot!.presence, reachableUntil } };
+              else read = true;
+            }
             if (read) { snapshot = await deps.devices.snapshot(user, identity, initial.streamId ?? undefined); beatsSinceRead = 0; }
             if (!snapshot) throw new Error("device_snapshot_missing");
             const encodedPresence = JSON.stringify(snapshot.presence);

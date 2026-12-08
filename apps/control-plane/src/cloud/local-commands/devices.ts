@@ -106,6 +106,27 @@ export class CloudLocalDevices {
     }, { consistentRead: streamId === undefined });
   }
 
+  /** One heartbeat's presence renewal for the stream that owns the device's liveness, in one keyed statement: the same
+   * binding, stream, session authority and presence checks as `snapshot`, without its locked read. A lease with more than
+   * 50 seconds left is returned untouched. Null when nothing matches (the row, stream, binding, presence or authority
+   * changed): the caller reads the full snapshot, which reports or ends it. */
+  renewPresence(user: AuthedUser, binding: LocalDeviceBinding, streamId: string): Promise<string | null> {
+    const current = `d.user_id=$1 AND d.device_id=$7 AND d.registration_id=$8 AND d.instance_id=$9 AND d.liveness_stream_id=$10
+      AND d.provider_session_id=$5 AND d.revoked_at IS NULL AND d.liveness_instance_id=d.instance_id AND d.reason_instance_id=d.instance_id
+      AND ${presenceSql} AND (${SECURITY_STREAM_AUTHORITY})`;
+    return withSystemTx(this.pool, async tx => {
+      // The outer read sees the row as the statement began; a concurrent replacement fails the UPDATE's recheck, so
+      // at worst this returns the unextended lease, and the next heartbeat falls back.
+      const { rows } = await tx.query<{ reachable_until: Date | null }>(`WITH renewed AS (
+          UPDATE local_command_devices d SET reachable_until=clock_timestamp()+interval '65 seconds',updated_at=clock_timestamp()
+          WHERE ${current} AND (d.reachable_until IS NULL OR d.reachable_until<clock_timestamp()+interval '50 seconds')
+          RETURNING d.reachable_until)
+        SELECT coalesce((SELECT reachable_until FROM renewed),d.reachable_until) AS reachable_until FROM local_command_devices d WHERE ${current}`,
+      [...securityStreamParameters(user), binding.deviceId, binding.registrationId, binding.instanceId, streamId]);
+      return rows[0]?.reachable_until?.toISOString() ?? null;
+    });
+  }
+
   openStream(user: AuthedUser, binding: LocalDeviceBinding) {
     return withSystemTx(this.pool, async tx => {
       const row = await this.verify(tx, user, binding, true);

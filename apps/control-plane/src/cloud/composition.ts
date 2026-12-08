@@ -563,7 +563,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,
     localDevices: { devices: localDevices, signals: localCommandSignals, requests: localCommands, notifications,
-      ...(v2.deviceEventsPush ? { push: true } : {}) },
+      ...(v2.deviceEventsPush ? { push: true } : {}), ...(v2.devicePresenceRenew ? { renewPresence: true } : {}) },
     workspaceSync,
     workspaceGithubReadTokens,
   };

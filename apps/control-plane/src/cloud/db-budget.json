@@ -16,5 +16,15 @@
   "workerSessionCache": {
     "worker.environment-reload(first)": 1,
     "worker.environment-reload(repeat)": 0
+  },
+  "idle": {
+    "device.presence-minute(snapshot)": {
+      "transactions": 1,
+      "statements": 3
+    },
+    "device.presence-minute(renew)": {
+      "transactions": 1,
+      "statements": 1
+    }
   }
 }

@@ -74,6 +74,14 @@ it("keeps device events reading on every heartbeat until a deployment opts in, a
   expect(loadConfig({ ...base, CLOUD_V2_DEVICE_EVENTS_PUSH: "off" }).cloudV2?.deviceEventsPush).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_EVENTS_PUSH: "true" })).toThrow("CLOUD_V2_DEVICE_EVENTS_PUSH");
 });
+it("keeps keyed device presence renewal off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.devicePresenceRenew).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_RENEW: " On " }).cloudV2?.devicePresenceRenew).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_RENEW: "off" }).cloudV2?.devicePresenceRenew).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_DEVICE_PRESENCE_RENEW: "true" })).toThrow("CLOUD_V2_DEVICE_PRESENCE_RENEW");
+});
 it("keeps checkpoint retries off until a deployment enables them, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
