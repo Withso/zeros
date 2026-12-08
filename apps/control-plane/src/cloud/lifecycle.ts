@@ -255,14 +255,14 @@ export type CloudV2LifecycleDeps = {
    * stopped, set-up machine; their builds run beside Cloud Computer builds. */
   readyCopies?: Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "prepare" | "fetchBase">
     & Partial<Pick<CloudV2ReadyCopyForks<CloudV2LifecycleWorkspace>, "verify" | "verifyMachine">>;
-  readyCopyBuilds?: { tick(): Promise<void>; close?(): void };
+  readyCopyBuilds?: { tick(options?: { ifDue?: boolean }): Promise<void>; close?(): void };
   runtimeUpdates?: { tick(): Promise<void>; close(): void };
   recovery?: { start(): () => Promise<void> };
   executionActivations?: { tick(): Promise<void> };
   /** Gates an idle timer sweep's candidate scans (sweep-probe.ts). Without it every sweep is full. */
   sweepProbe?: Pick<CloudV2SweepProbe, "read">;
   /** Event scheduling: the provider-stop scan, checkpoint retry and maintenance wake run only when the probe finds work
-   * for them (or on a full pass), not on every timer sweep. */
+   * for them (or on a full pass), not on every timer sweep. A full pass reads ready copies' due work before their tick. */
   probeClaims?: boolean;
   /** Retries a stop's failed checkpoint on a fork of the stopped VM. */
   checkpointRetry?: boolean;
@@ -579,7 +579,8 @@ export class CloudV2Lifecycle {
         .catch(() => {}).finally(() => { this.building = null; });
     // A ready copy clones and sets up a whole repository; it never waits for, or holds up, a Cloud Computer build.
     if (this.deps.readyCopyBuilds && !this.copying && due.readyCopies)
-      this.copying = this.deps.readyCopyBuilds.tick().catch(() => {}).finally(() => { this.copying = null; });
+      this.copying = (due === ALL_DUE && this.deps.probeClaims ? this.deps.readyCopyBuilds.tick({ ifDue: true }) : this.deps.readyCopyBuilds.tick())
+        .catch(() => {}).finally(() => { this.copying = null; });
     // A probe that found none of a scan's work stands for that scan, as the lease and heal scans below.
     const probed = (category: "providerStop" | "checkpointRetry" | "maintenanceWake") => !this.deps.probeClaims || due[category];
     // Idle stop skips a workspace with pending messages; this finds the ones whose VM Boat stopped underneath them.

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
+import { observeTransactionTiming } from "../request-timing.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
@@ -350,6 +351,31 @@ d("cloud v2 ready copies", () => {
     // Not retried within the hour.
     await builder.maintain();
     expect(await copies.list(org)).toHaveLength(2);
+  });
+
+  it("has a sweep that did not probe read ready copies' due work once, and do nothing more when there is none", async () => {
+    await liveBase();
+    await copyBuilder().tick();
+    const settled = await copies.list(org);
+    expect(settled).toMatchObject([{ generation: 1, state: "ready" }]);
+    const transactions = async (work: () => Promise<void>) => {
+      let count = -1;
+      await observeTransactionTiming(work, summary => { count = summary.transactions; });
+      return count;
+    };
+    expect(await transactions(() => copyBuilder().tick({ ifDue: true }))).toBe(1);
+    expect(await transactions(() => copyBuilder().tick())).toBeGreaterThan(5);
+    expect(await copies.list(org)).toEqual(settled);
+    // Due work: the read finds it and the tick runs in full, as without it.
+    clock += 7 * DAY + 60_000;
+    await copyBuilder().tick({ ifDue: true });
+    expect(await row(2)).toMatchObject({ state: "ready", refresh: true });
+    // A read that fails runs the statements anyway.
+    clock += 7 * DAY + 60_000;
+    vi.spyOn(copies, "anyDue").mockRejectedValueOnce(Object.assign(new Error("unavailable"), { code: "read_failed" }));
+    await copyBuilder().tick({ ifDue: true });
+    expect(await row(3)).toMatchObject({ state: "ready", refresh: true });
+    expect(warnings).toContain("[cloud-v2] ready copy due read failed (read_failed)");
   });
 
   it("switches generations atomically while a create forks the old one, and deletes it only after that fork has its machine", async () => {
