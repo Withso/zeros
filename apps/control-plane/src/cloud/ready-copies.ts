@@ -13,7 +13,7 @@
 import { CLOUD_V2_HOME_PATH, projectFolderName, repositoryFolderNames } from "./workspace-layout.js";
 import { createHash, randomUUID } from "node:crypto";
 import type pg from "pg";
-import { withSystemTx, type Tx } from "../db.js";
+import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import { anyRow } from "./sweep-probe.js";
 import { HttpError } from "../authz.js";
@@ -377,6 +377,12 @@ export class CloudV2ReadyCopies {
     const at = SqlFragment.timestamp(now);
     return anyRow([UNAVAILABLE_ORGANIZATION, UNAVAILABLE_PROJECT, REMOVED_CONNECTION, expiringCopies(at), interruptedCopies(at),
       refreshableCopies(at), UNRECOVERED_COPIES, REQUESTED_WITH_BASE, queuedCopies(at), cleanableCopies(at)]);
+  }
+
+  /** `due(now)` on its own, in one statement. */
+  async anyDue(now: Date): Promise<boolean> {
+    const { rows } = await withSystemStatement<{ due: boolean }>(this.pool, sql`SELECT ${this.due(now)} AS due`);
+    return rows[0]?.due !== false;
   }
 
   // ── Builds ──────────────────────────────────────────────
@@ -951,8 +957,14 @@ export class CloudV2ReadyCopyBuilder {
       refresh: !!ready, inputs: await copies.inputs(organizationId, projectId), manualRetry: true, trigger: "manual", triggeredBy: userId });
   }
 
-  async tick(): Promise<void> {
+  /** `ifDue`: for a sweep that did not probe ready copies. One read of `due` stands for the statements below when it
+   * finds nothing; a read that fails runs them, as before. */
+  async tick(options: { ifDue?: boolean } = {}): Promise<void> {
     if (this.closed) return;
+    if (options.ifDue && !await this.deps.copies.anyDue(this.now()).catch(error => {
+      this.deps.logger?.warn(`[cloud-v2] ready copy due read failed (${code(error, "database_error")})`);
+      return true;
+    })) return;
     await this.maintain();
     if (this.closed) return;
     const job = await this.deps.copies.claim(this.now());

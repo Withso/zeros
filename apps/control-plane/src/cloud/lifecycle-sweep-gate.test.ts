@@ -35,7 +35,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
   const executionActivations = { tick: vi.fn(async () => {}) };
   const runtimeUpdates = { tick: vi.fn(async () => {}), close: vi.fn() };
   const builds = { tick: vi.fn(async (_options?: { candidates?: boolean; bases?: boolean; sharedBase?: boolean }) => {}), close: vi.fn() };
-  const readyCopyBuilds = { tick: vi.fn(async () => {}), close: vi.fn() };
+  const readyCopyBuilds = { tick: vi.fn(async (_options?: { ifDue?: boolean }) => {}), close: vi.fn() };
   const sweepProbe = { read: vi.fn(async (_now: Date) => ({ due: await due(), lifecycleNextMs: next() })) };
   let release!: (value: boolean) => void;
   const stopWorker = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
@@ -47,7 +47,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     computers: builds.tick.mock.calls.filter(([options]) => options?.candidates !== false).length,
     computerTimers: builds.tick.mock.calls.length, copies: readyCopyBuilds.tick.mock.calls.length,
   });
-  return { lifecycle, store, builds, sweepProbe, executionActivations, counts, release: (value: boolean) => release?.(value) };
+  return { lifecycle, store, builds, readyCopyBuilds, sweepProbe, executionActivations, counts, release: (value: boolean) => release?.(value) };
 }
 
 const FULL = { activations: 1, runtime: 1, wake: 1, idle: 1, claims: 2, computers: 1, computerTimers: 1, copies: 1 };
@@ -178,6 +178,24 @@ describe("lifecycle sweep gate", () => {
       due = { ...NONE, providerStop: true, checkpointRetry: true, maintenanceWake: true };
       await vi.advanceTimersByTimeAsync(60_000);
       expect(scans()).toEqual(probeClaims ? [2, 2, 2] : [5, 5, 5]);
+    } finally { await stop(); }
+  });
+
+  it.each([true, false])("has a full pass read ready copies' due work before their tick only with probeClaims (%s); a probed pass ticks as it found", async probeClaims => {
+    vi.useFakeTimers();
+    let due = NONE;
+    const f = setup(async () => due, [], () => null, probeClaims ? { probeClaims } : {});
+    const stop = f.lifecycle.start();
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.readyCopyBuilds.tick.mock.calls).toEqual([probeClaims ? [{ ifDue: true }] : []]);
+      due = { ...NONE, readyCopies: true };
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.readyCopyBuilds.tick.mock.calls.slice(1)).toEqual([[]]);
+      // A notice makes the next sweep full again.
+      f.lifecycle.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.readyCopyBuilds.tick.mock.calls.slice(2)).toEqual([probeClaims ? [{ ifDue: true }] : []]);
     } finally { await stop(); }
   });
 
