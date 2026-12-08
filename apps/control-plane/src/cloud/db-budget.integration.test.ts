@@ -241,6 +241,16 @@ suite("cloud database budget per call", () => {
         await minute("device.safety-read(lease)", () => f.devices.snapshot(f.owner, mac.device, held.streamId!));
         await minute("process.lease-renewal", () => lease.tick());
         expect(lease.current).toBe(id);
+        // A token rollover (every few minutes): the ending stream's close, then the Mac's reopen. With the handoff
+        // (CLOUD_V2_DEVICE_TOKEN_HANDOFF) a held stream skips its close and the reopen rewrites the row.
+        let current = held.streamId!;
+        await minute("device.token-rollover", async () => {
+          await f.devices.closeStream(f.owner, mac.device, current);
+          current = (await f.devices.openStream(f.owner, mac.device, id)).streamId!;
+        });
+        await minute("device.token-rollover(handoff)", async () => {
+          expect((await f.devices.openStream(f.owner, mac.device, id)).leased).toBe(true);
+        });
       } finally { lease.close(); }
       // A relay app client's 30 s renewal, by time and then held by a lease (CLOUD_V2_RELAY_CLIENT_LEASE).
       const relayLease = new ProcessLease(pool, PROCESS_LEASE_HOLDERS), relay = new RuntimeHandoffStore(pool), held = new RuntimeHandoffStore(pool, { lease: relayLease });

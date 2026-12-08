@@ -388,6 +388,9 @@ export type CloudV2Config = {
   /** CLOUD_V2_DEVICE_PRESENCE_LEASE: a device stream is held by this process's lease (cloud/process-lease.ts), so its
    * presence needs no per-connection renewal. Default off. */
   devicePresenceLease?: boolean;
+  /** CLOUD_V2_DEVICE_TOKEN_HANDOFF: with devicePresenceLease, a held device stream ending at its token's end skips its close
+   * write; the Mac's reopen rewrites the row (cloud/local-commands/routes.ts). Default off. */
+  deviceTokenHandoff?: boolean;
   /** CLOUD_V2_RELAY_CLIENT_LEASE: a relay app client's runtime admission is held by this process's lease
    * (cloud/runtime-handoff-store.ts), so the relay's 30 s renewal writes nothing. Default off. */
   relayClientLease?: boolean;
@@ -504,6 +507,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(devicePresenceRenew)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PRESENCE_RENEW must be off or on");
   const devicePresenceLease = env.CLOUD_V2_DEVICE_PRESENCE_LEASE?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(devicePresenceLease)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PRESENCE_LEASE must be off or on");
+  const deviceTokenHandoff = env.CLOUD_V2_DEVICE_TOKEN_HANDOFF?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(deviceTokenHandoff)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOKEN_HANDOFF must be off or on");
   const relayClientLease = env.CLOUD_V2_RELAY_CLIENT_LEASE?.trim().toLowerCase() || "off";
   if (!["off", "on"].includes(relayClientLease)) throw new Error("Invalid environment: CLOUD_V2_RELAY_CLIENT_LEASE must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
@@ -583,6 +588,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     authorityRevisionCache: authorityRevisionCache as "off" | "shadow" | "on",
     devicePresenceRenew: devicePresenceRenew === "on",
     devicePresenceLease: devicePresenceLease === "on",
+    deviceTokenHandoff: deviceTokenHandoff === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     actingUserDefault: actingUserDefault === "1",

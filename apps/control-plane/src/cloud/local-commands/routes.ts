@@ -22,7 +22,9 @@ import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema }
  * `presenceLease` (CLOUD_V2_DEVICE_PRESENCE_LEASE): a stream is held by this process's lease, so its presence needs no
  * renewal at all. A lost lease is replaced and its holds moved, so the stream stays open. */
 export type CloudLocalDeviceRoutes = { devices: CloudLocalDevices; signals: CloudLocalCommandSignals; requests?: CloudLocalCommands;
-  notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean; presenceLease?: ProcessLease };
+  notifications?: CloudNotifyUser; push?: boolean; renewPresence?: boolean; presenceLease?: ProcessLease;
+  /** CLOUD_V2_DEVICE_TOKEN_HANDOFF: a lease-held stream that ends at its token's end leaves its row to the Mac's reopen. */
+  tokenHandoff?: boolean };
 export const isLocalCommandResultPath = (path: string) => /^\/v1\/cloud-v2\/devices\/[0-9a-f-]{36}\/requests\/[0-9a-f-]{36}\/result$/i.test(path);
 export function localRouteError(error: Error, c: Context): Response {
   // PostgreSQL errors may include a failing row, including encrypted material
@@ -272,7 +274,10 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
         }
       } finally {
         unsubscribe?.(); unsubscribeDevice?.(); controller.abort();
-        if (initial.streamId) {
+        // The Mac reopens a token_end stream at once, and its open rewrites the row, so a held stream only drops its hold
+        // here. If the Mac never returns, the lease's next reconciliation clears the row it no longer holds.
+        if (initial.streamId && held && deps.tokenHandoff && closeReason === "token_end") hold!.release();
+        else if (initial.streamId) {
           try { await close(initial.streamId); }
           catch { closeReason = "error"; }
         }
