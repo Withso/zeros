@@ -151,27 +151,27 @@ function notifyReady(next: boolean) {
 }
 
 let pollHandle: number | null = null;
+let pollHost: Window | null = null;
 let pollStartedAt = 0;
+function stopPoll() {
+  if (pollHandle !== null) pollHost?.clearInterval(pollHandle);
+  pollHandle = null;
+  pollHost = null;
+}
 function ensurePollStarted() {
   if (typeof window === "undefined") return;
   if (pollHandle !== null) return;
   if (cachedReady) return;
   pollStartedAt = Date.now();
+  // Cleared through the window that started it, and stopped with its last subscriber, so a tick never outlives it.
+  pollHost = window;
   pollHandle = window.setInterval(() => {
     if (isElectron()) {
       notifyReady(true);
-      if (pollHandle !== null) {
-        window.clearInterval(pollHandle);
-        pollHandle = null;
-      }
+      stopPoll();
       return;
     }
-    if (Date.now() - pollStartedAt >= READY_POLL_DEADLINE_MS) {
-      if (pollHandle !== null) {
-        window.clearInterval(pollHandle);
-        pollHandle = null;
-      }
-    }
+    if (Date.now() - pollStartedAt >= READY_POLL_DEADLINE_MS) stopPoll();
   }, READY_POLL_INTERVAL_MS);
 }
 
@@ -199,6 +199,7 @@ export function useNativeRuntime(): NativeRuntimeState {
 
     return () => {
       readyListeners.delete(sync);
+      if (readyListeners.size === 0) stopPoll();
     };
   }, []);
 
