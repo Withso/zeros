@@ -58,6 +58,11 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "on"]).default("off"),
   ),
+  /** /v1/auth/events waits for proven notices instead of rereading every minute (security-events.ts). Default off. */
+  AUTH_EVENTS_PUSH: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -228,6 +233,9 @@ export type Config = {
   signInCache?: "off" | "shadow" | "on";
   /** SECURITY_EVENT_SCOPED_WAKES (security-events.ts, local-commands/signals.ts, team-sharing/signals.ts). */
   securityEventScopedWakes?: boolean;
+  /** AUTH_EVENTS_PUSH: the security broker proves its LISTEN session (deliveryProof), and an idle /v1/auth/events
+   * stream rereads only when woken or at its 10-minute safety read while that proof holds. */
+  authEventsPush?: boolean;
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1284,6 +1292,7 @@ export function loadConfig(
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
     signInCache: e.AUTH_SIGN_IN_CACHE,
     securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
+    authEventsPush: e.AUTH_EVENTS_PUSH === "on",
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

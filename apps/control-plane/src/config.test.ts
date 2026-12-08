@@ -90,6 +90,13 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: "true" })).toThrow();
   });
 
+  it("keeps auth event pushes off unless AUTH_EVENTS_PUSH is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).authEventsPush).toBe(false);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: " On " }).authEventsPush).toBe(true);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: "off" }).authEventsPush).toBe(false);
+    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: "1" })).toThrow();
+  });
+
   it("keeps scoped security event wakes off unless SECURITY_EVENT_SCOPED_WAKES is on, and refuses other values", () => {
     expect(loadConfig(baseEnv()).securityEventScopedWakes).toBe(false);
     expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: " On " }).securityEventScopedWakes).toBe(true);

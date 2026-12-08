@@ -36,7 +36,9 @@ if (config.development && "generation" in config.development) {
 }
 const emailConfig = loadEmailConfig();
 
-const securityEventBroker = new PostgresSecurityEventBroker(listenerPool, { securityScopes: config.securityEventScopedWakes === true });
+// AUTH_EVENTS_PUSH: the broker's beat goes through cloudPool, as every other deliveryProof consumer of listenerPool does.
+const securityEventBroker = new PostgresSecurityEventBroker(listenerPool, { securityScopes: config.securityEventScopedWakes === true,
+  ...(config.authEventsPush ? { deliveryProof: { pool: cloudPool } } : {}) });
 const workosProvider = config.workos
   ? new RailwayWorkOSProvider(config.auth, config.workos)
   : undefined;

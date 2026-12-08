@@ -90,6 +90,14 @@ describe("security event listener lifecycle", () => {
     await waiting;
     await broker.stop();
   });
+  it("never trusts pushes without deliveryProof: healthy while listening, never delivering", async () => {
+    const { broker } = fixture();
+    expect(broker.healthy()).toBe(false);
+    await broker.start();
+    expect(broker.healthy()).toBe(true);
+    expect(broker.delivering()).toBe(false);
+  });
+
   it("discards the checked-out connection after LISTEN fails", async () => {
     const { client, broker } = fixture(
       vi.fn(async () => {
