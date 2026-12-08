@@ -110,10 +110,11 @@ export function watchCloudCatalogEvents(listen: Listen, on: {
   // An announcement that arrives first is newer than the answer; a failed query changes nothing.
   void query?.().then(state => { if (!stopped && !announced) apply(state); }, () => {});
   subscribe("cloud-catalog-changed", payload => {
-    const change = payload as { organizationId?: unknown; workspaceId?: unknown; change?: unknown } | null;
+    const change = payload as { organizationId?: unknown; workspaceId?: unknown; change?: unknown; detail?: unknown } | null;
     if (!active || typeof change?.organizationId !== "string" || typeof change.workspaceId !== "string") return;
     const target = { organizationId: change.organizationId, workspaceId: change.workspaceId };
-    hint(target, typeof change.change === "string" ? change.change : "");
+    // An upstream-only move (detail:false) changed no workspace document: its Git refs are the only read.
+    if (!(change.change === "pull_request" && change.detail === false)) hint(target, typeof change.change === "string" ? change.change : "");
     if (change.change === "pull_request" && !stopped) on.gitRefs?.(target);
   });
   return { active: () => active, catchUp: now, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); setCatalogTrust(null); } };

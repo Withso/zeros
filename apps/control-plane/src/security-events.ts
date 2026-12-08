@@ -269,6 +269,9 @@ export async function listSecurityEvents(
   user: AuthedUser,
   after: number,
   options: { publish?: boolean; onAuthority?: (live:boolean)=>void;
+    /** AUTH_EVENTS_CATALOG_SCOPE (0307): withhold another person's pin hints, and keep an upstream-only hint's
+     * `detail: false`. Without it, every member reads every catalog hint and the payload is the pre-0307 shape. */
+    catalogScope?: boolean;
     /** The stream's wake scope, read in the same snapshot: the person's organizations and the time left on the provider
      * session by the database clock (against the transaction start, as the authority check reads it). */
     onScope?: (scope: { organizations: readonly string[]; sessionLeftMs: number | null }) => void } = {},
@@ -298,11 +301,14 @@ export async function listSecurityEvents(
       created_at: Date;
     }>(
       `SELECT e.delivery_sequence AS sequence, e.kind, e.org_id, e.workspace_id, e.account_revision,
-              e.authorization_revision, e.data_revision, e.payload,
+              e.authorization_revision, e.data_revision,
+              CASE WHEN $6::boolean THEN e.payload ELSE e.payload - 'detail' END AS payload,
               e.created_at
        FROM security_events e
        WHERE e.delivery_sequence > $1 AND e.expires_at > now()
          AND e.kind::text <> 'capability.epochs_changed'
+         AND NOT ($6::boolean AND e.kind='organization.data_changed' AND e.workspace_id IS NULL
+           AND e.payload->>'resource'='cloud_workspace' AND e.user_id IS NOT NULL AND e.user_id <> $2)
          AND ($5::boolean OR (e.kind='account.revoked' AND e.user_id=$2)
            OR (e.kind='session.revoked' AND $3::text IS NOT NULL AND e.provider_session_id=$3))
          AND (
@@ -330,7 +336,7 @@ export async function listSecurityEvents(
          )
        ORDER BY e.delivery_sequence
        LIMIT $4`,
-      [after, user.id, user.authentication.sessionId, EVENT_PAGE_SIZE, live],
+      [after, user.id, user.authentication.sessionId, EVENT_PAGE_SIZE, live, options.catalogScope === true],
     );
     return events.rows.map((event) => ({
       sequence: Number(event.sequence),
@@ -531,6 +537,8 @@ export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
   offers: { accountStreamUrl?: string; iosPushRegistration?: boolean; resume?: boolean; delivery?: boolean;
+    /** AUTH_EVENTS_CATALOG_SCOPE: replay with listSecurityEvents' catalogScope. */
+    catalogScope?: boolean;
     /** Tests only: the heartbeat (a minute) and, while delivery is proven, the safety read (10 minutes). */
     streamTiming?: { heartbeatMs: number; safetyMs: number } } = {},
 ): Hono {
@@ -570,7 +578,7 @@ export function createSecurityEventRoutes(
           const published = await publishPendingSecurityEvents(pool);
           if (ended()) break;
           let authorityLive=true, within: SecurityStreamScope | undefined, sessionWait = Number.POSITIVE_INFINITY;
-          const events = await listSecurityEvents(pool, user, after, { publish: false,onAuthority:live=>{authorityLive=live;},
+          const events = await listSecurityEvents(pool, user, after, { publish: false, catalogScope: offers.catalogScope === true, onAuthority:live=>{authorityLive=live;},
             // Only a positive time left caps the wait: otherwise the database has already judged the session.
             onScope: scope => { within = { organizations: new Set(scope.organizations), user: user.id };
               sessionWait = scope.sessionLeftMs !== null && scope.sessionLeftMs > 0 ? scope.sessionLeftMs : Number.POSITIVE_INFINITY; } });

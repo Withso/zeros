@@ -75,6 +75,11 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "on"]).default("off"),
   ),
+  /** /v1/auth/events withholds another person's pin hints and marks an upstream-only hint detail:false (0307). Default off. */
+  AUTH_EVENTS_CATALOG_SCOPE: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -252,6 +257,8 @@ export type Config = {
   authEventsResume?: boolean;
   /** AUTH_EVENTS_CATALOG_DELIVERY: /v1/auth/events offers catalog-delivery-v1. */
   authEventsCatalogDelivery?: boolean;
+  /** AUTH_EVENTS_CATALOG_SCOPE: /v1/auth/events reads catalog hints with catalogScope. */
+  authEventsCatalogScope?: boolean;
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1334,6 +1341,7 @@ export function loadConfig(
     authEventsPush: e.AUTH_EVENTS_PUSH === "on",
     authEventsResume: e.AUTH_EVENTS_RESUME === "on",
     authEventsCatalogDelivery: e.AUTH_EVENTS_CATALOG_DELIVERY === "on",
+    authEventsCatalogScope: e.AUTH_EVENTS_CATALOG_SCOPE === "on",
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",

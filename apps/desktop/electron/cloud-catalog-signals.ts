@@ -1,5 +1,6 @@
 /** catalog-events-v1 in main: the account security stream's cloud workspace hints, for main's own consumers. The
- * renderer receives the same hints as `cloud-catalog-changed` / `cloud-catalog-stream` events. */
+ * renderer receives the same hints as `cloud-catalog-changed` / `cloud-catalog-stream` events, plus the upstream-only
+ * (`detail: false`) ones, which change no document that main reads. */
 export type CloudCatalogSignal = { kind: "hint"; workspaceId: string } | { kind: "stream"; live: boolean };
 
 const listeners = new Set<(signal: CloudCatalogSignal) => void>();

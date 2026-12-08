@@ -242,6 +242,40 @@ suite("committed cloud catalog changes", () => {
     expect(await hints(cursor)).toEqual([expect.objectContaining({ payload: { resource: "cloud_workspace", workspaceId: workspace.id, change } })]);
   });
 
+  it("with catalogScope, hints a pin only to its pinner, and keeps every member's hint without it", async () => {
+    const id = randomUUID();
+    const teammate = await ensureUser(pool, { provider: "workos", providerSubject: `user_teammate_${id}`,
+      email: `teammate-${id}@example.test`, displayName: "Teammate fixture" });
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [org, teammate.id]);
+    const from = await cursor();
+    const seen = async (reader: AuthedUser, catalogScope?: boolean) => (await listSecurityEvents(pool, reader, from, catalogScope ? { catalogScope } : {}))
+      .filter(event => event.payload.resource === "cloud_workspace").map(event => event.payload.change);
+    await pool.query("INSERT INTO cloud_v2_workspace_pins(workspace_id,org_id,user_id) VALUES($1,$2,$3)", [workspace.id, org, user.id]);
+    await pool.query("DELETE FROM cloud_v2_workspace_pins WHERE workspace_id=$1 AND user_id=$2", [workspace.id, user.id]);
+    expect(await seen(user, true)).toEqual(["document", "document"]);
+    expect(await seen(teammate, true)).toEqual([]);
+    expect(await seen(teammate)).toEqual(["document", "document"]);
+    // A title change is everyone's, and a pinner's account deletion still removes its pin.
+    await pool.query("INSERT INTO cloud_v2_workspace_pins(workspace_id,org_id,user_id) VALUES($1,$2,$3)", [workspace.id, org, teammate.id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET title='Shared' WHERE id=$1", [workspace.id]);
+    expect(await seen(user, true)).toEqual(["document", "document", "document"]);
+    await pool.query("DELETE FROM organizations WHERE created_by=$1", [teammate.id]);
+    await pool.query("DELETE FROM users WHERE id=$1", [teammate.id]);
+    expect(await pool.query("SELECT 1 FROM cloud_v2_workspace_pins WHERE user_id=$1", [teammate.id])).toMatchObject({ rowCount: 0 });
+  });
+
+  it("with catalogScope, marks a hint for an upstream-only move as needing no detail read", async () => {
+    await pool.query("INSERT INTO cloud_v2_github_workspaces(workspace_id,repository_id,canonical_repository) VALUES($1,42,'fixture/project')", [workspace.id]);
+    let from = await cursor();
+    await pool.query("UPDATE cloud_v2_github_workspaces SET upstream_sha=repeat('a',40) WHERE workspace_id=$1", [workspace.id]);
+    const upstream = { resource: "cloud_workspace", workspaceId: workspace.id, change: "pull_request" };
+    expect((await listSecurityEvents(pool, user, from, { catalogScope: true })).map(event => event.payload)).toEqual([{ ...upstream, detail: false }]);
+    expect((await hints(from)).map(event => event.payload)).toEqual([upstream]);
+    from = await cursor();
+    await pool.query("UPDATE cloud_v2_github_workspaces SET upstream_sha=repeat('b',40),head_sha=repeat('b',40) WHERE workspace_id=$1", [workspace.id]);
+    expect((await listSecurityEvents(pool, user, from, { catalogScope: true })).map(event => event.payload)).toEqual([upstream, { ...upstream, detail: false }]);
+  });
+
   it("covers an N-1 ownership writer without application-side emission", async () => {
     const id = randomUUID();
     const successor = await ensureUser(pool, { provider: "workos", providerSubject: `user_successor_${id}`,
