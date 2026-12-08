@@ -468,6 +468,7 @@ export function createApp(
       { iosPushRegistration: !!pushKeys, ...(config.authEventsResume ? { resume: true } : {}),
         ...(config.authEventsCatalogDelivery ? { delivery: true } : {}),
         ...(config.authEventsCatalogScope ? { catalogScope: true } : {}),
+        ...(config.cloudV2?.accountStreamTopics ? { topics: true } : {}),
         ...(config.cloudV2?.accountStream ? { accountStreamUrl: `${config.cloudV2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}` } : {}) },
     ),
   );

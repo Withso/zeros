@@ -12,7 +12,7 @@ import type { CloudTeamAuthority } from "./team-sharing/authority.js";
 
 /** The stream as a realtime replica serves it: admitted by the API's own bearer authentication. */
 export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<CloudTeamAuthority, "snapshots">,
-  options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean; reauth?: boolean; wakes?: "off" | "shadow" | "on" },
+  options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean; reauth?: boolean; topics?: boolean; wakes?: "off" | "shadow" | "on" },
   verdicts?: SignInVerdicts, sessions?: SessionVerdicts): AccountStream {
   // The upgrade and an in-band renewal share one verification: the same authenticator, method and path. reauth-v1's
   // also serves this process's kept session verdicts (AUTH_SESSION_VERDICTS), which the upgrade never does.
@@ -37,6 +37,8 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
     ...(options.live && options.receipts ? { live: true } : {}),
     ...(options.delta ? { delta: { read: (workspaceId, chatId, from, senders) => readAccountStreamDelta(pool, workspaceId, chatId, from, senders) } } : {}),
     ...(options.wakes === "shadow" || options.wakes === "on" ? { wakes: options.wakes } : {}),
+    // topics-v1: offered, and no topic served yet; each ends `unavailable` and the desktop reads its own route.
+    ...(options.topics ? { topics: {} } : {}),
     log: line => console.log(line),
   });
 }

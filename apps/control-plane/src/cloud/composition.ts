@@ -707,7 +707,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
-      renew: v2.accountStreamRenew === true, reauth: v2.accountStreamReauth === true, wakes: v2.accountStreamWakes ?? "off" },
+      renew: v2.accountStreamRenew === true, reauth: v2.accountStreamReauth === true, topics: v2.accountStreamTopics === true,
+      wakes: v2.accountStreamWakes ?? "off" },
     startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
     // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
     v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined) : null;
