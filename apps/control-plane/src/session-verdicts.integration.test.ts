@@ -11,8 +11,8 @@ import { AUTH_CLAIM_NAMESPACE } from "./auth-token-contract.js";
 import type { Config } from "./config.js";
 import { withSystemTx } from "./db.js";
 import { ExecutionAuthorizationCache } from "./cloud/execution/authorization-cache.js";
-import { SIGN_IN_VERDICT_MAX_AGE_MS } from "./sign-in-verdicts.js";
-import { createSessionVerdicts, SESSION_VERDICT_TRIGGER_CHECK, SESSION_VERDICT_TRIGGERS, startSessionVerdicts, type SessionVerdict,
+import { SIGN_IN_VERDICT_MAX_AGE_MS, SIGN_IN_VERDICT_TRIGGER_CHECK, SIGN_IN_VERDICT_TRIGGERS } from "./sign-in-verdicts.js";
+import { createSessionVerdicts, startSessionVerdicts, type SessionVerdict,
   type SessionVerdictRuntime } from "./session-verdicts.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -216,10 +216,10 @@ database("session verdicts across token renewals", () => {
   });
 
   it("counts all seven 0293 triggers, and keeps nothing while one is disabled", async () => {
-    expect((await pool.query(SESSION_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(SESSION_VERDICT_TRIGGERS.length);
+    expect((await pool.query(SIGN_IN_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(SIGN_IN_VERDICT_TRIGGERS.length);
     await pool.query("ALTER TABLE auth_sessions DISABLE TRIGGER sign_in_verdict_session");
     try {
-      expect((await pool.query(SESSION_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(SESSION_VERDICT_TRIGGERS.length - 1);
+      expect((await pool.query(SIGN_IN_VERDICT_TRIGGER_CHECK.text)).rows[0].count).toBe(SIGN_IN_VERDICT_TRIGGERS.length - 1);
       runtime = startSessionVerdicts("on", listenerPool, { pool, intervalMs: 300 }, { log: () => {}, error: () => {} });
       await delay(1_500);
       expect(runtime!.healthy()).toBe(false);
