@@ -53,6 +53,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "shadow", "on"]).default("off"),
   ),
+  /** Sign-in verdicts per session across token renewals (session-verdicts.ts). shadow keeps every check live and counts
+   * differences a kept verdict would have hidden. */
+  AUTH_SESSION_VERDICTS: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "shadow", "on"]).default("off"),
+  ),
   /** zeros_security_event wakes only the streams of the person or organization it names (0301). Default off. */
   SECURITY_EVENT_SCOPED_WAKES: z.preprocess(
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
@@ -237,6 +243,8 @@ export type Config = {
   /** Requests at least this slow are logged once by route template. */
   slowRequestLogMs?: number;
   signInCache?: "off" | "shadow" | "on";
+  /** AUTH_SESSION_VERDICTS (session-verdicts.ts). Default off. */
+  sessionVerdicts?: "off" | "shadow" | "on";
   /** SECURITY_EVENT_SCOPED_WAKES (security-events.ts, local-commands/signals.ts, team-sharing/signals.ts). */
   securityEventScopedWakes?: boolean;
   /** AUTH_EVENTS_PUSH: the security broker proves its LISTEN session (deliveryProof), and an idle /v1/auth/events
@@ -1322,6 +1330,7 @@ export function loadConfig(
     workerEventScheduling: loadWorkerEventScheduling(env),
     slowRequestLogMs: e.SLOW_REQUEST_LOG_MS,
     signInCache: e.AUTH_SIGN_IN_CACHE,
+    sessionVerdicts: e.AUTH_SESSION_VERDICTS,
     securityEventScopedWakes: e.SECURITY_EVENT_SCOPED_WAKES === "on",
     authEventsPush: e.AUTH_EVENTS_PUSH === "on",
     authEventsResume: e.AUTH_EVENTS_RESUME === "on",

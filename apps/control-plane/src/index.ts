@@ -15,6 +15,7 @@ import { GITHUB_OAUTH_CLEANUP_EVENT_MS, startGithubOauthCleanup } from "./github
 import { createApp } from "./app.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
+import { startSessionVerdicts } from "./session-verdicts.js";
 import { RailwayWorkOSProvider } from "./workos-provider.js";
 import { startWorkOSSyncRuntime } from "./workos-sync-runtime.js";
 import { configureControlPlaneTracing, createOtlpTraceExporter, shutdownControlPlaneTracing } from "./tracing.js";
@@ -99,6 +100,7 @@ const computerLockPool = runtimeReady && config.cloudV2 && cloudV2Lifecycle
 const leasePool = runtimeReady && (config.cloudV2?.devicePresenceLease || config.cloudV2?.relayClientLease) ? createLeasePool() : null;
 // Before cloud v2: its account stream joins this process's one cache (startSignInVerdicts is per listener pool).
 const signInVerdicts = runtimeReady && servesApi ? startSignInVerdicts(config.signInCache, listenerPool, console, { pool: cloudPool }) : undefined;
+const sessionVerdicts = runtimeReady && servesApi ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool: cloudPool }) : undefined;
 const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,
@@ -110,6 +112,7 @@ const app = createApp(config, pool, emailConfig, {
   ...(cloudV2 && servesHttpApi ? { cloudV2: { routes: cloudV2.routes, proxy: cloudV2.proxy, workers: cloudV2.workers }, cloudApi: cloudV2.api } : {}),
   securityEventBroker,
   ...(signInVerdicts ? { signInVerdicts: signInVerdicts.verdicts } : {}),
+  ...(sessionVerdicts ? { sessionVerdicts: sessionVerdicts.verdicts } : {}),
   migrationStatus: migrationResult.status,
   ...(workosProvider ? { workosProvider } : {}),
 });
@@ -162,6 +165,7 @@ function shutdown(signal: string): void {
     cloudV2?.promptChanges?.stop() ?? Promise.resolve(), cloudV2?.receiptChanges?.stop() ?? Promise.resolve(), cloudV2?.accountStreamChanges?.stop() ?? Promise.resolve(), cloudV2?.lifecycleChanges?.stop() ?? Promise.resolve(),
     workosSync?.stop() ?? Promise.resolve(), securityEventBroker.stop(), stopSecurityEventPublisher(),
     signInVerdicts?.stop() ?? Promise.resolve(),
+    sessionVerdicts?.stop() ?? Promise.resolve(),
   ]);
   const deadline = setTimeout(() => process.exit(1), 15_000 + (config.shutdownDrainMs ?? 0));
   deadline.unref();

@@ -104,6 +104,14 @@ export class ExecutionAuthorizationCache<T> {
     }
   }
 
+  /** The fresh entry for `key` without loading, counting or reordering: shadow comparisons read what `on` would serve. */
+  peek(key: string): T | undefined {
+    if (this.options.mode === "off" || !this.options.healthy()) return undefined;
+    const entry = this.entries.get(key);
+    if (!entry || this.monotonic() - entry.loadedAt >= (this.options.maxAgeMs ?? EXECUTION_AUTHORIZATION_MAX_AGE_MS) || this.wall() >= entry.expiresAt) return undefined;
+    return entry.value;
+  }
+
   /** Drops the entries of a workspace, of a person (sender or payer), or of an organization. */
   invalidate(scope: { workspaceId?: string; userId?: string; organizationId?: string }) {
     const now = this.monotonic();

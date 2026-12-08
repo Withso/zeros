@@ -83,6 +83,12 @@ describe("database authority configuration", () => {
 
 
 
+  it("keeps session verdicts off unless AUTH_SESSION_VERDICTS is off, shadow or on", () => {
+    expect(loadConfig(baseEnv()).sessionVerdicts).toBe("off");
+    expect(loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: " Shadow " }).sessionVerdicts).toBe("shadow");
+    expect(loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: "on" }).sessionVerdicts).toBe("on");
+    expect(() => loadConfig({ ...baseEnv(), AUTH_SESSION_VERDICTS: "true" })).toThrow();
+  });
   it("keeps in-memory sign-in verdicts off unless AUTH_SIGN_IN_CACHE is off, shadow or on", () => {
     expect(loadConfig(baseEnv()).signInCache).toBe("off");
     expect(loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: " Shadow " }).signInCache).toBe("shadow");
