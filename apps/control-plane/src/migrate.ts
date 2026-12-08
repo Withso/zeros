@@ -203,6 +203,11 @@ const RENAMED_MIGRATION_ALIASES: Readonly<Record<string, readonly string[]>> = {
   "0282_cloud_repository_behavior.sql": [
     "0281_cloud_repository_behavior.sql",
   ],
+  // #1811 and #1810 both took 0302 on main, and #1814 took 0303. Execution due hints merged last, so they move to 0304.
+  // A database that already applied them under the 0302 name records this row instead of re-running them.
+  "0304_cloud_v2_execution_due_hints.sql": [
+    "0302_cloud_v2_execution_due_hints.sql",
+  ],
 };
 
 const NO_MIGRATION_ALIASES: readonly string[] = Object.freeze([]);

@@ -58,7 +58,7 @@ BEGIN
 END;
 $$;`],
   },
-  "0302_cloud_v2_execution_due_hints.sql": {
+  "0304_cloud_v2_execution_due_hints.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_execution_due() FROM PUBLIC;"],
   },
   "0299_cloud_fence_before_rewrites.sql": {

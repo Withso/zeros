@@ -6,7 +6,7 @@ const channels = {
   workos: "zeros_account_maintenance_work",
   security: "zeros_security_publication_work",
 } as const;
-/** Execution maintenance deadlines (0302): the payload is the deadline in epoch milliseconds. */
+/** Execution maintenance deadlines (0304): the payload is the deadline in epoch milliseconds. */
 export const EXECUTION_DUE_CHANNEL = "zeros_cloud_v2_execution_due";
 export type WorkerNotificationHandlers = Partial<Record<keyof typeof channels, () => void>> & {
   executionDue?: (at: number) => void;
