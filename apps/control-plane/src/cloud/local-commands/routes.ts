@@ -184,9 +184,10 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             // With pushes, every input of the snapshot that a hint covers (device and session fences, connected Macs,
             // requests, notifications, security events, a LISTEN reconnect) wakes this stream, so it reads only then.
             // Required presence is renewed by this read, or by the keyed renewal, so it keeps the heartbeat cadence.
+            // A LISTEN session that is up but not proven to deliver (deliveryProof) reads at every heartbeat, as without pushes.
             const due = heartbeat && ++beatsSinceRead >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS;
             const renew = deps.push && deps.renewPresence && initial.streamId && heartbeat && snapshot?.presence.presenceRequired;
-            let read = !deps.push || !snapshot || woken || observedChange || pendingNotifications.size > 0 || due
+            let read = !deps.push || !deps.signals.delivering() || !snapshot || woken || observedChange || pendingNotifications.size > 0 || due
               || heartbeat && snapshot.presence.presenceRequired && !renew;
             woken = false;
             if (!read && renew) {

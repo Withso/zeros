@@ -185,7 +185,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }), undefined, undefined, previewScope);
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
-    securityScopes: config.securityEventScopedWakes === true });
+    securityScopes: config.securityEventScopedWakes === true, ...(v2.deviceEventsPush ? { deliveryProof: { pool } } : {}) });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {

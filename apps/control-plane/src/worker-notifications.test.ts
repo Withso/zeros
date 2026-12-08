@@ -3,7 +3,7 @@ import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startWorkerNotifications } from "./worker-notifications.js";
 import { PROTOCOL_DATABASE_CONTEXT } from "./db-context.js";
-import { WorkerWakeSource } from "./worker-scheduler.js";
+import { CloudWorkerScheduler, WORKER_SAFETY_POLL_MS, WorkerWakeSource } from "./worker-scheduler.js";
 
 function client() {
   return Object.assign(new EventEmitter(), { query: vi.fn().mockResolvedValue({}), release: vi.fn() });
@@ -150,5 +150,35 @@ describe("shared account queue wakes", () => {
     expect(wakes.healthy()).toBe(true); expect(changed).toHaveBeenCalledTimes(3);
     await stop();
     expect(wakes.healthy()).toBe(false);
+  });
+
+  it("with deliveryProof, returns a worker to its minute poll within 30 s of LISTEN going deaf with its socket up", async () => {
+    vi.useFakeTimers();
+    const session = client(), state = { deaf: false };
+    const proofPool = { connect: vi.fn(async () => Object.assign(new EventEmitter(), { release: vi.fn(), query: vi.fn(async (text: string) => {
+      const beat = /pg_notify\('zeros_listen_delivery_proof', '([0-9a-f-]{36})'\)/.exec(text);
+      if (beat && !state.deaf) queueMicrotask(() => session.emit("notification", { channel: "zeros_listen_delivery_proof", payload: beat[1] }));
+      return [{}, {}, {}, { rows: [{ sent: false }] }, {}];
+    }) })) } as unknown as pg.Pool;
+    const wakes = new WorkerWakeSource(), deadline = vi.fn().mockResolvedValue(null);
+    const worker = new CloudWorkerScheduler(60_000, vi.fn().mockResolvedValue(undefined), vi.fn(), deadline, { readBeforeRun: true, wakes });
+    const stop = startWorkerNotifications({ connect: vi.fn().mockResolvedValue(session) } as unknown as pg.Pool,
+      { workos: vi.fn() }, { warn: vi.fn() }, wakes, { pool: proofPool });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wakes.healthy()).toBe(true);
+      worker.start(); await vi.advanceTimersByTimeAsync(0);
+      deadline.mockClear();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(deadline).not.toHaveBeenCalled();
+      state.deaf = true;
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(wakes.healthy()).toBe(false);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(deadline).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(deadline).toHaveBeenCalledTimes(2);
+      expect(WORKER_SAFETY_POLL_MS).toBeGreaterThan(5 * 60_000 + 30_001);
+    } finally { await worker.stop(); await stop(); }
   });
 });

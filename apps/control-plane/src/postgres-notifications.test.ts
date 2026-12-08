@@ -3,7 +3,9 @@ import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PostgresSecurityEventBroker } from "./security-events.js";
 import { startWorkerNotifications } from "./worker-notifications.js";
-import { postgresNotificationSubscription } from "./postgres-notifications.js";
+import { DELIVERY_PROOF_CHANNEL, postgresNotificationSubscription } from "./postgres-notifications.js";
+import { sql } from "./sql-fragment.js";
+import { observeTransactionTiming } from "./request-timing.js";
 
 const organization = "11111111-1111-4111-8111-111111111111";
 function client() {
@@ -310,5 +312,180 @@ describe("shared PostgreSQL notifications", () => {
         .toThrow("invalid_database_notification_channel");
     }
     expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+/** A LISTEN pool and a query pool whose beat reaches the LISTEN session unless it is `deaf` (socket up, nothing heard). */
+function proving() {
+  vi.useFakeTimers();
+  const sessions: ReturnType<typeof client>[] = [];
+  const listenPool = { connect: vi.fn(async () => { const next = client(); sessions.push(next); return next; }) } as unknown as pg.Pool;
+  const state = { deaf: false, refused: false, beats: [] as string[] };
+  const queryPool = { connect: vi.fn(async () => Object.assign(new EventEmitter(), {
+    release: vi.fn(),
+    query: vi.fn(async (text: string) => {
+      if (state.refused) throw new Error("synthetic beat refused");
+      const beat = /pg_notify\('zeros_listen_delivery_proof', '([0-9a-f-]{36})'\)/.exec(text);
+      if (beat) {
+        state.beats.push(text);
+        const session = sessions.at(-1)!;
+        if (!state.deaf) queueMicrotask(() => session.emit("notification", { channel: DELIVERY_PROOF_CHANNEL, payload: beat[1] }));
+      }
+      return [{ rows: [] }, { rows: [] }, { rows: [] }, { rows: [{ sent: false, c0: 7, c1: "second" }] }, { rows: [] }];
+    }),
+  })) } as unknown as pg.Pool;
+  return { sessions, listenPool, queryPool, state };
+}
+
+describe("deliveryProof", () => {
+  it("leaves healthy() and onReady unchanged for a subscription that does not opt in, and sends no beat", async () => {
+    const f = proving(), ready = vi.fn();
+    const plain = postgresNotificationSubscription(f.listenPool, { channels: ["test_hint"], onNotification: vi.fn(), onReady: ready });
+    try {
+      await plain.start();
+      expect(plain.healthy()).toBe(true);
+      expect(plain.listening()).toBe(true);
+      expect(ready).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.state.beats).toHaveLength(0);
+      expect(f.sessions[0]!.query.mock.calls.join(" ")).not.toContain(DELIVERY_PROOF_CHANNEL);
+    } finally { await plain.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("is healthy and ready only once its own beat arrives, and ignores another process's", async () => {
+    const f = proving(), ready = vi.fn(), hint = vi.fn();
+    f.state.deaf = true;
+    const proven = postgresNotificationSubscription(f.listenPool, { channels: ["test_hint"], onNotification: hint, onReady: ready,
+      deliveryProof: { pool: f.queryPool } });
+    try {
+      await proven.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.state.beats).toHaveLength(1);
+      expect(proven.listening()).toBe(true);
+      expect(proven.healthy()).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+      f.sessions[0]!.emit("notification", { channel: DELIVERY_PROOF_CHANNEL, payload: "00000000-0000-4000-8000-000000000000" });
+      expect(proven.healthy()).toBe(false);
+      // Hints still flow while unproven; the proof channel never reaches a consumer.
+      f.sessions[0]!.emit("notification", { channel: "test_hint", payload: "" });
+      expect(hint).toHaveBeenCalledOnce();
+      f.state.deaf = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(proven.healthy()).toBe(true);
+      expect(ready).toHaveBeenCalledOnce();
+      expect(hint).toHaveBeenCalledOnce();
+    } finally { await proven.stop(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("calls onDisconnect within two intervals of the last beat heard, and onReady to replay when beats return", async () => {
+    const f = proving(), ready = vi.fn(), disconnect = vi.fn();
+    const proven = postgresNotificationSubscription(f.listenPool, { channels: ["test_hint"], onNotification: vi.fn(), onReady: ready,
+      onDisconnect: disconnect, deliveryProof: { pool: f.queryPool } });
+    try {
+      await proven.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(proven.healthy()).toBe(true);
+      f.state.refused = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(proven.healthy()).toBe(true);
+      expect(disconnect).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(proven.healthy()).toBe(false);
+      expect(proven.listening()).toBe(true);
+      expect(disconnect).toHaveBeenCalledOnce();
+      // A refused beat is the query pool's failure, not deafness: the LISTEN session is kept.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.sessions).toHaveLength(1);
+      expect(disconnect).toHaveBeenCalledOnce();
+      f.state.refused = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(proven.healthy()).toBe(true);
+      expect(ready).toHaveBeenCalledTimes(2);
+    } finally { await proven.stop(); }
+  });
+
+  it("replaces a session that heard and went deaf with its socket up, and is ready again on the new one", async () => {
+    const f = proving(), ready = vi.fn(), disconnect = vi.fn(), plainReady = vi.fn();
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const proven = postgresNotificationSubscription(f.listenPool, { channels: ["test_hint"], onNotification: vi.fn(), onReady: ready,
+      onDisconnect: disconnect, deliveryProof: { pool: f.queryPool } });
+    const plain = postgresNotificationSubscription(f.listenPool, { channels: ["test_other"], onNotification: vi.fn(), onReady: plainReady });
+    try {
+      await Promise.all([proven.start(), plain.start()]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ready).toHaveBeenCalledOnce();
+      f.state.deaf = true;
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(proven.healthy()).toBe(false);
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(f.sessions).toHaveLength(1);
+      f.state.deaf = false;
+      await vi.advanceTimersByTimeAsync(15_000 + 1_000);
+      expect(f.sessions[0]!.release).toHaveBeenCalledExactlyOnceWith(true);
+      expect(f.sessions).toHaveLength(2);
+      expect(proven.healthy()).toBe(true);
+      expect(ready).toHaveBeenCalledTimes(2);
+      expect(plainReady).toHaveBeenCalledTimes(2);
+    } finally { await Promise.all([proven.stop(), plain.stop()]); }
+  });
+
+  it("never replaces a session that has not heard a beat, so a misdirected query pool cannot loop", async () => {
+    const f = proving();
+    f.state.deaf = true;
+    const proven = postgresNotificationSubscription(f.listenPool, { channels: ["test_hint"], onNotification: vi.fn(),
+      deliveryProof: { pool: f.queryPool } });
+    try {
+      await proven.start();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(f.sessions).toHaveLength(1);
+      expect(proven.healthy()).toBe(false);
+    } finally { await proven.stop(); }
+  });
+
+  it("never counts the beat against the request whose start() first asked for it", async () => {
+    const f = proving();
+    // Real timers: fake ones run every callback in the context of whoever advances them.
+    vi.useRealTimers();
+    // The listener pool's shared session exists before any request, as composition creates it at startup.
+    const plain = postgresNotificationSubscription(f.listenPool, { channels: ["test_other"], onNotification: vi.fn() });
+    const proven = postgresNotificationSubscription(f.listenPool, { channels: ["test_hint"], onNotification: vi.fn(),
+      deliveryProof: { pool: f.queryPool, intervalMs: 20 } });
+    let request = -1;
+    try {
+      await observeTransactionTiming(async () => {
+        await proven.start();
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }, summary => { request = summary.transactions; });
+      expect(f.state.beats.length).toBeGreaterThanOrEqual(4);
+      expect(proven.healthy()).toBe(true);
+      expect(request).toBe(0);
+    } finally { await Promise.all([plain.stop(), proven.stop()]); }
+  });
+
+  it("sends one beat per listener pool at the shortest interval asked, carrying every consumer's check", async () => {
+    const f = proving(), first = vi.fn(), second = vi.fn();
+    const a = postgresNotificationSubscription(f.listenPool, { channels: ["test_a"], onNotification: vi.fn(),
+      deliveryProof: { pool: f.queryPool, check: { query: sql`SELECT 7`, result: first } } });
+    const b = postgresNotificationSubscription(f.listenPool, { channels: ["test_b"], onNotification: vi.fn(),
+      deliveryProof: { pool: f.queryPool, intervalMs: 5_000, check: { query: sql`SELECT 'second'`, result: second } } });
+    try {
+      await Promise.all([a.start(), b.start()]);
+      await vi.advanceTimersByTimeAsync(0);
+      const beats = f.state.beats.length;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(f.state.beats.length - beats).toBe(3);
+      expect(f.state.beats.at(-1)).toContain("(SELECT 7) AS c0, (SELECT 'second') AS c1");
+      expect(first).toHaveBeenLastCalledWith(7);
+      expect(second).toHaveBeenLastCalledWith("second");
+      expect(a.healthy() && b.healthy()).toBe(true);
+      await b.stop();
+      const after = f.state.beats.length;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(f.state.beats.length - after).toBe(1);
+      expect(a.healthy()).toBe(true);
+    } finally { await Promise.all([a.stop(), b.stop()]); }
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

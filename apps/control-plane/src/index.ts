@@ -123,7 +123,7 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
     stopWorkerNotifications = startWorkerNotifications(listenerPool, {
       security: () => publisher.notify(),
       ...(workosSync ? { workos: () => workosSync.notify() } : {}),
-    }, console, workerWakes);
+    }, console, workerWakes, workerWakes ? { pool: workerPool } : undefined);
   }
   console.log(`[control-plane] listening on :${info.port}`);
 });

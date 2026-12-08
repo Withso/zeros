@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { postgresNotificationSubscription, type PostgresNotificationSubscription } from "../../postgres-notifications.js";
+import { postgresNotificationSubscription, type DeliveryProof, type PostgresNotificationSubscription } from "../../postgres-notifications.js";
 import { CloudV2PromptSignals } from "../prompt-signals.js";
 import { HttpError } from "../../authz.js";
 import type { LocalDeviceBinding } from "./contract.js";
@@ -22,14 +22,16 @@ export class CloudLocalCommandSignals {
   private readonly listener: PostgresNotificationSubscription;
   private readonly diagnostics: LocalCommandTerminalDiagnostics;
   /** `signIn` (device pushes): a stream no longer rereads its session authority every minute, so a change to it
-   * (zeros_sign_in, 0293: the account, its identities, a session) wakes that person's streams. */
+   * (zeros_sign_in, 0293: the account, its identities, a session) wakes that person's streams. `deliveryProof` (device
+   * pushes) makes delivering() mean this session is heard; losing or regaining proof wakes every stream. */
   /** `securityScopes` (SECURITY_EVENT_SCOPED_WAKES): a security event that names only a person skips other people's
    * device streams and wakes every other wait, so a key kind added later still wakes. One that names an organization
    * still wakes everything, since a device stream does not know its person's organizations. */
-  constructor(pool: pg.Pool, options: { signIn?: boolean; securityScopes?: boolean } = {}) {
+  constructor(pool: pg.Pool, options: { signIn?: boolean; securityScopes?: boolean; deliveryProof?: DeliveryProof } = {}) {
     this.diagnostics = new LocalCommandTerminalDiagnostics(pool);
     this.listener = postgresNotificationSubscription(pool, {
       channels: ["zeros_local_commands", "zeros_security_event", ...(options.signIn ? [SIGN_IN_HINT_CHANNEL] : [])],
+      ...(options.deliveryProof ? { deliveryProof: options.deliveryProof } : {}),
       onReady: () => {
         for (const listeners of this.deviceListeners.values()) for (const notify of listeners) notify();
         this.signals.wakeAll(); for (const notify of this.changes) notify();
@@ -88,7 +90,10 @@ export class CloudLocalCommandSignals {
     const listener = { binding,notify }; listeners.add(listener); this.notificationListeners.set(key,listeners);
     return () => { listeners.delete(listener); if (!listeners.size) this.notificationListeners.delete(key); };
   }
-  healthy() { return this.listener.healthy(); }
+  /** The LISTEN session is up: a stream ends when it is not. */
+  healthy() { return this.listener.listening(); }
+  /** Up and, with deliveryProof, heard within two beats: only then may a stream wait for hints instead of reading. */
+  delivering() { return this.listener.healthy(); }
   wait(key: string, milliseconds: number, signal: AbortSignal) {
     try { return this.signals.wait(key, milliseconds, signal); }
     catch (error) {
