@@ -16,8 +16,8 @@ function runCheck(overrides: Record<string, string> = {}) {
     [`${generated}/.version`]: "0.160.0\n",
     [`${generated}/LICENSE`]: "Apache License",
     [`${generated}/NOTICE`]: "OpenAI Codex",
-    "apps/control-plane/package.json": JSON.stringify({ dependencies: { "@openai/codex": "0.154.0" } }),
-    "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": 'export const CODEX_AUTH_RUNTIME_VERSION="0.154.0";',
+    "apps/control-plane/package.json": JSON.stringify({ dependencies: { "@openai/codex": "0.160.0" } }),
+    "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": 'export const CODEX_AUTH_RUNTIME_VERSION="0.160.0";',
     ...overrides,
   };
   try {
@@ -35,7 +35,7 @@ function runCheck(overrides: Record<string, string> = {}) {
 }
 
 describe("Codex runtime qualification pins", () => {
-  it("allows the interactive runtime to advance without invalidating the qualified auth-cache format", () => {
+  it("accepts Local, the cloud worker and the control-plane keeper on one Codex pin", () => {
     expect(runCheck()).toMatchObject({ status: 0 });
   });
 
@@ -47,10 +47,15 @@ describe("Codex runtime qualification pins", () => {
     expect(result.output).toContain("protocol triple is out of sync");
   });
 
-  it("rejects an auth helper bump without its separately qualified cache version", () => {
-    const result = runCheck({
-      "apps/control-plane/package.json": JSON.stringify({ dependencies: { "@openai/codex": "0.160.0" } }),
-    });
+  it.each([
+    ["manifest", { "apps/control-plane/package.json": JSON.stringify({ dependencies: { "@openai/codex": "0.154.0" } }) }],
+    ["cache pin", { "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": 'export const CODEX_AUTH_RUNTIME_VERSION="0.154.0";' }],
+    ["manifest and cache pin", {
+      "apps/control-plane/package.json": JSON.stringify({ dependencies: { "@openai/codex": "0.154.0" } }),
+      "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": 'export const CODEX_AUTH_RUNTIME_VERSION="0.154.0";',
+    }],
+  ])("rejects a control-plane keeper %s left behind the Local pin", (_case, overrides) => {
+    const result = runCheck(overrides);
     expect(result.status).toBe(1);
     expect(result.output).toContain("control-plane native keeper");
   });

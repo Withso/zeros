@@ -9,6 +9,7 @@ import {
 import {
   CODEX_AUTH_RUNTIME_VERSION,
   codexRefreshFingerprint,
+  isCodexAuthRuntimeVersion,
   openCodexNativeCache,
   parseCodexNativeCache,
   sealCodexNativeCache,
@@ -183,7 +184,7 @@ export class DatabaseCodexAuthRenewal {
     if (
       row.credential_revision !== credential.revision ||
       row.material_version !== credential.current_version ||
-      row.runtime_version !== CODEX_AUTH_RUNTIME_VERSION
+      !isCodexAuthRuntimeVersion(row.runtime_version)
     )
       unavailable();
     if (row.state === "uncertain") unavailable();
@@ -222,6 +223,7 @@ export class DatabaseCodexAuthRenewal {
         revision: Number(credential.revision),
         version: credential.current_version,
         keyVersion: row.key_version,
+        runtimeVersion: row.runtime_version,
       },
       this.keys.keys,
     );
@@ -330,6 +332,7 @@ export class DatabaseCodexAuthRenewal {
                 revision: Number(credential.revision),
                 version,
                 keyVersion,
+                runtimeVersion: CODEX_AUTH_RUNTIME_VERSION,
               },
               key,
             );
@@ -362,7 +365,7 @@ export class DatabaseCodexAuthRenewal {
               [credential.id, version],
             );
             await tx.query(
-              `UPDATE cloud_codex_auth_caches SET material_version=$2,key_version=$3,nonce=$4,ciphertext=$5,auth_tag=$6,
+              `UPDATE cloud_codex_auth_caches SET material_version=$2,key_version=$3,nonce=$4,ciphertext=$5,auth_tag=$6,runtime_version=$7,
           state='ready',attempt_id=NULL,attempt_started_at=NULL,refresh_after=now()+interval '1 minute',updated_at=now() WHERE credential_id=$1`,
               [
                 credential.id,
@@ -371,6 +374,7 @@ export class DatabaseCodexAuthRenewal {
                 auth.nonce,
                 auth.ciphertext,
                 auth.authTag,
+                CODEX_AUTH_RUNTIME_VERSION,
               ],
             );
             await tx.query(

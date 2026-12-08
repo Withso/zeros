@@ -109,6 +109,21 @@ export async function writeProposal({ github, task, patch, appSlug }) {
     const currentLock = await github.file("pnpm-lock.yaml", task.head);
     validateLockChange(currentLock, currentLock, task);
   }
+  for (const directory of companionPins(task.provider).lockfiles) {
+    const path = `${directory}/pnpm-lock.yaml`;
+    const companionLock = patch.files.find((file) => file.path === path);
+    invariant(
+      companionLock || (task.regenerate && task.version === task.from),
+      `Version bump omitted the companion lockfile: ${path}.`,
+    );
+    const currentCompanionLock = await github.file(path, task.head);
+    validateLockChange(
+      currentCompanionLock,
+      companionLock?.after ?? currentCompanionLock,
+      task,
+      { importers: [] },
+    );
+  }
 
   // An interrupted first run can leave a branch without its PR. Recover that exact
   // task's commit; never reset an existing branch to a newly rebuilt proposal.

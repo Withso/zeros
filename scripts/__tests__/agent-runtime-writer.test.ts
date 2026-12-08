@@ -16,7 +16,12 @@ const root = (version: string) =>
   });
 const lock = (version: string, cursor = "1.0.0") =>
   `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\n      '@cursor/sdk':\n        specifier: ${cursor}\n        version: ${cursor}\n  apps/cloud-worker:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\npackages: {}\nsnapshots: {}\n`;
+const keeperLock = (version: string) =>
+  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\npackages: {}\nsnapshots: {}\n`;
 const worker = (version: string): Record<string, string> => ({
+  "apps/control-plane/package.json": `${JSON.stringify({ dependencies: { "@openai/codex": version } }, null, 2)}\n`,
+  "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": `export const CODEX_AUTH_RUNTIME_VERSION="${version}";\n`,
+  "apps/control-plane/pnpm-lock.yaml": keeperLock(version),
   "apps/cloud-worker/package.json": `${JSON.stringify({ dependencies: { "@openai/codex": version } }, null, 2)}\n`,
   "apps/cloud-worker/src/drivers/codex/driver.ts": `export const CODEX_VERSION = "${version}";\n`,
   "apps/cloud-worker/src/agents.ts": `const VERSIONS = { codex: "${version}", claude: "1.0.0", cursor: "1.0.0" };\n`,
@@ -492,6 +497,20 @@ describe("trusted runtime branch writer", () => {
       expect(f.calls).toHaveLength(0);
     }
   });
+  it.each(["omitted", "left behind"] as const)(
+    "refuses a Codex bump whose control-plane lockfile is %s",
+    async (change) => {
+      const f = fixture();
+      const path = "apps/control-plane/pnpm-lock.yaml";
+      const index = f.patch.files.findIndex((file: any) => file.path === path);
+      if (change === "omitted") f.patch.files.splice(index, 1);
+      else f.patch.files[index].after = keeperLock("1.0.0");
+      await expect(
+        writeProposal({ ...f, appSlug: "runtime-updater" }),
+      ).rejects.toThrow(change === "omitted" ? "companion lockfile" : "Lockfile runtime pin is not exact");
+      expect(f.calls).toHaveLength(0);
+    },
+  );
   it("refuses to acknowledge regeneration while the cloud worker Codex pin differs", async () => {
     const f = regeneration();
     f.contents["apps/cloud-worker/src/drivers/codex/driver.ts"] =

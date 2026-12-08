@@ -7,6 +7,7 @@ import {seedCredentialOwner} from "./test-fixtures.js";
 import {DatabaseCloudAgentCredentialService} from "./agent-credentials.js";
 import {DatabaseCodexAuthRenewal,type CodexCredentialVersion} from "./codex-auth-renewal.js";
 import {syntheticCodexCache} from "./codex-auth-test-fixture.js";
+import {CODEX_AUTH_RUNTIME_VERSION,openCodexNativeCache,sealCodexNativeCache} from "./codex-auth-cache.js";
 
 const d=process.env.TEST_DATABASE_URL?describe:describe.skip;
 d("durable native Codex authentication renewal",()=>{
@@ -173,5 +174,25 @@ d("durable native Codex authentication renewal",()=>{
     await credentials.importCodex({...input,expectedRevision:1,operationId:randomUUID(),nativeCache:rotated()});
     const partial=new DatabaseCodexAuthRenewal(pool,keys,async(cache,dispatch)=>{await dispatch();return {...cache,tokens:{...cache.tokens,refresh_token:`synthetic-partial-${randomUUID()}`}};});
     await partial.complete(await reserve(partial));expect((await pool.query("SELECT state,material_version FROM cloud_codex_auth_caches")).rows[0]).toEqual({state:"ready",material_version:3});
+  });
+  it("renews a cache stored by an earlier keeper version and stores the result under the current pin",async()=>{
+    const row=(await pool.query("SELECT credential_revision,material_version,key_version FROM cloud_codex_auth_caches WHERE credential_id=$1",[input.credentialId])).rows[0]!;
+    const binding={credentialId:input.credentialId,ownerUserId:input.ownerUserId,revision:Number(row.credential_revision),version:row.material_version,keyVersion:row.key_version};
+    const earlier=sealCodexNativeCache(input.nativeCache,{...binding,runtimeVersion:"0.154.0"},keys.keys[1]);
+    await pool.query("UPDATE cloud_codex_auth_caches SET runtime_version='0.154.0',nonce=$2,ciphertext=$3,auth_tag=$4 WHERE credential_id=$1",
+      [input.credentialId,earlier.nonce,earlier.ciphertext,earlier.authTag]);
+    const next=rotated(),renew=vi.fn(async(_cache,dispatch:()=>Promise<void>)=>{await dispatch();return next;});
+    const service=new DatabaseCodexAuthRenewal(pool,keys,renew);
+    await service.complete(await reserve(service));
+    expect(renew.mock.calls[0]![0]).toEqual(input.nativeCache);
+    const stored=(await pool.query("SELECT runtime_version,material_version,nonce,ciphertext,auth_tag FROM cloud_codex_auth_caches WHERE credential_id=$1",[input.credentialId])).rows[0]!;
+    expect(stored.runtime_version).toBe(CODEX_AUTH_RUNTIME_VERSION);
+    expect(openCodexNativeCache({nonce:stored.nonce,ciphertext:stored.ciphertext,authTag:stored.auth_tag},
+      {...binding,version:stored.material_version,runtimeVersion:CODEX_AUTH_RUNTIME_VERSION},keys.keys).cache).toEqual(next);
+  });
+  it("stores only exact keeper versions",async()=>{
+    for(const version of ["latest","0.174","^0.174.0"])
+      await expect(pool.query("UPDATE cloud_codex_auth_caches SET runtime_version=$2 WHERE credential_id=$1",[input.credentialId,version])).rejects.toMatchObject({code:"23514"});
+    await pool.query("UPDATE cloud_codex_auth_caches SET runtime_version='0.199.3' WHERE credential_id=$1",[input.credentialId]);
   });
 });

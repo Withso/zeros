@@ -1,6 +1,6 @@
 import {randomBytes,randomUUID} from "node:crypto";
 import {describe,it,expect} from "vitest";
-import {codexNativeCacheRejection,parseCodexNativeCache,sealCodexNativeCache,openCodexNativeCache,codexRefreshFingerprint} from "./codex-auth-cache.js";
+import {CODEX_AUTH_RUNTIME_VERSION,codexNativeCacheRejection,parseCodexNativeCache,sealCodexNativeCache,openCodexNativeCache,codexRefreshFingerprint} from "./codex-auth-cache.js";
 import {syntheticCodexCache} from "./codex-auth-test-fixture.js";
 describe("private native Codex cache",()=>{
   it("projects access only and requires consistent account, subject and provider identity",()=>{
@@ -12,7 +12,7 @@ describe("private native Codex cache",()=>{
       expect(()=>parseCodexNativeCache(value)).toThrow("Invalid Codex native authentication cache");
   });
   it("accepts a newer Codex token record and keeps only the fields the cloud runtime reads",()=>{
-    // Codex 0.166 (the desktop's sign-in) writes six token fields; the cloud runtime (0.154) reads four.
+    // Codex 0.166 and later (the desktop's sign-in) write six token fields; the keeper stores the four it reads.
     const cache=syntheticCodexCache(),newer={...cache,tokens:{...cache.tokens,login_owner_id:"owner-sentinel",chatgpt_plan_type:"pro"}};
     const parsed=parseCodexNativeCache(newer);
     expect(parsed.cache).toEqual(cache);
@@ -35,12 +35,21 @@ describe("private native Codex cache",()=>{
     expect(codexNativeCacheRejection({...cache,"bad-key$":"x"})).toContain("[badkey]");
   });
   it("separately authenticates owner, consent, material epoch and encryption key",()=>{
-    const key=randomBytes(32).toString("base64url"),binding={credentialId:randomUUID(),ownerUserId:randomUUID(),revision:1,version:2,keyVersion:1},cache=syntheticCodexCache();
+    const key=randomBytes(32).toString("base64url"),binding={credentialId:randomUUID(),ownerUserId:randomUUID(),revision:1,version:2,keyVersion:1,runtimeVersion:CODEX_AUTH_RUNTIME_VERSION},cache=syntheticCodexCache();
     const envelope=sealCodexNativeCache(cache,binding,key);
     expect(openCodexNativeCache(envelope,binding,{1:key}).cache).toEqual(cache);
-    for(const changed of [{revision:2},{version:3},{ownerUserId:randomUUID()},{credentialId:randomUUID()}])
+    for(const changed of [{revision:2},{version:3},{ownerUserId:randomUUID()},{credentialId:randomUUID()},{runtimeVersion:"0.1.0"}])
       expect(()=>openCodexNativeCache(envelope,{...binding,...changed},{1:key})).toThrow();
     expect(()=>openCodexNativeCache({...envelope,ciphertext:Buffer.alloc(65537)},binding,{1:key})).toThrow();
+  });
+  it("opens a cache sealed by an earlier keeper version only under that version",()=>{
+    const key=randomBytes(32).toString("base64url"),cache=syntheticCodexCache();
+    const binding={credentialId:randomUUID(),ownerUserId:randomUUID(),revision:1,version:1,keyVersion:1,runtimeVersion:"0.154.0"};
+    const envelope=sealCodexNativeCache(cache,binding,key);
+    expect(openCodexNativeCache(envelope,binding,{1:key}).cache).toEqual(cache);
+    expect(()=>openCodexNativeCache(envelope,{...binding,runtimeVersion:CODEX_AUTH_RUNTIME_VERSION},{1:key})).toThrow();
+    for(const runtimeVersion of ["latest","0.174","^0.174.0",""])
+      expect(()=>sealCodexNativeCache(cache,{...binding,runtimeVersion},key)).toThrow("Invalid Codex native authentication cache");
   });
   it("uses purpose-separated keyed fingerprints without exposing the seed",()=>{
     const key=randomBytes(32).toString("base64url"),other=randomBytes(32).toString("base64url"),seed=syntheticCodexCache().tokens.refresh_token;

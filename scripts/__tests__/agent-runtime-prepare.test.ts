@@ -30,7 +30,17 @@ const license = (provider: keyof typeof packages, version: string) =>
   `fixture license inventory\n${packages[provider]}${provider === "codex" ? `@${version}-darwin-arm64` : `-darwin-arm64@${version}`}\n`;
 const lock = (version: string, name = packages.cursor, worker = version) =>
   `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '${name}':\n        specifier: ${version}\n        version: ${version}\n  apps/cloud-worker:\n    dependencies:\n      '@openai/codex':\n        specifier: ${name === packages.codex ? worker : "1.0.0"}\n        version: ${name === packages.codex ? worker : "1.0.0"}\npackages: {}\nsnapshots: {}\n`;
+const keeperLock = (version: string) =>
+  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\npackages: {}\nsnapshots: {}\n`;
+/** The updater runs `pnpm --dir <companion> install --lockfile-only` for each
+ * independently locked companion after the root lockfile. */
+function writeLock(root: string, args: string[], text: string) {
+  if (args[0] === "--dir") writeFileSync(join(root, args[1], "pnpm-lock.yaml"), keeperLock("1.1.0"));
+  else writeFileSync(join(root, "pnpm-lock.yaml"), text);
+}
 const workerFiles = (codex: string) => ({
+  "apps/control-plane/package.json": `${JSON.stringify({ dependencies: { "@openai/codex": codex } }, null, 2)}\n`,
+  "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": `export const CODEX_AUTH_RUNTIME_VERSION="${codex}";\n`,
   "apps/cloud-worker/package.json": `${JSON.stringify(
     {
       name: "@zeros/cloud-worker",
@@ -79,6 +89,7 @@ function checkout(provider: keyof typeof packages = "cursor") {
   writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.0.0", packages[provider]));
   writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license(provider, "1.0.0"));
   writeFiles(root, workerFiles("1.0.0"));
+  writeFiles(root, { "apps/control-plane/pnpm-lock.yaml": keeperLock("1.0.0") });
   git("add", ".");
   git("commit", "-m", "initial bot baseline");
   const main = git("rev-parse", "HEAD");
@@ -113,7 +124,7 @@ describe("isolated mechanical preparation", () => {
     const execute = (command: string, args: string[]) => {
       commands.push([command, ...args]);
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0"));
+        writeLock(root, args, lock("1.1.0"));
       if (args[0] === "scripts/generate-third-party-licenses.mjs")
         writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license("cursor", "1.1.0"));
     };
@@ -151,7 +162,7 @@ describe("isolated mechanical preparation", () => {
     const inspect = vi.fn(async () => []);
     const execute = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages[provider]));
+        writeLock(root, args, lock("1.1.0", packages[provider]));
       if (args[0] === "scripts/generate-third-party-licenses.mjs")
         writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"),
           `${license(provider, "1.0.0")}${packages[provider]}@1.1.0\n`);
@@ -170,7 +181,7 @@ describe("isolated mechanical preparation", () => {
     const inventory = `fixture license inventory\n${packageIdentity}\n`;
     const execute = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages[provider]));
+        writeLock(root, args, lock("1.1.0", packages[provider]));
       if (args[0] === "scripts/generate-third-party-licenses.mjs")
         writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), inventory);
     };
@@ -234,7 +245,7 @@ describe("isolated mechanical preparation", () => {
     const { root, task } = checkout();
     const execute = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0"));
+        writeLock(root, args, lock("1.1.0"));
       if (args[0] === "scripts/generate-third-party-licenses.mjs")
         writeFileSync(join(root, "adapter.ts"), "unwanted change");
     };
@@ -263,8 +274,9 @@ describe("isolated mechanical preparation", () => {
     const lockInputs: string[] = [];
     const execute = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only")) {
-        lockInputs.push(readFileSync(join(root, "apps/cloud-worker/package.json"), "utf8"));
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.codex));
+        if (args[0] !== "--dir")
+          lockInputs.push(readFileSync(join(root, "apps/cloud-worker/package.json"), "utf8"));
+        writeLock(root, args, lock("1.1.0", packages.codex));
       }
       if (args[0] === "scripts/generate-third-party-licenses.mjs")
         writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license("codex", "1.1.0"));
@@ -279,17 +291,28 @@ describe("isolated mechanical preparation", () => {
         "THIRD-PARTY-LICENSES.txt",
         "package.json",
         "pnpm-lock.yaml",
+        "apps/control-plane/pnpm-lock.yaml",
         ...Object.keys(workerFiles("1.1.0")),
       ].sort(),
     );
     for (const [file, text] of Object.entries(workerFiles("1.1.0")))
       expect(after[file], file).toBe(text);
+    expect(after["apps/control-plane/pnpm-lock.yaml"]).toBe(keeperLock("1.1.0"));
+  });
+  it("refuses a Codex bump that leaves the control-plane lockfile behind", async () => {
+    const { root, task } = checkout("codex");
+    const execute = (_: string, args: string[]) => {
+      if (args.includes("--lockfile-only") && args[0] !== "--dir")
+        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.codex));
+    };
+    await expect(prepareUpdate(task, { root, execute, inspect: async () => [] }))
+      .rejects.toThrow("Lockfile runtime pin is not exact");
   });
   it("refuses a Codex lockfile that leaves the cloud worker importer behind", async () => {
     const { root, task } = checkout("codex");
     const execute = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.codex, "1.0.0"));
+        writeLock(root, args, lock("1.1.0", packages.codex, "1.0.0"));
     };
     await expect(prepareUpdate(task, { root, execute, inspect: async () => [] }))
       .rejects.toThrow("cloud worker");
@@ -318,7 +341,7 @@ describe("isolated mechanical preparation", () => {
     const { root, task } = checkout("claude");
     const execute = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(root, "pnpm-lock.yaml"), lock("1.1.0", packages.claude));
+        writeLock(root, args, lock("1.1.0", packages.claude));
       if (args[0] === "scripts/generate-third-party-licenses.mjs")
         writeFileSync(join(root, "THIRD-PARTY-LICENSES.txt"), license("claude", "1.1.0"));
     };
@@ -331,7 +354,7 @@ describe("isolated mechanical preparation", () => {
     const { root: other, task: otherTask } = checkout("claude");
     const touch = (_: string, args: string[]) => {
       if (args.includes("--lockfile-only"))
-        writeFileSync(join(other, "pnpm-lock.yaml"), lock("1.1.0", packages.claude));
+        writeLock(other, args, lock("1.1.0", packages.claude));
       if (args[0] === "scripts/generate-third-party-licenses.mjs") {
         writeFileSync(join(other, "THIRD-PARTY-LICENSES.txt"), license("claude", "1.1.0"));
         writeFileSync(join(other, "apps/cloud-worker/src/agents.ts"), "changed");
