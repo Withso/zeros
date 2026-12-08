@@ -570,7 +570,9 @@ export class WorkOSDesktopSecurityMonitor {
     this.streamAbort = null;
     this.topic?.close();
     this.topic = null;
+    this.topicSession = null;
     clearTimeout(this.topicWatchdog);
+    clearTimeout(this.topicReconcile);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
   }
@@ -721,14 +723,17 @@ export class WorkOSDesktopSecurityMonitor {
       // The snapshot cursor is global. Advancing to it on renewal would skip committed
       // revocations and catalog notices between the two connections.
       const replay = sameScope && this.renewalTimer && this.now() < this.renewalDeadline && this.cursor <= snapshot.cursor;
-      if (!replay) this.catalogDisconnected();
-      this.lastSnapshot = snapshot;
-      this.snapshotAt = this.now(); this.resumes = 0;
-      if (!replay) this.cursor = snapshot.cursor;
       // topics-v1: open the socket now; this stream's own ready still confirms or withdraws the offer.
       const offered = snapshotOffersAccountStream(body, this.baseUrl);
+      // A topic open for this session keeps delivering from its own position: the periodic snapshot only reconciles.
+      const kept = offered !== null && this.topic !== null && this.topicSession === binding.sessionId;
+      if (!replay && !kept) this.catalogDisconnected();
+      this.lastSnapshot = snapshot;
+      this.snapshotAt = this.now(); this.resumes = 0;
+      if (!replay && !kept) this.cursor = snapshot.cursor;
       if (offered) this.options.accountStream?.(offered);
-      if (this.connectStreams && !(offered && this.connectTopic(binding))) this.connectStream(session, binding, this.cursor);
+      if (this.connectStreams && !kept && !(offered && this.connectTopic(binding))) this.connectStream(session, binding, this.cursor);
+      if (this.topic) this.armTopicReconcile();
       return "active";
     } catch {
       return "transient";
@@ -915,7 +920,9 @@ export class WorkOSDesktopSecurityMonitor {
   /** topics-v1: the open `security` topic registration, and a session whose registration fell back: until the next
    * sign-in (or app start) its stream uses the route. */
   private topic: { close(): void } | null = null;
+  private topicSession: string | null = null;
   private topicWatchdog: NodeJS.Timeout | undefined;
+  private topicReconcile: NodeJS.Timeout | undefined;
   private topicFellBack: string | null = null;
 
   /**
@@ -939,6 +946,7 @@ export class WorkOSDesktopSecurityMonitor {
       if (text === undefined || Buffer.byteLength(text, "utf8") > MAX_SSE_EVENT_BYTES) return;
       this.securityFrame({ event, id: offset === undefined ? null : String(offset), data: text }, binding, this.cursor);
     };
+    this.topicSession = binding.sessionId;
     this.topic = this.options.securityTopic({
       request: () => ({ topic: "security", afterOffset: this.cursor }),
       subscribed: ready => { if (!live()) return; armWatchdog(); frame("ready", ready); },
@@ -951,6 +959,13 @@ export class WorkOSDesktopSecurityMonitor {
       fallback: reason => { if (live()) this.topicFallback(binding, reason); },
     });
     return true;
+  }
+
+  /** The topic never renews, so nothing else would take the snapshot: it still reconciles identity and scope written
+   * without an event as often as resumes allow the route to skip it. */
+  private armTopicReconcile(): void {
+    clearTimeout(this.topicReconcile);
+    this.topicReconcile = timeout(MAX_RESUME_AGE_MS, () => { if (this.topic && !this.stopped) void this.revalidate("reconcile", true); });
   }
 
   /** The topic stopped carrying this stream: the route resumes from the consumed cursor with the session's current token.

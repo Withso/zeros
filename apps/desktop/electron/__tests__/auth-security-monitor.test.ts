@@ -751,7 +751,7 @@ describe("the security topic on the account stream (AUTH_EVENTS_TOPIC)", () => {
     const event = (kind: string, sequence: number) => ({ sequence, kind, accountRevision: null, dataRevision: null, authorizationRevision: null,
       organizationId: "org", createdAt: "2026-01-01", payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } });
     expect(await monitor.revalidate("launch", true)).toBe("active");
-    return { monitor, emit, clearSession, accountStream, routes, handlers, closes, event, snapshots: () => snapshots,
+    return { monitor, emit, clearSession, accountStream, routes, handlers, closes, event, snapshot, snapshots: () => snapshots,
       refuseSnapshot: (status: number) => { snapshotStatus = status; } };
   }
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -815,6 +815,25 @@ describe("the security topic on the account stream (AUTH_EVENTS_TOPIC)", () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(f.closes).toEqual([0]);
       expect(f.routes).toEqual([4]);
+    } finally { await f.monitor.stop(); }
+  });
+
+  it("still takes the snapshot every 30 minutes, keeping the topic open at its own position", async () => {
+    vi.useFakeTimers();
+    const f = await fixture();
+    try {
+      const topic = f.handlers[0]!;
+      topic.subscribed({ cursor: 4, features: ["catalog-events-v1"] });
+      topic.message("organization.data_changed", f.event("organization.data_changed", 5), 5);
+      f.snapshot.cursor = 9;
+      for (let minute = 0; minute < 30; minute++) { await vi.advanceTimersByTimeAsync(60_000); topic.message("heartbeat", {}); }
+      expect(f.snapshots()).toBe(2);
+      expect([f.handlers.length, f.closes, f.routes]).toEqual([1, [], []]);
+      expect(topic.request()).toEqual({ topic: "security", afterOffset: 5 });
+      f.refuseSnapshot(401);
+      for (let minute = 0; minute < 30; minute++) { await vi.advanceTimersByTimeAsync(60_000); topic.message("heartbeat", {}); }
+      expect(f.clearSession).toHaveBeenCalledOnce();
+      expect(f.closes).toEqual([0]);
     } finally { await f.monitor.stop(); }
   });
 
