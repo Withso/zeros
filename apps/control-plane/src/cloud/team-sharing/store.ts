@@ -23,8 +23,10 @@ export class CloudTeamSharing {
   readonly signals: CloudTeamSignals;
   readonly events: CloudTeamEvents;
   readonly ownership: CloudTeamOwnership;
+  private readonly detailOneTransaction: boolean;
   constructor(readonly pool: pg.Pool, readonly workspaces: CloudV2Store, readonly github: Github, listenerPool = pool, now?: () => number,
-    options: { ownership?: boolean; securityScopes?: boolean } = {}) {
+    options: { ownership?: boolean; securityScopes?: boolean; detailOneTransaction?: boolean } = {}) {
+    this.detailOneTransaction = options.detailOneTransaction === true;
     configureCloudTeamOwnership(pool, options.ownership === true);
     this.authority = new CloudTeamAuthority(pool,github.source,github.connections.store);
     this.signals = new CloudTeamSignals(listenerPool, { securityScopes: options.securityScopes === true });
@@ -85,7 +87,14 @@ export class CloudTeamSharing {
     return result;
   }
 
-  async get(id: string, user: AuthedUser, ownership = false) { return this.document(await this.authority.admit(id,user),ownership); }
+  async get(id: string, user: AuthedUser, ownership = false) {
+    if (!this.detailOneTransaction) return this.document(await this.authority.admit(id,user),ownership);
+    return withSystemTx(this.pool, async tx => {
+      const result = (await this.documents([{ user,view: await this.authority.snapshot(tx,id,user),source: null }],false,ownership,tx))[0];
+      if (!result) throw teamOwnershipRequired();
+      return result;
+    });
+  }
 
   async lifecycleDocument(id: string, user: AuthedUser) {
     return withSystemTx(this.pool, async tx => {
