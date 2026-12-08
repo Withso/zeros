@@ -29,6 +29,7 @@ import { materializeProjectedMemberships } from "./workos-sync-events.js";
 import { isDeletionRecoveryRequest } from "./deletion-lifecycle.js";
 import { previewFixtureIdentity } from "./preview-workos.js";
 import { signInVerdictKey, type SignInVerdicts } from "./sign-in-verdicts.js";
+import type { SessionVerdicts } from "./session-verdicts.js";
 import { enqueueWorkOSUserDeletionCommand } from "./workos-command-outbox.js";
 import {
   assertAccountWorkOSProviderErasureSubjectLimit,
@@ -113,6 +114,7 @@ export function createRequestAuthenticator(
   config: Config,
   pool: pg.Pool,
   verdicts?: SignInVerdicts,
+  sessions?: SessionVerdicts,
 ): (request: { authorization: string | undefined; method: string; path: string }) => Promise<RequestAuthentication> {
   const jwks = createRemoteJWKSet(new URL(config.auth.jwksUrl));
   const workosContract: AuthTokenContractConfig = { ...config.auth };
@@ -158,8 +160,11 @@ export function createRequestAuthenticator(
       avatarUrl: string | null;
       session: AuthenticatedSessionInput;
     };
+    /** The verified token's exp - iat: the longest a session verdict checked for it may be served. */
+    let lifetimeMs: number;
     try {
       const claims = validateAuthTokenClaims(payload, workosContract);
+      lifetimeMs = (claims.expiresAt - claims.issuedAt) * 1000;
       identity = {
         provider: "workos",
         providerSubject: claims.providerSubject,
@@ -218,14 +223,23 @@ export function createRequestAuthenticator(
     }
 
     const allowDeletionPending = isDeletionRecoveryRequest(request.method, request.path);
-    const resolve = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending });
+    const live = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending });
+    // AUTH_SESSION_VERDICTS: a kept verdict carries this token's own session context, never the earlier token's, and
+    // `until`, its check's own bound, which AUTH_SIGN_IN_CACHE's entry for this token must not outlive.
+    const resolve = sessions && !allowDeletionPending
+      ? async () => {
+          const { user, until } = await sessions.resolve(identity, live, lifetimeMs);
+          return { user: { ...user, identity: { ...user.identity, verifiedEmail: identity.email }, authentication: authenticationContext(identity) },
+            until };
+        }
+      : async () => ({ user: await live(), until: Number.POSITIVE_INFINITY });
     // Deletion recovery always reads live: it is the one path that admits a deletion-pending account.
     const user = verdicts && !allowDeletionPending
       ? await verdicts.get(signInVerdictKey(token), async () => {
-          const value = await resolve();
-          return { value, scopes: { userIds: [value.id] }, expiresAt: identity.session.tokenExpiresAt * 1000 };
+          const { user: value, until } = await resolve();
+          return { value, scopes: { userIds: [value.id] }, expiresAt: Math.min(identity.session.tokenExpiresAt * 1000, until) };
         })
-      : await resolve();
+      : (await resolve()).user;
     return { user, token, providerSubject: identity.providerSubject, tokenExpiresAt: identity.session.tokenExpiresAt };
   };
 }
@@ -234,8 +248,9 @@ export function createAuthMiddleware(
   config: Config,
   pool: pg.Pool,
   verdicts?: SignInVerdicts,
+  sessions?: SessionVerdicts,
 ): MiddlewareHandler {
-  const authenticate = createRequestAuthenticator(config, pool, verdicts);
+  const authenticate = createRequestAuthenticator(config, pool, verdicts, sessions);
   return async (c, next) => {
     const result = await authenticate({ authorization: c.req.header("authorization"), method: c.req.method, path: c.req.path });
     if ("status" in result) return c.json(result.body, result.status);
