@@ -44,6 +44,7 @@ import { ActorBusy, ExecutionActive, ExecutionInactive, executionWorkerRequired 
 import { BusyLog } from "./execution/busy-log.js";
 import { activationBusy } from "./execution/activation-state.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
+import { activityLoginRefresh } from "./activity-logins.js";
 import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey, workerSessionMismatch,
   type WorkerSessionCache } from "./worker-session-cache.js";
 
@@ -309,6 +310,8 @@ async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { tok
 export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   const busy = new BusyLog(deps.logger);
   const app = new Hono();
+  const logins = deps.execution?.deps.logins;
+  const refreshLogins = logins ? activityLoginRefresh(logins, deps.workerSessionCache) : null;
   // The VM can read its bearer token. Do not trust its client-side diagnostic
   // throttle; bound both log volume per boot and retained admission state.
   const timingBoots = new Map<string, Set<string>>();
@@ -657,13 +660,12 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
       const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting);
       if (!workspace) throw unauthorized();
-      const loginRevision = workspace.executionMode === "active" ? await deps.execution?.deps.logins.refreshAvailability(workspace.id) : null;
+      const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
       return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
     }
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
     if (!idle) await deps.store.markActive(auth.workspace.id);
-    const loginRevision = auth.workspace.executionMode === "active"
-      ? await deps.execution?.deps.logins.refreshAvailability(auth.workspace.id) : null;
+    const loginRevision = auth.workspace.executionMode === "active" ? await refreshLogins?.(auth.workspace) : null;
     return c.json({ loginRevision: loginRevision ?? auth.workspace.loginRevision, state: auth.workspace.state });
   });
   app.post(`${CLOUD_V2_WORKER_API}/environment-reload`, async c => {

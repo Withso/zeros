@@ -15,7 +15,9 @@
   "turn": 16,
   "workerSessionCache": {
     "worker.environment-reload(first)": 1,
-    "worker.environment-reload(repeat)": 0
+    "worker.environment-reload(repeat)": 0,
+    "worker.activity(first)": 2,
+    "worker.activity(repeat)": 1
   },
   "creatorProxy": {
     "proxy.request": 3

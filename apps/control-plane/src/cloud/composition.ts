@@ -110,6 +110,7 @@ import { AuthorityBarrier } from "./execution/authority-barrier.js";
 import { AuthorityPull } from "./execution/authority-pull.js";
 import { CloudExecutionLogins } from "./execution/logins.js";
 import { startWorkerSessionCache } from "./worker-session-cache.js";
+import { activityLoginRefresh } from "./activity-logins.js";
 
 const PROXY_TOKEN_TTL_MS = 24 * 60 * 60_000;
 
@@ -611,6 +612,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     void providerStop.check({ workspaceId: route.workspace.id, sandboxId: route.workspace.boatSandboxId, bootId: route.bootId,
       workerTokenHash: route.workerTokenHash, accessEpoch: route.accessEpoch }, "dial").catch(() => {});
   };
+  // Worker session verdicts on this process's own LISTEN subscription (worker-session-cache.ts); undefined when off.
+  const workerSessions = startWorkerSessionCache(v2.workerSessionCache, listenerPool, pool,
+    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
+  const refreshActivityLogins = activityLoginRefresh(execution.deps.logins, workerSessions?.cache);
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
@@ -630,7 +635,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     workerActivity: async (binding, idle, waiting) => {
       const current = await store.relayActivity(binding, idle, waiting);
       if (!current) return null;
-      const loginRevision = current.executionMode === "active" ? await execution.deps.logins.refreshAvailability(current.id) : null;
+      const loginRevision = current.executionMode === "active" ? await refreshActivityLogins(current) : null;
       return { state: current.state, loginRevision: loginRevision ?? current.loginRevision, prompts: current.promptsPending };
     },
     mintWorkerToken: (id, boot) => signer.mint(id, boot),
@@ -644,9 +649,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
-  // Worker session verdicts on this process's own LISTEN subscription (worker-session-cache.ts); undefined when off.
-  const workerSessions = startWorkerSessionCache(v2.workerSessionCache, listenerPool, pool,
-    v2.workerSessionHeartbeatMs ? { heartbeatMs: v2.workerSessionHeartbeatMs } : {});
   const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
