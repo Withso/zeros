@@ -134,6 +134,60 @@ database.each([false, true])("negotiated device stream liveness (pushes %s)", pu
     });
   }
 
+  describe("keyed presence renewal", () => {
+    const lease = async (mac: Mac) => (await row(mac)).reachable_until;
+    const opened = async () => {
+      const mac = await register(); await connect(mac);
+      const { streamId } = await f.devices.openStream(f.owner, mac.device);
+      return { mac, streamId: streamId! };
+    };
+    const expire = (mac: Mac) => pool.query("UPDATE local_command_devices SET reachable_until=clock_timestamp()-interval '1 second' WHERE device_id=$1", [mac.device.deviceId]);
+
+    it("renews the owning stream's lease to 65 seconds and returns it", async () => {
+      const { mac, streamId } = await opened(); await expire(mac);
+      const renewed = await f.devices.renewPresence(f.owner, mac.device, streamId);
+      expect(renewed).not.toBeNull();
+      expect(Date.parse(renewed!) - Date.now()).toBeGreaterThan(50_000);
+      expect(Date.parse(renewed!) - Date.now()).toBeLessThanOrEqual(65_000);
+      expect((await lease(mac))!.toISOString()).toBe(renewed);
+      expect((await f.devices.list(f.owner, f.workspaceId)).macs[0]!.reachable).toBe(true);
+    });
+
+    it("leaves a lease with more than 50 seconds untouched and returns it", async () => {
+      const { mac, streamId } = await opened();
+      await pool.query("UPDATE local_command_devices SET reachable_until=clock_timestamp()+interval '60 seconds' WHERE device_id=$1", [mac.device.deviceId]);
+      const before = await lease(mac), updated = (await pool.query<{ updated_at: Date }>("SELECT updated_at FROM local_command_devices WHERE device_id=$1", [mac.device.deviceId])).rows[0]!.updated_at;
+      expect(await f.devices.renewPresence(f.owner, mac.device, streamId)).toBe(before!.toISOString());
+      expect((await pool.query<{ updated_at: Date }>("SELECT updated_at FROM local_command_devices WHERE device_id=$1", [mac.device.deviceId])).rows[0]!.updated_at).toEqual(updated);
+    });
+
+    it.each([
+      ["the stream was replaced", async (mac: Mac) => { await f.devices.openStream(f.owner, mac.device); }],
+      ["the stream was closed", async (mac: Mac, streamId: string) => { await f.devices.closeStream(f.owner, mac.device, streamId); }],
+      ["the workspace connection ended", async (mac: Mac) => {
+        expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspaceId}/macs/${mac.device.deviceId}/disconnect`, "POST", {}, mac.headers)).status).toBe(200);
+      }],
+      ["the device was unregistered", async (mac: Mac) => {
+        await pool.query("UPDATE local_command_devices SET revoked_at=clock_timestamp() WHERE device_id=$1", [mac.device.deviceId]);
+      }],
+      ["the instance was rotated", async (mac: Mac) => {
+        await pool.query("UPDATE local_command_devices SET instance_id=$2 WHERE device_id=$1", [mac.device.deviceId, randomUUID()]);
+      }],
+      ["the session was revoked", async () => {
+        await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=clock_timestamp() WHERE provider_session_id=$1", [f.owner.authentication.sessionId]);
+      }],
+      ["the account was suspended", async () => { await pool.query("UPDATE users SET auth_status='suspended' WHERE id=$1", [f.owner.id]); }],
+      ["the account revision moved", async () => { await pool.query("UPDATE users SET auth_revision=auth_revision+1 WHERE id=$1", [f.owner.id]); }],
+    ])("matches nothing and writes nothing when %s, so the stream falls back to its snapshot", async (_name, change) => {
+      const { mac, streamId } = await opened(); await expire(mac);
+      await change(mac, streamId);
+      const before = await lease(mac);
+      expect(await f.devices.renewPresence(f.owner, mac.device, streamId)).toBeNull();
+      expect(await lease(mac)).toEqual(before);
+      if (before) expect(before.getTime()).toBeLessThan(Date.now());
+    });
+  });
+
   it("ends the bound stream and clears reachability after session revocation", async () => {
     const mac = await register(); await connect(mac);
     const stream = await open(mac); await stream.event("ready");

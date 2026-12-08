@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks();
 });
 
-async function open(options: { push?: boolean; presenceRequired?: boolean; tokenSeconds?: number } = {}) {
+async function open(options: { push?: boolean; renew?: boolean; presenceRequired?: boolean; tokenSeconds?: number } = {}) {
   const identity = { deviceId: "11111111-1111-4111-8111-111111111111", registrationId: "22222222-2222-4222-8222-222222222222",
     instanceId: "33333333-3333-4333-8333-333333333333" };
   const user = { id: "44444444-4444-4444-8444-444444444444", authentication: { sessionId: "session", tokenExpiresAt: Date.now()/1000+(options.tokenSeconds ?? 3600) } } as AuthedUser;
@@ -26,10 +26,13 @@ async function open(options: { push?: boolean; presenceRequired?: boolean; token
   vi.spyOn(devices, "openStream").mockResolvedValue({ ...value, streamId: "stream" });
   vi.spyOn(devices, "closeStream").mockResolvedValue();
   const snapshot = vi.spyOn(devices, "snapshot").mockResolvedValue(value);
+  let lease = Date.now() + 65_000;
+  const renewPresence = vi.spyOn(devices, "renewPresence").mockImplementation(async () => { lease = Date.now() + 65_000; return new Date(lease).toISOString(); });
   const signals = { start: async () => {}, healthy: () => true, wait: waits.wait.bind(waits) };
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", user); await next(); });
-  app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}) }));
+  app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}),
+    ...(options.renew ? { renewPresence: true } : {}) }));
   const controller = new AbortController();
   const response = await app.request(`/v1/cloud-v2/devices/${identity.deviceId}/events`, { signal: controller.signal,
     headers: { "x-zeros-device-id": identity.deviceId, "x-zeros-device-registration": identity.registrationId, "x-zeros-device-instance": identity.instanceId } });
@@ -41,7 +44,7 @@ async function open(options: { push?: boolean; presenceRequired?: boolean; token
   cleanups.push(async () => { controller.abort(); await reader.cancel(); await pump; });
   await vi.advanceTimersByTimeAsync(0);
   expect(output).toContain("event: ready");
-  return { snapshot, wake: () => waits.wakeAll(), output: () => output,
+  return { snapshot, value, renewPresence, lease: () => lease, wake: () => waits.wakeAll(), output: () => output,
     heartbeats: () => output.split("event: heartbeat").length - 1, closed: () => closed };
 }
 
@@ -100,5 +103,57 @@ describe("with device pushes (CLOUD_V2_DEVICE_EVENTS_PUSH)", () => {
     await vi.advanceTimersByTimeAsync(300_000);
     expect(f.snapshot).not.toHaveBeenCalled();
     expect(f.closed()).toBe(true);
+  });
+});
+
+describe("with keyed presence renewal (CLOUD_V2_DEVICE_PRESENCE_RENEW)", () => {
+  it("renews a required presence with the keyed write on each heartbeat, not a snapshot, and sends the renewed lease", async () => {
+    const f = await open({ push: true, renew: true, presenceRequired: true }); f.snapshot.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.renewPresence).toHaveBeenCalledOnce();
+    expect(f.renewPresence).toHaveBeenCalledWith(expect.objectContaining({ id: "44444444-4444-4444-8444-444444444444" }),
+      expect.objectContaining({ deviceId: "11111111-1111-4111-8111-111111111111" }), "stream");
+    expect(f.snapshot).not.toHaveBeenCalled();
+    expect(f.output()).toContain(`"reachableUntil":"${new Date(f.lease()).toISOString()}"`);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect(f.renewPresence).toHaveBeenCalledTimes(5);
+    expect(f.snapshot).not.toHaveBeenCalled();
+  });
+
+  it("still reads the full snapshot on a hint and at the ten-minute safety interval", async () => {
+    const f = await open({ push: true, renew: true, presenceRequired: true }); f.snapshot.mockClear();
+    f.wake(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.snapshot).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(f.snapshot).toHaveBeenCalledTimes(2);
+    expect(f.renewPresence).toHaveBeenCalledTimes(9);
+  });
+
+  it("reads the full snapshot in the same tick when the renewal matches nothing (row gone or stream replaced), so a stale stream ends", async () => {
+    const f = await open({ push: true, renew: true, presenceRequired: true }); f.snapshot.mockClear();
+    f.renewPresence.mockResolvedValueOnce(null);
+    f.snapshot.mockRejectedValueOnce(new HttpError(409, "device_registration_changed", "Unavailable"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.renewPresence).toHaveBeenCalledOnce();
+    expect(f.snapshot).toHaveBeenCalledOnce();
+    expect(f.output()).toContain('"code":"device_registration_changed"');
+    expect(f.closed()).toBe(true);
+  });
+
+  it("a stream that no longer requires presence learns it from the fallback snapshot", async () => {
+    const f = await open({ push: true, renew: true, presenceRequired: true }); f.snapshot.mockClear();
+    f.renewPresence.mockResolvedValueOnce(null);
+    f.snapshot.mockResolvedValueOnce({ ...f.value, presence: { presenceRequired: false, reachableUntil: null } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.output()).toContain('event: presence\ndata: {"presenceRequired":false,"reachableUntil":null}');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.renewPresence).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing without pushes: every heartbeat reads the snapshot as before", async () => {
+    const f = await open({ renew: true, presenceRequired: true }); f.snapshot.mockClear();
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(f.snapshot).toHaveBeenCalledTimes(3);
+    expect(f.renewPresence).not.toHaveBeenCalled();
   });
 });

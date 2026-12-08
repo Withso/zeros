@@ -5,17 +5,20 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
+import { localCommandsFixture } from "./local-commands/test-fixture.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
  * Ratchet: a call over its ceiling fails, and a call under it fails until the ceiling is lowered. */
 /** `workerSessionCache`: environment-reload with CLOUD_V2_WORKER_SESSION_CACHE=on (worker-session-cache.ts); the turn
  * above runs with it off. */
-type Budget = { actions: Record<string, number>; turn: number; workerSessionCache: Record<string, number> };
+type Budget = { actions: Record<string, number>; turn: number; workerSessionCache: Record<string, number>;
+  /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
+  idle: Record<string, { transactions: number; statements: number }> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
 
 const scope = new AsyncLocalStorage<string>();
-const counts = new Map<string, number>();
+const counts = new Map<string, number>(), statements = new Map<string, number>();
 const original = pg.Client.prototype.query;
 const open = new WeakSet<object>();
 function install() {
@@ -29,7 +32,10 @@ function install() {
         const sql = typeof first === "string" ? first : first?.text ?? "";
         if (!/;\s*COMMIT\s*;?\s*$/i.test(sql)) open.add(this);
       } else if (head.startsWith("COMMIT") || head.startsWith("ROLLBACK")) open.delete(this);
-      else if (!open.has(this)) counts.set(name, (counts.get(name) ?? 0) + 1);
+      else {
+        if (!open.has(this)) counts.set(name, (counts.get(name) ?? 0) + 1);
+        statements.set(name, (statements.get(name) ?? 0) + 1);
+      }
     }
     return (original as (...values: unknown[]) => unknown).apply(this, args);
   } as never;
@@ -126,4 +132,34 @@ suite("cloud database budget per call", () => {
       expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
     }
   }, 120_000);
+
+  it("keeps an idle device stream's presence minute within its ceiling", async () => {
+    const f = await localCommandsFixture(pool, { push: true });
+    try {
+      const deviceId = randomUUID(), input = { requestId: randomUUID(), name: "Fixture Mac",
+        capabilities: ["local-commands-v1", "local-commands-reason-v1", "device-liveness-v1"] };
+      const registered = await f.call(`/v1/cloud-v2/devices/${deviceId}`, "PUT", input, { "x-test-actor": f.owner.id });
+      expect(registered.status).toBe(200);
+      const { device } = await registered.json() as { device: { deviceId: string; registrationId: string; instanceId: string } };
+      const mac = { device, headers: { "x-test-actor": f.owner.id, "x-zeros-device-id": deviceId,
+        "x-zeros-device-registration": device.registrationId, "x-zeros-device-instance": device.instanceId } };
+      expect((await f.call(`/v1/cloud-v2/workspaces/${f.workspaceId}/macs/${mac.device.deviceId}/connect`, "POST", {}, mac.headers)).status).toBe(200);
+      const { streamId } = await f.devices.openStream(f.owner, mac.device);
+      const expire = () => pool.query("UPDATE local_command_devices SET reachable_until=clock_timestamp()-interval '1 second' WHERE device_id=$1", [mac.device.deviceId]);
+      const measured: Record<string, { transactions: number; statements: number }> = {};
+      const minute = async (name: string, run: () => Promise<unknown>) => {
+        await expire(); counts.set(name, 0); statements.set(name, 0);
+        await scope.run(name, run);
+        measured[name] = { transactions: counts.get(name)!, statements: statements.get(name)! };
+      };
+      // One heartbeat minute of a stream whose presence is required: the full read before, the keyed renewal with it.
+      await minute("device.presence-minute(snapshot)", () => f.devices.snapshot(f.owner, mac.device, streamId!));
+      await minute("device.presence-minute(renew)", async () => expect(await f.devices.renewPresence(f.owner, mac.device, streamId!)).not.toBeNull());
+      const report = JSON.stringify(measured);
+      expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.idle).sort());
+      for (const [name, ceiling] of Object.entries(budget.idle)) {
+        expect(measured[name], `${name}: ${report}`).toEqual(ceiling);
+      }
+    } finally { await f.signals.close(); }
+  }, 60_000);
 });

@@ -364,6 +364,9 @@ export type CloudV2Config = {
   workerSessionCache?: "off" | "shadow" | "on";
   /** Tests only: the worker session cache's delivery heartbeat interval (default 15 s). */
   workerSessionHeartbeatMs?: number;
+  /** CLOUD_V2_DEVICE_PRESENCE_RENEW: with deviceEventsPush, a stream renews required presence with one keyed write
+   * instead of its full snapshot (cloud/local-commands/routes.ts). Default off. */
+  devicePresenceRenew?: boolean;
   /** Finish the stop when Boat archives a running VM on its own (cloud/provider-stop.ts). Default off. */
   providerStopRecovery?: "off" | "observe" | "on";
   /** How long after start a replica waits before async creates. Defaults to
@@ -471,6 +474,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(deviceEventsPush)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_EVENTS_PUSH must be off or on");
   const workerSessionCache = env.CLOUD_V2_WORKER_SESSION_CACHE?.trim().toLowerCase() || "off";
   if (!["off", "shadow", "on"].includes(workerSessionCache)) throw new Error("Invalid environment: CLOUD_V2_WORKER_SESSION_CACHE must be off, shadow or on");
+  const devicePresenceRenew = env.CLOUD_V2_DEVICE_PRESENCE_RENEW?.trim().toLowerCase() || "off";
+  if (!["off", "on"].includes(devicePresenceRenew)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_PRESENCE_RENEW must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
   if (!["off", "observe", "on"].includes(providerStopRecovery)) throw new Error("Invalid environment: CLOUD_V2_PROVIDER_STOP_RECOVERY must be off, observe or on");
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
@@ -545,6 +550,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     executionAuthCache: executionAuthCache as "off" | "shadow" | "on",
     deviceEventsPush: deviceEventsPush === "on",
     workerSessionCache: workerSessionCache as "off" | "shadow" | "on",
+    devicePresenceRenew: devicePresenceRenew === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
     actingUserDefault: actingUserDefault === "1",
     teamOwnership,
