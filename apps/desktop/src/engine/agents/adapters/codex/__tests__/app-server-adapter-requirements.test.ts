@@ -34,6 +34,8 @@ import { CodexAppServerAdapter } from "../app-server-adapter";
 function managed(
   allowedApprovalPolicies: ("untrusted" | "on-request" | "never")[] | null,
   allowedSandboxModes: ("read-only" | "workspace-write" | "danger-full-access")[] | null,
+  allowedApprovalsReviewers: ("user" | "auto_review" | "guardian_subagent")[] | null = null,
+  autoReviewRequiredOnModels: string[] | null = null,
 ): ConfigRequirementsReadResponse {
   const empty = Object.fromEntries([
     "modelProvider", "modelProviders", "allowedLoginMethods", "cliAuthCredentialsStore", "chatgptBaseUrl",
@@ -45,7 +47,10 @@ function managed(
   ].map((key) => [key, null]));
   return {
     supportsIndependentSpeedModes: true,
-    requirements: { ...empty, allowedApprovalPolicies, allowedSandboxModes } as ConfigRequirementsReadResponse["requirements"],
+    requirements: {
+      ...empty, allowedApprovalPolicies, allowedSandboxModes, allowedApprovalsReviewers,
+      ...(autoReviewRequiredOnModels ? { autoReview: { requiredOnModels: autoReviewRequiredOnModels, ignoreRules: null } } : {}),
+    } as ConfigRequirementsReadResponse["requirements"],
   };
 }
 
@@ -123,6 +128,44 @@ describe("Codex managed requirements", () => {
     await expect(adapter().newSession({ cwd: "/tmp/proj", env: env("ask") }))
       .rejects.toThrow(/organization's Codex policy allows none of Zeros' permission modes/);
     expect(native.startThread).not.toHaveBeenCalled();
+  });
+
+  it.each(["ask", "auto-edit", "full-access", "read-only"])(
+    "routes approval requests to the person on thread and turn in %s mode",
+    async (mode) => {
+      const codex = adapter();
+      const { session } = await codex.newSession({ cwd: "/tmp/proj", env: env(mode) });
+      await codex.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
+
+      expect(threadStart()).toMatchObject({ approvalsReviewer: "user" });
+      expect(turnStart()).toMatchObject({ approvalsReviewer: "user" });
+    },
+  );
+
+  it("sends the reviewer managed policy allows when it excludes the person", async () => {
+    native.requirements = managed(null, null, ["guardian_subagent", "auto_review"]);
+    const codex = adapter();
+    const { session } = await codex.newSession({ cwd: "/tmp/proj", env: env("auto-edit") });
+    await codex.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
+
+    expect(threadStart()).toMatchObject({ approvalsReviewer: "auto_review" });
+    expect(turnStart()).toMatchObject({ approvalsReviewer: "auto_review" });
+  });
+
+  it("requests automatic review only for the models managed policy requires it on", async () => {
+    native.requirements = managed(null, null, null, ["gpt-6.1-sol"]);
+    const codex = adapter();
+    const { session } = await codex.newSession({ cwd: "/tmp/proj", env: env("auto-edit") });
+    await codex.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Work" }] });
+    expect(threadStart()).toMatchObject({ approvalsReviewer: "auto_review" });
+    expect(turnStart()).toMatchObject({ approvalsReviewer: "auto_review" });
+
+    native.requirements = managed(null, null, null, ["gpt-6.2-astra"]);
+    const other = adapter();
+    const { session: second } = await other.newSession({ cwd: "/tmp/proj", env: env("auto-edit") });
+    await other.prompt({ sessionId: second.sessionId, prompt: [{ type: "text", text: "Work" }] });
+    expect(threadStart()).toMatchObject({ approvalsReviewer: "user" });
+    expect(turnStart()).toMatchObject({ approvalsReviewer: "user" });
   });
 
   it.each([

@@ -7,7 +7,7 @@ import { redactLogSecrets } from "@zeros/protocol/scrub";
 
 import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
   defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
-import { codexAnyModeAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
+import { codexAnyModeAllowed, codexApprovalsReviewer, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
@@ -1338,6 +1338,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     try {
+      const requirements = liveSource
+        ? liveSource.policyRequirements
+        : await this.readPolicyRequirements(runtime);
       const response = await runtime.requestTyped<
         "thread/fork",
         ThreadForkResponse
@@ -1353,6 +1356,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // the destination conversation is opened through the common resume.
         excludeTurns: true,
         deferGoalContinuation: true,
+        ...codexApprovalsReviewer(requirements),
       });
       const thread = response?.thread;
       if (
@@ -1575,6 +1579,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               threadId: session.threadId,
               input,
               approvalPolicy,
+              ...codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel),
               ...codexTurnAuthority(
                 sandboxPolicy,
                 codexAdditionalWritableRoots(session.env, session.cwd),
@@ -2355,6 +2360,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       return {
         allowedApprovalPolicies: Array.isArray(requirements.allowedApprovalPolicies) ? requirements.allowedApprovalPolicies : null,
         allowedSandboxModes: Array.isArray(requirements.allowedSandboxModes) ? requirements.allowedSandboxModes : null,
+        allowedApprovalsReviewers: Array.isArray(requirements.allowedApprovalsReviewers) ? requirements.allowedApprovalsReviewers : null,
+        autoReviewRequiredOnModels: Array.isArray(requirements.autoReview?.requiredOnModels) ? requirements.autoReview.requiredOnModels : null,
       };
     } catch {
       // Closed diagnostic: provider error text never reaches logs.
@@ -2689,6 +2696,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ...(opts.systemInstruction
               ? { developerInstructions: opts.systemInstruction }
               : {}),
+            ...codexApprovalsReviewer(
+              policyRequirements,
+              requireExplicitModel(opts.env, "OPENAI_MODEL") !== null ? opts.env!.OPENAI_MODEL : null,
+            ),
           });
           threadId = result.threadId;
           providerSessionId = result.providerSessionId ?? result.threadId;
@@ -2718,6 +2729,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               startMode,
               opts.systemInstruction,
               nativeMcpConfig,
+              policyRequirements,
             ),
           );
           threadId = fresh.threadId;
@@ -2733,6 +2745,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
             startMode,
             opts.systemInstruction,
             nativeMcpConfig,
+            policyRequirements,
           ),
         );
         threadId = result.threadId;
@@ -4309,6 +4322,7 @@ export function buildThreadStartParams(
   /** Native-MCP disables for this thread (adapters/shared/mcp-passthrough.ts).
    *  Merged UNDER the built-in plugin gates, which own the plugins' keys. */
   nativeMcpConfig?: CodexThreadStartParams["config"],
+  requirements?: CodexPolicyRequirements | null,
 ): CodexThreadStartParams {
   const model = env?.OPENAI_MODEL;
   const exact = requireExplicitModel(env, "OPENAI_MODEL");
@@ -4327,6 +4341,7 @@ export function buildThreadStartParams(
     ...(exact !== null ? { allowProviderModelFallback: false } : {}),
     ...(systemInstruction ? { developerInstructions: systemInstruction } : {}),
     approvalPolicy,
+    ...codexApprovalsReviewer(requirements, model ?? null),
   };
 }
 

@@ -104,6 +104,29 @@ export function codexModePolicy(modeId: CodexPermissionModeId): CodexPermissionP
 export interface CodexPolicyRequirements {
   allowedApprovalPolicies?: readonly unknown[] | null;
   allowedSandboxModes?: readonly unknown[] | null;
+  allowedApprovalsReviewers?: readonly unknown[] | null;
+  /** `autoReview.requiredOnModels`: models whose approvals managed policy reviews automatically. */
+  autoReviewRequiredOnModels?: readonly unknown[] | null;
+}
+
+const CODEX_REVIEWERS = ["user", "auto_review", "guardian_subagent"] as const;
+export type CodexApprovalsReviewer = (typeof CODEX_REVIEWERS)[number];
+
+/** Every Zeros mode answers approvals through the person's own prompt unless
+ * managed policy decides otherwise. A reviewer is always sent on thread and
+ * turn: unset, Codex defaults eligible sessions to automatic review, and an
+ * omitted field would keep a reviewer already stored on a resumed thread. */
+export function codexApprovalsReviewer(
+  requirements: CodexPolicyRequirements | null | undefined,
+  model?: string | null,
+): { approvalsReviewer: CodexApprovalsReviewer } | Record<string, never> {
+  const required = requirements?.autoReviewRequiredOnModels;
+  const preferred: CodexApprovalsReviewer =
+    typeof model === "string" && Array.isArray(required) && required.includes(model) ? "auto_review" : "user";
+  const allowed = requirements?.allowedApprovalsReviewers;
+  if (!Array.isArray(allowed)) return { approvalsReviewer: preferred };
+  const reviewer = allowed.includes(preferred) ? preferred : CODEX_REVIEWERS.find((value) => allowed.includes(value));
+  return reviewer ? { approvalsReviewer: reviewer } : {};
 }
 
 /** Most to least restrictive. Read-only with on-request still asks before any

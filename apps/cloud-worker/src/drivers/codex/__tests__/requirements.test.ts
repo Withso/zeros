@@ -37,8 +37,10 @@ beforeEach(() => {
 });
 afterEach(async () => { await Promise.all(drivers.splice(0).map(driver => driver.dispose())); });
 
-const managed = (allowedApprovalPolicies: string[] | null, allowedSandboxModes: string[] | null) =>
-  ({ supportsIndependentSpeedModes: true, requirements: { allowedApprovalPolicies, allowedSandboxModes } });
+const managed = (allowedApprovalPolicies: string[] | null, allowedSandboxModes: string[] | null, allowedApprovalsReviewers: string[] | null = null,
+  requiredOnModels: string[] | null = null) =>
+  ({ supportsIndependentSpeedModes: true, requirements: { allowedApprovalPolicies, allowedSandboxModes, allowedApprovalsReviewers,
+    autoReview: requiredOnModels ? { requiredOnModels, ignoreRules: null } : null } });
 
 async function open(modeId: "read-only" | "full-access") {
   const driver = new CodexDriver({ command: "offline-codex", args: [], environment: {} });
@@ -51,6 +53,32 @@ async function open(modeId: "read-only" | "full-access") {
 }
 
 describe("cloud Codex managed requirements", () => {
+  it.each(["read-only", "full-access"] as const)("routes approval requests to the person on thread and turn in %s mode", async (modeId) => {
+    const { driver } = await open(modeId);
+    await driver.prompt([{ type: "text", text: "Work" }]).catch(() => {});
+
+    expect(params("thread/start")).toMatchObject({ approvalsReviewer: "user" });
+    expect(params("turn/start")).toMatchObject({ approvalsReviewer: "user" });
+  });
+
+  it("sends the reviewer managed policy allows when it excludes the person", async () => {
+    native.requirements = managed(null, null, ["auto_review"]);
+    const { driver } = await open("read-only");
+    await driver.prompt([{ type: "text", text: "Work" }]).catch(() => {});
+
+    expect(params("thread/start")).toMatchObject({ approvalsReviewer: "auto_review" });
+    expect(params("turn/start")).toMatchObject({ approvalsReviewer: "auto_review" });
+  });
+
+  it("requests automatic review where managed policy requires it for the model", async () => {
+    native.requirements = managed(null, null, null, ["gpt-6.1-sol"]);
+    const { driver } = await open("read-only");
+    await driver.prompt([{ type: "text", text: "Work" }]).catch(() => {});
+
+    expect(params("thread/start")).toMatchObject({ approvalsReviewer: "auto_review" });
+    expect(params("turn/start")).toMatchObject({ approvalsReviewer: "auto_review" });
+  });
+
   it("starts in the nearest allowed mode and reports it when Full access is blocked", async () => {
     native.requirements = managed(["on-request"], ["read-only", "workspace-write"]);
     const { events } = await open("full-access");

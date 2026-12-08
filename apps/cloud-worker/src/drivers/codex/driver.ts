@@ -3,7 +3,7 @@ import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
-import { codexAnyModeAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
+import { codexAnyModeAllowed, codexApprovalsReviewer, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
   mapCodexApprovalToPermission, mapCodexPermissionResponse, defaultCodexApprovalResponse, codexFileChangePaths,
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
@@ -153,6 +153,7 @@ export class CodexDriver implements Driver {
         cwd: input.cwd, ...(input.model ? { model: input.model } : {}),
         developerInstructions: CLOUD_MACHINE_INSTRUCTIONS,
         modelProvider: "zeros_proxy", approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandbox: codexModePolicy(this.modeId).sandboxMode,
+        ...codexApprovalsReviewer(this.policyRequirements, input.model),
         ...(input.mcpServers ? { config: { mcp_servers: Object.fromEntries(Object.entries(input.mcpServers).map(([name, server]) => [name, { url: server.url, http_headers: server.headers }])) } } : {}),
       });
       if (this.state !== "opening" || typeof response?.thread?.id !== "string" || !response.thread.id)
@@ -227,6 +228,7 @@ export class CodexDriver implements Driver {
         model: turn.model, reasoning_effort: turn.effort ?? null, developer_instructions: null,
       } } } : {}),
       approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandboxPolicy: codexModePolicy(this.modeId).sandboxPolicy,
+      ...codexApprovalsReviewer(this.policyRequirements, turn.model ?? this.model),
     }).then((response) => {
       if (this.active !== turn) return;
       if (typeof response?.turn?.id !== "string" || !response.turn.id) throw new Error("Codex returned an invalid turn.");
@@ -551,13 +553,15 @@ export class CodexDriver implements Driver {
   /** Older app-servers lack the method; a failed read means unrestricted. */
   private async readPolicyRequirements(): Promise<CodexPolicyRequirements | null> {
     try {
-      const response = await this.rpc!.request<{ requirements?: { allowedApprovalPolicies?: unknown; allowedSandboxModes?: unknown } | null }>(
+      const response = await this.rpc!.request<{ requirements?: { allowedApprovalPolicies?: unknown; allowedSandboxModes?: unknown; allowedApprovalsReviewers?: unknown; autoReview?: { requiredOnModels?: unknown } | null } | null }>(
         "configRequirements/read", undefined, { fatalTimeout: false });
       const requirements = response?.requirements;
       if (!requirements || typeof requirements !== "object") return null;
       return {
         allowedApprovalPolicies: Array.isArray(requirements.allowedApprovalPolicies) ? requirements.allowedApprovalPolicies : null,
         allowedSandboxModes: Array.isArray(requirements.allowedSandboxModes) ? requirements.allowedSandboxModes : null,
+        allowedApprovalsReviewers: Array.isArray(requirements.allowedApprovalsReviewers) ? requirements.allowedApprovalsReviewers : null,
+        autoReviewRequiredOnModels: Array.isArray(requirements.autoReview?.requiredOnModels) ? requirements.autoReview.requiredOnModels : null,
       };
     } catch { return null; }
   }
