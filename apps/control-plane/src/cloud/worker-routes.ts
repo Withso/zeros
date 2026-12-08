@@ -44,6 +44,8 @@ import { ActorBusy, ExecutionInactive, executionWorkerRequired } from "./executi
 import { BusyLog } from "./execution/busy-log.js";
 import { activationBusy } from "./execution/activation-state.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
+import { cachedWorkerSession, knownDigest, workerSessionBounds, workerSessionKey, workerSessionMismatch,
+  type WorkerSessionCache } from "./worker-session-cache.js";
 
 export const CLOUD_V2_WORKER_API = "/v2/cloud/worker";
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
@@ -108,6 +110,8 @@ export type CloudV2WorkerRouteDeps = {
   /** workspace-repositories-v1: a repository after the first reports its own seeding. */
   repositoryEnvironmentReport?(token: string, bootId: string, repository: string, value: CloudEnvironmentReport): Promise<void>;
   mcpAuthorization?(workspace: CloudV2Workspace, id: string, force: boolean): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
+  /** CLOUD_V2_WORKER_SESSION_CACHE (shadow or on): environment-reload's session and quiet-read verdicts. */
+  workerSessionCache?: WorkerSessionCache;
 };
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 /** Pull request reports per worker token: a burst of this many, then one per this long. */
@@ -678,14 +682,44 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       ({ token, bootId } = credentials(c));
       const request = await body(c, EnvironmentReloadRequestSchema);
       known = request.known;
-      const read = await reload.readWith!(tx => deps.store.workerSessionIn!(tx, token, bootId), current => {
+      const sessions = deps.workerSessionCache;
+      const key = sessions ? workerSessionKey(token, bootId) : "", digest = sessions ? knownDigest(known) : "";
+      const cached = sessions?.peek(key, digest);
+      let waited = false;
+      if (cached && sessions!.mode === "on") {
+        // A verdict this process holds while it has had delivery proof throughout: the session and the empty read
+        // stand until a notice for one of their inputs, a clock boundary or the age limit. The wait ends early on a
+        // notice; whatever ended it, the entry is re-checked before the poll is answered without a read.
+        if (cached.session.executionMode === "active") return c.json({ updates: [] });
+        if (request.waitMs) {
+          const held = reload.wait(cached.session.id, request.waitMs, c.req.raw.signal);
+          try { await heldOpen(held.wait); } finally { held.dispose(); }
+          waited = true;
+        }
+        if (sessions!.still(key, cached)) return c.json({ updates: [] });
+      }
+      const started = sessions?.begin();
+      let bounds: Awaited<ReturnType<typeof workerSessionBounds>> | undefined;
+      const read = await reload.readWith!(async tx => {
+        const current = await deps.store.workerSessionIn!(tx, token, bootId);
+        if (current && sessions && current.creatorUserId) bounds = await workerSessionBounds(tx, current as typeof current & { creatorUserId: string });
+        return current;
+      }, current => {
         assertLegacyMaterial(current);
         if (current.executionMode === "active") return false;
-        if (request.waitMs) waiter = reload.wait(current.id, request.waitMs, c.req.raw.signal);
+        if (request.waitMs && !waited) waiter = reload.wait(current.id, request.waitMs, c.req.raw.signal);
         return true;
       }, known).catch(error => { waiter?.dispose(); throw error; });
+      if (cached && sessions!.mode === "shadow") {
+        const reason = workerSessionMismatch(cached.session, read?.workspace ?? null, read?.updates.length ?? 0);
+        if (reason) { sessions!.mismatch(cached.session.id, reason); sessions!.drop(key); }
+      }
       if (!read) { waiter?.dispose(); throw unauthorized(); }
       workspace = read.workspace; first = read.updates;
+      if (sessions && started && bounds && workspace.creatorUserId && !first.length)
+        sessions.store(key, started, { session: cachedWorkerSession(workspace), known: workspace.executionMode === "active" ? "*" : digest,
+          scopes: { workspaceId: workspace.id, organizationId: workspace.organizationId,
+            userIds: [...new Set([workspace.creatorUserId, ...(bounds.ownerUserId ? [bounds.ownerUserId] : [])])] }, remainingMs: bounds.remainingMs });
       if (workspace.executionMode === "active") return c.json({ updates: [] });
     } else {
       ({ workspace, token, bootId } = await session(c, deps, true));

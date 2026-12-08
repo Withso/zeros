@@ -28,10 +28,12 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
   "account-pro.ts": { count: 6, reason: "the guarded Pro transaction uses the individual account_entitlements column" },
   "cloud/rehearsal/live.ts": { count: 4, reason: "the rehearsal (operator tooling): account_entitlements' own column in its Pro read, and the local stack's staff organization it creates (never Personal), which writes false" },
   "cloud/rehearsal/plan.ts": { count: 1, reason: "the rehearsal's read-only diagnostic, printed when a projects read answers 404; it decides nothing" },
+  "cloud/worker-session-cache.ts": { count: 2, reason: "the cache's trigger catalogue: a change to the column (organizations and account_entitlements) drops cached verdicts; it decides nothing" },
 };
 const ALLOWED_MIGRATIONS: Record<string, { count: number; reason: string }> = {
   "0262_cloud_organization_enabled.sql": { count: 3, reason: "the function itself and its header" },
   "0297_cloud_v2_account_stream_wakes.sql": { count: 3, reason: "the account stream's wake trigger fires when the column changes (UPDATE OF and its WHEN); it decides nothing" },
+  "0300_cloud_v2_worker_session_cache.sql": { count: 2, reason: "the worker session cache's triggers notify when the column changes; they decide nothing" },
 };
 
 it("never tests an organization's cloud with the old expression; every query calls cloud_organization_enabled", () => {

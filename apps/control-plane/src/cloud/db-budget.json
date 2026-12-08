@@ -12,5 +12,9 @@
     "worker.environment-reload": 1,
     "worker.activity": 2
   },
-  "turn": 16
+  "turn": 16,
+  "workerSessionCache": {
+    "worker.environment-reload(first)": 1,
+    "worker.environment-reload(repeat)": 0
+  }
 }

@@ -192,6 +192,8 @@ suite("database cost measurement", () => {
           { t: "retired", contextId: begun.contextId, retired: { retirementId: randomUUID(), reason: "outcome", processes: 0 } }] }, { features }));
       await per(f, `${p}worker.prompts/pull(idle)`, () => f.worker("prompts/pull", { waitMs: 0, held: [] }, { features }));
       await per(f, `${p}worker.environment-reload`, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
+      // The next poll of an unchanged environment: answered from memory with TEST_WORKER_SESSION_CACHE=on.
+      await per(f, `${p}worker.environment-reload(repeat)`, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
       await per(f, `${p}worker.activity`, () => f.worker("activity", { idle: true }, { features }));
     } finally { await f.close(); }
   }, 120_000);

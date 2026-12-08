@@ -2,14 +2,16 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
  * Ratchet: a call over its ceiling fails, and a call under it fails until the ceiling is lowered. */
-type Budget = { actions: Record<string, number>; turn: number };
+/** `workerSessionCache`: environment-reload with CLOUD_V2_WORKER_SESSION_CACHE=on (worker-session-cache.ts); the turn
+ * above runs with it off. */
+type Budget = { actions: Record<string, number>; turn: number; workerSessionCache: Record<string, number> };
 const budget = JSON.parse(readFileSync(new URL("./db-budget.json", import.meta.url), "utf8")) as Budget;
 
 const scope = new AsyncLocalStorage<string>();
@@ -91,5 +93,37 @@ suite("cloud database budget per call", () => {
       expect(perCall[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
     }
     expect(turn, `one turn: ${report}`).toBe(budget.turn);
+  }, 120_000);
+
+  it("answers a repeated environment reload from memory with the worker session cache on", async () => {
+    const f = await executionFixture(pool, { teamOwnership: true, workerSessionCache: "on" });
+    const measured: Record<string, number> = {};
+    try {
+      await f.login(f.creator, "codex"); await f.activate();
+      const features = `${f.features},workspace-environment-reload-v1`;
+      expect((await f.hello(features)).status).toBe(200);
+      const cache = f.cp.workers.workerSessionCache!;
+      await vi.waitFor(() => expect(cache.healthy()).toBe(true), { timeout: 10_000 });
+      // Notices arrive in commit order: once this marker is seen, the hello's own notices were too. Other files share
+      // the database and its notices, so only the marker itself counts.
+      const marker = randomUUID(), seen: string[] = [], invalidate = cache.invalidate.bind(cache);
+      const spy = vi.spyOn(cache, "invalidate").mockImplementation(scope => { if (scope.workspaceId) seen.push(scope.workspaceId); invalidate(scope); });
+      try {
+        await pool.query("SELECT pg_notify('zeros_cloud_v2_worker_session', $1)", [`w:${marker}`]);
+        await vi.waitFor(() => expect(seen).toContain(marker), { timeout: 5_000 });
+      } finally { spy.mockRestore(); }
+      for (const name of ["worker.environment-reload(first)", "worker.environment-reload(repeat)"]) {
+        counts.set(name, 0);
+        const response = await scope.run(name, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
+        expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+        measured[name] = counts.get(name)!;
+      }
+    } finally { await f.close(); }
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.workerSessionCache).sort());
+    for (const [name, ceiling] of Object.entries(budget.workerSessionCache)) {
+      expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+      expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+    }
   }, 120_000);
 });
