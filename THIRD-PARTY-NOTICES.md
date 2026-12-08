@@ -368,7 +368,7 @@ export controls, and binary redistribution rights before each public release.
 
 ### Control-plane Codex authentication keeper
 
-The control plane installs the exact `@openai/codex` 0.154.0 native runtime for
+The control plane installs the exact `@openai/codex` Local pin native runtime for
 authentication-only managed-cache renewal. It is Apache-2.0 licensed by OpenAI;
 its platform artifact and bundled notices remain in the installed package.
 This is separate from the desktop protocol/type-generation and packaging paths

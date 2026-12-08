@@ -5,7 +5,7 @@ import type {CloudAgentCredentialKeys,CloudAgentCredentialMaterial} from "./agen
 export const CODEX_AUTH_RUNTIME_VERSION="0.174.0";
 const token=z.string().min(16).max(16_384).regex(/^[A-Za-z0-9._~+\/-]+={0,2}$/);
 // Newer Codex versions add fields to the token record (the desktop's sign-in writes six; the keeper reads
-// four). Unknown token fields are accepted and dropped, so the stored cache is exactly what the runtime reads.
+// four). Unknown token fields are accepted and dropped, so the stored cache keeps only the fields renewal needs.
 // Unknown top-level fields (for example an endpoint override) are still refused.
 // Bounded by the 64 KiB bundle limit; never stored.
 const extraTokenField=z.unknown();
