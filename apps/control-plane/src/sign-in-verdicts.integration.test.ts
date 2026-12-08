@@ -44,7 +44,7 @@ database("in-memory sign-in verdicts", () => {
       .setJti(randomUUID()).setIssuedAt(now).setExpirationTime(now + lifetime).sign(privateKey);
   };
   const started = async () => {
-    runtime = startSignInVerdicts("on", listenerPool, { log: () => {} });
+    runtime = startSignInVerdicts("on", listenerPool, { log: () => {} }, { pool, intervalMs: 300 });
     await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
     return runtime!;
   };
@@ -75,6 +75,25 @@ database("in-memory sign-in verdicts", () => {
     }
     throw new Error(`still allowed after ${ms} ms`);
   };
+
+  it("refuses a session revoked while the LISTEN session is deaf with its socket up, within the proof window", async () => {
+    // A pool of its own: a replaced deaf session backs off the next replacement on the same listener.
+    const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2 });
+    const sessions: pg.PoolClient[] = [];
+    own.on("acquire", client => sessions.push(client));
+    try {
+      runtime = startSignInVerdicts("on", own, { log: () => {} }, { pool, intervalMs: 300 });
+      await vi.waitFor(() => expect(runtime!.healthy()).toBe(true), { timeout: 5_000 });
+      const check = signIn(runtime.verdicts), who = person(), bearer = await token(who);
+      await check(bearer);
+      await expect.poll(() => transactions(() => check(bearer)), { timeout: 5_000 }).toBe(0);
+      await sessions.at(-1)!.query("UNLISTEN *");
+      // Its zeros_sign_in hint is lost; the verdict lapses with proof (three beats), not at its 300 s maximum age.
+      await withSystemTx(pool, tx => tx.query(`UPDATE auth_sessions SET status='revoked', revoked_at=now(), revocation_reason='test'
+        WHERE provider='workos' AND provider_session_id=$1`, [who.sid]));
+      expect(await refusedWithin(() => check(bearer), 1_500)).toMatchObject({ status: 401, code: "session_revoked" });
+    } finally { await runtime?.stop(); runtime = undefined; await own.end(); }
+  });
 
   it("checks the database once per token, then refuses as soon as the session is revoked", async () => {
     const { verdicts } = await started(), check = signIn(verdicts), who = person(), bearer = await token(who);

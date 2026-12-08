@@ -95,7 +95,7 @@ const cloudV2Lifecycle = processRole === "worker" || processRole === "combined";
 const computerLockPool = runtimeReady && config.cloudV2 && cloudV2Lifecycle
   ? advisoryLockPool() : null;
 // Before cloud v2: its account stream joins this process's one cache (startSignInVerdicts is per listener pool).
-const signInVerdicts = runtimeReady && servesApi ? startSignInVerdicts(config.signInCache, listenerPool) : undefined;
+const signInVerdicts = runtimeReady && servesApi ? startSignInVerdicts(config.signInCache, listenerPool, console, { pool: cloudPool }) : undefined;
 const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,

@@ -87,10 +87,14 @@ suite("environment reload long poll cost (legacy workspace)", () => {
   });
   afterAll(async () => { await pool.end(); await listeners.end(); });
   afterEach(async () => { await f?.close(); });
-  const setup = async (environmentReloadQuiet: boolean) => {
-    f = await executionFixture(pool, { teamOwnership: true, environmentReloadQuiet, listenerPool: listeners });
+  /** `proofMs`: the listener's shared deliveryProof beat, set through the worker-session cache in shadow. */
+  const setup = async (environmentReloadQuiet: boolean, options: { listenerPool?: pg.Pool; proofMs?: number } = {}) => {
+    f = await executionFixture(pool, { teamOwnership: true, environmentReloadQuiet, listenerPool: options.listenerPool ?? listeners,
+      ...(options.proofMs ? { workerSessionCache: "shadow" as const, workerSessionHeartbeatMs: options.proofMs } : {}) });
     await f.cp.loginChanges.start();
     expect((await f.hello(features())).status).toBe(200);
+    // Quiet only once the session is proven to hear: until then a poll that runs out reads again.
+    if (environmentReloadQuiet) await expect.poll(() => held(50), { timeout: 15_000 }).toBe(1);
   };
   /** One held poll's transactions; `during` runs while it waits. */
   const held = async (waitMs: number, during?: () => Promise<void>) => {
@@ -122,6 +126,28 @@ suite("environment reload long poll cost (legacy workspace)", () => {
     const started = Date.now();
     expect(await held(20_000, notify)).toBe(2);
     expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("reads again when the LISTEN session goes deaf with its socket up, during the wait or before it", { timeout: 30_000 }, async () => {
+    // A pool of its own: a replaced deaf session backs off the next replacement on the same listener.
+    const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4, application_name: `${listenerName}-deaf` });
+    const sessions: pg.PoolClient[] = [];
+    own.on("acquire", client => sessions.push(client));
+    try {
+      await setup(true, { listenerPool: own, proofMs: 300 });
+      const started = Date.now();
+      // Deaf, a notice would be lost; losing proof (three beats) wakes the held poll to read again.
+      expect(await held(10_000, async () => { await sessions.at(-1)!.query("UNLISTEN *"); })).toBe(2);
+      expect(Date.now() - started).toBeLessThan(3_000);
+      // Replaced and proven again: quiet once more.
+      await expect.poll(() => held(50), { timeout: 10_000 }).toBe(1);
+      expect(sessions.length).toBeGreaterThan(1);
+      // Deaf again: the replacement backs off, so the session stays deaf. A poll that starts after proof lapsed is not
+      // quiet: it reads again when it runs out.
+      await sessions.at(-1)!.query("UNLISTEN *");
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      expect(await held(400)).toBe(2);
+    } finally { await f.close(); await own.end(); }
   });
 
   it("reads again when the LISTEN session is lost during the wait, or was not listening", async () => {
