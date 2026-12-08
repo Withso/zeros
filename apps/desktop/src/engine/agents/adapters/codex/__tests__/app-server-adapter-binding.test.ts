@@ -281,6 +281,7 @@ describe("Codex opaque provider bindings", () => {
         ephemeral: false,
         excludeTurns: true,
         deferGoalContinuation: true,
+        approvalsReviewer: "user",
       },
     });
     await adapter.dispose();

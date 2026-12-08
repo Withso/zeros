@@ -1338,6 +1338,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
     }
 
     try {
+      const requirements = liveSource
+        ? liveSource.policyRequirements
+        : await this.readPolicyRequirements(runtime);
       const response = await runtime.requestTyped<
         "thread/fork",
         ThreadForkResponse
@@ -1353,6 +1356,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         // the destination conversation is opened through the common resume.
         excludeTurns: true,
         deferGoalContinuation: true,
+        ...codexApprovalsReviewer(requirements),
       });
       const thread = response?.thread;
       if (
@@ -1575,7 +1579,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               threadId: session.threadId,
               input,
               approvalPolicy,
-              ...codexApprovalsReviewer(session.policyRequirements),
+              ...codexApprovalsReviewer(session.policyRequirements, model ?? session.threadModel),
               ...codexTurnAuthority(
                 sandboxPolicy,
                 codexAdditionalWritableRoots(session.env, session.cwd),
@@ -2357,6 +2361,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         allowedApprovalPolicies: Array.isArray(requirements.allowedApprovalPolicies) ? requirements.allowedApprovalPolicies : null,
         allowedSandboxModes: Array.isArray(requirements.allowedSandboxModes) ? requirements.allowedSandboxModes : null,
         allowedApprovalsReviewers: Array.isArray(requirements.allowedApprovalsReviewers) ? requirements.allowedApprovalsReviewers : null,
+        autoReviewRequiredOnModels: Array.isArray(requirements.autoReview?.requiredOnModels) ? requirements.autoReview.requiredOnModels : null,
       };
     } catch {
       // Closed diagnostic: provider error text never reaches logs.
@@ -2691,7 +2696,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
             ...(opts.systemInstruction
               ? { developerInstructions: opts.systemInstruction }
               : {}),
-            ...codexApprovalsReviewer(policyRequirements),
+            ...codexApprovalsReviewer(
+              policyRequirements,
+              requireExplicitModel(opts.env, "OPENAI_MODEL") !== null ? opts.env!.OPENAI_MODEL : null,
+            ),
           });
           threadId = result.threadId;
           providerSessionId = result.providerSessionId ?? result.threadId;
@@ -4333,7 +4341,7 @@ export function buildThreadStartParams(
     ...(exact !== null ? { allowProviderModelFallback: false } : {}),
     ...(systemInstruction ? { developerInstructions: systemInstruction } : {}),
     approvalPolicy,
-    ...codexApprovalsReviewer(requirements),
+    ...codexApprovalsReviewer(requirements, model ?? null),
   };
 }
 
