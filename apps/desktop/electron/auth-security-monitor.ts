@@ -327,12 +327,13 @@ export function readyOffersAccountStream(data: string, baseUrl: string): string 
 }
 
 const CATALOG_CHANGES = new Set(["created", "document", "lifecycle", "pull_request", "deleted"]);
-/** organization.data_changed for one cloud workspace (ids and the kind of change only, no workspace content). */
-export function cloudCatalogChange(event: SecurityEvent): { organizationId: string; workspaceId: string; change: string } | null {
+/** organization.data_changed for one cloud workspace (ids and the kind of change only, no workspace content).
+ * `detail: false` (AUTH_EVENTS_CATALOG_SCOPE): the workspace's document did not change, only what its Git refs show. */
+export function cloudCatalogChange(event: SecurityEvent): { organizationId: string; workspaceId: string; change: string; detail?: false } | null {
   if (event.kind !== "organization.data_changed" || !event.organizationId || event.payload.resource !== "cloud_workspace") return null;
   const { workspaceId, change } = event.payload;
   if (typeof workspaceId !== "string" || workspaceId.length > 64 || typeof change !== "string" || !CATALOG_CHANGES.has(change)) return null;
-  return { organizationId: event.organizationId, workspaceId, change };
+  return { organizationId: event.organizationId, workspaceId, change, ...(event.payload.detail === false ? { detail: false as const } : {}) };
 }
 
 export function desktopSecurityEventAction(
@@ -864,7 +865,8 @@ export class WorkOSDesktopSecurityMonitor {
       const catalog = this.catalogEvents ? cloudCatalogChange(event) : null;
       if (catalog) {
         this.options.emit("cloud-catalog-changed", catalog);
-        publishCloudCatalogSignal({ kind: "hint", workspaceId: catalog.workspaceId });
+        // Archive and sync followers read the document, which an upstream-only move leaves unchanged.
+        if (catalog.detail !== false) publishCloudCatalogSignal({ kind: "hint", workspaceId: catalog.workspaceId });
         return;
       }
       const action = desktopSecurityEventAction(event.kind);

@@ -226,3 +226,24 @@ it("refreshes the hinted workspace's Git refs on each pull_request hint, and onl
   expect(workspaces).toHaveBeenCalledWith([{ organizationId: "org", workspaceId: "ws" }]);
   watch.stop();
 });
+
+// AUTH_EVENTS_CATALOG_SCOPE: no workspace document carries the upstream, so an upstream-only move reads Git refs only.
+it("reads only Git refs for a pull_request hint marked detail:false, and still reads the document for an unmarked one", async () => {
+  vi.useFakeTimers();
+  const f = fakeListen(), gitRefs = vi.fn(), workspaces = vi.fn(async () => {}), refresh = vi.fn(async () => {});
+  const watch = watchCloudCatalogEvents(f.listen, { refresh, workspaces, gitRefs, modeChanged: () => {} });
+  f.emit("cloud-catalog-stream", { catalogEvents: true });
+  await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+  refresh.mockClear();
+  for (let i = 0; i < 3; i++) f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change: "pull_request", detail: false });
+  await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS * 3);
+  expect(gitRefs).toHaveBeenCalledTimes(3);
+  expect(workspaces).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+  f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change: "pull_request", detail: false });
+  f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change: "pull_request" });
+  await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+  expect(workspaces.mock.calls).toEqual([[[{ organizationId: "org", workspaceId: "ws" }]]]);
+  expect(gitRefs).toHaveBeenCalledTimes(5);
+  watch.stop();
+});

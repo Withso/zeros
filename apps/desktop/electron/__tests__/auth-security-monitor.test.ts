@@ -267,6 +267,14 @@ describe("R1 catalog-events-v1 on the account events stream", () => {
     expect(cloudCatalogChange({ ...base, kind: "organization.access_revoked" as never, payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } })).toBeNull();
     expect(cloudCatalogChange({ ...base, organizationId: null, payload: { resource: "cloud_workspace", workspaceId: "ws", change: "document" } })).toBeNull();
   });
+
+  it("keeps an upstream-only hint's detail:false (AUTH_EVENTS_CATALOG_SCOPE) and ignores any other detail value", () => {
+    const base = { sequence: 5, kind: "organization.data_changed" as const, organizationId: "org", workspaceId: null, accountRevision: null,
+      authorizationRevision: null, dataRevision: 3, createdAt: "2026-11-13T00:00:00Z" };
+    const change = (detail: unknown) => cloudCatalogChange({ ...base, payload: { resource: "cloud_workspace", workspaceId: "ws", change: "pull_request", detail } });
+    expect(change(false)).toEqual({ organizationId: "org", workspaceId: "ws", change: "pull_request", detail: false });
+    for (const detail of [true, "false", 0, null, undefined]) expect(change(detail)).toEqual({ organizationId: "org", workspaceId: "ws", change: "pull_request" });
+  });
 });
 
 describe("R1 catalog-events-v1 current state", () => {
@@ -424,6 +432,20 @@ describe("catalog continuity at bearer renewal", () => {
       expect(signals).toEqual([{ kind: "stream", live: true }, { kind: "hint", workspaceId: "ws" }]);
     } finally { off(); await f.monitor.stop(); }
     expect(cloudCatalogLive()).toBe(false);
+  });
+  it("gives main's consumers no hint for an upstream-only move, while the renderer still hears it", async () => {
+    const { onCloudCatalogSignal } = await import("../cloud-catalog-signals");
+    const signals: unknown[] = [];
+    const off = onCloudCatalogSignal(signal => signals.push(signal));
+    const f = await fixture();
+    try {
+      f.frame("organization.data_changed", { sequence: 5, kind: "organization.data_changed", accountRevision: null, dataRevision: null,
+        authorizationRevision: null, organizationId: "org", createdAt: "2026-01-01",
+        payload: { resource: "cloud_workspace", workspaceId: "ws", change: "pull_request", detail: false } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.emit).toHaveBeenCalledWith("cloud-catalog-changed", { organizationId: "org", workspaceId: "ws", change: "pull_request", detail: false });
+      expect(signals).toEqual([{ kind: "stream", live: true }]);
+    } finally { off(); await f.monitor.stop(); }
   });
   it("reconnects a valid session after an unsequenced authentication change", async () => {
     const f = await fixture();

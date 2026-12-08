@@ -103,6 +103,13 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_PUSH: "1" })).toThrow();
   });
 
+  it("keeps catalog hint scope off unless AUTH_EVENTS_CATALOG_SCOPE is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).authEventsCatalogScope).toBe(false);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: " On " }).authEventsCatalogScope).toBe(true);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: "off" }).authEventsCatalogScope).toBe(false);
+    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: "1" })).toThrow();
+  });
+
   it("keeps auth event resumes off unless AUTH_EVENTS_RESUME is on, and refuses other values", () => {
     expect(loadConfig(baseEnv()).authEventsResume).toBe(false);
     expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_RESUME: " On " }).authEventsResume).toBe(true);

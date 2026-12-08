@@ -34,3 +34,10 @@ it.each([[undefined, false], [false, false], [true, true]] as const)(
     expect(routes).toHaveBeenCalledOnce();
     expect((routes.mock.calls[0]![2] as { delivery?: boolean }).delivery === true).toBe(offered);
   });
+
+it.each([[undefined, false], [false, false], [true, true]] as const)(
+  "reads catalog hints with catalogScope only with AUTH_EVENTS_CATALOG_SCOPE (%s)", (flag, scoped) => {
+    routes.mockClear();
+    createApp({ ...config(), ...(flag === undefined ? {} : { authEventsCatalogScope: flag }) }, pool, { from: "x@example.test" } as never);
+    expect((routes.mock.calls[0]![2] as { catalogScope?: boolean }).catalogScope === true).toBe(scoped);
+  });
