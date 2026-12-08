@@ -69,11 +69,11 @@ describe("account stream client in main", () => {
   describe("topics-v1: event streams as topics on the socket, with their own routes as the fallback", () => {
     const URL = "wss://api.example.test/v2/cloud/account-stream";
     const DEVICE = { deviceId: W1, registrationId: W2, instanceId: W3 };
-    type Seen = { subscribed: Array<Record<string, unknown>>; messages: Array<[string, unknown, number | undefined]>; interrupted: number; fallback: string[] };
+    type Seen = { subscribed: Array<Record<string, unknown>>; messages: Array<[string, unknown, number | undefined]>; interrupted: number; why: string[]; fallback: string[] };
     const register = (h: ReturnType<typeof harness>, name: "security" | "device", request: () => Record<string, unknown>) => {
-      const seen: Seen = { subscribed: [], messages: [], interrupted: 0, fallback: [] };
+      const seen: Seen = { subscribed: [], messages: [], interrupted: 0, why: [], fallback: [] };
       const handle = h.client.topic(name, { request: request as never, subscribed: ready => seen.subscribed.push(ready),
-        message: (event, data, offset) => seen.messages.push([event, data, offset]), interrupted: () => { seen.interrupted++; },
+        message: (event, data, offset) => seen.messages.push([event, data, offset]), interrupted: reason => { seen.interrupted++; seen.why.push(reason); },
         fallback: reason => seen.fallback.push(reason) });
       return { seen, handle };
     };
@@ -99,7 +99,7 @@ describe("account stream client in main", () => {
       await h.advance(1_500);
       await h.connect({}, {}, ["topics-v1"]);
       expect(topicFrames(h.socket())).toEqual([{ type: "topic.subscribe", id: "t2", topics: [{ topic: "security", afterOffset: 5 }, { topic: "device", device: DEVICE }] }]);
-      expect([security.seen.interrupted, device.seen.interrupted, security.seen.fallback]).toEqual([1, 1, []]);
+      expect([security.seen.why, device.seen.why, security.seen.fallback]).toEqual([["socket"], ["socket"], []]);
     });
 
     it("falls back at once on a server without topics-v1, or one that does not serve the topic", async () => {
@@ -146,7 +146,7 @@ describe("account stream client in main", () => {
       await h.connect({}, {}, ["topics-v1"]);
       answer(h.socket(), "security", "t1");
       h.socket().frame({ type: "topic.ended", topic: "security", code: "unavailable" });
-      expect(security.seen.interrupted).toBe(1);
+      expect(security.seen.why).toEqual(["ended"]);
       h.socket().frame({ type: "topic.message", topic: "security", event: "security", data: {} });
       expect(security.seen.messages).toEqual([]);
       await h.advance(2_000);

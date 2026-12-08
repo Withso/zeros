@@ -18,8 +18,9 @@ export interface AccountStreamTopicHandler {
   /** The topic is open on this socket; `ready` is its route's ready data. */
   subscribed(ready: Record<string, unknown>): void;
   message(event: string, data: unknown, offset?: number): void;
-  /** Delivery stopped (the topic ended or the socket closed); it subscribes again by itself and says `subscribed`. */
-  interrupted(): void;
+  /** Delivery stopped: the topic ended on an open socket (`ended`), or the socket closed (`socket`). It subscribes again by
+   * itself and says `subscribed`. */
+  interrupted(reason: "ended" | "socket"): void;
   /** Use the route's own stream from now on. Nothing more is called for this registration. */
   fallback(reason: AccountStreamTopicFallback): void;
 }
@@ -92,11 +93,11 @@ export class AccountStreamTopics {
     // This client removes an entry before it unsubscribes, so an `unsubscribed` here is not its own: ignored.
     if (frame.code === "unsubscribed") return;
     // The route's own revocation: its consumer decides what follows, as for its route's `revoked`.
-    if (frame.code === "revoked") { entry.phase = "waiting"; entry.handler.interrupted(); this.fallback(entry, "revoked"); return; }
+    if (frame.code === "revoked") { entry.phase = "waiting"; entry.handler.interrupted("ended"); this.fallback(entry, "revoked"); return; }
     const now = this.host.now();
     entry.ends = [...entry.ends.filter(at => now - at < ACCOUNT_STREAM_TOPIC_ENDS_WINDOW_MS), now];
     entry.phase = "waiting"; entry.request = undefined;
-    entry.handler.interrupted();
+    entry.handler.interrupted("ended");
     if (entry.ends.length >= ACCOUNT_STREAM_TOPIC_ENDS_ALLOWED) { this.fallback(entry, "ended_repeatedly"); return; }
     const base = Math.min(RESUBSCRIBE_MAX_MS, RESUBSCRIBE_FIRST_MS * 2 ** entry.attempt++);
     this.host.clear(entry.timer); entry.timer = null;
@@ -114,7 +115,7 @@ export class AccountStreamTopics {
       const delivering = entry.phase !== "waiting";
       entry.phase = "waiting"; entry.request = undefined;
       this.host.clear(entry.retry); entry.retry = null;
-      if (delivering) entry.handler.interrupted();
+      if (delivering) entry.handler.interrupted("socket");
       this.wait(entry);
     }
   }
