@@ -115,9 +115,8 @@ suite("worker session verdicts for environment reload", () => {
 
   it("serves nothing once this process's own beat stops arriving, and again once it is back", async () => {
     const cache = (await setup("on", { heartbeatMs: 300 }))!;
-    // Another process's beat proves nothing about this session, on the proof channel or (from an N-1 process) this one.
+    // An N-1 process's heartbeat on this channel proves nothing about this session.
     await pool.query("SELECT pg_notify('zeros_cloud_v2_worker_session', $1)", [`h:${randomUUID()}`]);
-    await pool.query("SELECT pg_notify('zeros_listen_delivery_proof', $1)", [randomUUID()]);
     expect((await poll()).transactions).toBe(1);
     expect((await poll()).transactions).toBe(0);
     expect(cache.counters.heartbeatsSeen).toBeGreaterThanOrEqual(1);
@@ -148,7 +147,7 @@ suite("worker session verdicts for environment reload", () => {
       expect((await poll()).transactions).toBe(0);
       const deaf = sessions.at(-1)!, before = sessions.length;
       await deaf.query("UNLISTEN *");
-      // Lost within two beats: every poll reads, and nothing cached survives.
+      // Lost within the proof window: every poll reads, and nothing cached survives.
       await vi.waitFor(() => expect(cache.healthy()).toBe(false), { timeout: 1_500 });
       expect(cache.size).toBe(0);
       expect((await poll()).transactions).toBe(1);

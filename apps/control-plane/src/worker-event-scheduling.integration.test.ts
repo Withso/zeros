@@ -67,7 +67,7 @@ database("event scheduling with PostgreSQL", () => {
     await vi.waitFor(async () => expect(await delivered()).toBe(true), { timeout: 2_000 });
   });
 
-  it("with deliveryProof, polls again within two beats of LISTEN going deaf with its socket up, and publishes", async () => {
+  it("with deliveryProof, polls again within the proof window of LISTEN going deaf with its socket up, and publishes", async () => {
     const sessions: pg.PoolClient[] = [];
     listener.on("acquire", client => sessions.push(client));
     const { wakes, reads } = await start(60_000, 300);

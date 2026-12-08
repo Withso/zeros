@@ -369,7 +369,7 @@ export type CloudV2Config = {
   deviceEventsPush?: boolean;
   /** Worker session verdicts for environment-reload (cloud/worker-session-cache.ts). CLOUD_V2_WORKER_SESSION_CACHE; default off. */
   workerSessionCache?: "off" | "shadow" | "on";
-  /** Tests only: the worker session cache's delivery heartbeat interval (default 15 s). */
+  /** Tests only: the worker session cache's deliveryProof beat interval (default 10 s, shared by the listener). */
   workerSessionHeartbeatMs?: number;
   /** CLOUD_V2_DEVICE_PRESENCE_RENEW: with deviceEventsPush, a stream renews required presence with one keyed write
    * instead of its full snapshot (cloud/local-commands/routes.ts). Default off. */

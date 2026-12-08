@@ -13,7 +13,7 @@ export type WorkerNotificationHandlers = Partial<Record<keyof typeof channels, (
  * fenced transactions, including after every listener reconnect. `wakes`
  * (event scheduling) reports this session's health and hears every change;
  * with `deliveryProof`, healthy means heard, so a deaf session that stays up
- * returns every worker to its minute fallback within two beats. */
+ * returns every worker to its minute fallback within the 30 s proof window. */
 export function startWorkerNotifications(
   pool: pg.Pool, workers: WorkerNotificationHandlers, logger: Pick<Console, "warn"> = console, wakes?: WorkerWakeSource,
   deliveryProof?: DeliveryProof,
