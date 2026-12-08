@@ -23,9 +23,9 @@ export class CloudLocalCommandSignals {
   private readonly diagnostics: LocalCommandTerminalDiagnostics;
   /** `signIn` (device pushes): a stream no longer rereads its session authority every minute, so a change to it
    * (zeros_sign_in, 0293: the account, its identities, a session) wakes that person's streams. */
-  /** `securityScopes` (SECURITY_EVENT_SCOPED_WAKES): a security event that names only a person wakes that person's
-   * device streams and every request wait; one that names an organization still wakes everything, since a device
-   * stream does not know its person's organizations. */
+  /** `securityScopes` (SECURITY_EVENT_SCOPED_WAKES): a security event that names only a person skips other people's
+   * device streams and wakes every other wait, so a key kind added later still wakes. One that names an organization
+   * still wakes everything, since a device stream does not know its person's organizations. */
   constructor(pool: pg.Pool, options: { signIn?: boolean; securityScopes?: boolean } = {}) {
     this.diagnostics = new LocalCommandTerminalDiagnostics(pool);
     this.listener = postgresNotificationSubscription(pool, {
@@ -44,8 +44,8 @@ export class CloudLocalCommandSignals {
         if (notification.channel === "zeros_security_event") {
           const scope = options.securityScopes ? securityEventScope(notification.payload) : null;
           if (scope && !scope.organizations.length) {
-            for (const person of scope.people) this.signals.wakePrefix(`device:${person}:`);
-            this.signals.wakePrefix("request:");
+            const people = new Set(scope.people);
+            this.signals.wakeWhere(id => !id.startsWith("device:") || people.has(id.slice(7, id.indexOf(":", 7))));
           } else this.signals.wakeAll();
           return;
         }

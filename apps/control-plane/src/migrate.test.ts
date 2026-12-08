@@ -326,14 +326,26 @@ describe("a patch release's revocation fix (0255 there, 0270 here)", () => {
   });
 
   it("keeps the fix in every later replacement of the function: only its notification payloads may change", () => {
-    const fn = (sql: string) => sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION revoke_cloud_v2_security_access"))
-      .split("\n$$;")[0]!.replace(/PERFORM pg_notify\('zeros_security_event',[^;]*;/g, "PERFORM pg_notify('zeros_security_event', <payload>);");
-    const fixed = fn(readFileSync(path.join(MIGRATIONS_DIR, MAIN), "utf8"));
+    // A later file may mention the function once, and only as its full definition: an ALTER, a second definition or a
+    // change to its trigger (cloud_v2_security_access, a substring of the function's name) is a second mention. A payload ends at its own call's `);`, so a suffix such as
+    // `WHERE false` changes the comparison.
+    const DEFINITION = /create\s+or\s+replace\s+function\s+(?:public\.)?revoke_cloud_v2_security_access\s*\(\)[\s\S]*?\n\$\$;/i;
+    const definition = (sql: string) => {
+      const mentions = [...sql.matchAll(/cloud_v2_security_access/gi)], match = DEFINITION.exec(sql);
+      expect(mentions).toHaveLength(1);
+      expect(match).not.toBeNull();
+      expect(mentions[0]!.index).toBeGreaterThanOrEqual(match!.index);
+      expect(mentions[0]!.index).toBeLessThan(match!.index + match![0].length);
+      return match![0].replace(/PERFORM pg_notify\('zeros_security_event', [^;]*?\);/g, "PERFORM pg_notify('zeros_security_event', <payload>);");
+    };
+    const fixed = definition(readFileSync(path.join(MIGRATIONS_DIR, MAIN), "utf8"));
     expect(fixed).toContain("UPDATE public.cloud_v2_tokens");
+    expect(fixed.match(/<payload>/g)).toHaveLength(2);
     const later = LADDER.filter(name => Number(name.slice(0, 4)) > 270)
       .map(name => readFileSync(path.join(MIGRATIONS_DIR, name), "utf8"))
-      .filter(sql => /FUNCTION\s+(public\.)?revoke_cloud_v2_security_access/.test(sql));
-    for (const sql of later) expect(fn(sql)).toBe(fixed);
+      .filter(sql => /cloud_v2_security_access/i.test(sql));
+    expect(later.length).toBeGreaterThan(0);
+    for (const sql of later) expect(definition(sql)).toBe(fixed);
   });
 });
 

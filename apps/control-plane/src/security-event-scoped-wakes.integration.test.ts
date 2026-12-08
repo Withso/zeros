@@ -105,6 +105,13 @@ database("scoped security event wakes", () => {
         expect(s.woken(b)).toBe(!scoped);
       });
 
+      it("fails open: a person's revocation also wakes waits of any other kind, present or future", async () => {
+        const alice = await person(), s = await signals();
+        const future = s.wait(`future:${randomUUID()}`), bare = s.wait(randomUUID());
+        await revokeSession(alice);
+        await vi.waitFor(() => { expect(s.woken(future)).toBe(true); expect(s.woken(bare)).toBe(true); });
+      });
+
       it.each([
         ["an organization event", async (alice: AuthedUser) => organizationEvent(await organization(alice))],
         ["an account event", accountEvent],
