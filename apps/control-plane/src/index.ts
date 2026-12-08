@@ -120,10 +120,11 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
     const publisher = new SecurityEventPublisher(workerPool, console, { ...workerPollingOptions(config.workerPollIntervalsMs, "security"),
       ...(workerWakes ? { wakes: workerWakes } : {}) });
     stopSecurityEventPublisher = publisher.start();
+    // deliveryProof: one query pool per listener, and the cloud consumers already beat on cloudPool (the worker pool here).
     stopWorkerNotifications = startWorkerNotifications(listenerPool, {
       security: () => publisher.notify(),
       ...(workosSync ? { workos: () => workosSync.notify() } : {}),
-    }, console, workerWakes, workerWakes ? { pool: workerPool } : undefined);
+    }, console, workerWakes, workerWakes ? { pool: cloudPool } : undefined);
   }
   console.log(`[control-plane] listening on :${info.port}`);
 });

@@ -156,9 +156,9 @@ describe("shared account queue wakes", () => {
     vi.useFakeTimers();
     const session = client(), state = { deaf: false };
     const proofPool = { connect: vi.fn(async () => Object.assign(new EventEmitter(), { release: vi.fn(), query: vi.fn(async (text: string) => {
-      const beat = /pg_notify\('zeros_listen_delivery_proof', '([0-9a-f-]{36})'\)/.exec(text);
-      if (beat && !state.deaf) queueMicrotask(() => session.emit("notification", { channel: "zeros_listen_delivery_proof", payload: beat[1] }));
-      return [{}, {}, {}, { rows: [{ sent: false }] }, {}];
+      const beat = /pg_notify\('(zeros_listen_proof_[0-9a-f]{16})',\s*'(\d+)'\)/.exec(text);
+      if (beat && !state.deaf) queueMicrotask(() => session.emit("notification", { channel: beat[1], payload: beat[2] }));
+      return [{}, {}, {}, {}, { rows: [{ sent: false }] }, {}];
     }) })) } as unknown as pg.Pool;
     const wakes = new WorkerWakeSource(), deadline = vi.fn().mockResolvedValue(null);
     const worker = new CloudWorkerScheduler(60_000, vi.fn().mockResolvedValue(undefined), vi.fn(), deadline, { readBeforeRun: true, wakes });

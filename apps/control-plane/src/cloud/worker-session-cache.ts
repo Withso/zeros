@@ -52,7 +52,8 @@ export type WorkerSessionScopes = { workspaceId: string; organizationId: string;
 /** `known` is a knownDigest, or "*" for an active workspace, whose reload never reads pins. `expiresAt` is monotonic. */
 type Entry = { session: CachedWorkerSession; known: string; scopes: WorkerSessionScopes; expiresAt: number; loadedAt: number };
 type Counters = { hits: number; loads: number; stale: number; invalidations: number; flushes: number; bypasses: number; mismatches: number;
-  heartbeats: number; heartbeatsSeen: number; heartbeatFailures: number };
+  /** Proof beats heard by this process; trigger checks run and failed (once per proof window). */
+  heartbeatsSeen: number; triggerChecks: number; triggerCheckFailures: number };
 
 /** The cache key: the token itself is never kept or logged. */
 export function workerSessionKey(token: string, bootId: string): string {
@@ -102,7 +103,7 @@ export class WorkerSessionCache {
   private sequence = 0;
   private flushedAt = 0;
   readonly counters: Counters = { hits: 0, loads: 0, stale: 0, invalidations: 0, flushes: 0, bypasses: 0, mismatches: 0,
-    heartbeats: 0, heartbeatsSeen: 0, heartbeatFailures: 0 };
+    heartbeatsSeen: 0, triggerChecks: 0, triggerCheckFailures: 0 };
   /** Shadow mode: mismatches by reason, for the census. */
   readonly mismatchReasons = new Map<string, number>();
 
@@ -265,9 +266,9 @@ export type WorkerSessionCacheRuntime = { cache: WorkerSessionCache; stop: () =>
 
 /** One cache and one LISTEN subscription per process. Undefined when off: environment-reload runs exactly as before.
  * The cache serves only while the subscription is healthy, which its deliveryProof makes mean that this process's
- * listener pool heard its own beat within two intervals, and the last beat's trigger check found every 0300 trigger
- * present, enabled and row-level; otherwise every poll reads. The check rides on the listener pool's shared beat
- * (about 4 transactions a minute per process at 15 s, counted in the census), not a beat of its own. */
+ * listener heard its own beat within the proof window, and the last trigger check found every 0300 trigger present,
+ * enabled and row-level; otherwise every poll reads. Both ride on the listener's shared beat, not one of their own:
+ * per process, a beat every 10 s and this check once per 30 s window, about 8 transactions a minute, in the census. */
 export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined, listenerPool: pg.Pool, queryPool: pg.Pool,
   options: { logger?: Pick<Console, "log" | "error">; heartbeatMs?: number } = {}): WorkerSessionCacheRuntime | undefined {
   if (!mode || mode === "off") return undefined;
@@ -275,7 +276,7 @@ export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined
   let triggers = false;
   const cache = new WorkerSessionCache({ mode, healthy: () => listener.healthy() && triggers, log: line => logger.log(line) });
   const checked = (value: unknown) => {
-    cache.counters.heartbeats += 1;
+    cache.counters.triggerChecks += 1;
     const complete = value === WORKER_SESSION_TRIGGER_TABLES.length;
     if (complete === triggers) return;
     if (!complete) {
@@ -288,9 +289,10 @@ export function startWorkerSessionCache(mode: WorkerSessionCacheMode | undefined
   const listener = postgresNotificationSubscription(listenerPool, {
     channels: WORKER_SESSION_CACHE_CHANNELS,
     deliveryProof: { pool: queryPool, intervalMs: heartbeatMs,
-      check: { query: WORKER_SESSION_TRIGGER_CHECK, result: checked, failed: () => { cache.counters.heartbeatFailures += 1; } } },
+      heard: () => { cache.counters.heartbeatsSeen += 1; },
+      check: { query: WORKER_SESSION_TRIGGER_CHECK, result: checked, failed: () => { cache.counters.triggerCheckFailures += 1; } } },
     // Proof arriving (at connect or after a lapse) or lost: notices may have been missed, so nothing cached survives.
-    onReady: () => { cache.counters.heartbeatsSeen += 1; cache.flush(); },
+    onReady: () => cache.flush(),
     onDisconnect: () => cache.flush(),
     onNotification: notice => {
       const hint = workerSessionHint(notice.channel, notice.payload);
