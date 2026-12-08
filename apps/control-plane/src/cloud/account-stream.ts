@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
   AccountStreamClientFrameSchema, type AccountStreamChatRevision, type AccountStreamClientFrame, type AccountStreamDelta,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
 import { authorizationHint } from "./execution/authorization-cache.js";
@@ -54,6 +54,10 @@ export type AccountStreamDeps = {
   /** renew-v1, while its flag is on: the upgrade's own bearer authentication, for an `Authorization` value built from
    * a `renew` frame's token. */
   renew?(authorization: string): Promise<{ user: AuthedUser } | { status: number }>;
+  /** reauth-v1 (CLOUD_V2_ACCOUNT_STREAM_REAUTH), while its flag is on: the same bearer verification, which may serve this
+   * process's kept session verdict (AUTH_SESSION_VERDICTS), for a `reauthenticate` frame's token. With it the replica
+   * LISTENs on zeros_sign_in, and every hint naming a person re-reads each of that person's open sockets' sessions. */
+  reauth?(authorization: string): Promise<{ user: AuthedUser } | { status: number }>;
   /** Wake coverage (CLOUD_V2_ACCOUNT_STREAM_WAKES). off: today's 5 s window. shadow: still the 5 s window, and the
    * stream also listens on ACCOUNT_STREAM_WAKE_CHANNELS and, for every recheck the longer proof would have skipped,
    * compares the real answer with what it would have released, counting hits, loads and mismatches. on: a proof no
@@ -68,6 +72,11 @@ export const ACCOUNT_STREAM_CHANNELS = [CLOUD_V2_HISTORY_CHANNEL, CLOUD_V2_PROMP
 /** A2: the channels that announce the read's other inputs (account-stream-authority.ts ACCOUNT_STREAM_INPUTS), listened
  * to only while wakes are not off. Payloads: `u:<user>` on zeros_sign_in, a bare user id on the scope channel. */
 export const ACCOUNT_STREAM_WAKE_CHANNELS = ["zeros_sign_in", "zeros_security_stream_scope"];
+/** The channels a replica's stream LISTENs on for its flags: reauth-v1 needs zeros_sign_in, which wakes already add. */
+export function accountStreamChannels(flags: { live: boolean; wakes: "off" | "shadow" | "on"; reauth: boolean }): string[] {
+  return [...ACCOUNT_STREAM_CHANNELS, ...flags.live ? [CLOUD_V2_LIVE_CHANNEL] : [],
+    ...flags.wakes !== "off" ? ACCOUNT_STREAM_WAKE_CHANNELS : flags.reauth ? ["zeros_sign_in"] : []];
+}
 /** A2: how long a proof no wake has named may release notices; only clock edges with no write wait this long. */
 export const ACCOUNT_STREAM_PROOF_MAX_AGE_MS = 60_000;
 /** A token renewal is a clean reconnect before the token ends, as the account events stream does. */
@@ -110,6 +119,8 @@ type Stream = {
   requests: Promise<void>; requestTimes: number[];
   tokenTimer?: ReturnType<typeof setTimeout> | undefined;
   renewTimer?: ReturnType<typeof setTimeout> | undefined;
+  /** reauth-v1: a session read for a sign-in hint is running; `again` when another hint arrived during it. */
+  verifying?: { again: boolean } | undefined;
   watches: Map<string, Watch>;
   /** Workspaces with a watched change waiting for its read: their later notices wait behind it, in order. */
   awaiting: Map<string, number>;
@@ -142,7 +153,10 @@ export class AccountStream {
   private readonly admissions = new Map<string, number[]>();
   private readonly followers = new Map<string, Set<Stream>>();
   /** `connections` is the minute's peak; `dropped` the streams ended for a missed pong, which the peak never shows. */
-  private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0, dropped: 0 };
+  private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0, dropped: 0,
+    reauths: 0, sessionChecks: 0 };
+  /** reauth-v1 refusals by reason; never a token or a session id. */
+  private readonly reauthRefusals = new Map<string, number>();
   /** Shadow: rechecks the longer proof would have skipped (hits) or still needed (loads); skipped answers narrower than
    * what was held, by a change that should have woken the stream (mismatches) or a clock edge the age limit bounds (aged).
    * On: notices the longer proof released that the 5 s window would have held for a recheck (extended). */
@@ -185,6 +199,8 @@ export class AccountStream {
     this.listener++;
     // A lost wake cannot be told apart from none: every proof is read again.
     this.wake({ all: true });
+    // reauth-v1: a sign-in hint may have been lost too; every socket's session is read again.
+    if (healthy && this.deps.reauth) this.verifySessions(undefined);
     for (const stream of this.streams()) {
       if (healthy) this.resync(stream);
       else stream.queue = [];
@@ -197,6 +213,10 @@ export class AccountStream {
     if (this.closed) return;
     if (channel === "zeros_security_event") { this.wake({ all: true }); return; }
     if (channel === "zeros_sign_in" || channel === "zeros_security_stream_scope") {
+      // reauth-v1: a reauthenticated socket outlives the token it was opened with, so a committed change to a person's
+      // sign-in (a revoked session, a deactivated account) closes their sockets now rather than at the next renewal.
+      if (channel === "zeros_sign_in" && this.deps.reauth && payload !== "")
+        this.verifySessions(/^u:([0-9a-f-]{36})$/.exec(payload ?? "")?.[1]);
       if ((this.deps.wakes ?? "off") === "off") return;
       // An empty sign-in payload is a row with no person (an unbound session, a browser session): no stream's session
       // proof rests on one, since the read requires the session bound to the account. Anything unreadable names everyone.
@@ -369,8 +389,9 @@ export class AccountStream {
       stream.requests = stream.requests.then(() => this.request(stream, frame)).catch(() => ws.close(1011, "stream_unavailable"));
     });
     this.send(stream, { type: "ready", state: this.healthy ? "live" : "paused", limits: this.limits,
-      ...(this.deps.delta || this.deps.live || this.deps.renew ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
-        ...(this.deps.live ? [ACCOUNT_STREAM_LIVE_FEATURE] : []), ...(this.deps.renew ? [ACCOUNT_STREAM_RENEW_FEATURE] : [])] } : {}) });
+      ...(this.deps.delta || this.deps.live || this.deps.renew || this.deps.reauth ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
+        ...(this.deps.live ? [ACCOUNT_STREAM_LIVE_FEATURE] : []), ...(this.deps.renew ? [ACCOUNT_STREAM_RENEW_FEATURE] : []),
+        ...(this.deps.reauth ? [ACCOUNT_STREAM_REAUTH_FEATURE] : [])] } : {}) });
   }
 
   /** The socket closes 4002 just before its token ends; with renew-v1 the client is told a minute earlier. */
@@ -382,7 +403,7 @@ export class AccountStream {
     const closesAt = end * 1000 - TOKEN_END_MARGIN_MS, left = closesAt - this.wall();
     stream.tokenTimer = setTimeout(() => stream.ws.close(4002, "token_expired"), Math.max(0, left));
     stream.tokenTimer.unref?.();
-    if (!this.deps.renew) return;
+    if (!this.deps.renew && !this.deps.reauth) return;
     // Deferred even when already due, so `ready` always goes first.
     stream.renewTimer = setTimeout(() => this.send(stream, { type: "expiring", closesAt }), Math.max(0, left - RENEW_LEAD_MS));
     stream.renewTimer.unref?.();
@@ -413,6 +434,62 @@ export class AccountStream {
     } finally { done(); }
   }
 
+  /**
+   * reauth-v1, as Conductor's `reauthenticate`: the token is verified as the upgrade's bearer (signature, expiry and
+   * claims always; the stored session and account from this process's kept verdict where AUTH_SESSION_VERDICTS has one,
+   * else read) and kept only for that call. It extends this socket only for the same account, identity, stored session
+   * and client, and only to a later end. Any refusal or failure closes ACCOUNT_STREAM_REAUTH_REFUSED, and the client
+   * signs in again through its full reconnect. The socket's session proof is not renewed by it: notices past the
+   * authority window still read the session.
+   */
+  private async reauthenticate(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "reauthenticate" }>): Promise<void> {
+    const refuse = (reason: string) => {
+      this.reauthRefusals.set(reason, (this.reauthRefusals.get(reason) ?? 0) + 1);
+      stream.ws.close(ACCOUNT_STREAM_REAUTH_REFUSED.code, ACCOUNT_STREAM_REAUTH_REFUSED.reason);
+    };
+    if (!this.deps.reauth) { refuse("off"); return; }
+    let answer: { user: AuthedUser } | { status: number };
+    try { answer = await this.deps.reauth(`Bearer ${frame.token}`); } catch { refuse("unavailable"); return; }
+    if (!("user" in answer)) { refuse(`status_${answer.status}`); return; }
+    const current = stream.user, next = answer.user;
+    if (next.id !== current.id || next.identity.provider !== current.identity.provider || next.identity.subject !== current.identity.subject) {
+      refuse("account"); return;
+    }
+    if (!current.authentication.sessionId || next.authentication.sessionId !== current.authentication.sessionId ||
+      next.authentication.clientKind !== current.authentication.clientKind) { refuse("session"); return; }
+    if (!next.authentication.tokenExpiresAt || next.authentication.tokenExpiresAt <= (current.authentication.tokenExpiresAt ?? 0)) {
+      refuse("expiry"); return;
+    }
+    if (stream.ws.readyState !== WebSocket.OPEN) return;
+    stream.user = next;
+    this.expiry(stream);
+    this.census.reauths++;
+    this.send(stream, { type: "reauthenticated", id: frame.id, closesAt: next.authentication.tokenExpiresAt * 1000 - TOKEN_END_MARGIN_MS });
+  }
+
+  /** reauth-v1: re-read the sessions of one person's sockets (undefined: everyone's), after a sign-in hint. */
+  private verifySessions(userId: string | undefined): void {
+    const people = userId ? [this.people.get(userId)] : [...this.people.values()];
+    for (const person of people) for (const stream of person?.streams ?? []) void this.verifySession(stream);
+  }
+
+  /** One session read at a time per socket; a hint during it reads once more after it. A refused session closes 4001,
+   * and a failed read closes too: the socket would otherwise outlive a change it could not check. */
+  private async verifySession(stream: Stream): Promise<void> {
+    if (stream.verifying) { stream.verifying.again = true; return; }
+    const verifying: { again: boolean } = stream.verifying = { again: true };
+    try {
+      while (verifying.again && stream.ws.readyState === WebSocket.OPEN) {
+        verifying.again = false;
+        this.census.sessionChecks++;
+        let read: AccountStreamRead;
+        try { read = await this.deps.authority.read(stream.user, []); }
+        catch { stream.ws.close(1013, "verification_unavailable"); return; }
+        if (!read.session) { stream.ws.close(4001, "access_revoked"); return; }
+      }
+    } finally { stream.verifying = undefined; }
+  }
+
   private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
     switch (frame.type) {
       case "subscribe":
@@ -421,6 +498,7 @@ export class AccountStream {
       case "unsubscribe": return this.unsubscribe(stream, frame.id, frame.workspaces);
       case "watch": this.watch(stream, frame); return;
       case "renew": return this.renew(stream, frame);
+      case "reauthenticate": return this.reauthenticate(stream, frame);
       case "unwatch":
         this.unwatch(stream, frame.workspaceId.toLowerCase(), frame.chatId);
         this.send(stream, { type: "unwatched", id: frame.id });
@@ -920,14 +998,17 @@ export class AccountStream {
       ` delta_skipped_size=${delta.skippedSize} delta_skipped_pressure=${delta.skippedPressure} delta_not_applicable=${delta.notApplicable}` +
       ` delta_timed_out=${delta.timedOut}` : "";
     const renewPart = this.deps.renew ? ` renewals=${renewals} renew_refusals=${renewRefusals}` : "";
+    const refusals = [...this.reauthRefusals].map(([reason, count]) => `${reason}:${count}`).join(",");
+    const reauthPart = this.deps.reauth ? ` reauths=${this.census.reauths} reauth_refusals=${refusals || "0"} session_checks=${this.census.sessionChecks}` : "";
     const wake = this.wakeCensus;
     const wakePart = this.deps.wakes === "shadow" ? ` wakes=shadow hits=${wake.hits} loads=${wake.loads} mismatches=${wake.mismatches} aged=${wake.aged}`
       : this.deps.wakes === "on" ? ` wakes=on extended=${wake.extended}` : "";
     // open and dropped go last: readers of the earlier fields are unchanged.
     if (connections || notices || rechecks || resyncs || dropped || this.deps.delta && (watching || delta.reads))
-      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared} open=${live} dropped=${dropped}`);
+      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared} open=${live} dropped=${dropped}${reauthPart}`);
     this.census.connections = open; this.census.people = people; this.census.notices = 0; this.census.rechecks = 0; this.census.rechecksShared = 0; this.census.resyncs = 0;
     this.census.renewals = 0; this.census.renewRefusals = 0; this.census.dropped = 0;
+    this.census.reauths = 0; this.census.sessionChecks = 0; this.reauthRefusals.clear();
     Object.assign(this.wakeCensus, { hits: 0, loads: 0, mismatches: 0, aged: 0, extended: 0 });
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }

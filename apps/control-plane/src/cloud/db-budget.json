@@ -85,5 +85,19 @@
       "transactions": 2,
       "statements": 5
     }
+  },
+  "accountStream": {
+    "account.renewal": {
+      "transactions": 1,
+      "statements": 6
+    },
+    "account.reauth(miss)": {
+      "transactions": 1,
+      "statements": 6
+    },
+    "account.reauth(kept)": {
+      "transactions": 0,
+      "statements": 0
+    }
   }
 }

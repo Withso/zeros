@@ -5,7 +5,7 @@ import { WebSocket } from "ws";
 import type { AuthedUser } from "../auth.js";
 import { ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, type AccountStreamChatRevision,
   type AccountStreamDelta, type AccountStreamServerFrame } from "./account-stream-contract.js";
-import { AccountStream, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead } from "./account-stream.js";
+import { ACCOUNT_STREAM_CHANNELS, AccountStream, accountStreamChannels, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead } from "./account-stream.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
@@ -1066,6 +1066,199 @@ describe("account stream", () => {
       renew(malformed, "has space");
       expect(await malformed.closed).toMatchObject({ code: 4003 });
       expect(renewals).toEqual([]);
+    });
+  });
+
+  describe("reauth-v1: Conductor's reauthenticate on the open socket", () => {
+    /** Tokens read `session:id:endSeconds[:client]`; the upgrade, `renew` and `reauthenticate` share this verifier. */
+    const verify = (authorization: string): { user: AuthedUser } | { status: number } => {
+      const [session, id, end, client] = authorization.replace(/^Bearer /, "").split(":");
+      if (session === "bad") return { status: 401 };
+      const value = user(session!, id);
+      return { user: { ...value, authentication: { ...value.authentication, tokenExpiresAt: end ? Number(end) : null,
+        ...(client ? { clientKind: client as "web" } : {}) } } };
+    };
+    let reauths: string[];
+    const startReauth = async (options: { reauth?: boolean; renew?: boolean } = {}) => {
+      await stop();
+      reauths = [];
+      stream = new AccountStream({ authenticate: async request => verify(String(request.headers.authorization ?? "")),
+        ...(options.renew ? { renew: async (authorization: string) => verify(authorization) } : {}),
+        ...(options.reauth !== false ? { reauth: async (authorization: string) => { reauths.push(authorization); return verify(authorization); } } : {}),
+        authority, monotonic: () => clock, now: () => wall, log: line => log.push(line) });
+      stream.notifications(true);
+      server = http.createServer();
+      server.on("upgrade", (request, socket, head) => { if (!stream.handleUpgrade(request, socket, head)) socket.destroy(); });
+      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+      port = (server.address() as AddressInfo).port;
+    };
+    const ending = (ms: number) => String((wall + ms + 2_000) / 1000);
+    const reauth = (client: Client, token: string, id = "a1") => client.ws.send(JSON.stringify({ type: "reauthenticate", id, token }));
+
+    it("advertises reauth-v1 only while it is on, warns a minute ahead without renew-v1, and is absent from older servers", async () => {
+      await startReauth({ reauth: false, renew: true });
+      const older = await open("mac-a", `${PERSON}:${ending(61_000)}`);
+      expect((await frame(older, "ready")).features).toEqual(["renew-v1"]);
+      await startReauth();
+      const on = await open("mac-a", `${PERSON}:${ending(60_200)}`);
+      expect((await frame(on, "ready")).features).toEqual(["reauth-v1"]);
+      expect(await frame(on, "expiring")).toEqual({ type: "expiring", closesAt: wall + 60_200 });
+    });
+
+    it("keeps the socket, its subscriptions and its notices past its old end for the same account, session and client", async () => {
+      await startReauth();
+      const client = await open("mac-a", `${PERSON}:${ending(400)}`);
+      await frame(client, "expiring");
+      await subscribe(client, [W1]);
+      reauth(client, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await frame(client, "reauthenticated")).toEqual({ type: "reauthenticated", id: "a1", closesAt: wall + 600_000 });
+      expect(reauths).toEqual([`Bearer mac-a:${PERSON}:${ending(600_000)}`]);
+      await new Promise(resolve => setTimeout(resolve, 700));
+      expect(client.ws.readyState).toBe(WebSocket.OPEN);
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      expect(log.join("\n")).not.toContain(ending(600_000));
+    });
+
+    it("does not renew the socket's session proof: a notice past the window still reads the session", async () => {
+      await startReauth();
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await subscribe(client, [W1]);
+      clock += 6_000;
+      const proof = () => [...(stream as unknown as { people: Map<string, { streams: Set<{ session: { at: number } }> }> }).people.get(PERSON)!.streams][0]!.session.at;
+      const before = proof();
+      reauth(client, `mac-a:${PERSON}:${ending(600_000)}`);
+      await frame(client, "reauthenticated");
+      expect(proof()).toBe(before);
+      const reads = authority.calls.length;
+      stream.notice(CLOUD_V2_HISTORY_CHANNEL, history(W1, "a", 2));
+      await frame(client, "messages");
+      expect(authority.calls.length).toBe(reads + 1);
+    });
+
+    it.each([
+      ["another account", () => `mac-a:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:${ending(600_000)}`, "account"],
+      ["another session", () => `mac-b:${PERSON}:${ending(600_000)}`, "session"],
+      ["another client", () => `mac-a:${PERSON}:${ending(600_000)}:web`, "session"],
+      ["a token that ends no later", () => `mac-a:${PERSON}:${ending(30_000)}`, "expiry"],
+      ["an expired or forged token", () => `bad:${PERSON}:${ending(600_000)}`, "status_401"],
+    ])("closes 4004 for %s, counting why", async (_name, token, reason) => {
+      await startReauth();
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      reauth(client, token());
+      expect(await client.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+      expect(client.frames.some(value => value.type === "reauthenticated")).toBe(false);
+      stream["report"]();
+      expect(log.at(-1)).toContain(`reauth_refusals=${reason}:1`);
+    });
+
+    it.each([
+      ["account id", { id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }],
+      ["provider subject", { identity: { provider: "workos", subject: "sub-other" } }],
+      ["provider", { identity: { provider: "other", subject: `sub-${PERSON}` } }],
+    ] as Array<[string, Partial<AuthedUser>]>)("closes 4004 when only the %s differs", async (_name, changed) => {
+      await startReauth();
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      stream["deps"].reauth = async (authorization: string) => {
+        const verified = verify(authorization) as { user: AuthedUser };
+        return { user: { ...verified.user, ...changed } };
+      };
+      reauth(client, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await client.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+    });
+
+    it("closes 4004 when the verifier fails or the feature is off, and keeps `renew` refusals at 4002", async () => {
+      await startReauth();
+      stream["deps"].reauth = async () => { throw new Error("database unavailable"); };
+      const failing = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(failing, "ready");
+      reauth(failing, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await failing.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+      await startReauth({ reauth: false, renew: true });
+      const off = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(off, "ready");
+      reauth(off, `mac-a:${PERSON}:${ending(600_000)}`);
+      expect(await off.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+      await startReauth({ renew: true });
+      const legacy = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(legacy, "ready");
+      legacy.ws.send(JSON.stringify({ type: "renew", id: "r1", token: `mac-b:${PERSON}:${ending(600_000)}` }));
+      expect(await legacy.closed).toEqual({ code: 4002, reason: "token_expired" });
+    });
+
+    it("adds zeros_sign_in to the replica's LISTEN channels while on, once with wakes", () => {
+      const hints = (flags: Parameters<typeof accountStreamChannels>[0]) => accountStreamChannels(flags).filter(channel => channel === "zeros_sign_in").length;
+      expect(hints({ live: false, wakes: "off", reauth: false })).toBe(0);
+      expect(hints({ live: false, wakes: "off", reauth: true })).toBe(1);
+      expect(hints({ live: true, wakes: "on", reauth: true })).toBe(1);
+      expect(accountStreamChannels({ live: true, wakes: "off", reauth: false })).toEqual([...ACCOUNT_STREAM_CHANNELS, CLOUD_V2_LIVE_CHANNEL]);
+    });
+
+    describe("sign-in hints", () => {
+      const sessionReads = () => authority.calls.filter(call => !call.baseline && call.ids.length === 0).length;
+
+      it("close a socket whose session a committed change revoked, at once", async () => {
+        await startReauth();
+        const client = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        await frame(client, "ready");
+        authority.revoked.add("mac-a");
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        expect(await client.closed).toEqual({ code: 4001, reason: "access_revoked" });
+      });
+
+      it("read only the named person's sockets, everyone's for an unreadable hint, and nobody's for an empty one", async () => {
+        await startReauth();
+        const mine = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        const theirs = await open("mac-x", `bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb:${ending(600_000)}`);
+        await frame(mine, "ready"); await frame(theirs, "ready");
+        stream.notice("zeros_sign_in", "u:cccccccc-cccc-4ccc-8ccc-cccccccccccc");
+        stream.notice("zeros_sign_in", "");
+        await settle(mine);
+        expect(sessionReads()).toBe(0);
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        await vi.waitFor(() => expect(sessionReads()).toBe(1));
+        stream.notice("zeros_sign_in", "garbage");
+        await vi.waitFor(() => expect(sessionReads()).toBe(3));
+        expect([mine.ws.readyState, theirs.ws.readyState]).toEqual([WebSocket.OPEN, WebSocket.OPEN]);
+      });
+
+      it("read once more for a hint that arrives during a read, and close when the read fails", async () => {
+        await startReauth();
+        const client = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        await frame(client, "ready");
+        let release!: () => void;
+        authority.gate = new Promise(resolve => { release = resolve; });
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        authority.gate = null; release();
+        await vi.waitFor(() => expect(sessionReads()).toBe(2));
+        await settle(client);
+        expect(sessionReads()).toBe(2);
+        authority.read = async () => { throw new Error("database unavailable"); };
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        expect(await client.closed).toEqual({ code: 1013, reason: "verification_unavailable" });
+      });
+
+      it("read every socket's session when the LISTEN session is regained, and nothing while reauth-v1 is off", async () => {
+        await startReauth();
+        const client = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        await frame(client, "ready");
+        authority.revoked.add("mac-a");
+        stream.notifications(false);
+        stream.notifications(true);
+        expect(await client.closed).toEqual({ code: 4001, reason: "access_revoked" });
+        authority.revoked.clear();
+        await startReauth({ reauth: false });
+        const off = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        await frame(off, "ready");
+        const before = sessionReads();
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        await settle(off);
+        expect(sessionReads()).toBe(before);
+      });
     });
   });
 

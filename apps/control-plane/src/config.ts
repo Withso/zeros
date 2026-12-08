@@ -326,6 +326,10 @@ export type CloudV2Config = {
   /** renew-v1 on the account stream: in-band re-authentication before the token ends instead of a 4002 reconnect.
    * CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED=true; default off. */
   accountStreamRenew?: boolean;
+  /** reauth-v1 on the account stream (cloud/account-stream.ts): `reauthenticate` on the open socket, served from
+   * AUTH_SESSION_VERDICTS where it has a verdict, and sign-in hints that close a revoked socket at once.
+   * CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED=true; default off. */
+  accountStreamReauth?: boolean;
   /** Wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow|on; default off. shadow listens on
    * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s; on
    * releases under that proof, so a notice no wake has named needs no recheck transaction. */
@@ -487,6 +491,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   const accountStreamWakes = env.CLOUD_V2_ACCOUNT_STREAM_WAKES?.trim().toLowerCase();
   if (accountStreamWakes && !["off", "shadow", "on"].includes(accountStreamWakes)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_WAKES must be off, shadow or on");
   const accountStreamRenew = env.CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED?.trim().toLowerCase();
+  const accountStreamReauth = env.CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED?.trim().toLowerCase();
+  if (accountStreamReauth && !["true", "false"].includes(accountStreamReauth)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_REAUTH_ENABLED must be true or false");
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
@@ -612,6 +618,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     teamDetailOneTransaction: teamDetailOneTransaction === "true",
     accountStreamLive: accountStreamLive === "true",
     accountStreamRenew: accountStreamRenew === "true",
+    accountStreamReauth: accountStreamReauth === "true",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",

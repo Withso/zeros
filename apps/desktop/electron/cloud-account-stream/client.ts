@@ -1,4 +1,5 @@
-import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION,
+import { ACCOUNT_STREAM_IDS_PER_REQUEST, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_REAUTH_FEATURE, ACCOUNT_STREAM_REAUTH_REFUSED_CODE,
+  ACCOUNT_STREAM_RENEW_FEATURE, ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION,
   parseAccountStreamServerFrame, type AccountStreamChatRevision, type AccountStreamLive, type AccountStreamServerFrame,
 } from "@zeros/protocol/cloud-v2-account-stream";
 import type { AccountStreamLiveChat, AccountStreamLiveSnapshot, AccountStreamNotice, AccountStreamState,
@@ -80,6 +81,8 @@ export class AccountStreamClient {
   /** renew-v1 was offered on this socket: an `expiring` frame is answered with a fresh token instead of a reconnect.
    * An older server refuses a `renew` frame, so none is sent without the offer. */
   private renewOffered = false;
+  /** reauth-v1 was offered: `expiring` is answered with `reauthenticate`, which an older server would refuse. */
+  private reauthOffered = false;
   /** The token sent in a `renew` on this socket, until its `renewed` answer: only then does it become `token`. */
   private renewing: { id: string; token: string } | "fetching" | null = null;
   /** live-v1: each chat's highest applied live revision and state, idle included, by workspace then chat. */
@@ -272,7 +275,7 @@ export class AccountStreamClient {
     this.clear(this.stableTimer);
     this.stableTimer = this.set(() => { this.attempt = 0; this.revoked = 0; }, STABLE_MS);
     this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.noticed.clear(); this.sentAt.length = 0;
-    this.ready = false; this.liveOffered = false; this.renewOffered = false; this.renewing = null; this.liveChats.clear();
+    this.ready = false; this.liveOffered = false; this.renewOffered = false; this.reauthOffered = false; this.renewing = null; this.liveChats.clear();
     this.lastSent = -Infinity;
     this.publish(); this.publishLive();
   }
@@ -300,7 +303,7 @@ export class AccountStreamClient {
     for (const entry of this.coalesced.values()) this.clear(entry.timer);
     this.coalesced.clear();
     const changed = this.open || this.live || this.baseline.size > 0;
-    this.open = false; this.live = false; this.ready = false; this.liveOffered = false; this.renewOffered = false; this.renewing = null; this.proofGeneration++;
+    this.open = false; this.live = false; this.ready = false; this.liveOffered = false; this.renewOffered = false; this.reauthOffered = false; this.renewing = null; this.proofGeneration++;
     this.asked.clear(); this.pages.clear(); this.baseline.clear(); this.revisions.clear(); this.noticed.clear(); this.liveChats.clear();
     if (changed) this.publish();
     this.publishLive();
@@ -319,7 +322,8 @@ export class AccountStreamClient {
       this.deps.log("[account-stream-client] refused status=400; waiting for the next offer");
       return;
     }
-    if (code === 4001 || code === 4002 || refused && code === 401) {
+    // reauth-v1's refusal is a sign-in to repeat, as a token end is.
+    if (code === 4001 || code === 4002 || code === ACCOUNT_STREAM_REAUTH_REFUSED_CODE || refused && code === 401) {
       this.rejected = this.token ?? undefined;
       if (this.revoked++ === 0) { void this.connect(); return; }
     }
@@ -353,6 +357,7 @@ export class AccountStreamClient {
         this.live = frame.state === "live"; this.proofGeneration++;
         this.liveOffered = frame.features?.includes(ACCOUNT_STREAM_LIVE_FEATURE) === true;
         this.renewOffered = frame.features?.includes(ACCOUNT_STREAM_RENEW_FEATURE) === true;
+        this.reauthOffered = frame.features?.includes(ACCOUNT_STREAM_REAUTH_FEATURE) === true;
         if (!this.ready) { this.ready = true; this.sendFollow(); }
         this.publish(); this.publishLive(); this.settle(); return;
       case "state":
@@ -372,7 +377,7 @@ export class AccountStreamClient {
       case "receipt": this.receipt(frame); return;
       case "live": this.liveFrame(frame); return;
       case "expiring": void this.renew(); return;
-      case "renewed":
+      case "renewed": case "reauthenticated":
         if (typeof this.renewing === "object" && this.renewing?.id === frame.id) {
           this.token = this.renewing.token; this.renewing = null; this.census.renewed++;
         }
@@ -383,11 +388,12 @@ export class AccountStreamClient {
   /**
    * renew-v1: the server will close this socket with 4002 at its token's end. A fresh token for the same session keeps
    * it, with its subscriptions and baseline, instead of a reconnect and a full baseline read. Without a fresher token,
-   * nothing is sent and the close takes the reconnect path as before. The token is never logged.
+   * nothing is sent and the close takes the reconnect path as before. The token is never logged. Where reauth-v1 is
+   * offered the same token goes as `reauthenticate` (Conductor's frame), whose refusal closes 4004.
    */
   private async renew(): Promise<void> {
     const socket = this.socket, generation = this.generation, current = this.token;
-    if (!this.renewOffered || this.renewing || !socket || !this.open || !current) return;
+    if (!this.renewOffered && !this.reauthOffered || this.renewing || !socket || !this.open || !current) return;
     this.renewing = "fetching";
     let token: string | null;
     // Naming the token in use refreshes it, unless the stored session already holds a newer one.
@@ -397,7 +403,7 @@ export class AccountStreamClient {
     const id = `r${++this.requests}`;
     this.renewing = { id, token };
     this.sentAt.push(this.now());
-    socket.send(JSON.stringify({ type: "renew", id, token }));
+    socket.send(JSON.stringify({ type: this.reauthOffered ? "reauthenticate" : "renew", id, token }));
   }
 
   private answered(frame: Extract<AccountStreamServerFrame, { type: "subscribed" }>): void {
