@@ -102,7 +102,7 @@ type Stream = {
   queue: Notice[];
   /** Advanced by a resync: a baseline read across it is read again. */
   generation: number;
-  reading: boolean; scheduled: boolean; behind: boolean; alive: boolean;
+  reading: boolean; scheduled: boolean; behind: boolean; alive: boolean; dropped?: boolean;
   /** live-v1: set by a subscribe that asked for live states; without it no live notice is queued for this socket. */
   live: boolean;
   /** When each workspace last had a notice: a re-read covers recent ones as well as those waiting. */
@@ -141,7 +141,8 @@ export class AccountStream {
   private readonly people = new Map<string, Person>();
   private readonly admissions = new Map<string, number[]>();
   private readonly followers = new Map<string, Set<Stream>>();
-  private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0 };
+  /** `connections` is the minute's peak; `dropped` the streams ended for a missed pong, which the peak never shows. */
+  private readonly census = { connections: 0, notices: 0, rechecks: 0, rechecksShared: 0, people: 0, resyncs: 0, renewals: 0, renewRefusals: 0, dropped: 0 };
   /** Shadow: rechecks the longer proof would have skipped (hits) or still needed (loads); skipped answers narrower than
    * what was held, by a change that should have woken the stream (mismatches) or a clock edge the age limit bounds (aged).
    * On: notices the longer proof released that the 5 s window would have held for a recheck (extended). */
@@ -876,7 +877,11 @@ export class AccountStream {
 
   private ping(): void {
     for (const stream of this.streams()) {
-      if (!stream.alive) { stream.ws.terminate(); continue; }
+      if (!stream.alive) {
+        // Counted once: it stays registered until its close event.
+        if (!stream.dropped) { stream.dropped = true; this.census.dropped++; }
+        stream.ws.terminate(); continue;
+      }
       stream.alive = false;
       stream.ws.ping();
       // A drained slow reader is told to resync without waiting for its next notice.
@@ -905,8 +910,10 @@ export class AccountStream {
   }
 
   private report(): void {
-    const { connections, notices, rechecks, rechecksShared, resyncs, renewals, renewRefusals } = this.census;
+    const { connections, notices, rechecks, rechecksShared, resyncs, renewals, renewRefusals, dropped } = this.census;
     const open = this.connections(), delta = this.deltaCensus;
+    let live = 0;
+    for (const stream of this.streams()) if (stream.ws.readyState === WebSocket.OPEN) live++;
     const people = this.streamingPeople();
     const watching = Math.max(delta.watches, this.deltaState().watches);
     const deltaPart = this.deps.delta ? ` watches=${watching} delta_reads=${delta.reads} deltas=${delta.deltas} delta_bytes=${delta.bytes}` +
@@ -916,10 +923,11 @@ export class AccountStream {
     const wake = this.wakeCensus;
     const wakePart = this.deps.wakes === "shadow" ? ` wakes=shadow hits=${wake.hits} loads=${wake.loads} mismatches=${wake.mismatches} aged=${wake.aged}`
       : this.deps.wakes === "on" ? ` wakes=on extended=${wake.extended}` : "";
-    if (connections || notices || rechecks || resyncs || this.deps.delta && (watching || delta.reads))
-      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared}`);
+    // open and dropped go last: readers of the earlier fields are unchanged.
+    if (connections || notices || rechecks || resyncs || dropped || this.deps.delta && (watching || delta.reads))
+      this.deps.log?.(`[account-stream] minute connections=${Math.max(connections, open)} notices=${notices} rechecks=${rechecks} resyncs=${resyncs}${deltaPart}${renewPart}${wakePart} people=${Math.max(this.census.people, people)} rechecks_shared=${rechecksShared} open=${live} dropped=${dropped}`);
     this.census.connections = open; this.census.people = people; this.census.notices = 0; this.census.rechecks = 0; this.census.rechecksShared = 0; this.census.resyncs = 0;
-    this.census.renewals = 0; this.census.renewRefusals = 0;
+    this.census.renewals = 0; this.census.renewRefusals = 0; this.census.dropped = 0;
     Object.assign(this.wakeCensus, { hits: 0, loads: 0, mismatches: 0, aged: 0, extended: 0 });
     Object.assign(this.deltaCensus, { watches: this.deltaState().watches, reads: 0, deltas: 0, bytes: 0, skippedSize: 0, skippedPressure: 0, notApplicable: 0, timedOut: 0 });
   }
