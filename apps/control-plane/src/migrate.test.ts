@@ -277,6 +277,18 @@ describe("the 0281 collision between #1478 and #1492", () => {
   });
 });
 
+describe("the 0302 collision between #1811 and #1810", () => {
+  // Both PRs took 0302 on main; execution due hints moved to 0304 (0303 was already taken). A database that applied
+  // them as 0302 records 0304 from that row instead of running them again.
+  it("maps 0304 execution due hints to their released 0302 name", () => {
+    expect(renamedMigrationAliasesFor("0304_cloud_v2_execution_due_hints.sql")).toEqual(["0302_cloud_v2_execution_due_hints.sql"]);
+  });
+
+  it("keeps the control-plane leases migration at 0302 with no alias", () => {
+    expect(renamedMigrationAliasesFor("0302_cloud_control_plane_leases.sql")).toEqual([]);
+  });
+});
+
 describe("a patch release's revocation fix (0255 there, 0270 here)", () => {
   // A patch on the 0.1.30 line carries the revocation fix as 0255_cloud_v2_security_revoke_tokens.sql (its next number);
   // main carries the same function as 0270. A database that took the patch must boot on main, apply main's own 0255 to

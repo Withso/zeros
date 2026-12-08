@@ -38,7 +38,7 @@ export class CloudExecutionMaintenance {
   private scheduler: CloudWorkerScheduler | undefined;
   constructor(readonly contexts: CloudExecutionContexts) {}
 
-  /** A deadline hint (0302, epoch ms) for the running sweep: read no later than then. */
+  /** A deadline hint (0304, epoch ms) for the running sweep: read no later than then. */
   dueAt(at: number): void { this.scheduler?.notifyAt(at); }
 
   async workspace(id: string): Promise<Revocation[]> {

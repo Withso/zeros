@@ -7,7 +7,7 @@ import { WorkerWakeSource } from "../../worker-scheduler.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
 // With event scheduling (WORKER_EVENT_SCHEDULING) an idle lifecycle reads execution deadlines every 10 minutes, so a
-// deadline written sooner than that must arrive as a hint (0302), or an R2 boot's barrier stalls at its recheck.
+// deadline written sooner than that must arrive as a hint (0304), or an R2 boot's barrier stalls at its recheck.
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 suite("execution maintenance deadline hints", () => {
   let pool: pg.Pool, listener: pg.Pool, f: ExecutionFixture, session: pg.PoolClient;
