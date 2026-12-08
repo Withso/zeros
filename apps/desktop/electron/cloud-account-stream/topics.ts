@@ -125,6 +125,16 @@ export class AccountStreamTopics {
     }
   }
 
+  /** The socket closed because the server refused its session: every topic stops delivering and falls back `revoked`. */
+  revoked(): void {
+    for (const entry of [...this.entries.values()]) {
+      const delivering = entry.phase !== "waiting";
+      entry.phase = "waiting";
+      if (delivering) entry.handler.interrupted("socket");
+      this.fallback(entry, "revoked");
+    }
+  }
+
   /** The offer ended (signed out, another session): every topic goes back to its route. */
   stopped(): void {
     this.offered = undefined;

@@ -61,7 +61,7 @@ import { proxyTokenVerifier, startAuthorityRevisionCache } from "./authority-rev
 import { appAccessReader, startAppAccessCache } from "./app-access-cache.js";
 import { CloudV2Relay } from "./relay.js";
 import { accountStreamSubscription } from "./account-stream.js";
-import { createAccountStream } from "./account-stream-runtime.js";
+import { accountStreamSecurityTopic, createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
 import { CloudRecoveryStore, RECOVERY_CHANNEL } from "./recovery-store.js";
@@ -708,7 +708,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority,
     { receipts: v2.promptOutbox === true, delta: v2.accountStreamDelta === true, live: v2.accountStreamLive === true,
       renew: v2.accountStreamRenew === true, reauth: v2.accountStreamReauth === true, topics: v2.accountStreamTopics === true,
-      wakes: v2.accountStreamWakes ?? "off" },
+      wakes: v2.accountStreamWakes ?? "off",
+      security: accountStreamSecurityTopic(config, pool, securityEvents) },
     startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
     // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
     v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined) : null;

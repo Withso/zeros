@@ -142,7 +142,7 @@ import {
 } from "./ipc/commands/auth-session";
 import { cloudCacheStoredRevision } from "./ipc/commands/cloud-chat-cache";
 import { lockVisualZoom } from "./visual-zoom-lock";
-import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, installAccountStream } from "./cloud-account-stream/install";
+import { accountStreamOffer, accountStreamResumed, accountStreamSessionChanged, accountStreamTopic, installAccountStream } from "./cloud-account-stream/install";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { WorkOSDesktopSecurityMonitor } from "./auth-security-monitor";
 import { controlPlaneFetch } from "./control-plane-fetch";
@@ -1837,6 +1837,7 @@ app.whenReady().then(async () => {
       clearSession: clearWorkOSSessionAfterServerRevocation,
       emit: emitEvent,
       accountStream: accountStreamOffer,
+      securityTopic: handler => accountStreamTopic("security", handler),
     });
     setCommand("auth_security_revalidate", (_args, event) => {
       trustedBrowserWindow(event);

@@ -102,6 +102,32 @@ describe("account stream client in main", () => {
       expect([security.seen.why, device.seen.why, security.seen.fallback]).toEqual([["socket"], ["socket"], []]);
     });
 
+    it("treats a 4001 close as each topic's revocation, whether or not its topic.ended reached the socket first", async () => {
+      const h = harness();
+      h.client.start(URL);
+      const security = register(h, "security", () => ({ topic: "security", afterOffset: 4 }));
+      const device = register(h, "device", () => ({ topic: "device", device: DEVICE }));
+      await h.connect({}, {}, ["topics-v1"]);
+      answer(h.socket(), "security", "t1");
+      // The session's sign-in hint closed the socket before the security topic replayed its revocation.
+      h.socket().end(4001);
+      expect([security.seen.why, security.seen.fallback]).toEqual([["socket"], ["revoked"]]);
+      // Still being subscribed: it falls back the same way.
+      expect([device.seen.why, device.seen.fallback]).toEqual([["socket"], ["revoked"]]);
+      await h.advance(1_500);
+      await h.connect({}, {}, ["topics-v1"]);
+      expect(topicFrames(h.socket())).toEqual([]);
+      // The server's own order, its topic.ended first, falls back once.
+      const g = harness();
+      g.client.start(URL);
+      const first = register(g, "security", () => ({ topic: "security" }));
+      await g.connect({}, {}, ["topics-v1"]);
+      answer(g.socket(), "security", "t1");
+      g.socket().frame({ type: "topic.ended", topic: "security", code: "revoked" });
+      g.socket().end(4001);
+      expect(first.seen.fallback).toEqual(["revoked"]);
+    });
+
     it("falls back at once on a server without topics-v1, or one that does not serve the topic", async () => {
       const h = harness();
       h.client.start(URL);

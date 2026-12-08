@@ -99,5 +99,15 @@
       "transactions": 0,
       "statements": 0
     }
+  },
+  "securityTopic": {
+    "security.subscribe": {
+      "transactions": 2,
+      "statements": 5
+    },
+    "security.wake": {
+      "transactions": 2,
+      "statements": 5
+    }
   }
 }
