@@ -340,6 +340,9 @@ export class AccountStreamClient {
   }
 
   private ended(code: number, refused: boolean, silent = false): void {
+    // 4001: the server refused this session. A topic's revocation may not have reached the socket first; each topic's
+    // consumer acts on it now, as on its own `revoked`, instead of waiting out the next socket.
+    if (code === 4001) this.topics.revoked();
     this.drop(silent ? 4000 : 1000, "ended");
     if (!this.url) return;
     if (refused && code === 400) {

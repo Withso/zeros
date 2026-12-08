@@ -7,7 +7,7 @@ import { DELIVERY_PROOF_INTERVAL_MS, postgresNotificationSubscription, type Deli
 
 import type { AuthedUser } from "./auth.js";
 import { HttpError } from "./authz.js";
-import { withSystemTx, type Tx } from "./db.js";
+import { DatabaseAcquireTimeoutError, DatabaseAcquireUnavailableError, withSystemTx, type Tx } from "./db.js";
 import { sql, type SqlFragment } from "./sql-fragment.js";
 import { CloudWorkerScheduler, type WorkerWakes } from "./worker-scheduler.js";
 import type { AccountStreamTopic } from "./cloud/account-stream.js";
@@ -443,6 +443,11 @@ export class PostgresSecurityEventBroker {
     return this.wakeRevision;
   }
 
+  /** Whether a wake for every subscriber (an unscoped notice, a lost session, a proof transition) came after `revision`. */
+  wokeEveryoneSince(revision: number): boolean {
+    return this.everyoneAt > revision;
+  }
+
   /** Whether a wake since `revision` reached a subscriber with this scope (unscoped: any wake). */
   wokeSince(revision: number, within?: SecurityStreamScope): boolean {
     if (!within) return this.wakeRevision !== revision;
@@ -571,6 +576,12 @@ type SecurityReplay = {
   revoked(): Promise<void>;
   /** `user`'s token reached its end: whether a newer verification of the same session is now current. */
   tokenEnded(user: AuthedUser): Promise<boolean>;
+  /** Before each reread: `everyone` when a wake for every subscriber came since the last one. */
+  pace?(everyone: boolean): Promise<void>;
+  /** Runs one batch's publication and read. */
+  read?<T>(work: () => Promise<T>): Promise<T>;
+  /** The broker stopped listening: whether it listens again, so the stream goes on. */
+  recover?(): Promise<boolean>;
 };
 
 /**
@@ -580,8 +591,10 @@ type SecurityReplay = {
  */
 async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEventBroker, run: SecurityReplay):
   Promise<"stopped" | "token_end" | "revoked" | "unhealthy"> {
-  let after = run.after;
+  let after = run.after, lastRead: number | undefined;
   for (;;) {
+    if (run.signal.aborted) return "stopped";
+    if (lastRead !== undefined && run.pace) await run.pace(broker.wokeEveryoneSince(lastRead));
     if (run.signal.aborted) return "stopped";
     const user = run.user(), expiry = user.authentication.tokenExpiresAt;
     // Token renewal is a clean end or handoff, not a session revocation. Database waits and an idle heartbeat must not
@@ -591,13 +604,17 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
     const atTokenEnd = async () => !run.signal.aborted && await run.tokenEnded(user);
     if (ended()) { if (await atTokenEnd()) continue; return run.signal.aborted ? "stopped" : "token_end"; }
     const beforeReplay = broker.revision();
-    const published = await publishPendingSecurityEvents(pool);
-    if (ended()) continue;
+    lastRead = beforeReplay;
     let authorityLive=true, within: SecurityStreamScope | undefined, sessionWait = Number.POSITIVE_INFINITY;
-    const events = await listSecurityEvents(pool, user, after, { publish: false, catalogScope: run.catalogScope, onAuthority:live=>{authorityLive=live;},
-      // Only a positive time left caps the wait: otherwise the database has already judged the session.
-      onScope: scope => { within = { organizations: new Set(scope.organizations), user: user.id };
-        sessionWait = scope.sessionLeftMs !== null && scope.sessionLeftMs > 0 ? scope.sessionLeftMs : Number.POSITIVE_INFINITY; } });
+    const batch = async () => {
+      const published = await publishPendingSecurityEvents(pool);
+      if (ended()) return { published, events: [] as SecurityEventWire[] };
+      return { published, events: await listSecurityEvents(pool, user, after, { publish: false, catalogScope: run.catalogScope, onAuthority:live=>{authorityLive=live;},
+        // Only a positive time left caps the wait: otherwise the database has already judged the session.
+        onScope: scope => { within = { organizations: new Set(scope.organizations), user: user.id };
+          sessionWait = scope.sessionLeftMs !== null && scope.sessionLeftMs > 0 ? scope.sessionLeftMs : Number.POSITIVE_INFINITY; } }) };
+    };
+    const { published, events } = await (run.read ? run.read(batch) : batch());
     if (ended()) continue;
     // The database clock may judge a token that this one still holds as expired: that is its end, not a revocation.
     if (!authorityLive && Date.now() >= tokenEnd-TOKEN_END_SKEW_MS) {
@@ -616,7 +633,10 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
       return "revoked";
     }
     if (events.length === EVENT_PAGE_SIZE || published === 1000) continue;
-    if (!broker.healthy()) return "unhealthy";
+    if (!broker.healthy()) {
+      if (run.recover && await run.recover()) continue;
+      return run.signal.aborted ? "stopped" : "unhealthy";
+    }
     // Catalog notices of other organizations do not wake this stream, so it waits at most until the provider
     // session ends; a shortened session, joining or leaving an organization wake it through its scope channel.
     // While delivery is proven (AUTH_EVENTS_PUSH) it keeps its minute heartbeat without rereading, until a wake
@@ -675,24 +695,80 @@ export function createSecurityEventRoutes(
 
 /** How often a topic whose token reached its end looks for the socket's newer verification. */
 const TOKEN_HANDOFF_POLL_MS = 1_000;
+/** AUTH_EVENTS_TOPIC on one replica: replays running at once (the realtime pool has 6 connections), how far a wake for
+ * every topic spreads their rereads, and the backoff of a replay that could not get a connection. */
+const TOPIC_REPLAYS = { concurrency: 2, spreadMs: 2_000, retryFirstMs: 250, retryMaxMs: 10_000, failures: 3, recoveries: 3, startMs: 5_000 };
+
+/** Resolves after `ms`, or at once when `signal` aborts. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) { resolve(); return; }
+    const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
+    const timer = setTimeout(done, ms);
+    timer.unref?.();
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** At most `limit` replays at once; the rest wait their turn in order. */
+class ReplayGate {
+  private active = 0;
+  private peak = 0;
+  private readonly waiting: Array<() => void> = [];
+  constructor(private readonly limit: number) {}
+  async acquire(): Promise<void> {
+    if (this.active >= this.limit) await new Promise<void>(resolve => this.waiting.push(resolve));
+    else this.active++;
+    this.peak = Math.max(this.peak, this.active);
+  }
+  release(): void {
+    const next = this.waiting.shift();
+    if (next) next(); else this.active--;
+  }
+  census(): { active: number; peak: number; waiting: number } { return { active: this.active, peak: this.peak, waiting: this.waiting.length }; }
+}
 
 /**
  * AUTH_EVENTS_TOPIC: the `/v1/auth/events` stream as the account stream's `security` topic. The same replay, ready and
  * heartbeats; an event's offset is its sequence, which the client resubscribes after. Each batch checks the socket's
  * current verification, so a reauthenticated socket replays on with its new token, from where it was, with no gap;
  * at a token's end without one it waits for the socket's renewal or its close. A lost session sends `session.revoked`
- * and ends `revoked`; a broker that stops listening ends `signals_unhealthy`.
+ * and ends `revoked`.
+ *
+ * Every topic of a replica shares its pool, so a wake for all of them must not become a burst: their replays run a few
+ * at a time, a wake for every topic spreads their rereads, a replay that cannot get a connection waits and tries again
+ * rather than ending, and a broker that stops listening is started again in place. Only a broker that will not listen
+ * again ends the topic `signals_unhealthy`, and a replay that keeps failing for another reason ends it `unavailable`.
  */
-export function createSecurityEventTopic(pool: pg.Pool, broker: PostgresSecurityEventBroker, offers: SecurityStreamOffers = {}):
-  AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> {
+export function createSecurityEventTopic(pool: pg.Pool, broker: PostgresSecurityEventBroker,
+  offers: SecurityStreamOffers & { /** Tests only. */ replays?: Partial<typeof TOPIC_REPLAYS> } = {}):
+  AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> & { replays(): { active: number; peak: number; waiting: number } } {
   const heartbeatMs = offers.streamTiming?.heartbeatMs ?? HEARTBEAT_MS, safetyMs = offers.streamTiming?.safetyMs ?? SAFETY_READ_MS;
+  const limits = { ...TOPIC_REPLAYS, ...offers.replays };
+  const gate = new ReplayGate(limits.concurrency);
   const { ready, delivery } = securityStreamReady(broker, offers);
   return {
+    replays: () => gate.census(),
     async open(request, sink) {
       await broker.start();
       if (!broker.healthy()) return { ended: "signals_unhealthy" };
       const controller = new AbortController(), signal = controller.signal, after = request.afterOffset ?? 0;
       const live = async () => !signal.aborted;
+      const read = async <T>(work: () => Promise<T>): Promise<T> => {
+        for (let attempt = 0, failures = 0; ; attempt++) {
+          await gate.acquire();
+          try {
+            if (signal.aborted) throw new Error("stopped");
+            return await work();
+          } catch (error) {
+            // No connection now is the pool's queue, not this topic's fault: it waits its turn again, however long.
+            const waiting = error instanceof DatabaseAcquireTimeoutError || error instanceof DatabaseAcquireUnavailableError;
+            if (signal.aborted || !waiting && ++failures >= limits.failures) throw error;
+          } finally { gate.release(); }
+          const ceiling = Math.min(limits.retryMaxMs, limits.retryFirstMs * 2 ** Math.min(attempt, 10));
+          await pause(ceiling / 2 + Math.random() * ceiling / 2, signal);
+        }
+      };
       void replaySecurityEvents(pool, broker, { signal, after, user: () => sink.user(), catalogScope: offers.catalogScope === true, heartbeatMs, safetyMs,
         event: async event => { sink.message(event.kind, event, event.sequence); return live(); },
         heartbeat: async () => { sink.message("heartbeat", delivery()); return live(); },
@@ -705,7 +781,17 @@ export function createSecurityEventTopic(pool: pg.Pool, broker: PostgresSecurity
           timer.unref?.();
           signal.addEventListener("abort", check, { once: true });
           check();
-        }) }).then(outcome => {
+        }),
+        pace: async everyone => { if (everyone) await pause(Math.random() * limits.spreadMs, signal); },
+        read,
+        recover: async () => {
+          for (let attempt = 0; attempt < limits.recoveries && !signal.aborted; attempt++) {
+            await pause(Math.random() * limits.spreadMs * 2 ** attempt, signal);
+            await Promise.race([broker.start().catch(() => {}), pause(limits.startMs, signal)]);
+            if (broker.healthy()) return true;
+          }
+          return false;
+        } }).then(outcome => {
         if (signal.aborted) return;
         if (outcome === "revoked") sink.end("revoked");
         else if (outcome === "unhealthy") sink.end("signals_unhealthy");

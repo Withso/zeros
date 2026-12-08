@@ -56,7 +56,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
   };
   /** One subscription on its own pool, so the reads it runs are counted alone; the sink records what the socket would send. */
   const subscribe = async (who: AuthedUser, afterOffset?: number, options: { delivery?: boolean; heartbeatMs?: number; safetyMs?: number; max?: number;
-    onMessage?: (message: Message, all: Message[], own: pg.Pool) => void } = {}) => {
+    onMessage?: (message: Message, all: Message[], own: pg.Pool) => void; replays?: Parameters<typeof createSecurityEventTopic>[2]["replays"] } = {}) => {
     const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: options.max ?? 2, statement_timeout: 10_000 });
     const connects = vi.spyOn(own, "connect");
     let current = who;
@@ -70,7 +70,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
       end: code => { ends.push(code); },
     };
     const topic = createSecurityEventTopic(own, broker!, { streamTiming: { heartbeatMs: options.heartbeatMs ?? 150, safetyMs: options.safetyMs ?? 600_000 },
-      ...(options.delivery ? { delivery: true } : {}) });
+      ...(options.delivery ? { delivery: true } : {}), replays: { spreadMs: 50, startMs: 500, ...options.replays } });
     const answer = await topic.open({ topic: "security", ...(afterOffset === undefined ? {} : { afterOffset }) }, sink);
     cleanups.push(async () => { if ("stop" in answer) answer.stop(); await new Promise(resolve => setTimeout(resolve, 50)); await own.end(); });
     return { answer, messages, ends, events: () => messages.filter(message => message.offset !== undefined),
@@ -144,7 +144,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     expect(topic.ends).toEqual([]);
   });
 
-  it("is not served by a broker that is not listening, and ends signals_unhealthy when its LISTEN session is lost", { timeout: 20_000 }, async () => {
+  it("is not served by a broker that is not listening, and ends signals_unhealthy once it will not listen again", { timeout: 20_000 }, async () => {
     const stopped = await start();
     await stopped.stop();
     expect((await subscribe(user, 0)).answer).toEqual({ ended: "signals_unhealthy" });
@@ -152,14 +152,25 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     await listener.end();
     listener = createPool(process.env.TEST_DATABASE_URL!, { maxConnections: 1, keepAlive: true, applicationName: "zeros-security-topic" });
     listener.on("acquire", client => sessions.push(client));
+    const running = await start({ proofMs: 300 });
+    const topic = await subscribe(user, 0);
+    await settled(topic);
+    await running.stop();
+    await vi.waitFor(() => expect(topic.ends).toEqual(["signals_unhealthy"]), { timeout: 5_000 });
+  });
+
+  it("starts a lost LISTEN session again in place, and delivers what committed meanwhile on the same subscription", { timeout: 20_000 }, async () => {
     await start({ proofMs: 300 });
     const topic = await subscribe(user, 0);
     await settled(topic);
     await pool.query("SELECT pg_terminate_backend($1)", [(sessions.at(-1) as unknown as { processID: number }).processID]);
-    await vi.waitFor(() => expect(topic.ends).toEqual(["signals_unhealthy"]), { timeout: 5_000 });
+    await accountEvent();
+    await vi.waitFor(() => expect(topic.events()).toHaveLength(1), { timeout: 8_000 });
+    await vi.waitFor(() => expect(broker!.healthy()).toBe(true), { timeout: 5_000 });
+    expect(topic.ends).toEqual([]);
   });
 
-  it("says a deaf broker lost its proof, ends signals_unhealthy, and a resubscribe from its offset misses nothing", { timeout: 20_000 }, async () => {
+  it("says a deaf broker lost its proof, and still delivers a revocation on the same subscription", { timeout: 20_000 }, async () => {
     await start({ proofMs: 300 });
     const topic = await subscribe(user, 0, { delivery: true });
     expect(topic.answer).toMatchObject({ ready: { delivery: "proven" } });
@@ -167,14 +178,94 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     await vi.waitFor(() => expect(topic.events()).toHaveLength(1));
     await settled(topic);
     await sessions.at(-1)!.query("UNLISTEN *");
-    await vi.waitFor(() => expect(topic.heartbeats().at(-1)?.data).toEqual({ delivery: "polled" }), { timeout: 5_000 });
-    await vi.waitFor(() => expect(topic.ends).toEqual(["signals_unhealthy"]), { timeout: 5_000 });
-    // What committed while it was deaf is replayed after the offset the client holds.
+    await vi.waitFor(() => expect(topic.heartbeats().map(message => message.data)).toContainEqual({ delivery: "polled" }), { timeout: 5_000 });
     await pool.query("INSERT INTO security_events(kind,user_id,provider_session_id) VALUES('session.revoked',$1,$2)", [user.id, user.authentication.sessionId]);
-    const again = await subscribe(user, topic.events().at(-1)!.offset);
-    expect(again.answer).toHaveProperty("ready");
-    await vi.waitFor(() => expect(again.events().map(message => message.event)).toEqual(["session.revoked"]), { timeout: 3_000 });
-    expect(again.ends).toEqual([]);
+    await vi.waitFor(() => expect(topic.events().map(message => message.event)).toEqual(["account.authorization_changed", "session.revoked"]), { timeout: 8_000 });
+    expect(topic.ends).toEqual([]);
+  });
+
+  it("ends unavailable when its replay keeps failing for a reason other than a busy pool", { timeout: 20_000 }, async () => {
+    await start();
+    const broken = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL!.replace(/\/[^/]+$/, "/no_such_database"), max: 1 });
+    cleanups.push(() => broken.end());
+    const topic = createSecurityEventTopic(broken, broker!, { replays: { retryFirstMs: 10, retryMaxMs: 20 } });
+    const ends: string[] = [];
+    const answer = await topic.open({ topic: "security", afterOffset: 0 }, { user: () => user, message: () => {}, end: code => { ends.push(code); } });
+    cleanups.push(() => { if ("stop" in answer) answer.stop(); });
+    await vi.waitFor(() => expect(ends).toEqual(["unavailable"]), { timeout: 5_000 });
+  });
+
+  it("stops replaying once the socket ends the topic during a message", { timeout: 20_000 }, async () => {
+    await start();
+    for (let index = 0; index < 3; index++) await accountEvent();
+    const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 2 });
+    cleanups.push(() => own.end());
+    const connects = vi.spyOn(own, "connect");
+    const topic = createSecurityEventTopic(own, broker!, { streamTiming: { heartbeatMs: 100, safetyMs: 600_000 } });
+    const messages: string[] = [];
+    let answer: Awaited<ReturnType<typeof topic.open>> | undefined;
+    const stop = () => { if (answer && "stop" in answer) answer.stop(); };
+    answer = await topic.open({ topic: "security", afterOffset: 0 }, { user: () => user, end: () => {},
+      // As the socket does when it could not take a frame: the topic is stopped from inside its own message.
+      message: event => { messages.push(event); stop(); } });
+    await vi.waitFor(() => expect(messages.length).toBeGreaterThan(0));
+    const reads = connects.mock.calls.length;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(messages).toEqual(["account.authorization_changed"]);
+    expect(connects.mock.calls.length).toBe(reads);
+  });
+
+  it("treats an expired token judged by a database clock ahead of this one as its end, not a revocation", { timeout: 20_000 }, async () => {
+    await start();
+    const real = Date.now.bind(Date);
+    // This clock runs 6 s behind the database's: the token's end is 7 s away here and 1 s away there.
+    vi.spyOn(Date, "now").mockImplementation(() => real() - 6_000);
+    const short = await person(7);
+    const topic = await subscribe(short, 0);
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    // A reread after the database judged the token expired, well before this clock's margin.
+    await accountEvent(short);
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    expect(topic.messages.some(message => message.event === "session.revoked")).toBe(false);
+    expect(topic.ends).toEqual([]);
+    vi.mocked(Date.now).mockRestore();
+    topic.renew({ ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(real() / 1000) + 3_600 } });
+    await vi.waitFor(() => expect(topic.events()).toHaveLength(1), { timeout: 3_000 });
+    expect(topic.messages.some(message => message.event === "session.revoked")).toBe(false);
+    expect(topic.ends).toEqual([]);
+  });
+
+  it("waits for a connection while the pool is busy rather than ending, however many deadlines pass", { timeout: 20_000 }, async () => {
+    await start();
+    await accountEvent();
+    // The API pool's deadline turns a busy pool into DatabaseAcquireTimeoutError, as in production.
+    const busy = createPool(process.env.TEST_DATABASE_URL!, { workload: "api", maxConnections: 1 });
+    cleanups.push(() => busy.end());
+    const held = await busy.connect();
+    const topic = createSecurityEventTopic(busy, broker!, { replays: { retryFirstMs: 10, retryMaxMs: 20 } });
+    const events: number[] = [], ends: string[] = [];
+    const answer = await topic.open({ topic: "security", afterOffset: 0 }, { user: () => user, end: code => { ends.push(code); },
+      message: (_event, _data, offset) => { if (offset !== undefined) events.push(offset); } });
+    cleanups.push(() => { if ("stop" in answer) answer.stop(); });
+    // Past three of its 1 s acquire deadlines, which would end a replay that counted them as failures.
+    await new Promise(resolve => setTimeout(resolve, 3_500));
+    expect(ends).toEqual([]);
+    held.release();
+    await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 5_000 });
+    expect(ends).toEqual([]);
+  });
+
+  it("spreads the rereads of a wake for every topic over the replica's spread", { timeout: 20_000 }, async () => {
+    await start();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.99);
+    const topic = await subscribe(user, 0, { replays: { spreadMs: 1_500 } });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const woke = Date.now();
+    await accountEvent();
+    await vi.waitFor(() => expect(topic.events()).toHaveLength(1), { timeout: 5_000 });
+    // An account event with no organization wakes every stream: this one waits its share of the spread first.
+    expect(Date.now() - woke).toBeGreaterThanOrEqual(1_200);
+    random.mockRestore();
   });
 
   it("wakes only for its person's organizations with scoped wakes, as the route does", { timeout: 20_000 }, async () => {
@@ -189,6 +280,30 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     expect(topic.reads()).toBe(before);
     await pool.query("INSERT INTO security_events(kind,org_id,authorization_revision) VALUES('organization.authorization_changed',$1,1)", [mine]);
     await vi.waitFor(() => expect(topic.events().map(message => message.data.organizationId)).toContain(mine), { timeout: 3_000 });
+  });
+
+  it("bounds a replica's replays when many topics subscribe and wake at once: no topic ends, other reads still run", { timeout: 60_000 }, async () => {
+    await start({ proofMs: 300 });
+    // A small pool with a short acquire deadline: an unbounded burst of replays exhausts it and times out.
+    const shared = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 3, connectionTimeoutMillis: 150, statement_timeout: 10_000 });
+    cleanups.push(() => shared.end());
+    const topic = createSecurityEventTopic(shared, broker!, { streamTiming: { heartbeatMs: 60_000, safetyMs: 600_000 }, replays: { spreadMs: 500 } });
+    const topics = Array.from({ length: 300 }, () => ({ events: [] as number[], ends: [] as string[] }));
+    const answers = await Promise.all(topics.map(seen => topic.open({ topic: "security", afterOffset: 0 }, {
+      user: () => user, message: (_event, _data, offset) => { if (offset !== undefined) seen.events.push(offset); }, end: code => { seen.ends.push(code); } })));
+    cleanups.push(() => { for (const answer of answers) if ("stop" in answer) answer.stop(); });
+    await vi.waitFor(() => expect(topic.replays()).toMatchObject({ active: 0, waiting: 0 }), { timeout: 30_000 });
+    // An unscoped account event wakes every topic of the replica at once.
+    await accountEvent();
+    const probes: number[] = [];
+    for (let index = 0; index < 5; index++) {
+      const started = Date.now(); await shared.query("SELECT 1"); probes.push(Date.now() - started);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    await vi.waitFor(() => expect(topics.filter(seen => seen.events.length === 1)).toHaveLength(300), { timeout: 30_000 });
+    expect(topics.flatMap(seen => seen.ends)).toEqual([]);
+    expect(topic.replays().peak).toBeLessThanOrEqual(2);
+    expect(Math.max(...probes)).toBeLessThan(150);
   });
 
   it("pins what a subscribe and a woken reread cost", { timeout: 20_000 }, async () => {

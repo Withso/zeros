@@ -1245,6 +1245,21 @@ describe("account stream", () => {
         expect(await client.closed).toEqual({ code: 4001, reason: "access_revoked" });
       });
 
+      it("end every open topic `revoked` before the 4001 close, so its client acts on the revocation itself", async () => {
+        let stops = 0;
+        const security: AccountStreamTopic = { open: async () => ({ ready: { cursor: 1 }, stop: () => { stops++; } }) };
+        await startReauth({ extra: { topics: { security } } });
+        const client = await open("mac-a", `${PERSON}:${ending(600_000)}`);
+        await frame(client, "ready");
+        client.ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 1 }] }));
+        await vi.waitFor(() => expect(client.frames.some(value => value.type === "topic.subscribed")).toBe(true));
+        authority.revoked.add("mac-a");
+        stream.notice("zeros_sign_in", `u:${PERSON}`);
+        expect(await client.closed).toEqual({ code: 4001, reason: "access_revoked" });
+        expect(client.frames.at(-1)).toEqual({ type: "topic.ended", topic: "security", code: "revoked" });
+        expect(stops).toBe(1);
+      });
+
       it("read only the named person's sockets, everyone's for an unreadable hint, and nobody's for an empty one", async () => {
         await startReauth();
         const mine = await open("mac-a", `${PERSON}:${ending(600_000)}`);
@@ -1493,6 +1508,56 @@ describe("account stream", () => {
       send(client, { type: "topic.subscribe", id: "t2", topics: [{ topic: "security", afterOffset: 4 }] });
       await vi.waitFor(() => expect(security.opens).toHaveLength(2));
       expect(security.opens[1]!.request).toEqual({ topic: "security", afterOffset: 4 });
+    });
+
+    it("ends a topic whose `topic.subscribed` a slow reader could not take, owing the end until the socket drains", async () => {
+      const security = new FakeTopic();
+      let release!: () => void;
+      security.gate = new Promise(resolve => { release = resolve; });
+      await start({ bufferedBytes: 1_000 }, { topics: { security } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 3 }] });
+      await vi.waitFor(() => expect(security.opens).toHaveLength(1));
+      let buffered = 10_000;
+      const [server] = [...(stream as unknown as { people: Map<string, { streams: Set<{ ws: WebSocket }> }> }).people.values()].flatMap(person => [...person.streams]);
+      Object.defineProperty(server!.ws, "bufferedAmount", { get: () => buffered });
+      release();
+      await vi.waitFor(() => expect(security.stops).toBe(1));
+      // Nothing it sends now reaches the socket.
+      security.opens[0]!.sink.message("security", { kind: "b" }, 5);
+      buffered = 0;
+      (stream as unknown as { ping(): void }).ping();
+      await vi.waitFor(() => expect(topicFrames(client)).toEqual([{ type: "topic.ended", topic: "security", code: "signals_unhealthy" }]));
+      stream["report"]();
+      expect(log.at(-1)).toContain("topic_lost=1");
+    });
+
+    it("forgets an owed end once the client subscribes the topic again, so it cannot end the new subscription", async () => {
+      const security = new FakeTopic();
+      await start({ bufferedBytes: 1_000 }, { topics: { security } });
+      const client = await open("mac-a");
+      await frame(client, "ready");
+      send(client, { type: "topic.subscribe", id: "t1", topics: [{ topic: "security", afterOffset: 3 }] });
+      await vi.waitFor(() => expect(topicFrames(client)).toHaveLength(1));
+      let buffered = 10_000;
+      const [server] = [...(stream as unknown as { people: Map<string, { streams: Set<{ ws: WebSocket }> }> }).people.values()].flatMap(person => [...person.streams]);
+      Object.defineProperty(server!.ws, "bufferedAmount", { get: () => buffered });
+      security.opens[0]!.sink.message("security", { kind: "a" }, 4);
+      expect(security.stops).toBe(1);
+      let release!: () => void;
+      security.gate = new Promise(resolve => { release = resolve; });
+      // The client resubscribes (as after its watchdog) before the socket drains and before the open answers.
+      send(client, { type: "topic.subscribe", id: "t2", topics: [{ topic: "security", afterOffset: 3 }] });
+      await vi.waitFor(() => expect(security.opens).toHaveLength(2));
+      buffered = 0;
+      (stream as unknown as { ping(): void }).ping();
+      release();
+      await vi.waitFor(() => expect(topicFrames(client)).toHaveLength(2));
+      await settle(client);
+      expect(topicFrames(client)).toEqual([
+        { type: "topic.subscribed", id: "t1", topic: "security", ready: { cursor: 7 } },
+        { type: "topic.subscribed", id: "t2", topic: "security", ready: { cursor: 7 } }]);
     });
 
     it("ends `unavailable` when the open fails or refuses, and stops an open that answers after the socket closed", async () => {

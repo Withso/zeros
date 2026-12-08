@@ -16,6 +16,8 @@ const RENEWAL_HANDOFF_MS = 5_000;
 const MAX_RESUMES = 8;
 const MAX_RESUME_AGE_MS = 30 * 60_000;
 const MIN_STREAM_LIFETIME_MS = 1_000;
+/** A failed reconciliation snapshot on the topic is tried again after this, doubling up to MAX_RESUME_AGE_MS. */
+const TOPIC_RECONCILE_RETRY_MS = 60_000;
 
 const SECURITY_EVENT_KINDS = new Set([
   "account.revoked",
@@ -726,7 +728,8 @@ export class WorkOSDesktopSecurityMonitor {
       // topics-v1: open the socket now; this stream's own ready still confirms or withdraws the offer.
       const offered = snapshotOffersAccountStream(body, this.baseUrl);
       // A topic open for this session keeps delivering from its own position: the periodic snapshot only reconciles.
-      const kept = offered !== null && this.topic !== null && this.topicSession === binding.sessionId;
+      // A cursor past the server's (a restored database) is corrected by subscribing again from the snapshot's.
+      const kept = offered !== null && this.topic !== null && this.topicSession === binding.sessionId && this.cursor <= snapshot.cursor;
       if (!replay && !kept) this.catalogDisconnected();
       this.lastSnapshot = snapshot;
       this.snapshotAt = this.now(); this.resumes = 0;
@@ -963,9 +966,16 @@ export class WorkOSDesktopSecurityMonitor {
 
   /** The topic never renews, so nothing else would take the snapshot: it still reconciles identity and scope written
    * without an event as often as resumes allow the route to skip it. */
-  private armTopicReconcile(): void {
+  private armTopicReconcile(delay = MAX_RESUME_AGE_MS, attempt = 0): void {
     clearTimeout(this.topicReconcile);
-    this.topicReconcile = timeout(MAX_RESUME_AGE_MS, () => { if (this.topic && !this.stopped) void this.revalidate("reconcile", true); });
+    this.topicReconcile = timeout(delay, () => {
+      if (!this.topic || this.stopped) return;
+      // A successful snapshot arms the next one; a transient failure keeps the topic and tries again sooner.
+      void this.revalidate("reconcile", true).then(outcome => {
+        if (outcome === "transient" && this.topic && !this.stopped)
+          this.armTopicReconcile(Math.min(MAX_RESUME_AGE_MS, TOPIC_RECONCILE_RETRY_MS * 2 ** attempt), attempt + 1);
+      });
+    });
   }
 
   /** The topic stopped carrying this stream: the route resumes from the consumed cursor with the session's current token.

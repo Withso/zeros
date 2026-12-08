@@ -9,12 +9,23 @@ import { AccountStreamStore } from "./account-stream-authority.js";
 import { readAccountStreamDelta } from "./account-stream-delta.js";
 import { AccountStream, type AccountStreamTopic } from "./account-stream.js";
 import type { CloudTeamAuthority } from "./team-sharing/authority.js";
+import { createSecurityEventTopic, type PostgresSecurityEventBroker } from "../security-events.js";
+
+/** AUTH_EVENTS_TOPIC's kill switch: the `security` topic only while it, AUTH_EVENTS_PUSH and topics-v1 are all on. Its
+ * ready restates what /v1/auth/events offers (app.ts), so a desktop on the topic keeps the same offers. */
+export function accountStreamSecurityTopic(config: Config, pool: pg.Pool, broker: PostgresSecurityEventBroker | undefined) {
+  const v2 = config.cloudV2;
+  if (!v2?.accountStream || !v2.accountStreamTopics || !config.authEventsTopic || !config.authEventsPush || !broker) return undefined;
+  return createSecurityEventTopic(pool, broker, { accountStreamUrl: `${v2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}`,
+    ...(config.authEventsResume ? { resume: true } : {}), ...(config.authEventsCatalogDelivery ? { delivery: true } : {}),
+    ...(config.authEventsCatalogScope ? { catalogScope: true } : {}) });
+}
 
 /** The stream as a realtime replica serves it: admitted by the API's own bearer authentication. */
 export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<CloudTeamAuthority, "snapshots">,
   options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean; reauth?: boolean; topics?: boolean; wakes?: "off" | "shadow" | "on";
-    /** AUTH_EVENTS_TOPIC (with AUTH_EVENTS_PUSH): the `security` topic, served only while topics-v1 is offered. */
-    security?: AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> },
+    /** AUTH_EVENTS_TOPIC (accountStreamSecurityTopic): the `security` topic, served only while topics-v1 is offered. */
+    security?: AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> | undefined },
   verdicts?: SignInVerdicts, sessions?: SessionVerdicts): AccountStream {
   // The upgrade and an in-band renewal share one verification: the same authenticator, method and path. reauth-v1's
   // also serves this process's kept session verdicts (AUTH_SESSION_VERDICTS), which the upgrade never does.

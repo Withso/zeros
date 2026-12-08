@@ -560,7 +560,7 @@ export class AccountStream {
             return;
           }
           this.sessionFailureStreak = 0;
-          batch.forEach((stream, index) => { if (live[index] !== true) stream.ws.close(4001, "access_revoked"); });
+          batch.forEach((stream, index) => { if (live[index] !== true) this.closeRevoked(stream); });
         }
       } finally { this.sessionDraining = false; }
     })();
@@ -635,6 +635,13 @@ export class AccountStream {
   private sendTopicEnd(stream: Stream, name: AccountStreamTopicName, code: AccountStreamTopicEnd, id?: string): void {
     if (stream.ws.readyState !== WebSocket.OPEN) return;
     if (!this.send(stream, { type: "topic.ended", topic: name, code, ...(id ? { id } : {}) })) (stream.owedEnds ??= new Map()).set(name, code);
+  }
+
+  /** The session is refused: each open topic ends `revoked` first, so its client acts on the revocation itself rather
+   * than on a lost socket, then the socket closes 4001. */
+  private closeRevoked(stream: Stream): void {
+    for (const [name, open] of [...stream.topics]) this.endTopic(stream, name, open, "revoked");
+    stream.ws.close(4001, "access_revoked");
   }
 
   private endTopic(stream: Stream, name: AccountStreamTopicName, open: OpenTopic, code: AccountStreamTopicEnd, id?: string): void {
@@ -767,7 +774,7 @@ export class AccountStream {
         const { answer, proof, woken, done } = await this.read(() => this.deps.authority.read(stream.user, asked, { chats: this.limits.ackChats, ...(stream.live ? { live: true } : {}) }));
         try {
           if (stream.ws.readyState !== WebSocket.OPEN) return;
-          if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
+          if (!answer.session) { this.closeRevoked(stream); return; }
           // The client subscribes again after a resync to what it wants then: this request follows nothing.
           if (generation !== stream.generation) { this.send(stream, { type: "subscribed", id, workspaces: [], refused: [], more: false }); return; }
           // An answer older than the window, a lost LISTEN session or a wake during the read: its baseline
@@ -1040,7 +1047,7 @@ export class AccountStream {
         if (shadow) this.compareShadow(stream, shadow, answer, woken);
         if (stream.ws.readyState !== WebSocket.OPEN) return;
         // A refusal is final whatever overlapped it; an answer a wake overlapped proves nothing.
-        if (!answer.session) { stream.ws.close(4001, "access_revoked"); return; }
+        if (!answer.session) { this.closeRevoked(stream); return; }
         // An answer already older than the window proves nothing either, and reading again could repeat forever.
         if (!this.fresh(proof)) { stream.ws.close(1013, "verification_unavailable"); return; }
         if (!woken(person.id)) stream.session = { ...proof, ends: answer.sessionEndsAt ?? null };
