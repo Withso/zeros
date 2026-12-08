@@ -6,6 +6,7 @@ import type { LocalDeviceBinding } from "./contract.js";
 import type { NotificationHint } from "../notify-user/store.js";
 import { LocalCommandTerminalDiagnostics } from "./diagnostics.js";
 import { SIGN_IN_HINT_CHANNEL } from "../../sign-in-verdicts.js";
+import { securityEventScope } from "../../security-events.js";
 
 const uuid = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f-]{36}$/.test(value);
 export const deviceSignal = (userId: string, deviceId: string) => `device:${userId}:${deviceId}`;
@@ -22,7 +23,10 @@ export class CloudLocalCommandSignals {
   private readonly diagnostics: LocalCommandTerminalDiagnostics;
   /** `signIn` (device pushes): a stream no longer rereads its session authority every minute, so a change to it
    * (zeros_sign_in, 0293: the account, its identities, a session) wakes that person's streams. */
-  constructor(pool: pg.Pool, options: { signIn?: boolean } = {}) {
+  /** `securityScopes` (SECURITY_EVENT_SCOPED_WAKES): a security event that names only a person wakes that person's
+   * device streams and every request wait; one that names an organization still wakes everything, since a device
+   * stream does not know its person's organizations. */
+  constructor(pool: pg.Pool, options: { signIn?: boolean; securityScopes?: boolean } = {}) {
     this.diagnostics = new LocalCommandTerminalDiagnostics(pool);
     this.listener = postgresNotificationSubscription(pool, {
       channels: ["zeros_local_commands", "zeros_security_event", ...(options.signIn ? [SIGN_IN_HINT_CHANNEL] : [])],
@@ -37,7 +41,14 @@ export class CloudLocalCommandSignals {
           return;
         }
         for (const notify of this.changes) notify();
-        if (notification.channel === "zeros_security_event") { this.signals.wakeAll(); return; }
+        if (notification.channel === "zeros_security_event") {
+          const scope = options.securityScopes ? securityEventScope(notification.payload) : null;
+          if (scope && !scope.organizations.length) {
+            for (const person of scope.people) this.signals.wakePrefix(`device:${person}:`);
+            this.signals.wakePrefix("request:");
+          } else this.signals.wakeAll();
+          return;
+        }
         try {
           const value: unknown = JSON.parse(notification.payload ?? "");
           if (!value || typeof value !== "object") return;

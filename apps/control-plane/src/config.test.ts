@@ -90,6 +90,13 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), AUTH_SIGN_IN_CACHE: "true" })).toThrow();
   });
 
+  it("keeps scoped security event wakes off unless SECURITY_EVENT_SCOPED_WAKES is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).securityEventScopedWakes).toBe(false);
+    expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: " On " }).securityEventScopedWakes).toBe(true);
+    expect(loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: "off" }).securityEventScopedWakes).toBe(false);
+    expect(() => loadConfig({ ...baseEnv(), SECURITY_EVENT_SCOPED_WAKES: "true" })).toThrow();
+  });
+
   it.each(["49", "60001", "2.5", "bad"])("rejects an unbounded slow-request threshold %s", (value) => {
     expect(() => loadConfig({ ...baseEnv(), SLOW_REQUEST_LOG_MS: value })).toThrow();
   });

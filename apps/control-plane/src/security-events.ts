@@ -356,6 +356,16 @@ const CATALOG_SCOPE = new RegExp(`^\\d{1,19}:${UUID}$`);
 const PERSON_SCOPE = new RegExp(`^${UUID}$`);
 /** Organizations and people whose last scoped wake is remembered; past this, the map resets and counts as a wake for everyone. */
 const MAX_SCOPED = 4_096;
+const SECURITY_EVENT_SCOPE = new RegExp(`^\\d{1,19}(?::o:${UUID})?(?::u:${UUID})?$`);
+
+/** Whom a `zeros_security_event` notice can affect (0301): `<sequence>:u:<person>`, `<sequence>:o:<organization>` or
+ * `<sequence>:o:<organization>:u:<person>`. Null for every other payload (an account event's bare sequence, '', an
+ * older trigger's): it must wake every stream. */
+export function securityEventScope(payload: string | null | undefined): { organizations: string[]; people: string[] } | null {
+  const match = SECURITY_EVENT_SCOPE.exec(payload ?? "");
+  if (!match || (!match[1] && !match[2])) return null;
+  return { organizations: match[1] ? [match[1]] : [], people: match[2] ? [match[2]] : [] };
+}
 
 /** One dedicated Postgres LISTEN connection per control-plane process. The
  * notification is only a wake-up; every subscriber replays durable rows.
@@ -372,13 +382,16 @@ export class PostgresSecurityEventBroker {
   private everyoneAt = 0;
   private readonly scopedAt = new Map<string, number>();
 
-  constructor(pool: pg.Pool) {
+  /** `securityScopes` (SECURITY_EVENT_SCOPED_WAKES): a security event that names its person or organization wakes only
+   * the account streams of that person or organization (by each stream's own scope), and every authority subscriber. */
+  constructor(pool: pg.Pool, options: { securityScopes?: boolean } = {}) {
     this.listener = postgresNotificationSubscription(pool, {
       channels: ["zeros_security_event", "zeros_cloud_v2_catalog", SECURITY_STREAM_SCOPE_CHANNEL],
       reconnect: false,
       onNotification: notice => notice.channel === "zeros_cloud_v2_catalog"
         ? this.scoped("o", CATALOG_SCOPE.exec(notice.payload ?? "")?.[1])
         : notice.channel === SECURITY_STREAM_SCOPE_CHANNEL ? this.scoped("u", PERSON_SCOPE.exec(notice.payload ?? "")?.[1])
+        : options.securityScopes ? this.securityScoped(securityEventScope(notice.payload))
         : this.wakeSubscribers(),
       onDisconnect: () => this.wakeSubscribers(),
     });
@@ -426,6 +439,18 @@ export class PostgresSecurityEventBroker {
     this.scopedAt.set(key, this.wakeRevision);
     this.wake([...this.subscribers].filter(([, within]) => !within || (kind === "o" ? within.organizations.has(id) : within.user === id))
       .map(([wake]) => wake));
+  }
+
+  /** A security event for these people and organizations: their account streams, unscoped ones and every authority
+   * subscriber (relay rooms keep one revision for all rooms). An unscoped event wakes everyone. */
+  private securityScoped(scope: { organizations: string[]; people: string[] } | null): void {
+    if (!scope) { this.wakeSubscribers(); return; }
+    const keys = [...scope.organizations.map(id => `o:${id}`), ...scope.people.map(id => `u:${id}`)];
+    if (keys.some(key => this.scopedAt.size >= MAX_SCOPED && !this.scopedAt.has(key))) { this.scopedAt.clear(); this.wakeSubscribers(); return; }
+    this.wakeRevision += 1;
+    for (const key of keys) this.scopedAt.set(key, this.wakeRevision);
+    this.wake([...[...this.subscribers].filter(([, within]) => !within || scope.people.includes(within.user)
+      || scope.organizations.some(id => within.organizations.has(id))).map(([wake]) => wake), ...this.authoritySubscribers]);
   }
 
   private wakeSubscribers(authority = true): void {

@@ -24,10 +24,10 @@ export class CloudTeamSharing {
   readonly events: CloudTeamEvents;
   readonly ownership: CloudTeamOwnership;
   constructor(readonly pool: pg.Pool, readonly workspaces: CloudV2Store, readonly github: Github, listenerPool = pool, now?: () => number,
-    options: { ownership?: boolean } = {}) {
+    options: { ownership?: boolean; securityScopes?: boolean } = {}) {
     configureCloudTeamOwnership(pool, options.ownership === true);
     this.authority = new CloudTeamAuthority(pool,github.source,github.connections.store);
-    this.signals = new CloudTeamSignals(listenerPool);
+    this.signals = new CloudTeamSignals(listenerPool, { securityScopes: options.securityScopes === true });
     this.events = new CloudTeamEvents(this,this.signals,now);
     this.ownership = new CloudTeamOwnership(this, options.ownership === true);
   }

@@ -184,7 +184,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...v2.boat, timeoutMs: 120_000,
   }), undefined, undefined, previewScope);
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
-  const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true });
+  const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
+    securityScopes: config.securityEventScopedWakes === true });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
@@ -530,7 +531,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // A draining replica would refuse a pending create's row, so a new one waits
   // a lifecycle scan interval before returning creates early, as for #903.
   const asyncCreateFrom = Date.now() + (v2.asyncCreateDelayMs ?? (config.deploymentChannel === "development" ? 0 : CLOUD_V2_ASYNC_CREATE_DELAY_MS));
-  const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true });
+  const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true,
+    securityScopes: config.securityEventScopedWakes === true });
   const routes: CloudV2RouteDeps = {
     ...(devChatWrites ? { devChatWrites } : {}),
     retention: v2.retention === true,

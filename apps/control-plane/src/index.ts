@@ -36,7 +36,7 @@ if (config.development && "generation" in config.development) {
 }
 const emailConfig = loadEmailConfig();
 
-const securityEventBroker = new PostgresSecurityEventBroker(listenerPool);
+const securityEventBroker = new PostgresSecurityEventBroker(listenerPool, { securityScopes: config.securityEventScopedWakes === true });
 const workosProvider = config.workos
   ? new RailwayWorkOSProvider(config.auth, config.workos)
   : undefined;

@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PostgresSecurityEventBroker, SecurityEventPublisher, waitForSecurityEventWake, SECURITY_STREAM_SCOPE_CHANNEL } from "./security-events.js";
+import { PostgresSecurityEventBroker, SecurityEventPublisher, waitForSecurityEventWake, SECURITY_STREAM_SCOPE_CHANNEL, securityEventScope } from "./security-events.js";
 
 function fixture(query = vi.fn(async (_sql: string) => ({ rows: [] }))) {
   const client = Object.assign(new EventEmitter(), { query, release: vi.fn() });
@@ -231,5 +231,22 @@ describe("organization-scoped catalog wakes", () => {
     for (const payload of ["", "not-a-user", undefined]) client.emit("notification", { channel: SECURITY_STREAM_SCOPE_CHANNEL, payload });
     expect([a.mock.calls.length, b.mock.calls.length, authority.mock.calls.length]).toEqual([3, 4, 0]);
     await broker.stop();
+  });
+});
+
+describe("securityEventScope", () => {
+  const org = "11111111-1111-4111-8111-111111111111", person = "22222222-2222-4222-8222-222222222222";
+  it("reads the person and organization a notice names", () => {
+    expect(securityEventScope(`42:u:${person}`)).toEqual({ organizations: [], people: [person] });
+    expect(securityEventScope(`42:o:${org}`)).toEqual({ organizations: [org], people: [] });
+    expect(securityEventScope(`42:o:${org}:u:${person}`)).toEqual({ organizations: [org], people: [person] });
+  });
+  it.each([
+    ["an account event's bare sequence", "42"], ["the revocation trigger's ''", ""], ["no payload", undefined], ["null", null],
+    ["a scope without a sequence", `u:${person}`], ["the person first", `42:u:${person}:o:${org}`], ["an unknown scope", `42:w:${org}`],
+    ["an uppercase id", "42:u:AAAAAAAA-2222-4222-8222-22222222222B"], ["a truncated id", `42:u:${person.slice(0, 35)}`], ["trailing text", `42:u:${person}:`],
+    ["two people", `42:u:${person}:u:${person}`], ["a catalog payload", `42:${org}`], ["an overlong sequence", `${"9".repeat(20)}:u:${person}`],
+  ])("%s is unscoped: every stream wakes", (_name, payload) => {
+    expect(securityEventScope(payload)).toBeNull();
   });
 });

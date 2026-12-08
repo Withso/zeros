@@ -3,7 +3,7 @@ import { streamSSE } from "hono/streaming";
 import { HttpError } from "../../authz.js";
 import { CloudTeamPresence, TEAM_PRESENCE_RENEW_MS } from "./presence.js";
 import type { CloudTeamSharing } from "./store.js";
-import { CloudTeamSignals, type TeamHint } from "./signals.js";
+import { CloudTeamSignals, type TeamHint, type TeamStreamScope } from "./signals.js";
 import { teamUnavailable } from "./contract.js";
 import type { TeamAdmission } from "./authority.js";
 
@@ -20,11 +20,13 @@ export class CloudTeamEvents {
   async open(c: Context, workspaceId: string): Promise<Response> {
     const user = c.get("user"), pending = new Set<TeamHint>();
     let wake: (() => void) | undefined;
-    const unsubscribe = this.signals.subscribe(workspaceId,hint => { pending.add(hint); wake?.(); });
+    const scope: TeamStreamScope = { user: user.id };
+    const unsubscribe = this.signals.subscribe(workspaceId,hint => { pending.add(hint); wake?.(); },scope);
     let connection: string | undefined, proof: TeamAdmission;
     try {
       await this.signals.start();
       proof = await this.sharing.authority.admit(workspaceId,user,true);
+      scope.organizationId = proof.view.workspace.organizationId;
       connection = await this.presence.open(proof);
       if (!this.signals.healthy() || pending.has("gap")) throw teamUnavailable();
     } catch (error) {
