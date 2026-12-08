@@ -393,7 +393,7 @@ describe("device-sync-hints-v1: the stream pushes each change, so a quiet reopen
       s.push(ready(before ? [...before] : undefined)); await s.settle();
       await s.reopen(ready([...after]));
       expect(s.hints()).toBe(2);
-      expect(s.service.syncPushed()).toBe(after.includes("device-sync-hints-v1"));
+      expect(s.service.syncPushed()).toBe((after as readonly string[]).includes("device-sync-hints-v1"));
       await s.service.stop();
     });
   it("hints after a clean reopen that registers again (capability renegotiation)", async () => {
