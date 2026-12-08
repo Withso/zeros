@@ -87,6 +87,7 @@ import { CloudWorkspaceApiTokens } from "./api/workspace-tokens.js";
 import { CloudApiService } from "./api/service.js";
 import { CloudLocalDevices } from "./local-commands/devices.js";
 import { CloudLocalCommandSignals } from "./local-commands/signals.js";
+import { DEVICE_PRESENCE_HOLDER, ProcessLease } from "./process-lease.js";
 import { CloudTeamSharing } from "./team-sharing/store.js";
 import { CloudLocalCommands } from "./local-commands/requests.js";
 import { startLocalCommandMaintenance } from "./local-commands/maintenance.js";
@@ -187,6 +188,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool, { signIn: v2.deviceEventsPush === true,
     securityScopes: config.securityEventScopedWakes === true, ...(v2.deviceEventsPush ? { deliveryProof: { pool } } : {}) });
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
+  const presenceLease = v2.devicePresenceLease ? new ProcessLease(pool, [DEVICE_PRESENCE_HOLDER], { logger: console }) : undefined;
   const notifications = new CloudNotifyUser(pool,localDevices);
   const apiConfiguration = async (workspaceId: string) => {
     const token = await apiTokens.token(workspaceId);
@@ -565,7 +567,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,
     localDevices: { devices: localDevices, signals: localCommandSignals, requests: localCommands, notifications,
-      ...(v2.deviceEventsPush ? { push: true } : {}), ...(v2.devicePresenceRenew ? { renewPresence: true } : {}) },
+      ...(v2.deviceEventsPush ? { push: true } : {}), ...(v2.devicePresenceRenew ? { renewPresence: true } : {}),
+      ...(presenceLease ? { presenceLease } : {}) },
     workspaceSync,
     workspaceGithubReadTokens,
   };

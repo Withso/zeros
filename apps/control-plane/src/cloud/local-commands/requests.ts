@@ -12,7 +12,7 @@ import { RUNTIME_HANDOFF_SESSION } from "../runtime-handoff-store.js";
 import { cloudChatSender } from "../prompt-sender.js";
 import { LocalCommandIdSchema, LocalCommandInputSchema, LocalCommandReasonSchema, StoredLocalCommandInputSchema, LocalMacResultSchema, type LocalCommandInput, type LocalCommandNotice,
   type LocalCommandOutcome, type LocalCommandReceipt, type LocalCommandResult, type LocalDeviceBinding } from "./contract.js";
-import { CloudLocalDevices, limited, localUserAuthority, notFound } from "./devices.js";
+import { CloudLocalDevices, DEVICE_REACHABLE, limited, localUserAuthority, notFound } from "./devices.js";
 import { openLocalInput, openLocalResult, sealLocalInput, sealLocalResult } from "./envelope.js";
 import { localCommandDiagnostic, type LocalCommandDiagnostic, type LocalTargetReason } from "./diagnostics.js";
 import type { CloudExecutionContexts } from "../execution/store.js";
@@ -55,7 +55,7 @@ export type LocalRequestRow = {
 // bound N-1 writers, but this current snapshot is the execution authority.
 const snapshot = `SELECT r.*,clock_timestamp() AS checked_at,o.local_commands_allowed AS enabled,
   w.name AS workspace_name,w.title AS workspace_title,coalesce(h.row->>'title','') AS chat_title,p.sender_device_id AS default_device_id,
-  coalesce(d.reachable_until>clock_timestamp(),false) AS reachable,
+  coalesce(${DEVICE_REACHABLE},false) AS reachable,
   d.instance_id IS DISTINCT FROM r.target_instance_id AS instance_changed,
   coalesce(d.reason_instance_id=d.instance_id,false) AS reason_supported,
   coalesce(w.state='running' AND w.archived_at IS NULL AND w.access_epoch=r.access_epoch AND w.stop_generation=r.stop_generation

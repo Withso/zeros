@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
 import { localCommandsFixture } from "./local-commands/test-fixture.js";
+import { DEVICE_PRESENCE_HOLDER, ProcessLease } from "./process-lease.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
@@ -155,6 +156,16 @@ suite("cloud database budget per call", () => {
       // One heartbeat minute of a stream whose presence is required: the full read before, the keyed renewal with it.
       await minute("device.presence-minute(snapshot)", () => f.devices.snapshot(f.owner, mac.device, streamId!));
       await minute("device.presence-minute(renew)", async () => expect(await f.devices.renewPresence(f.owner, mac.device, streamId!)).not.toBeNull());
+      // With a process lease, a held stream has no presence minute at all (events.test.ts): its ten-minute safety read
+      // writes nothing, and the process renews one row every 15 s however many streams it holds.
+      const lease = new ProcessLease(pool, [DEVICE_PRESENCE_HOLDER]);
+      try {
+        const id = await lease.acquire(), held = await f.devices.openStream(f.owner, mac.device, id);
+        expect(held.leased).toBe(true);
+        await minute("device.safety-read(lease)", () => f.devices.snapshot(f.owner, mac.device, held.streamId!));
+        await minute("process.lease-renewal", () => lease.tick());
+        expect(lease.current).toBe(id);
+      } finally { lease.close(); }
       const report = JSON.stringify(measured);
       expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.idle).sort());
       for (const [name, ceiling] of Object.entries(budget.idle)) {

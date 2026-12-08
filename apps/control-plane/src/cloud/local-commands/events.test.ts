@@ -3,6 +3,7 @@ import type pg from "pg";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
+import type { ProcessLease } from "../process-lease.js";
 import { CloudV2PromptSignals } from "../prompt-signals.js";
 import { CloudLocalDevices } from "./devices.js";
 import { createCloudLocalDeviceRoutes } from "./routes.js";
@@ -15,7 +16,7 @@ afterEach(async () => {
   vi.useRealTimers(); vi.restoreAllMocks();
 });
 
-async function open(options: { push?: boolean; renew?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean } = {}) {
+async function open(options: { push?: boolean; renew?: boolean; lease?: boolean; leased?: boolean; leaseDown?: boolean; presenceRequired?: boolean; tokenSeconds?: number; delivering?: () => boolean } = {}) {
   const identity = { deviceId: "11111111-1111-4111-8111-111111111111", registrationId: "22222222-2222-4222-8222-222222222222",
     instanceId: "33333333-3333-4333-8333-333333333333" };
   const user = { id: "44444444-4444-4444-8444-444444444444", authentication: { sessionId: "session", tokenExpiresAt: Date.now()/1000+(options.tokenSeconds ?? 3600) } } as AuthedUser;
@@ -23,8 +24,12 @@ async function open(options: { push?: boolean; renew?: boolean; presenceRequired
   const value = { device: { ...identity, name: "Fixture", capabilities: ["local-commands-v1" as const] },
     presence: options.presenceRequired === false ? { presenceRequired: false, reachableUntil: null }
       : { presenceRequired: true, reachableUntil: new Date(Date.now()+65_000).toISOString() }, hasRequests: false, checkedAt: new Date().toISOString() };
-  vi.spyOn(devices, "openStream").mockResolvedValue({ ...value, streamId: "stream" });
-  vi.spyOn(devices, "closeStream").mockResolvedValue();
+  const openStream = vi.spyOn(devices, "openStream").mockResolvedValue({ ...value, streamId: "stream", leased: options.lease === true && options.leased !== false });
+  const closeStream = vi.spyOn(devices, "closeStream").mockResolvedValue();
+  let lost: (() => void) | undefined;
+  const release = vi.fn();
+  const presenceLease = { acquire: vi.fn(async () => { if (options.leaseDown) throw new Error("down"); return "lease"; }), orphan: vi.fn(),
+    hold: vi.fn((_id: string, _key: string, onLost: () => void) => { lost = onLost; return release; }) };
   const snapshot = vi.spyOn(devices, "snapshot").mockResolvedValue(value);
   let lease = Date.now() + 65_000;
   const renewPresence = vi.spyOn(devices, "renewPresence").mockImplementation(async () => { lease = Date.now() + 65_000; return new Date(lease).toISOString(); });
@@ -32,7 +37,7 @@ async function open(options: { push?: boolean; renew?: boolean; presenceRequired
   const app = new Hono();
   app.use("*", async (c, next) => { c.set("user", user); await next(); });
   app.route("/", createCloudLocalDeviceRoutes({ devices, signals: signals as CloudLocalCommandSignals, ...(options.push ? { push: true } : {}),
-    ...(options.renew ? { renewPresence: true } : {}) }));
+    ...(options.renew ? { renewPresence: true } : {}), ...(options.lease ? { presenceLease: presenceLease as unknown as ProcessLease } : {}) }));
   const controller = new AbortController();
   const response = await app.request(`/v1/cloud-v2/devices/${identity.deviceId}/events`, { signal: controller.signal,
     headers: { "x-zeros-device-id": identity.deviceId, "x-zeros-device-registration": identity.registrationId, "x-zeros-device-instance": identity.instanceId } });
@@ -44,7 +49,7 @@ async function open(options: { push?: boolean; renew?: boolean; presenceRequired
   cleanups.push(async () => { controller.abort(); await reader.cancel(); await pump; });
   await vi.advanceTimersByTimeAsync(0);
   expect(output).toContain("event: ready");
-  return { snapshot, value, renewPresence, lease: () => lease, wake: () => waits.wakeAll(), output: () => output,
+  return { snapshot, value, renewPresence, openStream, closeStream, presenceLease, release, loseLease: () => lost?.(), lease: () => lease, wake: () => waits.wakeAll(), output: () => output,
     heartbeats: () => output.split("event: heartbeat").length - 1, closed: () => closed };
 }
 
@@ -171,5 +176,54 @@ describe("with keyed presence renewal (CLOUD_V2_DEVICE_PRESENCE_RENEW)", () => {
     await vi.advanceTimersByTimeAsync(3 * 60_000);
     expect(f.snapshot).toHaveBeenCalledTimes(3);
     expect(f.renewPresence).not.toHaveBeenCalled();
+  });
+});
+
+describe("with a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)", () => {
+  it("opens the stream under the lease and holds a required presence with no read or write per heartbeat", async () => {
+    const f = await open({ push: true, renew: true, lease: true, presenceRequired: true }); f.snapshot.mockClear();
+    expect(f.openStream).toHaveBeenCalledWith(expect.anything(), expect.anything(), "lease");
+    expect(f.presenceLease.hold).toHaveBeenCalledWith("lease", "stream", expect.any(Function));
+    await vi.advanceTimersByTimeAsync(9 * 60_000);
+    expect(f.snapshot).not.toHaveBeenCalled();
+    expect(f.renewPresence).not.toHaveBeenCalled();
+    expect(f.heartbeats()).toBe(9);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.snapshot).toHaveBeenCalledOnce();
+  });
+
+  it("still reads the full snapshot on a hint", async () => {
+    const f = await open({ push: true, lease: true, presenceRequired: true }); f.snapshot.mockClear();
+    f.wake(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.snapshot).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the per-heartbeat renewal for a stream the lease did not take", async () => {
+    const f = await open({ push: true, renew: true, lease: true, leased: false, presenceRequired: true }); f.snapshot.mockClear();
+    expect(f.presenceLease.hold).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(f.renewPresence).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens without the lease when it cannot be acquired", async () => {
+    const f = await open({ push: true, lease: true, leased: false, leaseDown: true, presenceRequired: true });
+    expect(f.openStream).toHaveBeenCalledWith(expect.anything(), expect.anything(), null);
+    expect(f.presenceLease.hold).not.toHaveBeenCalled();
+  });
+
+  it("ends the stream and closes it when the lease is lost, so the Mac reopens it under a live lease", async () => {
+    const f = await open({ push: true, lease: true, presenceRequired: true });
+    f.loseLease(); await vi.advanceTimersByTimeAsync(0);
+    expect(f.closed()).toBe(true);
+    expect(f.closeStream).toHaveBeenCalledOnce();
+    expect(f.release).toHaveBeenCalledOnce();
+  });
+
+  it("hands a held stream whose close failed to the lease", async () => {
+    const f = await open({ push: true, lease: true, presenceRequired: true, tokenSeconds: 300 });
+    f.closeStream.mockRejectedValueOnce(new Error("down"));
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(f.closed()).toBe(true);
+    expect(f.presenceLease.orphan).toHaveBeenCalledWith("stream");
   });
 });

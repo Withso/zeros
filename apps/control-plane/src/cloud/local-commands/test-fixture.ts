@@ -9,6 +9,7 @@ import { grantTestPro } from "../../test-pro.js";
 import { CloudV2Store } from "../store.js";
 import { CloudV2Computers } from "../computer.js";
 import { createCloudV2Routes } from "../routes.js";
+import type { ProcessLease } from "../process-lease.js";
 import { CloudLocalDevices } from "./devices.js";
 import { CloudLocalCommandSignals } from "./signals.js";
 import type { LocalDevice } from "./contract.js";
@@ -16,7 +17,7 @@ import { CloudLocalCommands } from "./requests.js";
 import { CloudNotifyUser } from "../notify-user/store.js";
 
 /** `proofMs`: with `push`, the deliveryProof beat's interval (default 10 s). `listenerPool`: LISTEN on a pool of its own. */
-export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool } = {}) {
+export async function localCommandsFixture(pool: pg.Pool, options: { push?: boolean; proofMs?: number; listenerPool?: pg.Pool; presenceLease?: ProcessLease } = {}) {
   await resetMigratedTestDatabase(pool);
   const store = new CloudV2Store(pool), devices = new CloudLocalDevices(pool), signals = new CloudLocalCommandSignals(options.listenerPool ?? pool, { signIn: options.push === true,
     ...(options.push ? { deliveryProof: { pool, ...(options.proofMs ? { intervalMs: options.proofMs } : {}) } } : {}) });
@@ -48,7 +49,8 @@ export async function localCommandsFixture(pool: pg.Pool, options: { push?: bool
     throw error;
   });
   app.route("/", createCloudV2Routes({ store, computers: new CloudV2Computers(pool), promptOutbox: true,
-    localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}) }, remoteHead: async () => null,
+    localDevices: { devices, signals, requests, notifications, ...(options.push ? { push: true } : {}),
+      ...(options.presenceLease ? { presenceLease: options.presenceLease } : {}) }, remoteHead: async () => null,
     bridgeBaseUrl: "wss://api.example.test", installedRepositories: async () => [] }));
   const call = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) => app.request(path, {
     method, headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
