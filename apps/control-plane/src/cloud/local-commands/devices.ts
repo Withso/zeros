@@ -143,8 +143,10 @@ export class CloudLocalDevices {
 
   /** `processId`: this process's lease (CLOUD_V2_DEVICE_PRESENCE_LEASE). The new stream is held by it only while the
    * database still has it live; `leased` reports whether it was. `candidate`: the stream id, so the caller can register
-   * its hold before this commits. */
-  openStream(user: AuthedUser, binding: LocalDeviceBinding, processId: string | null = null, candidate: string = randomUUID()) {
+   * its hold before this commits. `abandoned`: asked after the write, with the row locked; true rolls it back, as the
+   * caller's stream ended meanwhile and a newer stream may already hold the row. */
+  openStream(user: AuthedUser, binding: LocalDeviceBinding, processId: string | null = null, candidate: string = randomUUID(),
+    abandoned?: () => boolean) {
     return withSystemTx(this.pool, async tx => {
       const row = await this.verify(tx, user, binding, true);
       const streamId = streamLiveness(row) ? candidate : null;
@@ -157,6 +159,7 @@ export class CloudLocalDevices {
         presence_stream_id=CASE WHEN $3::uuid IS NOT NULL AND ${processLeaseLive("$5::uuid")} THEN $3::uuid END` : ""}
         WHERE user_id=$1 AND device_id=$2 RETURNING presence_process_id IS NOT NULL AND presence_stream_id=$3::uuid AS leased`,
       [user.id, binding.deviceId, streamId, user.authentication.tokenExpiresAt, ...(processId ? [processId] : [])]);
+      if (abandoned?.()) throw new HttpError(503, "device_stream_abandoned", "The stream ended while it opened");
       return { streamId, checkedAt: row.checked_at.toISOString(), leased: updated.rows[0]?.leased === true };
     });
   }
@@ -267,7 +270,7 @@ export class CloudLocalDevices {
 
   async macs(tx: Tx, userId: string, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false): Promise<ConnectedMac[]> {
     const { rows } = await tx.query<{ device_id: string; name: string; connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null; syncing: boolean | null; sync_wanted: boolean | null;
-      machine_id: string | null; online_lease: boolean }>(
+      machine_id: string | null; online_lease: boolean; device_reachable: boolean }>(
       `WITH devices AS (SELECT d.device_id,d.name,d.machine_id,coalesce(d.online_until>clock_timestamp(),false) AS online_lease,coalesce(${connectionLive},false) AS connected,
         coalesce(${connectionLive} AND c.is_latest_sender,false) AS active,coalesce(${DEVICE_REACHABLE},false) AS device_reachable,c.syncing,
         (c.registration_id=d.registration_id AND c.disconnected_at IS NULL AND c.sync_wanted) AS sync_wanted,
@@ -281,7 +284,9 @@ export class CloudLocalDevices {
       reachable: row.reachable, expiresAt: row.expires_at?.toISOString() ?? null,
       ...(includeSync ? { syncing: row.connected && row.syncing === true } : {}),
       ...(includeWanted ? { syncWanted: row.sync_wanted === true } : {}),
-      ...(includeMachines ? { machineId: row.machine_id, online: row.online_lease || row.reachable } : {}) }));
+      // A lease-held stream (the device topic's, which no token end reopens) is online without online_until; a route
+      // stream rewrites online_until at each open, so this adds nothing for it.
+      ...(includeMachines ? { machineId: row.machine_id, online: row.online_lease || row.device_reachable } : {}) }));
   }
 
   list(user: AuthedUser, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false) {

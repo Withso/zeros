@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cloudV2AgentConfig } from "./composition.js";
+import { cloudV2AgentConfig, deviceTopicRoutes } from "./composition.js";
 
 const secret = (value: string) => value.padEnd(24, "x");
 const proxy = async () => ({ token: "zw2p_token", expiresAt: 1 });
@@ -18,5 +18,15 @@ describe("cloud v2 agent configuration", () => {
     expect(await cloudV2AgentConfig({ claude: { kind: "claude-api-key", apiKey: secret("sk-ant-api") } }, "https://x.test", proxy))
       .toEqual({ claude: { apiKey: secret("sk-ant-api") } });
     expect(await cloudV2AgentConfig({}, "https://x.test", proxy)).toEqual({});
+  });
+});
+
+describe("the account stream's device topic (CLOUD_V2_DEVICE_TOPIC)", () => {
+  it("is offered only with topics-v1, its own flag and the device presence lease", () => {
+    const routes = { devices: "the route's" }, lease = {};
+    expect(deviceTopicRoutes({ accountStreamTopics: true, deviceTopic: true }, lease, routes)).toBe(routes);
+    expect(deviceTopicRoutes({ accountStreamTopics: true, deviceTopic: false }, lease, routes)).toBeUndefined();
+    expect(deviceTopicRoutes({ accountStreamTopics: false, deviceTopic: true }, lease, routes)).toBeUndefined();
+    expect(deviceTopicRoutes({ accountStreamTopics: true, deviceTopic: true }, null, routes)).toBeUndefined();
   });
 });

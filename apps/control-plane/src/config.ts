@@ -349,6 +349,10 @@ export type CloudV2Config = {
    * CONTROL_PLANE_DRAIN_SECONDS (cloud/deploy-drain.ts), keeping the process lease until they have ended.
    * CLOUD_V2_DEPLOY_DRAIN_ENABLED=true; default off. */
   deployDrain?: boolean;
+  /** The device topic on topics-v1 (cloud/local-commands/device-topic.ts): a Mac's device events on its account-stream
+   * socket, with no reopen at each token renewal. Needs CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED.
+   * CLOUD_V2_DEVICE_TOPIC_ENABLED=true; default off. */
+  deviceTopic?: boolean;
   /** Wake coverage on the account stream. CLOUD_V2_ACCOUNT_STREAM_WAKES=off|shadow|on; default off. shadow listens on
    * the sign-in and stream-scope channels and logs what a 60 s proof would have released, still releasing on 5 s; on
    * releases under that proof, so a notice no wake has named needs no recheck transaction. */
@@ -518,6 +522,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (accountStreamTopics && !["true", "false"].includes(accountStreamTopics)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_TOPICS_ENABLED must be true or false");
   const deployDrain = env.CLOUD_V2_DEPLOY_DRAIN_ENABLED?.trim().toLowerCase();
   if (deployDrain && !["true", "false"].includes(deployDrain)) throw new Error("Invalid environment: CLOUD_V2_DEPLOY_DRAIN_ENABLED must be true or false");
+  const deviceTopic = env.CLOUD_V2_DEVICE_TOPIC_ENABLED?.trim().toLowerCase();
+  if (deviceTopic && !["true", "false"].includes(deviceTopic)) throw new Error("Invalid environment: CLOUD_V2_DEVICE_TOPIC_ENABLED must be true or false");
   if (accountStreamRenew && !["true", "false"].includes(accountStreamRenew)) throw new Error("Invalid environment: CLOUD_V2_ACCOUNT_STREAM_RENEW_ENABLED must be true or false");
   const directTerminals = env.CLOUD_V2_DIRECT_TERMINALS_ENABLED?.trim().toLowerCase();
   if (directTerminals && !["true", "false"].includes(directTerminals)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_TERMINALS_ENABLED must be true or false");
@@ -647,6 +653,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     accountStreamReauth: accountStreamReauth === "true",
     accountStreamTopics: accountStreamTopics === "true",
     deployDrain: deployDrain === "true",
+    deviceTopic: deviceTopic === "true",
     accountStreamWakes: accountStreamWakes === "shadow" || accountStreamWakes === "on" ? accountStreamWakes : "off",
     directTerminals: directTerminals === "true",
     directReads: directReads === "true",

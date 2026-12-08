@@ -44,8 +44,9 @@ export function accountStreamOffer(url: string | null): void {
   if (url) client.start(url); else client.stop();
 }
 /** topics-v1: carries an event stream on the socket while the server offers it; without a client, its own route. */
-export function accountStreamTopic(name: Parameters<AccountStreamClient["topic"]>[0], handler: AccountStreamTopicHandler): { close(): void } {
-  if (client) return client.topic(name, handler);
+export function accountStreamTopic(name: Parameters<AccountStreamClient["topic"]>[0], handler: AccountStreamTopicHandler,
+  options?: Parameters<AccountStreamClient["topic"]>[2]): { close(): void } {
+  if (client) return client.topic(name, handler, options);
   handler.fallback("stopped");
   return { close: () => {} };
 }

@@ -66,6 +66,10 @@
     "device.token-rollover(handoff)": {
       "transactions": 1,
       "statements": 3
+    },
+    "device.token-rollover(topic)": {
+      "transactions": 0,
+      "statements": 0
     }
   },
   "authEvents": {

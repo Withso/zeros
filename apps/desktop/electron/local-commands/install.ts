@@ -9,6 +9,8 @@ import { agentNotificationsEnabled, onAgentNotificationsDisabled } from "../noti
 import { IS_LOCAL_DEVELOPMENT } from "../runtime-mode";
 import { controlPlaneBaseUrl } from "../workos-desktop-account";
 import { DeviceControl, parseEventStream } from "./control";
+import { deviceTopicEvents } from "./device-topic";
+import { accountStreamTopic } from "../cloud-account-stream/install";
 import { alwaysAllowFor, computerName, deviceIdFor, machineIdFor, setAlwaysAllowFor } from "./device-identity";
 import { LocalCommandJournal } from "./journal";
 import { runLocalCommand } from "./runner";
@@ -54,7 +56,11 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   };
   const service = new LocalCommandService({
     control,
-    events: async function* (device, signal) { yield* parseEventStream(await control.events(device, signal)); },
+    // topics-v1: the device topic on the account-stream socket where the server carries it, else the route.
+    events: deviceTopicEvents({ topic: accountStreamTopic,
+      route: async function* (device, signal) { yield* parseEventStream(await control.events(device, signal)); },
+      session: () => { const user = getSessionUserForMain(); return user ? `${user.accountId}:${user.sessionId}` : null; },
+      log: line => console.info(`[local-commands] ${line}`) }),
     journal: accountId => LocalCommandJournal.open(app.getPath("userData"), accountId),
     run: (input, signal) => runLocalCommand(input, { signal }),
     identity: { deviceId: accountId => deviceIdFor(appSettings, accountId), name: () => computerName(), machineId: accountId => machineIdFor(accountId) },

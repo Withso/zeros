@@ -86,14 +86,23 @@ export type AccountStreamTopicSink = {
   message(event: string, data: unknown, offset?: number): void;
   /** Ends the topic on this socket, which stays open. */
   end(code: AccountStreamTopicEnd): void;
+  /** Aborted if the topic ends before `open` answers (the socket closed, or the client unsubscribed), with the socket's
+   * stop as its reason where it has one. An open writes nothing after it. */
+  signal?: AbortSignal;
 };
 /** topics-v1: one topic's server side. `open` answers a subscribe with the route's `ready` data and how to stop, or why
  * it cannot be served now. Messages sent before it answers are delivered after `topic.subscribed`, in order. */
 export interface AccountStreamTopic<Request extends AccountStreamTopicRequest = AccountStreamTopicRequest> {
-  open(request: Request, sink: AccountStreamTopicSink): Promise<{ ready: Record<string, unknown>; stop(): void } | { ended: AccountStreamTopicEnd }>;
+  /** `stop("token_end")`: the socket ended for its token (4002, or a refused reauthentication), and its client reopens.
+   * `stop("revoked")`: the socket was refused its session (4001). `stop("deploy_drain")`: a deploy's drain closed the
+   * socket (1012), and its client reopens on another replica. */
+  open(request: Request, sink: AccountStreamTopicSink): Promise<{ ready: Record<string, unknown>; stop(reason?: AccountStreamTopicStop): void } | { ended: AccountStreamTopicEnd }>;
 }
 /** topics-v1: one topic on one socket, from its subscribe until it ends. */
-type OpenTopic = { stop: () => void; opened: boolean; early: Array<{ event: string; data: unknown; offset?: number }> };
+export type AccountStreamTopicStop = "token_end" | "revoked" | "deploy_drain";
+type OpenTopic = { stop: (reason?: AccountStreamTopicStop) => void; opened: boolean; early: Array<{ event: string; data: unknown; offset?: number }>;
+  /** Until `open` answers: aborted by the topic's end. */
+  pending?: AbortController | undefined };
 
 /** The relay's legacy authority window (relay.ts LEGACY_AUTHORITY_WINDOW_MS). */
 export const ACCOUNT_STREAM_AUTHORITY_WINDOW_MS = 5_000;
@@ -175,6 +184,13 @@ type Stream = {
   owedEnds?: Map<AccountStreamTopicName, AccountStreamTopicEnd>;
   /** CLOUD_V2_DEPLOY_DRAIN: leaves the deploy drain once the socket has closed. */
   drained?: (() => void) | undefined;
+  /** topics-v1: frames received so far, and the receipt number of each topic's latest unsubscribe: a subscribe received
+   * before it is skipped, as its client has left the topic. */
+  received?: number;
+  unsubscribed?: Map<AccountStreamTopicName, number>;
+  /** Why the socket was closed, for its topics: its token's end (4002, 4004) or a deploy's drain, whose client reopens,
+   * or its session (4001). */
+  closedFor?: AccountStreamTopicStop;
   /** Watched changes back in the queue with their read's answer; null sends the plain notice. */
   resolved: WeakMap<Notice, DeltaRead | null>;
   deltaSent: Array<{ at: number; bytes: number }>;
@@ -314,7 +330,8 @@ export class AccountStream {
     for (const reader of this.readers.values()) clearTimeout(reader.timer);
     clearTimeout(this.sessionRetry);
     this.report();
-    for (const stream of this.streams()) stream.ws.close(1012, "restarting");
+    // A replica that stops is a deploy's drain to its topics: each client reopens on another replica.
+    for (const stream of this.streams()) { stream.closedFor = "deploy_drain"; stream.ws.close(1012, "restarting"); }
     this.server.close();
   }
 
@@ -432,7 +449,7 @@ export class AccountStream {
       reading: false, scheduled: false, behind: false, alive: true, live: false, active: new Map(), requests: Promise.resolve(), requestTimes: [],
       watches: new Map(), awaiting: new Map(), resolved: new WeakMap(), deltaSent: [], topics: new Map() };
     person.streams.add(stream);
-    stream.drained = this.deps.drain?.enroll(() => ws.close(1012, "restarting"));
+    stream.drained = this.deps.drain?.enroll(() => { stream.closedFor = "deploy_drain"; ws.close(1012, "restarting"); });
     this.census.connections = Math.max(this.census.connections, this.connections());
     this.census.people = Math.max(this.census.people, this.streamingPeople());
     this.expiry(stream);
@@ -449,8 +466,15 @@ export class AccountStream {
       stream.requestTimes = stream.requestTimes.filter(at => now - at < RATE_WINDOW_MS);
       if (stream.requestTimes.length >= this.limits.requestsPerMinute) { ws.close(4029, "rate_limited"); return; }
       stream.requestTimes.push(now);
+      // An unsubscribe also stops its topic's open at once, and any subscribe still queued before it, not after them:
+      // either would write for a client that left.
+      const received = stream.received = (stream.received ?? 0) + 1;
+      if (frame.type === "topic.unsubscribe") {
+        (stream.unsubscribed ??= new Map()).set(frame.topic, received);
+        stream.topics.get(frame.topic)?.pending?.abort();
+      }
       // One request at a time per stream, in order.
-      stream.requests = stream.requests.then(() => this.request(stream, frame)).catch(() => ws.close(1011, "stream_unavailable"));
+      stream.requests = stream.requests.then(() => this.request(stream, frame, received)).catch(() => ws.close(1011, "stream_unavailable"));
     });
     this.send(stream, { type: "ready", state: this.healthy ? "live" : "paused", limits: this.limits,
       ...(this.deps.delta || this.deps.live || this.deps.renew || this.deps.reauth || this.deps.topics ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
@@ -465,7 +489,7 @@ export class AccountStream {
     const end = stream.user.authentication.tokenExpiresAt;
     if (!end) return;
     const closesAt = end * 1000 - TOKEN_END_MARGIN_MS, left = closesAt - this.wall();
-    stream.tokenTimer = setTimeout(() => stream.ws.close(4002, "token_expired"), Math.max(0, left));
+    stream.tokenTimer = setTimeout(() => { stream.closedFor = "token_end"; stream.ws.close(4002, "token_expired"); }, Math.max(0, left));
     stream.tokenTimer.unref?.();
     if (!this.deps.renew && !this.deps.reauth) return;
     // Deferred even when already due, so `ready` always goes first.
@@ -479,7 +503,7 @@ export class AccountStream {
    * a later end; anything else, including a failed read, closes as the expiry would.
    */
   private async renew(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "renew" }>): Promise<void> {
-    const refuse = () => { this.census.renewRefusals++; stream.ws.close(4002, "token_expired"); };
+    const refuse = () => { this.census.renewRefusals++; stream.closedFor = "token_end"; stream.ws.close(4002, "token_expired"); };
     if (!this.deps.renew) { refuse(); return; }
     const authenticate = this.deps.renew;
     let read: Awaited<ReturnType<typeof this.read<{ user: AuthedUser } | { status: number }>>>;
@@ -510,6 +534,7 @@ export class AccountStream {
   private async reauthenticate(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "reauthenticate" }>): Promise<void> {
     const refuse = (reason: string) => {
       this.reauthRefusals.set(reason, (this.reauthRefusals.get(reason) ?? 0) + 1);
+      stream.closedFor = "token_end";
       stream.ws.close(ACCOUNT_STREAM_REAUTH_REFUSED.code, ACCOUNT_STREAM_REAUTH_REFUSED.reason);
     };
     const verify = this.deps.reauth;
@@ -595,15 +620,15 @@ export class AccountStream {
    * `topic.ended` (`unavailable` for one it does not serve now). A topic already open on this socket is left as it is:
    * its earlier subscribe answered it. A topic's messages reach the socket only after its `topic.subscribed`.
    */
-  private async subscribeTopics(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "topic.subscribe" }>): Promise<void> {
+  private async subscribeTopics(stream: Stream, frame: Extract<AccountStreamClientFrame, { type: "topic.subscribe" }>, received = 0): Promise<void> {
     for (const request of frame.topics) {
       const name = request.topic;
-      if (stream.topics.has(name)) continue;
+      if (stream.topics.has(name) || (stream.unsubscribed?.get(name) ?? 0) > received) continue;
       stream.owedEnds?.delete(name);
       this.census.topicSubscribes++;
       const topic = this.deps.topics?.[name] as AccountStreamTopic | undefined;
       if (!topic) { this.census.topicUnavailable++; this.send(stream, { type: "topic.ended", id: frame.id, topic: name, code: "unavailable" }); continue; }
-      const open: OpenTopic = { stop: () => {}, opened: false, early: [] };
+      const open: OpenTopic = { stop: () => {}, opened: false, early: [], pending: new AbortController() };
       stream.topics.set(name, open);
       const current = () => stream.topics.get(name) === open;
       const sink: AccountStreamTopicSink = {
@@ -614,10 +639,12 @@ export class AccountStream {
           this.topicMessage(stream, name, open, { event, data, ...(offset === undefined ? {} : { offset }) });
         },
         end: code => { if (current()) this.endTopic(stream, name, open, code); },
+        signal: open.pending!.signal,
       };
       let answer: Awaited<ReturnType<AccountStreamTopic["open"]>>;
       try { answer = await topic.open(request, sink); } catch { answer = { ended: "unavailable" }; }
-      if (!current() || stream.ws.readyState !== WebSocket.OPEN) { if ("stop" in answer) answer.stop(); continue; }
+      open.pending = undefined;
+      if (!current() || stream.ws.readyState !== WebSocket.OPEN) { if ("stop" in answer) answer.stop(stream.closedFor); continue; }
       if ("ended" in answer) { this.endTopic(stream, name, open, answer.ended, frame.id); continue; }
       open.stop = answer.stop;
       open.opened = true;
@@ -649,6 +676,8 @@ export class AccountStream {
   /** The session is refused: each open topic ends `revoked` first, so its client acts on the revocation itself rather
    * than on a lost socket, then the socket closes 4001. */
   private closeRevoked(stream: Stream): void {
+    // Each topic stops as revoked: a device stream skips the close write its refused session could not make.
+    stream.closedFor = "revoked";
     for (const [name, open] of [...stream.topics]) this.endTopic(stream, name, open, "revoked");
     stream.ws.close(4001, "access_revoked");
   }
@@ -656,12 +685,13 @@ export class AccountStream {
   private endTopic(stream: Stream, name: AccountStreamTopicName, open: OpenTopic, code: AccountStreamTopicEnd, id?: string): void {
     stream.topics.delete(name);
     open.early = [];
-    try { open.stop(); } catch { /* the topic is ended either way */ }
+    open.pending?.abort(stream.closedFor);
+    try { open.stop(stream.closedFor); } catch { /* the topic is ended either way */ }
     if (code === "unavailable") this.census.topicUnavailable++;
     this.sendTopicEnd(stream, name, code, id);
   }
 
-  private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
+  private async request(stream: Stream, frame: AccountStreamClientFrame, received?: number): Promise<void> {
     switch (frame.type) {
       case "subscribe":
         if (frame.live && this.deps.live) stream.live = true;
@@ -670,7 +700,7 @@ export class AccountStream {
       case "watch": this.watch(stream, frame); return;
       case "renew": return this.renew(stream, frame);
       case "reauthenticate": return this.reauthenticate(stream, frame);
-      case "topic.subscribe": return this.subscribeTopics(stream, frame);
+      case "topic.subscribe": return this.subscribeTopics(stream, frame, received);
       case "topic.unsubscribe": {
         const open = stream.topics.get(frame.topic);
         if (open) this.endTopic(stream, frame.topic, open, "unsubscribed", frame.id);
@@ -745,7 +775,7 @@ export class AccountStream {
     clearTimeout(stream.tokenTimer); clearTimeout(stream.renewTimer);
     stream.drained?.();
     this.sessionQueue.delete(stream);
-    for (const open of stream.topics.values()) { try { open.stop(); } catch { /* closing either way */ } }
+    for (const open of stream.topics.values()) { open.pending?.abort(stream.closedFor); try { open.stop(stream.closedFor); } catch { /* closing either way */ } }
     stream.topics.clear();
     const person = stream.person;
     person.streams.delete(stream);

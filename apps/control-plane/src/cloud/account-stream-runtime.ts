@@ -9,6 +9,8 @@ import { AccountStreamStore } from "./account-stream-authority.js";
 import { readAccountStreamDelta } from "./account-stream-delta.js";
 import { AccountStream, type AccountStreamTopic } from "./account-stream.js";
 import type { DeployDrain } from "./deploy-drain.js";
+import { createDeviceTopic } from "./local-commands/device-topic.js";
+import type { CloudLocalDeviceRoutes } from "./local-commands/routes.js";
 import type { CloudTeamAuthority } from "./team-sharing/authority.js";
 import { createSecurityEventTopic, type PostgresSecurityEventBroker } from "../security-events.js";
 
@@ -27,7 +29,9 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
   options: { receipts: boolean; delta?: boolean; live?: boolean; renew?: boolean; reauth?: boolean; topics?: boolean; wakes?: "off" | "shadow" | "on"; drain?: DeployDrain;
     /** AUTH_EVENTS_TOPIC (accountStreamSecurityTopic): the `security` topic, served only while topics-v1 is offered. */
     security?: AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> | undefined },
-  verdicts?: SignInVerdicts, sessions?: SessionVerdicts): AccountStream {
+  verdicts?: SignInVerdicts, sessions?: SessionVerdicts,
+  /** CLOUD_V2_DEVICE_TOPIC, with topics-v1: the device events route's dependencies, served as the device topic. */
+  device?: CloudLocalDeviceRoutes): AccountStream {
   // The upgrade and an in-band renewal share one verification: the same authenticator, method and path. reauth-v1's
   // also serves this process's kept session verdicts (AUTH_SESSION_VERDICTS), which the upgrade never does.
   const verify = (authenticate: ReturnType<typeof createRequestAuthenticator>) => async (authorization: string | undefined) => {
@@ -52,7 +56,8 @@ export function createAccountStream(config: Config, pool: pg.Pool, team: Pick<Cl
     ...(options.delta ? { delta: { read: (workspaceId, chatId, from, senders) => readAccountStreamDelta(pool, workspaceId, chatId, from, senders) } } : {}),
     ...(options.wakes === "shadow" || options.wakes === "on" ? { wakes: options.wakes } : {}),
     // topics-v1: a topic not served here ends `unavailable` and the desktop reads its own route.
-    ...(options.topics ? { topics: { ...(options.security ? { security: options.security } : {}) } } : {}),
+    ...(options.topics ? { topics: { ...(options.security ? { security: options.security } : {}),
+      ...(device ? { device: createDeviceTopic(device) } : {}) } } : {}),
     ...(options.drain ? { drain: options.drain } : {}),
     log: line => console.log(line),
   });

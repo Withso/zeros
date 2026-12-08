@@ -91,7 +91,7 @@ export class CloudLocalCommandSignals {
   }
   private wakeStreams() {
     if (!this.spreadMs) return this.signals.wakeAll();
-    for (const key of this.signals.keys()) this.spread(() => this.signals.wake(key));
+    for (const key of this.signals.keys()) this.spread(() => this.signals.wake(key, false));
   }
   subscribe(notify: () => void) { this.changes.add(notify); return () => { this.changes.delete(notify); }; }
   /** The LISTEN session was proven or lost (event scheduling: see delivering()). */

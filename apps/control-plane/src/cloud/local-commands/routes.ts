@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -6,14 +5,14 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_LIVENESS_FEATURE, DEVICE_SYNC_HINTS_FEATURE, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
+import { DEVICE_HELD_HEARTBEAT_HEADER, DEVICE_SYNC_HINTS_HEADER, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
-import { CloudLocalDevices, DEVICE_HEARTBEAT_MS, DEVICE_HELD_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS } from "./devices.js";
-import { CloudLocalCommandSignals, deviceSignal } from "./signals.js";
-import type { CloudNotifyUser, NotificationHint } from "../notify-user/store.js";
+import type { CloudLocalDevices } from "./devices.js";
+import type { CloudLocalCommandSignals } from "./signals.js";
+import type { CloudNotifyUser } from "../notify-user/store.js";
 import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
-import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
+import { openDeviceStream, runDeviceStream } from "./device-stream.js";
 import type { ProcessLease } from "../process-lease.js";
 import type { DeployDrain } from "../deploy-drain.js";
 import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema } from "../workspace-sync/contract.js";
@@ -44,11 +43,6 @@ export function localRouteError(error: Error, c: Context): Response {
   if (failure.status === 429) c.header("Retry-After","60");
   return c.json({ error: { code: failure.code, message: failure.message } },failure.status);
 }
-const TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKEW_MS = 10_000;
-const STREAM_FALLBACK_MS = 60_000;
-/** With pushes, a stream without required presence rereads at least this often, for inputs no hint covers (a
- * connection's 12-hour window, Hold and entitlement clocks). A stream usually ends at its token's end sooner. */
-const STREAM_SAFETY_MS = 10 * 60_000;
 const empty = z.object({}).strict();
 export const localUuid = (value: string) => {
   if (!z.string().uuid().safeParse(value).success) throw new HttpError(404, "not_found", "Local command resource not found");
@@ -159,149 +153,22 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   }
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
-    const includeNotificationTurnKey = c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1";
-    // The hold is registered before the stream's row is written, so this process's reconciliation never clears it.
-    // Without a lease (none configured, or none can be written) the stream renews its presence as before.
-    const lease = deps.presenceLease, candidate = randomUUID(), hold = lease?.hold(candidate);
-    const processId = lease ? await lease.acquire().catch(() => null) : null;
-    let initial: Awaited<ReturnType<CloudLocalDevices["openStream"]>>;
-    try { initial = await deps.devices.openStream(user, identity, processId, candidate); }
-    catch (error) { hold?.release(); throw error; }
-    const held = Boolean(initial.leased && initial.streamId);
-    // Only a confirmed hold is moved to a new lease or repaired by reconciliation; an unleased open is never adopted.
-    if (held) hold!.confirm(); else hold?.release();
-    // A held row whose close fails is cleared by the lease's next reconciliation.
-    const close = async (streamId: string) => {
-      if (held) hold!.release();
-      try { await deps.devices.closeStream(user, identity, streamId); }
-      catch (error) { if (held) lease!.orphan(); throw error; }
-    };
-    try { await deps.signals.start(); }
-    catch (error) {
-      if (initial.streamId) await close(initial.streamId);
-      throw error;
-    }
+    const opened = await openDeviceStream(deps, user, identity);
     return streamSSE(c, async stream => {
-      const openedAt = performance.now();
-      let closeReason: LocalChannelCloseReason = "client_closed";
-      localCommandDiagnostic({ event: "channel_opened", userId: user.id, ...identity });
       const controller = new AbortController(); stream.onAbort(() => controller.abort());
       let drained = false;
       const leaveDrain = deps.drain?.enroll(() => { drained = true; controller.abort(); });
       const signal = AbortSignal.any([controller.signal, c.req.raw.signal]);
-      let first = true, previousPresence = "", lastHeartbeat = Date.now(), deviceChanged = false, woken = false, beatsSinceRead = 0;
-      let snapshot: Awaited<ReturnType<CloudLocalDevices["snapshot"]>> | undefined;
-      const unsubscribeDevice = c.req.header(SYNC_WANTED_HEADER) === "1"
-        ? deps.signals.deviceChanges(user.id, identity.deviceId, () => { deviceChanged = true; }) : undefined;
-      // device-sync-hints-v1: each forwarded change is also a `sync` event, so the Mac reads its connections only then.
-      // A NOTIFY can be lost while LISTEN reconnects, so a LISTEN session change counts as one.
-      const syncHints = !!unsubscribeDevice && deps.syncHints === true && c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1";
-      const unsubscribeSession = syncHints ? deps.signals.sessionChanged(() => { deviceChanged = true; }) : undefined;
       // An access token lives minutes and the session outlives it. The channel
       // ends cleanly just before its token does, so the Mac reconnects with a
       // fresh one; "revoked" is kept for a session that is really gone.
       const expiresAt = user.authentication.tokenExpiresAt, tokenEnd = expiresAt ? expiresAt*1000 : Number.POSITIVE_INFINITY;
-      const sent = new Map<string,string>();
-      // Only hints observed by this open stream are queued. The database clock
-      // also excludes an older hint delayed across a listener/channel reconnect.
-      const pendingNotifications = new Map<string,NotificationHint>();
-      const unsubscribe = deps.notifications ? deps.signals.notifications(user.id,identity,hint => {
-        if (pendingNotifications.size >= 128) pendingNotifications.delete(pendingNotifications.keys().next().value!);
-        pendingNotifications.set(`${hint.workspaceId}:${hint.notificationId}`,hint);
-      }) : undefined;
       try {
-        while (!stream.aborted && !signal.aborted && Date.now() < tokenEnd-TOKEN_END_MARGIN_MS) {
-          const heartbeat = Date.now()-lastHeartbeat >= STREAM_FALLBACK_MS;
-          if (heartbeat) lastHeartbeat = Date.now();
-          const waiter = deps.signals.wait(deviceSignal(user.id, identity.deviceId),
-            Math.max(0, Math.min(STREAM_FALLBACK_MS-(Date.now()-lastHeartbeat), tokenEnd-TOKEN_END_MARGIN_MS-Date.now())), signal);
-          try {
-            const observedChange = deviceChanged; deviceChanged = false;
-            // With pushes, every input of the snapshot that a hint covers (device and session fences, connected Macs,
-            // requests, notifications, security events, a LISTEN reconnect) wakes this stream, so it reads only then.
-            // Required presence is renewed by this read, or by the keyed renewal, so it keeps the heartbeat cadence; a
-            // stream held by the process lease needs neither. A LISTEN session that is up but not proven to deliver
-            // (deliveryProof) reads at every heartbeat, as without pushes.
-            const due = heartbeat && ++beatsSinceRead >= STREAM_SAFETY_MS/STREAM_FALLBACK_MS;
-            const renew = !held && deps.push && deps.renewPresence && initial.streamId && heartbeat && snapshot?.presence.presenceRequired;
-            let read = !deps.push || !deps.signals.delivering() || !snapshot || woken || observedChange || pendingNotifications.size > 0 || due
-              || heartbeat && snapshot.presence.presenceRequired && !renew && !held;
-            woken = false;
-            if (!read && renew) {
-              const reachableUntil = await deps.devices.renewPresence(user, identity, initial.streamId!);
-              if (reachableUntil) snapshot = { ...snapshot!, presence: { ...snapshot!.presence, reachableUntil } };
-              else read = true;
-            }
-            if (read) { snapshot = await deps.devices.snapshot(user, identity, initial.streamId ?? undefined); beatsSinceRead = 0; }
-            if (!snapshot) throw new Error("device_snapshot_missing");
-            const encodedPresence = JSON.stringify(snapshot.presence);
-            if (first) {
-              await stream.writeSSE({ event: "ready", data: JSON.stringify({ ...identity, presence: snapshot.presence,
-                heartbeatIntervalMs: !initial.streamId ? DEVICE_HEARTBEAT_MS
-                  : held && deps.heldHeartbeat && c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" ? DEVICE_HELD_HEARTBEAT_MS : DEVICE_LIVENESS_HEARTBEAT_MS,
-                ...(initial.streamId || syncHints ? { features: [...(initial.streamId ? [DEVICE_LIVENESS_FEATURE] : []),
-                  ...(syncHints ? [DEVICE_SYNC_HINTS_FEATURE] : [])] } : {}) }) });
-              first = false;
-            } else if (observedChange || encodedPresence !== previousPresence) await stream.writeSSE({ event: "presence", data: encodedPresence });
-            if (syncHints && observedChange) await stream.writeSSE({ event: "sync", data: "{}" });
-            previousPresence = encodedPresence;
-            if (deps.requests && read) {
-              const notices = snapshot.hasRequests ? await deps.requests.notices(user,identity) : [], retained = new Set(notices.map(value => value.requestId));
-              for (const [key,prior] of sent) if (!retained.has(key)) {
-                if (JSON.parse(prior).state !== "terminal") {
-                  let terminal;
-                  try { terminal = await deps.requests.deviceRead(user,identity,key); }
-                  catch (error) {
-                    if (!(error instanceof HttpError) || error.status !== 404) throw error;
-                    terminal = { requestId: key, state: "terminal", outcome: "cancelled" };
-                  }
-                  await stream.writeSSE({ event: "request", data: JSON.stringify(terminal) });
-                }
-                sent.delete(key);
-              }
-              for (const notice of notices) {
-                const data = JSON.stringify(notice);
-                if (sent.get(notice.requestId) === data) continue;
-                await stream.writeSSE({ event: "request", data }); sent.set(notice.requestId,data);
-              }
-            } else if (!deps.requests) sent.clear();
-            if (deps.notifications && pendingNotifications.size) {
-              const hints = [...pendingNotifications.values()]; pendingNotifications.clear();
-              const notifications = await deps.notifications.read(user,identity,hints,initial.checkedAt,includeNotificationTurnKey);
-              for (const notification of notifications) await stream.writeSSE({ event: "notify",data: JSON.stringify(notification) });
-            }
-            if (heartbeat) {
-              await stream.writeSSE({ event: "heartbeat", data: JSON.stringify({ at: new Date().toISOString(), presence: snapshot.presence }) });
-            }
-            if (!deps.signals.healthy()) { closeReason = "signals_unhealthy"; break; }
-            await waiter.wait;
-            woken = waiter.woken();
-          } finally { waiter.dispose(); }
-        }
-        if (stream.aborted || signal.aborted) closeReason = drained ? "deploy_drain" : "client_closed";
-        else if (Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS) closeReason = "token_end";
-      } catch (error) {
-        // The database clock may pass the token's end before this one does.
-        const tokenEnded = error instanceof HttpError && error.status === 401 && Date.now() >= tokenEnd-TOKEN_END_SKEW_MS;
-        closeReason = stream.aborted || signal.aborted ? drained ? "deploy_drain" : "client_closed" : tokenEnded ? "token_end" : "error";
-        if (!tokenEnded && !stream.aborted && !signal.aborted && error instanceof HttpError && [401,404,409].includes(error.status)) {
-          const code = error.status === 401 ? "session_revoked" : "device_registration_changed";
-          closeReason = `revoked:${code}`;
-          try { await stream.writeSSE({ event: "revoked", data: JSON.stringify({ code }) }); }
-          catch { closeReason = stream.aborted || signal.aborted ? "client_closed" : "error"; }
-        }
-      } finally {
-        unsubscribe?.(); unsubscribeDevice?.(); unsubscribeSession?.(); controller.abort();
-        // The Mac reopens a token_end stream at once, and its open rewrites the row, so a held stream only drops its hold
-        // here. If the Mac never returns, the lease's next reconciliation clears the row it no longer holds.
-        if (initial.streamId && held && (deps.tokenHandoff && closeReason === "token_end" || closeReason === "deploy_drain")) hold!.release();
-        else if (initial.streamId) {
-          try { await close(initial.streamId); }
-          catch { closeReason = "error"; }
-        }
-        localCommandDiagnostic({ event: "channel_closed", userId: user.id, ...identity, reason: closeReason, secondsOpen: (performance.now()-openedAt)/1000 });
-        leaveDrain?.();
-      }
+        await runDeviceStream(deps, opened, { user: () => user, identity, tokenEnd, signal, aborted: () => stream.aborted || signal.aborted,
+          abortedAs: () => drained ? "deploy_drain" : undefined, write: (event, data) => stream.writeSSE({ event, data }),
+          options: { notifyTurnKey: c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1", syncWanted: c.req.header(SYNC_WANTED_HEADER) === "1",
+            syncHints: c.req.header(DEVICE_SYNC_HINTS_HEADER) === "1", heldHeartbeat: c.req.header(DEVICE_HELD_HEARTBEAT_HEADER) === "1" } });
+      } finally { controller.abort(); leaveDrain?.(); }
     });
   });
   return app;
