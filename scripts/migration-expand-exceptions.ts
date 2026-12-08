@@ -345,6 +345,13 @@ $$;`],
   "0284_cloud_v2_prompt_receipts.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION notify_cloud_v2_prompt_receipt() FROM PUBLIC;"],
   },
+  "0308_cloud_codex_keeper_runtime_versions.sql": {
+    "widen-check": [`ALTER TABLE cloud_codex_auth_caches
+  DROP CONSTRAINT cloud_codex_auth_caches_runtime_version_check,
+  ADD CONSTRAINT cloud_codex_auth_caches_runtime_version_check CHECK (
+    runtime_version ~ '^(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})$'
+  );`],
+  },
   "0280_cloud_v2_preview_shared_base_names.sql": {
     "widen-check": [`ALTER TABLE cloud_v2_shared_bases
   DROP CONSTRAINT cloud_v2_shared_bases_name_check,
