@@ -47,10 +47,11 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
     [mac.device.deviceId])).rows[0]!;
   /** As the route does: the hold first, then the row. */
   const held = async (lease: ProcessLease, mac: Mac) => {
-    const key = randomUUID(), release = lease.hold(key), id = await lease.acquire();
+    const key = randomUUID(), hold = lease.hold(key), id = await lease.acquire();
     const opened = await f.devices.openStream(f.owner, mac.device, id, key);
     expect(opened).toMatchObject({ leased: true, streamId: key });
-    return { id, streamId: key, release };
+    hold.confirm();
+    return { id, streamId: key, release: hold.release };
   };
   const leaseRow = async (id: string) => (await pool.query<{ live: boolean }>(
     "SELECT expires_at>clock_timestamp() AS live FROM cloud_control_plane_leases WHERE process_id=$1", [id])).rows[0];
@@ -319,6 +320,46 @@ database("device presence under a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)
       await lease.tick();
       for (const mac of macs) expect(await row(mac)).toMatchObject({ presence_process_id: null, presence_stream_id: null });
       expect(await row(kept)).toMatchObject({ presence_process_id: lease.current });
+    });
+
+    it("repairs an open that committed under the old lease after the move, at the next reconciliation", async () => {
+      let clock = 0;
+      const lease = processLease({ ttlMs: 60_000, now: () => clock }), mac = await register();
+      const old = await lease.acquire(), key = randomUUID(), hold = lease.hold(key);
+      await lease.tick();
+      // This process gives up on its lease by its own clock (renewals failed past the TTL) while the row is still live.
+      const down = vi.spyOn(pool, "connect").mockRejectedValueOnce(new Error("down") as never);
+      clock += 61_000; await lease.tick(); down.mockRestore();
+      expect(lease.current).toBeNull();
+      await lease.tick();
+      const replacement = lease.current!;
+      expect(replacement).not.toBe(old);
+      // The open read the old id before the move and commits after it.
+      expect(await f.devices.openStream(f.owner, mac.device, old, key)).toMatchObject({ leased: true });
+      hold.confirm();
+      await kill(old);
+      expect(await reachable(mac)).toBe(false);
+      lease.orphan(); await lease.tick();
+      expect(await row(mac)).toMatchObject({ presence_process_id: replacement, presence_stream_id: key });
+      expect(await reachable(mac)).toBe(true);
+    });
+
+    it("repairs a held stream whose move back failed, at the next pass", async () => {
+      const lease = processLease({ reconcileEvery: 1 }), mac = await register(), { streamId } = await held(lease, mac);
+      await pool.query("UPDATE local_command_devices SET presence_process_id=NULL,presence_stream_id=NULL WHERE device_id=$1", [mac.device.deviceId]);
+      expect(await reachable(mac)).toBe(false);
+      await lease.tick();
+      expect(await row(mac)).toMatchObject({ presence_process_id: lease.current, presence_stream_id: streamId });
+      expect(await reachable(mac)).toBe(true);
+    });
+
+    it("never adopts an open the lease did not take: a replacement moves only confirmed holds", async () => {
+      const lease = processLease({ reconcileEvery: 1 }), mac = await register(), id = await lease.acquire();
+      const key = randomUUID(); lease.hold(key);
+      expect(await f.devices.openStream(f.owner, mac.device, null, key)).toMatchObject({ leased: false, streamId: key });
+      await kill(id); await lease.tick();
+      expect(lease.current).not.toBe(id);
+      expect(await row(mac)).toMatchObject({ liveness_stream_id: key, presence_process_id: null });
     });
 
     it("expires its lease on shutdown, so its devices stop counting at once", async () => {

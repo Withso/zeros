@@ -195,13 +195,14 @@ export function createPool(
     connectionTimeoutMillis: interactive ? 1_000 : options.workload === "lease" ? 5_000 : 10_000,
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,
-    ...(options.workload === "worker" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),
+    // The lease renews every 15 s: pg's 10 s idle default would reconnect for every renewal.
+    ...(options.workload === "worker" || options.workload === "lease" ? { idleTimeoutMillis: DATABASE_TICK_IDLE_TIMEOUT_MS } : {}),
     ...(interactive ? { min: DATABASE_API_WARM_CONNECTIONS } : {}),
     application_name: options.applicationName ?? "zeros-control-plane",
     // Transport probes keep an idle LISTEN socket, and the API pool's warm
     // connection, observable without issuing SQL or adding transactions to
     // the shared database/egress budget.
-    ...(options.keepAlive || interactive ? { keepAlive: true, keepAliveInitialDelayMillis: 30_000 } : {}),
+    ...(options.keepAlive || interactive || options.workload === "lease" ? { keepAlive: true, keepAliveInitialDelayMillis: 30_000 } : {}),
   });
   // pg evicts failed idle clients itself, but an unhandled pool error is a
   // process-level crash. Never log the driver error: it may contain SQL/data.

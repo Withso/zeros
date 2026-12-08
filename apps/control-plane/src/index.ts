@@ -100,7 +100,7 @@ const signInVerdicts = runtimeReady && servesApi ? startSignInVerdicts(config.si
 const cloudV2 = runtimeReady ? createCloudV2(config, cloudPool, {
   relay: processRole === "realtime" || processRole === "combined",
   lifecycle: cloudV2Lifecycle,
-}, securityEventBroker, listenerPool, computerLockPool ?? undefined, leasePool ?? undefined) : null;
+}, securityEventBroker, listenerPool, ...(leasePool ? [computerLockPool ?? undefined, leasePool] : computerLockPool ? [computerLockPool] : [])) : null;
 const stopCloudV2Lifecycle = cloudV2?.lifecycle?.start() ?? (async () => {});
 const stopLocalCommands = cloudV2?.startLocalCommands() ?? (async () => {});
 const stopAuthority = cloudV2?.startAuthority() ?? (async () => {});

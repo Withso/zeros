@@ -26,9 +26,9 @@ async function open(options: { push?: boolean; renew?: boolean; lease?: boolean;
       : { presenceRequired: true, reachableUntil: new Date(Date.now()+65_000).toISOString() }, hasRequests: false, checkedAt: new Date().toISOString() };
   const openStream = vi.spyOn(devices, "openStream").mockResolvedValue({ ...value, streamId: "stream", leased: options.lease === true && options.leased !== false });
   const closeStream = vi.spyOn(devices, "closeStream").mockResolvedValue();
-  const release = vi.fn();
+  const release = vi.fn(), confirm = vi.fn();
   const presenceLease = { acquire: vi.fn(async () => { if (options.leaseDown) throw new Error("down"); return "lease"; }), orphan: vi.fn(),
-    hold: vi.fn((_key: string) => release) };
+    hold: vi.fn((_key: string) => ({ confirm, release })) };
   const snapshot = vi.spyOn(devices, "snapshot").mockResolvedValue(value);
   let lease = Date.now() + 65_000;
   const renewPresence = vi.spyOn(devices, "renewPresence").mockImplementation(async () => { lease = Date.now() + 65_000; return new Date(lease).toISOString(); });
@@ -48,7 +48,7 @@ async function open(options: { push?: boolean; renew?: boolean; lease?: boolean;
   cleanups.push(async () => { controller.abort(); await reader.cancel(); await pump; });
   await vi.advanceTimersByTimeAsync(0);
   expect(output).toContain("event: ready");
-  return { snapshot, value, renewPresence, openStream, closeStream, presenceLease, release, lease: () => lease, wake: () => waits.wakeAll(), output: () => output,
+  return { snapshot, value, renewPresence, openStream, closeStream, presenceLease, release, confirm, lease: () => lease, wake: () => waits.wakeAll(), output: () => output,
     heartbeats: () => output.split("event: heartbeat").length - 1, closed: () => closed };
 }
 
@@ -184,6 +184,7 @@ describe("with a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)", () => {
     const key = f.presenceLease.hold.mock.calls[0]![0];
     expect(f.openStream).toHaveBeenCalledWith(expect.anything(), expect.anything(), "lease", key);
     expect(f.presenceLease.hold.mock.invocationCallOrder[0]).toBeLessThan(f.openStream.mock.invocationCallOrder[0]!);
+    expect(f.confirm.mock.invocationCallOrder[0]).toBeGreaterThan(f.openStream.mock.invocationCallOrder[0]!);
     expect(f.release).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(9 * 60_000);
     expect(f.snapshot).not.toHaveBeenCalled();
@@ -202,6 +203,7 @@ describe("with a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)", () => {
   it("releases the hold and keeps the per-heartbeat renewal for a stream the lease did not take", async () => {
     const f = await open({ push: true, renew: true, lease: true, leased: false, presenceRequired: true }); f.snapshot.mockClear();
     expect(f.release).toHaveBeenCalledOnce();
+    expect(f.confirm).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2 * 60_000);
     expect(f.renewPresence).toHaveBeenCalledTimes(2);
   });
@@ -210,6 +212,7 @@ describe("with a process lease (CLOUD_V2_DEVICE_PRESENCE_LEASE)", () => {
     const f = await open({ push: true, lease: true, leased: false, leaseDown: true, presenceRequired: true });
     expect(f.openStream).toHaveBeenCalledWith(expect.anything(), expect.anything(), null, expect.any(String));
     expect(f.release).toHaveBeenCalledOnce();
+    expect(f.confirm).not.toHaveBeenCalled();
   });
 
   it("releases the hold before closing, and asks the lease to reconcile when the close fails", async () => {

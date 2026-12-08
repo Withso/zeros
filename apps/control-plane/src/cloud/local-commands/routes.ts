@@ -151,16 +151,17 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
     const includeNotificationTurnKey = c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1";
     // The hold is registered before the stream's row is written, so this process's reconciliation never clears it.
     // Without a lease (none configured, or none can be written) the stream renews its presence as before.
-    const lease = deps.presenceLease, candidate = randomUUID(), releaseHold = lease?.hold(candidate);
+    const lease = deps.presenceLease, candidate = randomUUID(), hold = lease?.hold(candidate);
     const processId = lease ? await lease.acquire().catch(() => null) : null;
     let initial: Awaited<ReturnType<CloudLocalDevices["openStream"]>>;
     try { initial = await deps.devices.openStream(user, identity, processId, candidate); }
-    catch (error) { releaseHold?.(); throw error; }
+    catch (error) { hold?.release(); throw error; }
     const held = Boolean(initial.leased && initial.streamId);
-    if (!held) releaseHold?.();
+    // Only a confirmed hold is moved to a new lease or repaired by reconciliation; an unleased open is never adopted.
+    if (held) hold!.confirm(); else hold?.release();
     // A held row whose close fails is cleared by the lease's next reconciliation.
     const close = async (streamId: string) => {
-      if (held) releaseHold!();
+      if (held) hold!.release();
       try { await deps.devices.closeStream(user, identity, streamId); }
       catch (error) { if (held) lease!.orphan(); throw error; }
     };

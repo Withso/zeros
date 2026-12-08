@@ -2,11 +2,13 @@ import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({
-  role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, workosEnabled: true, maintenance: false, migrationState: "current",
+  role: "combined", channel: "alpha", cloudEnabled: false, promptOutbox: false, presenceLease: false, workosEnabled: true, maintenance: false, migrationState: "current",
   apiPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   workerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   listenerPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
   lockPool: { query: vi.fn(), connect: vi.fn(), end: vi.fn() },
+  leasePool: { query: vi.fn(), connect: vi.fn(), end: vi.fn(), on: vi.fn() },
+  processLease: { expire: vi.fn(async () => {}) },
   createPool: vi.fn(), serve: vi.fn(), createApp: vi.fn(() => ({ fetch: vi.fn() })),
   startWorkos: vi.fn(), workos: { notify: vi.fn(), stop: vi.fn(async () => {}) },
   notifications: vi.fn(), stopNotifications: vi.fn(async () => {}),
@@ -34,7 +36,7 @@ vi.mock("./config.js", async original => {
     CONTROL_PLANE_PROCESS_ROLE: f.role, RAILWAY_ENVIRONMENT_NAME: f.channel,
     CLOUD_V2_WORKER_SIGNING_KEY: generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
     CLOUD_V2_ENABLED: String(f.cloudEnabled), BOAT_API_KEY: "synthetic-never-used",
-    CLOUD_V2_PROMPT_OUTBOX_ENABLED: String(f.promptOutbox),
+    CLOUD_V2_PROMPT_OUTBOX_ENABLED: String(f.promptOutbox), CLOUD_V2_DEVICE_PRESENCE_LEASE: f.presenceLease ? "on" : "off",
     CLOUD_V2_API_URL: "https://api.example.test", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test",
     CLOUD_V2_RUNTIME_SHA256: "a".repeat(64), CLOUD_V2_RUNTIME_STORE_ENDPOINT: "https://storage.example.test",
     CLOUD_V2_RUNTIME_STORE_BUCKET: "test", CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "fixture", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "fixture",
@@ -65,15 +67,15 @@ vi.mock("@hono/node-server", () => ({ serve: f.serve }));
 let oldTerm: ReturnType<typeof process.listeners>, oldInt: ReturnType<typeof process.listeners>;
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers();
-  f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
+  f.role = "combined"; f.channel = "alpha"; f.cloudEnabled = false; f.promptOutbox = false; f.presenceLease = false; f.workosEnabled = true; f.maintenance = false; f.migrationState = "current";
   Object.assign(f.channels, { development: true, alpha: true, production: true });
   oldTerm = process.listeners("SIGTERM"); oldInt = process.listeners("SIGINT");
-  for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) {
+  for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool, f.leasePool]) {
     pool.query.mockImplementation(() => { throw new Error("unexpected database query"); });
     pool.connect.mockImplementation(() => { throw new Error("unexpected database acquisition"); });
   }
   f.createPool.mockImplementation((_url, options) => options.workload === "worker" ? f.workerPool : options.workload === "listener" ? f.listenerPool
-    : options.workload === "advisory-lock" ? f.lockPool : f.apiPool);
+    : options.workload === "advisory-lock" ? f.lockPool : options.workload === "lease" ? f.leasePool : f.apiPool);
   f.startWorkos.mockReturnValue(f.workos); f.securityStart.mockReturnValue(f.securityStop);
   f.notifications.mockReturnValue(f.stopNotifications); f.lifecycle.start.mockReturnValue(f.lifecycleStop);
   f.startLocalCommands.mockReturnValue(f.localCommandsStop);
@@ -83,7 +85,7 @@ beforeEach(() => {
     runtimeUpdates: f.runtimeUpdates, stopLiveRecovery: f.stopLiveRecovery,
     startLocalCommands: roles.lifecycle ? f.startLocalCommands : () => async () => {}, localCommandSignals: f.localCommandSignals,
     startAuthority: () => async () => {},
-    teamSharing: f.teamSharing,
+    teamSharing: f.teamSharing, ...(config.cloudV2.devicePresenceLease ? { processLease: f.processLease } : {}),
     promptChanges: config.cloudV2.promptOutbox ? f.promptChanges : null, promptSignals: f.promptSignals,
   } : null);
   f.serve.mockImplementation((_options, ready) => { ready({ port: 8080 }); return f.server; });
@@ -208,5 +210,25 @@ describe("account workers and cloud v2 boot composition", () => {
     releaseLiveRecovery(); await vi.advanceTimersByTimeAsync(0);
     for (const pool of [f.apiPool, f.workerPool, f.listenerPool, f.lockPool]) expect(pool.end).toHaveBeenCalledOnce();
     expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it("gives a process lease its own pool only when the flag is on, ends the lease on SIGTERM and drains its pool last", async () => {
+    f.cloudEnabled = true; f.presenceLease = true;
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
+    await import("./index.js");
+    expect(f.createPool.mock.calls.map(call => call[1].workload).sort()).toEqual(["advisory-lock", "api", "lease", "listener", "worker"]);
+    expect(f.cloud).toHaveBeenCalledExactlyOnceWith(expect.anything(), f.workerPool, { relay: true, lifecycle: true }, f.broker, f.listenerPool, f.lockPool, f.leasePool);
+    const shutdown = process.listeners("SIGTERM").find(listener => !oldTerm.includes(listener))!;
+    shutdown("SIGTERM"); await vi.advanceTimersByTimeAsync(0);
+    expect(f.processLease.expire).toHaveBeenCalledOnce();
+    expect(f.processLease.expire.mock.invocationCallOrder[0]).toBeLessThan(f.leasePool.end.mock.invocationCallOrder[0]!);
+    expect(f.leasePool.end).toHaveBeenCalledOnce();
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it("gives a realtime process with the lease on its lease pool without a lock pool", async () => {
+    f.role = "realtime"; f.cloudEnabled = true; f.presenceLease = true;
+    await import("./index.js"); await vi.advanceTimersByTimeAsync(0);
+    expect(f.cloud).toHaveBeenCalledExactlyOnceWith(expect.anything(), f.apiPool, { relay: true, lifecycle: false }, f.broker, f.listenerPool, undefined, f.leasePool);
   });
 });
