@@ -111,9 +111,10 @@ suite("account stream wakes (A2): every input of the read announces the changes 
     expect(await after(() => system("UPDATE organizations SET name='Renamed' WHERE id=$1", [f.organizationId]))).toEqual([]);
     expect(await after(() => system("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [f.organizationId]))).toContain(organization);
 
-    // A revocation: auth_sessions_check ties revoked_at to status, whose change the sign-in trigger announces.
-    expect(await after(() => system("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE provider_session_id=$1", [f.viewer.authentication.sessionId])))
-      .toEqual([`zeros_sign_in u:${f.viewer.id}`]);
+    // A revocation: auth_sessions_check ties revoked_at to status, whose change the sign-in trigger announces; the
+    // app-access trigger (0306) names the person on the scope channel too.
+    expect((await after(() => system("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE provider_session_id=$1", [f.viewer.authentication.sessionId]))).sort())
+      .toEqual([`zeros_security_stream_scope ${f.viewer.id}`, `zeros_sign_in u:${f.viewer.id}`]);
 
     // A member removed: the scope channel names the person, the authorization channel the organization.
     expect(await after(() => system("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id])))

@@ -36,7 +36,8 @@ const COVERED_TRIGGERS: Record<string, readonly string[]> = {
   // sign_in_verdict_*: invoker functions that only pg_notify the person whose sign-in verdicts drop (0293).
   users: ["cloud_actor_staff_revision", "a0_staff_pro_benefit_sync", "execution_user_fence", "cloud_creator_account_loss", "cloud_creator_account_erasure",
     "sign_in_verdict_account", "sign_in_verdict_account_delete", "zz_cloud_v2_authorization_account", "zz_cloud_v2_worker_session"],
-  user_identities: ["sign_in_verdict_identity"],
+  // zz_cloud_v2_app_access_session: an invoker function that only pg_notifies the security scope channel (0306).
+  user_identities: ["sign_in_verdict_identity", "zz_cloud_v2_app_access_session"],
 };
 
 d("triggers on user-writable tables with PostgreSQL", () => {
@@ -224,21 +225,25 @@ d("triggers on user-writable tables with PostgreSQL", () => {
       const listener = new pg.Client({ connectionString: url });
       await listener.connect();
       const heard: string[] = [];
-      listener.on("notification", notice => { if (notice.channel === "zeros_sign_in") heard.push(notice.payload ?? ""); });
+      listener.on("notification", notice => {
+        if (notice.channel === "zeros_sign_in") heard.push(notice.payload ?? "");
+        if (notice.channel === "zeros_security_stream_scope") heard.push(`scope:${notice.payload ?? ""}`);
+      });
       await listener.query("LISTEN zeros_sign_in");
-      const mine = [`u:${member}`];
-      const notifies = async (statement: string, values: unknown[]) => {
+      await listener.query("LISTEN zeros_security_stream_scope");
+      const mine = [`u:${member}`], ended = [`u:${member}`, `scope:${member}`];
+      const notifies = async (statement: string, values: unknown[], expected = mine) => {
         heard.length = 0;
         expect((await asUser(member, statement, values)).rowCount).toBe(1);
-        await expect.poll(() => [...new Set(heard)], { timeout: 5_000 }).toEqual(mine);
+        await expect.poll(() => [...new Set(heard)].sort(), { timeout: 5_000 }).toEqual([...expected].sort());
       };
       try {
         await notifies("UPDATE users SET display_name='Renamed' WHERE id=$1", [member]);
         await notifies(`INSERT INTO user_identities(user_id,provider,provider_sub,email_at_link) VALUES($1,'workos',$2,$3)`,
           [member, `user_${member}`, `${member}@example.test`]);
-        await notifies("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member]);
-        await notifies("DELETE FROM user_identities WHERE user_id=$1", [member]);
-        await notifies("DELETE FROM users WHERE id=$1", [member]);
+        await notifies("UPDATE user_identities SET status='revoked' WHERE user_id=$1", [member], ended);
+        await notifies("DELETE FROM user_identities WHERE user_id=$1", [member], ended);
+        await notifies("DELETE FROM users WHERE id=$1", [member], ended);
       } finally { await listener.end(); }
     });
 
