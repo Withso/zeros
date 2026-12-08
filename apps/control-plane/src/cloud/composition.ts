@@ -157,6 +157,14 @@ export async function answerCloudV2Offline(store: HistoryStore,
 /** How long a new replica waits before returning creates early. */
 export const CLOUD_V2_ASYNC_CREATE_DELAY_MS = 10 * 60_000;
 
+/** The device events route's own dependencies, for the account stream's device topic (CLOUD_V2_DEVICE_TOPIC): the topic
+ * opens, holds and closes a stream exactly as the route does. It serves only lease-held streams (device-topic.ts), so it
+ * is offered only with CLOUD_V2_DEVICE_PRESENCE_LEASE. */
+export function deviceTopicRoutes<Routes>(v2: { accountStreamTopics?: boolean | undefined; deviceTopic?: boolean | undefined },
+  presenceLease: unknown, routes: Routes): Routes | undefined {
+  return v2.accountStreamTopics && v2.deviceTopic && presenceLease ? routes : undefined;
+}
+
 export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool, leasePool: pg.Pool = pool) {
   const v2 = config.cloudV2;
   if (!v2) return null;
@@ -714,7 +722,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       security: accountStreamSecurityTopic(config, pool, securityEvents) },
     startSignInVerdicts(config.signInCache, listenerPool, console, { pool })?.verdicts,
     // The process's one runtime: index.ts starts it first on this listener pool, with this pool's proof.
-    v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined) : null;
+    v2.accountStreamReauth ? startSessionVerdicts(config.sessionVerdicts, listenerPool, { pool })?.verdicts : undefined,
+    deviceTopicRoutes(v2, presenceLease, routes.localDevices)) : null;
   const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, accountStreamSubscription(accountStream,
     { live: v2.accountStreamLive === true && v2.promptOutbox === true, wakes: v2.accountStreamWakes ?? "off", reauth: v2.accountStreamReauth === true },
     { pool })) : null;

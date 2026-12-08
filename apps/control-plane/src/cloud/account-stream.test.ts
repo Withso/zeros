@@ -6,7 +6,7 @@ import type { AuthedUser } from "../auth.js";
 import { ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL, type AccountStreamChatRevision,
   type AccountStreamDelta, type AccountStreamServerFrame, type AccountStreamTopicRequest } from "./account-stream-contract.js";
 import { ACCOUNT_STREAM_CHANNELS, AccountStream, accountStreamChannels, type AccountStreamAuthority, type AccountStreamDeps, type AccountStreamGrant, type AccountStreamRead,
-  type AccountStreamTopic, type AccountStreamTopicSink } from "./account-stream.js";
+  type AccountStreamTopic, type AccountStreamTopicSink, type AccountStreamTopicStop } from "./account-stream.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL } from "./prompt-receipts.js";
 import { CLOUD_V2_LIVE_CHANNEL } from "./chat-live.js";
@@ -1211,6 +1211,111 @@ describe("account stream", () => {
       await frame(legacy, "ready");
       legacy.ws.send(JSON.stringify({ type: "renew", id: "r1", token: `mac-b:${PERSON}:${ending(600_000)}` }));
       expect(await legacy.closed).toEqual({ code: 4002, reason: "token_expired" });
+    });
+
+    it("tells its topics a socket ended for its token (4002, a refused renew, 4004) or refused its session (4001), and no other close", async () => {
+      const reasons: Array<AccountStreamTopicStop | undefined> = [];
+      const device: AccountStreamTopic = { open: async () => ({ ready: {}, stop: reason => { reasons.push(reason); } }) };
+      await startReauth({ renew: true, extra: { topics: { device } } });
+      const subscribed = async (token: string) => {
+        const client = await open("mac-a", token);
+        await frame(client, "ready");
+        client.ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: { deviceId: W1, registrationId: W2, instanceId: W3 } }] }));
+        await frame(client, "topic.subscribed");
+        return client;
+      };
+      const expired = await subscribed(`${PERSON}:${ending(300)}`);
+      expect(await expired.closed).toEqual({ code: 4002, reason: "token_expired" });
+      await vi.waitFor(() => expect(reasons).toEqual(["token_end"]));
+      const unrenewed = await subscribed(`${PERSON}:${ending(30_000)}`);
+      unrenewed.ws.send(JSON.stringify({ type: "renew", id: "r1", token: `bad:${PERSON}:${ending(600_000)}` }));
+      expect(await unrenewed.closed).toEqual({ code: 4002, reason: "token_expired" });
+      await vi.waitFor(() => expect(reasons).toEqual(["token_end", "token_end"]));
+      reasons.shift();
+      const refused = await subscribed(`${PERSON}:${ending(30_000)}`);
+      reauth(refused, `bad:${PERSON}:${ending(600_000)}`);
+      expect(await refused.closed).toEqual({ code: 4004, reason: "reauth_refused" });
+      await vi.waitFor(() => expect(reasons).toEqual(["token_end", "token_end"]));
+      const closed = await subscribed(`${PERSON}:${ending(30_000)}`);
+      closed.ws.close();
+      await closed.closed;
+      await vi.waitFor(() => expect(reasons).toHaveLength(3));
+      expect(reasons[2]).toBeUndefined();
+      // A socket refused its session (4001) stops its topics as revoked.
+      const refusedSession = await subscribed(`${PERSON}:${ending(600_000)}`);
+      authority.revoked.add("mac-a");
+      stream.notice("zeros_sign_in", `u:${PERSON}`);
+      expect(await refusedSession.closed).toEqual({ code: 4001, reason: "access_revoked" });
+      await vi.waitFor(() => expect(reasons).toEqual(["token_end", "token_end", undefined, "revoked"]));
+    });
+
+    it("skips a subscribe still queued when its unsubscribe arrives, and serves a later one", async () => {
+      let release!: () => void, deviceOpens = 0;
+      const security: AccountStreamTopic = { open: async () => { await new Promise<void>(resolve => { release = resolve; }); return { ended: "unavailable" }; } };
+      const device: AccountStreamTopic = { open: async () => { deviceOpens++; return { ready: {}, stop: () => {} }; } };
+      await startReauth({ extra: { topics: { security, device } } });
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      const subscribe = (id: string, topic: Record<string, unknown>) => client.ws.send(JSON.stringify({ type: "topic.subscribe", id, topics: [topic] }));
+      const deviceTopic = { topic: "device", device: { deviceId: W1, registrationId: W2, instanceId: W3 } };
+      // A slow open ahead of it in the socket's queue; the Mac leaves the device topic meanwhile (and opens the route).
+      subscribe("t1", { topic: "security" });
+      await vi.waitFor(() => expect(release).toBeDefined());
+      subscribe("t2", deviceTopic);
+      client.ws.send(JSON.stringify({ type: "topic.unsubscribe", id: "u1", topic: "device" }));
+      await new Promise(resolve => setTimeout(resolve, 50));
+      release();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(deviceOpens).toBe(0);
+      subscribe("t3", deviceTopic);
+      await frame(client, "topic.subscribed");
+      expect(deviceOpens).toBe(1);
+    });
+
+    it("stops its topics as a deploy's drain when the replica closes (1012), an opening one too", async () => {
+      const reasons: Array<AccountStreamTopicStop | undefined> = [], signals: Array<AbortSignal | undefined> = [];
+      const device: AccountStreamTopic = { open: async () => ({ ready: {}, stop: reason => { reasons.push(reason); } }) };
+      const security: AccountStreamTopic = { open: async (_request, sink) => { signals.push(sink.signal); return new Promise(() => {}); } };
+      await startReauth({ extra: { topics: { device, security } } });
+      const client = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await frame(client, "ready");
+      client.ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: { deviceId: W1, registrationId: W2, instanceId: W3 } }, { topic: "security" }] }));
+      await frame(client, "topic.subscribed");
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      stream.close();
+      expect(await client.closed).toEqual({ code: 1012, reason: "restarting" });
+      await vi.waitFor(() => expect(reasons).toEqual(["deploy_drain"]));
+      expect(signals[0]!.reason).toBe("deploy_drain");
+    });
+
+    it("tells a topic still opening that its socket stopped it, and why, so its open writes nothing more", async () => {
+      const opens: Array<{ signal: AbortSignal | undefined; answer: () => void }> = [], reasons: Array<AccountStreamTopicStop | undefined> = [];
+      const device: AccountStreamTopic = { open: async (_request, sink) => {
+        await new Promise<void>(answer => { opens.push({ signal: sink.signal, answer }); });
+        return { ready: {}, stop: reason => { reasons.push(reason); } };
+      } };
+      await startReauth({ extra: { topics: { device } } });
+      const subscribe = async (client: Client) => {
+        await frame(client, "ready");
+        client.ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: { deviceId: W1, registrationId: W2, instanceId: W3 } }] }));
+        await vi.waitFor(() => expect(opens.at(-1)?.signal?.aborted).toBe(false));
+      };
+      const expiring = await open("mac-a", `${PERSON}:${ending(300)}`);
+      await subscribe(expiring);
+      expect(await expiring.closed).toEqual({ code: 4002, reason: "token_expired" });
+      await vi.waitFor(() => expect(opens[0]!.signal!.aborted).toBe(true));
+      expect(opens[0]!.signal!.reason).toBe("token_end");
+      opens[0]!.answer();
+      await vi.waitFor(() => expect(reasons).toEqual(["token_end"]));
+      // Unsubscribed while opening: aborted with no socket stop, and stopped as the client's close.
+      const leaving = await open("mac-a", `${PERSON}:${ending(30_000)}`);
+      await subscribe(leaving);
+      leaving.ws.send(JSON.stringify({ type: "topic.unsubscribe", id: "u1", topic: "device" }));
+      await vi.waitFor(() => expect(opens[1]!.signal!.aborted).toBe(true));
+      opens[1]!.answer();
+      await vi.waitFor(() => expect(reasons).toHaveLength(2));
+      expect(reasons[1]).toBeUndefined();
+      expect(opens[1]!.signal!.reason).not.toBe("token_end");
     });
 
     it("closes 4004 for a socket opened without a stored session, even when the new token has none either", async () => {

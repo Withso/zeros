@@ -10,8 +10,9 @@ const RESUBSCRIBE_MAX_MS = 30_000;
 
 /** Why a topic went back to its own route. Each is final for that registration: a later sign-in or app start registers
  * again. `not_offered`: the socket's server has no topics-v1. `not_served`: it answered the subscribe `unavailable`.
- * `stopped`: no account stream is offered now (not yet, signed out, or withdrawn). */
-export type AccountStreamTopicFallback = "not_offered" | "not_served" | "socket" | "subscribe" | "ended_repeatedly" | "stopped" | "revoked";
+ * `stopped`: no account stream is offered now (not yet, signed out, or withdrawn). `unready`: a `routeFirst` topic
+ * ended before its first ready. */
+export type AccountStreamTopicFallback = "not_offered" | "not_served" | "socket" | "subscribe" | "ended_repeatedly" | "stopped" | "revoked" | "unready";
 
 export interface AccountStreamTopicHandler {
   /** The subscribe entry for this topic now; asked on every (re)subscribe, so the security cursor stays current. */
@@ -39,7 +40,9 @@ type Host = {
   log(line: string): void;
 };
 type Entry = { name: AccountStreamTopicName; handler: AccountStreamTopicHandler; phase: "waiting" | "subscribing" | "subscribed";
-  request?: string; timer: Timer | null; retry: Timer | null; ends: number[]; attempt: number };
+  request?: string; timer: Timer | null; retry: Timer | null; ends: number[]; attempt: number;
+  /** `routeFirst`, until the topic's first ready. */
+  routeFirst: boolean };
 
 /**
  * topics-v1 on the client: each registered topic is subscribed on every socket whose `ready` offers topics-v1, in one
@@ -55,11 +58,13 @@ export class AccountStreamTopics {
 
   constructor(private readonly host: Host) {}
 
-  /** One registration per topic; a second for the same topic replaces the first, which falls back as `stopped`. */
-  add(name: AccountStreamTopicName, handler: AccountStreamTopicHandler): { close(): void } {
+  /** One registration per topic; a second for the same topic replaces the first, which falls back as `stopped`.
+   * `routeFirst`: until its first ready, the topic waits for nothing and retries nothing. With no ready socket, a
+   * socket that drops, or an end, it falls back at once (`socket`, `unready`); only the subscribe's answer is waited for. */
+  add(name: AccountStreamTopicName, handler: AccountStreamTopicHandler, options: { routeFirst?: boolean } = {}): { close(): void } {
     const previous = this.entries.get(name);
     if (previous) this.fallback(previous, "stopped");
-    const entry: Entry = { name, handler, phase: "waiting", timer: null, retry: null, ends: [], attempt: 0 };
+    const entry: Entry = { name, handler, phase: "waiting", timer: null, retry: null, ends: [], attempt: 0, routeFirst: options.routeFirst === true };
     this.entries.set(name, entry);
     // No account stream offered (yet): its route now, rather than a wait for a socket nobody is dialling.
     if (!this.host.started()) this.fallback(entry, "stopped");
@@ -86,7 +91,7 @@ export class AccountStreamTopics {
     if (frame.type === "topic.subscribed") {
       if (entry.phase !== "subscribing" || frame.id !== entry.request) return;
       this.host.clear(entry.timer); entry.timer = null;
-      entry.phase = "subscribed"; entry.attempt = 0;
+      entry.phase = "subscribed"; entry.attempt = 0; entry.routeFirst = false;
       entry.handler.subscribed(frame.ready);
       return;
     }
@@ -99,6 +104,7 @@ export class AccountStreamTopics {
     if (frame.code === "unsubscribed") return;
     // The route's own revocation: its consumer decides what follows, as for its route's `revoked`.
     if (frame.code === "revoked") { entry.phase = "waiting"; entry.handler.interrupted("ended"); this.fallback(entry, "revoked"); return; }
+    if (entry.routeFirst) { this.fallback(entry, "unready"); return; }
     const now = this.host.now();
     entry.ends = [...entry.ends.filter(at => now - at < ACCOUNT_STREAM_TOPIC_ENDS_WINDOW_MS), now];
     entry.phase = "waiting"; entry.request = undefined;
@@ -157,6 +163,7 @@ export class AccountStreamTopics {
 
   /** Waits for a ready socket; past the wait the topic uses its route. A wait already running keeps its deadline. */
   private wait(entry: Entry): void {
+    if (entry.routeFirst) { this.fallback(entry, "socket"); return; }
     if (entry.timer !== null) return;
     entry.timer = this.host.set(() => { entry.timer = null; this.fallback(entry, "socket"); }, ACCOUNT_STREAM_TOPIC_WAIT_MS);
   }

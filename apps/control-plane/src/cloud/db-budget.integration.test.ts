@@ -1,10 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { WebSocket } from "ws";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { executionFixture } from "./execution/test-fixture.js";
+import { ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL } from "./account-stream-contract.js";
+import { AccountStream } from "./account-stream.js";
+import { createDeviceTopic } from "./local-commands/device-topic.js";
 import { localCommandsFixture } from "./local-commands/test-fixture.js";
 import { DEVICE_PRESENCE_HOLDER, PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
@@ -251,6 +257,42 @@ suite("cloud database budget per call", () => {
         await minute("device.token-rollover(handoff)", async () => {
           expect((await f.devices.openStream(f.owner, mac.device, id)).leased).toBe(true);
         });
+        // On the account stream's device topic (CLOUD_V2_DEVICE_TOPIC), the rollover is the socket's reauthentication
+        // (reauth-v1, whose own verification the account stream's budget pins): the topic's stream, opened in this scope
+        // so all its reads count here, keeps its row and reads nothing.
+        await f.signals.start();
+        await vi.waitFor(() => expect(f.signals.delivering()).toBe(true), { timeout: 5_000 });
+        const name = "device.token-rollover(topic)";
+        const topic = createDeviceTopic({ devices: f.devices, signals: f.signals, push: true, presenceLease: lease, tokenHandoff: true });
+        const verified = async (authorization: string) => ({ user: { ...f.owner, authentication: { ...f.owner.authentication,
+          tokenExpiresAt: Number(authorization.replace(/^Bearer /, "")) } } });
+        const socketStream = new AccountStream({ authenticate: async request => verified(String(request.headers.authorization ?? "")), reauth: verified,
+          authority: { sessions: async (users: unknown[]) => users.map(() => true) } as never,
+          topics: { device: { open: (request, sink) => scope.run(name, () => topic.open(request, sink)) } } });
+        socketStream.notifications(true);
+        const server = createServer();
+        server.on("upgrade", (request, socket, head) => { if (!socketStream.handleUpgrade(request, socket, head)) socket.destroy(); });
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        const ends = Math.floor(Date.now()/1000) + 600, frames: Array<{ type: string }> = [];
+        const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}${ACCOUNT_STREAM_PATH}`, ACCOUNT_STREAM_PROTOCOL,
+          { headers: { authorization: `Bearer ${ends}` } });
+        ws.on("message", data => frames.push(JSON.parse(data.toString()) as { type: string }));
+        try {
+          await vi.waitFor(() => expect(frames.map(frame => frame.type)).toContain("ready"));
+          ws.send(JSON.stringify({ type: "topic.subscribe", id: "t1", topics: [{ topic: "device", device: { deviceId: device.deviceId,
+            registrationId: device.registrationId, instanceId: device.instanceId } }] }));
+          await vi.waitFor(() => expect(frames.map(frame => frame.type)).toContain("topic.subscribed"), { timeout: 5_000 });
+          await new Promise(resolve => setTimeout(resolve, 300));
+          counts.set(name, 0); statements.set(name, 0);
+          ws.send(JSON.stringify({ type: "reauthenticate", id: "a1", token: String(ends + 3_600) }));
+          await vi.waitFor(() => expect(frames.map(frame => frame.type)).toContain("reauthenticated"));
+          await new Promise(resolve => setTimeout(resolve, 1_000));
+          measured[name] = { transactions: counts.get(name)!, statements: statements.get(name)! };
+          expect(frames.map(frame => frame.type)).not.toContain("topic.ended");
+        } finally {
+          ws.close(); socketStream.close();
+          await new Promise(resolve => server.close(resolve));
+        }
       } finally { lease.close(); }
       // A relay app client's 30 s renewal, by time and then held by a lease (CLOUD_V2_RELAY_CLIENT_LEASE).
       const relayLease = new ProcessLease(pool, PROCESS_LEASE_HOLDERS), relay = new RuntimeHandoffStore(pool), held = new RuntimeHandoffStore(pool, { lease: relayLease });

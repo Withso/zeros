@@ -150,8 +150,8 @@ export class AccountStreamClient {
 
   /** topics-v1: carries an event stream on this socket while the server offers it; `fallback` says when to use the
    * stream's own route instead. */
-  topic(name: Parameters<AccountStreamTopics["add"]>[0], handler: AccountStreamTopicHandler): { close(): void } {
-    return this.topics.add(name, handler);
+  topic(name: Parameters<AccountStreamTopics["add"]>[0], handler: AccountStreamTopicHandler, options?: Parameters<AccountStreamTopics["add"]>[2]): { close(): void } {
+    return this.topics.add(name, handler, options);
   }
   private readonly tick = (): void => {
     this.report();
