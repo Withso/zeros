@@ -9,7 +9,8 @@
 //   a. the INSTALLED @openai/codex version
 //   b. package.json#codexProtocolVersion (the pin)
 //   c. apps/desktop/src/engine/agents/adapters/codex/generated/.version (the committed bindings)
-// The cloud worker's Codex dependency must equal that interactive pin. The
+// The cloud worker's Codex dependency and the control-plane auth keeper (its
+// manifest and CODEX_AUTH_RUNTIME_VERSION) must equal that interactive pin. The
 // generated tree must also retain the upstream Apache LICENSE and NOTICE.
 //
 // The failure mode: Renovate bumps @openai/codex without re-running
@@ -95,11 +96,11 @@ if (!generatedLicense.includes("Apache License") || !generatedNotice.includes("O
 
 const keeperDeclared=JSON.parse(readOrDie("apps/control-plane/package.json","control-plane manifest","restore the control-plane package manifest")).dependencies?.["@openai/codex"];
 const keeperPin=/CODEX_AUTH_RUNTIME_VERSION\s*=\s*"([^"]+)"/.exec(readOrDie("apps/control-plane/src/agent-credentials/codex-auth-cache.ts","native auth keeper pin","restore the qualified native auth keeper"))?.[1];
-// The auth-only keeper has an independent qualification pin. Its version is
-// authenticated cache data (AAD) and constrained by the database schema, so a
-// desktop model/protocol upgrade must not implicitly invalidate stored logins.
-if(!keeperPin||keeperDeclared!==keeperPin){
-  console.error("✖ check:codex-pin — control-plane native keeper declaration/runtime must match its qualified auth-cache pin");
+// Stored caches record the keeper version that sealed them, so the keeper can
+// follow every Codex bump and still open caches an earlier version wrote.
+if(!pinned||!keeperPin||keeperDeclared!==pinned||keeperPin!==pinned){
+  console.error("✖ check:codex-pin — control-plane native keeper must exactly match the Local interactive pin");
+  console.error("Fix: update apps/control-plane/package.json and CODEX_AUTH_RUNTIME_VERSION with the Local Codex version, then run `pnpm --dir apps/control-plane install --lockfile-only` and regenerate the license inventory.");
   process.exit(1);
 }
 
@@ -110,7 +111,7 @@ if (!pinned || workerDeclared !== pinned) {
 }
 
 if (installed === pinned && pinned === generated) {
-  console.log(`✓ check:codex-pin — installed = pin = bindings = cloud worker = ${installed}`);
+  console.log(`✓ check:codex-pin — installed = pin = bindings = cloud worker = control-plane keeper = ${installed}`);
   process.exit(0);
 }
 

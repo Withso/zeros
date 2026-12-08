@@ -1,5 +1,5 @@
 import { CloudAgentConnectionHealthSchema, type CloudAgentConnectionHealth } from "./agent-connection-health-contract.js";
-import { CODEX_AUTH_RUNTIME_VERSION } from "./codex-auth-cache.js";
+import { isCodexAuthRuntimeVersion } from "./codex-auth-cache.js";
 
 /** Read from one scoped SQL snapshot. No material bytes or provider I/O. */
 export interface CloudAgentConnectionHealthRow {
@@ -36,7 +36,7 @@ export function cloudAgentConnectionHealth(row: CloudAgentConnectionHealthRow): 
   if (selected && row.credential_kind === "codex-chatgpt") {
     const matches = present && row.live_credential_revision === row.credential_revision &&
       row.refresh_revision === row.live_credential_revision && row.refresh_material_version === row.material_version &&
-      row.refresh_runtime_version === CODEX_AUTH_RUNTIME_VERSION;
+      isCodexAuthRuntimeVersion(row.refresh_runtime_version);
     const elapsed = row.refresh_attempt_started_at === null ? Infinity : row.observed_at.getTime() - row.refresh_attempt_started_at.getTime();
     refresh = !matches || !["ready", "expiring", "expired"].includes(status) ? "unavailable"
       : row.refresh_state === "uncertain" || row.refresh_state === "dispatched" && elapsed >= 15_000 ? "reconnect_required"

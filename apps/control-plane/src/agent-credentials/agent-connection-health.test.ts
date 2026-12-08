@@ -14,6 +14,10 @@ function row(): CloudAgentConnectionHealthRow {
 }
 
 describe("connection health metadata boundary", () => {
+  it("keeps a cache from an earlier keeper version renewable", () => {
+    expect(cloudAgentConnectionHealth({ ...row(), refresh_runtime_version: "0.154.0" })).toMatchObject({ status: "ready", refresh: "idle" });
+  });
+
   it("does not attribute another runtime's refresh state to the selected credential", () => {
     const metadata = row();
     expect(cloudAgentConnectionHealth(metadata)).toMatchObject({ status: "ready", refresh: "idle" });

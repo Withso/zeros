@@ -292,7 +292,7 @@ export class DatabaseCloudAgentCredentialService {
         const parsed=parseCodexNativeCache(nativeCache);
         if(material.kind!=="codex-chatgpt"||JSON.stringify(parsed.material)!==JSON.stringify(material))invalid();
         await rememberCodexRefreshSeed(tx,row.id,nativeCache.tokens.refresh_token,this.encryption,true);
-        const sealed=sealCodexNativeCache(nativeCache,{credentialId:row.id,ownerUserId:input.ownerUserId,revision:Number(row.revision),version,keyVersion},key);
+        const sealed=sealCodexNativeCache(nativeCache,{credentialId:row.id,ownerUserId:input.ownerUserId,revision:Number(row.revision),version,keyVersion,runtimeVersion:CODEX_AUTH_RUNTIME_VERSION},key);
         await tx.query(`INSERT INTO cloud_codex_auth_caches(credential_id,credential_revision,material_version,runtime_version,binding_sha256,key_version,nonce,ciphertext,auth_tag)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[row.id,row.revision,version,CODEX_AUTH_RUNTIME_VERSION,parsed.bindingSha256,keyVersion,sealed.nonce,sealed.ciphertext,sealed.authTag]);
       }

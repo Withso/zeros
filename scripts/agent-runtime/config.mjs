@@ -96,7 +96,7 @@ export const WATCHES = Object.freeze([
     provider: "all",
     terms: ["authentication", "credential", "oauth", "permission", "config"],
     requirement:
-      "Review native auth/cache/config compatibility, including the independent Codex keeper.",
+      "Review native auth/cache/config compatibility, including the control-plane Codex auth keeper that moves with the pin.",
   },
   {
     id: "provider-models",
@@ -119,13 +119,16 @@ const site = (path, patterns) =>
     ),
   });
 
-// check-codex-pin and the pin parity test require the cloud worker to run the
-// Local Codex pin, so a Codex bump moves these exact sites in the same patch.
-// Each pattern must match once and capture only the encoded version.
+// check-codex-pin and the pin parity test require the cloud worker and the
+// control-plane auth keeper to run the Local Codex pin, so a Codex bump moves
+// these exact sites in the same patch. Each pattern must match once and
+// capture only the encoded version. `lockfiles` are independently locked
+// deployments whose own pnpm lockfile moves with the pin.
 // native-types.ts records a human type review and is deliberately excluded.
 export const COMPANION_PINS = Object.freeze({
   codex: Object.freeze({
     importers: Object.freeze(["apps/cloud-worker"]),
+    lockfiles: Object.freeze(["apps/control-plane"]),
     files: Object.freeze([
       site("apps/cloud-worker/package.json", [
         [/^[ \t]+"@openai\/codex": "([^"\n]*)",?$/dgm],
@@ -146,12 +149,19 @@ export const COMPANION_PINS = Object.freeze({
           templateRegexVersion,
         ],
       ]),
+      site("apps/control-plane/package.json", [
+        [/^[ \t]+"@openai\/codex": "([^"\n]*)",?$/dgm],
+      ]),
+      site("apps/control-plane/src/agent-credentials/codex-auth-cache.ts", [
+        [/^export const CODEX_AUTH_RUNTIME_VERSION="([^"\n]*)";$/dgm],
+      ]),
     ]),
   }),
 });
 
 const NO_COMPANIONS = Object.freeze({
   importers: Object.freeze([]),
+  lockfiles: Object.freeze([]),
   files: Object.freeze([]),
 });
 
@@ -179,6 +189,12 @@ export function managedPath(provider, file) {
   )
     return true;
   if (companionSite(provider, file)) return true;
+  if (
+    companionPins(provider).lockfiles.some(
+      (directory) => file === `${directory}/pnpm-lock.yaml`,
+    )
+  )
+    return true;
   return (
     provider === "codex" &&
     /^apps\/desktop\/src\/engine\/agents\/adapters\/codex\/generated\/(?:[A-Za-z0-9_-]+\/)*(?:[A-Za-z0-9_.-]+\.(?:ts|json)|LICENSE|NOTICE|\.version)$/.test(

@@ -534,10 +534,12 @@ describe("repository layout contracts", () => {
       /^fsevents@2\.3\.3\n  License: MIT\n  Surfaces: desktop packaged runtime \(macOS arm64\)\n/m,
     );
     expect(existsSync("third_party/fsevents/LICENSE")).toBe(true);
-    // The independently deployed control plane now runs the native auth keeper.
-    expect(licenses).toContain("@openai/codex@0.154.0-linux-x64");
+    // The independently deployed control plane runs the native auth keeper on
+    // the Local Codex pin.
+    const keeper = JSON.parse(readFileSync("apps/control-plane/package.json", "utf8")).dependencies["@openai/codex"];
+    expect(licenses).toContain(`@openai/codex@${keeper}-linux-x64`);
     expect(licenses).toContain("control plane native runtime (Linux x64)");
-    expect(licenses).not.toContain("@openai/codex@0.154.0-win32-x64");
+    expect(licenses).not.toContain(`@openai/codex@${keeper}-win32-x64`);
     expect(generator).not.toContain('"--no-optional"');
     expect(generator).toContain("runNpmLicenseInventory");
     expect(generator).toContain("web Pages functions");

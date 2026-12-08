@@ -2,10 +2,10 @@ import {createCipheriv,createDecipheriv,createHash,createHmac,hkdfSync,randomByt
 import {z} from "zod";
 import type {CloudAgentCredentialKeys,CloudAgentCredentialMaterial} from "./agent-credential-envelope.js";
 
-export const CODEX_AUTH_RUNTIME_VERSION="0.154.0";
+export const CODEX_AUTH_RUNTIME_VERSION="0.174.0";
 const token=z.string().min(16).max(16_384).regex(/^[A-Za-z0-9._~+\/-]+={0,2}$/);
-// Newer Codex versions add fields to the token record (0.166, the desktop's sign-in, writes six; 0.154, the cloud runtime,
-// reads four). Unknown token fields are accepted and dropped, so the stored cache is exactly what the runtime reads.
+// Newer Codex versions add fields to the token record (the desktop's sign-in writes six; the keeper reads
+// four). Unknown token fields are accepted and dropped, so the stored cache keeps only the fields renewal needs.
 // Unknown top-level fields (for example an endpoint override) are still refused.
 // Bounded by the 64 KiB bundle limit; never stored.
 const extraTokenField=z.unknown();
@@ -19,7 +19,11 @@ const native=z.object({auth_mode:z.literal("chatgpt"),OPENAI_API_KEY:z.null().op
   bedrock_access_keys:otherKind}).strict()
   .transform(({auth_mode,OPENAI_API_KEY,tokens,last_refresh})=>({auth_mode,...(OPENAI_API_KEY===undefined?{}:{OPENAI_API_KEY}),tokens,last_refresh}));
 export type CodexNativeAuthCache=z.infer<typeof native>;
-type Binding={credentialId:string;ownerUserId:string;revision:number;version:number;keyVersion:number};
+// runtimeVersion is the keeper version that sealed the envelope: the stored row's version when opening and
+// CODEX_AUTH_RUNTIME_VERSION when sealing, so a keeper upgrade can still open caches an earlier keeper wrote.
+type Binding={credentialId:string;ownerUserId:string;revision:number;version:number;keyVersion:number;runtimeVersion:string};
+const RUNTIME_VERSION=/^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/;
+export const isCodexAuthRuntimeVersion=(value:unknown):value is string=>typeof value==="string"&&RUNTIME_VERSION.test(value);
 export type CodexCacheEnvelope={nonce:Buffer;ciphertext:Buffer;authTag:Buffer};
 const PURPOSE="zeros-codex-native-auth-cache-v1",MAX=65_536;
 function invalid():never{throw new Error("Invalid Codex native authentication cache");}
@@ -63,8 +67,9 @@ export function parseCodexNativeCache(value:unknown){
 }
 function aad(binding:Binding){
   if(![binding.credentialId,binding.ownerUserId].every(value=>z.string().uuid().safeParse(value).success)||
-      ![binding.revision,binding.version,binding.keyVersion].every(value=>Number.isSafeInteger(value)&&value>0))invalid();
-  return Buffer.from(JSON.stringify([PURPOSE,CODEX_AUTH_RUNTIME_VERSION,binding.ownerUserId.toLowerCase(),binding.credentialId.toLowerCase(),binding.revision,binding.version,binding.keyVersion]));
+      ![binding.revision,binding.version,binding.keyVersion].every(value=>Number.isSafeInteger(value)&&value>0)||
+      !isCodexAuthRuntimeVersion(binding.runtimeVersion))invalid();
+  return Buffer.from(JSON.stringify([PURPOSE,binding.runtimeVersion,binding.ownerUserId.toLowerCase(),binding.credentialId.toLowerCase(),binding.revision,binding.version,binding.keyVersion]));
 }
 function derive(encoded:string,purpose=PURPOSE){
   const root=Buffer.from(encoded,"base64url");

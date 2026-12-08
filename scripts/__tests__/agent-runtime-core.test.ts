@@ -28,7 +28,7 @@ describe("runtime automation input boundaries", () => {
     ).toBe(true);
     for (const file of [
       ".github/workflows/ci.yml",
-      "apps/control-plane/package.json",
+      "apps/control-plane/src/agent-credentials/codex-auth-keeper.ts",
       "catalogs/models-v1.json",
       "apps/desktop/src/engine/agents/adapters/codex/generated/../../index.ts",
     ])
@@ -46,6 +46,9 @@ describe("runtime automation input boundaries", () => {
       "apps/cloud-worker/src/agents.ts",
       "apps/cloud-worker/src/drivers/codex/driver.ts",
       "apps/cloud-worker/src/__tests__/package.test.ts",
+      "apps/control-plane/package.json",
+      "apps/control-plane/pnpm-lock.yaml",
+      "apps/control-plane/src/agent-credentials/codex-auth-cache.ts",
     ]) {
       expect(managedPath("codex", file), file).toBe(true);
       expect(managedPath("claude", file), file).toBe(false);
@@ -73,6 +76,9 @@ describe("runtime automation input boundaries", () => {
   it("states in the PR body which providers move the cloud worker pin", () => {
     expect(renderPrBody("codex", "1.1.0")).toContain(
       "This PR moves the worker's runtime pin with the Local pin",
+    );
+    expect(renderPrBody("codex", "1.1.0")).toContain(
+      "The control-plane Codex auth keeper moves with it",
     );
     for (const provider of ["claude", "cursor"])
       expect(renderPrBody(provider, "1.1.0")).toContain(

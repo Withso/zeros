@@ -128,7 +128,12 @@ function safeYaml(text) {
   return value;
 }
 
-export function validateLockChange(beforeText, afterText, task) {
+export function validateLockChange(
+  beforeText,
+  afterText,
+  task,
+  { importers = companionPins(task.provider).importers } = {},
+) {
   const before = safeYaml(beforeText);
   const after = safeYaml(afterText);
   const name = PROVIDERS[task.provider].package;
@@ -140,7 +145,7 @@ export function validateLockChange(beforeText, afterText, task) {
   );
   const expectedImporters = structuredClone(before.importers);
   expectedImporters["."].dependencies[name] = selected;
-  const companions = companionPins(task.provider).importers;
+  const companions = importers;
   for (const importer of companions) {
     const pinned = after.importers[importer]?.dependencies?.[name];
     invariant(

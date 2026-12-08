@@ -177,6 +177,20 @@ export async function prepareUpdate(
     readFileSync(join(root, "pnpm-lock.yaml"), "utf8"),
     task,
   );
+  for (const directory of companionPins(task.provider).lockfiles) {
+    const lockfile = join(root, directory, "pnpm-lock.yaml");
+    const beforeCompanionLock = readFileSync(lockfile, "utf8");
+    run("pnpm", [
+      "--dir",
+      directory,
+      "install",
+      "--lockfile-only",
+      "--ignore-scripts",
+    ]);
+    validateLockChange(beforeCompanionLock, readFileSync(lockfile, "utf8"), task, {
+      importers: [],
+    });
+  }
   run("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]);
   if (task.provider === "codex")
     run(process.execPath, ["scripts/codegen-codex.mjs", "--force"]);

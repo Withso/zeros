@@ -50,7 +50,7 @@
       "enabled": false
     },
     {
-      "description": "The control-plane Codex package is an auth-only keeper with a separately qualified runtime pin. That version is authenticated cache data and constrained by the database schema. Upgrading it requires an explicit cache migration and renewal qualification; desktop/worker model updates must not change it through the agent-CLI group.",
+      "description": "The control-plane Codex auth keeper follows the Local Codex pin through the same-PR runtime updater, which moves its manifest, CODEX_AUTH_RUNTIME_VERSION and apps/control-plane/pnpm-lock.yaml with every Codex bump. Renovate must not move it on its own.",
       "matchPackageNames": ["@openai/codex"],
       "matchFileNames": ["apps/control-plane/package.json"],
       "enabled": false,
