@@ -36,7 +36,8 @@ export function codexHookMessage(label: string, completed: boolean, status: unkn
   if (completed && isCodexHookOutcome(status)) return `The ${label} hook ${codexHookOutcomes[status]}.`;
 }
 
-export function claudeFeedbackDisposition(kind: unknown, event: Record<string, unknown>): "log" | "render" | "ignore" {
+/** "diagnostic" reaches the provider log only; "log" also keeps a quiet transcript record. */
+export function claudeFeedbackDisposition(kind: unknown, event: Record<string, unknown>): "log" | "diagnostic" | "render" | "ignore" {
   switch (kind) {
     case "informational": {
       const { level, prevent_continuation: preventContinuation } = event;
@@ -54,8 +55,9 @@ export function claudeFeedbackDisposition(kind: unknown, event: Record<string, u
     case "rate_limit_event": {
       const info = event.rate_limit_info as Record<string, unknown> | undefined;
       if (info?.status === "rejected") return "render";
-      if (info?.isUsingOverage === true || info?.overageInUse === true) return "log";
-      return info?.status === "allowed_warning" || info?.status === "allowed" ? "log" : "ignore";
+      // A status that lets the request proceed is not a notice of any kind.
+      if (info?.isUsingOverage === true || info?.overageInUse === true) return "diagnostic";
+      return info?.status === "allowed_warning" || info?.status === "allowed" ? "diagnostic" : "ignore";
     }
     case "files_persisted": return Array.isArray(event.failed) && event.failed.length > 0 ? "log" : "ignore";
     case "mirror_error": return event.error ? "log" : "ignore";
