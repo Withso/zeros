@@ -104,13 +104,14 @@ const PENDING_WORKER_PROMPTS_SQL = sql`(
 const MACHINE_PERSON_CAP_REACHED_SQL = sql`coalesce(greatest(w.running_at, w.machine_person_activity_at), w.created_at)
   <= statement_timestamp() - interval '12 hours'`;
 const MACHINE_PERSON_CAP_REACHED = MACHINE_PERSON_CAP_REACHED_SQL.text;
+const NO_ACTIVE_BOOTSTRAP = sql`NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND w.execution_mode='active'
+    AND e.kind='bootstrap' AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
+    AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation)`;
 /** Pending work only holds the idle stop while it can still be reported. */
 const IDLE_STOP_UNBLOCKED = sql`
   (NOT ${CLOUD_V2_LIVE_ACCESS_SQL} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
     AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
-  AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND w.execution_mode='active'
-    AND e.kind='bootstrap' AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
-    AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation)`;
+  AND ${NO_ACTIVE_BOOTSTRAP}`;
 /** Running workspaces due for either stop deadline: the machine-person cap, or idle since `before`. */
 const idleRunning = (before: SqlFragment) => sql`state='running' AND (${MACHINE_PERSON_CAP_REACHED_SQL} OR
   coalesce(active_at, updated_at) < ${before} AND ${IDLE_STOP_UNBLOCKED})`;
@@ -551,6 +552,17 @@ export const CLOUD_V2_PROVIDER_STOP_SUSPECTS = sql`FROM cloud_v2_workspaces w JO
          AND p.updated_at<clock_timestamp()-interval '90 seconds'
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox older WHERE older.workspace_id=p.workspace_id AND older.chat_id=p.chat_id
            AND older.sequence<p.sequence AND older.state IN ('queued','inboxed','dispatching','accepted'))`;
+/** Running workspaces whose worker went silent with a message waiting (CloudV2Store.silentWorkers): a provider stop
+ * suspect whose message no pull has touched since `before`, with no busy report, send or boot since then either. A
+ * live worker's long poll takes such a message within a minute, and a busy one reports at least every five minutes.
+ * Excluded: whatever holds pulls on purpose (a recovery, a runtime handoff, an execution transition, a maintenance
+ * wake, an active bootstrap). */
+export const cloudV2SilentWorkers = (before: SqlFragment) => sql`${CLOUD_V2_PROVIDER_STOP_SUSPECTS}
+         AND p.updated_at<${before} AND coalesce(w.active_at,w.updated_at)<${before} AND coalesce(w.running_at,w.updated_at)<${before}
+         AND w.recovery_attempt_id IS NULL AND w.execution_transition_id IS NULL AND w.maintenance_attempt IS NULL
+         AND NOT EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs h WHERE h.workspace_id=w.id
+           AND (h.state IN ('prepared','committed','activating','rolling_back') OR h.state IN ('succeeded','rolled_back') AND h.completed_at IS NULL))
+         AND ${NO_ACTIVE_BOOTSTRAP}`;
 /** Retention S3's archive fields. Boat removes a machine about 14 days after its last stop; an archived
  * workspace still owed its one wake has it 10 days later, so 24 days from now's last stop. */
 function archiveFields(row: Row): Pick<CloudV2Workspace, "archiveReason" | "machineExpectedGoneAt" | "backupRemovalAt" | "restores"> {
@@ -1773,6 +1785,26 @@ export class CloudV2Store {
       [before, limit],
     ));
     return rows.map(workspace);
+  }
+
+  /** Running workspaces whose worker went silent with a message waiting since before `before`, longest waiting first. */
+  async silentWorkers(before: Date, limit = 4): Promise<{ id: string; waitingSince: string }[]> {
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; waiting_since: Date }>(
+      `SELECT w.id,min(p.updated_at) AS waiting_since ${cloudV2SilentWorkers(sql`$1`).text}
+       GROUP BY w.id ORDER BY waiting_since LIMIT $2`, [before, limit]));
+    return rows.map(row => ({ id: row.id, waitingSince: row.waiting_since.toISOString() }));
+  }
+
+  /** The idle stop's Stop for a workspace whose worker went silent, rechecked after the row lock so a pull, report or
+   * send since discovery wins. Returns whether it moved to stopping. */
+  async stopSilentWorker(id: string, before: Date): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => {
+      await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [id]);
+      const moved = await tx.query(`UPDATE cloud_v2_workspaces SET state='stopping',attempts=0,stop_generation=stop_generation+1,
+        next_attempt_at=NULL,updated_at=clock_timestamp()
+        WHERE id=$1 AND EXISTS (SELECT 1 ${cloudV2SilentWorkers(sql`$2`).text} AND w.id=$1)`, [id, before]);
+      return moved.rowCount === 1;
+    });
   }
 
   /** Recheck at the mutation, so a send between idle discovery and Stop wins. */

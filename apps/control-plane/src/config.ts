@@ -404,6 +404,9 @@ export type CloudV2Config = {
   /** CLOUD_V2_WAKE_BREAKER_ENABLED, on unless "false": creates and wakes failing the same way across workspaces are
    * held and retried instead of failed, with one alert. */
   wakeBreaker?: boolean;
+  /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED=true; default off: a running workspace whose worker went silent with a message
+   * waiting is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
+  silentWorkerStop?: boolean;
   /** Creates return before their GitHub checks, which the lifecycle runs
    * before any VM exists. CLOUD_V2_ASYNC_CREATE_ENABLED=false keeps every
    * create synchronous; unset means enabled. */
@@ -570,6 +573,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (failedHeal && !["true", "false"].includes(failedHeal)) throw new Error("Invalid environment: CLOUD_V2_FAILED_HEAL_ENABLED must be true or false");
   const wakeBreaker = env.CLOUD_V2_WAKE_BREAKER_ENABLED?.trim().toLowerCase();
   if (wakeBreaker && !["true", "false"].includes(wakeBreaker)) throw new Error("Invalid environment: CLOUD_V2_WAKE_BREAKER_ENABLED must be true or false");
+  const silentWorkerStop = env.CLOUD_V2_SILENT_WORKER_STOP_ENABLED?.trim().toLowerCase();
+  if (silentWorkerStop && !["true", "false"].includes(silentWorkerStop))
+    throw new Error("Invalid environment: CLOUD_V2_SILENT_WORKER_STOP_ENABLED must be true or false");
   const asyncCreate = env.CLOUD_V2_ASYNC_CREATE_ENABLED?.trim().toLowerCase();
   if (asyncCreate && !["true", "false"].includes(asyncCreate)) throw new Error("Invalid environment: CLOUD_V2_ASYNC_CREATE_ENABLED must be true or false");
   const readyCopies = env.CLOUD_V2_READY_COPIES_ENABLED?.trim().toLowerCase();
@@ -697,6 +703,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     checkpointRetry: checkpointRetry === "true",
     failedHeal: failedHeal !== "false",
     wakeBreaker: wakeBreaker !== "false",
+    silentWorkerStop: silentWorkerStop === "true",
     readyCopies: readyCopies === "true",
     ...(readyCopyVerifyFork === "true" ? { readyCopyVerifyFork: true } : {}),
     retention: retention === "true",
