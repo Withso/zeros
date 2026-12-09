@@ -1,0 +1,9 @@
+{
+  "id": "keep-awake-cloud-vm-work",
+  "kind": "replay",
+  "area": "renderer-state",
+  "fixedBy": "pr:1864",
+  "symptom": "With \"Keep awake while agents run\" on, cloud turns, background tasks and workflows held the Mac's idle-sleep assertion, although they run on the cloud VM whether or not the Mac sleeps.",
+  "rule": "Mac-side activity gates count cloud work only while this renderer still holds a send; accepted cloud turns and their background work belong to the VM.",
+  "check": "pnpm test:git apps/desktop/src/renderer/features/settings/__tests__/keep-awake-activity.test.ts"
+}

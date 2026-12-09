@@ -14,7 +14,7 @@ describe("device keep awake preference", () => {
     const { KeepAwakeSetting } = await import("../keep-awake-setting");
     const html = renderToStaticMarkup(createElement(KeepAwakeSetting));
     expect(html).toContain("Keep awake while agents run");
-    expect(html).toContain("Pauses below 10% battery.");
+    expect(html).toContain("Local agents only. Pauses below 10% battery.");
     expect(html).not.toContain("Caffeinate");
   });
 
