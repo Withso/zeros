@@ -54,9 +54,12 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await found()).toEqual([f.workspace.id]);
   };
 
-  /** The shipped lifecycle on the real store; the claim of the stop that follows is left out (no machine here). */
-  function lifecycle(silentWorkerStop: boolean) {
+  /** The shipped lifecycle on the real store; the claim of the stop that follows is left out (no machine here). Its
+   * worker route probe finds nobody home unless told otherwise. `run` sweeps cleanly every two minutes for the
+   * deadline, ending now, as a process that has run that long; `tick` is one sweep of a process just started. */
+  function lifecycle(silentWorkerStop: boolean, absent = vi.fn(async (_id: string) => true)) {
     const warn = vi.fn();
+    let offset = 0;
     const real = f.cp.store;
     const store = new Proxy(real, { get(target, key) {
       if (key === "claimPending") return async () => [];
@@ -66,8 +69,13 @@ database("a running workspace whose worker went silent with work pending", () =>
     } }) as CloudV2Store;
     const deps = { store, prompts: real.prompts, stopIdle: (id: string, at: Date) => real.stopIdle(id, at), compute: {}, runtime: {}, publicKeys: [],
       sealPortToken: () => null, stopWorker: async () => false, bootEnv: () => ({}), sandboxName: () => "fixture", logger: { warn },
-      ...(silentWorkerStop ? { silentWorkerStop: true } : {}) } as unknown as CloudV2LifecycleDeps;
-    return { lifecycle: new CloudV2Lifecycle(deps), warn };
+      now: () => Date.now() + offset, ...(silentWorkerStop ? { silentWorkerStop: true, silentWorkerAbsent: absent } : {}) } as unknown as CloudV2LifecycleDeps;
+    const shipped = new CloudV2Lifecycle(deps);
+    const run = async () => {
+      for (offset = -CLOUD_V2_SILENT_WORKER_MS; offset <= 0; offset += 2 * 60_000) await shipped.tick();
+      offset = 0;
+    };
+    return { lifecycle: { tick: () => shipped.tick(), run }, warn, absent };
   }
   /** A person's Stop of this workspace, through the route the app calls. */
   const personStop = async () => {
@@ -85,7 +93,7 @@ database("a running workspace whose worker went silent with work pending", () =>
     await pend(pending);
     await silentFor();
     const { lifecycle: shipped, warn } = lifecycle(true);
-    await shipped.tick();
+    await shipped.run();
     expect(await state()).toBe("stopping");
     expect(await shown()).toEqual(outcome);
     const lines = warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop");
@@ -97,7 +105,7 @@ database("a running workspace whose worker went silent with work pending", () =>
   it.each(["message", "turn", "accepted"] as const)("shows after a person's Stop with a %s pending what the automatic stop shows", async pending => {
     await pend(pending);
     await silentFor();
-    await lifecycle(true).lifecycle.tick();
+    await lifecycle(true).lifecycle.run();
     const automatic = await shown();
     // The same workspace again, from the same pending work, stopped by its person instead.
     await f.close();
@@ -112,7 +120,7 @@ database("a running workspace whose worker went silent with work pending", () =>
   it("ends a stopped turn as cancelled on the next boot, as after a person's Stop", async () => {
     await pend("accepted");
     await silentFor();
-    await lifecycle(true).lifecycle.tick();
+    await lifecycle(true).lifecycle.run();
     await system("UPDATE cloud_v2_workspaces SET state='running' WHERE id=$1", [f.workspace.id]);
     const token = await f.cp.store.rotateWorkerToken(f.workspace.id), boot = randomUUID();
     await system("UPDATE cloud_v2_workspaces SET worker_boot_id=$2 WHERE id=$1", [f.workspace.id, boot]);
@@ -124,15 +132,51 @@ database("a running workspace whose worker went silent with work pending", () =>
     const deps = (fixture: ExecutionFixture) => (fixture.cp.lifecycle as unknown as { deps: CloudV2LifecycleDeps }).deps;
     for (const on of [true, false]) {
       const shipped = await executionFixture(pool, { lifecycle: true, ...(on ? { silentWorkerStop: true } : {}) });
-      try { expect(deps(shipped).silentWorkerStop === true).toBe(on); } finally { await shipped.close(); }
+      try {
+        expect(deps(shipped).silentWorkerStop === true).toBe(on);
+        expect(typeof deps(shipped).silentWorkerAbsent === "function").toBe(on);
+        // The shipped probe proves nobody home only on a dialable route: this fixture has none, so it is spared.
+        if (on) expect(await deps(shipped).silentWorkerAbsent!(shipped.workspace.id)).toBe(false);
+      } finally { await shipped.close(); }
     }
+  });
+
+  // A control-plane or database outage loses a live worker's busy reports, so the database alone cannot tell it apart.
+  it.each(["message", "accepted"] as const)("does not stop it, with a %s pending, when its worker answers the route probe", async pending => {
+    await pend(pending);
+    await silentFor();
+    const pendingBefore = await outbox();
+    const { lifecycle: shipped, absent, warn } = lifecycle(true, vi.fn(async (_id: string) => false));
+    await shipped.run();
+    expect(absent).toHaveBeenCalledWith(f.workspace.id);
+    expect(await state()).toBe("running");
+    expect(await outbox()).toEqual(pendingBefore);
+    expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toEqual([]);
+  });
+
+  it("does not stop it from a process that has not yet swept cleanly for the deadline", async () => {
+    await pend("accepted");
+    await silentFor();
+    const { lifecycle: shipped, absent } = lifecycle(true);
+    await shipped.tick();
+    expect(absent).not.toHaveBeenCalled();
+    expect(await state()).toBe("running");
+  });
+
+  it("names a silent message as a message beside a turn that waits for a person", async () => {
+    // Chat a: a turn waiting for a person (not silent). Chat b: a message no pull took.
+    await f.dispatch(f.prompt());
+    await system("UPDATE cloud_v2_prompt_outbox SET awaiting_input=true WHERE workspace_id=$1 AND state IN ('dispatching','accepted')", [f.workspace.id]);
+    expect((await f.send({ ...f.prompt(), chatId: "other" })).status).toBe(201);
+    await silentFor();
+    expect(await f.cp.store.silentWorkers(before())).toEqual([{ id: f.workspace.id, silentSince: expect.any(String), pending: "message" }]);
   });
 
   it.each(["message", "accepted"] as const)("leaves it running with the switch off, with a %s pending", async pending => {
     await pend(pending);
     await silentFor();
     const pendingBefore = await outbox();
-    await lifecycle(false).lifecycle.tick();
+    await lifecycle(false).lifecycle.run();
     expect(await state()).toBe("running");
     expect(await outbox()).toEqual(pendingBefore);
   });

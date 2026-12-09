@@ -359,48 +359,121 @@ describe("lifecycle sweep gate", () => {
       } finally { await stop(); }
     });
 
-    // A begun turn is no provider stop suspect: a probe that found none does not stand for this scan.
-    it("scans once a minute whatever the probe found, however often the sweep runs, and logs each stop once", async () => {
-      vi.useFakeTimers();
+    const stops = (warn: ReturnType<typeof vi.fn>) => warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop");
+    /** A silent candidate always found, a probe that finds nobody home, and sweeps every 2 s. */
+    function silent(absent = vi.fn(async (_id: string) => true), extra: Partial<Record<string, unknown>> = {}) {
       const warn = vi.fn();
-      const f = setup(async () => NONE, [], () => 2_000, { silentWorkerStop: true, logger: { warn } });
+      const f = setup(async () => NONE, [], () => 2_000, { silentWorkerStop: true, silentWorkerAbsent: absent, logger: { warn }, ...extra });
       f.store.nextLifecycleDue.mockResolvedValue(2_000);
+      f.store.silentWorkers.mockImplementation(async () => [{ id, silentSince: new Date(Date.now() - 21 * 60_000).toISOString(), pending: "turn" }]);
+      return { ...f, warn, absent };
+    }
+
+    // A control-plane or database outage loses healthy workers' busy reports: a process that has not swept cleanly
+    // for the whole deadline cannot tell their silence from a dead worker's.
+    it("stops nothing until the process has swept for the deadline without a failure, then scans once a minute", async () => {
+      vi.useFakeTimers();
+      const f = silent();
       const stop = f.lifecycle.start();
       try {
-        // The first sweep is a full pass: it scans, finds nothing.
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(19 * 60_000 + 50_000);
+        expect(f.counts().probe).toBeGreaterThan(100);
+        expect(f.store.silentWorkers).not.toHaveBeenCalled();
+        expect(f.absent).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(20_000);
         expect(f.store.silentWorkers).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(50_000);
-        expect(f.counts().probe).toBeGreaterThan(10);
-        expect(f.store.silentWorkers).toHaveBeenCalledOnce();
-        const silentSince = new Date(Date.now() - 21 * 60_000).toISOString();
-        f.store.silentWorkers.mockResolvedValue([{ id, silentSince, pending: "turn" }]);
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(f.store.silentWorkers).toHaveBeenCalledTimes(2);
-        const [before, limit] = f.store.silentWorkers.mock.calls[1]!;
+        const [before, limit] = f.store.silentWorkers.mock.calls[0]!;
         expect(Date.now() - before.getTime()).toBeGreaterThanOrEqual(20 * 60_000);
         expect(limit).toBeLessThanOrEqual(4);
+        expect(f.absent).toHaveBeenCalledExactlyOnceWith(id);
         expect(f.store.stopSilentWorker).toHaveBeenCalledExactlyOnceWith(id, before);
-        expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toEqual([["[cloud-v2] silent worker stop",
+        expect(stops(f.warn)).toEqual([["[cloud-v2] silent worker stop",
           { workspaceId: id.slice(0, 8), reason: "worker_silent", pending: "turn", silentSeconds: expect.any(Number) }]]);
-        // A stop the recheck refused is not logged.
+        // Once a minute, however often the sweep runs; a stop the recheck refused is not logged.
         f.store.stopSilentWorker.mockResolvedValue(false);
         await vi.advanceTimersByTimeAsync(60_000);
+        expect(f.store.silentWorkers).toHaveBeenCalledTimes(2);
         expect(f.store.stopSilentWorker).toHaveBeenCalledTimes(2);
-        expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toHaveLength(1);
+        expect(stops(f.warn)).toHaveLength(1);
       } finally { await stop(); }
+    });
+
+    it.each([
+      ["a failed sweep probe", (f: ReturnType<typeof silent>) => { f.sweepProbe.read.mockRejectedValueOnce(new Error("db down")); }],
+      ["a failed sweep", (f: ReturnType<typeof silent>) => { f.store.idleSince.mockRejectedValueOnce(new Error("db down")); f.lifecycle.wake(); }],
+      ["a failed scan", (f: ReturnType<typeof silent>) => { f.store.silentWorkers.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "db_unavailable" })); }],
+      ["a pause in sweeping", () => { vi.setSystemTime(Date.now() + 5 * 60_000); }],
+    ])("restarts the clock after %s", async (_name, fail) => {
+      vi.useFakeTimers();
+      const f = silent();
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(21 * 60_000);
+        const stopped = f.store.stopSilentWorker.mock.calls.length;
+        expect(stopped).toBeGreaterThan(0);
+        fail(f);
+        await vi.advanceTimersByTimeAsync(19 * 60_000);
+        expect(f.store.stopSilentWorker).toHaveBeenCalledTimes(stopped);
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(f.store.stopSilentWorker.mock.calls.length).toBeGreaterThan(stopped);
+      } finally { await stop(); }
+    });
+
+    it("does not stop a workspace whose worker answers the probe, nor probe it again for ten minutes", async () => {
+      vi.useFakeTimers();
+      const f = silent(vi.fn(async (_id: string) => false));
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(21 * 60_000);
+        expect(f.absent).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(9 * 60_000);
+        expect(f.store.silentWorkers.mock.calls.length).toBeGreaterThan(5);
+        expect(f.absent).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(f.absent).toHaveBeenCalledTimes(2);
+        expect(f.store.stopSilentWorker).not.toHaveBeenCalled();
+        expect(stops(f.warn)).toEqual([]);
+      } finally { await stop(); }
+    });
+
+    it("stops nothing without the probe, and a failing probe stops nothing", async () => {
+      vi.useFakeTimers();
+      for (const f of [silent(vi.fn(async (_id: string) => true), { silentWorkerAbsent: undefined }), silent(vi.fn(async (_id: string): Promise<boolean> => { throw new Error("boom"); }))]) {
+        const stop = f.lifecycle.start();
+        try {
+          await vi.advanceTimersByTimeAsync(25 * 60_000);
+          expect(f.store.stopSilentWorker).not.toHaveBeenCalled();
+        } finally { await stop(); }
+      }
+    });
+
+    it("probes candidates beside the sweep, never holding it, one scan at a time", async () => {
+      vi.useFakeTimers();
+      // A probe takes as long as two slow refusals.
+      const f = silent(vi.fn(async (_id: string) => { await new Promise(resolve => setTimeout(resolve, 90_000)); return true; }));
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(20 * 60_000 + 10_000);
+        expect(f.absent).toHaveBeenCalledOnce();
+        const probes = f.counts().probe;
+        await vi.advanceTimersByTimeAsync(70_000);
+        expect(f.counts().probe - probes).toBeGreaterThan(20);
+        expect(f.store.silentWorkers).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(f.store.stopSilentWorker).toHaveBeenCalledOnce();
+      } finally { const stopped = stop(); await vi.advanceTimersByTimeAsync(90_000); await stopped; }
     });
 
     it("keeps the rest of the pass when the scan fails", async () => {
       vi.useFakeTimers();
-      const warn = vi.fn();
-      const f = setup(async () => NONE, [], () => null, { silentWorkerStop: true, logger: { warn } });
-      f.store.silentWorkers.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "db_unavailable" }));
+      const f = silent();
+      f.store.silentWorkers.mockRejectedValue(Object.assign(new Error("down"), { code: "db_unavailable" }));
       const stop = f.lifecycle.start();
       try {
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(f.counts()).toEqual({ probe: 0, ...FULL });
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining("silent worker scan failed"));
+        await vi.advanceTimersByTimeAsync(21 * 60_000);
+        expect(f.store.silentWorkers).toHaveBeenCalled();
+        expect(f.warn).toHaveBeenCalledWith(expect.stringContaining("silent worker scan failed"));
+        expect(f.counts().probe).toBeGreaterThan(100);
       } finally { await stop(); }
     });
   });

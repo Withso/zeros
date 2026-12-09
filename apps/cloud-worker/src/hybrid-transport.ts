@@ -597,7 +597,10 @@ export class HybridTransport implements Transport {
         this.mark("worker_applied_ready"); this.appliedReady = true;
         if (this.bootTimings) this.sendTimings(); else this.pendingTimings.length = 0;
       }
-      this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat(); this.reportWaiting();
+      this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat();
+      // A busy worker's reports were lost while it was away, and the control plane stops a workspace whose worker goes
+      // silent with a turn pending: report busy now, not at the next pulse (an unchanged configuration reports nothing).
+      if (!this.idle || this.pendingCompletionAt !== undefined) void this.activity(); else this.reportWaiting();
     })().catch(error => this.failed(error)).finally(() => {
       this.recovering = undefined;
       if (this.recoverRequested) { this.recoverRequested = false; this.recover(); }
@@ -720,11 +723,15 @@ export class HybridTransport implements Transport {
         this.activityRequested = false;
         const completedAt = this.pendingCompletionAt;
         const idle = this.idle && completedAt === undefined;
+        // A busy report that fails does not count: the next one is not held back behind it.
+        const reported = this.lastBusy;
         if (!idle) this.lastBusy = Date.now();
         const waiting = this.waitingDue() ? { seq: this.waitingSeq, chats: this.waiting } : undefined;
         if (waiting) this.waitingSent = waiting.seq;
-        const pushed = await this.listener.activity(idle, waiting);
-        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle, waiting)));
+        const { pushed, reply } = await (async () => {
+          const pushed = await this.listener.activity(idle, waiting);
+          return { pushed, reply: pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle, waiting))) };
+        })().catch(error => { if (!idle) this.lastBusy = reported; throw error; });
         if (waiting && reply.waiting === waiting.seq) this.waitingConfirmed = waiting.seq;
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });

@@ -6,7 +6,7 @@ import { dialWorker, WorkerConnectionFailure, type WorkerRoute } from "./worker-
 export const LIVE_CONNECTION_UNAVAILABLE = "live_connection_unavailable";
 export const LIVE_RECOVERY_WINDOW_MS = 60_000;
 const DIAL_MS = 15_000, RETRY_MS = 2_000;
-type BoundRoute = WorkerRoute & { url: string; token: string; bootId: string; workerTokenHash: string };
+export type BoundRoute = WorkerRoute & { url: string; token: string; bootId: string; workerTokenHash: string };
 type Recovery = { route: BoundRoute; abort: AbortController; flight: Promise<void>; escalated: boolean };
 type Verification = "connected" | "gateway" | "unavailable" | "changed";
 
@@ -28,6 +28,8 @@ function bound(route: WorkerRoute): route is BoundRoute {
   return route.workspace.state === "running" && !route.workspace.archivedAt && !!route.workspace.boatSandboxId &&
     !!route.url && !!route.token && !!route.bootId && !!route.workerTokenHash;
 }
+/** A running, unarchived workspace's route with everything a dial needs. */
+export const isBoundLiveRoute = (route: WorkerRoute): route is BoundRoute => bound(route);
 export function sameLiveRoute(a: WorkerRoute, b: WorkerRoute | null): b is BoundRoute {
   return b !== null && bound(b) && a.workspace.id === b.workspace.id && a.workspace.boatSandboxId === b.workspace.boatSandboxId &&
     a.bootId === b.bootId && a.accessEpoch === b.accessEpoch && a.workerTokenHash === b.workerTokenHash && a.url === b.url && a.token === b.token;
