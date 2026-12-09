@@ -27,6 +27,8 @@ export const HISTORY_BATCH_FEATURE = "history-batch-v1";
 /** history-cadence-v1: a running turn's server copy follows the cadence the control plane names in config.historyCadence
  * ("turn-30s": at most once per 30 s plus boundaries); absent, today's timings. */
 export const HISTORY_CADENCE_FEATURE = "history-cadence-v1";
+/** history-gzip-v1: with config.historyGzip, the worker may send a history batch body with Content-Encoding: gzip. */
+export const HISTORY_GZIP_FEATURE = "history-gzip-v1";
 /** A worker that takes a new turn's lease from its begin reply (one request instead of two). */
 export const BEGIN_LEASE_FEATURE = "begin-lease-v1";
 /** A workspace of several repositories: config.workspace.root and .repositories, and a repository on GitHub token requests. */
@@ -244,6 +246,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     turnEvents: z.literal(1).optional(),
     /** history-cadence-v1: the running turn's server-copy cadence (CLOUD_V2_HISTORY_CADENCE=conductor). */
     historyCadence: z.literal("turn-30s").optional(),
+    /** history-gzip-v1: history/batch accepts a gzip body (CLOUD_V2_HISTORY_GZIP_ENABLED). */
+    historyGzip: z.literal(1).optional(),
     bootTimings: z.literal(1).optional(),
     checkoutFailureCause: z.literal(1).optional(),
     checkoutUpstream: z.literal(1).optional(),

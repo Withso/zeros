@@ -1,9 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
+import { CLOUD_V2_MAX_FRAME_BYTES } from "./contract.js";
 // The real worker is a test oracle; the deployed control plane stays standalone.
 import { SessionStore } from "../../../cloud-worker/src/sessions/session-store.js";
 import { HistoryMirror } from "../../../cloud-worker/src/sessions/history-mirror.js";
@@ -80,6 +82,61 @@ suite("history-batch-v1: frames from several chats in one request and one transa
     expect((await batch(1, [{ chats: [{ id: "a" }] }], false)).status).toBe(404);
     expect((await batch(1, [{ chats: [{ id: "a" }] }])).status).toBe(200);
     expect((await batch(5, [{ chats: [{ id: "b" }] }])).status).toBe(409);
+  });
+
+  it("history-gzip-v1: the same batches gzipped store exactly what plain batches store", async () => {
+    const payload = (id: string) => JSON.stringify({ id, kind: "text", role: "assistant", text: `Reading the file and editing ${id}. `.repeat(30), createdAt: 1 });
+    const batches = [
+      [{ chats: [{ id: "a" }, { id: "b" }] }, { messages: { chatId: "a", replace: true, historyState: { revision: 0 }, digest, rows: [{ ...row("a1"), payload: payload("a1") }] } }],
+      [{ messages: { chatId: "a", rows: Array.from({ length: 12 }, (_, i) => ({ ...row(`a${i + 2}`), payload: payload(`a${i + 2}`) })) } },
+        { messages: { chatId: "b", rows: [{ ...row("b1"), payload: payload("b1") }] } }],
+      [{ chatDeletions: ["b"] }],
+    ];
+    const replies: unknown[] = [];
+    let sequence = 1;
+    for (const frames of batches) {
+      const plain = await batch(sequence, frames);
+      expect(plain.status).toBe(200);
+      replies.push(await plain.json());
+      // A lost reply's replay is idempotent either way.
+      expect((await batch(sequence, frames)).status).toBe(200);
+      sequence += frames.length;
+    }
+    const stored = async (workspaceId: string) => ({
+      messages: (await pool.query("SELECT chat_id, msg_id, kind, payload, created_at_ms FROM cloud_v2_messages WHERE workspace_id=$1 ORDER BY chat_id, msg_id", [workspaceId])).rows,
+      chats: (await pool.query("SELECT chat_id, row, history_digest, deleted_at IS NOT NULL AS deleted FROM cloud_v2_chats WHERE workspace_id=$1 ORDER BY chat_id", [workspaceId])).rows,
+      cache: (await pool.query("SELECT chat_id, revision, resync_revision, message_count FROM cloud_v2_history_cache WHERE workspace_id=$1 ORDER BY chat_id", [workspaceId])).rows,
+      changes: (await pool.query("SELECT chat_id, msg_id, revision FROM cloud_v2_history_changes WHERE workspace_id=$1 ORDER BY chat_id, msg_id", [workspaceId])).rows,
+      sequence: Number((await pool.query("SELECT worker_history_sequence FROM cloud_v2_workspaces WHERE id=$1", [workspaceId])).rows[0].worker_history_sequence),
+    });
+    const plain = await stored(f.workspace.id);
+    // Not offered (the flag is off for this control plane): a gzip body is refused, so the worker resends plain.
+    expect((await f.worker("history/batch", { bootId: f.boot, sequence, frames: [{ chats: [{ id: "c" }] }] },
+      { features: `${capabilities()},history-gzip-v1`, gzip: true })).status).toBe(415);
+    expect(await stored(f.workspace.id)).toEqual(plain);
+    // A second workspace, on a control plane with the flag on.
+    const gzip = await executionFixture(pool, { teamOwnership: true, historyGzip: true });
+    cleanups.push(async () => { await gzip.close(); await gzip.cp.teamSharing.signals.close(); });
+    await gzip.login(); await gzip.activate();
+    const features = `${capabilities()},history-gzip-v1`;
+    expect((await (await gzip.hello(features)).json()).config.historyGzip).toBe(1);
+    sequence = 1;
+    for (const [index, frames] of batches.entries()) {
+      const compressed = await gzip.worker("history/batch", { bootId: gzip.boot, sequence, frames }, { features, gzip: true });
+      expect(compressed.status).toBe(200);
+      expect(await compressed.json()).toEqual(replies[index]);
+      expect((await gzip.worker("history/batch", { bootId: gzip.boot, sequence, frames }, { features, gzip: true })).status).toBe(200);
+      sequence += frames.length;
+    }
+    const compressed = await stored(gzip.workspace.id);
+    // Chat b's row went with its deletion.
+    expect(plain.messages.map(message => message.msg_id)).toEqual(["a1", "a10", "a11", "a12", "a13", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"]);
+    expect(compressed).toEqual(plain);
+    // A bomb past the frame cap is refused before any row; plain bodies stay accepted from the same worker.
+    const bomb = await gzip.app.request("/v2/cloud/worker/history/batch", { method: "POST", body: gzipSync(Buffer.alloc(CLOUD_V2_MAX_FRAME_BYTES + 1, 0x20)),
+      headers: { authorization: `Bearer ${gzip.token}`, "x-zeros-worker-boot": gzip.boot, "x-zeros-worker-features": features, "content-encoding": "gzip", "content-type": "application/json" } });
+    expect(bomb.status).toBe(413);
+    expect(await stored(gzip.workspace.id)).toEqual(compressed);
   });
 
   it("a real worker mirror with batching leaves the control plane equal to the VM store", async () => {

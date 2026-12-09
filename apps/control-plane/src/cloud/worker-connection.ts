@@ -1,6 +1,6 @@
 import { ENVIRONMENT_RELOAD_FEATURE } from "./environment-contract.js";
 import WebSocket from "ws";
-import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE, DEV_FIXTURE_GIT_FEATURE, DIRECT_GITHUB_FEATURE, HISTORY_CADENCE_FEATURE } from "./contract.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE, DEV_FIXTURE_GIT_FEATURE, DIRECT_GITHUB_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
 
 /** Port credentials stay out of ordinary documents; only an authorized sync
@@ -30,6 +30,7 @@ export const workerSupportsCheckoutFailureCause = (socket: WebSocket): boolean =
 export const workerSupportsCheckoutUpstream = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("checkout-upstream-v1") ?? false;
 export const workerSupportsDirectGithub = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(DIRECT_GITHUB_FEATURE) ?? false;
 export const workerSupportsHistoryCadence = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(HISTORY_CADENCE_FEATURE) ?? false;
+export const workerSupportsHistoryGzip = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(HISTORY_GZIP_FEATURE) ?? false;
 export const workerSupportsHistoryDigests = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-digest-v1") ?? false;
 export const workerSupportsHistoryBatch = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-batch-v1") ?? false;
 export const workerSupportsLiveWaiting = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("live-waiting-v1") ?? false;

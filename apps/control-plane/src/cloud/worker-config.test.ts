@@ -367,6 +367,16 @@ it("keeps the running turn's history cadence at today's timings until a deployme
     expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_CADENCE: value })).toThrow("Invalid environment: CLOUD_V2_HISTORY_CADENCE must be default or conductor");
 });
 
+it("keeps gzip history batches off until a deployment enables them, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.historyGzip).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_HISTORY_GZIP_ENABLED: " TRUE " }).cloudV2?.historyGzip).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_HISTORY_GZIP_ENABLED: "false" }).cloudV2?.historyGzip).toBe(false);
+  for (const value of ["1", "yes", "gzip"])
+    expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_GZIP_ENABLED: value })).toThrow("Invalid environment: CLOUD_V2_HISTORY_GZIP_ENABLED must be true or false");
+});
+
 it("keeps the longer worker GitHub credential hold off until a deployment enables it, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

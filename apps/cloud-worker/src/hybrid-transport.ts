@@ -2,6 +2,8 @@ import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "@zeros/pr
 import { NotifyUserWorkerRequestSchema, type NotifyUserWorkerRequest } from "@zeros/protocol/notify-user";
 import type { NotifyUserDelivery } from "./notify-user/service";
 import { randomInt, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import type { LocalCommandInput } from "@zeros/protocol/local-commands";
 import { requestLocalCommand } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
@@ -49,6 +51,7 @@ const TURN_EVENTS_COALESCE_MS = 50;
  * took up to 2 s on a saturated database; detaching sooner only added requests to it (Alpha load, 2026-11-17). */
 const TURN_EVENTS_WAIT_MS = 3_000;
 const BEGIN_TIMEOUT_MS = 30_000;
+const gzipAsync = promisify(gzip);
 function settleEvent(queued: QueuedTurnEvent, value: Record<string, unknown> | undefined, error?: unknown): void {
   if (queued.settled) return;
   queued.settled = true; queued.release?.();
@@ -117,6 +120,9 @@ export class HybridTransport implements Transport {
   private historyFlight: Promise<boolean> = Promise.resolve(true);
   /** history-batch-v1 answered 404 (a rolled-back control plane): batches stop for the rest of this boot. */
   historyBatchRefused = false;
+  /** history-gzip-v1: config.historyGzip offered; refused once (400, 413 or 415 to a gzip batch), plain for this boot. */
+  private historyGzip = false;
+  private historyGzipRefused = false;
   private requests = new Set<AbortController>();
   private readonly reportedTimings = new Set<CloudV2WorkerTiming["phase"]>();
 
@@ -390,6 +396,7 @@ export class HybridTransport implements Transport {
     if (!this.waitingNew() || !this.registered || this.stopped) return;
     if (this.activityFlight) this.activityRequested = true; else void this.activity();
   }
+  setHistoryGzip(on: boolean): void { this.historyGzip = on; }
   setTurnEvents(on: boolean): void {
     this.turnEvents = on;
     if (!on) this.detachEvents(this.queuedEvents.splice(0));
@@ -614,15 +621,18 @@ export class HybridTransport implements Transport {
       const last = pending.sequence + pending.frames.length - 1;
       // Taken once: a replay after a lost reply resends exactly these (each event is idempotent).
       pending.events ??= this.eventsEnabled() ? this.queuedEvents.splice(0, CLOUD_V2_MAX_TURN_EVENTS) : [];
+      let gzip = false;
       while (!this.historyBatchRefused) {
         const events = pending.events;
         if (!pending.frames.length && !events.length) { this.pendingHistory = undefined; return; }
         try {
           this.historyRequestActive = true;
           let raw: Record<string, unknown>;
+          gzip = this.historyGzip && !this.historyGzipRefused;
           try {
             raw = await this.request("history/batch", { bootId: this.bootId, sequence: pending.sequence,
-              frames: pending.frames.map(({ t: _t, ...frame }) => frame), ...(events.length ? { events: events.map(queued => queued.event) } : {}) });
+              frames: pending.frames.map(({ t: _t, ...frame }) => frame), ...(events.length ? { events: events.map(queued => queued.event) } : {}) },
+              undefined, undefined, undefined, gzip);
           } finally { this.historyRequestActive = false; }
           const reply = CloudV2WorkerHistoryBatchReplySchema.safeParse(raw);
           if (!reply.success || reply.data.sequence !== last) throw new Error("Invalid history acknowledgement.");
@@ -632,6 +642,11 @@ export class HybridTransport implements Transport {
           this.scheduleEvents();
           return;
         } catch (error) {
+          // A control plane (or a proxy) that does not take the encoding: the same batch again as plain JSON, and no
+          // gzip for the rest of this boot. The plain retry meets every other refusal below as before.
+          if (gzip && error instanceof HttpFailure && (error.status === 400 || error.status === 413 || error.status === 415)) {
+            this.historyGzipRefused = true; continue;
+          }
           if (error instanceof HttpFailure && error.status === 404) {
             // A control plane rolled back past history-batch-v1: no more batches (or batched events) this boot, and
             // the events must not wait for the per-frame fallback below to succeed.
@@ -738,7 +753,7 @@ export class HybridTransport implements Transport {
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
-  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string): Promise<Record<string, unknown>> {
+  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string, gzip = false): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     if (this.stopped) throw new Error("Worker stopped.");
     const controller = new AbortController(); this.requests.add(controller);
@@ -759,14 +774,16 @@ export class HybridTransport implements Transport {
       if (deadline <= Date.now()) throw new Error("Worker request timed out.");
       const payload = body === undefined ? undefined : JSON.stringify(body);
       if (payload && Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES) throw new Error("Worker payload too large.");
+      const encoded = payload !== undefined && gzip ? await gzipAsync(payload) : payload;
       const response = await (this.options.fetch ?? fetch)(joinBasePath(this.options.apiUrl, `/v2/cloud/worker/${path}`), {
         method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId,
+          ...(encoded instanceof Uint8Array ? { "Content-Encoding": "gzip" } : {}),
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.
           ...WORKER_FEATURES_HEADER,
           ...(reuseContextId ? { [SHARED_TURN_CONTEXT_HEADER]: reuseContextId } : {}),
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
-        ...(payload === undefined ? {} : { body: payload }), redirect: "error", signal: controller.signal,
+        ...(encoded === undefined ? {} : { body: encoded }), redirect: "error", signal: controller.signal,
       });
       if (!response.ok) {
         let code: "mcp_auth_required" | undefined, githubReason: CloudGithubUnavailableReason | undefined, contextCode: string | undefined, agent: string | undefined,
