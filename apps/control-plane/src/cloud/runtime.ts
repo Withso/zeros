@@ -37,10 +37,14 @@ export function cloudV2Runtime(sha256: string, store: CloudStorage, previewScope
   };
 }
 
-const UNIT = `[Unit]
+export const WORKER_UNIT = `[Unit]
 Description=Zeros cloud workspace worker
 After=network-online.target
 Wants=network-online.target
+# A worker that keeps exiting stays down after five starts in five minutes, as
+# in Conductor. Token delivery and activation reset the count before they start it.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 # The control plane writes the credential after boot and then starts the unit.
 ConditionPathExists=/home/user/.config/zeros/worker-token
 ConditionPathExists=/opt/zeros/worker-auth.json
@@ -85,7 +89,7 @@ export function installRuntimeCommand(runtime: { sha256: string; url: string; pu
     "set -eu",
     // A resumed VM usually has everything already. Comparing first skips the
     // lock, the download check and every privileged rewrite on a slow restored disk.
-    `unit=$(printf %s ${quote(b64(UNIT))} | base64 -d)`,
+    `unit=$(printf %s ${quote(b64(WORKER_UNIT))} | base64 -d)`,
     `profile=$(printf %s ${quote(b64(PROFILE))} | base64 -d)`,
     ...(keysJson ? [`keys=$(printf %s ${quote(b64(keysJson))} | base64 -d)`] : []),
     ...[runtime.sha256, ...(options.keep ? [options.keep] : [])].map(sha =>
@@ -187,6 +191,8 @@ export function activateRuntimeCommand(input: { sha256: string; previousSha256: 
     `sudo -n touch ${marker}`,
     `sync -f /opt/zeros; sync -f ${permits}`,
     `rm -rf ${COMPILE_CACHE} 2>/dev/null || true`,
+    // A rollback restarts a target that may have used up its start limit.
+    "sudo -n systemctl reset-failed zeros-worker.service || true",
     "sudo -n systemctl restart zeros-worker.service",
     "echo activation-recorded",
   ].join("\n"))}`;

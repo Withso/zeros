@@ -25,7 +25,9 @@ function fence(input: Binding): string[] {
     "  while IFS='=' read -r key value; do",
     "    case \"$key\" in ActiveState) active=$value;; MainPID) main=$value;; ControlPID) control=$value;; ControlGroup) group=$value;; esac",
     "  done <<< \"$state\"",
-    "  [ \"$active\" = inactive ] && [ \"$main\" = 0 ] && [ \"$control\" = 0 ] || return 1",
+    // A unit past its start limit stays failed after stop, with nothing running.
+    "  case \"$active\" in inactive|failed) ;; *) return 1;; esac",
+    "  [ \"$main\" = 0 ] && [ \"$control\" = 0 ] || return 1",
     "  [ -z \"$group\" ] || [ \"$group\" = /system.slice/zeros-worker.service ] || return 1",
     // populated includes every descendant cgroup, even after the leader exits.
     "  if [ -d /sys/fs/cgroup/system.slice/zeros-worker.service ]; then",

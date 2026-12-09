@@ -14,6 +14,8 @@ interface Options {
   compute: Pick<CloudV2Compute, "execLong">;
   runtimeForWorkspace(workspace: CloudV2Workspace): Promise<CloudV2Runtime>;
   drainActive?(): Promise<boolean>;
+  /** False: no new handoff starts; one already committed still finishes or rolls back. */
+  liveUpdates?: boolean;
   sleep?(ms: number): Promise<void>;
   logger?: Pick<Console, "warn">;
 }
@@ -38,6 +40,8 @@ export class RuntimeAdoption {
 
   async request(token: string, bootId: string, input: CloudRuntimeUpdateRequest): Promise<CloudRuntimeUpdateReply> {
     if (this.closed) return { status: "unavailable" };
+    if (this.options.liveUpdates === false && (input.op === "prepare" || input.op === "commit" || (input.op === "status" && !input.id)))
+      return { status: "unavailable" };
     const { handoffs } = this.options;
     if (input.op === "ready") {
       const workspace = await this.session(token, bootId, input.id);

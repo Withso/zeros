@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cloudV2PreviewResourceScope } from "./resource-names.js";
-import { cloudV2Runtime, installRuntimeCommand, prepareRuntimeCommand } from "./runtime.js";
+import { WORKER_UNIT, cloudV2Runtime, installRuntimeCommand, prepareRuntimeCommand } from "./runtime.js";
 
 const sha256 = "a".repeat(64);
 const url = "https://r2.example.test/bucket/cloud-v2/runtime/aaa.tar.gz?X-Amz-Signature=abc&X-Amz-Expires=900";
@@ -156,6 +156,15 @@ describe("cloud v2 runtime install", () => {
       expect(run(wake)).not.toMatch(/runtime-(?:kept|changed)/);
       expect(commands()).toBe(settled);
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it("stops restarting a worker that keeps exiting instead of retrying it every two seconds forever", () => {
+    const sections = new Map(WORKER_UNIT.split(/^(?=\[)/m).map(section => [section.slice(0, section.indexOf("\n")), section.split("\n")]));
+    // Start limits belong in [Unit]; systemd keeps the [Service] spellings only for compatibility.
+    expect(sections.get("[Unit]")).toEqual(expect.arrayContaining(["StartLimitIntervalSec=300", "StartLimitBurst=5"]));
+    expect(sections.get("[Service]")).toEqual(expect.arrayContaining(["Restart=always", "RestartSec=2"]));
+    expect(sections.get("[Service]")!.some(line => line.startsWith("StartLimit"))).toBe(false);
+    expect(installRuntimeCommand({ sha256, url })).toContain(Buffer.from(WORKER_UNIT).toString("base64"));
   });
 
   it("refuses a malformed version or a non-https source", () => {

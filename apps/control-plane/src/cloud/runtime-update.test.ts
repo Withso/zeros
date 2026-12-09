@@ -60,14 +60,14 @@ it("verifies and stages bytes without activation, then activates once and retain
   mkdirSync(dirname(compiled), { recursive: true }); writeFileSync(compiled, "current runtime");
   f.run(command);
   expect(readlinkSync(f.current)).toBe(join(f.runtimes, f.sha256));
-  expect(readFileSync(f.log, "utf8")).toBe("restart zeros-worker.service\n");
+  expect(readFileSync(f.log, "utf8")).toBe("reset-failed zeros-worker.service\nrestart zeros-worker.service\n");
   f.run(pruneRuntimeCommand(f.sha256, f.old));
   expect(existsSync(join(f.runtimes, f.old))).toBe(true);
   expect(existsSync(join(f.runtimes, f.extra))).toBe(false);
   f.run(completeRuntimeCommand(activation)); f.run(completeRuntimeCommand(activation));
   expect(readFileSync(join(f.root, "opt/zeros/worker-runtime.env"), "utf8")).toBe(`CLOUD_V2_RUNTIME_SHA256=${f.sha256}\n`);
   expect(readFileSync(join(f.root, "home/user/.local/share/zeros/cloud-worker/runtime-handoffs", `completed-${id}-${activation.bootId}`), "utf8")).toBe("");
-  expect(readFileSync(f.log, "utf8")).toBe("restart zeros-worker.service\n");
+  expect(readFileSync(f.log, "utf8")).toBe("reset-failed zeros-worker.service\nrestart zeros-worker.service\n");
   expect(readFileSync(compiled, "utf8")).toBe("current runtime");
 });
 
@@ -137,5 +137,5 @@ it("a natural token delivery clears the private override and fences a delayed ol
   expect(() => f.run(activateRuntimeCommand({ sha256: f.sha256, previousSha256: f.old, id, bootId: randomUUID(), instanceId: randomUUID(),
     tokenSha256: f.tokenSha256, expectedBootIds: [f.bootId] }))).toThrow();
   expect(readlinkSync(f.current)).toBe(join(f.runtimes, f.old));
-  expect(readFileSync(f.log, "utf8")).toBe("is-enabled --quiet zeros-worker.service\nrestart zeros-worker.service\n");
+  expect(readFileSync(f.log, "utf8")).toBe("is-enabled --quiet zeros-worker.service\nreset-failed zeros-worker.service\nrestart zeros-worker.service\n");
 });

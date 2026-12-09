@@ -382,7 +382,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const runtimeHandoffs = new RuntimeHandoffStore(pool, v2.relayClientLease && processLease ? { lease: processLease } : {});
   const runtimeUpdates = new RuntimeAdoption({ handoffs: runtimeHandoffs, store, compute, runtimeForWorkspace,
-    drainActive: () => buildDrainActive(pool), logger: console });
+    drainActive: () => buildDrainActive(pool), logger: console, liveUpdates: v2.runtimeLiveUpdates !== false });
   const continueSource: typeof github.continueSource = async (workspace, proof) => {
     if (isDevFixture(workspace)) {
       const run = await fixtureRun(workspace);

@@ -476,6 +476,9 @@ export type CloudV2Config = {
   relayClientLease?: boolean;
   /** Finish the stop when Boat archives a running VM on its own (cloud/provider-stop.ts). Default off. */
   providerStopRecovery?: "off" | "observe" | "on";
+  /** CLOUD_V2_RUNTIME_LIVE_UPDATES: a running worker may move to a newer pin in place (cloud/runtime-adoption.ts).
+   * Off, a pin reaches a VM only when it is created or woken. Default on. */
+  runtimeLiveUpdates?: boolean;
   /** How long after start a replica waits before async creates. Defaults to
    * one lifecycle scan interval, or none on the development channel. */
   asyncCreateDelayMs?: number;
@@ -613,6 +616,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (!["off", "on"].includes(relayClientLease)) throw new Error("Invalid environment: CLOUD_V2_RELAY_CLIENT_LEASE must be off or on");
   const providerStopRecovery = env.CLOUD_V2_PROVIDER_STOP_RECOVERY?.trim().toLowerCase() || "off";
   if (!["off", "observe", "on"].includes(providerStopRecovery)) throw new Error("Invalid environment: CLOUD_V2_PROVIDER_STOP_RECOVERY must be off, observe or on");
+  const runtimeLiveUpdates = env.CLOUD_V2_RUNTIME_LIVE_UPDATES?.trim().toLowerCase() || "on";
+  if (!["off", "on"].includes(runtimeLiveUpdates)) throw new Error("Invalid environment: CLOUD_V2_RUNTIME_LIVE_UPDATES must be off or on");
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
   if (actingUserDefault && !["0", "1"].includes(actingUserDefault)) throw new Error("Invalid environment: ZEROS_CLOUD_ACTING_USER_DEFAULT must be 0 or 1");
   const teamOwnership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
@@ -701,6 +706,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     deviceHeldHeartbeat: deviceHeldHeartbeat === "on",
     relayClientLease: relayClientLease === "on",
     providerStopRecovery: providerStopRecovery as "off" | "observe" | "on",
+    runtimeLiveUpdates: runtimeLiveUpdates === "on",
     actingUserDefault: actingUserDefault === "1",
     teamOwnership,
     workerSigningKey, ...(previous ? { workerSigningKeyPrevious: previous } : {}),

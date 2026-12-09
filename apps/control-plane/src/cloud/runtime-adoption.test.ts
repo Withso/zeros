@@ -59,3 +59,43 @@ describe("runtime adoption observation", () => {
     expect(time.sleeps).toEqual([]);
   });
 });
+
+describe("live runtime updates", () => {
+  const TOKEN = "zw2w_fixture", BOOT = randomUUID();
+  function subject(liveUpdates?: boolean) {
+    const workspace = { id: randomUUID(), state: "running", executionMode: "legacy" };
+    const store = { workerSession: async () => workspace } as unknown as CloudV2Store;
+    const compute = { execLong: vi.fn(async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false })) };
+    const prepared = handoff("prepared", Date.now(), { workspace_id: workspace.id, old_boot_id: BOOT });
+    const handoffs = { runtime: vi.fn(async () => "a".repeat(64)), prepare: vi.fn(async () => prepared), cancel: vi.fn(async () => true),
+      commit: vi.fn(async () => true), inspect: vi.fn(async () => prepared), expireUnactivated: vi.fn(async () => false) };
+    const adoption = new RuntimeAdoption({ handoffs: handoffs as unknown as RuntimeHandoffStore, store, compute,
+      runtimeForWorkspace: async () => ({ sha256: "b".repeat(64), url: async () => "https://fixture.example.test/runtime.tar.gz" }),
+      ...(liveUpdates === undefined ? {} : { liveUpdates }) });
+    return { adoption, handoffs, compute, prepared };
+  }
+  const prepare = { op: "prepare", instanceId: randomUUID(), revision: "1", generation: 1 } as const;
+
+  it("offers a running worker on an older pin its target by default", async () => {
+    const f = subject();
+    expect(await f.adoption.request(TOKEN, BOOT, { op: "status" })).toEqual({ status: "target", sha256: "b".repeat(64) });
+    expect(await f.adoption.request(TOKEN, BOOT, prepare)).toMatchObject({ status: "prepared" });
+  });
+
+  it("offers no live handoff when turned off, so the pin is only installed at a later wake", async () => {
+    const f = subject(false);
+    expect(await f.adoption.request(TOKEN, BOOT, { op: "status" })).toEqual({ status: "unavailable" });
+    expect(await f.adoption.request(TOKEN, BOOT, prepare)).toEqual({ status: "unavailable" });
+    expect(await f.adoption.request(TOKEN, BOOT, { op: "commit", id: f.prepared.id, revision: "1", generation: 1 })).toEqual({ status: "unavailable" });
+    expect(f.handoffs.runtime).not.toHaveBeenCalled();
+    expect(f.handoffs.prepare).not.toHaveBeenCalled();
+    expect(f.handoffs.commit).not.toHaveBeenCalled();
+    expect(f.compute.execLong).not.toHaveBeenCalled();
+  });
+
+  it("still answers a handoff already in flight when turned off, so its worker can cancel or finish it", async () => {
+    const f = subject(false);
+    expect(await f.adoption.request(TOKEN, BOOT, { op: "status", id: f.prepared.id })).toEqual({ status: "activating", id: f.prepared.id });
+    expect(await f.adoption.request(TOKEN, BOOT, { op: "cancel", id: f.prepared.id })).toEqual({ status: "cancelled", id: f.prepared.id });
+  });
+});
