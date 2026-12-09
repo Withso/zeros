@@ -1,5 +1,5 @@
 import { CHECKOUT_FAILURE_CAUSE_FEATURE, CHECKOUT_UPSTREAM_FEATURE, DEV_FIXTURE_GIT_FEATURE } from "@zeros/protocol/cloud-v2-relay";
-import { ENVIRONMENT_RELOAD_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { ENVIRONMENT_RELOAD_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, LIVE_WAITING_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { DIRECT_TERMINALS_FEATURE } from "@zeros/protocol/cloud-v2-terminal";
@@ -59,4 +59,6 @@ export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v
   /** Answers github.prRead on a read socket with the workspace owner's token (with config.directGithub). */
   DIRECT_GITHUB_FEATURE,
   /** Holds a GitHub grant until five minutes before its expiresAt; drops it on a login revision change or a failure report. */
-  GITHUB_TOKEN_HOLD_FEATURE].join(",");
+  GITHUB_TOKEN_HOLD_FEATURE,
+  /** A running turn's server copy follows config.historyCadence; without it, today's timings. */
+  HISTORY_CADENCE_FEATURE].join(",");

@@ -36,7 +36,7 @@ it("keeps optional managed Git identity bounded and identical across the indepen
 });
 
 it("keeps the standalone control-plane constants identical to the worker contract", () => {
-  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE"] as const)
+  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE"] as const)
     expect(control[name]).toBe(shared[name]);
 });
 
@@ -121,6 +121,15 @@ it("keeps optional workspace setup and its bounds identical on both config schem
     for (const setup of ["x".repeat(8001), null, 1])
       expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, workspace: { ...config.workspace, setup } }).success).toBe(false);
   }
+});
+
+it("keeps the negotiated history cadence closed and identical on both config schemas, and unknown to older workers", () => {
+  for (const contract of [shared, control]) {
+    expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, historyCadence: "turn-30s" }).success).toBe(true);
+    for (const historyCadence of ["conductor", "turn-60s", 1, null])
+      expect(contract.CloudV2ControlFrameSchema.safeParse({ ...config, historyCadence }).success).toBe(false);
+  }
+  expect(legacyWorkerFrame.safeParse({ ...config, historyCadence: "turn-30s" }).success).toBe(false);
 });
 
 it("keeps the optional checkout-v2 base commit identical on both config schemas", () => {

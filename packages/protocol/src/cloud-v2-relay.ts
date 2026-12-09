@@ -123,6 +123,9 @@ const frame = z.unknown();
 export const HISTORY_DIGEST_FEATURE = "history-digest-v1";
 /** history-batch-v1: frames that queued together, from any chats, in one request and one control-plane transaction. */
 export const HISTORY_BATCH_FEATURE = "history-batch-v1";
+/** history-cadence-v1: a running turn's server copy follows the cadence the control plane names in config.historyCadence
+ * ("turn-30s": at most once per 30 s plus boundaries); absent, today's timings. */
+export const HISTORY_CADENCE_FEATURE = "history-cadence-v1";
 /** A worker that takes a new turn's lease from its begin reply (one request instead of two). */
 export const BEGIN_LEASE_FEATURE = "begin-lease-v1";
 export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;
@@ -322,6 +325,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     historyBatch: z.literal(1).optional(),
     /** turn-events-v1: outcomes and retirements ride in the history batch (only with historyBatch). */
     turnEvents: z.literal(1).optional(),
+    /** history-cadence-v1: the running turn's server-copy cadence (CLOUD_V2_HISTORY_CADENCE=conductor). */
+    historyCadence: z.literal("turn-30s").optional(),
     /** boot-timings-v1: the control plane accepts CloudV2WorkerBootTimingSchema on the timing route. */
     bootTimings: z.literal(1).optional(),
     /** checkout-failure-cause-v1: the checkout-failed route accepts CloudV2CheckoutFailureSchema. */

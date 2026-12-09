@@ -388,6 +388,9 @@ export type CloudV2Config = {
    * deadline (never past the credential's own expiry) instead of 2 min. CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED=true;
    * default off. */
   githubTokenHold?: boolean;
+  /** history-cadence-v1: a worker that advertises it gets config.historyCadence "turn-30s" (a running turn's server copy at
+   * most once per 30 s plus boundaries). CLOUD_V2_HISTORY_CADENCE=default|conductor; default "default". */
+  historyCadence?: "default" | "conductor";
   /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
    * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
   checkoutUpstream?: boolean;
@@ -555,6 +558,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (directGithub && !["true", "false"].includes(directGithub)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GITHUB_ENABLED must be true or false");
   const githubTokenHold = env.CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED?.trim().toLowerCase();
   if (githubTokenHold && !["true", "false"].includes(githubTokenHold)) throw new Error("Invalid environment: CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED must be true or false");
+  const historyCadence = env.CLOUD_V2_HISTORY_CADENCE?.trim().toLowerCase();
+  if (historyCadence && !["default", "conductor"].includes(historyCadence)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_CADENCE must be default or conductor");
   const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
   if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -686,6 +691,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     environmentReloadQuiet: environmentReloadQuiet === "true",
     directGithub: directGithub === "true",
     githubTokenHold: githubTokenHold === "true",
+    historyCadence: historyCadence === "conductor" ? "conductor" : "default",
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",

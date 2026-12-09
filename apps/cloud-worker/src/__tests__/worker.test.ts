@@ -418,6 +418,29 @@ describe("worker bridge routing through a fake relay", () => {
     expect(relay.frames.at(-1)).toEqual({ t: "stop-ack", id });
     expect(relay.frames.some(frame => frame.t === "history" && frame.messages?.rows.some(row => row.payload.includes("durable before stop")))).toBe(true);
   });
+  it.each([[undefined, 6_000], ["turn-30s", 30_000]] as const)("gathers a running turn's server copy at the configured cadence %s, without reconfiguring", async (historyCadence, gather) => {
+    const { worker, relay, drivers, chat, prompt } = await setup();
+    const sessionId = await chat();
+    await relay.request(CLIENT_A, prompt(sessionId));
+    await expect.poll(() => drivers[0].prompts.length).toBe(1);
+    const reportTiming = vi.fn();
+    Object.assign(relay, { reportTiming });
+    // The same configuration with only the cadence changed applies it at once and reconfigures nothing.
+    await relay.receive({ ...config, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } },
+      ...(historyCadence ? { historyCadence } : {}) });
+    expect(reportTiming).not.toHaveBeenCalled();
+    await worker.flush(); relay.frames.length = 0;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const history = () => relay.frames.filter(frame => frame.t === "history" && frame.messages?.rows.some(row => row.payload.includes("first item")));
+      drivers[0].emit({ sessionUpdate: "agent_message_chunk", messageId: "first", content: { type: "text", text: "first item" } });
+      drivers[0].emit({ sessionUpdate: "agent_message_chunk", messageId: "second", content: { type: "text", text: "second item" } });
+      await vi.advanceTimersByTimeAsync(gather - 1);
+      expect(history()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(history()).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
   it("sends hello and the normal ENGINE_READY handshake without a VM path", async () => {
     const { relay } = await setup();
     expect(relay.frames[0]).toMatchObject({ t: "hello", capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude", "codex", "cursor"] } });

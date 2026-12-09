@@ -1,4 +1,4 @@
-import { workerSupportsDevFixtureGit } from "./worker-connection.js";
+import { workerSupportsDevFixtureGit, workerSupportsHistoryCadence } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
@@ -73,6 +73,8 @@ export type CloudV2RelayDeps = {
   checkoutUpstream?: boolean;
   /** CLOUD_V2_DIRECT_GITHUB_ENABLED: config.directGithub for a creator-only workspace's worker that advertises direct-github-v1. */
   directGithub?: boolean;
+  /** CLOUD_V2_HISTORY_CADENCE=conductor: config.historyCadence "turn-30s" for workers that advertise history-cadence-v1. */
+  historyCadence?: boolean;
   /** prompt-receipts-v1 is served: this process LISTENs for receipt notices (cloud/prompt-receipts.ts). */
   promptReceipts?: boolean;
   retireLocalSender?(workspaceId: string, userId: string, accessEpoch: string, sessionId: string | null): Promise<void>;
@@ -962,6 +964,8 @@ export class CloudV2Relay implements PromptReceiptSink {
         ...(workerSupportsHistoryBatch(ws) && this.deps.historyBatch ? { historyBatch: 1 } : {}),
         ...(workerSupportsHistoryBatch(ws) && workerSupportsTurnEvents(ws) && this.deps.historyBatch && this.deps.turnEvents ? { turnEvents: 1 } : {}),
         ...(workerSupportsLiveWaiting(ws) && this.deps.liveWaiting ? { liveWaiting: 1 } : {}),
+        // Offered on the dial like on HTTP: each configuration the worker applies sets or clears its cadence.
+        ...(workerSupportsHistoryCadence(ws) && this.deps.historyCadence ? { historyCadence: "turn-30s" as const } : {}),
         ...(workerSupportsBootTimings(ws) ? { bootTimings: 1 } : {}),
         ...(workerSupportsCheckoutFailureCause(ws) ? { checkoutFailureCause: 1 } : {}),
         ...(workerSupportsCheckoutUpstream(ws) && this.deps.checkoutUpstream ? { checkoutUpstream: 1 } : {}),
