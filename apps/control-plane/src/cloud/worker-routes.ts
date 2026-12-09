@@ -1,5 +1,7 @@
-import { DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE } from "./contract.js";
+import { DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
+import { gunzip } from "node:zlib";
+import { promisify } from "node:util";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import type { CloudPromptPollBoot } from "./prompt-signals.js";
@@ -97,6 +99,8 @@ export type CloudV2WorkerRouteDeps = {
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string, holdMs?: number): Promise<{ token: string; expiresAt: number }>;
   /** CLOUD_V2_HISTORY_CADENCE=conductor: config.historyCadence "turn-30s" for workers that advertise history-cadence-v1. */
   historyCadence?: boolean;
+  /** CLOUD_V2_HISTORY_GZIP_ENABLED: config.historyGzip for batching workers that advertise history-gzip-v1. */
+  historyGzip?: boolean;
   /** CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: what a legacy workspace's hold-capable worker is granted. */
   githubTokenHoldMs?: number;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
@@ -149,9 +153,45 @@ function bearer(c: Context): string {
 async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
   let raw: unknown;
   try { raw = await c.req.json(); } catch { throw new HttpError(400, "invalid_request", "Invalid worker request"); }
+  return valid(raw, schema);
+}
+function valid<T>(raw: unknown, schema: z.ZodType<T>): T {
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid worker request");
   return parsed.data;
+}
+const gunzipAsync = promisify(gunzip);
+/** At most `limit` inflated bytes (zlib stops at the limit), or null past it. */
+async function inflated(compressed: Buffer, limit: number): Promise<Buffer | null> {
+  try { return await gunzipAsync(compressed, { maxOutputLength: limit }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") return null;
+    throw new HttpError(400, "invalid_request", "Invalid worker request");
+  }
+}
+const historyGzipOffered = (deps: CloudV2WorkerRouteDeps, features: ReadonlySet<string>): boolean =>
+  !!deps.historyGzip && features.has(HISTORY_GZIP_FEATURE) && features.has(HISTORY_BATCH_FEATURE) && !!deps.store.writeWorkerHistoryBatch;
+/** history-gzip-v1: bodyLimit has bounded the compressed bytes; the inflated JSON keeps the plain body's cap and every
+ * check after it. Like a plain body, no more than SMALL_WORKER_BODY_BYTES is parsed for a caller whose session is
+ * unproven: a larger inflation reads the session first, so a small bomb costs an unauthenticated caller nothing more. */
+async function historyBatchRequest(c: Context, deps: CloudV2WorkerRouteDeps, features: ReadonlySet<string>) {
+  const encoding = c.req.header("content-encoding")?.trim().toLowerCase();
+  if (!encoding || encoding === "identity") return { auth: await historyCredentials(c, deps), input: await body(c, CloudV2WorkerHistoryBatchSchema) };
+  if (encoding !== "gzip" || !historyGzipOffered(deps, features)) throw new HttpError(415, "unsupported_encoding", "Unsupported worker request encoding");
+  const length = Number(c.req.header("content-length"));
+  let proven = !(Number.isFinite(length) && length <= SMALL_WORKER_BODY_BYTES);
+  let auth = await historyCredentials(c, deps);
+  const compressed = Buffer.from(await c.req.arrayBuffer());
+  let json = await inflated(compressed, proven ? CLOUD_V2_MAX_FRAME_BYTES : SMALL_WORKER_BODY_BYTES);
+  if (!json && !proven) {
+    const { token, bootId } = await session(c, deps);
+    auth = { token, bootId }; proven = true;
+    json = await inflated(compressed, CLOUD_V2_MAX_FRAME_BYTES);
+  }
+  if (!json) throw new HttpError(413, "payload_too_large", "Worker request is too large");
+  let raw: unknown;
+  try { raw = JSON.parse(json.toString("utf8")); } catch { throw new HttpError(400, "invalid_request", "Invalid worker request"); }
+  return { auth, input: valid(raw, CloudV2WorkerHistoryBatchSchema) };
 }
 async function currentSession(deps: CloudV2WorkerRouteDeps, token: string, bootId: string, handoff?: string): Promise<CloudV2WorkerSession | null> {
   if (handoff) {
@@ -267,6 +307,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has(HISTORY_BATCH_FEATURE) && deps.store.writeWorkerHistoryBatch ? { historyBatch: 1 } : {}),
         ...(turnEventsOffered(deps, features) ? { turnEvents: 1 } : {}),
         ...(deps.historyCadence && features.has(HISTORY_CADENCE_FEATURE) ? { historyCadence: "turn-30s" as const } : {}),
+        ...(historyGzipOffered(deps, features) ? { historyGzip: 1 } : {}),
         ...(liveWaitingOffered(deps, features) ? { liveWaiting: 1 } : {}),
         ...workerGitIdentity(config, features.has("git-identity-v1"), features.has("creator-commit-identity-v1")),
         ...(features.has("code-review-v1") && codeReview ? { codeReview } : {}),
@@ -636,7 +677,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     const features = workerFeatures(c);
     if (!features.has(HISTORY_BATCH_FEATURE) || !deps.store.writeWorkerHistoryBatch) throw new HttpError(404, "not_found", "History batches are unavailable");
     // writeWorkerHistoryBatch checks the token, boot, state and live access under the workspace lock, per frame.
-    const auth = await historyCredentials(c, deps), input = await body(c, CloudV2WorkerHistoryBatchSchema);
+    const { auth, input } = await historyBatchRequest(c, deps, features);
     if (input.bootId !== auth.bootId) throw unauthorized();
     const digests = features.has(HISTORY_DIGEST_FEATURE) && features.has("history-replace-v1");
     for (const frame of input.frames) {

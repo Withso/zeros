@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { gunzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { HybridTransport } from "../hybrid-transport";
@@ -18,12 +19,12 @@ import * as notifyProtocol from "@zeros/protocol/notify-user";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
-  eventResult?: (event: any) => unknown; batchStatus?: (body: any) => number | undefined; activityStatus?: (body: any) => number | undefined;
+  eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
   waitingConfirmed?: (body: any) => boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hybrid-transport-")), tokenFile = join(directory, "token");
   let expected = "synthetic-worker-token", revision = "0", failHistory = false, lostReply = false;
   await writeFile(tokenFile, expected, { mode: 0o600 });
-  const requests: Array<{ path: string; body: any; authorized: boolean }> = [], incoming: any[] = [];
+  const requests: Array<{ path: string; body: any; authorized: boolean; encoding?: string; bytes?: number }> = [], incoming: any[] = [];
   const keys = generateKeyPairSync("ed25519");
   const publicKeys = [keys.publicKey.export({ type: "spki", format: "pem" }).toString()];
   const start = InboundBridge.prototype.start;
@@ -33,8 +34,11 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
   });
   const fetcher: typeof fetch = vi.fn(async (url, init) => {
     const path = new URL(String(url)).pathname.split("/").at(-1)!;
-    const body = init?.body ? JSON.parse(String(init.body)) : null;
-    requests.push({ path, body, authorized: new Headers(init?.headers).get("authorization") === `Bearer ${expected}` });
+    const encoding = new Headers(init?.headers).get("content-encoding");
+    const raw = init?.body ? encoding === "gzip" ? gunzipSync(init.body as Uint8Array).toString("utf8") : String(init.body) : null;
+    const body = raw === null ? null : JSON.parse(raw);
+    requests.push({ path, body, authorized: new Headers(init?.headers).get("authorization") === `Bearer ${expected}`, ...(encoding ? { encoding } : {}),
+      ...(path === "batch" ? { bytes: typeof init!.body === "string" ? Buffer.byteLength(init!.body) : (init!.body as Uint8Array).byteLength } : {}) });
     if (path === "hello") await options.hello;
     if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
     if (path === "activity" && options.activityStatus?.(body)) return new Response(null, { status: options.activityStatus(body)! });
@@ -45,7 +49,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
       if (lostReply) { lostReply = false; throw new Error("Lost committed response"); }
       return failHistory ? new Response(null, { status: 503 }) : Response.json({ sequence: body.sequence });
     }
-    if (path === "batch" && options.batchStatus?.(body)) return Response.json({ error: { code: "invalid_request" } }, { status: options.batchStatus(body)! });
+    if (path === "batch" && options.batchStatus?.(body, encoding)) return Response.json({ error: { code: "invalid_request" } }, { status: options.batchStatus(body, encoding)! });
     if (path === "batch" && options.batch) {
       if (lostReply) { lostReply = false; throw new Error("Lost committed response"); }
       return Response.json({ sequence: body.sequence + body.frames.length - 1,
@@ -501,7 +505,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {
@@ -533,6 +537,53 @@ it("history-batch-v1: a batch takes consecutive sequences and a single frame con
   expect(batch.frames.every((frame: object) => !("t" in frame))).toBe(true);
   expect(await f.transport.send({ t: "history", chatDeletions: ["c"] })).toBe(true);
   expect(f.requests.filter(request => request.path === "history").at(-1)!.body.sequence).toBe(4);
+});
+
+describe("history-gzip-v1", () => {
+  const frames = (chat: string) => [{ t: "history" as const, chats: [{ id: chat }] }, { t: "history" as const, messages: { chatId: chat, rows: Array.from({ length: 20 }, (_, index) => ({
+    msgId: `${chat}-${index}`, kind: "text", createdAt: index, payload: JSON.stringify({ id: `${chat}-${index}`, kind: "text", role: "assistant", text: "The same transcript text again. ".repeat(40) }) })) } }];
+
+  it("sends batches gzipped only once offered, with the same JSON, and never other routes", async () => {
+    const f = await fixture({ batch: true });
+    expect(await f.transport.sendHistoryBatch(frames("a"))).toBe(true);
+    f.transport.setHistoryGzip(true);
+    expect(await f.transport.sendHistoryBatch(frames("b"))).toBe(true);
+    expect(await f.transport.send({ t: "history", chatDeletions: ["c"] })).toBe(true);
+    const [plain, gzipped] = f.requests.filter(request => request.path === "batch");
+    expect(plain!.encoding).toBeUndefined(); expect(gzipped!.encoding).toBe("gzip");
+    const bare = (chat: string) => frames(chat).map(({ t: _t, ...frame }) => frame);
+    expect(plain!.body).toEqual({ bootId: plain!.body.bootId, sequence: 1, frames: bare("a") });
+    expect(gzipped!.body).toEqual({ bootId: plain!.body.bootId, sequence: 3, frames: bare("b") });
+    expect(gzipped!.bytes! * 5).toBeLessThan(plain!.bytes!);
+    expect(f.requests.filter(request => request.path !== "batch").every(request => request.encoding === undefined)).toBe(true);
+    f.transport.setHistoryGzip(false);
+    expect(await f.transport.sendHistoryBatch(frames("d"))).toBe(true);
+    expect(f.requests.filter(request => request.path === "batch").at(-1)!.encoding).toBeUndefined();
+  });
+
+  it.each([400, 413, 415])("a %s to a gzip batch resends the same batch plain, then stays plain this boot", async status => {
+    const f = await fixture({ batch: true, batchStatus: (_body, encoding) => encoding === "gzip" ? status : undefined });
+    f.transport.setHistoryGzip(true);
+    expect(await f.transport.sendHistoryBatch(frames("a"))).toBe(true);
+    const sent = f.requests.filter(request => request.path === "batch");
+    expect(sent.map(request => request.encoding)).toEqual(["gzip", undefined]);
+    expect(sent[1]!.body).toEqual(sent[0]!.body);
+    expect(await f.transport.sendHistoryBatch(frames("b"))).toBe(true);
+    expect(f.requests.filter(request => request.path === "batch").map(request => request.encoding)).toEqual(["gzip", undefined, undefined]);
+    expect(f.requests.filter(request => request.path === "batch").at(-1)!.body.sequence).toBe(3);
+  });
+
+  it("keeps other gzip failures on the ordinary retry, still gzipped", async () => {
+    const f = await fixture({ batch: true });
+    f.transport.setHistoryGzip(true);
+    f.loseReply();
+    expect(await f.transport.sendHistoryBatch(frames("a"))).toBe(false);
+    await expect.poll(() => f.requests.filter(request => request.path === "batch").length).toBe(2);
+    const [lost, replay] = f.requests.filter(request => request.path === "batch");
+    expect(lost!.encoding).toBe("gzip"); expect(replay!.encoding).toBe("gzip");
+    expect(replay!.body).toEqual(lost!.body);
+  });
+
 });
 
 const CONTEXT = "11111111-1111-4111-8111-111111111111", MESSAGE = "22222222-2222-4222-8222-222222222222", DISPATCH = "33333333-3333-4333-8333-333333333333";

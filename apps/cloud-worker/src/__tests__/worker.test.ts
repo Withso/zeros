@@ -441,6 +441,17 @@ describe("worker bridge routing through a fake relay", () => {
       expect(history()).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
+  it("applies the offered gzip history batches from every configuration, without reconfiguring", async () => {
+    const { relay } = await setup();
+    const setHistoryGzip = vi.fn(), reportTiming = vi.fn();
+    Object.assign(relay, { setHistoryGzip, reportTiming });
+    const same = { ...config, agents: { ...config.agents, claude: { oauthToken: "offline-claude-placeholder" }, cursor: { apiKey: "fixture-cursor" } } };
+    await relay.receive({ ...same, historyBatch: 1, historyGzip: 1 });
+    await relay.receive({ ...same, historyGzip: 1 });
+    await relay.receive({ ...same, historyBatch: 1 });
+    expect(setHistoryGzip.mock.calls).toEqual([[true], [false], [false]]);
+    expect(reportTiming).not.toHaveBeenCalled();
+  });
   it("sends hello and the normal ENGINE_READY handshake without a VM path", async () => {
     const { relay } = await setup();
     expect(relay.frames[0]).toMatchObject({ t: "hello", capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["claude", "codex", "cursor"] } });

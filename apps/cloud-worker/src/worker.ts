@@ -136,7 +136,7 @@ const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.
 function configurationSections(config: WorkerConfig): Map<string, string> {
   // Transport flags applied directly (messageAuthority is one-way; historyBatch only picks the history route): a
   // configuration differing only in them, as the relay's and HTTP's may, is not a change that reconfigures agents.
-  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, historyCadence: _cadence, ...rest } = config;
+  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, historyCadence: _cadence, historyGzip: _gzip, ...rest } = config;
   const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
   const sections = new Map<string, string>();
   for (const [key, value] of Object.entries(rest)) sections.set(key, digest(value));
@@ -787,6 +787,7 @@ export class CloudWorker {
     // Transport flags, applied even when nothing else changed (the flag may turn on under a running worker).
     this.options.transport.setLiveWaiting?.(config.liveWaiting === 1);
     this.historyCadence = config.historyCadence === "turn-30s" ? TURN_30S_HISTORY_CADENCE : DEFAULT_HISTORY_CADENCE;
+    this.options.transport.setHistoryGzip?.(config.historyBatch === 1 && config.historyGzip === 1);
     // Repeating checkout, MCP and review setup would hold every waiting open.
     if (changed?.length === 0) { this.agents!.configure(config); return; }
     if (changed) this.options.onReconfigure?.(changed);

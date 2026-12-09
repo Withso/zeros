@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
+import { CLOUD_V2_MAX_FRAME_BYTES } from "./contract.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { newCloudV2Token } from "./tokens.js";
 import type { CloudV2Store, CloudV2Workspace } from "./store.js";
@@ -46,7 +48,11 @@ function fixture(prompts = false) {
     method: body === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": bootId, "content-type": "application/json", ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  return { bootId, token, deps, request, notify, cancelWait, pull, outcome,
+  /** A raw body with the worker's Content-Length, as fetch sends it. */
+  const post = (path: string, payload: Uint8Array, headers: Record<string, string> = {}) => app.request(`/v2/cloud/worker/${path}`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": bootId, "content-type": "application/json",
+      "content-length": String(payload.byteLength), ...headers }, body: payload });
+  return { bootId, token, deps, request, post, notify, cancelWait, pull, outcome,
     revoke: () => { allowed = false; }, revise: (value: string) => { revision = value; } };
 }
 it("accepts outbound hello and returns configuration, refusing stale runtimes", async () => {
@@ -434,6 +440,86 @@ it.each([[false, "history-cadence-v1"], [true, ""], [true, "history-cadence-v10"
     expect(body.config.historyCadence).toBe(enabled && feature.split(",").includes("history-cadence-v1") ? "turn-30s" : undefined);
     if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
   }
+});
+it.each([[false, "history-batch-v1,history-gzip-v1"], [true, ""], [true, "history-gzip-v1"], [true, "history-batch-v1,history-gzip-v10"], [true, "history-batch-v1,history-gzip-v1"]] as const)("offers gzip history batches only when enabled (%s) and advertised beside batches (%s)", async (enabled, feature) => {
+  const f = fixture();
+  f.deps.store.writeWorkerHistoryBatch = vi.fn(async () => undefined);
+  if (enabled) f.deps.historyGzip = true;
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const body = await (await f.request(path, input, { "x-zeros-worker-features": feature })).json();
+    expect(body.config.historyGzip).toBe(enabled && feature === "history-batch-v1,history-gzip-v1" ? 1 : undefined);
+    if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
+  }
+});
+describe("history-gzip-v1 batches", () => {
+  const features = { "x-zeros-worker-features": "history-batch-v1,history-gzip-v1" };
+  const gzipped = { ...features, "content-encoding": "gzip" };
+  const frames = [{ chats: [{ id: "a" }] }, { messages: { chatId: "a", rows: [{ msgId: "m1", kind: "text", payload: JSON.stringify({ text: "x".repeat(4000) }), createdAt: 1 }] } }];
+  const setup = (enabled = true) => {
+    const f = fixture();
+    f.deps.store.writeWorkerHistoryBatch = vi.fn(async () => undefined);
+    if (enabled) f.deps.historyGzip = true;
+    return f;
+  };
+
+  it("stores exactly what the plain body stores, under the same sequence acknowledgement", async () => {
+    const f = setup(), input = { bootId: f.bootId, sequence: 1, frames };
+    const plain = await f.request("history/batch", input, features);
+    const compressed = await f.post("history/batch", gzipSync(JSON.stringify(input)), gzipped);
+    expect(plain.status).toBe(200); expect(compressed.status).toBe(200);
+    expect(await compressed.json()).toEqual(await plain.json());
+    const calls = vi.mocked(f.deps.store.writeWorkerHistoryBatch!).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.slice(0, 5)).toEqual(calls[0]!.slice(0, 5));
+  });
+
+  it("refuses gzip from a worker it was not negotiated with, and other encodings, before writing", async () => {
+    for (const [f, headers] of [[setup(false), gzipped], [setup(), { ...gzipped, "x-zeros-worker-features": "history-batch-v1" }], [setup(), { ...features, "content-encoding": "br" }]] as const) {
+      const response = await f.post("history/batch", gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 1, frames })), headers);
+      expect(response.status).toBe(415);
+      expect(f.deps.store.writeWorkerHistoryBatch).not.toHaveBeenCalled();
+    }
+    const f = setup();
+    // The single-frame route never takes gzip.
+    expect((await f.post("history", gzipSync(JSON.stringify({ t: "history", bootId: f.bootId, sequence: 1, chats: [] })), gzipped)).status).toBe(400);
+    expect(f.deps.store.writeWorkerHistory).not.toHaveBeenCalled();
+  });
+
+  it("answers 413 for a body that inflates past the frame cap", async () => {
+    const f = setup();
+    const bomb = gzipSync(Buffer.alloc(CLOUD_V2_MAX_FRAME_BYTES + 1, 0x20));
+    expect(bomb.byteLength).toBeLessThan(64 * 1024);
+    const response = await f.post("history/batch", bomb, gzipped);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: { code: "payload_too_large" } });
+    expect(f.deps.store.writeWorkerHistoryBatch).not.toHaveBeenCalled();
+    // At the cap exactly it inflates and reaches the schema (whitespace, then the JSON).
+    const json = JSON.stringify({ bootId: f.bootId, sequence: 1, frames });
+    const atCap = gzipSync(Buffer.concat([Buffer.alloc(CLOUD_V2_MAX_FRAME_BYTES - json.length, 0x20), Buffer.from(json)]));
+    expect((await f.post("history/batch", atCap, gzipped)).status).toBe(200);
+  });
+
+  it("authenticates the session before inflating more than a small body from an unproven caller", async () => {
+    const f = setup();
+    const large = gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 1, frames: [{ chats: Array.from({ length: 400 }, (_, i) => ({ id: `chat-${i}`, title: "t".repeat(200) })) }] }));
+    expect(large.byteLength).toBeLessThan(64 * 1024);
+    expect((await f.post("history/batch", large, gzipped)).status).toBe(200);
+    expect(f.deps.store.workerSession).toHaveBeenCalledTimes(1);
+    expect((await f.post("history/batch", gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 2, frames })), gzipped)).status).toBe(200);
+    expect(f.deps.store.workerSession).toHaveBeenCalledTimes(1);
+    f.revoke();
+    expect((await f.post("history/batch", gzipSync(Buffer.alloc(CLOUD_V2_MAX_FRAME_BYTES + 1, 0x20)), gzipped)).status).toBe(401);
+    expect(f.deps.store.writeWorkerHistoryBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps every schema and field check after inflating", async () => {
+    const f = setup();
+    for (const payload of [Buffer.from("not gzip"), gzipSync("{"), gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 0, frames })),
+      gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 1, frames: [{ chatEditAcks: [{ chatId: "a", version: "1" }] }] }))])
+      expect((await f.post("history/batch", payload, gzipped)).status).toBe(400);
+    expect((await f.post("history/batch", gzipSync(JSON.stringify({ bootId: randomUUID(), sequence: 1, frames })), gzipped)).status).toBe(401);
+    expect(f.deps.store.writeWorkerHistoryBatch).not.toHaveBeenCalled();
+  });
 });
 it("keeps an activated workspace's PR reads on the control plane", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);

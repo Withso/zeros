@@ -394,6 +394,9 @@ export type CloudV2Config = {
   /** messages.range answers `{ tail }` (the latest rows from one read) and history replies advertise `historyTail: 1`,
    * so a desktop fills a cold chat cache in one read. CLOUD_V2_HISTORY_TAIL_RANGE=true; default off. */
   historyTailRange?: boolean;
+  /** history-gzip-v1: a worker that advertises it gets config.historyGzip and may send history batches gzipped (inflated
+   * under the same byte cap). CLOUD_V2_HISTORY_GZIP_ENABLED=true; default off. */
+  historyGzip?: boolean;
   /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
    * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
   checkoutUpstream?: boolean;
@@ -568,6 +571,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (historyCadence && !["default", "conductor"].includes(historyCadence)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_CADENCE must be default or conductor");
   const historyTailRange = env.CLOUD_V2_HISTORY_TAIL_RANGE?.trim().toLowerCase();
   if (historyTailRange && !["true", "false"].includes(historyTailRange)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_TAIL_RANGE must be true or false");
+  const historyGzip = env.CLOUD_V2_HISTORY_GZIP_ENABLED?.trim().toLowerCase();
+  if (historyGzip && !["true", "false"].includes(historyGzip)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_GZIP_ENABLED must be true or false");
   const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
   if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -704,6 +709,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     githubTokenHold: githubTokenHold === "true",
     historyCadence: historyCadence === "conductor" ? "conductor" : "default",
     historyTailRange: historyTailRange === "true",
+    historyGzip: historyGzip === "true",
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",

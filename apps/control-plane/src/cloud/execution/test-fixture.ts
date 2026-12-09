@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { Hono, type ErrorHandler } from "hono";
 import type pg from "pg";
 import { vi } from "vitest";
@@ -27,7 +28,9 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
   silentWorkerStop?: boolean;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
-  sharedBase?: boolean } = {}) {
+  sharedBase?: boolean;
+  /** CLOUD_V2_HISTORY_GZIP_ENABLED. */
+  historyGzip?: boolean } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
   const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 27).toString("base64url") } };
   const signing = generateKeyPairSync("ed25519");
@@ -42,6 +45,7 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
       ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
+      ...(options.historyGzip ? { historyGzip: true } : {}),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
       ...(options.workerSessionHeartbeatMs ? { workerSessionHeartbeatMs: options.workerSessionHeartbeatMs } : {}),
       // TEST_WORKER_SESSION_CACHE=on measures a turn with worker session verdicts served from memory (db-cost.measure.ts).
@@ -72,12 +76,14 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
   await pool.query("UPDATE cloud_v2_workspaces SET state='starting',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [seed.workspace.id]);
   const token = await cp.store.rotateWorkerToken(seed.workspace.id), boot = randomUUID();
   // Like the worker's fetch, a body carries its Content-Length (history routes read the session first without one).
-  const worker = (path: string, body?: unknown, options: { features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string } = {}) => {
-    const payload = body === undefined ? undefined : JSON.stringify(body);
+  const worker = (path: string, body?: unknown, options: { features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string; gzip?: boolean } = {}) => {
+    const json = body === undefined ? undefined : JSON.stringify(body);
+    const payload = json !== undefined && options.gzip ? gzipSync(json) : json;
     return app.request(`/v2/cloud/worker/${path}`, {
       method: options.method ?? "POST", headers: { authorization: `Bearer ${options.token ?? token}`, "x-zeros-worker-boot": options.boot ?? boot,
         "x-zeros-worker-features": options.features ?? features,
         ...(options.reuseContextId ? { "x-zeros-turn-context": options.reuseContextId } : {}),
+        ...(options.gzip ? { "content-encoding": "gzip" } : {}),
         ...(payload === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) }) },
       ...(payload === undefined ? {} : { body: payload }),
     });
