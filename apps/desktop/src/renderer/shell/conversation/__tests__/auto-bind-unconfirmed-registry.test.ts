@@ -31,7 +31,7 @@ describe("auto-bind against an unconfirmed registry", () => {
   it("records a provisional binding whenever the snapshot is unconfirmed", () => {
     const source = chatViewSource();
     expect(source).toContain(
-      "if (!hasConfirmedWorkspaceAgents(chat.folder)) rememberProvisionalBinding(chat.id, prior);",
+      "if (!hasConfirmedWorkspaceAgents(chat.folder)) rememberProvisionalBinding(chat.id, prior, settings);",
     );
     expect(source).not.toContain(
       "if (agents === null) rememberProvisionalBinding",
@@ -41,7 +41,7 @@ describe("auto-bind against an unconfirmed registry", () => {
   it("never spends the one-shot provisional record on an unconfirmed list", () => {
     const source = chatViewSource();
     const start = source.indexOf(
-      "const prior = takeProvisionalBinding(chatId)",
+      "const settings = reconcileProvisionalBinding(",
     );
     expect(start).toBeGreaterThan(-1);
     const guard = source.slice(source.lastIndexOf("useEffect", start), start);
