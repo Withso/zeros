@@ -199,6 +199,67 @@ describe("the workspace a reply was authorized for", () => {
   });
 });
 
+describe("the latest page in one read, once the server advertises it", () => {
+  const named = { id: key.workspaceId, organizationId: key.organizationId };
+  const latest = { revision: 6, messageCount: 3, fromIndex: 1, toIndex: 3, rows: [1, 2].map(index => ({ index, msgId: `m-${index}`, kind: "text", payload: "{}", createdAt: 1 })) };
+  const delta = { resync: false, fromRevision: 6, revision: 6, messageCount: 3, rows: [] };
+  const refused = () => json({ error: { code: "invalid_request" } }, 400);
+  /** A source that has seen one history reply with `historyTail: 1`. */
+  async function advertised() {
+    const f = setup();
+    f.request.mockResolvedValueOnce(json({ result: delta, workspace: named, historyTail: 1 }));
+    expect(await f.source.since(key, 6, f.context)).toEqual({ ...delta, workspace: named });
+    f.request.mockClear();
+    return f;
+  }
+
+  it("never asks a server that has not advertised it", async () => {
+    const f = setup();
+    expect(await f.source.tail(key, 2, f.context)).toBeNull();
+    f.request.mockResolvedValueOnce(json({ result: page, workspace: named }));
+    await f.source.range(key, 0, 0, f.context);
+    f.request.mockClear();
+    expect(await f.source.tail(key, 2, f.context)).toBeNull();
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it("asks messages.range for the tail and passes the reply and its workspace through", async () => {
+    const f = await advertised();
+    f.request.mockResolvedValueOnce(json({ result: latest, workspace: named, historyTail: 1 }));
+    expect(await f.source.tail(key, 2, f.context)).toEqual({ ...latest, workspace: named });
+    expect(new URL(String(f.request.mock.calls[0]![0])).pathname).toBe(`/v1/cloud-v2/workspaces/${key.workspaceId}/history`);
+    expect(JSON.parse(f.request.mock.calls[0]![1]!.body as string)).toEqual({ op: "messages.range", params: { chatId: "chat", tail: 2 } });
+  });
+
+  it("a refusal answers null and stops asking until the next advert", async () => {
+    const f = await advertised();
+    f.request.mockResolvedValueOnce(refused());
+    expect(await f.source.tail(key, 200, f.context)).toBeNull();
+    expect(await f.source.tail(key, 200, f.context)).toBeNull();
+    expect(f.request).toHaveBeenCalledTimes(1);
+    f.request.mockResolvedValueOnce(json({ result: page, historyTail: 1 })).mockResolvedValueOnce(json({ result: latest }));
+    await f.source.range(key, 0, 0, f.context);
+    expect(await f.source.tail(key, 2, f.context)).toEqual(latest);
+    expect(f.request).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps access loss and transient failures as errors, not a refusal", async () => {
+    const f = await advertised();
+    f.request.mockResolvedValueOnce(json({ error: { code: "chat_not_found" } }, 404));
+    await expect(f.source.tail(key, 2, f.context)).rejects.toMatchObject({ scope: "chat" });
+    f.request.mockResolvedValueOnce(json({ error: { code: "history_unavailable" } }, 503));
+    await expect(f.source.tail(key, 2, f.context)).rejects.toMatchObject({ stage: "source_http_5xx" });
+    f.request.mockResolvedValueOnce(json({ result: latest }));
+    expect(await f.source.tail(key, 2, f.context)).toEqual(latest);
+  });
+
+  it("refuses a limit outside 1..500 before any request", async () => {
+    const f = await advertised();
+    for (const limit of [0, 501, 1.5]) await expect(f.source.tail(key, limit, f.context)).rejects.toThrow();
+    expect(f.request).not.toHaveBeenCalled();
+  });
+});
+
 it("counts each workspace detail and history request it makes, by closed reason and operation", async () => {
   const { mainCloudRequestCensus } = await import("../cloud-request-census");
   const detail = vi.spyOn(mainCloudRequestCensus, "detail"), history = vi.spyOn(mainCloudRequestCensus, "history");

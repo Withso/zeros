@@ -25,7 +25,9 @@ function chat(count: number, options: { toolBytes?: number } = {}) {
     return { msgId, kind: user ? "text" : "tool", payload, createdAt: 1_700_000_000_000 + index };
   });
 }
-function controlPlane(rows: ReturnType<typeof chat>, historyState?: unknown) {
+/** `tail`: CLOUD_V2_HISTORY_TAIL_RANGE on, advertised on each history reply. Off (and every older control plane)
+ * refuses it as an invalid range. */
+function controlPlane(rows: ReturnType<typeof chat>, historyState?: unknown, tail = false) {
   const calls: string[] = [];
   const range = (from: number, to: number) => {
     const fromIndex = Math.min(from, rows.length), toIndex = Math.min(to, rows.length);
@@ -43,11 +45,15 @@ function controlPlane(rows: ReturnType<typeof chat>, historyState?: unknown) {
       calls.push("workspace");
       return Response.json({ workspace: { id: workspaceId, organizationId, name: "w", state: "stopped" } });
     }
-    const body = JSON.parse(String(init?.body)) as { op: string; params: { fromIndex: number; toIndex: number; revision: number } };
+    const body = JSON.parse(String(init?.body)) as { op: string; params: { fromIndex: number; toIndex: number; revision: number; tail?: number } };
     calls.push(body.op);
-    if (body.op === "messages.range") return Response.json({ result: range(body.params.fromIndex, body.params.toIndex) });
+    const advert = tail ? { historyTail: 1 } : {};
+    if (body.op === "messages.range" && body.params.tail !== undefined) return tail
+      ? Response.json({ result: range(Math.max(0, rows.length - body.params.tail), rows.length), ...advert })
+      : Response.json({ error: { code: "invalid_request" } }, { status: 400 });
+    if (body.op === "messages.range") return Response.json({ result: range(body.params.fromIndex, body.params.toIndex), ...advert });
     if (body.op === "messages.since") return Response.json({ result: { resync: false, fromRevision: body.params.revision, revision: 0,
-      messageCount: rows.length, rows: [], ...(historyState ? { historyState } : {}) } });
+      messageCount: rows.length, rows: [], ...(historyState ? { historyState } : {}) }, ...advert });
     return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
   }) as typeof globalThis.fetch;
   return { fetch, calls };
@@ -68,14 +74,25 @@ describe("a chat that existed before the cache migration, with no upload since, 
     ["short, no historyState", chat(5), undefined],
     ["long, mid-turn window with turnOpening and senders", chat(450), { revision: 7, beforeEpoch: "3" }],
     ["long, large tool payloads", chat(260, { toolBytes: 200_000 }), { revision: 0 }],
-  ] as const) it(name, async () => {
-    const cp = controlPlane(rows as ReturnType<typeof chat>, historyState);
-    const { cache, lease } = service(cp.fetch);
-    const target = { organizationId, workspaceId, chatId: "pre-0252-chat" };
+  ] as const) for (const tail of [false, true]) it(`${name}${tail ? ", then one tail read per cold chat" : ""}`, async () => {
+    const cp = controlPlane(rows as ReturnType<typeof chat>, historyState, tail);
+    const { cache, store, lease } = service(cp.fetch);
+    const target = { organizationId, workspaceId, chatId: "pre-0252-chat" }, later = { ...target, chatId: "opened-later" };
     const known = { revision: 0, messageCount: rows.length };
     const first = await cache.refresh(1, lease, target, 200, known);
     expect(first.range.rows).toHaveLength(Math.min(200, rows.length));
     expect(cache.outcomes().get("filled")).toBe(1);
+    // The first cold fill learns of the option from its own probe reply; later ones read only the tail.
+    expect(cp.calls).toEqual(["messages.range", "messages.range"]);
+    cp.calls.length = 0;
+    const opened = await cache.refresh(1, lease, later, 200, known);
+    expect(cp.calls).toEqual(tail ? ["messages.range"] : ["messages.range", "messages.range"]);
+    expect(opened.range.rows).toEqual(first.range.rows);
+    const reference = controlPlane(rows as ReturnType<typeof chat>, historyState, !tail), other = service(reference.fetch);
+    for (const each of [target, later]) await other.cache.refresh(1, other.lease, each, 200, known);
+    expect((await other.cache.refresh(1, other.lease, later, 200, known)).range).toEqual(opened.range);
+    expect(other.store.readTail({ owner, ...later }, 500)).toEqual(store.readTail({ owner, ...later }, 500));
+    expect(other.store.metadata({ owner, ...later })).toEqual(store.metadata({ owner, ...later }));
     cp.calls.length = 0;
     const second = await cache.refresh(1, lease, target, 200, known);
     expect(second.cached).toBe(true);

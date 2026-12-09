@@ -652,3 +652,106 @@ describe("a relaunch reads only the chats the account stream says changed", () =
     expect(f.source.since).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a cold chat fills in one tail read where the server answers it", () => {
+  const identity = { id: target.workspaceId, organizationId: target.organizationId };
+  const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => row(from + i));
+  /** A 12-row chat at revision 9, answered by both the two-read path and the tail option. */
+  function chat(tail: boolean, named = true) {
+    const f = fixture();
+    const workspace = named ? { workspace: identity } : {};
+    vi.mocked(f.source.range).mockImplementation(async (_target, fromIndex, toIndex) =>
+      ({ revision: 9, messageCount: 12, fromIndex, toIndex, rows: rows(fromIndex, toIndex), ...workspace }));
+    const answer = vi.fn<NonNullable<CloudChatCacheSource["tail"]>>(async (_target, limit) => {
+      if (!tail) return null;
+      const fromIndex = Math.max(0, 12 - limit);
+      return { revision: 9, messageCount: 12, fromIndex, toIndex: 12, rows: rows(fromIndex, 12), ...workspace };
+    });
+    f.source.tail = answer;
+    const requests = () => [f.source.workspace, f.source.range, f.source.since, f.source.pending, answer]
+      .reduce((sum, fn) => sum + vi.mocked(fn).mock.calls.length, 0);
+    return { ...f, tail: answer, requests };
+  }
+
+  it("makes one request and stores the same rows, order and revision as the two-read path", async () => {
+    for (const limit of [5, 12, 200]) {
+      const one = chat(true), two = chat(false), key = { owner, ...target };
+      const tail = await one.service.refresh(1, one.binding, target, limit);
+      const pair = await two.service.refresh(1, two.binding, target, limit);
+      expect(one.tail).toHaveBeenCalledExactlyOnceWith(key, limit, expect.anything());
+      expect(one.requests()).toBe(1); expect(one.source.range).not.toHaveBeenCalled();
+      expect(two.requests()).toBe(3); expect(two.source.range).toHaveBeenCalledTimes(2);
+      expect(tail).toEqual(pair);
+      expect(tail.range).toMatchObject({ revision: 9, messageCount: 12, fromIndex: Math.max(0, 12 - limit), toIndex: 12 });
+      expect(one.store.readTail(key, 500)).toEqual(two.store.readTail(key, 500));
+      expect(one.store.metadata(key)).toEqual(two.store.metadata(key));
+      expect(one.service.outcomes()).toEqual(two.service.outcomes());
+    }
+  });
+
+  it("an empty chat fills in one request", async () => {
+    const f = fixture();
+    f.source.tail = vi.fn(async () => ({ revision: 2, messageCount: 0, fromIndex: 0, toIndex: 0, rows: [], workspace: identity }));
+    const { range } = await f.service.refresh(1, f.binding, target, 200);
+    expect(range).toMatchObject({ revision: 2, messageCount: 0, rows: [] });
+    expect(f.source.tail).toHaveBeenCalledTimes(1); expect(f.source.range).not.toHaveBeenCalled();
+    expect(f.store.metadata({ owner, ...target })).toEqual({ revision: 2, messageCount: 0 });
+  });
+
+  it("falls back to the probe and page reads when the server refuses the option", async () => {
+    const f = chat(false);
+    const { range } = await f.service.refresh(1, f.binding, target, 5);
+    expect(f.tail).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(f.source.range).mock.calls.map(([, from, to]) => [from, to])).toEqual([[0, 0], [7, 12]]);
+    expect(range).toMatchObject({ revision: 9, fromIndex: 7, toIndex: 12, rows: rows(7, 12) });
+  });
+
+  it("checks the workspace before storing a tail reply that names none, and refuses one naming another organization", async () => {
+    const f = chat(true, false);
+    await f.service.refresh(1, f.binding, target, 5);
+    expect(f.source.workspace).toHaveBeenCalledTimes(1); expect(f.requests()).toBe(2);
+    const g = fixture();
+    g.source.tail = vi.fn(async () => ({ revision: 1, messageCount: 1, fromIndex: 0, toIndex: 1, rows: [row(0)],
+      workspace: { id: target.workspaceId, organizationId: "33333333-3333-4333-8333-333333333333" } }));
+    await expect(g.service.refresh(1, g.binding, target, 200)).rejects.toMatchObject({ stage: "service_workspace" });
+    expect(g.store.metadata({ owner, ...target })).toBeNull();
+  });
+
+  it("refuses a tail reply that is not the chat's latest page", async () => {
+    for (const reply of [
+      { revision: 9, messageCount: 12, fromIndex: 6, toIndex: 11, rows: rows(6, 11) },
+      { revision: 9, messageCount: 12, fromIndex: 8, toIndex: 12, rows: rows(8, 12) },
+    ]) {
+      const f = fixture();
+      f.source.tail = vi.fn(async () => ({ ...reply, workspace: identity }));
+      await expect(f.service.refresh(1, f.binding, target, 5)).rejects.toMatchObject({ stage: "service_page_moved" });
+      expect(f.store.metadata({ owner, ...target })).toBeNull();
+    }
+  });
+
+  it("a stored chat still continues with messages.since, and a resync replaces it with one page read", async () => {
+    const f = chat(true), key = { owner, ...target };
+    f.store.putRange(key, page(1));
+    await f.service.refresh(1, f.binding, target, 200);
+    expect(f.source.since).toHaveBeenCalledTimes(1); expect(f.tail).not.toHaveBeenCalled();
+    vi.mocked(f.source.since).mockResolvedValueOnce({ resync: true, revision: 9, messageCount: 12, workspace: identity });
+    const { replaced, range } = await f.service.refresh(1, f.binding, target, 200);
+    expect(replaced).toBe(true); expect(range.rows).toEqual(rows(0, 12));
+    expect(f.source.range).toHaveBeenCalledExactlyOnceWith(key, 0, 12, expect.anything());
+    expect(f.tail).not.toHaveBeenCalled();
+  });
+
+  it("keeps each owner's and organization's cache key: Personal and organization workspaces fill under their own key", async () => {
+    const personal = { organizationId: "44444444-4444-4444-8444-444444444444", workspaceId: "55555555-5555-4555-8555-555555555555", chatId: "chat" };
+    const f = fixture();
+    vi.mocked(f.source.workspace).mockImplementation(async key => ({ id: key.workspaceId, organizationId: key.organizationId }));
+    const tail = vi.fn<NonNullable<CloudChatCacheSource["tail"]>>(async () => ({ revision: 3, messageCount: 1, fromIndex: 0, toIndex: 1, rows: [row(0)] }));
+    f.source.tail = tail;
+    for (const each of [target, personal]) await f.service.refresh(1, f.binding, each, 200);
+    expect(tail.mock.calls.map(([key]) => key)).toEqual([{ owner, ...target }, { owner, ...personal }]);
+    expect(f.service.list(1, f.binding, null).items).toEqual(expect.arrayContaining([target, personal]));
+    expect(f.store.metadata({ owner: otherOwner, ...target })).toBeNull();
+    expect(f.store.metadata({ owner, ...target })).toEqual({ revision: 3, messageCount: 1 });
+    expect(f.store.metadata({ owner, ...personal })).toEqual({ revision: 3, messageCount: 1 });
+  });
+});

@@ -112,11 +112,16 @@ const cacheId = id.refine(value => !value.includes("\0"));
 const counter = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const RangeSchema = z.object({ chatId: cacheId, fromIndex: counter, toIndex: counter }).strict()
   .refine(value => value.fromIndex <= value.toIndex && value.toIndex - value.fromIndex <= 500);
+const TailSchema = z.object({ chatId: cacheId, tail: z.number().int().min(1).max(500) }).strict();
 const SinceSchema = z.object({ chatId: cacheId, revision: counter }).strict();
 const SendersSchema = z.object({ chatId: id, userMessageIds: z.array(id).min(1).max(200) }).strict();
-export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince">;
+export type HistoryStore = Pick<CloudV2Store, "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince">
+  & Partial<Pick<CloudV2Store, "messageTail">>;
+/** `tailRange` (CLOUD_V2_HISTORY_TAIL_RANGE): messages.range also answers `{ chatId, tail }`. Off, that shape is an
+ * invalid range, as on older control planes, which desktops treat as "fill with a probe and a page". */
+type HistoryOptions = { includeSenders?: boolean; tailRange?: boolean };
 export async function readCloudV2SharingHistory(store: HistoryStore & Pick<CloudV2Store, "messageSenders">,
-  workspaceId: string, request: unknown): Promise<unknown> {
+  workspaceId: string, request: unknown, options: Pick<HistoryOptions, "tailRange"> = {}): Promise<unknown> {
   const parsed = SharingHistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -125,11 +130,11 @@ export async function readCloudV2SharingHistory(store: HistoryStore & Pick<Cloud
     if (!lookup.success) throw new HttpError(400, "invalid_request", "Invalid sender lookup");
     return { senders: await store.messageSenders(workspaceId, lookup.data.chatId, lookup.data.userMessageIds) };
   }
-  return readCloudV2History(store, workspaceId, parsed.data, { includeSenders: true });
+  return readCloudV2History(store, workspaceId, parsed.data, { ...options, includeSenders: true });
 }
 
 export async function readCloudV2History(store: HistoryStore,
-  workspaceId: string, request: unknown, options: { includeSenders?: boolean } = {}): Promise<unknown> {
+  workspaceId: string, request: unknown, options: HistoryOptions = {}): Promise<unknown> {
   const parsed = HistorySchema.safeParse(request);
   if (!parsed.success) throw new HttpError(400, "invalid_request", "Unsupported history read");
   const { op, params } = parsed.data;
@@ -144,6 +149,8 @@ export async function readCloudV2History(store: HistoryStore,
   }
   if (op === "chats.list") return store.listChats(workspaceId, !!options.includeSenders, true);
   if (op === "messages.range") {
+    const tail = options.tailRange && store.messageTail ? TailSchema.safeParse(params) : undefined;
+    if (tail?.success) return store.messageTail!(workspaceId, tail.data.chatId, tail.data.tail, !!options.includeSenders);
     const range = RangeSchema.safeParse(params);
     if (!range.success) throw new HttpError(400, "invalid_request", "Invalid message range");
     return store.messageRange(workspaceId, range.data.chatId, range.data.fromIndex, range.data.toIndex, !!options.includeSenders);

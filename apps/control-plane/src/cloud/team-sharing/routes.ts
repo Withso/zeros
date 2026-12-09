@@ -27,7 +27,9 @@ const empty = z.object({}).strict();
 export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: Context, value: Awaited<ReturnType<CloudTeamSharing["get"]>>) => unknown,
   executionActive?: (c: Context, workspaceId: string) => Promise<boolean>,
   /** The Creator routing hint, when the caller already reads it (routes.ts promptGate). */
-  isCreator?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
+  isCreator?: (c: Context, workspaceId: string) => Promise<boolean>,
+  /** CLOUD_V2_HISTORY_TAIL_RANGE: messages.range answers `{ tail }`, and history replies say so. */
+  options: { historyTailRange?: boolean } = {}): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id";
   const owns = (c: Context) => c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
   const marker = (c: Context) => owns(c) ? { teamOwnership: 1 as const } : {};
@@ -102,8 +104,9 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   app.post(`${path}/history`,share(async c => {
     const id = uuid(c.req.param("id")!), request = await c.req.json().catch(() => null);
     let workspace: ReturnType<typeof named>;
-    const result = await sharing.read(id,c.get("user"),proof => { workspace = named(c,proof); return readCloudV2SharingHistory(sharing.workspaces,id,request); });
-    return c.json({ result,workspace });
+    const tailRange = options.historyTailRange === true;
+    const result = await sharing.read(id,c.get("user"),proof => { workspace = named(c,proof); return readCloudV2SharingHistory(sharing.workspaces,id,request,{ tailRange }); });
+    return c.json({ result,workspace,...(tailRange ? { historyTail: 1 } : {}) });
   }));
   app.get(`${path}/prompts`,share(async c => {
     const cache = c.req.header("X-Zeros-Chat-Cache") === "1", query = promptStatusQuery(c.req.query(), cache);

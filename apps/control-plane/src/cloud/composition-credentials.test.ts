@@ -144,3 +144,17 @@ it("grants a hold-capable worker its GitHub credential for 15 minutes only while
     }
   }
 });
+
+it("serves the one-read history tail only while the deployment enables it", () => {
+  for (const enabled of [false, true]) {
+    const config = {
+      github: null, deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite", cloudAgentCredentials: { settingsSecretKeyV1: Buffer.alloc(32, 1).toString("base64url") },
+      cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", historyTailRange: enabled,
+        workerSigningKey: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
+        runtime: { sha256: "a".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
+    } as Config;
+    const assembled = createCloudV2(config, { query: vi.fn() } as unknown as pg.Pool, { relay: false, lifecycle: false })!;
+    expect(assembled.routes.historyTailRange).toBe(enabled ? true : undefined);
+    expect(typeof assembled.routes.store.messageTail).toBe("function");
+  }
+});

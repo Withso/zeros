@@ -375,3 +375,12 @@ it("keeps the longer worker GitHub credential hold off until a deployment enable
   expect(loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "false" }).cloudV2?.githubTokenHold).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "1" })).toThrow("CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED");
 });
+
+it("keeps the one-read history tail off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.historyTailRange).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: " TRUE " }).cloudV2?.historyTailRange).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "false" }).cloudV2?.historyTailRange).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_TAIL_RANGE: "1" })).toThrow("Invalid environment: CLOUD_V2_HISTORY_TAIL_RANGE");
+});
