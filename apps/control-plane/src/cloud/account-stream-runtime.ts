@@ -21,7 +21,7 @@ export function accountStreamSecurityTopic(config: Config, pool: pg.Pool, broker
   if (!v2?.accountStream || !v2.accountStreamTopics || !config.authEventsTopic || !config.authEventsPush || !broker) return undefined;
   return createSecurityEventTopic(pool, broker, { accountStreamUrl: `${v2.realtimeUrl.replace(/\/+$/, "")}${ACCOUNT_STREAM_PATH}`,
     ...(config.authEventsResume ? { resume: true } : {}), ...(config.authEventsCatalogDelivery ? { delivery: true } : {}),
-    ...(config.authEventsCatalogScope ? { catalogScope: true } : {}) });
+    ...(config.authEventsCatalogScope ? { catalogScope: true } : {}), ...(config.authEventsTopicQuietRenewal ? { quietRenewal: true } : {}) });
 }
 
 /** The stream as a realtime replica serves it: admitted by the API's own bearer authentication. */

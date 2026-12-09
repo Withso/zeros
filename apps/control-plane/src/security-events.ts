@@ -576,6 +576,8 @@ type SecurityReplay = {
   revoked(): Promise<void>;
   /** `user`'s token reached its end: whether a newer verification of the same session is now current. */
   tokenEnded(user: AuthedUser): Promise<boolean>;
+  /** AUTH_EVENTS_TOPIC_QUIET_RENEWAL: carry on past a token change without a reread when nothing could have changed. */
+  quietRenewal?: boolean;
   /** Before each reread: `everyone` when a wake for every subscriber came since the last one. */
   pace?(everyone: boolean): Promise<void>;
   /** Runs one batch's publication and read. */
@@ -592,6 +594,9 @@ type SecurityReplay = {
 async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEventBroker, run: SecurityReplay):
   Promise<"stopped" | "token_end" | "revoked" | "unhealthy"> {
   let after = run.after, lastRead: number | undefined;
+  /** Where the last wait stopped at its token's end, whatever the proof then (the quiet check judges it): what a quiet
+   * renewal carries on from. */
+  let atEnd: { revision: number; within: SecurityStreamScope | undefined; sessionAt: number; safetyAt: number; user: AuthedUser } | undefined;
   for (;;) {
     if (run.signal.aborted) return "stopped";
     if (lastRead !== undefined && run.pace) await run.pace(broker.wokeEveryoneSince(lastRead));
@@ -603,6 +608,34 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
     const ended = () => run.signal.aborted || Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS;
     const atTokenEnd = async () => !run.signal.aborted && await run.tokenEnded(user);
     if (ended()) { if (await atTokenEnd()) continue; return run.signal.aborted ? "stopped" : "token_end"; }
+    /** Waits from `revision` until a reread is due, or "stopped". At its token's end it notes where it was, so a quiet
+     * renewal can carry on from there. */
+    const waitForChange = async (revision: number, scope: SecurityStreamScope | undefined, sessionAt: number, safetyAt: number):
+      Promise<"stopped" | "read"> => {
+      for (;;) {
+        const proven = broker.delivering();
+        await waitForSecurityEventWake(broker, run.signal, revision,
+          Math.min(tokenEnd-TOKEN_END_MARGIN_MS, sessionAt, proven ? safetyAt : Number.POSITIVE_INFINITY) - Date.now(), scope, run.heartbeatMs);
+        if (ended()) {
+          if (!run.signal.aborted) atEnd = { revision, within: scope, sessionAt, safetyAt, user };
+          return "read";
+        }
+        if (!await run.heartbeat()) return "stopped";
+        if (!proven || !broker.delivering() || broker.wokeSince(revision, scope) || Date.now() >= Math.min(sessionAt, safetyAt)) return "read";
+      }
+    };
+    // The socket verified a newer token for the same person and session (reauth-v1 and renew-v1 replace its user for
+    // nothing else; the check still requires both). With delivery proven now and no wake for this stream's scope since
+    // the last read (losing and regaining proof wakes everyone), every change that read could see would have woken it:
+    // the stream waits on from that read, by its revision and deadlines, instead of reading again. The revision also
+    // catches a wake that lands after this check.
+    const quiet = atEnd; atEnd = undefined;
+    if (quiet && run.quietRenewal && user !== quiet.user && user.id === quiet.user.id
+      && user.authentication.sessionId === quiet.user.authentication.sessionId && broker.healthy() && broker.delivering()
+      && !broker.wokeSince(quiet.revision, quiet.within)) {
+      if (await waitForChange(quiet.revision, quiet.within, quiet.sessionAt, quiet.safetyAt) === "stopped") return "stopped";
+      continue;
+    }
     const beforeReplay = broker.revision();
     lastRead = beforeReplay;
     let authorityLive=true, within: SecurityStreamScope | undefined, sessionWait = Number.POSITIVE_INFINITY;
@@ -626,9 +659,9 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
       if (!await run.event(event)) return "stopped";
       after = event.sequence;
     }
+    // Events read but not sent before the token's end: the next verification reads them again, never a quiet renewal.
+    if (ended()) continue;
     if (!authorityLive) {
-      if (run.signal.aborted) return "stopped";
-      if (ended()) continue;
       if (!events.some(event=>event.kind==='session.revoked'||event.kind==='account.revoked')) await run.revoked();
       return "revoked";
     }
@@ -642,14 +675,7 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
     // While delivery is proven (AUTH_EVENTS_PUSH) it keeps its minute heartbeat without rereading, until a wake
     // (a notice, or proof lost or regained), the session's end or the safety read; otherwise it rereads each minute.
     const sessionAt = Date.now() + sessionWait, safetyAt = Date.now() + run.safetyMs;
-    for (;;) {
-      const proven = broker.delivering();
-      await waitForSecurityEventWake(broker, run.signal, beforeReplay,
-        Math.min(tokenEnd-TOKEN_END_MARGIN_MS, sessionAt, proven ? safetyAt : Number.POSITIVE_INFINITY) - Date.now(), within, run.heartbeatMs);
-      if (ended()) break;
-      if (!await run.heartbeat()) return "stopped";
-      if (!proven || !broker.delivering() || broker.wokeSince(beforeReplay, within) || Date.now() >= Math.min(sessionAt, safetyAt)) break;
-    }
+    if (await waitForChange(beforeReplay, within, sessionAt, safetyAt) === "stopped") return "stopped";
   }
 }
 
@@ -741,7 +767,8 @@ class ReplayGate {
  * again ends the topic `signals_unhealthy`, and a replay that keeps failing for another reason ends it `unavailable`.
  */
 export function createSecurityEventTopic(pool: pg.Pool, broker: PostgresSecurityEventBroker,
-  offers: SecurityStreamOffers & { /** Tests only. */ replays?: Partial<typeof TOPIC_REPLAYS> } = {}):
+  offers: SecurityStreamOffers & { /** AUTH_EVENTS_TOPIC_QUIET_RENEWAL. */ quietRenewal?: boolean;
+    /** Tests only. */ replays?: Partial<typeof TOPIC_REPLAYS> } = {}):
   AccountStreamTopic<{ topic: "security"; afterOffset?: number | undefined }> & { replays(): { active: number; peak: number; waiting: number } } {
   const heartbeatMs = offers.streamTiming?.heartbeatMs ?? HEARTBEAT_MS, safetyMs = offers.streamTiming?.safetyMs ?? SAFETY_READ_MS;
   const limits = { ...TOPIC_REPLAYS, ...offers.replays };
@@ -770,6 +797,7 @@ export function createSecurityEventTopic(pool: pg.Pool, broker: PostgresSecurity
         }
       };
       void replaySecurityEvents(pool, broker, { signal, after, user: () => sink.user(), catalogScope: offers.catalogScope === true, heartbeatMs, safetyMs,
+        ...(offers.quietRenewal ? { quietRenewal: true } : {}),
         event: async event => { sink.message(event.kind, event, event.sequence); return live(); },
         heartbeat: async () => { sink.message("heartbeat", delivery()); return live(); },
         revoked: async () => { sink.message("session.revoked", { reason: "authentication_changed" }); },

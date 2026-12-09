@@ -56,7 +56,8 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
   };
   /** One subscription on its own pool, so the reads it runs are counted alone; the sink records what the socket would send. */
   const subscribe = async (who: AuthedUser, afterOffset?: number, options: { delivery?: boolean; heartbeatMs?: number; safetyMs?: number; max?: number;
-    onMessage?: (message: Message, all: Message[], own: pg.Pool) => void; replays?: Parameters<typeof createSecurityEventTopic>[2]["replays"] } = {}) => {
+    onMessage?: (message: Message, all: Message[], own: pg.Pool) => void; replays?: Parameters<typeof createSecurityEventTopic>[2]["replays"];
+    quietRenewal?: boolean } = {}) => {
     const own = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: options.max ?? 2, statement_timeout: 10_000 });
     const connects = vi.spyOn(own, "connect");
     let current = who;
@@ -70,7 +71,8 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
       end: code => { ends.push(code); },
     };
     const topic = createSecurityEventTopic(own, broker!, { streamTiming: { heartbeatMs: options.heartbeatMs ?? 150, safetyMs: options.safetyMs ?? 600_000 },
-      ...(options.delivery ? { delivery: true } : {}), replays: { spreadMs: 50, startMs: 500, ...options.replays } });
+      ...(options.delivery ? { delivery: true } : {}), ...(options.quietRenewal ? { quietRenewal: true } : {}),
+      replays: { spreadMs: 50, startMs: 500, ...options.replays } });
     const answer = await topic.open({ topic: "security", ...(afterOffset === undefined ? {} : { afterOffset }) }, sink);
     cleanups.push(async () => { if ("stop" in answer) answer.stop(); await new Promise(resolve => setTimeout(resolve, 50)); await own.end(); });
     return { answer, messages, ends, events: () => messages.filter(message => message.offset !== undefined),
@@ -306,7 +308,144 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
     expect(Math.max(...probes)).toBeLessThan(150);
   });
 
-  it("pins what a subscribe and a woken reread cost", { timeout: 20_000 }, async () => {
+  describe("quiet renewal (AUTH_EVENTS_TOPIC_QUIET_RENEWAL)", () => {
+    const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    /** The socket's reauthentication: the same person and session with a later token. */
+    const renewed = (who: AuthedUser): AuthedUser => ({ ...who, authentication: { ...who.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 3_600 } });
+    /** A proven topic whose token ends (less its margin) about 2 s from now, settled after its first read. */
+    const proven = async (quietRenewal = true, heartbeatMs = 150) => {
+      await start({ proofMs: 300 });
+      const short = await person(4), topic = await subscribe(short, 0, { quietRenewal, heartbeatMs });
+      await settled(topic);
+      return { short, topic, reads: topic.reads() };
+    };
+
+    // A reread is two transactions, each on its own connection: the publication and the read.
+    it.each([[true, 0], [false, 2]])("with the flag %s, runs %i transactions at a token change the socket verified with nothing woken", async (on, extra) => {
+      const { short, topic, reads } = await proven(on);
+      topic.renew(renewed(short));
+      await sleep(3_000);
+      expect(topic.reads() - reads).toBe(extra);
+      expect(topic.ends).toEqual([]);
+      // It still waits from where it read: the next event arrives on its wake.
+      await accountEvent(short);
+      await vi.waitFor(() => expect(topic.events()).toHaveLength(1), { timeout: 3_000 });
+    }, 20_000);
+
+    it("carries on through a renewal that came after the token's end, and through the next token's end", async () => {
+      const { short, topic, reads } = await proven();
+      await sleep(3_000);
+      const next = { ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 4 } };
+      topic.renew(next);
+      await sleep(1_500);
+      topic.renew(renewed(next));
+      await sleep(3_000);
+      expect(topic.reads()).toBe(reads);
+      expect(topic.ends).toEqual([]);
+    }, 20_000);
+
+    it("delivers a revocation committed while the token changes", async () => {
+      const { short, topic } = await proven();
+      await sleep(3_000);
+      // As account-sessions.ts signs a session out: the session and its event in one transaction.
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("UPDATE auth_sessions SET status='revoked',revoked_at=now(),revocation_reason='test' WHERE provider_session_id=$1", [short.authentication.sessionId]);
+        await client.query("INSERT INTO security_events(kind,user_id,provider_session_id) VALUES('session.revoked',$1,$2)", [short.id, short.authentication.sessionId]);
+        await client.query("COMMIT");
+      } finally { client.release(); }
+      topic.renew(renewed(short));
+      await vi.waitFor(() => expect(topic.ends).toEqual(["revoked"]), { timeout: 5_000 });
+      expect(topic.events().map(message => message.event)).toEqual(["session.revoked"]);
+    }, 20_000);
+
+    it("reads again when anything woke it while the token changed", async () => {
+      const { short, topic, reads } = await proven();
+      await sleep(3_000);
+      // Another person's event: an unscoped broker wakes every stream, and this one cannot tell it is not its own.
+      await accountEvent(await person());
+      await sleep(300);
+      topic.renew(renewed(short));
+      await vi.waitFor(() => expect(topic.reads()).toBeGreaterThan(reads), { timeout: 3_000 });
+      expect(topic.events()).toEqual([]);
+    }, 20_000);
+
+    it("reads again at once when delivery is not proven at the token change, not a heartbeat later", async () => {
+      const { short, topic, reads } = await proven(true, 30_000);
+      await sleep(3_000);
+      await sessions.at(-1)!.query("UNLISTEN *");
+      await vi.waitFor(() => expect(broker!.delivering()).toBe(false), { timeout: 5_000 });
+      topic.renew(renewed(short));
+      await vi.waitFor(() => expect(topic.reads()).toBeGreaterThan(reads), { timeout: 3_000 });
+    }, 20_000);
+
+    it("sends every event of a read the token's end interrupted, after the renewal", async () => {
+      await start({ proofMs: 300 });
+      const short = await person(30), real = Date.now.bind(Date);
+      let shift = 0;
+      vi.spyOn(Date, "now").mockImplementation(() => real() + shift);
+      const topic: Awaited<ReturnType<typeof subscribe>> = await subscribe(short, 0, { quietRenewal: true, onMessage: (message, all) => {
+        if (message.offset === undefined || all.filter(value => value.offset !== undefined).length !== 1) return;
+        // The socket reauthenticates, and the old token's end passes while the read is still being sent.
+        topic.renew(renewed(short)); shift = 40_000;
+      } });
+      await settled(topic);
+      await pool.query(`INSERT INTO security_events(kind,user_id,account_revision,payload)
+        SELECT 'account.authorization_changed',$1,1,'{"reason":"test"}'::jsonb FROM generate_series(1,3)`, [short.id]);
+      await vi.waitFor(() => expect(topic.events()).toHaveLength(3), { timeout: 5_000 });
+      expect(topic.ends).toEqual([]);
+    }, 20_000);
+
+    it("keeps the safety read's deadline across a quiet renewal", async () => {
+      await start({ proofMs: 300 });
+      const short = await person(5), topic = await subscribe(short, 0, { quietRenewal: true, safetyMs: 6_000 });
+      await settled(topic);
+      const reads = topic.reads();
+      // Renewed before its first token's end (about 3 s in): a quiet renewal, then the safety read 6 s after the first read.
+      topic.renew({ ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 } });
+      await sleep(7_000);
+      expect(topic.reads() - reads).toBe(2);
+      expect(topic.ends).toEqual([]);
+    }, 20_000);
+
+    it("keeps the provider session's deadline across a quiet renewal, so its end is still read", async () => {
+      await start({ proofMs: 300 });
+      const short = await person(5);
+      await pool.query("UPDATE auth_sessions SET provider_session_expires_at=clock_timestamp()+interval '6 seconds' WHERE provider_session_id=$1",
+        [short.authentication.sessionId]);
+      const topic = await subscribe(short, 0, { quietRenewal: true });
+      await settled(topic);
+      topic.renew({ ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 } });
+      await vi.waitFor(() => expect(topic.ends).toEqual(["revoked"]), { timeout: 9_000 });
+    }, 20_000);
+
+    it("reads again for another person, which a socket's reauthentication never hands it", async () => {
+      const { short, topic, reads } = await proven();
+      await sleep(3_000);
+      topic.renew({ ...renewed(short), id: user.id });
+      await vi.waitFor(() => expect(topic.reads()).toBeGreaterThan(reads), { timeout: 3_000 });
+    }, 20_000);
+
+    it("reads again at a token change on a broker never proven to deliver", async () => {
+      await start();
+      const short = await person(4), topic = await subscribe(short, 0, { quietRenewal: true, heartbeatMs: 30_000 });
+      await settled(topic);
+      const reads = topic.reads();
+      await sleep(3_000);
+      topic.renew(renewed(short));
+      await vi.waitFor(() => expect(topic.reads()).toBeGreaterThan(reads), { timeout: 3_000 });
+    }, 20_000);
+
+    it("reads again for another session, which a socket's reauthentication never hands it", async () => {
+      const { short, topic, reads } = await proven();
+      await sleep(3_000);
+      topic.renew({ ...renewed(short), authentication: { ...renewed(short).authentication, sessionId: `session_${randomUUID()}` } });
+      await vi.waitFor(() => expect(topic.reads()).toBeGreaterThan(reads), { timeout: 3_000 });
+    }, 20_000);
+  });
+
+  it("pins what a subscribe, a woken reread and a quiet renewal cost", { timeout: 20_000 }, async () => {
     await start({ proofMs: 300 });
     const apiClients = new Set<pg.Client>();
     const counted = async (run: () => Promise<unknown>) => {
@@ -339,6 +478,17 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
       await accountEvent();
       await vi.waitFor(() => expect(messages).toContain("account.authorization_changed"), { timeout: 3_000 });
       await new Promise(resolve => setTimeout(resolve, 300));
+    });
+    // A token change the socket verified, with delivery proven and nothing woken: no read at all.
+    const short = await person(4);
+    let current = short;
+    const quiet = createSecurityEventTopic(own, broker!, { streamTiming: { heartbeatMs: 60_000, safetyMs: 600_000 }, quietRenewal: true });
+    const renewing = await quiet.open({ topic: "security", afterOffset: 0 }, { user: () => current, message: () => {}, end: () => {} });
+    cleanups.push(() => { if ("stop" in renewing) renewing.stop(); });
+    await new Promise(resolve => setTimeout(resolve, 500));
+    measured["security.renewal"] = await counted(async () => {
+      current = { ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 3_600 } };
+      await new Promise(resolve => setTimeout(resolve, 3_000));
     });
     const report = JSON.stringify(measured);
     expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.securityTopic).sort());
