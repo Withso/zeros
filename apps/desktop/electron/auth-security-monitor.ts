@@ -18,6 +18,13 @@ const MAX_RESUME_AGE_MS = 30 * 60_000;
 const MIN_STREAM_LIFETIME_MS = 1_000;
 /** A failed reconciliation snapshot on the topic is tried again after this, doubling up to MAX_RESUME_AGE_MS. */
 const TOPIC_RECONCILE_RETRY_MS = 60_000;
+/** After the topic falls back for a reason the account stream may recover from (no ready socket, no answer, silence, a
+ * revocation the snapshot then cleared), this session's stream uses the route this long before asking for the topic
+ * again at a renewal, escalating while those asks keep failing; a subscribed topic resets it. */
+export const SECURITY_TOPIC_COOL_OFFS_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000] as const;
+/** Fallbacks that keep the session on the route until the next sign-in or app start: the server cannot carry the topic,
+ * or it keeps ending. */
+const STICKY_TOPIC_FALLBACKS: ReadonlySet<AccountStreamTopicFallback | "silent"> = new Set(["not_offered", "not_served", "ended_repeatedly"]);
 
 const SECURITY_EVENT_KINDS = new Set([
   "account.revoked",
@@ -634,7 +641,7 @@ export class WorkOSDesktopSecurityMonitor {
     if (this.stopped) return "idle";
     if (!binding || !this.renewalTimer || this.now() >= this.renewalDeadline || generation !== this.streamGeneration
       || session?.provider !== "workos" || session.accountId !== binding.accountId || session.sessionId !== binding.sessionId
-      || this.resumes >= MAX_RESUMES || this.now() - this.snapshotAt >= MAX_RESUME_AGE_MS)
+      || this.resumes >= MAX_RESUMES || this.now() - this.snapshotAt >= MAX_RESUME_AGE_MS || this.topicRetryDue(binding))
       return this.revalidateNow();
     this.resumes++;
     if (this.connectStreams) this.connectStream(session, binding, this.cursor, true);
@@ -920,13 +927,21 @@ export class WorkOSDesktopSecurityMonitor {
     }
   }
 
-  /** topics-v1: the open `security` topic registration, and a session whose registration fell back: until the next
-   * sign-in (or app start) its stream uses the route. */
+  /** topics-v1: the open `security` topic registration; a session whose registration fell back for good (until the next
+   * sign-in or app start its stream uses the route); and one cooling off (SECURITY_TOPIC_COOL_OFFS_MS). */
   private topic: { close(): void } | null = null;
   private topicSession: string | null = null;
   private topicWatchdog: NodeJS.Timeout | undefined;
   private topicReconcile: NodeJS.Timeout | undefined;
   private topicFellBack: string | null = null;
+  private topicCoolOff: { session: string; until: number; count: number } | null = null;
+
+  /** The route's renewal asks for the topic again once this session's cool-off has passed. Closing the route first, the
+   * topic and the route never both carry the stream. */
+  private topicRetryDue(binding: { sessionId: string }): boolean {
+    return !!this.options.securityTopic && this.topicCoolOff?.session === binding.sessionId && this.now() >= this.topicCoolOff.until
+      && this.topicFellBack !== binding.sessionId;
+  }
 
   /**
    * AUTH_EVENTS_TOPIC: while the snapshot offers topics-v1, this account's security events arrive on the account
@@ -934,7 +949,8 @@ export class WorkOSDesktopSecurityMonitor {
    * The socket renews its own token, so the topic has no lifetime. The route opens only after the topic falls back.
    */
   private connectTopic(binding: { accountId: string; sessionId: string }): boolean {
-    if (!this.options.securityTopic || this.topicFellBack === binding.sessionId) return false;
+    if (!this.options.securityTopic || this.topicFellBack === binding.sessionId
+      || this.topicCoolOff?.session === binding.sessionId && this.now() < this.topicCoolOff.until) return false;
     this.disconnectStream();
     if (this.stopped) return true;
     const generation = this.streamGeneration;
@@ -952,7 +968,11 @@ export class WorkOSDesktopSecurityMonitor {
     this.topicSession = binding.sessionId;
     this.topic = this.options.securityTopic({
       request: () => ({ topic: "security", afterOffset: this.cursor }),
-      subscribed: ready => { if (!live()) return; armWatchdog(); frame("ready", ready); },
+      subscribed: ready => {
+        if (!live()) return;
+        if (this.topicCoolOff?.session === binding.sessionId) this.topicCoolOff = null;
+        armWatchdog(); frame("ready", ready);
+      },
       message: (event, data, offset) => { if (!live()) return; armWatchdog(); frame(event, data, offset); },
       interrupted: () => {
         if (!live()) return;
@@ -981,10 +1001,17 @@ export class WorkOSDesktopSecurityMonitor {
   /** The topic stopped carrying this stream: the route resumes from the consumed cursor with the session's current token.
    * A revocation, or another session by now, is judged by the snapshot first. */
   private topicFallback(binding: { accountId: string; sessionId: string }, reason: AccountStreamTopicFallback | "silent"): void {
-    this.topicFellBack = binding.sessionId;
+    let coolOff = "";
+    if (STICKY_TOPIC_FALLBACKS.has(reason)) this.topicFellBack = binding.sessionId;
+    else {
+      const count = this.topicCoolOff?.session === binding.sessionId ? this.topicCoolOff.count : 0;
+      const ms = SECURITY_TOPIC_COOL_OFFS_MS[Math.min(count, SECURITY_TOPIC_COOL_OFFS_MS.length - 1)]!;
+      this.topicCoolOff = { session: binding.sessionId, until: this.now() + ms, count: count + 1 };
+      coolOff = ` (route for ${ms / 60_000} min)`;
+    }
     this.disconnectStream();
     this.catalogDisconnected();
-    this.logger.log?.(`[auth-security] security topic fell back: ${reason}`);
+    this.logger.log?.(`[auth-security] security topic fell back: ${reason}${coolOff}`);
     const next = this.streamGeneration;
     if (reason === "revoked") { void this.revalidate("topic_revoked", true); return; }
     void this.options.getSession().catch(() => null).then(session => {

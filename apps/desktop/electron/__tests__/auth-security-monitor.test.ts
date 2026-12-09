@@ -981,4 +981,100 @@ describe("the security topic on the account stream (AUTH_EVENTS_TOPIC)", () => {
       expect([securityTopic.mock.calls.length, routes.length]).toEqual([0, 1]);
     } finally { await monitor.stop(); }
   });
+
+  describe("cool-off after a fallback the account stream may recover from", () => {
+    const READY = { features: ["catalog-events-v1", "security-resume-v1", "account-stream-v1"], accountStreamUrl: URL_ };
+    // A route that renews before each 300 s token's end (resume offered), and a check that the topic and the route never
+    // carry the stream at once.
+    async function renewing() {
+      vi.useFakeTimers();
+      const snapshot = { account: { id: "account", status: "active", revision: 1 }, session: { id: "session", status: "active" },
+        organizations: [], workspaces: [], workspacesTruncated: false, cursor: 4, accountStreamUrl: URL_, accountStreamFeatures: ["topics-v1"] };
+      const handlers: Handler[] = [], closed = new Set<number>(), routes: AbortSignal[] = [], overlaps: string[] = [], log = vi.fn();
+      let snapshots = 0;
+      const openRoutes = () => routes.filter(signal => !signal.aborted).length, openTopics = () => handlers.length - closed.size;
+      const monitor = new WorkOSDesktopSecurityMonitor({
+        baseUrl: API, emit: vi.fn(), clearSession: vi.fn(() => true), accountStream: vi.fn(), logger: { warn: vi.fn(), error: vi.fn(), log },
+        getSession: async () => ({ provider: "workos", accountId: "account", sessionId: "session",
+          accessToken: "." + Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 })).toString("base64url") + "." }),
+        securityTopic: handler => {
+          if (openRoutes()) overlaps.push(`topic ${handlers.length} while a route is open`);
+          const index = handlers.push(handler) - 1;
+          return { close: () => { closed.add(index); } };
+        },
+        fetch: async (url, init) => {
+          if (String(url).endsWith("/snapshot")) { snapshots++; return Response.json(snapshot); }
+          if (openTopics()) overlaps.push(`route ${routes.length} while a topic is open`);
+          routes.push(init!.signal!);
+          return new Response(new ReadableStream({ start(controller) {
+            const send = (event: string, data: object) => controller.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+            send("ready", { ...READY, cursor: 4 });
+            const beat = setInterval(() => send("heartbeat", {}), 60_000);
+            init?.signal?.addEventListener("abort", () => { clearInterval(beat); controller.error(new Error("aborted")); }, { once: true });
+          } }), { headers: { "content-type": "text/event-stream" } });
+        },
+      });
+      expect(await monitor.revalidate("launch", true)).toBe("active");
+      const drop = async (index: number, reason: "socket" | "subscribe" | "unready" | "silent") => {
+        handlers[index]!.interrupted("socket"); handlers[index]!.fallback(reason as never);
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      return { monitor, handlers, routes, overlaps, log, drop, openRoutes, snapshots: () => snapshots };
+    }
+    const minutes = (count: number) => vi.advanceTimersByTimeAsync(count * 60_000);
+
+    it("asks for the topic again at the first renewal past the cool-off, escalating while asks fail, never beside the route", async () => {
+      const f = await renewing();
+      try {
+        f.handlers[0]!.subscribed({ cursor: 4, ...READY });
+        // A drop whose socket is not ready again in time: the route carries the stream for 5 minutes.
+        await f.drop(0, "socket");
+        expect(f.routes).toHaveLength(1);
+        expect(f.log).toHaveBeenLastCalledWith("[auth-security] security topic fell back: socket (route for 5 min)");
+        // A check inside the cool-off keeps the route (reopened at 4 min), and so does its renewal inside it.
+        await minutes(4);
+        await f.monitor.revalidate("online", true);
+        await minutes(1);
+        expect([f.handlers.length, f.routes.length]).toEqual([1, 2]);
+        // The renewal past 5 minutes (at 8.5 min) closes the route, then asks for the topic from the consumed cursor.
+        await minutes(4);
+        expect([f.handlers.length, f.openRoutes()]).toEqual([2, 0]);
+        expect(f.handlers[1]!.request()).toEqual({ topic: "security", afterOffset: 4 });
+        // Unanswered again: 15 minutes, then 60, each counted from that fallback.
+        await f.drop(1, "subscribe");
+        expect(f.log).toHaveBeenLastCalledWith("[auth-security] security topic fell back: subscribe (route for 15 min)");
+        await minutes(14);
+        expect(f.handlers).toHaveLength(2);
+        await minutes(5);
+        expect(f.handlers).toHaveLength(3);
+        await f.drop(2, "unready");
+        expect(f.log).toHaveBeenLastCalledWith("[auth-security] security topic fell back: unready (route for 60 min)");
+        await minutes(59);
+        expect(f.handlers).toHaveLength(3);
+        await minutes(5);
+        expect(f.handlers).toHaveLength(4);
+        // A topic that subscribes resets the escalation.
+        f.handlers[3]!.subscribed({ cursor: 4, ...READY });
+        await f.drop(3, "silent");
+        expect(f.log).toHaveBeenLastCalledWith("[auth-security] security topic fell back: silent (route for 5 min)");
+        await minutes(10);
+        expect(f.handlers).toHaveLength(5);
+        expect(f.overlaps).toEqual([]);
+      } finally { await f.monitor.stop(); }
+    });
+
+    it.each(["not_offered", "not_served", "ended_repeatedly"] as const)("keeps the session on the route after %s", async reason => {
+      const f = await renewing();
+      try {
+        f.handlers[0]!.subscribed({ cursor: 4, ...READY });
+        f.handlers[0]!.fallback(reason);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.log).toHaveBeenLastCalledWith(`[auth-security] security topic fell back: ${reason}`);
+        await minutes(120);
+        expect(f.handlers).toHaveLength(1);
+        expect(f.routes.length).toBeGreaterThan(20);
+        expect(f.overlaps).toEqual([]);
+      } finally { await f.monitor.stop(); }
+    });
+  });
 });
