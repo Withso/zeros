@@ -654,12 +654,20 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   app.post(`${CLOUD_V2_WORKER_API}/activity`, async c => {
     // Activity releases no source or credential. Its current worker/boot proof
     // still applies, but a GitHub outage must never turn a busy VM into idle.
+    // A private (handoff) boot reports from its first configuration, before readiness promotes it. It records nothing:
+    // the recorded boot still owns idle and waiting state, and its waiting set stays unconfirmed until promotion.
+    const privateActivity = async (token: string, bootId: string) => {
+      const handoff = c.req.header("x-zeros-runtime-handoff");
+      const current = handoff ? await currentSession(deps, token, bootId, handoff) : null;
+      if (!current) throw unauthorized();
+      return c.json({ loginRevision: current.loginRevision, state: current.state });
+    };
     if (deps.store.workerActivity) {
       const { token, bootId } = credentials(c), report = await body(c, CloudV2WorkerActivitySchema);
       // live-waiting-v1: a set this worker was not offered is ignored and left unconfirmed; the worker keeps it pending.
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
       const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting);
-      if (!workspace) throw unauthorized();
+      if (!workspace) return privateActivity(token, bootId);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
       return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
     }
