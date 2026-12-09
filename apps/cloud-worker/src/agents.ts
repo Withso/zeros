@@ -12,6 +12,7 @@ import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Driver, CodexCatalog } from "./drivers/driver";
 import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timings";
 import { recordUser, userMessage, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
+import { boundToolNotification } from "./sessions/tool-output";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
 import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOptions } from "./credentials/model-availability";
 import { distinctProviderLog, isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
@@ -1692,7 +1693,8 @@ export class Agents {
     );
   }
   private update(route: Runtime, notification: SessionNotification): Promise<void> {
-    return this.broadcast(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: route.agentId, executionId: route.id, chatId: route.chatId, notification }));
+    return this.broadcast(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: route.agentId, executionId: route.id, chatId: route.chatId,
+      notification: boundToolNotification(notification) }));
   }
   private async publishRecordedTurn(route: Runtime, prompt: AgentTextMessage | undefined): Promise<void> {
     if (!prompt) return;

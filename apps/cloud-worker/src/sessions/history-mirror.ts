@@ -4,6 +4,7 @@ import type { Transport } from "../transport";
 import type { ChatRow } from "./chat-history";
 import type { SessionChange, SessionStore } from "./session-store";
 import type { HistoryMirrorMetrics } from "./history-mirror-metrics";
+import { boundToolRow } from "./tool-output";
 
 interface Pending { chat?: ChatRow; deleted?: true; replace?: true; revision: number; historyState?: CloudV2HistoryState; rows: Map<string, CloudV2MessageRow>; due: number;
   /** chat-edit-v1: acknowledged only in the frame that carries this chat's row. */
@@ -101,7 +102,7 @@ export class HistoryMirror {
     const hash = createHash("sha256");
     hash.update(`chat\0${JSON.stringify(this.sanitize(chat))}\n`).update(`state\0${JSON.stringify(historyState ?? null)}\n`);
     for (const source of rows) {
-      const row = this.sanitize(source);
+      const row = boundToolRow(this.sanitize(source));
       hash.update(`${row.msgId}\0${row.kind}\0${row.createdAt}\0${createHash("sha256").update(row.payload).digest("hex")}\n`);
     }
     return hash.digest("hex");
@@ -297,7 +298,7 @@ export class HistoryMirror {
           const digest = pending.replace && pending.chat && pending.ack === undefined && this.stamping()
             ? this.digestOf(pending.chat, pending.historyState, pending.rows.values()) : undefined;
           for (const source of pending.rows.values()) {
-            const row = this.sanitize(source);
+            const row = boundToolRow(this.sanitize(source));
             const bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
             if (rows.length && (rows.length === CLOUD_V2_MAX_HISTORY_ROWS || size + bytes > CLOUD_V2_MAX_FRAME_BYTES)) {
               batch(); rows = []; size = 1024;
