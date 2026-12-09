@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
-import { CLOUD_V2_MAX_FRAME_BYTES } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES } from "./contract.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { newCloudV2Token } from "./tokens.js";
 import type { CloudV2Store, CloudV2Workspace } from "./store.js";
@@ -454,7 +454,9 @@ it.each([[false, "history-batch-v1,history-gzip-v1"], [true, ""], [true, "histor
 describe("history-gzip-v1 batches", () => {
   const features = { "x-zeros-worker-features": "history-batch-v1,history-gzip-v1" };
   const gzipped = { ...features, "content-encoding": "gzip" };
-  const frames = [{ chats: [{ id: "a" }] }, { messages: { chatId: "a", rows: [{ msgId: "m1", kind: "text", payload: JSON.stringify({ text: "x".repeat(4000) }), createdAt: 1 }] } }];
+  // Transcript-like text: ids and prose compress a few times over, as real batches do.
+  const text = Array.from({ length: 100 }, () => randomUUID()).join(" reads ");
+  const frames = [{ chats: [{ id: "a" }] }, { messages: { chatId: "a", rows: [{ msgId: "m1", kind: "text", payload: JSON.stringify({ text }), createdAt: 1 }] } }];
   const setup = (enabled = true) => {
     const f = fixture();
     f.deps.store.writeWorkerHistoryBatch = vi.fn(async () => undefined);
@@ -493,16 +495,55 @@ describe("history-gzip-v1 batches", () => {
     expect(response.status).toBe(413);
     expect(await response.json()).toEqual({ error: { code: "payload_too_large" } });
     expect(f.deps.store.writeWorkerHistoryBatch).not.toHaveBeenCalled();
-    // At the cap exactly it inflates and reaches the schema (whitespace, then the JSON).
-    const json = JSON.stringify({ bootId: f.bootId, sequence: 1, frames });
-    const atCap = gzipSync(Buffer.concat([Buffer.alloc(CLOUD_V2_MAX_FRAME_BYTES - json.length, 0x20), Buffer.from(json)]));
-    expect((await f.post("history/batch", atCap, gzipped)).status).toBe(200);
+  });
+
+  it("answers 413 past the shared compression ratio, under the frame cap, and accepts a large ordinary body", async () => {
+    const f = setup();
+    const batchOf = (pad: Buffer) => Buffer.concat([pad, Buffer.from(JSON.stringify({ bootId: f.bootId, sequence: 1, frames }))]);
+    // 1 MiB of padding: far under the frame cap, but well past the ratio.
+    const dense = gzipSync(batchOf(Buffer.alloc(1024 * 1024, 0x20)));
+    expect(batchOf(Buffer.alloc(1024 * 1024, 0x20)).byteLength / dense.byteLength).toBeGreaterThan(CLOUD_V2_HISTORY_GZIP_MAX_RATIO);
+    expect((await f.post("history/batch", dense, gzipped)).status).toBe(413);
+    expect(f.deps.store.writeWorkerHistoryBatch).not.toHaveBeenCalled();
+    // About 4 MiB of transcript-like JSON (whitespace between values is still JSON) inflates and is written.
+    const ordinary = Buffer.from(JSON.stringify({ bootId: f.bootId, sequence: 1, frames: [{ messages: { chatId: "a", rows: Array.from({ length: 400 }, (_, index) => ({
+      msgId: `m${index}`, kind: "text", createdAt: index, payload: JSON.stringify({ text: Array.from({ length: 300 }, () => randomUUID()).join(" ") }) })) } }] }));
+    expect(ordinary.byteLength).toBeGreaterThan(4 * 1024 * 1024);
+    expect((await f.post("history/batch", gzipSync(ordinary), gzipped)).status).toBe(200);
+    expect(f.deps.store.writeWorkerHistoryBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes one batch per boot at a time: a concurrent one gets 429 before its body is read, plain or gzip", async () => {
+    const f = setup();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(f.deps.store.writeWorkerHistoryBatch!).mockImplementationOnce(async () => { await held; return undefined; });
+    const input = (sequence: number) => ({ bootId: f.bootId, sequence, frames });
+    const first = f.post("history/batch", gzipSync(JSON.stringify(input(1))), gzipped);
+    await vi.waitFor(() => expect(f.deps.store.writeWorkerHistoryBatch).toHaveBeenCalledTimes(1));
+    for (const second of [f.post("history/batch", gzipSync(JSON.stringify(input(3))), gzipped), f.request("history/batch", input(3), features)]) {
+      const response = await second;
+      expect(response.status).toBe(429);
+      expect(await response.json()).toEqual({ error: { code: "history_batch_busy" } });
+    }
+    // Another boot (or another token) is not held up by this one.
+    const other = fixture(); other.deps.store.writeWorkerHistoryBatch = vi.fn(async () => undefined); other.deps.historyGzip = true;
+    expect((await other.post("history/batch", gzipSync(JSON.stringify({ bootId: other.bootId, sequence: 1, frames })), gzipped)).status).toBe(200);
+    release();
+    expect((await first).status).toBe(200);
+    expect(f.deps.store.writeWorkerHistoryBatch).toHaveBeenCalledTimes(1);
+    // The slot frees after success and after a refusal alike.
+    vi.mocked(f.deps.store.writeWorkerHistoryBatch!).mockRejectedValueOnce(new HttpError(409, "history_sequence_gap", "gap"));
+    expect((await f.post("history/batch", gzipSync(JSON.stringify(input(3))), gzipped)).status).toBe(409);
+    expect((await f.post("history/batch", gzipSync("not json"), gzipped)).status).toBe(400);
+    expect((await f.post("history/batch", gzipSync(JSON.stringify(input(3))), gzipped)).status).toBe(200);
   });
 
   it("authenticates the session before inflating more than a small body from an unproven caller", async () => {
     const f = setup();
-    const large = gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 1, frames: [{ chats: Array.from({ length: 400 }, (_, i) => ({ id: `chat-${i}`, title: "t".repeat(200) })) }] }));
+    const large = gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 1, frames: [0, 1].map(frame => ({ chats: Array.from({ length: 500 }, (_, i) => ({ id: `chat-${frame}-${i}`, title: `${randomUUID()} ${randomUUID()}` })) })) }));
     expect(large.byteLength).toBeLessThan(64 * 1024);
+    expect(gunzipSync(large).byteLength).toBeGreaterThan(64 * 1024);
     expect((await f.post("history/batch", large, gzipped)).status).toBe(200);
     expect(f.deps.store.workerSession).toHaveBeenCalledTimes(1);
     expect((await f.post("history/batch", gzipSync(JSON.stringify({ bootId: f.bootId, sequence: 2, frames })), gzipped)).status).toBe(200);

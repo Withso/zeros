@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -85,7 +86,7 @@ suite("history-batch-v1: frames from several chats in one request and one transa
   });
 
   it("history-gzip-v1: the same batches gzipped store exactly what plain batches store", async () => {
-    const payload = (id: string) => JSON.stringify({ id, kind: "text", role: "assistant", text: `Reading the file and editing ${id}. `.repeat(30), createdAt: 1 });
+    const payload = (id: string) => JSON.stringify({ id, kind: "text", role: "assistant", text: `Reading ${createHash("sha256").update(id).digest("hex")} and editing ${id}. `.repeat(3), createdAt: 1 });
     const batches = [
       [{ chats: [{ id: "a" }, { id: "b" }] }, { messages: { chatId: "a", replace: true, historyState: { revision: 0 }, digest, rows: [{ ...row("a1"), payload: payload("a1") }] } }],
       [{ messages: { chatId: "a", rows: Array.from({ length: 12 }, (_, i) => ({ ...row(`a${i + 2}`), payload: payload(`a${i + 2}`) })) } },

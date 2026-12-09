@@ -7,7 +7,7 @@ import { gzip } from "node:zlib";
 import type { LocalCommandInput } from "@zeros/protocol/local-commands";
 import { requestLocalCommand } from "./local-commands/client";
 import { activityBody, helloBody, WORKER_FEATURES_HEADER, WorkerConfigReplySchema } from "./control-plane-contract";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, CLOUD_V2_MAX_FRAME_BYTES, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema,
   CloudV2WorkerFrameSchema, CloudV2WorkerTimingSchema, type CloudV2WorkerTiming, CloudV2WorkerBootTimingSchema, type CloudV2WorkerBootTiming, CloudV2WorkerTimingRequestSchema, type CloudV2ControlFrame, type CloudV2WorkerFrame, CloudV2ContextErrorCodeSchema, CLOUD_V2_MAX_TURN_EVENTS, CloudV2WorkerHistoryBatchReplySchema, CloudV2TurnEventSchema, type CloudV2TurnEvent } from "@zeros/protocol/cloud-v2-relay";
 import { InboundBridge, type SyncContexts } from "./inbound-bridge";
 import { readWorkerToken, WORKER_TOKEN_FILE } from "./worker-token";
@@ -774,7 +774,9 @@ export class HybridTransport implements Transport {
       if (deadline <= Date.now()) throw new Error("Worker request timed out.");
       const payload = body === undefined ? undefined : JSON.stringify(body);
       if (payload && Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES) throw new Error("Worker payload too large.");
-      const encoded = payload !== undefined && gzip ? await gzipAsync(payload) : payload;
+      const compressed = payload !== undefined && gzip ? await gzipAsync(payload) : undefined;
+      // Past the shared ratio the control plane would refuse it (413): this one batch goes plain, gzip stays on.
+      const encoded = compressed && Buffer.byteLength(payload!) <= compressed.byteLength * CLOUD_V2_HISTORY_GZIP_MAX_RATIO ? compressed : payload;
       const response = await (this.options.fetch ?? fetch)(joinBasePath(this.options.apiUrl, `/v2/cloud/worker/${path}`), {
         method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId,
           ...(encoded instanceof Uint8Array ? { "Content-Encoding": "gzip" } : {}),

@@ -128,6 +128,11 @@ export const HISTORY_BATCH_FEATURE = "history-batch-v1";
 export const HISTORY_CADENCE_FEATURE = "history-cadence-v1";
 /** history-gzip-v1: with config.historyGzip, the worker may send a history batch body with Content-Encoding: gzip. */
 export const HISTORY_GZIP_FEATURE = "history-gzip-v1";
+/** history-gzip-v1: a gzip batch may inflate to at most this many times its compressed size (and never past
+ * CLOUD_V2_MAX_FRAME_BYTES). One frame may legitimately reach the frame cap alone, so the size cap cannot be lower; the
+ * ratio keeps a sender's upload proportional to the inflation it asks for. Real transcript batches measured 2-5x, at
+ * most 25x; the worker sends a batch past the ratio as plain JSON instead. */
+export const CLOUD_V2_HISTORY_GZIP_MAX_RATIO = 32;
 /** A worker that takes a new turn's lease from its begin reply (one request instead of two). */
 export const BEGIN_LEASE_FEATURE = "begin-lease-v1";
 export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;

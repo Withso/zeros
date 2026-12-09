@@ -1,5 +1,5 @@
 import { getEventListeners } from "node:events";
-import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -540,8 +540,9 @@ it("history-batch-v1: a batch takes consecutive sequences and a single frame con
 });
 
 describe("history-gzip-v1", () => {
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex");
   const frames = (chat: string) => [{ t: "history" as const, chats: [{ id: chat }] }, { t: "history" as const, messages: { chatId: chat, rows: Array.from({ length: 20 }, (_, index) => ({
-    msgId: `${chat}-${index}`, kind: "text", createdAt: index, payload: JSON.stringify({ id: `${chat}-${index}`, kind: "text", role: "assistant", text: "The same transcript text again. ".repeat(40) }) })) } }];
+    msgId: `${chat}-${index}`, kind: "text", createdAt: index, payload: JSON.stringify({ id: `${chat}-${index}`, kind: "text", role: "assistant", text: `Edited ${digest(`${chat}-${index}-a`)} and ${digest(`${chat}-${index}-b`)}. `.repeat(4) }) })) } }];
 
   it("sends batches gzipped only once offered, with the same JSON, and never other routes", async () => {
     const f = await fixture({ batch: true });
@@ -554,7 +555,7 @@ describe("history-gzip-v1", () => {
     const bare = (chat: string) => frames(chat).map(({ t: _t, ...frame }) => frame);
     expect(plain!.body).toEqual({ bootId: plain!.body.bootId, sequence: 1, frames: bare("a") });
     expect(gzipped!.body).toEqual({ bootId: plain!.body.bootId, sequence: 3, frames: bare("b") });
-    expect(gzipped!.bytes! * 5).toBeLessThan(plain!.bytes!);
+    expect(gzipped!.bytes! * 2).toBeLessThan(plain!.bytes!);
     expect(f.requests.filter(request => request.path !== "batch").every(request => request.encoding === undefined)).toBe(true);
     f.transport.setHistoryGzip(false);
     expect(await f.transport.sendHistoryBatch(frames("d"))).toBe(true);
@@ -571,6 +572,31 @@ describe("history-gzip-v1", () => {
     expect(await f.transport.sendHistoryBatch(frames("b"))).toBe(true);
     expect(f.requests.filter(request => request.path === "batch").map(request => request.encoding)).toEqual(["gzip", undefined, undefined]);
     expect(f.requests.filter(request => request.path === "batch").at(-1)!.body.sequence).toBe(3);
+  });
+
+  it("a 429 (another batch of this boot still on the server) backs off and resends the same batch gzipped, keeping gzip on", async () => {
+    let busy = 1;
+    const f = await fixture({ batch: true, batchStatus: (_body, encoding) => encoding === "gzip" && busy-- > 0 ? 429 : undefined });
+    f.transport.setHistoryGzip(true);
+    expect(await f.transport.sendHistoryBatch(frames("a"))).toBe(false);
+    await expect.poll(() => f.requests.filter(request => request.path === "batch").length).toBe(2);
+    const [refused, retried] = f.requests.filter(request => request.path === "batch");
+    expect([refused!.encoding, retried!.encoding]).toEqual(["gzip", "gzip"]);
+    expect(retried!.body).toEqual(refused!.body);
+    expect(await f.transport.sendHistoryBatch(frames("b"))).toBe(true);
+    const sent = f.requests.filter(request => request.path === "batch");
+    expect(sent.at(-1)).toMatchObject({ encoding: "gzip", body: { sequence: 3 } });
+    expect(f.requests.filter(request => request.path === "history")).toHaveLength(0);
+  });
+
+  it("sends a batch past the shared compression ratio plain, without a refusal, and keeps gzip for ordinary batches", async () => {
+    const f = await fixture({ batch: true });
+    f.transport.setHistoryGzip(true);
+    const dense = [{ t: "history" as const, messages: { chatId: "a", rows: [{ msgId: "dense", kind: "text", createdAt: 1, payload: "x".repeat(900_000) }] } }];
+    expect(await f.transport.sendHistoryBatch(dense)).toBe(true);
+    expect(await f.transport.sendHistoryBatch(frames("b"))).toBe(true);
+    expect(f.requests.filter(request => request.path === "batch").map(request => request.encoding)).toEqual([undefined, "gzip"]);
+    expect(relayProtocol.CLOUD_V2_HISTORY_GZIP_MAX_RATIO).toBe(32);
   });
 
   it("keeps other gzip failures on the ordinary retry, still gzipped", async () => {
