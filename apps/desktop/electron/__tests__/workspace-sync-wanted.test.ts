@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyncWantedFollower, type SyncWantedDeps } from "../workspace-sync/wanted";
+import { CloudContextArchiver } from "../workspace-sync/archive";
 
 const A = "11111111-1111-4111-8111-111111111111", B = "22222222-2222-4222-8222-222222222222", C = "33333333-3333-4333-8333-333333333333";
 const row = (workspaceId: string, syncWanted: boolean, extra: Record<string, unknown> = {}) =>
@@ -99,6 +100,47 @@ describe("following syncWanted for this Mac (12.z)", () => {
     f.advance(1_000);
     await f.follower.hint(); await f.follower.hint();
     expect(list).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("archive reads on an idle Mac", () => {
+  it("reads only workspaces this Mac syncs or keeps a folder for, even after a catalog gap expires every held answer", async () => {
+    const D = "44444444-4444-4444-8444-444444444444", E = "55555555-5555-4555-8555-555555555555";
+    const list = Array.from({ length: 3 }, () => ({ connections: [row(A, false), row(B, false), row(C, true), row(D, false), row(E, false)], nextCursor: null }));
+    // C is wanted and runs here; D is stopped but keeps its folder; A, B and E are only connected (opened here, never synced).
+    const f = fixture(list, [C]);
+    const deps = (f.follower as unknown as { deps: SyncWantedDeps }).deps;
+    deps.folderFor = id => id === C || id === D ? `/Users/alex/zeros-alpha/cloud-sync/zeros/${id.slice(0, 1)}` : undefined;
+    let now = 1_000_000;
+    const reads: string[] = [], archived: string[] = [];
+    const archiver = new CloudContextArchiver({
+      ownerKey: () => "account-a", now: () => now, channel: "/Users/alex/zeros-alpha",
+      read: async id => { reads.push(id.slice(0, 1)); return { workspace: { id, organizationId: "66666666-6666-4666-8666-666666666666",
+        repository: "Withso/zeros", number: 19, name: "Fix login", archivedAt: null } }; },
+      manager: { archive: async id => { archived.push(id); } },
+    });
+    deps.archive = (id, isCurrent, options) => archiver.inspect(id, isCurrent, options);
+    archiver.catalogStream(true);
+    await f.follower.refresh();
+    expect(reads.sort()).toEqual(["3", "4"]);
+    // The account stream drops and returns (a deploy, a socket reconnect): held answers fall back to five minutes.
+    archiver.catalogStream(false); archiver.catalogStream(true);
+    now += 5 * 60_000; f.advance(5 * 60_000);
+    reads.length = 0;
+    await f.follower.refresh();
+    expect(reads.sort()).toEqual(["3", "4"]);
+    expect(archived).toEqual([]);
+    expect(f.calls).toEqual([]);
+  });
+
+  it("still checks archive intent before starting a wanted workspace that does not run here yet", async () => {
+    const f = fixture([{ connections: [row(A, true), row(B, false)], nextCursor: null }]);
+    const deps = (f.follower as unknown as { deps: SyncWantedDeps }).deps;
+    const checked: string[] = [];
+    deps.archive = async id => { checked.push(id.slice(0, 1)); return true; };
+    await f.follower.refresh();
+    expect(checked).toEqual(["1"]);
+    expect(f.calls).toEqual([]);
   });
 });
 

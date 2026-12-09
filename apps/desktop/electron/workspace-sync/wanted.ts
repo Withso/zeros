@@ -104,6 +104,9 @@ export class SyncWantedFollower {
     const running = new Set(this.deps.running());
     for (const row of rows) {
       if (!unchanged(row.workspaceId)) continue;
+      // Archive intent changes nothing for a workspace this Mac neither syncs, wants synced nor keeps a folder for, so
+      // an idle pass over every workspace opened here reads no workspace details.
+      if (!row.syncWanted && !running.has(row.workspaceId) && this.deps.folderFor(row.workspaceId) === undefined) continue;
       try {
         if (await this.deps.archive?.(row.workspaceId, () => unchanged(row.workspaceId))) continue;
         if (!unchanged(row.workspaceId)) continue;
