@@ -188,9 +188,14 @@ export async function runSidebarWorkspaceFilters({ page, check, harnessBase }) {
   await trigger.press("Enter");
   await expect(page.getByRole("menuitem", { name: /^Sort/ })).toBeFocused();
   const group = page.getByRole("menuitem", { name: /^Group/ });
+  // Radix moves a menu's roving focus in a timer after keydown, so each step waits for focus to leave the item it was
+  // pressed on: judging at once on a slow runner presses again and steps past Group.
   for (let step = 0; step < 6; step += 1) {
     if (await group.evaluate((node) => node === document.activeElement)) break;
+    const from = await page.evaluateHandle(() => document.activeElement);
     await page.keyboard.press("ArrowDown");
+    await page.waitForFunction((node) => document.activeElement !== node, from);
+    await from.dispose();
   }
   await expect(group).toBeFocused();
   await page.keyboard.press("ArrowRight");
