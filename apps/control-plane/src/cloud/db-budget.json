@@ -116,6 +116,10 @@
     "security.wake": {
       "transactions": 2,
       "statements": 5
+    },
+    "security.renewal": {
+      "transactions": 0,
+      "statements": 0
     }
   }
 }

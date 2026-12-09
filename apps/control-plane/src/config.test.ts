@@ -110,6 +110,12 @@ describe("database authority configuration", () => {
     expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC: "1" })).toThrow();
   });
 
+  it("keeps the quiet renewal off unless AUTH_EVENTS_TOPIC_QUIET_RENEWAL is on, and refuses other values", () => {
+    expect(loadConfig(baseEnv()).authEventsTopicQuietRenewal).toBe(false);
+    expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC_QUIET_RENEWAL: " On " }).authEventsTopicQuietRenewal).toBe(true);
+    expect(() => loadConfig({ ...baseEnv(), AUTH_EVENTS_TOPIC_QUIET_RENEWAL: "true" })).toThrow();
+  });
+
   it("keeps catalog hint scope off unless AUTH_EVENTS_CATALOG_SCOPE is on, and refuses other values", () => {
     expect(loadConfig(baseEnv()).authEventsCatalogScope).toBe(false);
     expect(loadConfig({ ...baseEnv(), AUTH_EVENTS_CATALOG_SCOPE: " On " }).authEventsCatalogScope).toBe(true);

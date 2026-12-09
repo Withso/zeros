@@ -92,6 +92,12 @@ const EnvSchema = z.object({
     (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
     z.enum(["off", "on"]).default("off"),
   ),
+  /** With AUTH_EVENTS_TOPIC: a topic whose socket reauthenticated the same session, while delivery stayed proven and
+   * nothing woke it, carries on at its token change without a reread (security-events.ts). Default off. */
+  AUTH_EVENTS_TOPIC_QUIET_RENEWAL: z.preprocess(
+    (value) => typeof value === "string" ? value.trim().toLowerCase() || undefined : value,
+    z.enum(["off", "on"]).default("off"),
+  ),
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: z.string().optional(),
   CONTROL_PLANE_TRACE_SAMPLE_RATIO: z.coerce.number().min(0).max(1).default(0),
   DESKTOP_RELEASE_LEDGER_URL: z.string().optional(),
@@ -275,6 +281,8 @@ export type Config = {
   authEventsCatalogScope?: boolean;
   /** AUTH_EVENTS_TOPIC: the account stream's `security` topic, while AUTH_EVENTS_PUSH is also on. */
   authEventsTopic?: boolean;
+  /** AUTH_EVENTS_TOPIC_QUIET_RENEWAL: no reread at the topic's token change when nothing could have changed. */
+  authEventsTopicQuietRenewal?: boolean;
   /** Absent when tracing is disabled; see `traceExportUrl`. */
   tracesUrl?: string;
   traceSampleRatio?: number;
@@ -1406,6 +1414,7 @@ export function loadConfig(
     authEventsCatalogDelivery: e.AUTH_EVENTS_CATALOG_DELIVERY === "on",
     authEventsCatalogScope: e.AUTH_EVENTS_CATALOG_SCOPE === "on",
     authEventsTopic: e.AUTH_EVENTS_TOPIC === "on",
+    authEventsTopicQuietRenewal: e.AUTH_EVENTS_TOPIC_QUIET_RENEWAL === "on",
     ...(tracesUrl ? { tracesUrl } : {}),
     traceSampleRatio: e.CONTROL_PLANE_TRACE_SAMPLE_RATIO,
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",
