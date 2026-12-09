@@ -12,7 +12,7 @@ export function KeepAwakeSetting() {
       htmlFor="keep-awake-while-agents-run"
       hint={error ?? (preferences?.supported === false
         ? "Available in the Mac app."
-        : "Pauses below 10% battery.")}
+        : "Local agents only. Pauses below 10% battery.")}
     >
       {error && <Button
         variant="ghost"

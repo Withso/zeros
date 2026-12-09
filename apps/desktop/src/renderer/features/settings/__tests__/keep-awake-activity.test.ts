@@ -9,11 +9,12 @@ import { BLANK, useSessionsStore } from "../../agent/sessions-store";
 import type { AgentSessionState, PendingQuestion } from "../../agent/use-agent-session";
 import { anyAgentNeedsKeepAwake, startKeepAwakeActivityReporter } from "../keep-awake-activity";
 
-const owners = [
+const CLOUD_CWD = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+const localOwners = [
   ["Local", "/personal/project"],
   ["organization-local", "/organization/project"],
-  ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
 ] as const;
+const owners = [...localOwners, ["cloud", CLOUD_CWD]] as const;
 const backgroundTasks = [{ taskId: "test-task", name: "Run tests", startedAt: 1, updatedAt: 2 }];
 const workflows = [{ taskId: "review", name: "Review", status: "running" as const, phases: [], startedAt: 1, updatedAt: 2 }];
 const question = (blocking: boolean): PendingQuestion => ({
@@ -37,7 +38,7 @@ beforeEach(() => {
 });
 afterEach(() => { dispose?.(); dispose = undefined; });
 
-describe.each(owners)("keep awake activity for %s", (_owner, cwd) => {
+describe.each(localOwners)("keep awake activity for %s", (_owner, cwd) => {
   const set = (patch: Partial<AgentSessionState>) => store().setSession("chat", { ...BLANK, cwd, ...patch });
 
   it.each(["claude", "codex", "cursor"])("counts %s foreground, background and workflow work", agentId => {
@@ -105,6 +106,23 @@ describe.each(owners)("keep awake activity for %s", (_owner, cwd) => {
   });
 });
 
+// Regression: cloud turns run on the VM, so they must not keep the Mac awake.
+it("ignores cloud foreground, background and workflow work the VM owns", () => {
+  const set = (patch: Partial<AgentSessionState>) => store().setSession("cloud", { ...BLANK, cwd: CLOUD_CWD, ...patch });
+  for (const agentId of ["claude", "codex", "cursor"]) {
+    set({ agentId, status: "streaming", activeTurnStartedAt: 1 });
+    store().setPendingLocalTurn("cloud", "turn");
+    expect(active()).toBe(false);
+    set({ agentId, status: "reconnecting", activeTurnStartedAt: 1 });
+    expect(active()).toBe(false);
+    set({ agentId, status: "ready", backgroundTasks });
+    expect(active()).toBe(false);
+    set({ agentId, status: "ready", workflows });
+    expect(active()).toBe(false);
+    store().setPendingLocalTurn("cloud", null);
+  }
+});
+
 it("keeps a queued cloud send awake only until it fails or is stopped", () => {
   for (const [placement, cwd] of owners) {
     store().setSession("queued", {
@@ -124,27 +142,29 @@ it("keeps a send awake across a temporarily missing session slot", () => {
 });
 
 describe("global activity reporter", () => {
-  it("aggregates owners and placements until the last task ends, without token-chunk IPC", async () => {
+  it("aggregates Local owners until the last task ends, without token-chunk IPC", async () => {
     dispose = startKeepAwakeActivityReporter();
     await Promise.resolve();
     expect(native.invoke).toHaveBeenCalledExactlyOnceWith("keep_awake_activity", { active: false });
-    for (const [owner, cwd] of owners) store().setSession(owner, { ...BLANK, agentId: "codex", cwd, status: "streaming" });
+    store().setSession("cloud", { ...BLANK, agentId: "codex", cwd: CLOUD_CWD, status: "streaming" });
+    expect(native.invoke).toHaveBeenCalledOnce();
+    for (const [owner, cwd] of localOwners) store().setSession(owner, { ...BLANK, agentId: "codex", cwd, status: "streaming" });
     expect(native.invoke).toHaveBeenCalledTimes(2);
     for (let i = 0; i < 100; i++) store().patchSession("Local", { usage: { ...BLANK.usage, outputTokens: i } });
     expect(native.invoke).toHaveBeenCalledTimes(2);
-    // Releasing Personal Local and organization-local work must not release activity a cloud workspace still owns.
+    // Releasing Personal Local work must not release activity organization-local work still owns.
     store().patchSession("Local", { status: "ready" });
-    store().patchSession("organization-local", { status: "ready" });
     expect(native.invoke).toHaveBeenCalledTimes(2);
-    store().patchSession("cloud", { status: "ready", backgroundTasks });
+    store().patchSession("organization-local", { status: "ready", backgroundTasks });
     expect(native.invoke).toHaveBeenCalledTimes(2);
-    store().patchSession("cloud", { backgroundTasks: [] });
+    // The cloud turn is still streaming on its VM; it does not hold the Mac awake.
+    store().patchSession("organization-local", { backgroundTasks: [] });
     expect(native.invoke).toHaveBeenLastCalledWith("keep_awake_activity", { active: false });
     expect(native.invoke).toHaveBeenCalledTimes(3);
   });
 
   it("answers native refreshes from current state even without a store change", async () => {
-    store().setSession("cloud", { ...BLANK, cwd: owners[2][1], status: "ready", backgroundTasks });
+    store().setSession("Local", { ...BLANK, cwd: localOwners[0][1], status: "ready", backgroundTasks });
     dispose = startKeepAwakeActivityReporter();
     await Promise.resolve();
     native.invoke.mockClear();

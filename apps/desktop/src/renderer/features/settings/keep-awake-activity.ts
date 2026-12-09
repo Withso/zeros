@@ -4,16 +4,21 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { agentExecutionActivity, parkedOnUser } from "../agent/agent-activity";
 import { useSessionsStore, type SessionsStoreState } from "../agent/sessions-store";
 
-// Check every workspace: a user-blocked parent can still have background work.
+// Check every Local workspace: a user-blocked parent can still have background work.
 export function anyAgentNeedsKeepAwake(
   state: Pick<SessionsStoreState, "sessions" | "pendingLocalTurns">,
 ): boolean {
   for (const [chatId, slot] of Object.entries(state.sessions)) {
+    if (isCloudWorkspace(slot.cwd)) {
+      // Cloud turns and background work run on the VM whether or not the Mac
+      // sleeps; only a send this renderer has not handed off yet needs it.
+      if (slot.cloudSendWait?.state === "waiting") return true;
+      continue;
+    }
     if (parkedOnUser(slot)) {
       if (slot.backgroundTasks.length > 0 && slot.lastStopReason !== "cancelled") return true;
       continue;
     }
-    if (isCloudWorkspace(slot.cwd) && slot.cloudSendWait?.state === "waiting") return true;
     if (agentExecutionActivity(slot, state.pendingLocalTurns[chatId]) !== null) return true;
   }
   // A send may temporarily outlive its slot while the session is re-seeded.
