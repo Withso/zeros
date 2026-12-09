@@ -1,0 +1,9 @@
+{
+  "id": "update-restart-cloud-vm-work",
+  "kind": "replay",
+  "area": "renderer-state",
+  "fixedBy": "pr:PENDING",
+  "symptom": "With only cloud agents working, the update toast showed \"Agents running\" and \"Restart when idle\", and deferred and required-update restarts waited, although the turns run on the cloud VM and a Mac restart cannot interrupt them.",
+  "rule": "Mac restart gates count cloud work only while this renderer still holds it (a waiting send, a dispatch awaiting acceptance or an unanswered Stop); accepted turns and background work belong to the VM.",
+  "check": "pnpm test:git apps/desktop/src/renderer/features/update/__tests__/update-restart-agent-work.test.ts"
+}
