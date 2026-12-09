@@ -6,6 +6,9 @@ import type { SessionChange, SessionStore } from "./session-store";
 import type { HistoryMirrorMetrics } from "./history-mirror-metrics";
 import { boundToolRow } from "./tool-output";
 
+interface Held { row: CloudV2MessageRow; since: number; last: number; timer?: ReturnType<typeof setTimeout>;
+  /** turn-30s: the version that rode with the chat's last send; a release with nothing newer sends nothing. */
+  sent?: CloudV2MessageRow }
 interface Pending { chat?: ChatRow; deleted?: true; replace?: true; revision: number; historyState?: CloudV2HistoryState; rows: Map<string, CloudV2MessageRow>; due: number;
   /** chat-edit-v1: acknowledged only in the frame that carries this chat's row. */
   ack?: string }
@@ -22,6 +25,12 @@ export const HELD_QUIET_MS = 5_000;
 export const HELD_PROGRESS_MS = 10_000;
 export const SETTLED_GATHER_MS = 2_000;
 export const STREAMING_GATHER_MS = 6_000;
+/** What a running turn's server copy waits for; outside a turn the timings stay the defaults. */
+export interface HistoryCadence { readonly heldQuietMs: number; readonly heldProgressMs: number; readonly streamingGatherMs: number }
+export const DEFAULT_HISTORY_CADENCE: HistoryCadence = { heldQuietMs: HELD_QUIET_MS, heldProgressMs: HELD_PROGRESS_MS, streamingGatherMs: STREAMING_GATHER_MS };
+/** history-cadence-v1 "turn-30s" (Conductor's batched notifications): within a running turn a chat's server copy goes at
+ * most once per 30 s plus boundaries, and that send carries the held row's current version as its progress. */
+export const TURN_30S_HISTORY_CADENCE: HistoryCadence = { heldQuietMs: 15_000, heldProgressMs: 30_000, streamingGatherMs: 30_000 };
 /** history-batch-v1: like Conductor's ~80% of 1 MiB per notification request; a single larger frame still goes alone. */
 export const HISTORY_BATCH_TARGET_BYTES = 800 * 1024;
 export class HistoryMirror {
@@ -31,7 +40,9 @@ export class HistoryMirror {
   private sending?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   /** Per chat, the row a turn is streaming into, since when it has been held, and its release timer. */
-  private readonly held = new Map<string, { row: CloudV2MessageRow; since: number; last: number; timer?: ReturnType<typeof setTimeout> }>();
+  private readonly held = new Map<string, Held>();
+  /** turn-30s: when each chat's server copy last went, so a held row's release waits out the chat's window. */
+  private readonly sentAt = new Map<string, number>();
   private unsubscribe: () => void;
   /** Chats the store already had or this mirror has seen created; bounded by the store's chats. */
   private readonly knownChats = new Set<string>();
@@ -43,7 +54,9 @@ export class HistoryMirror {
     private readonly digests?: { enabled(): boolean; restored(): boolean; delivered?(): void },
     /** history-batch-v1 negotiated: every ready chat's frames go in one request per drain. */
     private readonly batching: () => boolean = () => false,
-    private readonly metrics?: HistoryMirrorMetrics) {
+    private readonly metrics?: HistoryMirrorMetrics,
+    /** history-cadence-v1: the control plane's negotiated cadence, read per change (absent: today's timings). */
+    private readonly cadence: () => HistoryCadence = () => DEFAULT_HISTORY_CADENCE) {
     for (const chat of store.list().chats) this.knownChats.add(chat.id);
     this.unsubscribe = store.onChange((change) => this.change(change));
   }
@@ -157,7 +170,7 @@ export class HistoryMirror {
   disconnect(): void {
     this.online = false; this.epoch++; this.pending.clear();
     for (const entry of this.held.values()) clearTimeout(entry.timer);
-    this.held.clear();
+    this.held.clear(); this.sentAt.clear();
     clearTimeout(this.timer); this.timer = undefined;
   }
   /** Moves held rows (one chat, or all for a final mirror: Stop, shutdown, runtime handoff) into the next send. */
@@ -165,24 +178,47 @@ export class HistoryMirror {
     for (const [id, entry] of [...this.held]) {
       if (chatId !== undefined && id !== chatId) continue;
       clearTimeout(entry.timer); this.held.delete(id);
+      if (entry.sent === entry.row) continue;
       const existing = this.pending.get(id);
       const pending: Pending = existing ?? { rows: new Map(), revision: this.store.historyRevision(id), due: 0 };
-      // A timer release joins a gather already running rather than cutting it short.
-      if (!gathered || !existing) pending.due = 0;
+      // A timer release joins a gather already running rather than cutting it short, and waits out turn-30s's window.
+      if (!gathered || !existing) pending.due = gathered ? this.window(id) : 0;
       if (!pending.deleted) { pending.rows.set(entry.row.msgId, entry.row); this.pending.set(id, pending); }
     }
   }
   private hold(chatId: string, row: CloudV2MessageRow): void {
     const now = Date.now(), previous = this.held.get(chatId);
-    const entry = { row, since: previous?.row.msgId === row.msgId ? previous.since : now, last: now, timer: previous?.timer };
+    const same = previous?.row.msgId === row.msgId ? previous : undefined;
+    const entry: Held = { row, since: same?.since ?? now, last: now, timer: previous?.timer, ...(same?.sent ? { sent: same.sent } : {}) };
+    this.arm(chatId, entry);
+    this.held.set(chatId, entry);
+  }
+  private arm(chatId: string, entry: Held): void {
     clearTimeout(entry.timer);
-    const epoch = this.epoch;
+    const epoch = this.epoch, cadence = this.turnCadence(chatId);
     entry.timer = setTimeout(() => {
       if (epoch !== this.epoch || this.held.get(chatId) !== entry) return;
       this.release(chatId, true); this.drain();
-    }, Math.max(0, Math.min(entry.last + HELD_QUIET_MS, entry.since + HELD_PROGRESS_MS) - now));
+    }, Math.max(0, Math.min(entry.last + cadence.heldQuietMs, entry.since + cadence.heldProgressMs) - Date.now()));
     entry.timer.unref?.();
-    this.held.set(chatId, entry);
+  }
+  private turnCadence(chatId: string): HistoryCadence { return this.store.running(chatId) ? this.cadence() : DEFAULT_HISTORY_CADENCE; }
+  private spaced(chatId: string): boolean { return this.store.running(chatId) && this.cadence() !== DEFAULT_HISTORY_CADENCE; }
+  /** When a held row's timer release for this chat may go: at once, or under turn-30s one window after its last send. */
+  private window(chatId: string): number {
+    const sent = this.sentAt.get(chatId);
+    return this.spaced(chatId) && sent !== undefined ? sent + this.cadence().streamingGatherMs : 0;
+  }
+  /** A chat's pending change is about to go: under turn-30s its held row's current version rides along as the progress,
+   * and the row's progress clock restarts. */
+  private taking(chatId: string, pending: Pending): void {
+    if (pending.deleted || !this.spaced(chatId)) return;
+    this.sentAt.set(chatId, Date.now());
+    const entry = this.held.get(chatId);
+    if (!entry || entry.sent === entry.row) return;
+    pending.rows.set(entry.row.msgId, entry.row);
+    entry.sent = entry.row; entry.since = Date.now();
+    this.arm(chatId, entry);
   }
   async flush(): Promise<boolean> {
     if (this.online) this.release();
@@ -200,7 +236,7 @@ export class HistoryMirror {
     if (change.replace && !this.replacement()) { this.disconnect(); return; }
     const { chatId } = change;
     let rows = change.rows;
-    if (change.deleted || change.replace) { clearTimeout(this.held.get(chatId)?.timer); this.held.delete(chatId); }
+    if (change.deleted || change.replace) { clearTimeout(this.held.get(chatId)?.timer); this.held.delete(chatId); if (change.deleted) this.sentAt.delete(chatId); }
     else if (!change.flush && !change.chat) {
       // A token fold: the chat's last row is the one being streamed into and is held; earlier rows are whole.
       const last = this.store.history(chatId).at(-1)?.msgId, tail = this.held.get(chatId);
@@ -208,7 +244,7 @@ export class HistoryMirror {
       if (tail && tail.row.msgId !== last) {
         // A new item started: the held one is whole (its newest version may ride in this fold).
         clearTimeout(tail.timer); this.held.delete(chatId);
-        if (!rows.some(row => row.msgId === tail.row.msgId)) settled.push(tail.row);
+        if (tail.sent !== tail.row && !rows.some(row => row.msgId === tail.row.msgId)) settled.push(tail.row);
       }
       for (const row of rows) { if (row.msgId === last) this.hold(chatId, row); else settled.push(row); }
       if (!settled.length) return;
@@ -220,7 +256,7 @@ export class HistoryMirror {
       // A durable boundary carrying rows: the held version rides in the same frame; later folds are held again.
       const tail = this.held.get(chatId);
       clearTimeout(tail?.timer); this.held.delete(chatId);
-      if (tail && !rows.some(row => row.msgId === tail.row.msgId)) rows = [tail.row, ...rows];
+      if (tail && tail.sent !== tail.row && !rows.some(row => row.msgId === tail.row.msgId)) rows = [tail.row, ...rows];
     }
     // A known chat's row with nothing else (a rename, a picker or binding change) gathers like settled rows: one durable
     // write per chat per gather window, however fast the row changes. Live clients already have it from the bridge; a
@@ -229,7 +265,7 @@ export class HistoryMirror {
     if (change.deleted) this.knownChats.delete(chatId); else if (change.chat) this.knownChats.add(chatId);
     const chatOnly = known && !!change.chat && !rows.length && !change.deleted && !change.replace;
     const boundary = !chatOnly && !!(change.flush || change.chat || change.deleted || change.replace);
-    const gather = this.store.running(chatId) ? STREAMING_GATHER_MS : SETTLED_GATHER_MS;
+    const gather = this.store.running(chatId) ? this.cadence().streamingGatherMs : SETTLED_GATHER_MS;
     const pending: Pending = this.pending.get(chatId) ?? { rows: new Map(), revision: this.store.historyRevision(chatId), due: boundary ? 0 : Date.now() + gather };
     if (boundary) pending.due = 0;
     if (change.deleted) { pending.deleted = true; pending.chat = undefined; pending.rows.clear(); }
@@ -263,6 +299,7 @@ export class HistoryMirror {
         if (!entry) break;
         const [chatId, pending] = entry;
         this.pending.delete(chatId);
+        this.taking(chatId, pending);
         const frames = this.framesFor(chatId, pending);
         for (const frame of frames) {
           if (!this.online || epoch !== this.epoch) break;
@@ -323,6 +360,7 @@ export class HistoryMirror {
         const [chatId, pending] = entry;
         // A cut supersedes an unsent backfill; the next change for this chat carries current rows.
         if (!pending.deleted && (this.store.historyRevision(chatId) !== pending.revision || !this.store.metadata(chatId)?.chat)) { this.pending.delete(chatId); continue; }
+        this.taking(chatId, pending);
         const frames = this.framesFor(chatId, pending);
         if (frames.some(frame => frame.messages?.replace) && !this.replacement()) { this.disconnect(); return; }
         const total = frames.reduce((sum, frame) => sum + size(frame), 0);

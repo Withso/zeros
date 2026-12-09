@@ -1,4 +1,4 @@
-import { DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE } from "./contract.js";
+import { DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
@@ -95,6 +95,8 @@ export type CloudV2WorkerRouteDeps = {
   /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. `holdMs`: the
    * broker deadline for a worker that drops a held credential on revocation signals (github-token-hold-v1). */
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string, holdMs?: number): Promise<{ token: string; expiresAt: number }>;
+  /** CLOUD_V2_HISTORY_CADENCE=conductor: config.historyCadence "turn-30s" for workers that advertise history-cadence-v1. */
+  historyCadence?: boolean;
   /** CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: what a legacy workspace's hold-capable worker is granted. */
   githubTokenHoldMs?: number;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
@@ -264,6 +266,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(features.has("history-replace-v1") && features.has(HISTORY_DIGEST_FEATURE) && deps.store.workerHistoryDigests ? { historyDigest: 1 } : {}),
         ...(features.has(HISTORY_BATCH_FEATURE) && deps.store.writeWorkerHistoryBatch ? { historyBatch: 1 } : {}),
         ...(turnEventsOffered(deps, features) ? { turnEvents: 1 } : {}),
+        ...(deps.historyCadence && features.has(HISTORY_CADENCE_FEATURE) ? { historyCadence: "turn-30s" as const } : {}),
         ...(liveWaitingOffered(deps, features) ? { liveWaiting: 1 } : {}),
         ...workerGitIdentity(config, features.has("git-identity-v1"), features.has("creator-commit-identity-v1")),
         ...(features.has("code-review-v1") && codeReview ? { codeReview } : {}),

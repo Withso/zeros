@@ -349,6 +349,16 @@ it("keeps direct GitHub reads off until a deployment enables them, and refuses a
   expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GITHUB_ENABLED: "1" })).toThrow("CLOUD_V2_DIRECT_GITHUB_ENABLED");
 });
 
+it("keeps the running turn's history cadence at today's timings until a deployment names conductor, and refuses other values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.historyCadence).toBe("default");
+  expect(loadConfig({ ...base, CLOUD_V2_HISTORY_CADENCE: " Conductor " }).cloudV2?.historyCadence).toBe("conductor");
+  expect(loadConfig({ ...base, CLOUD_V2_HISTORY_CADENCE: "default" }).cloudV2?.historyCadence).toBe("default");
+  for (const value of ["true", "turn-30s", "1"])
+    expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_CADENCE: value })).toThrow("Invalid environment: CLOUD_V2_HISTORY_CADENCE must be default or conductor");
+});
+
 it("keeps the longer worker GitHub credential hold off until a deployment enables it, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

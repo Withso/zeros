@@ -1391,6 +1391,21 @@ describe("cloud v2 relay", () => {
         expect(frame.historyBatch).toBe(features === "history-batch-v1" && served ? 1 : undefined);
     });
 
+  it.each([{ features: "", enabled: true }, { features: "history-cadence-v1", enabled: false }, { features: "history-batch-v1,history-cadence-v1", enabled: true }])(
+    "offers the turn history cadence on initial and refreshed relay configuration, like HTTP: $features, enabled=$enabled", async ({ features, enabled }) => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      deps.historyBatch = true; deps.historyCadence = enabled;
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      // Each dial's configuration replaces the cadence, so it must agree with HTTP's.
+      for (const frame of frames.filter(frame => frame.t === "config"))
+        expect(frame.historyCadence).toBe(features.includes("history-cadence-v1") && enabled ? "turn-30s" : undefined);
+    });
+
   it.each([{ features: "history-batch-v1", served: true, expected: undefined }, { features: "history-batch-v1,turn-events-v1", served: false, expected: undefined },
     { features: "turn-events-v1", served: true, expected: undefined }, { features: "history-batch-v1,turn-events-v1", served: true, expected: 1 }])(
     "offers turn events beside history batches, like HTTP: $features, served=$served", async ({ features, served, expected }) => {

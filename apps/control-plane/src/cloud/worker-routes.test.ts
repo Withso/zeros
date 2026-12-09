@@ -426,6 +426,15 @@ it.each([[false, "direct-github-v1"], [true, ""], [true, "direct-github-v10"], [
     expect(body.config.directGithub).toBe(enabled && feature === "direct-github-v1" ? 1 : undefined);
   }
 });
+it.each([[false, "history-cadence-v1"], [true, ""], [true, "history-cadence-v10"], [true, "history-batch-v1,history-cadence-v1"]] as const)("offers the turn history cadence only when enabled (%s) and advertised (%s)", async (enabled, feature) => {
+  const f = fixture();
+  if (enabled) f.deps.historyCadence = true;
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const body = await (await f.request(path, input, { "x-zeros-worker-features": feature })).json();
+    expect(body.config.historyCadence).toBe(enabled && feature.split(",").includes("history-cadence-v1") ? "turn-30s" : undefined);
+    if (!feature) expect(legacyWorkerFrame.safeParse(body.config).success).toBe(true);
+  }
+});
 it("keeps an activated workspace's PR reads on the control plane", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   f.deps.directGithub = true;
