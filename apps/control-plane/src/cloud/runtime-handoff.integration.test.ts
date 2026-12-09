@@ -435,6 +435,39 @@ suite("private runtime handoff", () => {
     expect((await f.state()).state).toBe("running");
   });
 
+  it.each(["activating", "rolling_back"] as const)("releases the barrier of a %s handoff whose bound passed, without publishing either private boot", async state => {
+    const f = await fixture(false); expect(await f.commit()).toBe(true); await f.updates.activate(f.token, f.h.id);
+    if (state === "rolling_back") expect(await f.updates.rollback(f.h.id)).not.toBeNull();
+    await pool.query("UPDATE cloud_worker_runtime_handoffs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [f.h.id]);
+    // Alpha 2026-12-09: neither private boot reported, and the lapsed row refused every app client until a Stop and wake.
+    expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(false);
+    const compute = { execLong: vi.fn(async () => ({ exitCode: 0, stdout: "started", stderr: "", timedOut: false })) };
+    const adoption = new RuntimeAdoption({ handoffs: f.updates, store: f.store, compute, sleep: async () => {},
+      runtimeForWorkspace: async () => ({ sha256: f.h.target_sha256, url: async () => "https://fixture.example.test/runtime.tar.gz" }) });
+    try {
+      await adoption.tick();
+      await expect.poll(async () => (await f.updates.get(f.h.id))?.state).toBe("cancelled");
+    } finally { adoption.close(); }
+    expect(compute.execLong).not.toHaveBeenCalled();
+    expect(await f.updates.pending()).toEqual([]);
+    expect(await f.updates.blocked(f.workspace.id)).toBe(false);
+    expect(await f.updates.route(f.workspace.id)).toEqual({ blocked: false });
+    expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(true);
+    for (const boot of [f.h.next_boot_id, f.h.rollback_boot_id]) {
+      expect(await f.updates.promote(f.token, f.h.id, boot)).toBe(false);
+      expect(await f.store.workerSession(f.token, boot, { id: f.h.id })).toBeNull();
+    }
+    expect(await f.store.workerSession(f.token, f.boot)).not.toBeNull();
+  });
+
+  it("leaves a handoff inside its bound to observation and promotion", async () => {
+    const f = await fixture(false); expect(await f.commit()).toBe(true); await f.updates.activate(f.token, f.h.id);
+    expect(await f.updates.expireLapsed(f.h.id)).toBe(false);
+    expect(await f.updates.promote(f.token, f.h.id, f.h.next_boot_id)).toBe(true);
+    expect(await f.updates.expireLapsed(f.h.id)).toBe(false);
+    expect((await f.updates.get(f.h.id))?.state).toBe("succeeded");
+  });
+
   it("retires stale handoff barriers after an explicit Stop and a new natural boot", async () => {
     const f = await fixture(false); expect(await f.commit()).toBe(true); await f.updates.activate(f.token, f.h.id);
     await pool.query("UPDATE cloud_v2_workspaces SET state='stopped',stop_generation=stop_generation+1 WHERE id=$1", [f.workspace.id]);
