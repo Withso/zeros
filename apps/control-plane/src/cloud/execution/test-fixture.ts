@@ -24,6 +24,8 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
   listenerPool?: pg.Pool;
   /** WORKER_EVENT_SCHEDULING: background scans at rest trust the (proven) LISTEN session. */
   workerEventScheduling?: boolean;
+  /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED. */
+  silentWorkerStop?: boolean;
   /** Let the builder make Zeros's shared base (one builder machine): off by default, so a suite's Boat calls are its own. */
   sharedBase?: boolean } = {}) {
   const seed = await teamSharingFixture(pool, { ownership: options.teamOwnership === true, personal: options.personal === true });
@@ -39,6 +41,7 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
       ...(options.personal ? { personalCloud: true } : {}),
       ...(options.live ? { accountStream: true, accountStreamLive: true } : {}),
       ...(options.readyCopies ? { readyCopies: true } : {}),
+      ...(options.silentWorkerStop ? { silentWorkerStop: true } : {}),
       ...(options.environmentReloadQuiet ? { environmentReloadQuiet: true } : {}),
       ...(options.workerSessionHeartbeatMs ? { workerSessionHeartbeatMs: options.workerSessionHeartbeatMs } : {}),
       // TEST_WORKER_SESSION_CACHE=on measures a turn with worker session verdicts served from memory (db-cost.measure.ts).

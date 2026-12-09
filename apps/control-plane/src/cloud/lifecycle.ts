@@ -83,6 +83,11 @@ export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
  * one that settles this quickly found nothing long-running to do. */
 const BACKGROUND_SETTLE_MS = 1_000;
 export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
+/** A waiting message that no pull took, with no busy report, for this long stops a running workspace. A live worker's
+ * long poll takes a message within a minute and a busy one reports at least every five minutes, so this is four missed
+ * busy reports; it also lies past the idle stop that the waiting message holds open. */
+export const CLOUD_V2_SILENT_WORKER_MS = 20 * 60_000;
+const SILENT_WORKER_BATCH = 4;
 /** A failed stop checkpoint is retried on a fork of the stopped VM: first
  * after whatever failed has had time to pass, then less often. */
 const RETRY_FIRST_MS = 10 * 60_000;
@@ -204,7 +209,8 @@ export type CloudV2LifecycleDeps = {
     | "startRetentionClocks" | "archiveInactive" | "archiveDepartedPrivate" | "restoreReturningPrivate" | "archiveForSystem" | "clearArchiveScrub"
     | "claimBackupRemovals" | "pendingBackupRemovals" | "finishBackupRemoval" | "sweepDepartedProjects" | "deleteDepartedProjects" | "missedWakes"
     | "accountCheckpointPrefixes" | "retireDisconnectedCopies" | "clearStaleMaintenance" | "maintenanceBacklog" | "keepLostMachine">
-    & Partial<Pick<CloudV2Store, "workspaceBuildWait" | "rebindToBase" | "baseWaitOver" | "deferredCreateChange" | "healCandidates" | "healDue" | "healFailed" | "wakeSucceededSince">>;
+    & Partial<Pick<CloudV2Store, "workspaceBuildWait" | "rebindToBase" | "baseWaitOver" | "deferredCreateChange" | "healCandidates" | "healDue" | "healFailed" | "wakeSucceededSince"
+      | "silentWorkers" | "stopSilentWorker">>;
   /** Optional for older compositions; the shipped store always provides it. */
   prompts?: CloudV2Store["prompts"];
   pruneEnvironments?: () => Promise<void>;
@@ -272,6 +278,10 @@ export type CloudV2LifecycleDeps = {
   /** Moves recoverable failed workspaces (failure-retry.ts) to stopped without starting any machine, so the
    * person's next Start is an ordinary one. Needs the store's heal methods. */
   healFailed?: boolean;
+  /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED: stops a running workspace whose worker went silent with a message waiting
+   * (store.ts cloudV2SilentWorkers) as the idle stop does, so the next wake boots a fresh worker. Needs the store's
+   * silentWorkers and stopSilentWorker. */
+  silentWorkerStop?: boolean;
   /** CLOUD_V2_RETENTION_ENABLED, with checkpoints configured: a stop probes instead of
    * uploading, and a smaller backup is taken later on a fork. Off, nothing here changes. */
   retention?: boolean;
@@ -508,6 +518,7 @@ export class CloudV2Lifecycle {
   private lastPromptPrune = 0;
   private renewing: Promise<void> | null = null;
   private lastLeaseScan = -Infinity;
+  private lastSilentWorkerScan = -Infinity;
   private retrying: Promise<void> | null = null;
   private maintaining: Promise<void> | null = null;
   private nextMaintenanceScan = -Infinity;
@@ -594,6 +605,12 @@ export class CloudV2Lifecycle {
       if (this.deps.stopIdle) await this.deps.stopIdle(idle.id, new Date(now - CLOUD_V2_IDLE_STOP_MS));
       else await this.deps.store.transition(idle.id, ["running"], "stopping");
     }
+    // A waiting message holds the idle stop open, and a worker that died leaves nothing else to act on it. Every silent
+    // worker's message is a provider stop suspect, so a probe that found none stands for this scan.
+    if (this.deps.silentWorkerStop && due.providerStop && now - this.lastSilentWorkerScan >= MAINTENANCE_SCAN_MS) {
+      this.lastSilentWorkerScan = now;
+      await this.stopSilentWorkers(now).catch(error => this.deps.logger?.warn(`[cloud-v2] silent worker scan failed (${errorCode(error)})`));
+    }
     // A probe that found no lease or heal work stands for that minute's scan, as a scan that found nothing does: a woken
     // pass inside the minute skips it. It counts only where the scan itself could have run.
     if (!this.renewing && now - this.lastLeaseScan >= MAINTENANCE_SCAN_MS) {
@@ -666,6 +683,17 @@ export class CloudV2Lifecycle {
         .catch(error => this.deps.logger?.warn(`[cloud-v2] lifecycle retry failed (${errorCode(error)})`))
         .finally(() => { this.inFlight.delete(workspace.id); this.stopping.delete(workspace.id); });
       this.inFlight.set(workspace.id, step);
+    }
+  }
+
+  private async stopSilentWorkers(now: number): Promise<void> {
+    const store = this.deps.store;
+    if (!store.silentWorkers || !store.stopSilentWorker) return;
+    const before = new Date(now - CLOUD_V2_SILENT_WORKER_MS);
+    for (const candidate of await store.silentWorkers(before, SILENT_WORKER_BATCH)) {
+      if (!await store.stopSilentWorker(candidate.id, before)) continue;
+      this.deps.logger?.warn("[cloud-v2] silent worker stop", { workspaceId: candidate.id.slice(0, 8), reason: "worker_silent",
+        waitingSeconds: Math.max(0, Math.round((now - Date.parse(candidate.waitingSince)) / 1000)) });
     }
   }
 

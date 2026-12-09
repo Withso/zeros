@@ -46,6 +46,14 @@ it("holds wakes failing the same way across workspaces unless a deployment turns
   expect(loadConfig({ ...base, CLOUD_V2_WAKE_BREAKER_ENABLED: " false " }).cloudV2?.wakeBreaker).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_WAKE_BREAKER_ENABLED: "0" })).toThrow("CLOUD_V2_WAKE_BREAKER_ENABLED");
 });
+it("keeps the silent worker stop off until a deployment opts in, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.silentWorkerStop).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: " TRUE " }).cloudV2?.silentWorkerStop).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "false" }).cloudV2?.silentWorkerStop).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_SILENT_WORKER_STOP_ENABLED: "1" })).toThrow("CLOUD_V2_SILENT_WORKER_STOP_ENABLED");
+});
 it("keeps provider-stop recovery off until a deployment opts in, and refuses ambiguous values", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

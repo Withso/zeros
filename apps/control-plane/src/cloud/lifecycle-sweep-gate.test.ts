@@ -30,6 +30,8 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     archiveInactive: vi.fn(async () => ({ archived: [], notices: 0 })),
     claimCheckpointRetry: vi.fn(async () => null), claimMaintenanceWake: vi.fn(async () => null),
     maintenanceBacklog: vi.fn(async () => ({ deadlines: [], usedToday: 0 })), clearStaleMaintenance: vi.fn(async () => 0),
+    silentWorkers: vi.fn(async (_before: Date, _limit: number): Promise<{ id: string; waitingSince: string }[]> => []),
+    stopSilentWorker: vi.fn(async (_id: string, _before: Date) => true),
   };
   const prompts = { wakePending: vi.fn(async () => {}), prune: vi.fn(async () => {}) };
   const executionActivations = { tick: vi.fn(async () => {}) };
@@ -342,6 +344,64 @@ describe("lifecycle sweep gate", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.counts()).toMatchObject({ probe: 9, copies: 2 });
     } finally { await stop(); }
+  });
+
+  describe("silent worker stop", () => {
+    const id = "0d1f5e2a-8c3b-4d6e-9f70-1a2b3c4d5e6f";
+    it("never scans with the switch off", async () => {
+      vi.useFakeTimers();
+      const f = setup(async () => ({ ...NONE, providerStop: true }));
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(3 * 60_000);
+        expect(f.store.silentWorkers).not.toHaveBeenCalled();
+      } finally { await stop(); }
+    });
+
+    it("scans at most once a minute, only when the probe finds a provider stop suspect, and logs each stop once", async () => {
+      vi.useFakeTimers();
+      let due = NONE;
+      const warn = vi.fn();
+      const f = setup(async () => due, [], () => null, { silentWorkerStop: true, logger: { warn } });
+      const stop = f.lifecycle.start();
+      try {
+        // The first sweep is a full pass: it scans, finds nothing.
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(f.store.silentWorkers).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(f.store.silentWorkers).toHaveBeenCalledOnce();
+        const waitingSince = new Date(Date.now() - 21 * 60_000).toISOString();
+        f.store.silentWorkers.mockResolvedValue([{ id, waitingSince }]);
+        due = { ...NONE, providerStop: true };
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(f.store.silentWorkers).toHaveBeenCalledTimes(2);
+        const [before, limit] = f.store.silentWorkers.mock.calls[1]!;
+        expect(Date.now() - before.getTime()).toBeGreaterThanOrEqual(20 * 60_000);
+        expect(limit).toBeLessThanOrEqual(4);
+        expect(f.store.stopSilentWorker).toHaveBeenCalledExactlyOnceWith(id, before);
+        expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toEqual([["[cloud-v2] silent worker stop",
+          { workspaceId: id.slice(0, 8), reason: "worker_silent", waitingSeconds: expect.any(Number) }]]);
+        // A stop the recheck refused is not logged.
+        f.store.stopSilentWorker.mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(f.store.stopSilentWorker).toHaveBeenCalledTimes(2);
+        expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toHaveLength(1);
+      } finally { await stop(); }
+    });
+
+    it("keeps the rest of the pass when the scan fails", async () => {
+      vi.useFakeTimers();
+      const warn = vi.fn();
+      const f = setup(async () => NONE, [], () => null, { silentWorkerStop: true, logger: { warn } });
+      f.store.silentWorkers.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "db_unavailable" }));
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(f.counts()).toEqual({ probe: 0, ...FULL });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("silent worker scan failed"));
+      } finally { await stop(); }
+    });
   });
 
   it("keeps lifecycle admission ungated while a step is in flight", async () => {
