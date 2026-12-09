@@ -30,9 +30,19 @@ async function snapshot(tx: Tx, workspaceId: string, chatId: string) {
     messageCount: cacheCounter(row.message_count), ...(state.success ? { historyState: state.data } : {}) };
 }
 
-export async function mirrorMessageRange(tx: Tx, workspaceId: string, chatId: string, from: number, to: number, includeSenders = false): Promise<HistoryRange> {
+export function mirrorMessageRange(tx: Tx, workspaceId: string, chatId: string, from: number, to: number, includeSenders = false): Promise<HistoryRange> {
+  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.min(from, count), Math.min(to, count)], includeSenders);
+}
+
+/** The latest `tail` rows, bounded by the same snapshot's count: what a probe range(0,0) and then a page read return. */
+export function mirrorMessageTail(tx: Tx, workspaceId: string, chatId: string, tail: number, includeSenders = false): Promise<HistoryRange> {
+  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.max(0, count - tail), count], includeSenders);
+}
+
+async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bounds: (messageCount: number) => [number, number],
+  includeSenders: boolean): Promise<HistoryRange> {
   const { revision, messageCount, historyState } = await snapshot(tx, workspaceId, chatId);
-  const fromIndex = Math.min(from, messageCount), toIndex = Math.min(to, messageCount);
+  const [fromIndex, toIndex] = bounds(messageCount);
   const { rows } = await tx.query<Message>(`SELECT ord,msg_id,kind,payload,created_at_ms FROM cloud_v2_messages
     WHERE workspace_id=$1 AND chat_id=$2 ORDER BY ord,msg_id OFFSET $3 LIMIT $4`, [workspaceId, chatId, fromIndex, toIndex - fromIndex]);
   const first = rows[0], opening = first && !isUserMessage(first) ? await mirrorTurnOpening(tx, workspaceId, chatId, first.ord) : undefined;

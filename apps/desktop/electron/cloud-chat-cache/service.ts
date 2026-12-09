@@ -22,6 +22,8 @@ export interface CloudChatCacheSource {
   workspace(target: CloudCacheKey, context: CloudCacheRequestContext): Promise<CloudCacheWorkspaceIdentity>;
   range(target: CloudCacheKey, fromIndex: number, toIndex: number, context: CloudCacheRequestContext): Promise<CloudCacheRange & Named>;
   since(target: CloudCacheKey, revision: number, context: CloudCacheRequestContext): Promise<CloudCacheDelta & Named>;
+  /** The chat's latest `limit` rows and their revision from one read; null where the server refuses the option. */
+  tail?(target: CloudCacheKey, limit: number, context: CloudCacheRequestContext): Promise<(CloudCacheRange & Named) | null>;
   pending(target: CloudCacheKey, context: CloudCacheRequestContext): Promise<(CloudCachePending & Named) | null>;
 }
 interface Queued { id: string; window: number; cancel(): void }
@@ -347,6 +349,13 @@ export class CloudChatCacheService {
       }
       metadata = { revision: delta.revision, messageCount: delta.messageCount };
     } else {
+      const tail = await this.deps.source.tail?.(key, limit, context); context.current();
+      if (tail) {
+        await this.verify(key, tail.workspace, context, proven); context.current();
+        const page = CloudCacheRangeSchema.parse(tail);
+        if (page.toIndex !== page.messageCount || page.fromIndex !== Math.max(0, page.messageCount - limit)) throw unavailable("service_page_moved");
+        return this.commit(key, page, this.deps.store.metadata(key) ? "continued" : "filled", false, context);
+      }
       const reply = await this.deps.source.range(key, 0, 0, context); context.current();
       await this.verify(key, reply.workspace, context, proven); context.current(); proven = true;
       const probe = CloudCacheRangeSchema.parse(reply);
@@ -361,6 +370,10 @@ export class CloudChatCacheService {
     await this.verify(key, reply.workspace, context, proven); context.current();
     const page = CloudCacheRangeSchema.parse(reply);
     if (page.revision !== metadata.revision || page.fromIndex !== from || page.toIndex !== metadata.messageCount || page.messageCount !== metadata.messageCount) throw unavailable("service_page_moved");
+    return this.commit(key, page, outcome, replaced, context);
+  }
+
+  private commit(key: CloudCacheKey, page: CloudCacheRange, outcome: CloudCacheOutcome, replaced: boolean, context: CloudCacheRequestContext): Refresh {
     // A refused store (capacity) still answers this read from the page; it is counted, never silent.
     const stored = this.deps.store.putRange(key, page);
     context.current();

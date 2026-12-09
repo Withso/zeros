@@ -35,8 +35,9 @@ function rows(chat: string): Row[] {
 const chatIds = (workspaceId: string) => Array.from({ length: CHATS_PER_WORKSPACE }, (_, n) => `chat-${workspaceId.slice(7, 8)}-${n}`);
 const history = new Map(workspaces.flatMap(workspaceId => chatIds(workspaceId).map(chat => [`${workspaceId}/${chat}`, rows(chat)] as const)));
 
-/** Match the control-plane reply shapes for pre-0252 chats. */
-function controlPlane() {
+/** Match the control-plane reply shapes for pre-0252 chats. `tail`: CLOUD_V2_HISTORY_TAIL_RANGE on, advertised on
+ * history replies; off refuses it. */
+function controlPlane(tail = false) {
   const counts = new Map<string, number>();
   const count = (route: string) => counts.set(route, (counts.get(route) ?? 0) + 1);
   const fetch = (async (url: string, init?: RequestInit) => {
@@ -51,13 +52,18 @@ function controlPlane() {
     if (body.op === "chats.list") return Response.json({ result: { chats: chatIds(workspaceId).map(id => ({ id, folder: root, title: id,
       agentId: "codex", createdAt: 1, updatedAt: 2, historyCache: { revision: 0, messageCount: ROWS } })), chatDeletions: [] } });
     const messages = history.get(`${workspaceId}/${body.params.chatId}`) ?? [];
+    if (body.op === "messages.range" && body.params.tail !== undefined && !tail) {
+      count("messages.range refused");
+      return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
+    }
     if (body.op === "messages.range") {
-      const from = Math.min(Number(body.params.fromIndex), messages.length), to = Math.min(Number(body.params.toIndex), messages.length);
+      const to = body.params.tail === undefined ? Math.min(Number(body.params.toIndex), messages.length) : messages.length;
+      const from = body.params.tail === undefined ? Math.min(Number(body.params.fromIndex), messages.length) : Math.max(0, to - Number(body.params.tail));
       const slice = messages.slice(from, to).map((row, offset) => ({ index: from + offset, ...row }));
       const opening = slice[0] && !slice[0].payload.includes('"role":"user"')
         ? [...messages.slice(0, from)].reverse().find(row => row.payload.includes('"role":"user"')) : undefined;
       return Response.json({ result: { revision: 0, messageCount: messages.length, fromIndex: from, toIndex: to, rows: slice,
-        ...(opening ? { turnOpening: opening } : {}), senders: {} } });
+        ...(opening ? { turnOpening: opening } : {}), senders: {} }, ...(tail ? { historyTail: 1 } : {}) });
     }
     if (body.op === "messages.since") return Response.json({ result: { resync: false, fromRevision: Number(body.params.revision), revision: 0,
       messageCount: messages.length, rows: [], senders: {} } });
@@ -120,12 +126,16 @@ async function launch(cp: ReturnType<typeof controlPlane>, restored: string[]) {
 }
 
 describe("a launch makes a handful of requests, measured against the real main cache", () => {
-  it("a chat that existed before the cache migration (revision 0, no upload since) is stored on first open and served after", async () => {
+  it.each([false, true])("a chat that existed before the cache migration (revision 0, no upload since) is stored on first open and served after (tail %s)", async tail => {
     const restored = ["chat-1-0", "chat-1-1", "chat-2-0", "chat-3-0", "chat-4-0"];
-    const first = controlPlane();
+    const first = controlPlane(tail);
     const cold = await launch(first, restored);
     expect(cold.stored.chats).toBe(restored.length);
-    const second = controlPlane();
+    // The launch wave starts before any history reply can advertise the tail option: a probe and a page per chat on
+    // either server, and never a refused read.
+    expect(first.counts.get("messages.range")).toBe(restored.length * 2);
+    expect(first.counts.has("messages.range refused")).toBe(false);
+    const second = controlPlane(tail);
     await launch(second, restored);
     expect(Object.fromEntries(second.counts)).toEqual({ "chats.list": workspaces.length });
   });

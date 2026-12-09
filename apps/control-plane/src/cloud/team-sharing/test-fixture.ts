@@ -13,7 +13,7 @@ import { createCloudGithubServices } from "../github-composition.js";
 import { createCloudV2Routes } from "../routes.js";
 import { CloudTeamSharing } from "./store.js";
 
-export async function teamSharingFixture(pool: pg.Pool, options: { eventNow?: () => number; ownership?: boolean; personal?: boolean; detailOneTransaction?: boolean; changeParts?: boolean } = {}) {
+export async function teamSharingFixture(pool: pg.Pool, options: { eventNow?: () => number; ownership?: boolean; personal?: boolean; detailOneTransaction?: boolean; changeParts?: boolean; historyTailRange?: boolean } = {}) {
   await resetMigratedTestDatabase(pool);
   // personal: the organization is the creator's Personal one (its only member), with the switch on.
   configureCloudPersonal(pool, options.personal === true);
@@ -67,6 +67,7 @@ export async function teamSharingFixture(pool: pg.Pool, options: { eventNow?: ()
     throw error;
   });
   app.route("/",createCloudV2Routes({ store,computers: new CloudV2Computers(pool),promptOutbox: true,github,teamSharing: sharing,
+    ...(options.historyTailRange ? { historyTailRange: true } : {}),
     authorizeSource: github.authorizeSource,continueSource: github.continueSource,
     remoteHead: async () => null,bridgeBaseUrl: "wss://api.example.test",installedRepositories: async () => [] }));
   const call = (path: string, method = "GET", body?: unknown, user = viewer, optIn = true) => app.request(path, {

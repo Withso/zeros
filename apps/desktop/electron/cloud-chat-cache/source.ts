@@ -43,6 +43,14 @@ async function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
   private readonly base: string;
+  /** Set by a history reply's `historyTail: 1` (CLOUD_V2_HISTORY_TAIL_RANGE on), cleared by a refusal: a server with the
+   * option off is never asked for it. */
+  private tailServed = false;
+  private history<T>(schema: z.ZodType<T>, value: unknown): { result: T; workspace?: CloudCacheWorkspaceIdentity } {
+    const reply = parse(named(schema), value);
+    if ((value as { historyTail?: unknown }).historyTail === 1) this.tailServed = true;
+    return reply;
+  }
   constructor(private readonly deps: {
     baseUrl: string;
     session(): Promise<{ accountId: string; sessionId: string; accessToken: string } | null>;
@@ -122,15 +130,32 @@ export class ControlPlaneCloudChatCacheSource implements CloudChatCacheSource {
     parse(counter, fromIndex); parse(counter, toIndex);
     if (toIndex < fromIndex || toIndex - fromIndex > 500) throw unavailable("source_request");
     mainCloudRequestCensus.history("messages.range");
-    const reply = parse(named(CloudCacheRangeSchema), await this.request(key, "/history", context, {
+    const reply = this.history(CloudCacheRangeSchema, await this.request(key, "/history", context, {
       op: "messages.range", params: { chatId: key.chatId, fromIndex, toIndex },
     }));
+    return withWorkspace(reply.result, reply.workspace);
+  }
+  /** Asked only after this server advertised the option. A refusal (the option turned off, or an older instance during a
+   * deploy) answers null, so the cache fills with a probe and a page as before, until the next advert. */
+  async tail(key: CloudCacheKey, limit: number, context: CloudCacheRequestContext): Promise<(CloudCacheRange & { workspace?: CloudCacheWorkspaceIdentity }) | null> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw unavailable("source_request");
+    if (!this.tailServed) return null;
+    mainCloudRequestCensus.history("messages.range");
+    let value: unknown;
+    try {
+      value = await this.request(key, "/history", context, { op: "messages.range", params: { chatId: key.chatId, tail: limit } });
+    } catch (error) {
+      if (!(error instanceof CloudCacheUnsupported)) throw error;
+      this.tailServed = false;
+      return null;
+    }
+    const reply = this.history(CloudCacheRangeSchema, value);
     return withWorkspace(reply.result, reply.workspace);
   }
   async since(key: CloudCacheKey, revision: number, context: CloudCacheRequestContext): Promise<CloudCacheDelta & { workspace?: CloudCacheWorkspaceIdentity }> {
     parse(counter, revision);
     mainCloudRequestCensus.history("messages.since");
-    const reply = parse(named(CloudCacheDeltaSchema), await this.request(key, "/history", context, {
+    const reply = this.history(CloudCacheDeltaSchema, await this.request(key, "/history", context, {
       op: "messages.since", params: { chatId: key.chatId, revision },
     }));
     return withWorkspace(reply.result, reply.workspace);

@@ -592,6 +592,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(runtimeCanary ? { runtimeCanary, runtimeCanaryStatus: (userId: string, grantId: string) => readRuntimeCanary(pool, runtimeCanary.policy, userId, grantId) } : {}),
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,
+    ...(v2.historyTailRange ? { historyTailRange: true } : {}),
     localDevices: { devices: localDevices, signals: localCommandSignals, requests: localCommands, notifications,
       ...(v2.deviceEventsPush ? { push: true } : {}), ...(v2.devicePresenceRenew ? { renewPresence: true } : {}),
       ...(presenceLease ? { presenceLease } : {}), ...(presenceLease && v2.deviceTokenHandoff ? { tokenHandoff: true } : {}),

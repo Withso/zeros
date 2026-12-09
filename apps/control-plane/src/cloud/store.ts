@@ -34,7 +34,7 @@ import type { ArchiveScrubMode, ArchiveScrubResult } from "./archive-scrub.js";
 
 import { mirrorMessageSenders, mirrorMessageWindow, type MessageWindow, type WindowOptions } from "./history.js";
 import { mirrorMessageSearch, type SearchOptions } from "./history-search.js";
-import { cacheCounter, mirrorMessageDelta, mirrorMessageRange } from "./history-cache.js";
+import { cacheCounter, mirrorMessageDelta, mirrorMessageRange, mirrorMessageTail } from "./history-cache.js";
 import { MESSAGE_SEARCH_DEADLINE_MS } from "./message-search.js";
 import { consumeRuntimeCanary } from "./runtime-canary-store.js";
 import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
@@ -2864,6 +2864,10 @@ export class CloudV2Store {
 
   messageRange(workspaceId: string, chatId: string, fromIndex: number, toIndex: number, includeSenders = false) {
     return withSystemTx(this.pool, tx => mirrorMessageRange(tx, workspaceId, chatId, fromIndex, toIndex, includeSenders), { consistentRead: true });
+  }
+
+  messageTail(workspaceId: string, chatId: string, tail: number, includeSenders = false) {
+    return withSystemTx(this.pool, tx => mirrorMessageTail(tx, workspaceId, chatId, tail, includeSenders), { consistentRead: true });
   }
 
   messageSince(workspaceId: string, chatId: string, revision: number, includeSenders = false) {
