@@ -86,6 +86,9 @@ export type CloudV2Capabilities = z.infer<typeof CloudV2CapabilitiesSchema>;
 
 const clientId = z.string().uuid();
 export const ACTING_USER_FEATURE = "acting-user-v1";
+/** The worker refreshes a long GitHub grant five minutes before its expiresAt and drops it on a login revision change
+ * or a reported failure, so the control plane may grant it a longer broker deadline than two minutes. */
+export const GITHUB_TOKEN_HOLD_FEATURE = "github-token-hold-v1";
 /** A decimal bigint string, 1..9223372036854775806, never a JSON number. */
 export const CloudV2GenerationSchema = z.string().regex(/^[1-9][0-9]{0,18}$/)
   .refine(value => /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775806n, "Generation out of range");

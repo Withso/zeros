@@ -384,6 +384,10 @@ export type CloudV2Config = {
   /** direct-github-v1: a creator-only workspace's worker that advertises it gets config.directGithub and answers its
    * owner's PR reads on the read socket with its own GitHub token. CLOUD_V2_DIRECT_GITHUB_ENABLED=true; default off. */
   directGithub?: boolean;
+  /** github-token-hold-v1: a legacy workspace's worker that advertises it gets its GitHub credential with a 15 min broker
+   * deadline (never past the credential's own expiry) instead of 2 min. CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED=true;
+   * default off. */
+  githubTokenHold?: boolean;
   /** checkout-upstream-v1: workers report their branch's upstream head, so a push becomes a catalog hint.
    * CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED=true; default off. */
   checkoutUpstream?: boolean;
@@ -549,6 +553,8 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (environmentReloadQuiet && !["true", "false"].includes(environmentReloadQuiet)) throw new Error("Invalid environment: CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED must be true or false");
   const directGithub = env.CLOUD_V2_DIRECT_GITHUB_ENABLED?.trim().toLowerCase();
   if (directGithub && !["true", "false"].includes(directGithub)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GITHUB_ENABLED must be true or false");
+  const githubTokenHold = env.CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED?.trim().toLowerCase();
+  if (githubTokenHold && !["true", "false"].includes(githubTokenHold)) throw new Error("Invalid environment: CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED must be true or false");
   const checkoutUpstream = env.CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED?.trim().toLowerCase();
   if (checkoutUpstream && !["true", "false"].includes(checkoutUpstream)) throw new Error("Invalid environment: CLOUD_V2_CHECKOUT_UPSTREAM_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -679,6 +685,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     directGrantLife: directGrantLife === "true",
     environmentReloadQuiet: environmentReloadQuiet === "true",
     directGithub: directGithub === "true",
+    githubTokenHold: githubTokenHold === "true",
     checkoutUpstream: checkoutUpstream === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",

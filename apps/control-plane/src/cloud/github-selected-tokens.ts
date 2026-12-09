@@ -44,6 +44,8 @@ export function createSelectedCloudGithubTokens(
     beforeRelease: () => Promise<void> = async () => {},
     failedTokenSha256?: string,
     prepared?: Awaited<ReturnType<CloudGithubConnections["access"]>>,
+    /** A VM credential's broker deadline: two minutes, or longer for a worker that drops it on revocation signals. */
+    holdMs = 120_000,
   ) => {
     if (purpose === "sync" && (access !== "read" || !target.repositoryId)) throw syncAccessRequired();
     const grant = prepared ?? await connections.access(scope, failedTokenSha256),
@@ -68,7 +70,7 @@ export function createSelectedCloudGithubTokens(
         token: grant.material.accessToken,
         expiresAt: Math.min(
           grant.material.expiresAt ?? Infinity,
-          Date.now() + 120_000,
+          Date.now() + holdMs,
         ),
       };
     }

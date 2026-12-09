@@ -32,6 +32,42 @@ it("coalesces token requests, expires cached credentials and rejects stale repli
   expect(await d).toMatchObject({ token: "fixture-github-two" });
 });
 
+it("holds a long grant for both tools until five minutes before it ends, with one refresh for concurrent callers", async () => {
+  let now = 1000; const frames: Array<Extract<CloudV2WorkerFrame, { t: "request" }>> = [];
+  const tokens = new GithubTokens(async frame => { frames.push(frame as typeof frames[number]); return true; }, { now: () => now });
+  cleanup.push(async () => tokens.dispose()); tokens.connect();
+  const expiresAt = now + 15 * 60_000;
+  const first = [tokens.get({ purpose: "git" }), tokens.get({ purpose: "gh" }), tokens.get()];
+  expect(frames).toHaveLength(1);
+  tokens.receive({ t: "reply", id: frames[0]!.id, token: "fixture-held", expiresAt });
+  for (const value of await Promise.all(first)) expect(value).toEqual({ token: "fixture-held", expiresAt });
+  now = expiresAt - 5 * 60_000 - 1;
+  expect(await tokens.get({ purpose: "gh" })).toMatchObject({ token: "fixture-held" });
+  expect(frames).toHaveLength(1);
+  now = expiresAt - 5 * 60_000;
+  const refreshed = [tokens.get({ purpose: "git" }), tokens.get({ purpose: "gh" })];
+  expect(frames).toHaveLength(2);
+  tokens.receive({ t: "reply", id: frames[1]!.id, token: "fixture-next", expiresAt: now + 15 * 60_000 });
+  for (const value of await Promise.all(refreshed)) expect(value).toMatchObject({ token: "fixture-next" });
+  tokens.invalidate();
+  void tokens.get().catch(() => {});
+  expect(frames).toHaveLength(3);
+});
+
+it("keeps a two-minute grant until ten seconds before it ends, as against an older control plane", async () => {
+  let now = 1000; const frames: Array<Extract<CloudV2WorkerFrame, { t: "request" }>> = [];
+  const tokens = new GithubTokens(async frame => { frames.push(frame as typeof frames[number]); return true; }, { now: () => now });
+  cleanup.push(async () => tokens.dispose()); tokens.connect();
+  const pending = tokens.get();
+  tokens.receive({ t: "reply", id: frames[0]!.id, token: "fixture-short", expiresAt: now + 120_000 });
+  await pending;
+  now += 110_000 - 1;
+  expect(await tokens.get()).toMatchObject({ token: "fixture-short" });
+  now += 1;
+  void tokens.get().catch(() => {});
+  expect(frames).toHaveLength(2);
+});
+
 it("reports a rejected cached token by digest, joins its refresh and refuses the same token again", async () => {
   const frames: CloudV2WorkerFrame[] = [];
   const tokens = new GithubTokens(async frame => { frames.push(frame); return true; }, { purpose: "gh" });

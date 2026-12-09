@@ -100,6 +100,9 @@ export const PUSH_SIGNALS_FEATURE = "push-signals-v1";
 /** R2: the worker holds who may act from the control plane's authority freshness instead of renewing each context. */
 export const MESSAGE_AUTHORITY_FEATURE = "message-authority-v1";
 export const PUSH_SIGNALS_REPORT_MS = 300_000;
+/** The worker refreshes a long GitHub grant five minutes before its expiresAt and drops it on a login revision change
+ * or a reported failure, so the control plane may grant it a longer broker deadline than two minutes. */
+export const GITHUB_TOKEN_HOLD_FEATURE = "github-token-hold-v1";
 export const PUSH_SIGNALS_RUNTIME_CHECK_MS = 900_000;
 const creatorModelIds = z.array(z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/)).max(128)
   .refine(value => new Set(value).size === value.length, "Duplicate model ids");

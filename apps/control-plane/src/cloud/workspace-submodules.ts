@@ -146,11 +146,11 @@ const TOKEN_CACHE_MS = 120_000;
  * metadata read only (mintContentsRead), and for Git alone. A PAT gets none. Anything else is refused.
  */
 export async function workspaceRepositoryToken(pool: pg.Pool, token: ReturnType<typeof createSelectedCloudGithubTokens>, workspace: CloudV2Workspace,
-  repository: string, purpose: "git" | "gh", beforeRelease: () => Promise<void>, failedTokenSha256?: string): Promise<{ token: string; expiresAt: number }> {
+  repository: string, purpose: "git" | "gh", beforeRelease: () => Promise<void>, failedTokenSha256?: string, holdMs?: number): Promise<{ token: string; expiresAt: number }> {
   requireWorkspaceCreator(workspace);
   const scope = { organizationId: workspace.organizationId, userId: workspace.creatorUserId };
   const target = await withSystemTx(pool, tx => workspaceTokenSource(tx, workspace.id, repository));
-  if (target) return token(scope, target, "user", purpose, beforeRelease, failedTokenSha256);
+  if (target) return token(scope, target, "user", purpose, beforeRelease, failedTokenSha256, undefined, holdMs);
   const submodule = purpose === "git" ? await withSystemTx(pool, tx => workspaceSubmoduleSource(tx, workspace.id, repository)) : null;
   if (!submodule) throw new HttpError(403, "github_repository_access_required", "This repository is not part of this workspace.");
   return readOnlyToken(await token(scope, submodule, "read", "sync", beforeRelease, failedTokenSha256));

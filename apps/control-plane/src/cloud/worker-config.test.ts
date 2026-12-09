@@ -348,3 +348,12 @@ it("keeps direct GitHub reads off until a deployment enables them, and refuses a
   expect(loadConfig({ ...base, CLOUD_V2_DIRECT_GITHUB_ENABLED: "false" }).cloudV2?.directGithub).toBe(false);
   expect(() => loadConfig({ ...base, CLOUD_V2_DIRECT_GITHUB_ENABLED: "1" })).toThrow("CLOUD_V2_DIRECT_GITHUB_ENABLED");
 });
+
+it("keeps the longer worker GitHub credential hold off until a deployment enables it, and refuses ambiguous values", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2?.githubTokenHold).toBe(false);
+  expect(loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: " TRUE " }).cloudV2?.githubTokenHold).toBe(true);
+  expect(loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "false" }).cloudV2?.githubTokenHold).toBe(false);
+  expect(() => loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "1" })).toThrow("CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED");
+});
