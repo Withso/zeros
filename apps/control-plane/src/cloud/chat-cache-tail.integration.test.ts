@@ -1,6 +1,8 @@
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { withSystemTx, type Tx } from "../db.js";
 import type { CloudV2MessageRow } from "./contract.js";
+import { mirrorMessageTail } from "./history-cache.js";
 import { teamSharingFixture, type TeamSharingFixture } from "./team-sharing/test-fixture.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -16,7 +18,8 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
     /** The team route (a viewer, opted in) and the creator's own route (not opted in). */
     const call = async (params: object, team = true) => {
       const response = await f.call(path, "POST", { op: "messages.range", params: { chatId: "chat", ...params } }, team ? f.viewer : f.creator, team);
-      return { status: response.status, body: await response.json() };
+      const text = await response.text();
+      return { status: response.status, text, body: JSON.parse(text) };
     };
     const mirror = (messages: CloudV2MessageRow[]) => f.store.writeHistory(f.workspace.id,
       { chats: [{ id: "chat" }], messages: { chatId: "chat", rows: messages, historyState: { revision: 3 }, replace: true } });
@@ -32,7 +35,7 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
       const probe = await c.call({ fromIndex: 0, toIndex: 0 }, team);
       const count = probe.body.result.messageCount, from = Math.max(0, count - limit);
       const page = await c.call({ fromIndex: from, toIndex: count }, team);
-      expect(tail.body).toEqual(page.body);
+      expect(tail.text).toBe(page.text);
       expect(tail.body.result).toMatchObject({ revision: probe.body.result.revision, messageCount: 30, fromIndex: from, toIndex: 30,
         historyState: { revision: 3 } });
       expect(tail.body.result.rows.map((each: { msgId: string }) => each.msgId)).toEqual(rows(30).slice(from).map(each => each.msgId));
@@ -40,6 +43,20 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
       expect(tail.body.workspace).toEqual({ id: f.workspace.id, organizationId: f.organizationId });
     }
     expect((await c.call({ tail: 1 })).body.result.turnOpening).toMatchObject({ msgId: "m28" });
+  });
+
+  it("orders rows that share an ord exactly as the ascending page does, across the tail's first row", async () => {
+    const f = await teamSharingFixture(pool, { historyTailRange: true }), c = client(f);
+    await c.mirror(rows(6));
+    await withSystemTx(pool, tx => tx.query(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms,ord)
+      OVERRIDING SYSTEM VALUE SELECT workspace_id,chat_id,'m3-'||n,kind,payload,1,ord FROM cloud_v2_messages, generate_series(1,3) n
+      WHERE workspace_id=$1 AND chat_id='chat' AND msg_id='m3'`, [f.workspace.id]));
+    for (const limit of [1, 3, 4, 5, 6, 7, 9, 200]) {
+      const tail = await c.call({ tail: limit });
+      const count = (await c.call({ fromIndex: 0, toIndex: 0 })).body.result.messageCount;
+      expect(count).toBe(9);
+      expect(tail.text).toBe((await c.call({ fromIndex: Math.max(0, count - limit), toIndex: count })).text);
+    }
   });
 
   it("answers an empty chat and a missing one as a range does", async () => {
@@ -69,6 +86,47 @@ suite("a cold chat cache's latest page in one read (CLOUD_V2_HISTORY_TAIL_RANGE)
       expect(result.rows.map((each: { msgId: string }) => each.msgId)).toEqual(all.slice(result.messageCount - 7, result.messageCount).map(each => each.msgId));
     }
   });
+
+  it("reads only the tail's rows of a long chat, by a backward scan of the order index", async () => {
+    const f = await teamSharingFixture(pool, { historyTailRange: true }), c = client(f);
+    await c.mirror(rows(1));
+    const bulk = (workspaceId: string, chatId: string, count: number) => (tx: Tx) => tx.query(`INSERT INTO cloud_v2_messages(workspace_id,chat_id,msg_id,kind,payload,created_at_ms)
+      SELECT $1,$2,'bulk-'||lpad(n::text,6,'0'),'text',json_build_object('role','assistant','text',n)::text,1 FROM generate_series(1,$3) n`, [workspaceId, chatId, count]);
+    await withSystemTx(pool, bulk(f.workspace.id, "chat", 5000));
+    // Other chats' rows, as a shared table holds: written without triggers (their counts are never read here).
+    const owner = await pool.connect();
+    try {
+      await owner.query("BEGIN"); await owner.query("SET LOCAL session_replication_role=replica");
+      await bulk(f.own.id, "other", 100_000)(owner as unknown as Tx); await owner.query("COMMIT");
+    } catch (error) { await owner.query("ROLLBACK"); throw error; }
+    finally { owner.release(); }
+    await pool.query("ANALYZE cloud_v2_messages");
+    const reads: { sql: string; values: unknown[] }[] = [];
+    const reply = await withSystemTx(pool, async tx => {
+      const query = tx.query.bind(tx);
+      tx.query = (async (sql: string, values: unknown[]) => {
+        if (sql.includes("msg_id,kind,payload,created_at_ms FROM cloud_v2_messages")) reads.push({ sql, values });
+        return query(sql, values);
+      }) as typeof tx.query;
+      try { return await mirrorMessageTail(tx, f.workspace.id, "chat", 200); }
+      finally { tx.query = query; }
+    }, { consistentRead: true });
+    expect(reply).toMatchObject({ messageCount: 5001, fromIndex: 4801, toIndex: 5001 });
+    expect(reply.rows.map(each => each.msgId)).toEqual(Array.from({ length: 200 }, (_, i) => `bulk-${String(4801 + i).padStart(6, "0")}`));
+    // The page read comes first; a turn-opening read may follow it.
+    type Plan = { "Node Type": string; "Relation Name"?: string; "Index Name"?: string; "Actual Rows": number; Plans?: Plan[] };
+    const [{ "QUERY PLAN": [{ Plan: plan }] }] = (await withSystemTx(pool, tx => tx.query<{ "QUERY PLAN": [{ Plan: Plan }] }>(
+      `EXPLAIN (ANALYZE, FORMAT JSON) ${reads[0]!.sql}`, reads[0]!.values))).rows;
+    const scans: Plan[] = [];
+    const walk = (node: Plan) => { if (node["Relation Name"] === "cloud_v2_messages") scans.push(node); node.Plans?.forEach(walk); };
+    walk(plan);
+    expect(scans.length).toBeGreaterThan(0);
+    for (const scan of scans) {
+      expect(scan["Node Type"]).toMatch(/^Index (Only )?Scan$/);
+      expect(scan["Index Name"]).toBe("cloud_v2_messages_order");
+      expect(scan["Actual Rows"]).toBeLessThanOrEqual(200);
+    }
+  }, 60_000);
 
   it("refuses the option as an invalid range while it is off, and never advertises it", async () => {
     const f = await teamSharingFixture(pool), c = client(f);

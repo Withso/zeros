@@ -36,15 +36,26 @@ export function mirrorMessageRange(tx: Tx, workspaceId: string, chatId: string, 
 
 /** The latest `tail` rows, bounded by the same snapshot's count: what a probe range(0,0) and then a page read return. */
 export function mirrorMessageTail(tx: Tx, workspaceId: string, chatId: string, tail: number, includeSenders = false): Promise<HistoryRange> {
-  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.max(0, count - tail), count], includeSenders);
+  return mirrorMessagePage(tx, workspaceId, chatId, count => [Math.max(0, count - tail), count], includeSenders, true);
 }
 
 async function mirrorMessagePage(tx: Tx, workspaceId: string, chatId: string, bounds: (messageCount: number) => [number, number],
-  includeSenders: boolean): Promise<HistoryRange> {
+  includeSenders: boolean, fromEnd = false): Promise<HistoryRange> {
   const { revision, messageCount, historyState } = await snapshot(tx, workspaceId, chatId);
   const [fromIndex, toIndex] = bounds(messageCount);
-  const { rows } = await tx.query<Message>(`SELECT ord,msg_id,kind,payload,created_at_ms FROM cloud_v2_messages
-    WHERE workspace_id=$1 AND chat_id=$2 ORDER BY ord,msg_id OFFSET $3 LIMIT $4`, [workspaceId, chatId, fromIndex, toIndex - fromIndex]);
+  // A tail ends at the snapshot's count, which the count trigger keeps equal to this chat's rows in the same snapshot, so
+  // its page is the chat's newest rows, read backwards on cloud_v2_messages_order. `cut` (the oldest tail row's ord)
+  // orders by ord alone, which the index answers without a sort: RLS's row estimate would otherwise have the planner
+  // sort every row of the chat rather than stop at the limit. The page keeps the ascending read's msg_id tie-break.
+  const { rows } = !fromEnd
+    ? await tx.query<Message>(`SELECT ord,msg_id,kind,payload,created_at_ms FROM cloud_v2_messages
+      WHERE workspace_id=$1 AND chat_id=$2 ORDER BY ord,msg_id OFFSET $3 LIMIT $4`, [workspaceId, chatId, fromIndex, toIndex - fromIndex])
+    : toIndex === fromIndex ? { rows: [] }
+    : await tx.query<Message>(`WITH cut AS (SELECT ord FROM cloud_v2_messages WHERE workspace_id=$1 AND chat_id=$2
+        ORDER BY ord DESC LIMIT 1 OFFSET $3-1)
+      SELECT ord,msg_id,kind,payload,created_at_ms FROM cloud_v2_messages
+      WHERE workspace_id=$1 AND chat_id=$2 AND ord>=coalesce((SELECT ord FROM cut),'-9223372036854775808'::bigint)
+      ORDER BY ord DESC,msg_id DESC LIMIT $3`, [workspaceId, chatId, toIndex - fromIndex]).then(result => ({ rows: result.rows.reverse() }));
   const first = rows[0], opening = first && !isUserMessage(first) ? await mirrorTurnOpening(tx, workspaceId, chatId, first.ord) : undefined;
   const messages = rows.map((row, index) => indexed(row, fromIndex + index));
   const ids = [...messages, ...(opening ? [opening] : [])].filter(row => isUserMessage(row)).map(row => row.msgId);
