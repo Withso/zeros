@@ -1,4 +1,4 @@
-import { DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -182,11 +182,12 @@ async function historyBatchRequest(c: Context, deps: CloudV2WorkerRouteDeps, fea
   let proven = !(Number.isFinite(length) && length <= SMALL_WORKER_BODY_BYTES);
   let auth = await historyCredentials(c, deps);
   const compressed = Buffer.from(await c.req.arrayBuffer());
-  let json = await inflated(compressed, proven ? CLOUD_V2_MAX_FRAME_BYTES : SMALL_WORKER_BODY_BYTES);
-  if (!json && !proven) {
+  const limit = Math.min(CLOUD_V2_MAX_FRAME_BYTES, compressed.byteLength * CLOUD_V2_HISTORY_GZIP_MAX_RATIO);
+  let json = await inflated(compressed, proven ? limit : Math.min(limit, SMALL_WORKER_BODY_BYTES));
+  if (!json && !proven && limit > SMALL_WORKER_BODY_BYTES) {
     const { token, bootId } = await session(c, deps);
     auth = { token, bootId }; proven = true;
-    json = await inflated(compressed, CLOUD_V2_MAX_FRAME_BYTES);
+    json = await inflated(compressed, limit);
   }
   if (!json) throw new HttpError(413, "payload_too_large", "Worker request is too large");
   let raw: unknown;
@@ -673,22 +674,32 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1")));
     return c.json({ sequence });
   });
+  /** Batches being read or written, per worker token and boot, in this process. */
+  const historyBatches = new Set<string>();
   app.post(`${CLOUD_V2_WORKER_API}/history/batch`, async c => {
     const features = workerFeatures(c);
     if (!features.has(HISTORY_BATCH_FEATURE) || !deps.store.writeWorkerHistoryBatch) throw new HttpError(404, "not_found", "History batches are unavailable");
-    // writeWorkerHistoryBatch checks the token, boot, state and live access under the workspace lock, per frame.
-    const { auth, input } = await historyBatchRequest(c, deps, features);
-    if (input.bootId !== auth.bootId) throw unauthorized();
-    const digests = features.has(HISTORY_DIGEST_FEATURE) && features.has("history-replace-v1");
-    for (const frame of input.frames) {
-      if (frame.chatEditAcks !== undefined && !features.has("chat-edit-v1")) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
-      if (frame.messages?.digest !== undefined && !digests) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
-    }
-    const events = input.events ?? [];
-    if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
-    const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
-      events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined));
-    return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
+    // A worker sends one batch at a time, so anyone holding its token (any agent in the VM) gets no more: inflation and
+    // parsing stay one batch deep per boot. The token's hash is in the key, so a caller who only knows a boot id cannot
+    // hold that boot's slot. For the worker a 429 is an ordinary retry of the same batch after backoff.
+    const slot = `${hashCloudV2Token(bearer(c)).toString("hex")}:${c.req.header("x-zeros-worker-boot") ?? ""}`;
+    if (historyBatches.has(slot)) throw new HttpError(429, "history_batch_busy", "Another history batch from this boot is in progress");
+    historyBatches.add(slot);
+    try {
+      // writeWorkerHistoryBatch checks the token, boot, state and live access under the workspace lock, per frame.
+      const { auth, input } = await historyBatchRequest(c, deps, features);
+      if (input.bootId !== auth.bootId) throw unauthorized();
+      const digests = features.has(HISTORY_DIGEST_FEATURE) && features.has("history-replace-v1");
+      for (const frame of input.frames) {
+        if (frame.chatEditAcks !== undefined && !features.has("chat-edit-v1")) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+        if (frame.messages?.digest !== undefined && !digests) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+      }
+      const events = input.events ?? [];
+      if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
+      const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
+        events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined));
+      return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
+    } finally { historyBatches.delete(slot); }
   });
   app.post(`${CLOUD_V2_WORKER_API}/history/digests`, async c => {
     const features = workerFeatures(c);
