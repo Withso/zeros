@@ -2075,25 +2075,32 @@ export function useAnyChatAwaitingKind(
   });
 }
 
-/** True if any session has work an app restart would interrupt: an open turn,
- *  a send this renderer owns (a cloud send waiting included), or background
- *  tasks and workflows. Warming and reconnecting alone are not work. Both
- *  update surfaces read it before restarting. */
+/** True if any session has work an app restart would interrupt: a Local open
+ *  turn, send, background task or workflow, or a cloud send this renderer still
+ *  holds. Warming and reconnecting alone are not work. Both update surfaces
+ *  read it before restarting. */
 export function anyAgentHasActiveWork(
   state: Pick<SessionsStoreState, "sessions" | "pendingLocalTurns">,
 ): boolean {
   for (const [chatId, slot] of Object.entries(state.sessions)) {
+    if (isCloudWorkspace(slot.cwd)) {
+      // An accepted cloud turn and its background work run on the VM and
+      // survive a Mac restart. Only a send or Stop this renderer has not yet
+      // handed off defers it.
+      if (slot.cloudSendWait?.state === "waiting" || slot.cloudPromptPending || slot.cloudStop?.state === "pending") return true;
+      continue;
+    }
     if (
       slot.status === "streaming" ||
-      // Until dispatch, the queued cloud send exists only in this renderer.
-      (slot.cloudSendWait?.state === "waiting" && isCloudWorkspace(slot.cwd)) ||
       agentSessionHasActiveWork(slot, state.pendingLocalTurns[chatId])
     ) {
       return true;
     }
   }
   // A mid-send rebuild re-seeds the slot, but the send is still in flight.
-  return Object.values(state.pendingLocalTurns).some(Boolean);
+  return Object.entries(state.pendingLocalTurns).some(
+    ([chatId, turnId]) => !!turnId && !isCloudWorkspace(state.sessions[chatId]?.cwd),
+  );
 }
 
 /** {@link anyAgentHasActiveWork} as a primitive subscription, stable across
