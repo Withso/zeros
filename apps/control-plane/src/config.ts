@@ -408,7 +408,7 @@ export type CloudV2Config = {
    * held and retried instead of failed, with one alert. */
   wakeBreaker?: boolean;
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED=true; default off: a running workspace whose worker went silent with a message
-   * waiting is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
+   * waiting or a turn begun is stopped as an idle one is (cloud/lifecycle.ts CLOUD_V2_SILENT_WORKER_MS). */
   silentWorkerStop?: boolean;
   /** Creates return before their GitHub checks, which the lifecycle runs
    * before any VM exists. CLOUD_V2_ASYNC_CREATE_ENABLED=false keeps every

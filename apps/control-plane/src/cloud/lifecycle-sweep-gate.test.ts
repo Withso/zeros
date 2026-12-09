@@ -30,7 +30,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     archiveInactive: vi.fn(async () => ({ archived: [], notices: 0 })),
     claimCheckpointRetry: vi.fn(async () => null), claimMaintenanceWake: vi.fn(async () => null),
     maintenanceBacklog: vi.fn(async () => ({ deadlines: [], usedToday: 0 })), clearStaleMaintenance: vi.fn(async () => 0),
-    silentWorkers: vi.fn(async (_before: Date, _limit: number): Promise<{ id: string; waitingSince: string }[]> => []),
+    silentWorkers: vi.fn(async (_before: Date, _limit: number): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> => []),
     stopSilentWorker: vi.fn(async (_id: string, _before: Date) => true),
   };
   const prompts = { wakePending: vi.fn(async () => {}), prune: vi.fn(async () => {}) };
@@ -359,29 +359,30 @@ describe("lifecycle sweep gate", () => {
       } finally { await stop(); }
     });
 
-    it("scans at most once a minute, only when the probe finds a provider stop suspect, and logs each stop once", async () => {
+    // A begun turn is no provider stop suspect: a probe that found none does not stand for this scan.
+    it("scans once a minute whatever the probe found, however often the sweep runs, and logs each stop once", async () => {
       vi.useFakeTimers();
-      let due = NONE;
       const warn = vi.fn();
-      const f = setup(async () => due, [], () => null, { silentWorkerStop: true, logger: { warn } });
+      const f = setup(async () => NONE, [], () => 2_000, { silentWorkerStop: true, logger: { warn } });
+      f.store.nextLifecycleDue.mockResolvedValue(2_000);
       const stop = f.lifecycle.start();
       try {
         // The first sweep is a full pass: it scans, finds nothing.
         await vi.advanceTimersByTimeAsync(2_000);
         expect(f.store.silentWorkers).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        await vi.advanceTimersByTimeAsync(50_000);
+        expect(f.counts().probe).toBeGreaterThan(10);
         expect(f.store.silentWorkers).toHaveBeenCalledOnce();
-        const waitingSince = new Date(Date.now() - 21 * 60_000).toISOString();
-        f.store.silentWorkers.mockResolvedValue([{ id, waitingSince }]);
-        due = { ...NONE, providerStop: true };
-        await vi.advanceTimersByTimeAsync(60_000);
+        const silentSince = new Date(Date.now() - 21 * 60_000).toISOString();
+        f.store.silentWorkers.mockResolvedValue([{ id, silentSince, pending: "turn" }]);
+        await vi.advanceTimersByTimeAsync(10_000);
         expect(f.store.silentWorkers).toHaveBeenCalledTimes(2);
         const [before, limit] = f.store.silentWorkers.mock.calls[1]!;
         expect(Date.now() - before.getTime()).toBeGreaterThanOrEqual(20 * 60_000);
         expect(limit).toBeLessThanOrEqual(4);
         expect(f.store.stopSilentWorker).toHaveBeenCalledExactlyOnceWith(id, before);
         expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toEqual([["[cloud-v2] silent worker stop",
-          { workspaceId: id.slice(0, 8), reason: "worker_silent", waitingSeconds: expect.any(Number) }]]);
+          { workspaceId: id.slice(0, 8), reason: "worker_silent", pending: "turn", silentSeconds: expect.any(Number) }]]);
         // A stop the recheck refused is not logged.
         f.store.stopSilentWorker.mockResolvedValue(false);
         await vi.advanceTimersByTimeAsync(60_000);
