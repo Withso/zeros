@@ -83,9 +83,11 @@ export const CLOUD_V2_LIFECYCLE_CHANNEL = "zeros_cloud_v2_lifecycle";
  * one that settles this quickly found nothing long-running to do. */
 const BACKGROUND_SETTLE_MS = 1_000;
 export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
-/** A waiting message that no pull took, with no busy report, for this long stops a running workspace. A live worker's
- * long poll takes a message within a minute and a busy one reports at least every five minutes, so this is four missed
- * busy reports; it also lies past the idle stop that the waiting message holds open. */
+/** A waiting message that no pull took, or a begun turn, with no busy report for this long stops a running workspace.
+ * A live worker's long poll takes a message within a minute and a busy one reports at least every five minutes, so
+ * this is four missed busy reports; it also lies past the idle stop that the waiting message holds open. A turn that
+ * waits for a person reports idle from a busy report at the wait's start until the worker's 15-minute input timeout
+ * (CLOUD_INPUT_TIMEOUT_MS) ends it, five minutes inside this deadline. */
 export const CLOUD_V2_SILENT_WORKER_MS = 20 * 60_000;
 const SILENT_WORKER_BATCH = 4;
 /** A failed stop checkpoint is retried on a fork of the stopped VM: first
@@ -279,7 +281,7 @@ export type CloudV2LifecycleDeps = {
    * person's next Start is an ordinary one. Needs the store's heal methods. */
   healFailed?: boolean;
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED: stops a running workspace whose worker went silent with a message waiting
-   * (store.ts cloudV2SilentWorkers) as the idle stop does, so the next wake boots a fresh worker. Needs the store's
+   * or a turn begun (store.ts cloudV2SilentWorkers) as the idle stop does, so the next wake boots a fresh worker. Needs the store's
    * silentWorkers and stopSilentWorker. */
   silentWorkerStop?: boolean;
   /** CLOUD_V2_RETENTION_ENABLED, with checkpoints configured: a stop probes instead of
@@ -605,9 +607,10 @@ export class CloudV2Lifecycle {
       if (this.deps.stopIdle) await this.deps.stopIdle(idle.id, new Date(now - CLOUD_V2_IDLE_STOP_MS));
       else await this.deps.store.transition(idle.id, ["running"], "stopping");
     }
-    // A waiting message holds the idle stop open, and a worker that died leaves nothing else to act on it. Every silent
-    // worker's message is a provider stop suspect, so a probe that found none stands for this scan.
-    if (this.deps.silentWorkerStop && due.providerStop && now - this.lastSilentWorkerScan >= MAINTENANCE_SCAN_MS) {
+    // Pending work holds the idle stop open, and a worker that died leaves nothing else to act on it. A begun turn is
+    // no provider stop suspect, so this runs once a minute whatever the probe found: one bounded statement, where a
+    // probe term would run on every sweep (every 2 s while lifecycle work is in flight).
+    if (this.deps.silentWorkerStop && now - this.lastSilentWorkerScan >= MAINTENANCE_SCAN_MS) {
       this.lastSilentWorkerScan = now;
       await this.stopSilentWorkers(now).catch(error => this.deps.logger?.warn(`[cloud-v2] silent worker scan failed (${errorCode(error)})`));
     }
@@ -693,7 +696,7 @@ export class CloudV2Lifecycle {
     for (const candidate of await store.silentWorkers(before, SILENT_WORKER_BATCH)) {
       if (!await store.stopSilentWorker(candidate.id, before)) continue;
       this.deps.logger?.warn("[cloud-v2] silent worker stop", { workspaceId: candidate.id.slice(0, 8), reason: "worker_silent",
-        waitingSeconds: Math.max(0, Math.round((now - Date.parse(candidate.waitingSince)) / 1000)) });
+        pending: candidate.pending, silentSeconds: Math.max(0, Math.round((now - Date.parse(candidate.silentSince)) / 1000)) });
     }
   }
 

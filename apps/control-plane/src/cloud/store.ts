@@ -543,26 +543,38 @@ export const cloudV2MaintenanceWakeDue = (staleMs: SqlFragment) => sql`FROM clou
            AND (w.archived_at IS NULL OR w.archive_wake_done_at IS NULL OR w.archive_wake_done_at < w.archived_at)
            AND (w.archived_at IS NULL OR NOT ${FINAL_BACKUP_PENDING_SQL}
              OR greatest(w.machine_stopped_at, w.stopped_at) + interval '12 days' <= clock_timestamp())`;
-/** Running workspaces holding a message that pull would deliver now but has not for 90 s (CloudV2Store.providerStopSuspects). */
-export const CLOUD_V2_PROVIDER_STOP_SUSPECTS = sql`FROM cloud_v2_workspaces w JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id
-       JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id
-       WHERE w.state='running' AND w.archived_at IS NULL AND w.boat_sandbox_id IS NOT NULL AND w.worker_boot_id IS NOT NULL
-         AND w.worker_token_hash IS NOT NULL AND p.state IN ('queued','inboxed') AND p.epoch=c.epoch AND p.access_epoch=w.access_epoch
+const WORKER_RUNNING = sql`w.state='running' AND w.archived_at IS NULL AND w.boat_sandbox_id IS NOT NULL AND w.worker_boot_id IS NOT NULL
+         AND w.worker_token_hash IS NOT NULL`;
+/** A message (p, of chat c, in w) that pull would deliver now but has not for 90 s. */
+const DELIVERABLE_UNMOVED = sql`p.state IN ('queued','inboxed') AND p.epoch=c.epoch AND p.access_epoch=w.access_epoch
          AND NOT p.cancel_requested AND p.payload IS NOT NULL AND (p.lease_until IS NULL OR p.lease_until<=clock_timestamp())
          AND p.updated_at<clock_timestamp()-interval '90 seconds'
          AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox older WHERE older.workspace_id=p.workspace_id AND older.chat_id=p.chat_id
            AND older.sequence<p.sequence AND older.state IN ('queued','inboxed','dispatching','accepted'))`;
-/** Running workspaces whose worker went silent with a message waiting (CloudV2Store.silentWorkers): a provider stop
- * suspect whose message no pull has touched since `before`, with no busy report, send or boot since then either. A
- * live worker's long poll takes such a message within a minute, and a busy one reports at least every five minutes.
- * Excluded: whatever holds pulls on purpose (a recovery, a runtime handoff, an execution transition, a maintenance
- * wake, an active bootstrap). */
-export const cloudV2SilentWorkers = (before: SqlFragment) => sql`${CLOUD_V2_PROVIDER_STOP_SUSPECTS}
-         AND p.updated_at<${before} AND coalesce(w.active_at,w.updated_at)<${before} AND coalesce(w.running_at,w.updated_at)<${before}
+/** Running workspaces holding a message that pull would deliver now but has not for 90 s (CloudV2Store.providerStopSuspects). */
+export const CLOUD_V2_PROVIDER_STOP_SUSPECTS = sql`FROM cloud_v2_workspaces w JOIN cloud_v2_prompt_outbox p ON p.workspace_id=w.id
+       JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id
+       WHERE ${WORKER_RUNNING} AND ${DELIVERABLE_UNMOVED}`;
+/** A message the worker never took: a provider stop suspect that no pull has touched since `before`. */
+const SILENT_MESSAGE = (before: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p
+           JOIN cloud_v2_prompt_chats c ON c.workspace_id=p.workspace_id AND c.chat_id=p.chat_id
+           WHERE p.workspace_id=w.id AND ${DELIVERABLE_UNMOVED} AND p.updated_at<${before})`;
+/** A turn the worker began (dispatching, or accepted by the provider) that does not wait for a person and has not
+ * moved since `before`. Messages queued behind it are fenced with it. */
+const SILENT_TURN = (before: SqlFragment) => sql`EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
+           AND p.state IN ('dispatching','accepted') AND p.access_epoch=w.access_epoch AND NOT p.awaiting_input AND p.updated_at<${before})`;
+/** Running workspaces whose worker went silent with work pending (CloudV2Store.silentWorkers): no busy report, send or
+ * boot since `before`, and a silent message or turn. A live worker's long poll takes a waiting message within a
+ * minute. A running turn holds the worker busy, through tools and shell commands however quiet, and a busy worker
+ * reports at least every five minutes. A turn waiting for a person reports idle: excluded when the worker says so
+ * (awaiting_input), and otherwise ended by the worker's 15-minute input timeout. Also excluded: whatever holds a
+ * worker on purpose (a recovery, a runtime handoff, an execution transition, a maintenance wake, an active bootstrap). */
+export const cloudV2SilentWorkers = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${WORKER_RUNNING}
+         AND coalesce(w.active_at,w.updated_at)<${before} AND coalesce(w.running_at,w.updated_at)<${before}
          AND w.recovery_attempt_id IS NULL AND w.execution_transition_id IS NULL AND w.maintenance_attempt IS NULL
          AND NOT EXISTS (SELECT 1 FROM cloud_worker_runtime_handoffs h WHERE h.workspace_id=w.id
            AND (h.state IN ('prepared','committed','activating','rolling_back') OR h.state IN ('succeeded','rolled_back') AND h.completed_at IS NULL))
-         AND ${NO_ACTIVE_BOOTSTRAP}`;
+         AND ${NO_ACTIVE_BOOTSTRAP} AND (${SILENT_TURN(before)} OR ${SILENT_MESSAGE(before)})`;
 /** Retention S3's archive fields. Boat removes a machine about 14 days after its last stop; an archived
  * workspace still owed its one wake has it 10 days later, so 24 days from now's last stop. */
 function archiveFields(row: Row): Pick<CloudV2Workspace, "archiveReason" | "machineExpectedGoneAt" | "backupRemovalAt" | "restores"> {
@@ -1787,12 +1799,14 @@ export class CloudV2Store {
     return rows.map(workspace);
   }
 
-  /** Running workspaces whose worker went silent with a message waiting since before `before`, longest waiting first. */
-  async silentWorkers(before: Date, limit = 4): Promise<{ id: string; waitingSince: string }[]> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; waiting_since: Date }>(
-      `SELECT w.id,min(p.updated_at) AS waiting_since ${cloudV2SilentWorkers(sql`$1`).text}
-       GROUP BY w.id ORDER BY waiting_since LIMIT $2`, [before, limit]));
-    return rows.map(row => ({ id: row.id, waitingSince: row.waiting_since.toISOString() }));
+  /** Running workspaces whose worker went silent with work pending since before `before`, longest silent first:
+   * `pending` is a turn when one was begun, else a message. */
+  async silentWorkers(before: Date, limit = 4): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> {
+    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; silent_since: Date; turn: boolean }>(
+      `SELECT w.id,greatest(coalesce(w.active_at,w.updated_at),coalesce(w.running_at,w.updated_at)) AS silent_since,
+         EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.state IN ('dispatching','accepted')) AS turn
+       ${cloudV2SilentWorkers(sql`$1`).text} ORDER BY silent_since LIMIT $2`, [before, limit]));
+    return rows.map(row => ({ id: row.id, silentSince: row.silent_since.toISOString(), pending: row.turn ? "turn" : "message" }));
   }
 
   /** The idle stop's Stop for a workspace whose worker went silent, rechecked after the row lock so a pull, report or
