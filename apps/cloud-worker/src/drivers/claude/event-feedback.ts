@@ -114,6 +114,10 @@ export class ClaudeEventFeedback {
       if (this.seen.size > MAX_FRAMES)
         this.seen.delete(this.seen.values().next().value!);
     }
+    if (disposition === "diagnostic") {
+      this.options.onLog?.(feedbackDiagnostic(kind, event));
+      return true;
+    }
     if (disposition === "log") {
       const diagnostic = feedbackDiagnostic(kind, event);
       const toolId = identity(event.tool_use_id);

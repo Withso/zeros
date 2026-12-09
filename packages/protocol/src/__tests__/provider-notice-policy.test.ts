@@ -20,7 +20,10 @@ describe("provider notice policy", () => {
     expect(claudeFeedbackDisposition("informational", { level: "error", content: "Routine" })).toBe("log");
     expect(claudeFeedbackDisposition("informational", { prevent_continuation: true })).toBe("render");
     expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "rejected", isUsingOverage: true } })).toBe("render");
-    expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "allowed", overageInUse: true } })).toBe("log");
+    for (const status of ["allowed", "allowed_warning"]) {
+      expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status } })).toBe("diagnostic");
+      expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status, overageInUse: true } })).toBe("diagnostic");
+    }
     expect(claudeFeedbackDisposition("session_writes_lost", { error_code: "ENOSPC", lost: ["transcript"] })).toBe("log");
   });
 

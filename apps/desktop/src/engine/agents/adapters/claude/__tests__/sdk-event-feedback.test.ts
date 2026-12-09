@@ -66,9 +66,6 @@ describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy
     { type: "auth_status", isAuthenticating: false },
     system("plugin_install", { status: "started" }),
     system("plugin_install", { status: "completed" }),
-    { type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } },
-    { type: "rate_limit_event", rate_limit_info: { status: "allowed", isUsingOverage: true } },
-    { type: "rate_limit_event", rate_limit_info: { status: "allowed" } },
     system("files_persisted", { failed: ["file"] }),
     system("mirror_error", { error: "Sync diagnostic" }),
     system("elicitation_complete", { elicitation_id: "complete" }),
@@ -89,6 +86,21 @@ describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy
       sessionUpdate: "error_notice", display: "quiet",
     }) })]);
     expect(logs).toHaveLength(1);
+  });
+
+  it.each([
+    [{ status: "allowed", rateLimitType: "five_hour" }, "Claude rate_limit_event: five_hour allowed"],
+    [{ status: "allowed_warning", rateLimitType: "seven_day" }, "Claude rate_limit_event: seven_day allowed_warning"],
+    [{ status: "allowed", isUsingOverage: true }, "Claude rate_limit_event: allowed using extra usage"],
+  ])("logs a non-blocking usage status %o without a transcript notice", (info, line) => {
+    const updates: SessionNotification["update"][] = [];
+    const logs: string[] = [];
+    const translator = new Translator({ sessionId: "session", emit: (event: SessionNotification) => updates.push(event.update), onLog: (entry: string) => logs.push(entry) });
+    translator.feed({ type: "rate_limit_event", uuid: "usage-1", rate_limit_info: info });
+    translator.beginTurn();
+    translator.feed({ type: "rate_limit_event", uuid: "usage-2", rate_limit_info: info });
+    expect(updates.filter(update => update.sessionUpdate === "error_notice")).toEqual([]);
+    expect(logs).toEqual([line]);
   });
 
   it("rewords continuation blockers and plugin failures", () => {
