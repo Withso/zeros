@@ -594,7 +594,8 @@ type SecurityReplay = {
 async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEventBroker, run: SecurityReplay):
   Promise<"stopped" | "token_end" | "revoked" | "unhealthy"> {
   let after = run.after, lastRead: number | undefined;
-  /** Where the last wait stopped at its token's end while delivery was proven: what a quiet renewal carries on from. */
+  /** Where the last wait stopped at its token's end, whatever the proof then (the quiet check judges it): what a quiet
+   * renewal carries on from. */
   let atEnd: { revision: number; within: SecurityStreamScope | undefined; sessionAt: number; safetyAt: number; user: AuthedUser } | undefined;
   for (;;) {
     if (run.signal.aborted) return "stopped";
@@ -607,10 +608,6 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
     const ended = () => run.signal.aborted || Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS;
     const atTokenEnd = async () => !run.signal.aborted && await run.tokenEnded(user);
     if (ended()) { if (await atTokenEnd()) continue; return run.signal.aborted ? "stopped" : "token_end"; }
-    // The socket verified a newer token for the same session (reauth-v1 accepts nothing else). With delivery proven now and
-    // no wake for this stream's scope since the last read (losing and regaining proof wakes everyone), every change that
-    // read could see would have woken it: the stream waits on from that read, by its rules and deadlines, instead of
-    // reading again. Resuming from the read's revision also catches a wake that lands after this check.
     /** Waits from `revision` until a reread is due, or "stopped". At its token's end it notes where it was, so a quiet
      * renewal can carry on from there. */
     const waitForChange = async (revision: number, scope: SecurityStreamScope | undefined, sessionAt: number, safetyAt: number):
@@ -627,6 +624,11 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
         if (!proven || !broker.delivering() || broker.wokeSince(revision, scope) || Date.now() >= Math.min(sessionAt, safetyAt)) return "read";
       }
     };
+    // The socket verified a newer token for the same person and session (reauth-v1 and renew-v1 replace its user for
+    // nothing else; the check still requires both). With delivery proven now and no wake for this stream's scope since
+    // the last read (losing and regaining proof wakes everyone), every change that read could see would have woken it:
+    // the stream waits on from that read, by its revision and deadlines, instead of reading again. The revision also
+    // catches a wake that lands after this check.
     const quiet = atEnd; atEnd = undefined;
     if (quiet && run.quietRenewal && user !== quiet.user && user.id === quiet.user.id
       && user.authentication.sessionId === quiet.user.authentication.sessionId && broker.healthy() && broker.delivering()
@@ -657,9 +659,9 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
       if (!await run.event(event)) return "stopped";
       after = event.sequence;
     }
+    // Events read but not sent before the token's end: the next verification reads them again, never a quiet renewal.
+    if (ended()) continue;
     if (!authorityLive) {
-      if (run.signal.aborted) return "stopped";
-      if (ended()) continue;
       if (!events.some(event=>event.kind==='session.revoked'||event.kind==='account.revoked')) await run.revoked();
       return "revoked";
     }
