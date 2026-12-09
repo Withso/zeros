@@ -152,15 +152,25 @@ function priorConfiguration(
 // make `priorFamily` outrank the global default and pin the guess forever.
 
 const MAX_PROVISIONAL_BINDINGS = 32;
-const provisionalBindings = new Map<string, PriorChatIdentity>();
+
+export interface ProvisionalBinding {
+  prior: PriorChatIdentity;
+  guess: Pick<AutoBindChatSettings, "agentId" | "model">;
+}
+
+const provisionalBindings = new Map<string, ProvisionalBinding>();
 
 export function rememberProvisionalBinding(
   chatId: string,
   prior: PriorChatIdentity,
+  guess: ProvisionalBinding["guess"],
 ): void {
   if (!chatId) return;
   provisionalBindings.delete(chatId);
-  provisionalBindings.set(chatId, prior);
+  provisionalBindings.set(chatId, {
+    prior,
+    guess: { agentId: guess.agentId, model: guess.model },
+  });
   // Bounded like every other retained renderer map: a long session that churns
   // through chats drops its oldest un-reconciled guess instead of growing.
   while (provisionalBindings.size > MAX_PROVISIONAL_BINDINGS) {
@@ -170,15 +180,58 @@ export function rememberProvisionalBinding(
   }
 }
 
-/** One-shot read: the pre-guess identity, removed so a chat is reconciled at
- * most once. Null when this chat's binding was already authoritative. */
+/** One-shot read: the pre-guess identity and the guess, removed so a chat is
+ * reconciled at most once. Null when this chat's binding was already
+ * authoritative. */
 export function takeProvisionalBinding(
   chatId: string,
-): PriorChatIdentity | null {
-  const prior = provisionalBindings.get(chatId);
-  if (prior === undefined) return null;
+): ProvisionalBinding | null {
+  const binding = provisionalBindings.get(chatId);
+  if (binding === undefined) return null;
   provisionalBindings.delete(chatId);
-  return prior;
+  return binding;
+}
+
+/** What the reconcile pass reads from the chat it may correct. */
+export interface ProvisionalChatState {
+  id: string;
+  agentId: string | null;
+  model: string | null | undefined;
+  hasSession: boolean;
+}
+
+/** The correction for a chat bound before its registry was confirmed, or null
+ * when the chat keeps its binding. Call only against a CONFIRMED list: it
+ * spends the chat's one-shot provisional record. A chat whose agent or model
+ * no longer matches the guess was picked by the user and keeps that pick.
+ *
+ * A chat that already minted a session keeps its guess: swapping the agent
+ * under a live session is worse than an imperfect first pick, and the pill
+ * lets the user move it. */
+export function reconcileProvisionalBinding(
+  chat: ProvisionalChatState,
+  agents: BridgeRegistryAgent[],
+  preferredAgentId?: string | null,
+  isEnabled: (id: string, beta?: boolean) => boolean = isAgentEnabled,
+): AutoBindChatSettings | null {
+  const binding = takeProvisionalBinding(chat.id);
+  if (!binding || chat.hasSession || !chat.agentId) return null;
+  if (
+    chat.agentId !== binding.guess.agentId ||
+    (chat.model ?? null) !== (binding.guess.model ?? null)
+  ) {
+    return null;
+  }
+  const settings = resolveAutoBindChatSettings(agents, preferredAgentId, isEnabled, binding.prior);
+  // The guess was right about the provider ⇒ leave the chat's model/effort/
+  // Fast alone rather than restamping identical values. Extension agents have
+  // no family, so they are compared by exact id instead of both resolving to
+  // "" and passing for each other.
+  const resolvedFamily = agentFamily(settings.agentId);
+  const sameAgent =
+    settings.agentId === chat.agentId ||
+    (resolvedFamily !== "" && resolvedFamily === agentFamily(chat.agentId));
+  return sameAgent ? null : settings;
 }
 
 /** Test seam — the map outlives any single component by design. */

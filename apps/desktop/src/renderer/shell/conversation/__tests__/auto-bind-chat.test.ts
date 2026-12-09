@@ -5,6 +5,7 @@ import { setModelPreference } from "../../../features/agent/model-preferences";
 import { setFavoriteModel } from "../../../features/agent/model-favorites";
 import {
   clearProvisionalBindings,
+  reconcileProvisionalBinding,
   rememberProvisionalBinding,
   resolveAutoBindChatSettings,
   takeProvisionalBinding,
@@ -254,14 +255,17 @@ describe("provisional bindings", () => {
     delete (globalThis as { localStorage?: Storage }).localStorage;
   });
 
+  const coldGuess = () => resolveAutoBindChatSettings(null, null, undefined, {});
+
   it("hands back the PRE-guess identity, exactly once", () => {
-    rememberProvisionalBinding("chat-1", {
-      agentName: "Claude",
-      sessionId: "sess-1",
-    });
+    rememberProvisionalBinding(
+      "chat-1",
+      { agentName: "Claude", sessionId: "sess-1" },
+      { agentId: "claude", model: "claude-opus-5-5[1m]" },
+    );
     expect(takeProvisionalBinding("chat-1")).toEqual({
-      agentName: "Claude",
-      sessionId: "sess-1",
+      prior: { agentName: "Claude", sessionId: "sess-1" },
+      guess: { agentId: "claude", model: "claude-opus-5-5[1m]" },
     });
     // One-shot: a reconciled chat is never re-resolved on a later registry
     // refresh, which is what keeps the user's own later pick from being undone.
@@ -272,25 +276,71 @@ describe("provisional bindings", () => {
   // Reconciling with the GUESS as `prior` would pin it: priorFamily outranks
   // the global default by design, so the guessed family would win forever.
   it("re-resolves from the live registry instead of the guess", () => {
-    const cold = resolveAutoBindChatSettings(null, null, undefined, {});
+    const cold = coldGuess();
     expect(cold.agentId).toBe("claude");
-    rememberProvisionalBinding("chat-2", {});
-    const prior = takeProvisionalBinding("chat-2");
-    expect(prior).toEqual({});
+    rememberProvisionalBinding("chat-2", {}, cold);
     // Live list: only Codex is present, so the Claude guess must not survive.
     expect(
-      resolveAutoBindChatSettings([agent("codex")], null, undefined, prior!),
+      reconcileProvisionalBinding(
+        { id: "chat-2", agentId: cold.agentId, model: cold.model, hasSession: false },
+        [agent("codex")],
+        null,
+      ),
     ).toMatchObject({ agentId: "codex", model: "gpt-6.1-sol" });
+  });
+
+  // A new chat on a waking cloud workspace binds a Claude guess; the user
+  // picks Cursor before the registry confirms. Confirmation must not restore
+  // the guess over that pick.
+  it("never overrides an explicit pick made while the guess was pending", () => {
+    const guess = coldGuess();
+    expect(guess.agentId).toBe("claude");
+    rememberProvisionalBinding("chat-pick", {}, guess);
+    let chat = { id: "chat-pick", ...guess };
+    chat = {
+      ...chat,
+      agentId: "cursor",
+      agentName: "Cursor",
+      model: "grok-4.7",
+      effort: "xhigh",
+      sessionId: undefined,
+    };
+
+    const correction = reconcileProvisionalBinding(
+      { id: chat.id, agentId: chat.agentId, model: chat.model, hasSession: false },
+      [agent("claude"), agent("cursor")],
+      null,
+    );
+    if (correction) chat = { ...chat, ...correction };
+
+    expect(correction).toBeNull();
+    expect(chat).toMatchObject({ agentId: "cursor", model: "grok-4.7" });
+  });
+
+  it("keeps a model picked on the guessed agent", () => {
+    const guess = coldGuess();
+    rememberProvisionalBinding("chat-model", {}, guess);
+    expect(
+      reconcileProvisionalBinding(
+        { id: "chat-model", agentId: guess.agentId, model: "claude-sonnet-5-5", hasSession: false },
+        [agent("codex")],
+        null,
+      ),
+    ).toBeNull();
   });
 
   it("bounds the pending map instead of growing with every chat", () => {
     for (let index = 0; index < 40; index += 1) {
-      rememberProvisionalBinding(`chat-${index}`, { agentName: `a-${index}` });
+      rememberProvisionalBinding(
+        `chat-${index}`,
+        { agentName: `a-${index}` },
+        { agentId: "claude", model: null },
+      );
     }
     // 32 most recent survive; the oldest guesses are dropped, not leaked.
     expect(takeProvisionalBinding("chat-0")).toBeNull();
     expect(takeProvisionalBinding("chat-7")).toBeNull();
-    expect(takeProvisionalBinding("chat-8")).toEqual({ agentName: "a-8" });
-    expect(takeProvisionalBinding("chat-39")).toEqual({ agentName: "a-39" });
+    expect(takeProvisionalBinding("chat-8")?.prior).toEqual({ agentName: "a-8" });
+    expect(takeProvisionalBinding("chat-39")?.prior).toEqual({ agentName: "a-39" });
   });
 });

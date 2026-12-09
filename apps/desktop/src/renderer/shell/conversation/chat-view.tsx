@@ -26,7 +26,7 @@ import { useSessionsStore } from "../../features/agent/sessions-store";
 import { paintTranscriptFromMemory } from "../../features/agent/local-transcript-presentation";
 import { useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { AgentChat } from "../../features/agent/agent-chat";
-import { agentFamily, envForChat } from "../../features/agent/model-catalog";
+import { envForChat } from "../../features/agent/model-catalog";
 import { agentAppliesConfigLive } from "../../features/agent/live-config-support";
 import { useDefaultAgent } from "../../features/settings/default-agent";
 import {
@@ -59,9 +59,9 @@ import {
   type PristineSessionSnapshot,
 } from "./pristine-session-retire";
 import {
+  reconcileProvisionalBinding,
   rememberProvisionalBinding,
   resolveAutoBindChatSettings,
-  takeProvisionalBinding,
   type PriorChatIdentity,
 } from "./auto-bind-chat";
 import { legacyProviderBinding } from "@zeros/protocol/identities";
@@ -203,7 +203,8 @@ function AutoBindAgent({ chat }: { chat: ChatThread }) {
     // Unconfirmed covers more than a cold null: the cache publishes `[]` when a
     // load fails with nothing on disk, and that array reads exactly like an
     // authoritative empty registry while being nothing of the sort.
-    if (!hasConfirmedWorkspaceAgents(chat.folder)) rememberProvisionalBinding(chat.id, prior);
+    const settings = resolveAutoBindChatSettings(agents, starredId, isEnabled, prior);
+    if (!hasConfirmedWorkspaceAgents(chat.folder)) rememberProvisionalBinding(chat.id, prior, settings);
     // Several ChatViews are mounted at once in a split workspace. Updating
     // this one chat must not use HYDRATE_CHATS with `activeChatId: chat.id`:
     // an agentless chat in a background pane would steal keyboard/composer
@@ -211,7 +212,7 @@ function AutoBindAgent({ chat }: { chat: ChatThread }) {
     dispatch({
       type: "UPDATE_CHAT_SETTINGS",
       id: chat.id,
-      updates: resolveAutoBindChatSettings(agents, starredId, isEnabled, prior),
+      updates: settings,
     });
     // Bind from the FIRST render's values deliberately. A later registry answer
     // is applied by useProvisionalBindingReconcile, which knows to leave a
@@ -225,11 +226,7 @@ function AutoBindAgent({ chat }: { chat: ChatThread }) {
 
 /** Replace a binding that was guessed without the registry once the
  *  authoritative list arrives. Lives on ChatView (not AutoBindAgent, which
- *  unmounts the moment it binds) and runs at most once per chat.
- *
- *  A chat that already minted a session keeps its guess: swapping the agent
- *  under a live session is worse than an imperfect first pick, and the pill
- *  lets the user move it. */
+ *  unmounts the moment it binds) and runs at most once per chat. */
 function useProvisionalBindingReconcile(
   chat: ChatThread | null,
   enabled: boolean,
@@ -242,6 +239,7 @@ function useProvisionalBindingReconcile(
   const bridgeStatus = useBridgeStatus(chat?.folder);
   const chatId = chat?.kind === "chat" || chat?.kind === "side" ? chat.id : null;
   const boundAgentId = chat?.agentId ?? null;
+  const boundModel = chat?.model ?? null;
   const hasSession = Boolean(chat?.providerBinding ?? chat?.sessionId);
 
   // AgentChat owns the cache's routine loader and never mounts while a chat is
@@ -269,23 +267,13 @@ function useProvisionalBindingReconcile(
     // The provisional record is ONE-SHOT. Reading it against a list the cache
     // never confirmed would spend a chat's only chance at repair on the very
     // registry that cannot repair anything.
-    const prior = takeProvisionalBinding(chatId);
-    if (!prior || hasSession) return;
-    const settings = resolveAutoBindChatSettings(
+    const settings = reconcileProvisionalBinding(
+      { id: chatId, agentId: boundAgentId, model: boundModel, hasSession },
       agents,
       starredId,
       isEnabled,
-      prior,
     );
-    // The guess was right about the provider ⇒ leave the chat's model/effort/
-    // Fast alone rather than restamping identical values. Extension agents have
-    // no family, so they are compared by exact id instead of both resolving to
-    // "" and passing for each other.
-    const resolvedFamily = agentFamily(settings.agentId);
-    const sameAgent =
-      settings.agentId === boundAgentId ||
-      (resolvedFamily !== "" && resolvedFamily === agentFamily(boundAgentId));
-    if (sameAgent) return;
+    if (!settings) return;
     dispatch({
       type: "UPDATE_CHAT_SETTINGS",
       id: chatId,
@@ -296,6 +284,7 @@ function useProvisionalBindingReconcile(
     agents,
     chat?.folder,
     boundAgentId,
+    boundModel,
     chatId,
     dispatch,
     hasSession,
