@@ -8,6 +8,9 @@ import { CloudV2Store } from "./store.js";
 import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { PROCESS_LEASE_HOLDERS, ProcessLease } from "./process-lease.js";
 import { RuntimeAdoption } from "./runtime-adoption.js";
+import { Hono } from "hono";
+import { HttpError } from "../authz.js";
+import { createCloudV2WorkerRoutes } from "./worker-routes.js";
 
 const suite = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 suite("private runtime handoff", () => {
@@ -433,6 +436,69 @@ suite("private runtime handoff", () => {
     await f.updates.environment(f.token, f.h.id, second.rollback_boot_id, { versionId: f.saved!.versionId!, sequence: 1, state: "ready" });
     expect(await f.updates.promote(f.token, f.h.id, second.rollback_boot_id)).toBe(true);
     expect((await f.state()).state).toBe("running");
+  });
+
+  it.each(["activating", "rolling_back"] as const)("releases the barrier of a %s handoff whose bound passed, without publishing either private boot", async state => {
+    const f = await fixture(false); expect(await f.commit()).toBe(true); await f.updates.activate(f.token, f.h.id);
+    if (state === "rolling_back") expect(await f.updates.rollback(f.h.id)).not.toBeNull();
+    await pool.query("UPDATE cloud_worker_runtime_handoffs SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", [f.h.id]);
+    // Alpha 2026-12-09: neither private boot reported, and the lapsed row refused every app client until a Stop and wake.
+    expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(false);
+    const compute = { execLong: vi.fn(async () => ({ exitCode: 0, stdout: "started", stderr: "", timedOut: false })) };
+    const adoption = new RuntimeAdoption({ handoffs: f.updates, store: f.store, compute, sleep: async () => {},
+      runtimeForWorkspace: async () => ({ sha256: f.h.target_sha256, url: async () => "https://fixture.example.test/runtime.tar.gz" }) });
+    try {
+      await adoption.tick();
+      await expect.poll(async () => (await f.updates.get(f.h.id))?.state).toBe("cancelled");
+    } finally { adoption.close(); }
+    expect(compute.execLong).not.toHaveBeenCalled();
+    expect(await f.updates.pending()).toEqual([]);
+    expect(await f.updates.blocked(f.workspace.id)).toBe(false);
+    expect(await f.updates.route(f.workspace.id)).toEqual({ blocked: false });
+    expect(await f.updates.admitClient(f.workspace.id, randomUUID())).toBe(true);
+    for (const boot of [f.h.next_boot_id, f.h.rollback_boot_id]) {
+      expect(await f.updates.promote(f.token, f.h.id, boot)).toBe(false);
+      expect(await f.store.workerSession(f.token, boot, { id: f.h.id })).toBeNull();
+    }
+    expect(await f.store.workerSession(f.token, f.boot)).not.toBeNull();
+  });
+
+  it("answers a private boot's activity before promotion without recording it, so the boot can reach readiness", async () => {
+    const f = await fixture(false); expect(await f.commit()).toBe(true); await f.updates.activate(f.token, f.h.id);
+    const adoption = new RuntimeAdoption({ handoffs: f.updates, store: f.store, compute: { execLong: async () => ({ exitCode: 0, stdout: "", stderr: "", timedOut: false }) },
+      runtimeForWorkspace: async () => ({ sha256: f.h.target_sha256, url: async () => "https://fixture.example.test/runtime.tar.gz" }) });
+    const app = new Hono();
+    app.onError((error, c) => c.json({ code: error instanceof HttpError ? error.code : "internal" }, error instanceof HttpError ? error.status : 500));
+    app.route("/", createCloudV2WorkerRoutes({ store: f.store, runtimeSha256: f.h.target_sha256, runtimeUpdates: adoption, runtimeHandoffs: f.updates,
+      promptOutbox: true, liveWaiting: true, githubToken: async () => ({ token: "synthetic-github", expiresAt: Date.now() + 60_000 }),
+      config: async () => { throw new Error("unused"); } }));
+    const activity = (boot: string, handoff: string | undefined, body: unknown) => app.request("/v2/cloud/worker/activity", { method: "POST",
+      headers: { authorization: `Bearer ${f.token}`, "x-zeros-worker-boot": boot, "content-type": "application/json",
+        "x-zeros-worker-features": "runtime-update-v1,live-waiting-v1", ...(handoff ? { "x-zeros-runtime-handoff": handoff } : {}) },
+      body: JSON.stringify(body) });
+    const row = () => pool.query("SELECT worker_boot_id,active_at FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id]).then(result => result.rows[0]);
+    const before = await row();
+    try {
+      // Alpha 2026-12-09: live-waiting-v1 reports the empty waiting set at configuration, before readiness; the 401
+      // stopped the private boot, whose one-use proof then refused every restart.
+      const reply = await activity(f.h.next_boot_id, f.h.id, { idle: false, waiting: { seq: 0, chats: [] } });
+      expect(reply.status).toBe(200);
+      expect(await reply.json()).toEqual({ loginRevision: f.h.login_revision, state: "running" });
+      expect(await row()).toEqual(before);
+      expect((await activity(f.h.next_boot_id, undefined, { idle: true })).status).toBe(401);
+      expect((await activity(f.h.rollback_boot_id, f.h.id, { idle: true })).status).toBe(401);
+      expect(await f.updates.promote(f.token, f.h.id, f.h.next_boot_id)).toBe(true);
+      expect((await activity(f.h.next_boot_id, f.h.id, { idle: false })).status).toBe(200);
+      expect((await row()).active_at).not.toEqual(before.active_at);
+    } finally { adoption.close(); }
+  });
+
+  it("leaves a handoff inside its bound to observation and promotion", async () => {
+    const f = await fixture(false); expect(await f.commit()).toBe(true); await f.updates.activate(f.token, f.h.id);
+    expect(await f.updates.expireLapsed(f.h.id)).toBe(false);
+    expect(await f.updates.promote(f.token, f.h.id, f.h.next_boot_id)).toBe(true);
+    expect(await f.updates.expireLapsed(f.h.id)).toBe(false);
+    expect((await f.updates.get(f.h.id))?.state).toBe("succeeded");
   });
 
   it("retires stale handoff barriers after an explicit Stop and a new natural boot", async () => {

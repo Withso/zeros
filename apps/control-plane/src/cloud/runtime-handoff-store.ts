@@ -192,6 +192,18 @@ export class RuntimeHandoffStore {
     });
   }
 
+  /** Past its bound neither private boot can be published (`current` refuses both), so an activating or rolling-back
+   * handoff can only end here. Cancelling it releases the barrier its state holds on relay admission, provider-stop
+   * evidence, recovery and the outbox, and leaves the recorded boot the only authority. The database clock decides,
+   * under promotion's locks. */
+  async expireLapsed(id: string): Promise<boolean> {
+    return withSystemTx(this.pool, async tx => {
+      await this.lock(tx, id);
+      return Boolean((await tx.query(`UPDATE cloud_worker_runtime_handoffs h SET state='cancelled',updated_at=clock_timestamp()
+        WHERE h.id=$1 AND h.state IN ('activating','rolling_back') AND ${deadline}<=clock_timestamp()`, [id])).rowCount);
+    });
+  }
+
   async privateBoot(token: string, id: string, bootId: string, sha256?: string): Promise<RuntimeHandoff | null> {
     return withSystemTx(this.pool, async tx => {
       const handoff = await this.current(tx, id, token);

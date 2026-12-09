@@ -6,6 +6,8 @@ import { RuntimeHandoffStore, RUNTIME_ROLLBACK_MS, type RuntimeHandoff } from ".
 import type { CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest } from "./runtime-update-contract.js";
 import type { CloudEnvironmentReport } from "./environment-contract.js";
 
+const OBSERVE_MAX_MS = 2_000;
+
 interface Options {
   handoffs: RuntimeHandoffStore;
   store: Pick<CloudV2Store, "workerSession" | "get" | "accessEpoch" | "loginRevision">;
@@ -149,9 +151,11 @@ export class RuntimeAdoption {
       ? Math.min(latest.updated_at.getTime() + RUNTIME_ROLLBACK_MS, latest.expires_at.getTime() - RUNTIME_ROLLBACK_MS)
       : latest.expires_at.getTime();
     if (latest.state === "rolling_back" && !this.closed && Date.now() < deadline) await this.restore(latest);
-    while (!this.closed && latest && ["activating", "rolling_back"].includes(latest.state) && Date.now() < deadline) {
+    // The private boot promotes itself; this read only notices that, a failed seed or the deadline, so it backs off.
+    for (let wait = 250; !this.closed && latest && ["activating", "rolling_back"].includes(latest.state) && Date.now() < deadline; wait = Math.min(wait * 2, OBSERVE_MAX_MS)) {
       if (latest.environment_report?.state === "failed") break;
-      await (this.options.sleep?.(250) ?? delay(250));
+      const ms = Math.min(wait, deadline - Date.now());
+      await (this.options.sleep?.(ms) ?? delay(ms));
       latest = await this.options.handoffs.get(h.id);
     }
     if (this.closed || !latest) return;
@@ -165,7 +169,7 @@ export class RuntimeAdoption {
       return;
     }
     if (latest.state !== "activating" && latest.state !== "rolling_back") return;
-    if (Date.now() >= latest.expires_at.getTime()) return;
+    if (Date.now() >= latest.expires_at.getTime()) { await this.options.handoffs.expireLapsed(latest.id); return; }
     if (latest.state === "activating") {
       const retired = await this.command(latest, retireRuntimePermitCommand(latest.id, latest.old_boot_id));
       if (retired.exitCode !== 0 || retired.timedOut) return;
@@ -174,9 +178,11 @@ export class RuntimeAdoption {
     }
     const workspace = await this.options.store.get(latest.workspace_id, latest.creator_user_id);
     const accessEpoch = await this.options.store.accessEpoch(workspace.id), loginRevision = await this.options.store.loginRevision(workspace.id);
-    if (this.closed || Date.now() >= latest.expires_at.getTime() || accessEpoch === null || loginRevision === null) return;
+    if (this.closed) return;
+    if (Date.now() >= latest.expires_at.getTime()) { await this.options.handoffs.expireLapsed(latest.id); return; }
+    if (accessEpoch === null || loginRevision === null) return;
     const rollback = await this.options.handoffs.rollback(latest.id, { accessEpoch, loginRevision });
-    if (!rollback) return;
+    if (!rollback) { await this.options.handoffs.expireLapsed(latest.id); return; }
     await this.observe(rollback);
   }
   private async restore(rollback: RuntimeHandoff): Promise<void> {

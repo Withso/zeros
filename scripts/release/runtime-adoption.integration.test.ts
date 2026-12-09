@@ -163,7 +163,7 @@ suite("runtime adoption over worker HTTP and app WebSockets", () => {
       cleanup.push(() => adoption.close());
       const app = new Hono(); app.onError((error, c) => c.json({ code: error instanceof HttpError ? error.code : "internal" }, error instanceof HttpError ? error.status : 500));
       app.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: desired, runtimeSha256ForWorkspace: async () => desired,
-        runtimeUpdates: adoption, runtimeHandoffs: handoffs, promptOutbox: http, config, githubToken: async () => ({ token: "synthetic-github", expiresAt: Date.now() + 60_000 }),
+        runtimeUpdates: adoption, runtimeHandoffs: handoffs, promptOutbox: http, liveWaiting: true, config, githubToken: async () => ({ token: "synthetic-github", expiresAt: Date.now() + 60_000 }),
         environmentReport: (value, boot, report) => environment.report(value, boot, report) }));
       const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: listenPort });
       await new Promise<void>(resolve => server.once("listening", resolve));
