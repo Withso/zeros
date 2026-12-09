@@ -30,7 +30,8 @@ else if(op==='is-enabled') { console.log(unit.enabled); process.exit(unit.enable
 else if(op==='disable') { fs.appendFileSync(path.join(root,'calls'),'disable\\n'); unit.enabled='disabled'; }
 else if(op==='stop') {
   fs.appendFileSync(path.join(root,'calls'),'stop\\n'); if(unit.refuse) process.exit(1);
-  unit.active='inactive'; unit.main=0;
+  // A failed unit stays failed after stop, as in systemd, until reset-failed or a start.
+  unit.active=unit.active==='failed'?'failed':'inactive'; unit.main=0;
   fs.writeFileSync(path.join(root,'cgroup/system.slice/zeros-worker.service/cgroup.events'),'populated '+(unit.populated?'1':'0')+'\\n');
 } else process.exit(2);
 fs.writeFileSync(file,JSON.stringify(unit));
@@ -57,6 +58,11 @@ fs.writeFileSync(file,JSON.stringify(unit));
     else unit.populated = true;
     await save();
     expect((await run(recoveryShutdownCommand(binding()))).stdout).toBe("zeros-recovery-refused\n");
+  });
+  it("certifies a worker that systemd stopped restarting as stopped", async () => {
+    unit.active = "failed"; unit.main = 0; await save();
+    expect((await run(recoveryShutdownCommand(binding()))).stdout).toBe("zeros-recovery-stopped\n");
+    expect((await run(recoveryShutdownCommand(binding()))).stdout).toBe("zeros-recovery-stopped\n");
   });
   it("does not touch a different boot or an expired command", async () => {
     expect((await run(recoveryShutdownCommand({ ...binding(), deadline: Date.now() - 1 }))).stdout).toBe("zeros-recovery-refused\n");

@@ -1582,7 +1582,7 @@ describe("cloud v2 lifecycle", () => {
 
   it("re-enables the worker that stop disabled before restarting it with the delivered token", () => {
     const command = deliverWorkerTokenCommand(token);
-    expect(command).toMatch(/systemctl is-enabled --quiet zeros-worker\.service \|\| sudo -n systemctl enable zeros-worker\.service[^)]*\) && \(sudo -n systemctl restart zeros-worker\.service/);
+    expect(command).toMatch(/systemctl is-enabled --quiet zeros-worker\.service \|\| sudo -n systemctl enable zeros-worker\.service[^)]*\) && \(sudo -n systemctl reset-failed zeros-worker\.service[^)]*\) && \(sudo -n systemctl restart zeros-worker\.service/);
   });
 });
 

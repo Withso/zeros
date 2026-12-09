@@ -372,6 +372,8 @@ export function deliverWorkerTokenCommand(token: string, bootEnv: Readonly<Recor
     `printf %s '${b64(envFile)}' | base64 -d > ${CLOUD_V2_WORKER_ENV_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_ENV_PATH}.tmp ${CLOUD_V2_WORKER_ENV_PATH} && ` +
     `printf %s '${b64(token)}' | base64 -d > ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp && mv -f ${CLOUD_V2_WORKER_TOKEN_PATH}.tmp ${CLOUD_V2_WORKER_TOKEN_PATH} && ` +
     `(systemctl is-enabled --quiet zeros-worker.service || sudo -n systemctl enable zeros-worker.service >/dev/null 2>&1 || true) && ` +
+    // Each delivery gets a fresh start limit, so a worker the unit stopped retrying starts again.
+    `(sudo -n systemctl reset-failed zeros-worker.service >/dev/null 2>&1 || true) && ` +
     `(sudo -n systemctl restart zeros-worker.service || true))`;
 }
 
