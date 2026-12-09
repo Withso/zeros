@@ -13,6 +13,10 @@ const unavailable = () => githubAuthenticationError();
 /** A control-plane deploy answers 503 for seconds while the old server drains: "unavailable" is retried with backoff
  * (250 ms doubling to 2 s) until the caller's deadline, never more than this many requests per caller. */
 const MAX_ATTEMPTS = 8;
+/** github-token-hold-v1: a grant longer than ten minutes is refreshed five minutes before its expiresAt, which the control
+ * plane caps at the credential's own expiry, so a long clone or push started on it keeps a live credential. A shorter
+ * grant (an older control plane's two-minute broker deadline) keeps the ten seconds it always had. */
+const HOLD_MARGIN_MS = 300_000, SHORT_MARGIN_MS = 10_000;
 const CONTEXT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface Pending {
   id?: string; promise: Promise<GithubToken>; resolve: (token: GithubToken) => void; reject: (error: Error) => void;
@@ -27,6 +31,7 @@ export class GithubTokens {
   private online = false;
   private disposed = false;
   private cached?: GithubToken;
+  private refreshAt = 0;
   private pending?: Pending;
   private readonly now: () => number;
   /** `repository`: a workspace of several repositories asks for this one's token (workspace-repositories-v1). */
@@ -55,7 +60,7 @@ export class GithubTokens {
       if (this.pending && this.pending.request.failedTokenSha256 !== request.failedTokenSha256)
         this.finish(this.pending, githubAuthenticationError("connection-changed"));
     }
-    if (this.online && this.cached && this.cached.expiresAt > this.now() + 10_000) return Promise.resolve(this.cached);
+    if (this.online && this.cached && this.refreshAt > this.now()) return Promise.resolve(this.cached);
     if (this.pending) return this.pending.promise;
     let resolve!: Pending["resolve"], reject!: Pending["reject"];
     const promise = new Promise<GithubToken>((yes, no) => { resolve = yes; reject = no; });
@@ -102,7 +107,11 @@ export class GithubTokens {
     if (this.pending !== pending) return;
     this.pending = undefined; clearTimeout(pending.timer); clearTimeout(pending.retry);
     if (result instanceof GithubAuthenticationError) { this.cached = undefined; pending.reject(result); }
-    else { this.cached = result; pending.resolve(result); }
+    else {
+      this.cached = result;
+      this.refreshAt = result.expiresAt - (result.expiresAt - this.now() > 2 * HOLD_MARGIN_MS ? HOLD_MARGIN_MS : SHORT_MARGIN_MS);
+      pending.resolve(result);
+    }
   }
 }
 

@@ -748,6 +748,12 @@ export class CloudWorker {
     const timing = this.options.transport.reportTiming?.bind(this.options.transport);
     const revision = BigInt(config.loginRevision);
     if (this.acceptedConfigurationRevision !== undefined && revision < this.acceptedConfigurationRevision) return;
+    // A new login revision can be a GitHub disconnect or account switch: no held credential outlives it, even when the rest
+    // of this configuration then fails.
+    if (this.configurationRevision !== revision) {
+      this.tokens.invalidate(); this.githubCredentials.invalidate();
+      for (const flight of this.repositoryGithub.values()) { flight.tokens.invalidate(); flight.recovery.invalidate(); }
+    }
     this.acting = config.actingUser === 1;
     this.environmentReloadEnabled = !this.acting && config.environmentReload === 1 && !!this.options.transport.environmentUpdates;
     // The Dev fixture's GitHub is its assigned broker, not api.github.com: its PR reads stay on the relay.
@@ -806,10 +812,6 @@ export class CloudWorker {
     this.notifyUserEnabled = config.notifyUser === 1;
     const planReviewChanged = this.planReviewAvailable !== (config.agentInteractions === 1);
     this.planReviewAvailable = config.agentInteractions === 1;
-    if (this.configurationRevision !== revision) {
-      this.tokens.invalidate(); this.githubCredentials.invalidate();
-      for (const flight of this.repositoryGithub.values()) { flight.tokens.invalidate(); flight.recovery.invalidate(); }
-    }
     if (!changed || changed.includes("gitIdentity") || changed.includes("gitIdentitySource")) {
       // Activated with a Creator: the VM-wide managed identity is the Creator's; open contexts follow (identity.ts).
       await configureGitIdentity(this.options.homeDirectory ?? homedir(), config.gitIdentity, { managed: config.gitIdentitySource === "creator" });

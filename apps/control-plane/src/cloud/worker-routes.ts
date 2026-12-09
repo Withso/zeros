@@ -1,4 +1,4 @@
-import { DEV_FIXTURE_GIT_FEATURE } from "./contract.js";
+import { DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
@@ -92,8 +92,11 @@ export type CloudV2WorkerRouteDeps = {
   apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
   continueSource?(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation>;
-  /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. */
-  githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
+  /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. `holdMs`: the
+   * broker deadline for a worker that drops a held credential on revocation signals (github-token-hold-v1). */
+  githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string, holdMs?: number): Promise<{ token: string; expiresAt: number }>;
+  /** CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: what a legacy workspace's hold-capable worker is granted. */
+  githubTokenHoldMs?: number;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
   /** The worker's agent created a PR: run the control plane's own lookup for the branch, as `userId`, which selects and
    * records it (`repository`: one after the first, by its configured name). */
@@ -115,6 +118,9 @@ export type CloudV2WorkerRouteDeps = {
   workerSessionCache?: WorkerSessionCache;
 };
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
+/** A hold-capable worker drops its credential on a login revision change (pushed, else seen by its next activity pulse),
+ * a refused session or a GitHub refusal; this deadline bounds a worker that hears none of them. */
+export const CLOUD_V2_GITHUB_TOKEN_HOLD_MS = 15 * 60_000;
 /** Pull request reports per worker token: a burst of this many, then one per this long. */
 const PR_REPORT_BURST = 3, PR_REPORT_REFILL_MS = 60_000;
 function assertLegacyMaterial(workspace: CloudV2WorkerSession) {
@@ -786,7 +792,9 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (deps.continueSource) await deps.continueSource(auth.workspace, auth.workspace);
         else await deps.authorizeSource?.(auth.workspace);
       }
-      granted = input.repository ? await deps.githubToken(auth.workspace, input.purpose ?? "git", input.failedTokenSha256, input.repository)
+      const holdMs = deps.githubTokenHoldMs && workerFeatures(c).has(GITHUB_TOKEN_HOLD_FEATURE) ? deps.githubTokenHoldMs : undefined;
+      granted = input.repository ? await deps.githubToken(auth.workspace, input.purpose ?? "git", input.failedTokenSha256, input.repository, ...(holdMs ? [holdMs] : []))
+        : holdMs ? await deps.githubToken(auth.workspace, input.purpose ?? "git", input.failedTokenSha256, undefined, holdMs)
         : await deps.githubToken(auth.workspace, input.purpose ?? "git", ...(input.failedTokenSha256 ? [input.failedTokenSha256] : []));
     } catch (error) {
       const failure = cloudGithubFailure(error);

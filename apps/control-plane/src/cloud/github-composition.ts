@@ -263,12 +263,13 @@ export function createCloudGithubServices(
     access: "read" | "write" | "user" = "read",
     purpose: "git" | "gh" = "git",
     failedTokenSha256?: string,
+    holdMs?: number,
   ) => {
     requireWorkspaceCreator(workspace);
     if (!failedTokenSha256) {
       const { context: value, access: grant } = await open(workspace.id, workspace.creatorUserId, { checkout: false });
       return token({ organizationId: value.organizationId, userId: value.creatorUserId },
-        { repository: value.repository, repositoryId: value.repositoryId }, access, purpose, () => grant.assertCurrent(), undefined, grant);
+        { repository: value.repository, repositoryId: value.repositoryId }, access, purpose, () => grant.assertCurrent(), undefined, grant, holdMs);
     }
     await authorizeSource(workspace);
     return token(
@@ -281,6 +282,8 @@ export function createCloudGithubServices(
       purpose,
       () => authorizeSource(workspace),
       failedTokenSha256,
+      undefined,
+      holdMs,
     );
   };
   const checkedBranchHead = async (access: Awaited<ReturnType<CloudGithubConnections["access"]>>,

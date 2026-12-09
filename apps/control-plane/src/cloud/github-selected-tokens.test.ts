@@ -168,6 +168,22 @@ describe("cloud Git and gh actors", () => {
     }
     expect(f.issued).toEqual([]);
   });
+  it("holds a VM credential for a hold-capable worker as asked, never past the credential's own expiry", async () => {
+    const hold = 15 * 60_000;
+    for (const method of ["github-app", "pat"] as const) {
+      const f = fixture(method), before = Date.now();
+      const held = await f.token(scope, target, "user", "git", async () => {}, undefined, undefined, hold);
+      expect(held.expiresAt).toBeGreaterThanOrEqual(before + hold);
+      expect(held.expiresAt).toBeLessThanOrEqual(Date.now() + hold);
+      if (method === "github-app") {
+        const ending = Date.now() + 4 * 60_000;
+        (f.snapshot.material as { expiresAt: number }).expiresAt = ending;
+        expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, hold)).expiresAt).toBe(ending);
+      }
+      expect((await f.token(scope, target, "user", "gh")).expiresAt).toBeLessThanOrEqual(Date.now() + 120_000);
+      expect(f.issued).toEqual([]);
+    }
+  });
   it("narrows shared Computer builds to the pinned repository while workspaces keep the selected human", async () => {
     const f = fixture();
     expect(await f.token(scope, target, "user", "computer")).toMatchObject({
