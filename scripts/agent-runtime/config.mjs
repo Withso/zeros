@@ -119,12 +119,13 @@ const site = (path, patterns) =>
     ),
   });
 
-// check-codex-pin and the pin parity test require the cloud worker and the
-// control-plane auth keeper to run the Local Codex pin, so a Codex bump moves
+// check-codex-pin and the pin parity test require the cloud worker (and, for
+// Codex, the control-plane auth keeper) to run the Local pin, so a bump moves
 // these exact sites in the same patch. Each pattern must match once and
 // capture only the encoded version. `lockfiles` are independently locked
-// deployments whose own pnpm lockfile moves with the pin.
-// native-types.ts records a human type review and is deliberately excluded.
+// deployments whose own pnpm lockfile moves with the pin. `reviewed` files
+// record a human review of the SDK types and are deliberately never patched:
+// the cloud Cursor host refuses to start until CURSOR_VERSION matches.
 export const COMPANION_PINS = Object.freeze({
   codex: Object.freeze({
     importers: Object.freeze(["apps/cloud-worker"]),
@@ -156,6 +157,25 @@ export const COMPANION_PINS = Object.freeze({
         [/^export const CODEX_AUTH_RUNTIME_VERSION="([^"\n]*)";$/dgm],
       ]),
     ]),
+    reviewed: Object.freeze([]),
+  }),
+  cursor: Object.freeze({
+    importers: Object.freeze(["apps/cloud-worker"]),
+    lockfiles: Object.freeze([]),
+    files: Object.freeze([
+      site("apps/cloud-worker/package.json", [
+        [/^[ \t]+"@cursor\/sdk": "([^"\n]*)",?$/dgm],
+      ]),
+      site("apps/cloud-worker/src/agents.ts", [
+        [/^const VERSIONS = \{[^}\n]*\bcursor: "([^"\n]*)"/dgm],
+      ]),
+      site("apps/cloud-worker/src/__tests__/package.test.ts", [
+        [/\bpins: \{[^}\n]*"@cursor\/sdk": "([^"\n]*)"/dgm],
+      ]),
+    ]),
+    reviewed: Object.freeze([
+      "apps/cloud-worker/src/drivers/cursor/native-types.ts",
+    ]),
   }),
 });
 
@@ -163,6 +183,7 @@ const NO_COMPANIONS = Object.freeze({
   importers: Object.freeze([]),
   lockfiles: Object.freeze([]),
   files: Object.freeze([]),
+  reviewed: Object.freeze([]),
 });
 
 export function companionPins(provider) {

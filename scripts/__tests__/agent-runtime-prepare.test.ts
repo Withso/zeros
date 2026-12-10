@@ -28,8 +28,10 @@ const packages = {
 };
 const license = (provider: keyof typeof packages, version: string) =>
   `fixture license inventory\n${packages[provider]}${provider === "codex" ? `@${version}-darwin-arm64` : `-darwin-arm64@${version}`}\n`;
+const workerPin = (name: string, worker: string) => (dependency: string) =>
+  `      '${dependency}':\n        specifier: ${name === dependency ? worker : "1.0.0"}\n        version: ${name === dependency ? worker : "1.0.0"}\n`;
 const lock = (version: string, name = packages.cursor, worker = version) =>
-  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '${name}':\n        specifier: ${version}\n        version: ${version}\n  apps/cloud-worker:\n    dependencies:\n      '@openai/codex':\n        specifier: ${name === packages.codex ? worker : "1.0.0"}\n        version: ${name === packages.codex ? worker : "1.0.0"}\npackages: {}\nsnapshots: {}\n`;
+  `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '${name}':\n        specifier: ${version}\n        version: ${version}\n  apps/cloud-worker:\n    dependencies:\n${[packages.cursor, packages.codex].map(workerPin(name, worker)).join("")}packages: {}\nsnapshots: {}\n`;
 const keeperLock = (version: string) =>
   `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@openai/codex':\n        specifier: ${version}\n        version: ${version}\npackages: {}\nsnapshots: {}\n`;
 /** The updater runs `pnpm --dir <companion> install --lockfile-only` for each
@@ -38,7 +40,7 @@ function writeLock(root: string, args: string[], text: string) {
   if (args[0] === "--dir") writeFileSync(join(root, args[1], "pnpm-lock.yaml"), keeperLock("1.1.0"));
   else writeFileSync(join(root, "pnpm-lock.yaml"), text);
 }
-const workerFiles = (codex: string) => ({
+const workerFiles = (codex: string, cursor = "1.0.0") => ({
   "apps/control-plane/package.json": `${JSON.stringify({ dependencies: { "@openai/codex": codex } }, null, 2)}\n`,
   "apps/control-plane/src/agent-credentials/codex-auth-cache.ts": `export const CODEX_AUTH_RUNTIME_VERSION="${codex}";\n`,
   "apps/cloud-worker/package.json": `${JSON.stringify(
@@ -46,6 +48,7 @@ const workerFiles = (codex: string) => ({
       name: "@zeros/cloud-worker",
       dependencies: {
         "@anthropic-ai/claude-agent-sdk": "1.0.0",
+        "@cursor/sdk": cursor,
         "@openai/codex": codex,
       },
     },
@@ -53,8 +56,8 @@ const workerFiles = (codex: string) => ({
     2,
   )}\n`,
   "apps/cloud-worker/src/drivers/codex/driver.ts": `import { spawn } from "node:child_process";\n\nexport const CODEX_VERSION = "${codex}";\n`,
-  "apps/cloud-worker/src/agents.ts": `const VERSIONS = { codex: "${codex}", claude: "1.0.0", cursor: "1.0.0" };\n`,
-  "apps/cloud-worker/src/__tests__/package.test.ts": `    pins: { "@openai/codex": "${codex}", "@anthropic-ai/claude-agent-sdk": "1.0.0" } });\n    assert.equal(require(codexManifest).version, '${codex}');\n    assert.match(execFileSync(process.execPath, [codex, '--version']), /${codex.replaceAll(".", "\\\\.")}/);\n`,
+  "apps/cloud-worker/src/agents.ts": `const VERSIONS = { codex: "${codex}", claude: "1.0.0", cursor: "${cursor}" };\n`,
+  "apps/cloud-worker/src/__tests__/package.test.ts": `    pins: { "@openai/codex": "${codex}", "@anthropic-ai/claude-agent-sdk": "1.0.0", "@cursor/sdk": "${cursor}" } });\n    assert.equal(require(codexManifest).version, '${codex}');\n    assert.match(execFileSync(process.execPath, [codex, '--version']), /${codex.replaceAll(".", "\\\\.")}/);\n`,
 });
 function writeFiles(root: string, files: Record<string, string>) {
   for (const [file, text] of Object.entries(files)) {
@@ -136,11 +139,27 @@ describe("isolated mechanical preparation", () => {
       ],
     });
     expect(result.status).toBe("prepared");
-    expect(result.patch.files.map((file: any) => file.path)).toEqual([
+    expect(result.patch.files.map((file: any) => file.path).sort()).toEqual([
       "THIRD-PARTY-LICENSES.txt",
+      "apps/cloud-worker/package.json",
+      "apps/cloud-worker/src/__tests__/package.test.ts",
+      "apps/cloud-worker/src/agents.ts",
       "package.json",
       "pnpm-lock.yaml",
     ]);
+    const after = (path: string) =>
+      result.patch.files.find((file: any) => file.path === path).after;
+    expect(JSON.parse(after("apps/cloud-worker/package.json")).dependencies).toEqual({
+      "@anthropic-ai/claude-agent-sdk": "1.0.0",
+      "@cursor/sdk": "1.1.0",
+      "@openai/codex": "1.0.0",
+    });
+    expect(after("apps/cloud-worker/src/agents.ts")).toBe(
+      'const VERSIONS = { codex: "1.0.0", claude: "1.0.0", cursor: "1.1.0" };\n',
+    );
+    expect(after("apps/cloud-worker/src/__tests__/package.test.ts")).toContain(
+      '"@anthropic-ai/claude-agent-sdk": "1.0.0", "@cursor/sdk": "1.1.0" }',
+    );
     expect(readFileSync(join(root, "adapter.ts"), "utf8")).toContain(
       "human implementation",
     );
