@@ -48,6 +48,15 @@ export function githubRepository(remote: string | null | undefined): { owner: st
   return { owner: parsed.owner.toLowerCase(), name: parsed.repo.toLowerCase() };
 }
 
+/** One repository across remote URL forms, as `host/owner/name`. GitHub.com
+ * compares like `githubRepository`; other hosts keep the owner's and name's case. */
+export function repositoryOriginKey(remote: string | null | undefined): string | null {
+  const github = githubRepository(remote);
+  if (github) return `github.com/${github.owner}/${github.name}`;
+  const parsed = parseRemote(remote?.trim());
+  return parsed ? `${parsed.host.toLowerCase()}/${parsed.owner}/${parsed.repo}` : null;
+}
+
 function byDefault<T extends ProjectSide>(a: T, b: T): number {
   return (a.addedAt ?? Infinity) - (b.addedAt ?? Infinity) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }

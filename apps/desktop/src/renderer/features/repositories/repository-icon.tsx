@@ -323,9 +323,12 @@ export const REPOSITORY_ICON_CHIP_CLS =
 
 export function RepositoryIcon({
   project,
+  name = project.name,
   className,
 }: {
   project: Project;
+  /** The name the surrounding label shows, for the initial placeholder. */
+  name?: string;
   className?: string;
 }) {
   const { projects } = useProjects();
@@ -334,7 +337,7 @@ export function RepositoryIcon({
     <RepositoryIconGraphic
       choice={resolved.choice}
       automatic={resolved.automatic}
-      name={project.name}
+      name={name}
       className={className}
     />
   );

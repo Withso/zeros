@@ -86,6 +86,7 @@ import {
   useWorkspaceArchiving,
 } from "../state/pending-workspaces";
 import type { Project } from "../state/projects-store";
+import { useProjectDisplayName } from "../state/use-project-display-name";
 import { useWorkspaceDispatch } from "../state/store";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "../shared/ui/loading";
@@ -352,7 +353,8 @@ export function SidebarWorkspaceRow({
   const parentToggle = childCount > 0 && onToggleChildren && !archiving;
   // A parent's lead sits inside its child toggle; AppSidebar's list-level
   // status region announces its changes (sidebar-status-announcer.ts).
-  const projectName = showProjectName && twoLine ? (workspace.project?.name ?? project?.name ?? null) : null;
+  const repositoryName = useProjectDisplayName(showProjectName && twoLine && !workspace.project ? project : null);
+  const projectName = showProjectName && twoLine ? (workspace.project?.name ?? repositoryName) : null;
   // unified-workspaces lists Local and cloud rows together. Compact rows carry
   // the placement beside the name; two-line rows on line 2.
   const placementMark = compact && localWorkShowsEverywhere();

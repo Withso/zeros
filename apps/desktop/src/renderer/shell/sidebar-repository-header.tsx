@@ -179,7 +179,7 @@ export function SidebarRepositoryHeader({
                 {opening ? (
                   <ZerosSpinner size={14} label={`Opening ${name}`} />
                 ) : (
-                  <RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />
+                  <RepositoryIcon project={project} name={name} className={REPOSITORY_ICON_CHIP_CLS} />
                 )}
               </span>
               <span className="min-w-0 truncate">{name}</span>
@@ -305,6 +305,7 @@ export function SidebarRepositoryHeader({
       </ContextMenu>
       <RepositoryIconDialog
         project={project}
+        name={name}
         open={iconDialogOpen}
         onOpenChange={setIconDialogOpen}
       />

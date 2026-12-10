@@ -14,6 +14,7 @@ import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
 import { useWorkspaceStore } from "../state/store";
+import { useProjectDisplayName } from "../state/use-project-display-name";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import { useWorkbenchAvailability } from "../state/workbench-availability";
 import { resolveCardActionKind } from "../shared/lib/workspace-card-action";
@@ -95,7 +96,7 @@ export function SidebarWorkspaceHoverCard({
   const action = folder ? null : resolveCardActionKind(workspace, hasChanges, github);
   const chatTitle = chat?.title.trim();
   const title = chatTitle && chatTitle !== "Untitled" ? chatTitle : workspaceLabel(workspace);
-  const repoName = project?.name ?? workspace.repoSlug;
+  const repoName = useProjectDisplayName(project) ?? workspace.repoSlug;
   const at = settledCloud
     ? workspaceUpdatedAt(workspace, activeAt)
     : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, chat?.updatedAt ?? 0);
@@ -142,7 +143,7 @@ export function SidebarWorkspaceHoverCard({
         )}
         <span className="ml-auto flex min-w-0 items-center gap-1.5" title={repoName}>
           {cloud && !unified && <Cloud className="size-3.5 shrink-0" aria-label="Cloud workspace" />}
-          {project && <RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />}
+          {project && <RepositoryIcon project={project} name={repoName} className={REPOSITORY_ICON_CHIP_CLS} />}
           <span className="truncate">{repoName}</span>
         </span>
       </div>

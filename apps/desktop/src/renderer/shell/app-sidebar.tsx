@@ -152,7 +152,6 @@ import {
   rowsShownForPlacements,
   type SidebarWorkspaceEntry,
   sidebarItemSelectionKey,
-  sidebarRepositoryName,
   sidebarScrollTopToReveal,
   sidebarDrawnItems,
   sidebarWorkspaceItems,
@@ -1055,7 +1054,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
       <React.Fragment key={entry.key}>
         <SidebarRepositoryHeader
           project={entry.project}
-          name={sidebarRepositoryName(entry)}
+          name={entry.name}
           count={entry.items.length}
           collapsed={collapsed}
           active={
@@ -1069,7 +1068,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         <div
           id={groupId}
           role="group"
-          aria-label={`${sidebarRepositoryName(entry)} workspaces`}
+          aria-label={`${entry.name} workspaces`}
           className="flex flex-col gap-0.5 empty:hidden"
         >
           {/* Section-scoped, like group keys: collapsing a sub-group in one section leaves the others. */}

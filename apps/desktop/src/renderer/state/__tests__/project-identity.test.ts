@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { githubRepository, joinProjects, joinRegisteredProjects, projectDisplayName, projectGroupLookup, type ProjectSide } from "../project-identity";
+import { githubRepository, joinProjects, joinRegisteredProjects, projectDisplayName, projectGroupLookup, repositoryOriginKey, type ProjectSide } from "../project-identity";
 import type { Project } from "../projects-store";
 
 const local = (id: string, remote: string | null, addedAt = 1, githubId?: string): ProjectSide =>
@@ -27,6 +27,26 @@ describe("GitHub repository identity", () => {
   it.each([null, "", "/Users/me/zeros", "https://gitlab.com/withso/zeros.git", "git@bitbucket.org:withso/zeros.git",
     "https://github.example.com/withso/zeros.git", "https://github.com/withso"])("rejects %s", (remote) => {
     expect(githubRepository(remote)).toBeNull();
+  });
+});
+
+describe("repository origin key", () => {
+  it.each([
+    "git@github.com:Withso/zeros-dev-fixture.git",
+    "https://GitHub.com/withso/zeros-dev-fixture",
+    "ssh://git@github.com:22/WITHSO/Zeros-Dev-Fixture.git",
+    "  withso/zeros-dev-fixture  ",
+  ])("reads %s as the GitHub repository the join uses", (remote) => {
+    expect(repositoryOriginKey(remote)).toBe("github.com/withso/zeros-dev-fixture");
+    expect(githubRepository(remote)).toEqual({ owner: "withso", name: "zeros-dev-fixture" });
+  });
+
+  it("lowercases only the host elsewhere, and has no key without a network remote", () => {
+    expect(repositoryOriginKey("git@GitLab.com:Group/App.git")).toBe("gitlab.com/Group/App");
+    expect(repositoryOriginKey("https://gitlab.com/Group/App")).toBe("gitlab.com/Group/App");
+    expect(repositoryOriginKey("https://gitlab.com/group/app")).not.toBe(repositoryOriginKey("https://gitlab.com/Group/App"));
+    for (const remote of [null, "", "/Users/me/fixture", "file:///Users/me/fixture.git", "https://github.com/withso"])
+      expect(repositoryOriginKey(remote)).toBeNull();
   });
 });
 

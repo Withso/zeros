@@ -9,7 +9,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // flag. Rows preserve the workspace's normal open, history and lifecycle actions.
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
-import { projectGroupLookup } from "../../state/project-identity";
+import { projectDisplayName, projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -354,10 +354,13 @@ export function DashboardPage() {
     () => new Map(projects.map((project) => [project.repoSlug, project])),
     [projects],
   );
+  const projectGroupOf = useMemo(
+    () => (localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined),
+    [projects],
+  );
   const toRow = useMemo(
-    () => dashboardRowBuilder(projects, chats, activity,
-      localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined),
-    [projects, chats, activity],
+    () => dashboardRowBuilder(projects, chats, activity, projectGroupOf),
+    [projects, chats, activity, projectGroupOf],
   );
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
   // In-flight optimistic creates as board placeholders, deduped against the real
@@ -621,11 +624,12 @@ export function DashboardPage() {
                         <PendingDashboardCard
                           key={pending.token}
                           label={dashboardPendingLabel(pending)}
-                          repoName={
-                            projectBySlug.get(pending.repoSlug)?.name ??
-                            pending.repository?.name ??
-                            pending.repoSlug
-                          }
+                          repoName={((project) =>
+                            project
+                              ? projectDisplayName(project, projectGroupOf)
+                              : pending.repository?.name ?? pending.repoSlug)(
+                            projectBySlug.get(pending.repoSlug),
+                          )}
                           project={projectBySlug.get(pending.repoSlug) ?? null}
                           showRepoChip={showRepoChip}
                         />

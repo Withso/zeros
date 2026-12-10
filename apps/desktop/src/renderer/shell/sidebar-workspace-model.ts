@@ -105,8 +105,8 @@ export type SidebarWorkspaceEntry =
       kind: "repository";
       key: string;
       project: Project;
-      /** Set when the header names the repository rather than `project`. */
-      name?: string;
+      /** What the header calls the repository (see projectDisplayName). */
+      name: string;
       /** Every row owned by the repository, before collapse is applied. */
       items: SidebarWorkspaceItem[];
       subgroups?: SidebarSubgroup[];
@@ -129,9 +129,6 @@ export type SidebarWorkspaceEntry =
       key: string;
       item: SidebarWorkspaceItem;
     };
-
-export const sidebarRepositoryName = (entry: Extract<SidebarWorkspaceEntry, { kind: "repository" }>): string =>
-  entry.name ?? entry.project.name;
 
 /** The identity a row is selected by: the engine id, or the optimistic
  * create token until that create's real row replaces it. */
@@ -440,8 +437,7 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
         ...orderWorkspaces(members.flatMap(member => workspacesByProject.get(member.id) ?? []))
           .map(workspace => workspaceItem(memberOf.get(workspace.id)!, workspace)),
       ];
-      const name = projectDisplayName(head, () => members);
-      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, ...(name !== head.name ? { name } : {}), ...finish(items) }];
+      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, name: projectDisplayName(head, projectGroupOf), ...finish(items) }];
     }
     const items = [
       ...(pendingByProject.get(project.id) ?? []).map((pending) =>
@@ -466,6 +462,7 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
         kind: "repository" as const,
         key: `project:${project.id}`,
         project,
+        name: projectDisplayName(project, projectGroupOf),
         ...finish(items),
       },
     ];

@@ -4,11 +4,13 @@ import { ImageUp, RotateCw, Search } from "lucide-react";
 
 import type { Project } from "../state/projects-store";
 import {
+  chooseAutomaticRepositoryIcon,
   setRepositoryIconChoice,
   useAutomaticRepositoryIcon,
-  useRepositoryIconChoice,
+  useRepositoryIconSelection,
   type RepositoryIconChoice,
 } from "../features/repositories/repository-icons";
+import { useProjects } from "../state/use-projects";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
@@ -97,12 +99,15 @@ export async function normalizeRepositoryIconUpload(
 
 interface RepositoryIconDialogProps {
   project: Project;
+  /** The name the header shows, when it differs from `project`'s. */
+  name?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 export function RepositoryIconDialog({
   project,
+  name = project.name,
   open,
   onOpenChange,
 }: RepositoryIconDialogProps) {
@@ -111,7 +116,8 @@ export function RepositoryIconDialog({
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const iconListRef = useRef<HTMLDivElement | null>(null);
-  const choice = useRepositoryIconChoice(project.repoRoot);
+  const { projects } = useProjects();
+  const { choice, inherited } = useRepositoryIconSelection(project, projects);
   const plainFolder = project.isGitRepository === false;
   const automatic = useAutomaticRepositoryIcon(
     project.repoRoot,
@@ -188,7 +194,7 @@ export function RepositoryIconDialog({
       <DialogContent className="flex max-h-[min(620px,calc(100vh-48px))] max-w-xl flex-col gap-0 overflow-hidden p-0">
         <DialogHeader>
           <DialogTitle>
-            Change icon for {project.name}
+            Change icon for {name}
           </DialogTitle>
           <DialogDescription className="sr-only">
             Choose an icon or emoji, use an icon discovered in the repository,
@@ -292,20 +298,22 @@ export function RepositoryIconDialog({
               <div className="flex flex-col items-center pt-6 text-center">
                 <RepositoryIconGraphic
                   choice={
-                    plainFolder ? { kind: "lucide", value: "folder" } : null
+                    inherited ? choice : plainFolder ? { kind: "lucide", value: "folder" } : null
                   }
                   automatic={automatic}
-                  name={project.name}
+                  name={name}
                   className="bg-bg2-hover text-fg1 size-14 rounded-lg text-lg font-medium"
                 />
                 <span className="bg-bg2 text-fg1 mt-3 rounded-md px-3 py-1.5 text-xs">
                   {plainFolder
                     ? "Folder"
-                    : automatic.loading || automatic.refreshing
+                    : inherited
+                      ? "Using this repository's icon from this Mac"
+                      : automatic.loading || automatic.refreshing
                       ? "Finding repository icon…"
                       : automaticRepositoryIconLabel(automatic.source)}
                 </span>
-                {!plainFolder && automatic.source?.kind === "repository-file" && (
+                {!plainFolder && !inherited && automatic.source?.kind === "repository-file" && (
                   <code className="text-fg3 text-3xxs mt-2 max-w-full truncate">
                     {automatic.source.path}
                   </code>
@@ -328,7 +336,7 @@ export function RepositoryIconDialog({
                       type="button"
                       variant="secondary"
                       onClick={() => {
-                        setRepositoryIconChoice(project.repoRoot, null);
+                        chooseAutomaticRepositoryIcon(project);
                         onOpenChange(false);
                       }}
                     >

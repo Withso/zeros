@@ -998,14 +998,9 @@ describe("a workspace of several repositories", () => {
     expect(cloudRepositoryLayout(target)).toBeUndefined();
   });
 
-  it("names a header after its repository, or after the project the person named for several repositories", () => {
+  it("names a header after its repository without projects, and after the project the person named for several repositories", () => {
     // Ready copies off: no project; one repository.
     acceptCloudWorkspaceDocument({ ...doc(1), repository: { ...doc(1).repository, owner: "Withso", name: "zeros-dev-fixture" } });
-    expect(getCloudProjects().map(group => group.name)).toEqual(["zeros-dev-fixture"]);
-    // Ready copies on: a project of one repository stays under that repository.
-    clearCloudWorkspaceCatalog();
-    acceptCloudWorkspaceDocument({ ...doc(2), repository: { ...doc(2).repository, owner: "Withso", name: "zeros-dev-fixture" },
-      project: { ...project, name: "zz-vlater-batch2-folder" } });
     expect(getCloudProjects().map(group => group.name)).toEqual(["zeros-dev-fixture"]);
     clearCloudWorkspaceCatalog();
     acceptCloudWorkspaceDocument(several(3, "Fixture App"));
