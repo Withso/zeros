@@ -279,6 +279,16 @@ describe("repository icons", () => {
       expect(choice(cloud, [cloneA]).inherited).toBe(true);
     });
 
+    it("follows the Local clone's icon changes and stops borrowing once that clone is removed", () => {
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "emoji", value: "🅰️" });
+      const registered = [cloneA, cloud];
+      expect(choice(cloud, registered).choice).toEqual({ kind: "emoji", value: "🅰️" });
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "lucide", value: "rocket" });
+      expect(choice(cloud, registered).choice).toEqual({ kind: "lucide", value: "rocket" });
+      // Removing the folder drops it from the registry; its stored choice stays behind.
+      expect(choice(cloud, [cloud])).toEqual({ choice: null, inherited: false });
+    });
+
     it("has no fallback without an origin, and matches other hosts case-sensitively", () => {
       setRepositoryIconChoice("/repos/plain", { kind: "emoji", value: "📁" });
       expect(choice({ ...cloud, originUrl: null }, [{ repoRoot: "/repos/plain", repoSlug: "plain", originUrl: null }]).choice).toBeNull();

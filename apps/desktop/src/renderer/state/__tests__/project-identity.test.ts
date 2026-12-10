@@ -139,10 +139,11 @@ describe("a joined repository's name", () => {
     expect(projectDisplayName(named, projectGroupLookup([named, cloudSide]))).toBe("Fixture App");
   });
 
-  it("leaves Local-only groups and lone projects unchanged", () => {
+  it("leaves Local-only groups, other Local clones and lone projects unchanged", () => {
     const first = project("a", "clone-a", "/repos/clone-a", "git@github.com:withso/zeros-dev-fixture.git", 1);
     const second = project("b", "clone-b", "/repos/clone-b", "https://github.com/withso/zeros-dev-fixture", 2);
-    expect(projectDisplayName(second, projectGroupLookup([first, second]))).toBe("clone-a");
+    expect(projectDisplayName(first, projectGroupLookup([first, second]))).toBe("clone-a");
+    expect(projectDisplayName(second, projectGroupLookup([first, second]))).toBe("clone-b");
     expect(projectDisplayName(first)).toBe("clone-a");
     expect(projectDisplayName(cloudSide)).toBe("zeros-dev-fixture");
   });

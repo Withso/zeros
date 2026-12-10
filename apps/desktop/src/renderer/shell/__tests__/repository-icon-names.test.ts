@@ -52,6 +52,16 @@ describe("repository icons name what their label names", () => {
     expect(renderToStaticMarkup(createElement(RepositoryIcon, { project: clone, name: "Fixture" }))).toContain(">F<");
   });
 
+  it("repaints a cloud header when its Local clone's icon changes or the clone is removed", () => {
+    const header = () => renderToStaticMarkup(createElement(RepositoryIcon, { project: cloud }));
+    setRepositoryIconChoice(clone.repoRoot, { kind: "emoji", value: "🚀" });
+    expect(header()).toContain("🚀");
+    setRepositoryIconChoice(clone.repoRoot, { kind: "emoji", value: "🛰️" });
+    expect(header()).toContain("🛰️");
+    registry.projects = [cloud];
+    expect(header()).not.toContain("🛰️");
+  });
+
   it("shows a cloud header the icon it borrows from a Local clone, and still offers the automatic icon", () => {
     setRepositoryIconChoice(clone.repoRoot, { kind: "lucide", value: "rocket" });
     const html = renderToStaticMarkup(createElement(RepositoryIconDialog, { project: cloud, open: true, onOpenChange: () => {} }));

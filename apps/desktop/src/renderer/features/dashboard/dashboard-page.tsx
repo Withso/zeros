@@ -9,7 +9,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // flag. Rows preserve the workspace's normal open, history and lifecycle actions.
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
-import { projectDisplayName, projectGroupLookup } from "../../state/project-identity";
+import { projectGroupLookup } from "../../state/project-identity";
 import { ArchiveLineText } from "./archive-line";
 import { DashboardEmptyState } from "./dashboard-empty-state";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -97,6 +97,7 @@ import {
   dashboardRowBuilder,
   dashboardRowsForArchive,
   dashboardPendingLabel,
+  dashboardPendingRepository,
   filterDashboardRows,
   filterDashboardRowsBy,
   filterDashboardPending,
@@ -624,13 +625,7 @@ export function DashboardPage() {
                         <PendingDashboardCard
                           key={pending.token}
                           label={dashboardPendingLabel(pending)}
-                          repoName={((project) =>
-                            project
-                              ? projectDisplayName(project, projectGroupOf)
-                              : pending.repository?.name ?? pending.repoSlug)(
-                            projectBySlug.get(pending.repoSlug),
-                          )}
-                          project={projectBySlug.get(pending.repoSlug) ?? null}
+                          {...dashboardPendingRepository(pending, projectBySlug, projectGroupOf)}
                           showRepoChip={showRepoChip}
                         />
                       ))}

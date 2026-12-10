@@ -432,7 +432,7 @@ export function workspacePaletteEntries(
         : "Workspaces",
       detail: [
         workspaceNumberName(workspace),
-        ((project) => project && projectDisplayName(project, projectGroupOf))(
+        ((project) => project && projectDisplayName(projectGroupOf?.(project.id)?.[0] ?? project, projectGroupOf))(
           projects.find((project) => project.repoSlug === workspace.repoSlug),
         ) ?? workspace.repoSlug,
         isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",

@@ -28,7 +28,7 @@ const STORAGE_KEY = "repository-icons-v1";
 // When each choice was set, by the same key. Choices set before this existed have none.
 const SET_AT_STORAGE_KEY = "repository-icons-set-at-v1";
 // Cloud repositories whose person chose the automatic icon over a borrowed one.
-const AUTOMATIC_CHOICE_STORAGE_KEY = "repository-icons-automatic-v1";
+const NO_BORROW_STORAGE_KEY = "repository-icons-no-borrow-v1";
 const AUTOMATIC_STORAGE_KEY = "repository-icons-auto-v1";
 
 export const AUTOMATIC_REPOSITORY_ICON_PATHS = [
@@ -150,12 +150,12 @@ export function getRepositoryIconChoice(
 function writeChoice(
   repoRoot: string,
   choice: RepositoryIconChoice | null,
-  automatic: boolean,
+  noBorrow: boolean,
 ): void {
   const key = storageKey(repoRoot);
   const choices = loadChoices();
   const times = loadKeyedTimes(SET_AT_STORAGE_KEY);
-  const automaticKeys = loadKeyedTimes(AUTOMATIC_CHOICE_STORAGE_KEY);
+  const noBorrowKeys = loadKeyedTimes(NO_BORROW_STORAGE_KEY);
   if (choice) {
     choices[key] = choice;
     times[key] = Date.now();
@@ -163,11 +163,11 @@ function writeChoice(
     delete choices[key];
     delete times[key];
   }
-  if (automatic) automaticKeys[key] = Date.now();
-  else delete automaticKeys[key];
+  if (noBorrow) noBorrowKeys[key] = Date.now();
+  else delete noBorrowKeys[key];
   setSetting(STORAGE_KEY, choices);
   setSetting(SET_AT_STORAGE_KEY, times);
-  setSetting(AUTOMATIC_CHOICE_STORAGE_KEY, automaticKeys);
+  setSetting(NO_BORROW_STORAGE_KEY, noBorrowKeys);
   choiceVersion += 1;
   for (const listener of choiceListeners) listener(key);
 }
@@ -200,7 +200,7 @@ interface RepositoryIconIndex {
   projects: readonly IconOwner[];
   version: number;
   choices: StoredChoices;
-  automatic: ReadonlySet<string>;
+  noBorrow: ReadonlySet<string>;
   /** Origin key → the Local choice set most recently for that repository. */
   local: ReadonlyMap<string, RepositoryIconChoice>;
 }
@@ -228,7 +228,7 @@ function repositoryIconIndex(projects: readonly IconOwner[], version: number): R
     projects,
     version,
     choices,
-    automatic: new Set(Object.keys(loadKeyedTimes(AUTOMATIC_CHOICE_STORAGE_KEY))),
+    noBorrow: new Set(Object.keys(loadKeyedTimes(NO_BORROW_STORAGE_KEY))),
     local: new Map([...latest].map(([origin, entry]) => [origin, entry.choice])),
   };
   return iconIndex;
@@ -245,7 +245,7 @@ function selectRepositoryIcon(
   const key = storageKey(project.repoRoot);
   const own = index.choices[key];
   if (own) return { choice: own, inherited: false };
-  if (!isCloudIconOwner(project) || index.automatic.has(key)) return NO_SELECTION;
+  if (!isCloudIconOwner(project) || index.noBorrow.has(key)) return NO_SELECTION;
   const origin = repositoryOriginKey(project.originUrl);
   const borrowed = origin ? index.local.get(origin) : undefined;
   return borrowed ? { choice: borrowed, inherited: true } : NO_SELECTION;

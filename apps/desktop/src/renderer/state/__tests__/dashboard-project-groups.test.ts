@@ -6,7 +6,7 @@ vi.mock("../../config/release-channel", async (original) => ({
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../projects-store";
 import { projectGroupLookup } from "../project-identity";
-import { dashboardRowBuilder } from "../../features/dashboard/dashboard-model";
+import { dashboardPendingRepository, dashboardRowBuilder } from "../../features/dashboard/dashboard-model";
 import { workspacePaletteEntries } from "../../shell/command-palette-model";
 
 const local: Project = { id: "local-zeros", name: "Zeros", repoRoot: "/repos/zeros", repoSlug: "zeros",
@@ -37,5 +37,17 @@ describe("lists name one repository once", () => {
     const joined = [clone, cloud];
     expect(dashboardRowBuilder(joined, [], new Map(), projectGroupLookup(joined))(cloudRow)).toMatchObject({ project: clone, repoName: "zeros" });
     expect(workspacePaletteEntries([cloudRow], joined, "all", projectGroupLookup(joined))[0].detail).not.toContain("zz-vlater");
+  });
+
+  it("name a pending create as its row will be named once it lands", () => {
+    const clone = { ...local, name: "zz-vlater-batch2-folder", repoRoot: "/repos/zz-vlater-batch2-folder" };
+    const joined = [clone, cloud];
+    const bySlug = new Map(joined.map(project => [project.repoSlug, project]));
+    const lookup = projectGroupLookup(joined);
+    const landed = dashboardRowBuilder(joined, [], new Map(), lookup)(cloudRow);
+    expect(dashboardPendingRepository({ repoSlug: cloud.repoSlug }, bySlug, lookup)).toEqual({ project: landed.project, repoName: landed.repoName });
+    expect(dashboardPendingRepository({ repoSlug: clone.repoSlug }, bySlug, lookup)).toEqual({ project: clone, repoName: "zeros" });
+    expect(dashboardPendingRepository({ repoSlug: "unknown", repository: { name: "fixture", originUrl: "" } }, bySlug, lookup))
+      .toEqual({ project: null, repoName: "fixture" });
   });
 });
