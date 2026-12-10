@@ -1086,15 +1086,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }),
     logger: console,
   }) : null;
-  // Lifecycle rows notify on change. Reconnecting sweeps once, covering any
-  // notice lost meanwhile; the shared LISTEN session carries the channel.
+  // Lifecycle rows notify on change; a notice's sweep probes which categories are due. Reconnecting sweeps every
+  // category once, covering any notice lost meanwhile; the shared LISTEN session carries the channel.
   const lifecycleChanges = lifecycle ? postgresNotificationSubscription(listenerPool, {
     channels: [CLOUD_V2_LIFECYCLE_CHANNEL, RECOVERY_CHANNEL],
     onReady: () => { lifecycle.wake(); recovery?.wake(); },
     // Event scheduling: recovery's scan at rest trusts this session, so it must be proven to hear (deliveryProof); losing
     // proof or the session returns that scan to each minute, and proof returning replays through onReady.
     ...(config.workerEventScheduling ? { deliveryProof: { pool }, onDisconnect: () => recovery?.wake() } : {}),
-    onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.wake(); },
+    onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.notice(); },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
   return { store, execution, authorityBarrier, compute, routes, proxy, authorityRevisions, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
