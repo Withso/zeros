@@ -5281,6 +5281,7 @@ function AgentChatBody({
             mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
               (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart))}
             paused={session.queuePaused}
+            pauseReason={session.queuePauseReason}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
             notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
             statusMessage={isCloudWorkspace(session.cwd) ? session.cloudSendWait?.state === "failed"

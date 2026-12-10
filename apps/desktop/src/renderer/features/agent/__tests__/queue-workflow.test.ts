@@ -3,7 +3,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFollowUpBehavior, setFollowUpBehavior } from "../../settings/follow-up-behavior";
-import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
+import { QUEUE_PAUSE_REASONS, queuedMessagesInSendOrder, SendQueue } from "../send-queue";
 import { composerSubmitState, providerFollowUpPolicy } from "../composer-submit-action";
 import { sessionOptionsBlockSend } from "../session-config-options";
 import { withoutQueueSkillMetadata } from "../composer-editor/segments";
@@ -22,7 +22,7 @@ import type { AgentMessage } from "@zeros/protocol/agent-messages";
 // tree without the journal, which is how its zstack replay proves the bug.
 const journalModule = await import("../local-queue-journal").catch(() => undefined);
 const createMemoryLocalQueueJournal = (): LocalQueueJournal =>
-  journalModule?.createMemoryLocalQueueJournal() ?? { read: async () => [], write: async () => {} };
+  journalModule?.createMemoryLocalQueueJournal() ?? { read: async () => ({ entries: [] }), write: async () => {} };
 const localQueuedPrompt = journalModule?.localQueuedPrompt;
 const restoredLocalQueue = journalModule?.restoredLocalQueue;
 
@@ -1098,7 +1098,7 @@ describe("Local queued follow-ups across a restart", () => {
     const before = setup("claude", "streaming", journal);
     before.context.localQueueReadRef.current.add("chat");
     before.actions.saveLocalQueue("chat");
-    await vi.waitFor(async () => expect((await journal.read("chat")).map(entry => entry.text)).toEqual(["B", "C", "D"]));
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.text)).toEqual(["B", "C", "D"]));
 
     const after = restart(journal);
     await after.actions.restoreLocalQueue("chat");
@@ -1115,6 +1115,30 @@ describe("Local queued follow-ups across a restart", () => {
     await vi.waitFor(() => expect(after.sent[0]?.[1]).toBe("B"));
   });
 
+  it("brings back why the queue was paused, and says reload for a queue that was still flowing", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup("claude", "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    await before.actions.cancel("chat");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect(await journal.read("chat")).toMatchObject({ pauseReason: "stop" }));
+    const stopped = restart(journal);
+    await stopped.actions.restoreLocalQueue("chat");
+    expect(stopped.store.sessions.chat).toMatchObject({ queuePaused: true, queuePauseReason: "stop" });
+
+    const flowing = createMemoryLocalQueueJournal();
+    await flowing.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }]);
+    const reloaded = restart(flowing);
+    await reloaded.actions.restoreLocalQueue("chat");
+    expect(reloaded.store.sessions.chat).toMatchObject({ queuePaused: true, queuePauseReason: "reload" });
+    reloaded.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect(await flowing.read("chat")).toMatchObject({ pauseReason: "reload" }));
+    reloaded.actions.resumeQueue("chat");
+    expect(reloaded.store.sessions.chat.queuePauseReason).toBeUndefined();
+    reloaded.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect(await flowing.read("chat")).not.toHaveProperty("pauseReason"));
+  });
+
   it("keeps a claimed follow-up saved until it leaves the queue for dispatch", async () => {
     const journal = createMemoryLocalQueueJournal();
     const h = setup("claude", "streaming", journal);
@@ -1122,10 +1146,10 @@ describe("Local queued follow-ups across a restart", () => {
     // A claim (for example while attachments are re-checked) is not delivery.
     h.queue.claim("chat", "B");
     h.actions.saveLocalQueue("chat");
-    await vi.waitFor(async () => expect((await journal.read("chat")).map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]));
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]));
     h.queue.set("chat", h.queue.get("chat")!.filter(entry => entry.bubbleId !== "B"));
     h.actions.saveLocalQueue("chat");
-    await vi.waitFor(async () => expect((await journal.read("chat")).map(entry => entry.bubbleId)).toEqual(["C", "D"]));
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["C", "D"]));
   });
 
   it("does not overwrite a saved queue before it has been read back", async () => {
@@ -1134,7 +1158,7 @@ describe("Local queued follow-ups across a restart", () => {
     const h = restart(journal);
     h.actions.saveLocalQueue("chat");
     await Promise.resolve();
-    expect((await journal.read("chat")).map(entry => entry.bubbleId)).toEqual(["saved"]);
+    expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["saved"]);
   });
 
   it("erases a closed chat's saved follow-ups even when they were never read back", async () => {
@@ -1142,7 +1166,7 @@ describe("Local queued follow-ups across a restart", () => {
     await journal.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }]);
     const h = restart(journal);
     h.actions.discardLocalQueue("chat");
-    await vi.waitFor(async () => expect(await journal.read("chat")).toEqual([]));
+    await vi.waitFor(async () => expect(await journal.read("chat")).toEqual({ entries: [] }));
     // A later reopen has nothing to bring back.
     await h.actions.restoreLocalQueue("chat");
     expect(h.queue.get("chat")).toBeUndefined();
@@ -1156,7 +1180,7 @@ describe("Local queued follow-ups across a restart", () => {
     h.actions.saveLocalQueue("chat");
     await h.actions.restoreLocalQueue("chat");
     await Promise.resolve();
-    expect(await journal.read("chat")).toEqual([]);
+    expect(await journal.read("chat")).toEqual({ entries: [] });
   });
 });
 
@@ -1204,5 +1228,107 @@ describe.each(["/personal/repo", "/organization/repo"])("a send over a cached Lo
     await Promise.resolve();
     expect(h.sent).toEqual([]);
     expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
+  });
+});
+
+
+describe("queue pause reasons", () => {
+  const reason = (h: ReturnType<typeof setup>) => h.store.sessions.chat.queuePauseReason;
+
+  it("gives every pause a known reason, including a failed cloud turn and an unconfirmed Local reconnect", () => {
+    const calls: Array<{ reasons: string[]; owner: string }> = [];
+    const visit = (node: ts.Node, owner: string): void => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) owner = node.name.text;
+      if (ts.isIfStatement(node) && node.expression.getText(ast).includes("ownsRecovery()")) owner = "ownsRecovery";
+      if (ts.isCallExpression(node) && node.expression.getText(ast) === "pauseQueue") {
+        const arg = node.arguments[1];
+        const literals = !arg ? [] : ts.isConditionalExpression(arg) ? [arg.whenTrue, arg.whenFalse] : [arg];
+        calls.push({ owner, reasons: literals.map(literal => ts.isStringLiteral(literal) ? literal.text : literal.getText(ast)) });
+      }
+      ts.forEachChild(node, child => visit(child, owner));
+    };
+    visit(ast, "");
+    const restored = calls.find(call => call.owner === "restoreLocalQueue");
+    expect(restored?.reasons).toEqual(['saved.pauseReason ?? "reload"']);
+    for (const call of calls.filter(call => call !== restored))
+      for (const value of call.reasons) expect(QUEUE_PAUSE_REASONS).toContain(value);
+    expect(calls.filter(call => call.owner === "settleCloudPromptFailure").map(call => call.reasons)).toEqual([["turn-failed"]]);
+    expect(calls.filter(call => call.owner === "ownsRecovery").map(call => call.reasons)).toEqual([["reconnect"]]);
+    expect(calls.length).toBeGreaterThanOrEqual(12);
+  });
+
+  it.each(["/personal/project", "/organization/project", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
+    "says Stop paused it in %s and clears the reason on an explicit send", async folder => {
+      const h = setup("claude");
+      h.store.sessions.chat.cwd = folder;
+      h.context.cloudComputerV2 = isCloudWorkspace(folder);
+      const stop = h.actions.cancel("chat");
+      for (const request of h.requests) request.resolve({ type: "AGENT_CANCELLED" });
+      await stop;
+      expect(h.store.sessions.chat).toMatchObject({ queuePaused: true, queuePauseReason: "stop" });
+      await h.finish();
+      h.actions.resumeQueue("chat");
+      expect(h.store.sessions.chat.queuePaused).toBe(false);
+      expect(reason(h)).toBeUndefined();
+    },
+  );
+
+  it("says Stop paused an undispatched cloud send while Not sent still owns the header", async () => {
+    const h = setup("codex", "ready");
+    h.context.cloudComputerV2 = true;
+    h.store.sessions.chat.cwd = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    h.store.sessions.chat.cloudSendWait = { state: "waiting", phase: "sending", turnId: "B" };
+    await h.actions.cancel("chat");
+    expect(h.store.sessions.chat.cloudSendWait).toMatchObject({ state: "failed" });
+    expect(reason(h)).toBe("stop");
+  });
+
+  it.each(["drain", "steer"])("says the send failed when %s cannot reach its attachment", async action => {
+    const h = setup("claude", action === "steer" ? "streaming" : "ready");
+    h.queue.get("chat")![0]!.args[4] = [{ delivery: "reference" }];
+    h.context.refreshPromptAttachments.mockRejectedValue(new Error("The saved attachment is not available"));
+    if (action === "drain") h.actions.drainNextQueued("chat");
+    else await h.actions.steerQueued("chat", "B");
+    await vi.waitFor(() => expect(reason(h)).toBe("send-failed"));
+  });
+
+  it("says the send failed when the agent refuses a first steering attempt", async () => {
+    const h = setup("claude");
+    const first = h.actions.steerQueued("chat", "C");
+    h.requests[0]!.resolve({ type: "AGENT_ERROR", code: "SESSION_ACCESS_DENIED" });
+    await first;
+    expect(reason(h)).toBe("send-failed");
+  });
+
+  it("says delivery is unconfirmed after a lost reply, an interrupted receipt or a refused receipt retry", async () => {
+    const h = setup("claude");
+    const first = h.actions.steerQueued("chat", "C");
+    h.requests[0]!.reject(new Error("reply lost"));
+    await first;
+    expect(reason(h)).toBe("unconfirmed");
+    await h.finish();
+    h.actions.resumeQueue("chat");
+    expect(reason(h)).toBeUndefined();
+    h.store.sessions.chat.status = "streaming";
+    const retry = h.actions.steerQueued("chat", "C");
+    h.requests[1]!.resolve({ type: "AGENT_ERROR", code: "SESSION_ACCESS_DENIED" });
+    await retry;
+    expect(reason(h)).toBe("unconfirmed");
+
+    const interrupted = setup("claude");
+    const steer = interrupted.actions.steerQueued("chat", "C");
+    interrupted.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "interrupted", turnId: "A" });
+    await steer;
+    expect(reason(interrupted)).toBe("unconfirmed");
+  });
+
+  it("does not rewrite the session when the same reason pauses it again", async () => {
+    const h = setup("claude");
+    h.actions.pauseQueue("chat", "stop");
+    const patch = vi.spyOn(h.store, "patchSession");
+    h.actions.pauseQueue("chat", "stop");
+    expect(patch).not.toHaveBeenCalled();
+    h.actions.pauseQueue("chat", "send-failed");
+    expect(patch).toHaveBeenCalledExactlyOnceWith("chat", { queuePaused: true, queuePauseReason: "send-failed" });
   });
 });

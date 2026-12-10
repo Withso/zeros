@@ -182,7 +182,7 @@ export function cloudPromptSessionPatch(slot: AgentSessionState, view: CloudProm
     ["ready", "failed", "auth-required"].includes(slot.status);
   const ending = foreground ? cloudTurnPresentations?.[foreground] : undefined;
   const nativeFailure = ending?.source === "native" && ending.status === "failed";
-  return { cloudOutbox: view, cloudTurnPresentations, cloudPromptPending: false, queuePaused: false,
+  return { cloudOutbox: view, cloudTurnPresentations, cloudPromptPending: false, queuePaused: false, queuePauseReason: undefined,
     cloudSendWait: view.waiting ? { state: "waiting", phase: "starting-workspace", turnId: view.rows.find(row => row.queued)?.id,
       startedAt: slot.cloudSendWait?.startedAt ?? Date.now() } : undefined,
     cloudStop: view.stopId ? { operationId: view.stopId, turnId: view.stopTurnId ?? active ?? null, state: view.stopState ?? "pending", requestedAt: view.stopRequestedAt }

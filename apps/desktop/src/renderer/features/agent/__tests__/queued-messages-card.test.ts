@@ -74,3 +74,38 @@ describe("cloud readiness in the existing queued card", () => {
     expect(render({ messages: [] })).toBe("");
   });
 });
+
+describe("why the queue is paused", () => {
+  it.each([
+    ["stop", "2 queued messages · Paused after Stop"],
+    ["reload", "2 queued messages · Paused after reload"],
+    ["reconnect", "2 queued messages · Paused after reconnect"],
+    ["send-failed", "2 queued messages · Paused, send failed"],
+    ["turn-failed", "2 queued messages · Paused, turn failed"],
+    ["unconfirmed", "2 queued messages · Paused, delivery unconfirmed"],
+    [undefined, "2 queued messages · Paused<"],
+  ] as const)("says %s in the header and nowhere else", (pauseReason, header) => {
+    const html = render({ paused: true, pauseReason, messages: [...props.messages, { ...props.messages[0], id: "second", text: "Second" }] });
+    expect(html).toContain(header);
+    expect(html.match(/Paused/g)).toHaveLength(1);
+    expect(html).not.toContain("Send now to continue");
+    expect(html).not.toContain('role="status"');
+  });
+  it("reads the reason stored with the session's pause", () => {
+    const chat = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+    const card = /<QueuedMessagesCard[\s\S]*?\/>/.exec(chat)?.[0] ?? "";
+    expect(card).toContain("paused={session.queuePaused}");
+    expect(card).toContain("pauseReason={session.queuePauseReason}");
+  });
+  it("ignores a stale reason once the queue is no longer paused", () => {
+    expect(render({ paused: false, pauseReason: "stop" })).not.toContain("Paused");
+  });
+  it.each([
+    [{ waiting: true }, "Waiting for agent"],
+    [{ notSent: true }, "Not sent"],
+  ])("keeps cloud readiness wording ahead of the pause reason (%o)", (state, header) => {
+    const html = render({ paused: true, pauseReason: "stop", ...state });
+    expect(html).toContain(header);
+    expect(html).not.toContain("Paused");
+  });
+});
