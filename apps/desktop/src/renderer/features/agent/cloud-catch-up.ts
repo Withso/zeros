@@ -28,6 +28,8 @@ export class CloudCatchUp {
     visible(): boolean;
     /** The normal transcript reread; settles after any read it chains. */
     read(chatId: string): Promise<void>;
+    /** Settles when the chat's read in flight ends, before any reread it chains (TranscriptRereads.readEnded). */
+    readEnded(chatId: string): Promise<void>;
   }) {}
 
   changed(chatId: string): void {
@@ -60,7 +62,10 @@ export class CloudCatchUp {
       try {
         for (let chatId; (chatId = this.queue.shift()) !== undefined && !this.stopped;) {
           // A read since the change (the chat was opened, or another notice read it) already covered it.
-          if (this.deps.owes(chatId)) await this.deps.read(chatId).catch(() => {});
+          if (!this.deps.owes(chatId)) continue;
+          // Wait for this read only, not the rereads a busy chat chains while changes keep arriving.
+          const reading = this.deps.read(chatId).catch(() => {});
+          await Promise.race([reading, this.deps.readEnded(chatId)]);
         }
       } finally { this.draining = false; }
     })();

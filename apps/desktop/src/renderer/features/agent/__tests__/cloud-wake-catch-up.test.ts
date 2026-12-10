@@ -62,14 +62,17 @@ function harness() {
   const catchUp = new CloudCatchUp({
     noticed: chatId => rereads.noticed(chatId), owes: chatId => rereads.take(chatId),
     resident: chatId => useSessionsStore.getState().sessions[chatId]?.transcriptState === "resident",
-    visible: () => visible, read: chatId => reconcile(chatId),
+    visible: () => visible, read: chatId => reconcile(chatId), readEnded: chatId => rereads.readEnded(chatId),
   });
   context.cloudCatchUpRef = { current: catchUp };
   const unsubscribe = (context.subscribeChanges as () => () => void)();
   // Every read applied: a failed one would warn and hand its retry to a timer.
   const stop = () => { unsubscribe(); expect(warn).not.toHaveBeenCalled(); };
+  const ticks = async () => { for (let round = 0; round < 10; round++) await new Promise(resolve => setTimeout(resolve, 0)); };
+  /** Answers only the oldest window read still out. */
+  const answerOne = async () => { await ticks(); pending.shift()?.(); await ticks(); };
   const settle = async () => { for (let round = 0; round < 20; round++) { await new Promise(resolve => setTimeout(resolve, 0)); pending.splice(0).forEach(finish => finish()); } };
-  return { reads, peak: () => peak, catchUp, settle, stop, changed: (message: unknown) => changed(message), hide: (value: boolean) => { visible = !value; } };
+  return { reads, peak: () => peak, ticks, answerOne, catchUp, settle, stop, changed: (message: unknown) => changed(message), hide: (value: boolean) => { visible = !value; } };
 }
 
 beforeEach(() => {
@@ -133,5 +136,21 @@ it("keeps reading a named cloud change and every Local change as before", async 
   h.changed({ type: "DB_CHANGED", kinds: ["messages"] });
   await h.settle();
   expect(h.reads.sort()).toEqual([local, third].sort());
+  h.stop();
+});
+
+it("moves on to the next chat on screen after one read, while a busy chat's further reads continue", async () => {
+  const h = harness();
+  h.catchUp.shown(new Set([shown, second]));
+  h.changed(wake[0]);
+  await h.ticks();
+  expect(h.reads).toEqual([shown]);
+  // Its turn runs on another device: a named change arrives while its catch-up read is out, so it reads again.
+  h.changed({ type: "DB_CHANGED", kinds: ["messages"], chatIds: [shown], workspaceId: folder, cloudWorkspace: folder });
+  await h.answerOne();
+  // Before: the other pane waited for the busy chat's chain of reads to end.
+  expect(h.reads).toEqual([shown, shown, second]);
+  await h.settle();
+  expect(h.reads).toEqual([shown, shown, second]);
   h.stop();
 });

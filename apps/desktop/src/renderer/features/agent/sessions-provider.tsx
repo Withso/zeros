@@ -549,6 +549,7 @@ export function AgentSessionsProvider({
       resident: chatId => getStore().sessions[chatId]?.transcriptState === "resident",
       visible: () => document.visibilityState !== "hidden",
       read: chatId => reconcileChatMessagesRef.current(chatId),
+      readEnded: chatId => transcriptRereadsRef.current.readEnded(chatId),
     });
     const shown = () => catchUp.shown();
     const offView = subscribeChatsInView(chatIds => catchUp.shown(chatIds));
