@@ -1,0 +1,13 @@
+/* Symbols Nerd Font Mono 3.5.1, the last fallback in the terminal font stack
+ * (terminal-glyphs.ts). Unmodified glyphs, converted from the release TTF to
+ * WOFF2; terms and provenance in third_party/nerd-fonts/. No local(): an
+ * installed v2 copy maps icons to older code points. The range keeps emoji
+ * with the system emoji font. */
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("./fonts/SymbolsNerdFontMono-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FF, U+F0000-FFFFD;
+}

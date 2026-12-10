@@ -156,6 +156,17 @@ const COPIED_SOURCE_ASSETS = [
     surface: "desktop renderer (copied source)",
     pinFile: "apps/desktop/src/renderer/shared/ui/primitives/key-glyphs.tsx",
   },
+  {
+    // The terminal's last-fallback icon font, bundled by Vite as WOFF2. The
+    // font is MIT; the icon sets it collects keep their own terms.
+    name: "Symbols Nerd Font Mono",
+    version: "3.5.1",
+    license: "MIT AND CC-BY-4.0 AND Apache-2.0 AND OFL-1.1 AND Unlicense",
+    repository: "https://github.com/ryanoasis/nerd-fonts",
+    termsDirectory: "third_party/nerd-fonts",
+    surface: "desktop renderer (bundled font)",
+    pinFile: "apps/desktop/src/renderer/shell/terminal/terminal-symbols-font.css",
+  },
 ];
 
 /** Version suffix npm's Codex platform aliases carry (`0.146.0-darwin-arm64`).
