@@ -495,6 +495,7 @@ const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
 const { ShellFrame } = await import("../shell/shell-frame");
+const { ShellTabStrip } = await import("../shell/shell-tab-strip");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { useSessionsStore, BLANK } =
   await import("../features/agent/sessions-store");
@@ -875,6 +876,7 @@ function Harness() {
       <ShellFrame
         sidebar={<AppSidebar hidden={page === "settings" || collapsed} />}
         sidebarNavActive={page === "settings"}
+        tabStrip={<ShellTabStrip />}
       >
       <main
         className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"

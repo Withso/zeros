@@ -51,6 +51,21 @@ export function onWorkbenchRestoreRequest(listener: Listener): () => void {
   };
 }
 
+const layoutListeners = new Set<(collapsed: boolean) => void>();
+
+/** A workspace tab brings back the column state it was left in. */
+export function requestWorkbenchLayout(collapsed: boolean): void {
+  for (const listener of [...layoutListeners]) listener(collapsed);
+}
+
+/** Shell-side subscription. Returns an unsubscribe. */
+export function onWorkbenchLayoutRequest(listener: (collapsed: boolean) => void): () => void {
+  layoutListeners.add(listener);
+  return () => {
+    layoutListeners.delete(listener);
+  };
+}
+
 /** The Workbench column as the shell holds it. `hiddenByFloat` is set only
  * while `collapsed` is, when a float hid an open column. */
 export interface WorkbenchColumnState {
@@ -66,7 +81,10 @@ export type WorkbenchColumnEvent =
   /** A Browser tab started floating. */
   | "float"
   /** Close ended the last float of the scope. */
-  | "floats-closed";
+  | "floats-closed"
+  /** A workspace tab restored its own layout. */
+  | "tab-open"
+  | "tab-closed";
 
 export function nextWorkbenchColumnState(
   state: WorkbenchColumnState,
@@ -81,6 +99,10 @@ export function nextWorkbenchColumnState(
       return state.collapsed ? state : { collapsed: true, hiddenByFloat: true };
     case "floats-closed":
       return state.hiddenByFloat ? { collapsed: false, hiddenByFloat: false } : state;
+    case "tab-open":
+      return state.collapsed ? { collapsed: false, hiddenByFloat: false } : state;
+    case "tab-closed":
+      return state.collapsed && !state.hiddenByFloat ? state : { collapsed: true, hiddenByFloat: false };
   }
 }
 

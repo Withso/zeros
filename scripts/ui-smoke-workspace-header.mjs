@@ -13,7 +13,7 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
     sessionStorage.clear();
   });
   await page.goto(harness, { waitUntil: "networkidle" });
-  await page.keyboard.press("Meta+Digit1");
+  await page.locator("[data-workspace-id]").first().click();
   const header = page.getByLabel("Workspace header", { exact: true });
   const identity = header.locator("[data-workspace-identity]");
   const nameText = identity.locator("[data-workspace-name]");
@@ -158,8 +158,7 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
 
   // Cloud: the same control with a cloud, opening the cloud details.
   const cloud = await page.evaluate(() => window.appSidebarSeedCloud());
-  await page.getByRole("button", { name: "Home", exact: true }).focus();
-  await page.keyboard.press("Meta+Digit1");
+  await page.locator("[data-workspace-id]").first().click();
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[0]);
   await expect(nameText).toHaveText("cloud-one");
   await expect(identity.locator(".lucide-cloud")).toBeVisible();
@@ -181,8 +180,7 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   check("Workspace header: a cloud workspace reads cloud then name and opens the same cloud details", true);
 
   await page.evaluate(() => window.appSidebarSelectOwner(null));
-  await page.getByRole("button", { name: "Home", exact: true }).focus();
-  await page.keyboard.press("Meta+Digit1");
+  await page.locator("[data-workspace-id]").first().click();
   await expect(identity.locator(".lucide-laptop")).toBeVisible();
   await identity.click();
   await localDetails.getByRole("button", { name: "Rename workspace", exact: true }).click();

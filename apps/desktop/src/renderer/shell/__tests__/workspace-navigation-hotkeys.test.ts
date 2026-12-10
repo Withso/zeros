@@ -21,6 +21,9 @@ vi.mock("../../features/team/team-store", () => ({
 import { useWorkspaceNavigationHotkeys } from "../use-workspace-navigation-hotkeys";
 import { claimShortcutPriority } from "../../features/agent/shortcut-priority";
 import { navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
+import { registerShellTabsActions } from "../shell-tabs-actions";
+
+const showTabNumber = vi.fn((digit: number) => digit <= 3);
 
 class Target {
   constructor(readonly overlay = false, readonly composer = false) {}
@@ -54,8 +57,11 @@ beforeEach(() => {
   vi.stubGlobal("Element", Target);
   harness.state = { activePage: "workspace", folder: null };
   harness.organizationId = null;
+  showTabNumber.mockClear();
+  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber });
 });
 afterEach(() => {
+  registerShellTabsActions(null);
   for (const cleanup of harness.cleanups.splice(0)) cleanup();
   vi.unstubAllGlobals();
 });
@@ -66,18 +72,23 @@ describe("workspace navigation from the current sidebar projection", () => {
     const rows = Array.from({ length: 12 }, (_, index) => ({
       id: `workspace-${index + 1}`, path: `${root}/workspace-${index + 1}`,
     } as Workspace));
-    it(`${placement}: uses exact positions, continues after nine and stops at either end`, () => {
+    it(`${placement}: ⌘1–9 pick tabs, ⌥⌘↑/↓ step the sidebar order and stop at either end`, () => {
       const onSelect = vi.fn((workspace: Workspace) => { harness.state.folder = workspace.path; });
       useWorkspaceNavigationHotkeys({ workspaces: rows, onSelect, onCreate: vi.fn() });
-      key("Digit5"); expect(onSelect).toHaveBeenLastCalledWith(rows[4]);
-      key("Digit9"); expect(onSelect).toHaveBeenLastCalledWith(rows[8]);
+      expect(key("Digit2").defaultPrevented).toBe(true);
+      expect(showTabNumber).toHaveBeenLastCalledWith(2);
+      // No fifth tab: the key passes through.
+      expect(key("Digit5").defaultPrevented).toBe(false);
+      key("Digit9"); expect(showTabNumber).toHaveBeenLastCalledWith(9);
+      expect(onSelect).not.toHaveBeenCalled();
+      harness.state.folder = rows[8].path;
       key("ArrowDown", { altKey: true }); expect(onSelect).toHaveBeenLastCalledWith(rows[9]);
       key("ArrowUp", { altKey: true }); expect(onSelect).toHaveBeenLastCalledWith(rows[8]);
       harness.state.folder = rows[11].path;
       onSelect.mockClear();
       expect(key("ArrowDown", { altKey: true }).defaultPrevented).toBe(true);
       expect(onSelect).not.toHaveBeenCalled();
-      key("Digit1"); onSelect.mockClear();
+      harness.state.folder = rows[0].path;
       key("ArrowUp", { altKey: true }); expect(onSelect).not.toHaveBeenCalled();
       expect(key("Digit0").defaultPrevented).toBe(false);
     });
@@ -89,11 +100,12 @@ describe("workspace navigation from the current sidebar projection", () => {
     const onSelect = vi.fn();
     const onCreate = vi.fn();
     useWorkspaceNavigationHotkeys({ workspaces: [local, cloud], onSelect, onCreate });
-    key("Digit2"); expect(onSelect).toHaveBeenLastCalledWith(cloud);
+    harness.state.folder = local.path;
+    key("ArrowDown", { altKey: true }); expect(onSelect).toHaveBeenLastCalledWith(cloud);
     for (const cleanup of harness.cleanups.splice(0)) cleanup();
     useWorkspaceNavigationHotkeys({ workspaces: [local], onSelect, onCreate });
     onSelect.mockClear();
-    key("Digit2"); expect(onSelect).not.toHaveBeenCalled();
+    key("ArrowDown", { altKey: true }); expect(onSelect).not.toHaveBeenCalled();
     harness.state.activePage = "create";
     key("ArrowDown", { altKey: true }); expect(onSelect).toHaveBeenLastCalledWith(local);
     expect(key("KeyN").defaultPrevented).toBe(true);
@@ -121,6 +133,7 @@ describe("workspace navigation from the current sidebar projection", () => {
     try { key("Digit1"); key("KeyN"); } finally { release(); }
     expect(onCreate).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
+    expect(showTabNumber).not.toHaveBeenCalled();
   });
 
   it("refuses the previous owner's list before the new owner has rendered", () => {

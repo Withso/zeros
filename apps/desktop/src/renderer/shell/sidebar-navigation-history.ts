@@ -163,7 +163,8 @@ function moveTo(
   };
 }
 
-function resolveDestination(
+/** A destination as the sidebar can open it now, or null once its row is gone. */
+export function resolveSidebarDestination(
   destination: SidebarDestination,
   scope: SidebarHistoryScope,
 ): SidebarHistoryRoute | null {
@@ -236,7 +237,7 @@ export function sidebarHistoryTarget(
   scope: SidebarHistoryScope,
 ): { index: number; route: SidebarHistoryRoute } | null {
   const current = history.entries[history.index];
-  const onScreen = current ? resolveDestination(current, scope) : null;
+  const onScreen = current ? resolveSidebarDestination(current, scope) : null;
   for (
     let index = history.index + direction;
     index >= 0 && index < history.entries.length;
@@ -244,7 +245,7 @@ export function sidebarHistoryTarget(
   ) {
     const entry = history.entries[index];
     if (current && sameDestination(entry, current)) continue;
-    const route = resolveDestination(entry, scope);
+    const route = resolveSidebarDestination(entry, scope);
     if (route && !(onScreen && sameRoute(route, onScreen))) {
       return { index, route };
     }

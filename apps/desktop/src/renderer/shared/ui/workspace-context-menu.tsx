@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, CircleStop, Link, Pin, PinOff, RotateCw, ShieldCheck, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, Link, Pin, PinOff, RotateCw, ShieldCheck, SquarePlus, UserRoundCog } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
@@ -47,6 +47,8 @@ export interface WorkspaceContextMenuProps {
   restartDisabledReason?: string;
   /** Optional placement-owned Stop; only a running cloud row passes it. */
   onStop?: () => void;
+  /** Sidebar rows: "Open in new tab", or "Go to tab" when it is already open. */
+  openInTab?: { label: string; onSelect: () => void };
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
   children: ReactNode;
   /** Top-bar tabs anchor their context menu to the trigger's bottom-left rather
@@ -76,6 +78,7 @@ export function WorkspaceContextMenu({
   onRestart,
   restartDisabledReason,
   onStop,
+  openInTab,
   children,
   placement = "pointer",
 }: WorkspaceContextMenuProps) {
@@ -139,7 +142,7 @@ export function WorkspaceContextMenu({
     : children;
 
   // Root folders have no engine workspace row to archive or change status.
-  if (folderWorkspace && !canCopyLink) return <>{children}</>;
+  if (folderWorkspace && !canCopyLink && !openInTab) return <>{children}</>;
 
   return (
     <ContextMenu
@@ -157,6 +160,15 @@ export function WorkspaceContextMenu({
         {guardedTrigger}
       </ContextMenuTrigger>
       <ContextMenuContent>
+        {openInTab && (
+          <>
+            <ContextMenuItem onSelect={openInTab.onSelect}>
+              <SquarePlus className="size-3.5" />
+              <span>{openInTab.label}</span>
+            </ContextMenuItem>
+            {(!folderWorkspace || canCopyLink) && <ContextMenuSeparator />}
+          </>
+        )}
         {!folderWorkspace && !reader && <ContextMenuSub>
           <ContextMenuSubTrigger>
             <StatusIcon status={workspace.status} className="size-3.5" />
