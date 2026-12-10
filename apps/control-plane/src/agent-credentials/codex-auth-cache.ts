@@ -2,7 +2,7 @@ import {createCipheriv,createDecipheriv,createHash,createHmac,hkdfSync,randomByt
 import {z} from "zod";
 import type {CloudAgentCredentialKeys,CloudAgentCredentialMaterial} from "./agent-credential-envelope.js";
 
-export const CODEX_AUTH_RUNTIME_VERSION="0.174.0";
+export const CODEX_AUTH_RUNTIME_VERSION="0.175.0";
 const token=z.string().min(16).max(16_384).regex(/^[A-Za-z0-9._~+\/-]+={0,2}$/);
 // Newer Codex versions add fields to the token record (the desktop's sign-in writes six; the keeper reads
 // four). Unknown token fields are accepted and dropped, so the stored cache keeps only the fields renewal needs.
