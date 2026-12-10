@@ -23,9 +23,7 @@ import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTE
 import { joinBasePath } from "./base-url";
 
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
-/** boot-failed: this process could not register within its boot budget and should exit; the unit's restart limit and
- * the lifecycle's boot deadline take over. */
-export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error" | "boot-failed";
+export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
 interface Options {
   apiUrl: string; workspaceId: string; runtimeSha256: string; tokenFile?: string;
   runtimeHandoff?: { id: string; bootId: string };
@@ -53,9 +51,6 @@ const TURN_EVENTS_COALESCE_MS = 50;
  * took up to 2 s on a saturated database; detaching sooner only added requests to it (Alpha load, 2026-11-17). */
 const TURN_EVENTS_WAIT_MS = 3_000;
 const BEGIN_TIMEOUT_MS = 30_000;
-/** Hellos one process sends before it exits unregistered (about half a minute of backoff). The unit starts it at most
- * five times in five minutes, and the lifecycle's boot deadline fails a start that never registers. */
-const BOOT_HELLO_ATTEMPTS = 6;
 const gzipAsync = promisify(gzip);
 function settleEvent(queued: QueuedTurnEvent, value: Record<string, unknown> | undefined, error?: unknown): void {
   if (queued.settled) return;
@@ -91,8 +86,6 @@ export class HybridTransport implements Transport {
   private heartbeat?: ReturnType<typeof setTimeout>;
   private busyTimer?: ReturnType<typeof setTimeout>;
   private attempt = 0;
-  private bootFailures = 0;
-  private bootFailed = false;
   private idle = true;
   private pendingCompletionAt?: number;
   private lastBusy = -Infinity;
@@ -771,12 +764,8 @@ export class HybridTransport implements Transport {
     if (this.stopped) return;
     if (this.registered && error instanceof HttpFailure && error.status === 401) { this.options.onStatus?.("unauthorized"); return; }
     this.options.onStatus?.(this.registered ? "disconnected" : "credential-unavailable");
-    // Before registration a boot does not loop forever: past its budget the process exits and systemd's restart limit
-    // applies. A private (runtime handoff) boot keeps retrying; its handoff decides that process's fate.
-    if (!this.registered && !this.options.runtimeHandoff && ++this.bootFailures >= BOOT_HELLO_ATTEMPTS) {
-      if (!this.bootFailed) { this.bootFailed = true; this.options.onStatus?.("boot-failed"); }
-      return;
-    }
+    // An unregistered boot keeps retrying rather than exiting: hello records the boot before it configures, and a
+    // recorded boot blocks token re-delivery, the only path that restarts a unit past systemd's start limit.
     if (this.retry) return;
     const delay = Math.min(this.options.retryMaxMs ?? 30_000, (this.options.retryBaseMs ?? 1000) * 2 ** Math.min(this.attempt++, 5));
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);

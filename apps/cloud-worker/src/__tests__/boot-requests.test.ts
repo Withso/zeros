@@ -64,20 +64,27 @@ it("reads a newer configuration once when the activity reply names a revision pa
   expect(b.requests.filter(path => path === "config")).toHaveLength(1);
 });
 
-it.each([503, 401, 409])("gives up a boot after a bounded number of failed hellos (%s) so the unit's restart limit and the boot deadline take over", async status => {
-  const b = await boot({ hello: () => new Response(null, { status }) });
-  await expect.poll(() => b.statuses.at(-1)).toBe("boot-failed");
-  await new Promise(resolve => setTimeout(resolve, 50));
-  expect(b.requests).toEqual(Array(6).fill("hello"));
-  expect(b.statuses.filter(status => status === "boot-failed")).toHaveLength(1);
-});
-
-it("registers on a later hello within its budget and keeps reconnecting after registration", async () => {
-  const b = await boot({ hello: attempt => attempt < 4 ? new Response(null, { status: 503 }) : undefined });
+// The hello route records the boot before it configures: a failure past that point (busy database, token mint,
+// authorization retries) leaves the boot recorded, so token re-delivery cannot restart the unit. The process itself
+// keeps trying until the error clears.
+it.each([503, 401, 409])("keeps retrying a boot whose hello fails (%s) for many attempts and registers once it clears", async status => {
+  const b = await boot({ hello: attempt => attempt <= 12 ? new Response(null, { status }) : undefined });
   b.release();
   await expect.poll(() => b.statuses.at(-1)).toBe("connected");
-  expect(b.requests.filter(path => path === "hello")).toHaveLength(4);
-  expect(b.statuses).not.toContain("boot-failed");
+  expect(b.requests.filter(path => path === "hello")).toHaveLength(13);
+  expect(new Set(b.statuses)).toEqual(new Set(["credential-unavailable", "connected"]));
+});
+
+it("keeps retrying when a worker that registered before restarts during an outage", async () => {
+  const first = await boot();
+  first.release();
+  await expect.poll(() => first.statuses.at(-1)).toBe("connected");
+  await first.transport.dispose();
+  const restarted = await boot({ hello: attempt => attempt <= 12 ? new Response(null, { status: 503 }) : undefined });
+  restarted.release();
+  await expect.poll(() => restarted.statuses.at(-1)).toBe("connected");
+  expect(restarted.requests.filter(path => path === "hello")).toHaveLength(13);
+  expect(new Set(restarted.statuses)).toEqual(new Set(["credential-unavailable", "connected"]));
 });
 
 it("keeps retrying a private (runtime handoff) boot's hello as before", async () => {
