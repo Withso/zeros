@@ -21,7 +21,6 @@ import {
   useActiveRepoId,
   useCreateWorkspaceProjectId,
   useWorkspaceDispatch,
-  selectActiveFolder,
   useWorkspaceStore,
   type ChatThread,
 } from "./state/store";
@@ -577,7 +576,7 @@ function ReloadOnProjectChange() {
     migrateDefaultModelSelection();
   }, []);
   // Starter favorites and the Default stamp follow which agents are connected.
-  useFavoritesSync(useAgentsSnapshot(), useWorkspaceStore(selectActiveFolder));
+  useFavoritesSync(useAgentsSnapshot());
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;

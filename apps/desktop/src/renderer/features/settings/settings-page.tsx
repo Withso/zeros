@@ -1557,7 +1557,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
     }
   };
   // One card per connected agent, in the default order.
-  const { connected: providers } = useConnectedAgentModels(agents, workspaceFolder, surfaceActive);
+  const { connected: providers } = useConnectedAgentModels(agents);
 
   return (
     <div className="flex flex-col gap-8">

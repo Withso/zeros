@@ -188,7 +188,7 @@ async function main() {
       const { useAgentsSnapshot } = await import("../features/agent/agents-cache");
       // The app shell keeps favorites in step with connected agents.
       SettingsPage = function SettingsWithFavoritesSync() {
-        useFavoritesSync(useAgentsSnapshot(), cloudFolder ?? "/fixture/workspace");
+        useFavoritesSync(useAgentsSnapshot());
         return <Page />;
       };
     }
