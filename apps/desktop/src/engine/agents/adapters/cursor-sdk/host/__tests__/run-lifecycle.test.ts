@@ -184,12 +184,19 @@ describe("cursor-host run lifecycle", () => {
     expect(JSON.parse(result.result)).toEqual(["local", "model"]);
   });
 
-  it("keeps GROK_BUILD_* out of the SDK and enables diagnostics only on request", async () => {
-    const plain = new Host({ GROK_BUILD_API_KEY: "synthetic-grok", grok_build_other: "synthetic", CURSOR_API_KEY: "synthetic-cursor" });
+  it("keeps ambient Cursor credential sources out of the SDK and enables diagnostics only on request", async () => {
+    const plain = new Host({
+      GROK_BUILD_API_KEY: "synthetic-grok",
+      grok_build_other: "synthetic",
+      CURSOR_API_KEY: "synthetic-cursor",
+      CURSOR_API_KEY_FILE: "/nonexistent/synthetic-key-file",
+      CURSOR_SERVICE_ACCOUNT_KEY: "synthetic-service-account",
+      CURSOR_AGENT_SOCKET: "/nonexistent/synthetic.sock",
+    });
     hosts.push(plain);
     await plain.ready;
     const reported = await plain.request<{ agentId: string }>("agent.create", { report: true });
-    expect(JSON.parse(reported.agentId)).toEqual({ grok: null, grokLower: null, cursor: "synthetic-cursor", diagnosticLogs: "unset" });
+    expect(JSON.parse(reported.agentId)).toEqual({ grok: null, grokLower: null, cursor: "synthetic-cursor", ambient: [], diagnosticLogs: "unset" });
     const diagnostic = new Host({ ZEROS_CURSOR_SDK_DIAGNOSTICS: "1" });
     hosts.push(diagnostic);
     await diagnostic.ready;
