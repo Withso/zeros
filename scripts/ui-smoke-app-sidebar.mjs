@@ -567,33 +567,46 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   await closeSidebarMenu(page);
   check("In Compact, hover's Archive sits past the PR control, which keeps its own clicks", true);
 
-  // Collapse: the panel-left toggle hides the sidebar, then floats over the
-  // content's corner at the same position; Home's title row sits beside it on
-  // the same 40px band.
+  // Collapse: the panel-left toggle slides the sidebar away and stays put in
+  // the 38px title bar; the island panel then takes the 6px window inset.
   const sidebar = page.locator("[data-app-sidebar]");
   const hide = page.getByRole("button", { name: "Hide sidebar", exact: true });
   const show = page.getByRole("button", { name: "Show sidebar", exact: true });
+  const titleBar = page.locator("[data-title-bar]");
+  const island = page.locator("[data-island-panel]");
   await page.getByRole("button", { name: "Home", exact: true }).click();
+  expect((await titleBar.boundingBox()).height).toBe(38);
   const openBox = await hide.boundingBox();
+  const openIsland = await island.boundingBox();
+  expect(openIsland.y).toBe(38);
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/open.png` });
   await hide.click();
   await expect(sidebar).toBeHidden();
   await expect(show).toBeVisible();
   expect(await show.boundingBox()).toEqual(openBox);
+  await expect.poll(async () => (await island.boundingBox()).x).toBe(6);
+  const islandBox = await island.boundingBox();
+  const viewport = page.viewportSize();
+  expect(islandBox.x + islandBox.width).toBe(viewport.width - 6);
+  expect(islandBox.y + islandBox.height).toBe(viewport.height - 6);
   const dashboardTitle = await page
     .locator('[data-harness-page="dashboard"]')
     .getByRole("heading", { name: "Dashboard", exact: true })
     .boundingBox();
-  const showBox = await show.boundingBox();
-  expect(dashboardTitle.x).toBeGreaterThanOrEqual(showBox.x + showBox.width);
-  expect(dashboardTitle.y + dashboardTitle.height).toBeLessThanOrEqual(40);
+  expect(dashboardTitle.y).toBeGreaterThanOrEqual(islandBox.y);
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/collapsed.png` });
   await page.reload({ waitUntil: "networkidle" });
   await expect(show).toBeVisible();
   await expect(sidebar).toBeHidden();
   await show.click();
   await expect(sidebar).toBeVisible();
   await expect(hide).toBeVisible();
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press("Meta+b");
+  await expect(sidebar).toBeVisible();
   check(
-    "The panel-left toggle collapses and restores the sidebar in place, persisted across reload",
+    "The panel-left toggle and ⌘B slide the sidebar away and back in place, persisted across reload",
     true,
   );
 
@@ -602,22 +615,20 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   await row("ws-atlanta")
     .getByRole("button", { name: /^Open workspace atlanta/ })
     .click();
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/workspace.png` });
   await page.getByRole("button", { name: "Hide sidebar", exact: true }).click();
-  const toggleBox = await show.boundingBox();
+  await expect.poll(async () => (await island.boundingBox()).x).toBe(6);
   const firstTab = await page.locator("[data-pane-root]").first().boundingBox();
   const workspaceHeader = page.getByLabel("Workspace header", { exact: true });
   await expect(workspaceHeader).toHaveCount(1);
-  const reserve = page.locator("[data-window-controls-reserve]");
-  await expect(reserve).toHaveCount(1);
-  const [headerBox, identityBox, reserveBox] = await Promise.all([
+  await expect(page.locator("[data-window-controls-reserve]")).toHaveCount(0);
+  const [headerBox, identityBox] = await Promise.all([
     workspaceHeader.boundingBox(),
     workspaceHeader.locator("[data-workspace-identity]").boundingBox(),
-    reserve.boundingBox(),
   ]);
-  expect(reserveBox.width).toBe(108);
-  expect(identityBox.x).toBeGreaterThanOrEqual(toggleBox.x + toggleBox.width);
+  expect(headerBox.y).toBeGreaterThanOrEqual(38);
+  expect(identityBox.x).toBeLessThan(40);
   expect(firstTab.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
-  expect(firstTab.y).toBeGreaterThanOrEqual(toggleBox.y + toggleBox.height);
   const composer = page.locator(".zeros-agent-surface .composer-pm").first();
   const measure = await page.evaluate(() => {
     const band = document.querySelector(".zeros-agent-messages");
@@ -635,9 +646,10 @@ export async function runAppSidebarSmoke({ page, check, harnessBase }) {
   expect(measure?.content).toBeLessThanOrEqual(800);
   expect(measure?.content).toBeGreaterThan(700);
   await expect(composer).toBeVisible();
-  await show.click();
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/workspace-collapsed.png` });
+  await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   check(
-    "Collapsed controls keep the first chat strip clear; the chat column caps at 800px",
+    "The workspace header starts at the island's edge below the title bar; the chat column caps at 800px",
     true,
   );
 

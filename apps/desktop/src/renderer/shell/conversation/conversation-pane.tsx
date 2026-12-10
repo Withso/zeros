@@ -6,6 +6,7 @@ import { ConversationHeader } from "./conversation-header";
 import { ConversationWorkspaceHeader } from "./workspace-header";
 import {
   CONVERSATION_MIN_PX,
+  CONVERSATION_RATIO_DEFAULT,
   CONVERSATION_RATIO_VAR,
   WORKBENCH_COLUMN_ATTR,
   WORKBENCH_MIN_PX,
@@ -109,14 +110,10 @@ export function ConversationPane({
   workbenchCollapsed: requestedWorkbenchCollapsed = false,
   onToggleWorkbench,
   workspace = null,
-  windowControlsInset = false,
 }: {
   workbenchCollapsed?: boolean;
   onToggleWorkbench?: () => void;
   workspace?: Workspace | null;
-  /** The app sidebar is collapsed, so its traffic lights and panel-left
-   *  toggle float over this column's top-left corner (sidebar-toggle.tsx). */
-  windowControlsInset?: boolean;
 } = {}) {
   // An archived checkout, or a teammate's workspace this account only reads.
   const reader = useCloudFolderIsReader(workspace?.path);
@@ -155,7 +152,7 @@ export function ConversationPane({
   }, [workbenchCollapsed, onToggleWorkbench]);
   const { ratio: colRatio, persist: persistColRatio } =
     useConversationRatio(sectionRef);
-  const { hintHandlers, hint } = useResizeHint("Drag to resize");
+  const { hintHandlers, hint } = useResizeHint("Drag to resize · Double-click to reset");
   const [paneMinimumSize, setPaneMinimumSizeState] =
     useState<PaneTreeMinimumSize>({
       width: CONVERSATION_MIN_PX,
@@ -363,7 +360,6 @@ export function ConversationPane({
               <ConversationWorkspaceHeader
                 workspace={workspace}
                 readOnly={readOnly}
-                windowControlsInset={windowControlsInset}
                 onRevealWorkbench={revealWorkbench}
                 trailing={
                   !readOnly && (
@@ -408,6 +404,11 @@ export function ConversationPane({
         aria-orientation="vertical"
         aria-label="Resize chat panel"
         onPointerDown={onResizePointerDown}
+        onDoubleClick={(e) => {
+          if (workbenchCollapsed) return;
+          e.preventDefault();
+          persistColRatio(CONVERSATION_RATIO_DEFAULT);
+        }}
         {...hintHandlers}
       />
       {hint}

@@ -198,8 +198,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
     true,
   );
 
-  // The real app settings rail keeps Back in its native title band, for every
-  // owner and in both themes. Public agent controls no longer need staff access.
+  // The real app settings rail keeps Back at the top of the sidebar column,
+  // below the title bar, for every owner and in both themes. Public agent controls no longer need staff access.
   for (const theme of ["dark", "light"]) {
     await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
     for (const [name] of selections) {
@@ -214,7 +214,8 @@ export async function runRepoSettingsSmoke({ page, check }) {
         sections.getByRole("button", { name: "Switch organization", exact: true }).boundingBox(),
       ]);
       expect(bandBox.height).toBe(40);
-      expect(backBox.x).toBeGreaterThanOrEqual(bandBox.x + 80);
+      expect(bandBox.y).toBeGreaterThanOrEqual(38);
+      expect(backBox.x).toBeGreaterThanOrEqual(bandBox.x + 12);
       expect(backBox.y).toBeGreaterThanOrEqual(bandBox.y);
       expect(backBox.y + backBox.height).toBeLessThanOrEqual(bandBox.y + bandBox.height);
       expect(orgBox.y).toBeGreaterThanOrEqual(bandBox.y + bandBox.height);
@@ -230,7 +231,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
       await expect(sections).toHaveCount(0);
     }
   }
-  check("Settings Back stays beside native window controls and public agent settings are available for every owner in both themes", true);
+  check("Settings Back stays at the top of the sidebar column and public agent settings are available for every owner in both themes", true);
 
   await selectRepo("Local");
   await page.evaluate(() => {

@@ -141,6 +141,7 @@ vi.mock("../../../shell/add-project-provider", () => ({
 }));
 vi.mock("../../../shared/ui/open-settings-file-button", () => ({ OpenSettingsFileButton: () => null }));
 
+import { ShellFrame } from "../../../shell/shell-frame";
 import { SettingsPage } from "../settings-page";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 
@@ -159,7 +160,9 @@ function render() {
   act(() => root?.unmount());
   container.replaceChildren();
   root = createRoot(container);
-  act(() => root!.render(createElement(TooltipProvider, null, createElement(SettingsPage))));
+  // The section nav portals into the sidebar column the shell frame owns.
+  act(() => root!.render(createElement(TooltipProvider, null,
+    createElement(ShellFrame, { sidebar: null, sidebarNavActive: true }, createElement(SettingsPage)))));
   return container;
 }
 const heading = () => [...container.querySelectorAll("h1")].find(h => !h.closest('[aria-hidden="true"]'))?.textContent;

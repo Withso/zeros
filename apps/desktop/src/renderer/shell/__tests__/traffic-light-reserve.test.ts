@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import { installTrafficLightReserve, trafficLightReservePx } from "../traffic-light-reserve";
-import { COLLAPSED_CONTROLS_RESERVE_CLS, TRAFFIC_LIGHT_RESERVE_CLS } from "../sidebar-toggle";
+import { TRAFFIC_LIGHT_RESERVE_CLS } from "../sidebar-toggle";
 
 // macOS draws the window buttons in screen points; the reserve is CSS pixels.
 // Zoomed out, 80 CSS px is narrower than the buttons and the toggle overlapped
@@ -31,6 +31,5 @@ describe("traffic-light reserve", () => {
     expect(document.documentElement.style.getPropertyValue("--traffic-light-reserve")).toBe("80px");
     dispose();
     expect(TRAFFIC_LIGHT_RESERVE_CLS).toContain("--traffic-light-reserve");
-    expect(COLLAPSED_CONTROLS_RESERVE_CLS).toContain("--traffic-light-reserve");
   });
 });

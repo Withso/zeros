@@ -143,9 +143,6 @@
       "apps/desktop/src/renderer/shared/ui/primitives/elements/conversation.tsx": {
         "z-10": 1
       },
-      "apps/desktop/src/renderer/shell/app-sidebar.tsx": {
-        "z-20": 1
-      },
       "apps/desktop/src/renderer/shell/conversation/chat-tabs.tsx": {
         "z-10": 4,
         "z-20": 1,

@@ -7,13 +7,13 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // PURPOSE: The app's single left navigation — window chrome, organization,
 //          Home destinations, Create, and every workspace, grouped by
 //          repository (default), lifecycle status or as one mixed list.
-// USED IN: MainShellBody (app-shell.tsx) on every page. Settings takes the
-//          sidebar's place with its own section nav, so the sidebar stays
-//          mounted but hidden and inert there.
+// USED IN: MainShellBody (app-shell.tsx) on every page, inside ShellFrame's
+//          sidebar column. Settings fills that column with its own section
+//          nav, so the sidebar stays mounted but hidden and inert there.
 // ============================================
 //
 //   ┌──────────────────────────────┐
-//   │ ● ● ● [▯]        [cpu][←][→] │  40px title band (window drag)
+//   │ ● ● ● [▯]        [cpu][←][→] │  title bar segment (portalled, 38px)
 //   │ ▭ Local ⌄                     │  organization switcher
 //   │ Home · Customize · Create     │  destinations (Create is an action)
 //   │ ───────────────────────────── │
@@ -28,6 +28,7 @@ import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // settings prefetch, run-activity sync, idle file warming, and validation of a
 // remembered workspace once its exact repository list settles.
 
+import { createPortal } from "react-dom";
 import React, {
   useCallback,
   useEffect,
@@ -122,20 +123,13 @@ import { branchDisplayName } from "../shared/lib/branch-name";
 import { useAddProject } from "./add-project-provider";
 import { prepareChatView } from "./conversation/chat-intent";
 import {
-  HOME_SIDEBAR_DEFAULT_PX,
-  setHomeSidebarWidth,
-  useHomeSidebarWidth,
-} from "./home-sidebar-width";
-import {
   prefetchWorkspaceSurface,
   type WorkspaceNavigationTarget,
 } from "./prefetch-workspace-surface";
 import { ResourceMonitor } from "./resource-monitor";
-import {
-  isInternalFeatureEnabled,
-  useInternalFeatureActive,
-} from "../features/settings/internal-features";
-import { useSidebarResourceSummaryHint } from "./sidebar-resource-summary-eligibility";
+import { useAppSidebarResourceSlot, useAppSidebarWidthCss } from "./app-sidebar-width";
+import { useSidebarCollapsed } from "./sidebar-collapsed";
+import { useShellSlots } from "./shell-frame";
 import {
   setRepositoryCollapsed,
   useCollapsedRepositories,
@@ -204,8 +198,6 @@ import {
 } from "./sidebar-toggle";
 import { useWorkspaceRunActivitySync } from "./terminal/run-activity-store";
 import { useWorkspaceNavigationHotkeys } from "./use-workspace-navigation-hotkeys";
-import { useHomeSidebarResizeDrag } from "./use-home-sidebar-drag";
-import { useResizeHint } from "./use-resize-hint";
 import { warmWorkspaceFiles } from "./workspace-files-cache";
 import { resolveRepoWorkspaceDestination, workspaceLabel } from "./workspace-tabs";
 import { Surface } from "@/renderer/shared/ui/layout/surface";
@@ -222,10 +214,6 @@ import { initialsOf } from "@/renderer/shared/lib/initials";
 // width. `[&_svg]:` beats the primitive's own icon size through twMerge.
 const SIDEBAR_ENTRY_CLS =
   "flex h-8 w-full min-w-0 items-center justify-start gap-2 rounded-md border-0 bg-transparent px-2 py-0 text-left text-xs leading-4.5 font-normal text-fg2 transition-colors duration-fast ease-out hover:bg-(--surface-hover) hover:text-fg1 data-[state=active]:bg-selected-bg data-[state=active]:text-fg1 data-[state=active]:hover:bg-selected-bg [&_svg]:size-3.5 [&>svg]:shrink-0 [&>svg]:text-fg3 data-[state=active]:[&>svg]:text-fg2";
-// The sidebar never squeezes the workspace below its column floors
-// (conversation 360px + workbench 200px + seams); the persisted width is a
-// preference, this cap is the live window's constraint.
-const SIDEBAR_MAX_WIDTH_CLS = "max-w-[calc(100vw-580px)]";
 
 const EMPTY_WORKSPACE_CHAT_IDS: readonly string[] = Object.freeze([]);
 const ARCHIVED_GROUP_COLLAPSE_KEY = `group:${ARCHIVED_STATUS_GROUP.key}`;
@@ -914,18 +902,10 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
       ? "dashboard"
       : activePage;
 
-  // Persisted, drag-resizable width (module store → survives reloads).
-  const railWidth = useHomeSidebarWidth();
-  const resourceSummary = useInternalFeatureActive("resourceSummary");
-  const cachedResourceSlot =
-    useSidebarResourceSummaryHint() &&
-    isInternalFeatureEnabled("resourceSummary");
-  const showResourceSlot = resourceSummary || cachedResourceSlot;
-  const railRef = useRef<HTMLDivElement | null>(null);
-  const onResizePointerDown = useHomeSidebarResizeDrag(railRef);
-  const { hintHandlers, hint } = useResizeHint(
-    "Drag to resize · Double-click to reset",
-  );
+  const { live: resourceSummary, cached: cachedResourceSlot } = useAppSidebarResourceSlot();
+  const collapsed = useSidebarCollapsed();
+  const { windowControls } = useShellSlots();
+  const sidebarWidthCss = useAppSidebarWidthCss();
   const displayName = session?.user.name ?? null;
 
   const archivedStatusGroup = groupingId === "status" &&
@@ -1152,53 +1132,53 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
 
   return (
     <div
-      ref={railRef}
       id={APP_SIDEBAR_ID}
       {...(hidden ? { inert: "" } : {})}
       aria-hidden={hidden || undefined}
       className={cn(
-        "relative flex shrink-0",
-        // Preserve the saved width; the resource summary needs extra room.
-        showResourceSlot ? "min-w-[280px]" : "min-w-[220px]",
-        SIDEBAR_MAX_WIDTH_CLS,
+        "relative flex min-w-0 flex-1",
         // Out of flow and invisible rather than display:none, which would
         // reset the workspace list's scroll offset while Settings is open.
-        hidden && "pointer-events-none invisible absolute inset-y-0 left-0",
+        hidden && "pointer-events-none invisible absolute inset-0",
       )}
-      style={{ width: `${railWidth}px` }}
       data-app-sidebar=""
     >
-      <Surface
-        as="nav"
-        kind="sidebar"
-        className="flex min-w-0 flex-1 flex-col overflow-hidden"
-        aria-label="Workspace navigation"
-      >
-        {/* 40px title band: the macOS traffic lights sit in its first 80px
-            (trafficLightPosition in electron/main.ts), the panel-left toggle
-            right after them. The rest is a window drag handle carrying the
-            app-level controls at its end: resources, then back and forward.
-            A cached Internal eligibility hint reserves the resource slot before
-            live role revalidation. */}
+      {/* The title bar's leading segment (shell-frame.tsx): the macOS traffic
+          lights sit in its first 80px (trafficLightPosition in
+          electron/main.ts), the panel-left toggle right after them. Open, it
+          spans the sidebar so resources, Back and Forward end at its edge;
+          collapsed, they follow the toggle. A cached Internal eligibility
+          hint reserves the resource slot before live role revalidation. */}
+      {windowControls && createPortal(
         <div
           data-tauri-drag-region
-          className="flex h-10 shrink-0 items-center gap-1 pr-3"
+          data-window-controls=""
+          className="duration-slow ease-move flex h-full shrink-0 items-center gap-1 pr-3 transition-[min-width] motion-reduce:transition-none"
+          style={{ minWidth: collapsed ? 0 : sidebarWidthCss }}
         >
           <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
-          <SidebarToggleButton collapsed={false} />
+          <SidebarToggleButton collapsed={collapsed} />
           <div className="ml-auto flex h-full shrink-0 items-center gap-1">
             {!hidden && (
               <ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />
             )}
-            {!hidden && (
+            {/* Settings is never a history entry and has its own Back. */}
+            {activePage !== "settings" && (
               <SidebarHistoryButtons
                 scope={historyScope}
                 onPrefetchWorkspace={handlePrefetchWorkspace}
               />
             )}
           </div>
-        </div>
-
+        </div>,
+        windowControls,
+      )}
+      <Surface
+        as="nav"
+        kind="sidebar"
+        className="flex min-w-0 flex-1 flex-col overflow-hidden"
+        aria-label="Workspace navigation"
+      >
         <div className="flex shrink-0 flex-col gap-1 px-2">
           <OrganizationSwitcher
             onOrganizationChanged={restoreOrganizationDestination}
@@ -1385,24 +1365,6 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
           </IconButton>
         </div>
       </Surface>
-      {/* Right-edge resize seam — a 1px border line with a wider invisible
-          hit strip. Drag to resize (persists per user); double-click resets. */}
-      <div className="bg-border1 relative w-px shrink-0">
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-          className="absolute -inset-x-[3px] inset-y-0 z-20 cursor-ew-resize select-none"
-          onPointerDown={onResizePointerDown}
-          onMouseDown={(e) => e.preventDefault()}
-          onDoubleClick={(e) => {
-            e.preventDefault();
-            setHomeSidebarWidth(HOME_SIDEBAR_DEFAULT_PX);
-          }}
-          {...hintHandlers}
-        />
-        {hint}
-      </div>
     </div>
   );
 }

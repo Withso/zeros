@@ -30,7 +30,6 @@ export function workspaceHeaderBranch(workspace: Workspace | null): string | und
 export function ConversationWorkspaceHeader({ workspace, ...props }: {
   workspace: Workspace | null;
   readOnly: boolean;
-  windowControlsInset: boolean;
   trailing?: ReactNode;
   onRevealWorkbench?: () => void;
 }) {
@@ -56,7 +55,6 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
   /** A Local workspace's branch, for its details. */
   branch?: string;
   readOnly?: boolean;
-  windowControlsInset?: boolean;
   trailing?: ReactNode;
   onRevealWorkbench?: () => void;
 }) {
@@ -105,7 +103,7 @@ function CloudHeader({ folder, owner, ...props }: Parameters<typeof WorkspaceHea
   } sharing={workspace?.sharing && <TeamSharingHeaderControls target={target} workspace={workspace} active={active} />} />;
 }
 
-export function WorkspaceHeaderView({ identity, sessionFolder, actions, readOnly, windowControlsInset, trailing, sharing }: {
+export function WorkspaceHeaderView({ identity, sessionFolder, actions, readOnly, trailing, sharing }: {
   /** The name, then where the workspace lives. */
   identity: ReactNode;
   /** The folder whose session row gets the ⋯ menu (splits). */
@@ -114,13 +112,11 @@ export function WorkspaceHeaderView({ identity, sessionFolder, actions, readOnly
   sharing?: ReactNode;
   actions?: ReactNode;
   readOnly?: boolean;
-  windowControlsInset?: boolean;
   trailing?: ReactNode;
 }) {
   // No divider: the header's bg1 runs straight into the chat below; a split
   // pane's own fill and corners set it apart.
   return <PanelHeader size="window" divider={false} aria-label="Workspace header" data-workspace-header="" data-tauri-drag-region="">
-    {windowControlsInset && <span className="block h-full w-[calc(var(--traffic-light-reserve,80px)+28px)] shrink-0" aria-hidden="true" data-window-controls-reserve="" />}
     <div className="flex min-w-0 flex-1 items-center gap-1">{identity}<span className="ml-auto" />{sessionFolder && <SessionActionsMenu folder={sessionFolder} readOnly={readOnly} />}</div>
     {sharing}
     {!readOnly && <div className="flex shrink-0 items-center gap-1" data-workspace-header-actions="">{actions}{trailing}</div>}

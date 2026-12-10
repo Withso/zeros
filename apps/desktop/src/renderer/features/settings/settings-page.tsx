@@ -24,6 +24,7 @@ import { KeepAwakeSetting } from "./keep-awake-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
 import { TerminalHistorySetting } from "./terminal-history-setting";
 
+import { createPortal } from "react-dom";
 import React, {
   useCallback,
   useEffect,
@@ -140,7 +141,7 @@ import { useSharedGithub } from "./use-shared-github";
 import { prefetchGithubAuthSnapshot } from "./github-auth-prefetch";
 import { JoinTeamDialog } from "../team/join-team-dialog";
 import { OrganizationSwitcher } from "../team/organization-switcher";
-import { TRAFFIC_LIGHT_RESERVE_CLS } from "../../shell/sidebar-toggle";
+import { useShellSlots } from "../../shell/shell-frame";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
 import { WorkspaceApiAccessSetting } from "./workspace-api-access-setting";
@@ -496,6 +497,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
   const dispatch = useWorkspaceDispatch();
   const pageActive = useActivePage() === "settings";
+  const { sidebarNav } = useShellSlots();
   const { projects } = useOrganizationProjects();
   const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
@@ -759,15 +761,13 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   return (
     <div
       ref={pageSurfaceRef}
-      className="bg-bg1-raised flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
+      className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 shrink-0 basis-[256px] flex-col">
-          <div
-            data-tauri-drag-region
-            className="flex h-10 shrink-0 items-center justify-between pr-3"
-          >
-            <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
+      {/* The section nav fills the app sidebar's column (shell-frame.tsx), so
+          it shares the sidebar's width, seam and collapse. */}
+      {sidebarNav && createPortal(
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-settings-nav="">
+          <div data-tauri-drag-region className="flex h-10 shrink-0 items-center px-3">
             <Button
               variant="ghost"
               size="compact"
@@ -861,9 +861,11 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
               </>
             )}
           </nav>
-        </div>
-
-        <div className="border-border1 bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l">
+        </div>,
+        sidebarNav,
+      )}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
           {/* Use native macOS overlay scrollbars; the padding keeps the column cap content-only. */}
           <div
