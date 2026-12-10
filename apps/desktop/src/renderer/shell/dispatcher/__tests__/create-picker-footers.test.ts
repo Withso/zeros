@@ -115,4 +115,21 @@ describe("Create's project pickers", () => {
     for (const name of ["Open project", "Open GitHub project", "Start from scratch"]) act(() => item(name).click());
     expect([actions.open, actions.github, actions.scratch].map(action => action.mock.calls.length)).toEqual([1, 1, 1]);
   });
+
+  it("marks, warms and selects Local project rows", () => {
+    const projects = many(3).map(localProject);
+    const warm = vi.fn();
+    const select = vi.fn();
+    render(createElement(LocalProjectPicker, {
+      projects, selected: projects[1]!, open: true, onOpenChange: vi.fn(), disabled: false, onSelect: select, warm,
+      onOpenProject: vi.fn(), onOpenGithubProject: vi.fn(), onQuickStart: vi.fn(),
+    }));
+    expect(document.querySelectorAll('[role="menuitem"][data-selected="true"]')).toHaveLength(1);
+    expect(item("project-2").getAttribute("data-selected")).toBe("true");
+    act(() => item("project-3").dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+    act(() => item("project-1").focus());
+    expect(warm.mock.calls.map(([project]) => (project as Project).id)).toEqual(expect.arrayContaining(["project-3", "project-1"]));
+    act(() => item("project-3").click());
+    expect(select).toHaveBeenCalledWith("project-3");
+  });
 });

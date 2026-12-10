@@ -287,12 +287,12 @@ export function CreateFromSource({
     setOpen(false);
   };
   const q = query.trim().toLowerCase();
-  const localRows = searchBranches(branches, q);
+  const localRows = searchBranches(branches, query);
   const remoteRows =
     catalog?.branchSource === "remote"
-      ? searchBranches(catalog.branches, q)
+      ? searchBranches(catalog.branches, query)
       : [];
-  const prs = searchPullRequests(prsRead.data ?? NO_PRS, q);
+  const prs = searchPullRequests(prsRead.data ?? NO_PRS, query);
   const refreshing = branchesRead.refreshing || remoteRead.refreshing || prsRead.refreshing;
   const refresh = () => {
     branchesRead.refresh();

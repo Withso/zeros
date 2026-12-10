@@ -221,6 +221,14 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   for (const action of ["Open project", "Open GitHub project", "Start from scratch"]) {
     await expect(menu.getByRole("menuitem", { name: action, exact: true })).toBeInViewport({ ratio: 1 });
   }
+  // The rows reach the surface's inner edges, so their scrollbar sits on the
+  // border. Headless Chromium hides scrollbars, so its slot is not measured here.
+  const inset = await menu.evaluate((node) => {
+    const surface = node.getBoundingClientRect();
+    const rows = node.querySelector('[data-slot="dropdown-menu-rows"]').getBoundingClientRect();
+    return Math.max(Math.abs(rows.left - surface.left - node.clientLeft), Math.abs(surface.right - node.clientLeft - rows.right));
+  });
+  expect(inset).toBeLessThan(1);
   await openProject.focus();
   await page.keyboard.press("ArrowUp");
   const lastRow = rows.getByRole("menuitem").last();
@@ -235,6 +243,16 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
   await expect(rows.getByRole("menuitem").first()).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Escape");
   await expect(projectPicker).toHaveAttribute("aria-expanded", "false");
+
+  const viewport = page.viewportSize();
+  const triggerBottom = (await projectPicker.boundingBox()).y + (await projectPicker.boundingBox()).height;
+  await page.setViewportSize({ width: viewport.width, height: Math.ceil(triggerBottom) + 80 });
+  await projectPicker.click();
+  const scratch = menu.getByRole("menuitem", { name: "Start from scratch", exact: true });
+  await scratch.scrollIntoViewIfNeeded();
+  await expect(scratch).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize(viewport);
   check("A long project list keeps Create's add actions visible and reachable by keyboard", true);
 }
 

@@ -30,7 +30,9 @@ afterEach(() => {
 });
 
 const add = vi.fn();
-function render(rows: string[]) {
+const classes = (node: Element | null | undefined) => (node?.getAttribute("class") ?? "").split(/\s+/);
+const Nothing = () => null;
+function render(rows: string[], nothing = false) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -50,7 +52,7 @@ function render(rows: string[]) {
               createElement(DropdownMenuItem, null, "Manage"),
             ),
           },
-          rows.map(row => createElement(DropdownMenuItem, { key: row }, row)),
+          nothing ? createElement(Nothing) : rows.map(row => createElement(DropdownMenuItem, { key: row }, row)),
         ),
       ),
     );
@@ -74,12 +76,29 @@ describe("a dropdown menu footer", () => {
     const scroller = menu.querySelector<HTMLElement>('[data-slot="dropdown-menu-rows"]')!;
     const footer = menu.querySelector<HTMLElement>('[data-slot="dropdown-menu-footer"]')!;
     expect(scroller.textContent).toBe("alphabeta");
-    expect(scroller.className).toContain("overflow-y-auto");
-    expect(menu.className).not.toContain("overflow-y-auto");
     expect(footer.getAttribute("role")).toBe("group");
     expect(footer.textContent).toBe("Add repositoryManage");
     expect(scroller.contains(footer)).toBe(false);
-    expect(footer.previousElementSibling?.getAttribute("role")).toBe("separator");
+    const separator = footer.previousElementSibling;
+    expect(separator?.getAttribute("role")).toBe("separator");
+    // Rows and footer carry the inset and reserve the same scrollbar slot, so
+    // the scrollbar sits on the border and highlights line up; the surface
+    // scrolls only when even the footer does not fit.
+    expect(classes(menu)).not.toContain("p-1");
+    expect(classes(menu)).toContain("overflow-y-auto");
+    const part = ["py-1", "pl-1", "[scrollbar-gutter:stable]"];
+    expect(classes(scroller)).toEqual(expect.arrayContaining([...part, "min-h-0", "overflow-y-auto"]));
+    expect(classes(footer)).toEqual(expect.arrayContaining([...part, "shrink-0"]));
+    expect(classes(separator)).not.toContain("-mx-1");
+    expect(classes(separator)).not.toContain("my-1");
+  });
+
+  it("hides the rows and separator when a row component renders nothing", () => {
+    const menu = render([], true);
+    const scroller = menu.querySelector('[data-slot="dropdown-menu-rows"]')!;
+    expect(scroller.matches(":empty")).toBe(true);
+    expect(classes(scroller)).toEqual(expect.arrayContaining(["peer", "empty:hidden"]));
+    expect(classes(scroller.nextElementSibling)).toContain("peer-empty:hidden");
   });
 
   it("shows only the footer for an empty list", () => {

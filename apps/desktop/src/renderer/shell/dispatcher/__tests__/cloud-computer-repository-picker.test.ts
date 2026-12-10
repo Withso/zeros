@@ -75,7 +75,6 @@ describe("Cloud Computer project picker", () => {
       "Open project",
       "Open GitHub project",
       "Start from scratch",
-      "No projects yet",
     ])
       expect(html).not.toContain(label);
     state.items[0]();

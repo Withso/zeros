@@ -152,12 +152,12 @@ export function CloudComputerSourcePicker({
   const branchRows = searchBranches(computerBranchRows(
     branches.data ?? EMPTY_BRANCHES,
     defaultBranch,
-  ), q);
+  ), query);
   const supportedPrs = repository
     ? (prs.data ?? []).filter((row) => computerPrSupported(row, repository))
     : [];
   const hiddenForkPrs = (prs.data?.length ?? 0) - supportedPrs.length;
-  const prRows = searchPullRequests(supportedPrs, q);
+  const prRows = searchPullRequests(supportedPrs, query);
   const pick = (base: DispatcherBase) => {
     onChange(
       base.kind === "branch" && base.label === defaultBranch ? null : base,
