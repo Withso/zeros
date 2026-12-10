@@ -46,9 +46,11 @@ function github(current: () => Record<string, unknown> = () => pull()) {
       html_url: `https://github.com/fixture/repo/pull/${PR}#pullrequestreview-3`, state: "APPROVED", submitted_at: "2026-01-03T00:00:00Z" }]);
     if (path === `${r}/issues/${PR}/comments`) return Response.json([{ id: 4, user: null, body: "A comment",
       html_url: `https://github.com/fixture/repo/pull/${PR}#issuecomment-4`, created_at: "2026-01-02T00:00:00Z" }]);
-    if (path === `${r}/commits/${head}/check-runs`) return Response.json({ total_count: 1, check_runs: [{ id: 5, name: "ci", status: "completed",
+    if (path === `${r}/commits/${head}/check-runs`) return Response.json({ total_count: 2, check_runs: [{ id: 5, name: "ci", status: "completed",
       conclusion: "success", details_url: "https://github.com/fixture/repo/actions/runs/5", started_at: "2026-01-01T00:00:00Z",
-      completed_at: "2026-01-01T00:01:00Z", app: { slug: "github-actions" }, output: { annotations_count: 0 } }] });
+      completed_at: "2026-01-01T00:01:00Z", app: { slug: "github-actions" }, output: { annotations_count: 0 } }, { id: 6, name: "deploy-job",
+      status: "completed", conclusion: "startup_failure", details_url: null, started_at: null, completed_at: null, app: { slug: "github-actions" },
+      output: { title: "Job **not started**", summary: "<p>No runner matches the label `gpu`.</p>", annotations_count: 0 } }] });
     if (path === `${r}/commits/${head}/statuses`) return Response.json([{ context: "deploy", state: "success", target_url: null, description: null }]);
     if (path === `${r}/branches/main`) return Response.json({ protection: { required_status_checks: { contexts: ["ci"] } } });
     if (path === `${r}/rules/branches/main`) return Response.json([]);
@@ -165,7 +167,10 @@ it("answers github.prRead on the read socket with the values the control-plane P
   const route = await routeValues(github().fetch);
   expect({ pr: result.pr, checks: result.checks, commits: result.commits, timeline: result.timeline, inline: result.inline }).toEqual(route);
   // Real values reached the comparison, inline review results included.
-  expect(result.checks).toMatchObject({ checks: [expect.objectContaining({ name: "ci", required: true })], deployments: [expect.objectContaining({ environment: "deploy" })] });
+  expect(result.checks).toMatchObject({ checks: [expect.objectContaining({ name: "ci", required: true }),
+    expect.objectContaining({ name: "deploy-job", reason: "Job not started\nNo runner matches the label gpu." })],
+  deployments: [expect.objectContaining({ environment: "deploy" })] });
+  expect(result.checks.checks[0]).not.toHaveProperty("reason");
   expect(result.inline.threads).toHaveLength(1);
   expect(f.tokenPurposes).toContain("gh");
 });

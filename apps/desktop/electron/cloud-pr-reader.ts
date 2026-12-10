@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { mainCloudRequestCensus } from "./cloud-request-census";
 import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
+import { checkRunExplained, checkRunReason } from "../shared/check-run-reason";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -118,7 +119,7 @@ function locate(reply: unknown, request: TargetRequest): { repository: string; g
 export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "GITHUB_API_ERROR";
 /** Which of a command's GitHub requests failed (`lookup`), and why, as closed names: the request timed out, the fetch
  * itself failed, GitHub answered a non-OK `status`, or its reply could not be read. */
-export type CloudPrLookupName = "status" | "discover" | "revision" | "diff" | "sources";
+export type CloudPrLookupName = "status" | "summaries" | "discover" | "revision" | "diff" | "sources";
 export type CloudPrFailure = { cause: "timeout" | "fetch" | "status" | "unreadable"; status?: number; lookup: CloudPrLookupName };
 /** Errors the renderer may see: fixed codes and fixed copy. */
 export class CloudPrReadError extends Error {
@@ -153,7 +154,7 @@ export function describeCloudPrFailure(command: CloudPrCommand, args: unknown, e
 }
 
 const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__typename
-  ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
+  ... on CheckRun{id name status conclusion title detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
     ? " databaseId url annotations(first:100){totalCount nodes{path location{start{line} end{line}} annotationLevel title message}}" : ""}}
   ... on StatusContext{context state targetUrl description isRequired(pullRequestNumber:$number)}}`;
 const COMMITS = `allCommits: commits(first:100){totalCount nodes{commit{oid message author{name email date user{login avatarUrl}}
@@ -227,9 +228,27 @@ function requiredNames(baseRef: unknown, failed: ReadonlySet<string>): Set<strin
   return names;
 }
 
+/** Output summaries can be 64 KiB each, so the rollup asks only for titles; a second query reads the summaries of the
+ * runs whose reason shows (`checkRunExplained`), by node ID. */
+const SUMMARIES_QUERY = `query($owner:String!,$name:String!,$ids:[ID!]!){
+  repository(owner:$owner,name:$name){databaseId}
+  nodes(ids:$ids){... on CheckRun{id summary}}
+}`;
+/** The rollup's check runs whose reason shows, by node ID: at most the 100 one `nodes(ids:)` query takes. */
+export function explainedCheckRunIds(data: unknown): string[] {
+  const pull = record(record(record(data)?.repository)?.pullRequest);
+  const rollup = nodes<{ commit?: { statusCheckRollup?: { contexts?: unknown } | null } }>(pull?.commits)[0]?.commit?.statusCheckRollup;
+  return nodes<Record<string, unknown>>(rollup?.contexts)
+    .filter(node => node.__typename === "CheckRun" && typeof node.id === "string" && typeof node.conclusion === "string" &&
+      checkRunExplained(node.conclusion.toLowerCase()))
+    .map(node => node.id as string).slice(0, 100);
+}
+
 /** Project GitHub's GraphQL reply into the PR and checks shapes the PR views already use. Exported for tests.
- * `failedRequiredSources`: the base-branch requirement fields GitHub reported as errors. */
-export function projectCloudPrStatus(data: unknown, failedRequiredSources: ReadonlySet<string> = new Set()) {
+ * `failedRequiredSources`: the base-branch requirement fields GitHub reported as errors; `summaries`: output
+ * summaries by check-run node ID. */
+export function projectCloudPrStatus(data: unknown, failedRequiredSources: ReadonlySet<string> = new Set(),
+  summaries: ReadonlyMap<string, string> = new Map()) {
   const repository = record(record(data)?.repository);
   const raw = record(repository?.pullRequest);
   if (!repository || !raw || typeof raw.number !== "number") throw failure.fallback();
@@ -265,7 +284,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
       .map(label => ({ name: label.name as string, color: typeof label.color === "string" ? label.color : null })),
   };
   type Check = { name: string; status: string; conclusion: string | null; detailsUrl: string | null; startedAt: number | null;
-    completedAt: number | null; required?: boolean; rerunnable?: boolean };
+    completedAt: number | null; required?: boolean; rerunnable?: boolean; reason?: string };
   const commits = nodes<{ commit?: { statusCheckRollup?: { contexts?: unknown } | null } }>(raw.commits);
   const rollup = commits[0]?.commit?.statusCheckRollup;
   const contexts = record(rollup?.contexts);
@@ -278,10 +297,12 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
   for (const node of nodes<Record<string, unknown>>(contexts)) {
     if (node.__typename === "CheckRun" && typeof node.name === "string") {
       const conclusion = typeof node.conclusion === "string" ? node.conclusion.toLowerCase() : null;
+      const reason = checkRunReason(conclusion, { title: typeof node.title === "string" ? node.title : null,
+        summary: typeof node.id === "string" ? summaries.get(node.id) ?? null : null });
       checks.push({ name: node.name, status: String(node.status ?? "").toLowerCase(), conclusion,
         detailsUrl: typeof node.detailsUrl === "string" ? node.detailsUrl : null, startedAt: time(node.startedAt),
         completedAt: time(node.completedAt), required: node.isRequired === true,
-        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions" });
+        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions", ...(reason ? { reason } : {}) });
     } else if (node.__typename === "StatusContext" && typeof node.context === "string") {
       const githubStatus = String(node.state ?? "").toLowerCase(), pending = githubStatus === "pending" || githubStatus === "expected";
       const url = typeof node.targetUrl === "string" ? node.targetUrl : null;
@@ -903,8 +924,10 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     }
     return lookup.project(body.data, errors, held);
   };
-  /** One query for every part the views asking together need, checked against the pinned PR. */
-  const statusLookup = (request: ReadTarget, prNumber: number, parts: ReadonlySet<CloudPrPart>, generation: string | null): Lookup<CloudPrRead> => ({
+  /** One query for every part the views asking together need, checked against the pinned PR. `ids`: the check runs
+   * whose output summaries `withSummaries` adds to their reasons. */
+  const statusLookup = (request: ReadTarget, prNumber: number, parts: ReadonlySet<CloudPrPart>, generation: string | null): Lookup<{
+    read: CloudPrRead; ids: string[]; withSummaries(summaries: ReadonlyMap<string, string>): void }> => ({
     name: "status", query: queryFor(parts), variables: { number: prNumber },
     // Review's parts carry discussions and diff hunks: the control plane admits up to about 2 MB of them, projected.
     maxBytes: (parts.size === 1 && parts.has("status") ? 1 : 8) * 1024 * 1024,
@@ -921,12 +944,27 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         else throw failure.fallback();
       }
       if (!data || !sameIdentity(data, { ...request, prNumber }, held)) throw failure.fallback();
-      const read = projectCloudPrRead(data, parts, failedRequired, failedParts);
-      if (!read.inline) return read;
-      // A reply or resolve from the inline review applies only under the connection this read was verified under; one
-      // without a known generation (an older control plane) is read through Zeros.
-      if (!generation) { const { inline: _inline, ...rest } = read; return { ...rest, declined: [...read.declined, "inline"] }; }
-      return { ...read, inline: { ...read.inline, connectionGeneration: generation } };
+      const projected = projectCloudPrRead(data, parts, failedRequired, failedParts);
+      const read: CloudPrRead = !projected.inline ? projected
+        // A reply or resolve from the inline review applies only under the connection this read was verified under; one
+        // without a known generation (an older control plane) is read through Zeros.
+        : !generation ? (({ inline: _inline, ...rest }) => ({ ...rest, declined: [...projected.declined, "inline" as const] }))(projected)
+        : { ...projected, inline: { ...projected.inline, connectionGeneration: generation } };
+      return { read, ids: read.checks ? explainedCheckRunIds(data) : [], withSummaries: summaries => {
+        try { read.checks = projectCloudPrStatus(data, failedRequired, summaries).checks; } catch { /* titles alone */ }
+      } };
+    },
+  });
+  /** Output summaries of the named check runs, read in the pinned repository; empty when GitHub reports any error. */
+  const summariesLookup = (request: ReadTarget, ids: readonly string[]): Lookup<Map<string, string>> => ({
+    name: "summaries", query: SUMMARIES_QUERY, variables: { ids }, maxBytes: 2 * 1024 * 1024,
+    project: (data, errors) => {
+      const summaries = new Map<string, string>(), asked = new Set(ids);
+      if (errors.length || String(record(record(data)?.repository)?.databaseId ?? "") !== request.repositoryId) return summaries;
+      const found = record(data)?.nodes;
+      for (const node of Array.isArray(found) ? found.map(record) : [])
+        if (typeof node?.id === "string" && asked.has(node.id) && typeof node.summary === "string") summaries.set(node.id, node.summary);
+      return summaries;
     },
   });
   /** The branch's PRs, read as the cloud connection's account from the pinned repository. */
@@ -1005,7 +1043,15 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       let pending = joined?.read;
       if (!pending) {
         const startedAt = now();
-        const read = run(resolved.read, statusLookup(resolved.read, parsed.data.prNumber, parts, resolved.generation), started);
+        // Views joining this flight share the summaries read too.
+        const read = run(resolved.read, statusLookup(resolved.read, parsed.data.prNumber, parts, resolved.generation), started)
+          .then(async reply => {
+            if (!reply.ids.length) return reply.read;
+            // Without the summaries a reason keeps the title alone; the checks themselves are already exact.
+            const summaries = await run(resolved.read, summariesLookup(resolved.read, reply.ids), started).catch(() => null);
+            if (summaries?.size) reply.withSummaries(summaries);
+            return reply.read;
+          });
         const flight = { parts, read };
         flights.set(key, [...flights.get(key) ?? [], flight]);
         while (flights.size > 64) flights.delete(flights.keys().next().value!);

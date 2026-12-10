@@ -38,6 +38,7 @@ const originalOrder = [
   "workbench-status",
   "simulator-tab",
   "context-gauge",
+  "review-checks",
   "claude-runtime-ui",
   "codex-runtime-ui",
   "shared-default-model",

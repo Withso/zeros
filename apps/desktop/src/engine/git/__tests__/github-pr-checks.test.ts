@@ -97,6 +97,26 @@ describe("Local pull request checks", () => {
     expect(result.expected).toEqual([{ name: "Preview deployment" }]);
   });
 
+  it("carries a plain-text reason only for runs that failed, were cancelled, timed out or failed to start", async () => {
+    const output = (title: string | null, summary: string | null) => ({ output: { title, summary, text: null, annotations_count: 0 } });
+    oct.checks.listForRef.mockResolvedValue({ data: { check_runs: [
+      { ...run("test", "failure"), ...output("Tests **failed**", "## Summary\n\n- `3` <b>failing</b> in [run](https://example.test/run)") },
+      { ...run("lint", "success"), ...output("Lint passed", "All good") },
+      { ...run("deploy", "startup_failure"), ...output(null, "The job was not started   because the runner label is unknown.") },
+      { ...run("e2e", "cancelled"), ...output(null, null) },
+      run("build", "timed_out"),
+    ] } } as never);
+    const result = await getPrChecks({ workspaceId: "ws-reason", prNumber: 7 });
+    expect(Object.fromEntries(result.checks.map((check) => [check.name, check.reason]))).toEqual({
+      test: "Tests failed\nSummary 3 failing in run",
+      lint: undefined,
+      deploy: "The job was not started because the runner label is unknown.",
+      e2e: undefined,
+      build: undefined,
+    });
+    expect(result.checks.find((check) => check.name === "lint")).not.toHaveProperty("reason");
+  });
+
   it("keeps the checks when branch protection and rules cannot be read", async () => {
     oct.repos.getBranch.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
     oct.request.mockRejectedValue(Object.assign(new Error("Forbidden"), { status: 403 }));

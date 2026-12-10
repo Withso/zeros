@@ -2163,6 +2163,8 @@ export interface PrCheck {
   /** Omitted means branch requirements are unknown, not false. */
   required?: boolean;
   rerunnable?: boolean;
+  /** Plain text from a failed run's output; absent for other runs and older engines. */
+  reason?: string;
 }
 
 export interface PrDeployment {

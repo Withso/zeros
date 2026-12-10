@@ -46,6 +46,7 @@ import { githubRemoteIdentity, type GithubRemoteIdentity } from "../db/projects"
 import { push } from "./ops";
 import type { PR, PrLabel, PrPerson, PrState } from "./types";
 import { setGitCredentialSource } from "./credential-broker";
+import { checkRunReason } from "../../../shared/check-run-reason";
 import {
   GITHUB_GIT_HOST,
   GITHUB_GIT_HTTP_USERNAME,
@@ -2257,6 +2258,9 @@ export interface PrCheck {
   required?: boolean;
   /** A GitHub Actions run, which Re-run failed can start again. */
   rerunnable?: boolean;
+  /** Why a failed, cancelled, timed-out or never-started run ended, as plain text from its output title and
+   *  summary. Absent for other runs, commit statuses, and older engines. */
+  reason?: string;
 }
 
 export interface PrDeployment {
@@ -2377,15 +2381,19 @@ export async function getPrChecks(opts: {
     ),
     requiredNames,
   ]);
-  const checks: PrCheck[] = runs.data.check_runs.map((c) => ({
-    name: c.name,
-    status: c.status,
-    conclusion: c.conclusion,
-    detailsUrl: c.details_url ?? c.html_url ?? null,
-    startedAt: c.started_at ? new Date(c.started_at).getTime() : null,
-    completedAt: c.completed_at ? new Date(c.completed_at).getTime() : null,
-    rerunnable: c.app?.slug === "github-actions",
-  }));
+  const checks: PrCheck[] = runs.data.check_runs.map((c) => {
+    const reason = checkRunReason(c.conclusion, c.output);
+    return {
+      name: c.name,
+      status: c.status,
+      conclusion: c.conclusion,
+      detailsUrl: c.details_url ?? c.html_url ?? null,
+      startedAt: c.started_at ? new Date(c.started_at).getTime() : null,
+      completedAt: c.completed_at ? new Date(c.completed_at).getTime() : null,
+      rerunnable: c.app?.slug === "github-actions",
+      ...(reason ? { reason } : {}),
+    };
+  });
   // Commit statuses: keep only the latest per context (the API returns
   // newest-first). Surface deploy-like contexts as deployment cards.
   const seen = new Set<string>();
