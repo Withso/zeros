@@ -21,6 +21,7 @@ const GITHUB_CONNECT_ERROR_KINDS = [
   "GITHUB_REPO_NOT_INSTALLED",
   "GITHUB_INSTALLATION_SUSPENDED",
   "access_denied",
+  "account_mismatch",
   "authorization_expired",
   "github_unavailable",
   "handoff_expired",

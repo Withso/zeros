@@ -43,7 +43,7 @@ function parseParked(raw: string | null): Map<string, GithubAppCredential> {
     if (value?.version !== 1 || !Array.isArray(value.connections)) return parked;
     for (const entry of value.connections) {
       const credential = parseCredential(entry);
-      if (credential?.ownerSub) parked.set(credential.ownerSub, credential);
+      if (credential?.ownerSub && credential.source !== "account") parked.set(credential.ownerSub, credential);
     }
   } catch {
     return parked;
@@ -59,7 +59,9 @@ function serializeParked(parked: ReadonlyMap<string, GithubAppCredential>): stri
 /**
  * Put `owner`'s GitHub App connection in the shared slot, parking the one there
  * when it belongs to another account. A connection without a recorded owner
- * predates this and stays where it is. Returns whether the slot changed.
+ * predates this and stays where it is. A cache of an account connection is never
+ * parked: it is dropped on sign-out or a switch and fetched again for its account.
+ * Returns whether the slot changed.
  */
 export function selectGithubAppConnection(store: GithubAppSlotStore, owner: string | null): boolean {
   let changed = false;
@@ -73,11 +75,13 @@ export function selectGithubAppConnection(store: GithubAppSlotStore, owner: stri
 
 export function githubAppSlotsForOwner(values: Record<string, string | null>, owner: string | null) {
   const inUse = parseSlot(values[GITHUB_APP_ACCOUNT]);
-  if (!owner || (values[GITHUB_APP_ACCOUNT] && !inUse?.ownerSub) || inUse?.ownerSub === owner) {
+  const accountCache = inUse?.source === "account";
+  if (!owner) return accountCache ? { ...values, [GITHUB_APP_ACCOUNT]: null } : values;
+  if ((values[GITHUB_APP_ACCOUNT] && !inUse?.ownerSub) || inUse?.ownerSub === owner) {
     return values;
   }
   const parked = parseParked(values[GITHUB_APP_PARKED_ACCOUNT]);
-  if (inUse?.ownerSub) {
+  if (inUse?.ownerSub && !accountCache) {
     parked.delete(inUse.ownerSub);
     parked.set(inUse.ownerSub, inUse);
   }

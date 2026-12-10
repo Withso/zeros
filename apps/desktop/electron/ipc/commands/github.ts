@@ -28,8 +28,10 @@ import {
   beginGithubAppConnection,
   cancelGithubAppConnection,
   disconnectGithubApp,
+  githubAccountConnectionSummary,
   recheckGithubAppInstallations,
   refreshGithubAppCredential,
+  useGithubAccountConnection,
 } from "../../github-app-flow";
 import { GithubPatUndoStore } from "../../github-pat-undo";
 import {
@@ -242,7 +244,7 @@ export async function getGithubAuthSnapshot(
 ): Promise<GithubAuthSnapshot> {
   assertAccount(expectedAccount);
   const selectedMethod = await githubCredentialStore.getSelectedMethod();
-  const [cli, app, pat] = await Promise.all([
+  const [cli, app, pat, account] = await Promise.all([
     detectGhCli().catch(() => ({
       available: false,
       authenticated: false,
@@ -253,6 +255,7 @@ export async function getGithubAuthSnapshot(
     })),
     storedMethodSummary("github-app", refreshAppInstallations),
     storedMethodSummary("pat"),
+    githubAccountConnectionSummary().catch(() => undefined),
   ]);
 
   const cliSummary: GithubCredentialSummary =
@@ -305,6 +308,7 @@ export async function getGithubAuthSnapshot(
       pat,
     },
     agentCredentials: agentGitCredentials.state(),
+    ...(account ? { account } : {}),
   };
   if (rejectedPatToken) {
     const current = await githubCredentialStore.get("pat");
@@ -333,7 +337,7 @@ export const ghMethodSelect: CommandHandler = async (args) => {
     method === "gh-cli"
       ? await githubCredentialStore.get("gh-cli")
       : method === "github-app"
-        ? await refreshGithubAppCredential().catch((error: unknown) =>
+        ? await (async () => await refreshGithubAppCredential() ?? await useGithubAccountConnection())().catch((error: unknown) =>
             throwGithubAppCommandError(error, "gh_method_select"),
           )
         : await githubCredentialStore.get(method);
@@ -506,12 +510,15 @@ export function withNativeErrors(handler: CommandHandler): CommandHandler {
  * open the repository picker explicitly. Older callers keep their default. */
 export const ghAppConnect: CommandHandler = async (args) => {
   try {
-    const flowKind = await beginGithubAppConnection(
-      args.installFlow !== false,
-      args.forceInstall === true,
-      args.preserveSelectedMethod === true,
-      ...(args.shared === undefined ? [] : [sharedGithubTarget.parse(args.shared)] as const),
-    );
+    const options = [args.installFlow !== false, args.forceInstall === true, args.preserveSelectedMethod === true] as const;
+    const shared = args.shared === undefined ? undefined : sharedGithubTarget.parse(args.shared);
+    const account = {
+      ...(args.switchAccount === true ? { switchAccount: true } : {}),
+      ...(shared && args.personalCloud === true ? { personalCloud: true } : {}),
+    };
+    const flowKind = Object.keys(account).length
+      ? await beginGithubAppConnection(...options, shared, account)
+      : await beginGithubAppConnection(...options, ...(shared ? [shared] as const : []));
     return flowKind ? { flowKind } : null;
   } catch (error) {
     throwGithubAppCommandError(
@@ -527,6 +534,10 @@ export const ghAppCancel: CommandHandler = () => cancelGithubAppConnection();
 /** Remove only the addressed method. Active App/PAT falls back to gh CLI. */
 export const ghMethodDisconnect: CommandHandler = async (args) => {
   const method = requireMethod(args, "gh_method_disconnect");
+  if (args.scope !== undefined && (method !== "github-app" || (args.scope !== "this-mac" && args.scope !== "everywhere"))) {
+    throw new Error("gh_method_disconnect: unknown disconnect scope");
+  }
+  const scope = args.scope === "everywhere" ? "everywhere" : "this-mac";
   assertAccount(args.userId);
   const selected = await githubCredentialStore.getSelectedMethod();
   let undo: { id: string; expiresAtMs: number } | undefined;
@@ -544,7 +555,8 @@ export const ghMethodDisconnect: CommandHandler = async (args) => {
     }
     try {
       if (method === "github-app") {
-        const removed = await disconnectGithubApp(typeof args.userId === "string" ? args.userId : undefined).catch((error: unknown) =>
+        const owner = typeof args.userId === "string" ? args.userId : undefined;
+        const removed = await (scope === "everywhere" ? disconnectGithubApp(owner, scope) : disconnectGithubApp(owner)).catch((error: unknown) =>
           throwGithubAppCommandError(error, "gh_method_disconnect"),
         );
         if (!removed) {

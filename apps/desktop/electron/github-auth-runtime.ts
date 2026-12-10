@@ -62,6 +62,11 @@ function readSelectedMethod(): GithubAuthMethod | null {
     : null;
 }
 
+/** A Mac that never chose a method; `getSelectedMethod` reports the gh CLI default for it. */
+export function githubAuthMethodUnset(): boolean {
+  return readSelectedMethod() === null;
+}
+
 function writeGithubSettings(patch: Record<string, unknown>): void {
   opSettingsWrite("user", { github: patch });
 }

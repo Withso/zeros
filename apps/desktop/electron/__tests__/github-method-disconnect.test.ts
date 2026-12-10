@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  accountSummary: vi.fn(async (): Promise<unknown> => undefined),
+  useAccount: vi.fn(async (): Promise<unknown> => null),
   beginApp: vi.fn(),
   clear: vi.fn(),
   detectGhCli: vi.fn(),
@@ -38,8 +40,10 @@ vi.mock("../github-app-flow", () => ({
   beginGithubAppConnection: mocks.beginApp,
   cancelGithubAppConnection: vi.fn(),
   disconnectGithubApp: mocks.disconnectApp,
+  githubAccountConnectionSummary: mocks.accountSummary,
   recheckGithubAppInstallations: vi.fn(),
   refreshGithubAppCredential: mocks.refreshApp,
+  useGithubAccountConnection: mocks.useAccount,
 }));
 
 vi.mock("../sidecar", () => ({
@@ -321,5 +325,107 @@ describe("a GitHub App connection the engine's retry rejected", () => {
     expect(mocks.pushToEngine).toHaveBeenCalledTimes(1);
     await ghCredentialClear({ method: "github-app", reason: "credential-invalid" }, {} as never);
     expect(forcedRefreshes()).toBe(2);
+  });
+});
+
+describe("GitHub App tokens from the Zeros account", () => {
+  const cache = {
+    method: "github-app", source: "account", accessToken: "ghu_account", login: "octocat", gitHost: "github.com",
+    gitHttpUsername: "x-access-token", ownerSub: "account-1", expiresAtMs: 4_102_444_800_000, connectionId: "conn-1",
+  } as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetGithubAppRejectionForTests();
+    mocks.sessionUser = { sub: "account-1" };
+    mocks.account = "account-1";
+    mocks.accountSummary.mockResolvedValue(undefined);
+    mocks.useAccount.mockResolvedValue(null);
+    mocks.detectGhCli.mockResolvedValue({ available: true, authenticated: false, configured: false, health: "not-connected" });
+    mocks.get.mockResolvedValue(null);
+    mocks.getSelectedMethod.mockResolvedValue("gh-cli");
+    mocks.isExplicitlyDisconnected.mockReturnValue(false);
+    mocks.pushToEngine.mockResolvedValue(undefined);
+    mocks.refreshApp.mockResolvedValue(null);
+    mocks.setFallbackMethod.mockResolvedValue(undefined);
+    mocks.setSelectedMethod.mockResolvedValue(undefined);
+    mocks.disconnectApp.mockResolvedValue(true);
+    mocks.verifyGithubToken.mockResolvedValue({ login: "octocat" });
+  });
+  afterEach(() => { mocks.sessionUser = null; mocks.account = null; });
+
+  it("adds no account state where the legacy flow applies", async () => {
+    const snapshot = await ghAuthSnapshot({}, {} as never);
+    expect(snapshot).not.toHaveProperty("account");
+    expect(Object.keys(snapshot as object)).toEqual(["selectedMethod", "methods", "agentCredentials"]);
+  });
+
+  it("reports the account connection to Settings", async () => {
+    mocks.accountSummary.mockResolvedValue({ state: "connected", login: "octocat" });
+    await expect(ghAuthSnapshot({}, {} as never)).resolves.toMatchObject({ account: { state: "connected", login: "octocat" } });
+  });
+
+  it("uses the account connection on this Mac when its slot is empty", async () => {
+    mocks.useAccount.mockResolvedValue(cache);
+    await ghMethodSelect({ method: "github-app" }, {} as never);
+    expect(mocks.useAccount).toHaveBeenCalledTimes(1);
+    expect(mocks.setSelectedMethod).toHaveBeenCalledWith("github-app");
+    expect(mocks.pushToEngine).toHaveBeenCalled();
+  });
+
+  it("still asks for a connection when there is none", async () => {
+    await expect(ghMethodSelect({ method: "github-app" }, {} as never)).rejects.toThrow("Connect the GitHub App first");
+    expect(mocks.setSelectedMethod).not.toHaveBeenCalled();
+  });
+
+  it("disconnects this Mac by default and everywhere only when asked", async () => {
+    mocks.getSelectedMethod.mockResolvedValue("github-app");
+    await ghMethodDisconnect({ method: "github-app", userId: "account-1" }, {} as never);
+    expect(mocks.disconnectApp).toHaveBeenLastCalledWith("account-1");
+    await ghMethodDisconnect({ method: "github-app", userId: "account-1", scope: "everywhere" }, {} as never);
+    expect(mocks.disconnectApp).toHaveBeenLastCalledWith("account-1", "everywhere");
+    expect(mocks.setFallbackMethod).toHaveBeenCalledWith("gh-cli");
+    await expect(ghMethodDisconnect({ method: "pat", scope: "everywhere" }, {} as never)).rejects.toThrow("scope");
+  });
+
+  it("keeps the selection when disconnecting everywhere fails", async () => {
+    mocks.getSelectedMethod.mockResolvedValueOnce("github-app").mockResolvedValue("gh-cli");
+    mocks.get.mockResolvedValue(cache);
+    mocks.disconnectApp.mockRejectedValueOnce(new Error("offline"));
+    await expect(ghMethodDisconnect({ method: "github-app", scope: "everywhere" }, {} as never)).rejects.toThrow();
+    expect(mocks.setSelectedMethod).toHaveBeenCalledWith("github-app");
+  });
+
+  it("passes a switch request to the browser flow", async () => {
+    mocks.beginApp.mockResolvedValue("oauth");
+    await ghAppConnect({ installFlow: false, switchAccount: true }, {} as never);
+    expect(mocks.beginApp).toHaveBeenCalledWith(false, false, false, undefined, { switchAccount: true });
+  });
+
+  it("names a Personal Cloud target so only it joins the account connection", async () => {
+    mocks.beginApp.mockResolvedValue("oauth");
+    const shared = { organizationId: "0f1c9a52-6a1e-4f4e-9a55-0a3b4c5d6e7f", userId: "6f1c9a52-6a1e-4f4e-9a55-0a3b4c5d6e7f", expected: "a".repeat(64) };
+    await ghAppConnect({ installFlow: false, shared, personalCloud: true }, {} as never);
+    expect(mocks.beginApp).toHaveBeenLastCalledWith(false, false, false, shared, { personalCloud: true });
+    await ghAppConnect({ installFlow: false, shared }, {} as never);
+    expect(mocks.beginApp).toHaveBeenLastCalledWith(false, false, false, shared);
+  });
+
+  it("reads the method summaries and the account connection together", async () => {
+    let release!: (value: unknown) => void;
+    mocks.detectGhCli.mockReturnValue(new Promise((done) => { release = done; }));
+    mocks.accountSummary.mockResolvedValue({ state: "connected", login: "octocat" });
+    const snapshot = ghAuthSnapshot({}, {} as never);
+    await vi.waitFor(() => expect(mocks.accountSummary).toHaveBeenCalled(), { timeout: 500 });
+    release({ available: true, authenticated: false, configured: false, health: "not-connected" });
+    await expect(snapshot).resolves.toMatchObject({ account: { state: "connected" } });
+  });
+
+  it("asks the account to replace a token the engine rejected", async () => {
+    mocks.get.mockResolvedValue(cache);
+    mocks.refreshApp.mockResolvedValue({ ...cache, accessToken: "ghu_next" });
+    await ghCredentialClear({ method: "github-app", reason: "credential-invalid" }, {} as never);
+    expect(mocks.refreshApp).toHaveBeenCalledWith({ force: true });
+    expect(mocks.pushToEngine).toHaveBeenCalledTimes(1);
   });
 });
