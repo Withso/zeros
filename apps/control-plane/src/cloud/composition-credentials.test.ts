@@ -117,30 +117,29 @@ it("uses membership configuration without source continuation for a relay room",
   assembled.connections?.close();
 });
 
-it("grants a hold-capable worker its GitHub credential for 15 minutes only while the deployment enables it", async () => {
+it("grants each worker generation its own GitHub credential hold, with no deployment switch", async () => {
   const workspace = { id: randomUUID(), organizationId: randomUUID(), creatorUserId: randomUUID(), state: "running", repository: "owner/project", branch: "topic", baseBranch: "main", loginRevision: "0" } as CloudV2Workspace;
   const token = newCloudV2Token("worker").token, boot = randomUUID(), hash = "c".repeat(64);
-  for (const enabled of [false, true]) {
-    const config = {
-      github: null, deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite", cloudAgentCredentials: { settingsSecretKeyV1: Buffer.alloc(32, 1).toString("base64url") },
-      cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test", githubTokenHold: enabled,
-        workerSigningKey: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
-        runtime: { sha256: "a".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
-    } as Config;
-    const assembled = createCloudV2(config, { query: vi.fn() } as unknown as pg.Pool, { relay: false, lifecycle: false })!;
-    vi.spyOn(assembled.store, "workerSession").mockResolvedValue(workspace as Awaited<ReturnType<typeof assembled.store.workerSession>>);
-    const app = new Hono().route("/", createCloudV2WorkerRoutes(assembled.workers));
-    for (const features of ["github-user-token-v1", "github-user-token-v1,github-token-hold-v1"]) {
-      for (const failed of [undefined, hash]) {
-        github.workspaceToken.mockClear();
-        const response = await app.request("/v2/cloud/worker/github-token", { method: "POST",
-          headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": features, "content-type": "application/json" },
-          body: JSON.stringify({ purpose: "git", ...(failed ? { failedTokenSha256: failed } : {}) }) });
-        expect(response.status).toBe(200);
-        expect(Object.keys(await response.json()).sort()).toEqual(["expiresAt", "token"]);
-        const held = enabled && features.includes("github-token-hold-v1");
-        expect(github.workspaceToken).toHaveBeenCalledExactlyOnceWith(workspace, "user", "git", failed, ...(held ? [15 * 60_000] : []));
-      }
+  const config = {
+    github: null, deploymentChannel: "alpha", inviteLinkBase: "https://app.example.test/invite", cloudAgentCredentials: { settingsSecretKeyV1: Buffer.alloc(32, 1).toString("base64url") },
+    cloudV2: { boat: { apiKey: "synthetic-boat-credential" }, apiUrl: "https://api.example.test", realtimeUrl: "https://rt.example.test",
+      workerSigningKey: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
+      runtime: { sha256: "a".repeat(64), store: { endpoint: "https://store.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" } } },
+  } as Config;
+  const assembled = createCloudV2(config, { query: vi.fn() } as unknown as pg.Pool, { relay: false, lifecycle: false })!;
+  vi.spyOn(assembled.store, "workerSession").mockResolvedValue(workspace as Awaited<ReturnType<typeof assembled.store.workerSession>>);
+  const app = new Hono().route("/", createCloudV2WorkerRoutes(assembled.workers));
+  // An older worker keeps the two-minute broker deadline; github-token-hold-v1 15 minutes; v2 the Conductor-style hold.
+  for (const [features, holdMs] of [["github-user-token-v1", undefined], ["github-user-token-v1,github-token-hold-v1", 15 * 60_000],
+    ["github-user-token-v1,github-token-hold-v1,github-token-hold-v2", 2 * 60 * 60_000]] as const) {
+    for (const failed of [undefined, hash]) {
+      github.workspaceToken.mockClear();
+      const response = await app.request("/v2/cloud/worker/github-token", { method: "POST",
+        headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": features, "content-type": "application/json" },
+        body: JSON.stringify({ purpose: "git", ...(failed ? { failedTokenSha256: failed } : {}) }) });
+      expect(response.status).toBe(200);
+      expect(Object.keys(await response.json()).sort()).toEqual(["expiresAt", "token"]);
+      expect(github.workspaceToken).toHaveBeenCalledExactlyOnceWith(workspace, "user", "git", failed, ...(holdMs ? [holdMs] : []));
     }
   }
 });

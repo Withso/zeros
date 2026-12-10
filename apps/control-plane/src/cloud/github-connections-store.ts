@@ -168,6 +168,14 @@ export type RefreshCloudGithub = CloudGithubRotation | CloudGithubRotation["exch
 /** The exchange ended without GitHub rotating, so the stored refresh token is unspent. */
 const UNSPENT_REFRESH_ERRORS = new Set(["github_oauth_failed", "github_not_configured"]);
 const RENEW_MARGIN_MS = 60_000;
+/** The expiry margin under which a credential read renews first: `renewBelowMs` (never below `minRemainingMs`) only for an
+ * App pair that can renew now (its refresh token lives on, no rotation lease or cool-down), else `minRemainingMs`. */
+function renewalFloor(row: Pick<Row, "refresh_lease" | "refresh_lease_until">, material: CloudGithubCredential, now: number,
+  minRemainingMs: number, renewBelowMs?: number): number {
+  const coolingDown = row.refresh_lease === null && row.refresh_lease_until !== null && row.refresh_lease_until.getTime() > now;
+  return renewBelowMs !== undefined && material.method === "github-app" && material.refreshExpiresAt > now + RENEW_MARGIN_MS && !coolingDown
+    ? Math.max(minRemainingMs, renewBelowMs) : minRemainingMs;
+}
 
 export type GithubAccountIntent = "connect" | "reconnect" | "switch";
 const CLOUD_OAUTH_STATE_TTL_MS = 10 * 60_000;
@@ -710,13 +718,15 @@ export class CloudGithubConnectionStore {
 
   /** The caller owns a live source/context fence in this same transaction.
    * Renewal stays outside it so no database connection waits for GitHub. */
-  async currentCredential(tx: Tx, scope: CloudGithubConnectionScope): Promise<CloudGithubCredentialSnapshot | null> {
-    return this.usable(scope, await this.snapshot(tx, scope));
+  /** `renewBelowMs`: credential() would renew a renewable App pair this close to expiry first (renewalFloor), so null. */
+  async currentCredential(tx: Tx, scope: CloudGithubConnectionScope, renewBelowMs?: number): Promise<CloudGithubCredentialSnapshot | null> {
+    return this.usable(scope, await this.snapshot(tx, scope), renewBelowMs);
   }
-  private usable(scope: CloudGithubConnectionScope, value: Snapshot): CloudGithubCredentialSnapshot | null {
+  private usable(scope: CloudGithubConnectionScope, value: Snapshot, renewBelowMs?: number): CloudGithubCredentialSnapshot | null {
     const { row, material } = this.selectedCredential(value);
-    if ((material.expiresAt !== null && material.expiresAt <= Date.now() + 60_000) ||
-      (row.expires_at !== null && row.expires_at.getTime() <= Date.now() + 60_000) || row.refresh_lease !== null) return null;
+    const floor = renewalFloor(row, material, Date.now(), RENEW_MARGIN_MS, renewBelowMs);
+    if ((material.expiresAt !== null && material.expiresAt <= Date.now() + floor) ||
+      (row.expires_at !== null && row.expires_at.getTime() <= Date.now() + floor) || row.refresh_lease !== null) return null;
     return { material, identity: { id: row.github_user_id, login: row.github_login }, generation: value.generation,
       assertCurrent: () => this.assertCurrent(scope, value.generation) };
   }
@@ -731,6 +741,9 @@ export class CloudGithubConnectionStore {
     refresh?: RefreshCloudGithub,
     failedTokenSha256?: string,
     minRemainingMs = RENEW_MARGIN_MS,
+    /** Renew a renewable App pair this close to expiry, best effort: when that renewal fails, the current credential is
+     * served under `minRemainingMs` alone, as without it. */
+    renewBelowMs?: number,
   ): Promise<CloudGithubCredentialSnapshot> {
     const value = await this.read(scope), { row, material } = this.selectedCredential(value, scope[desktopAppRow]);
     if (failedTokenSha256 === createHash("sha256").update(material.accessToken).digest("hex")) {
@@ -739,7 +752,7 @@ export class CloudGithubConnectionStore {
         [row.id, row.version],
       )).rowCount);
       // A late report must not expire a concurrently rotated credential.
-      if (!marked) return this.credential(scope, refresh, undefined, minRemainingMs);
+      if (!marked) return this.credential(scope, refresh, undefined, minRemainingMs, renewBelowMs);
       row.expires_at = new Date(0);
     }
     const now = Date.now();
@@ -749,11 +762,9 @@ export class CloudGithubConnectionStore {
     const coolingDown = row.refresh_lease === null && row.refresh_lease_until !== null && row.refresh_lease_until.getTime() > now;
     if (coolingDown && ((material.expiresAt !== null && material.expiresAt <= now) || (row.expires_at !== null && row.expires_at.getTime() <= now)))
       throw new HttpError(503, "github_refresh_pending", "GitHub is refreshing this connection. Try again shortly.");
-    if (!coolingDown && (
-      (material.expiresAt !== null && material.expiresAt <= now + minRemainingMs) ||
-      (row.expires_at !== null && row.expires_at.getTime() <= now + minRemainingMs) ||
-      row.refresh_lease !== null
-    )) {
+    const due = (floor: number) => (material.expiresAt !== null && material.expiresAt <= now + floor) ||
+      (row.expires_at !== null && row.expires_at.getTime() <= now + floor) || row.refresh_lease !== null;
+    if (!coolingDown && due(minRemainingMs)) {
       if (
         material.method !== "github-app" ||
         !refresh ||
@@ -761,6 +772,15 @@ export class CloudGithubConnectionStore {
       )
         throw expired();
       await this.renew(scope, value.generation, row, material, refresh);
+      await this.assertCurrent(scope, value.generation);
+      return this.credential(scope);
+    }
+    // A held grant's early renewal (github-token-hold-v2) spends the rotation now, while the pair still serves.
+    // Only a raised floor renews here: a cooling-down or unrenewable pair is served under `minRemainingMs` alone.
+    const early = renewalFloor(row, material, now, minRemainingMs, renewBelowMs);
+    if (refresh && material.method === "github-app" && early > minRemainingMs && due(early)) {
+      try { await this.renew(scope, value.generation, row, material, refresh); }
+      catch { return this.credential(scope, refresh, undefined, minRemainingMs); }
       await this.assertCurrent(scope, value.generation);
       return this.credential(scope);
     }

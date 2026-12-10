@@ -28,7 +28,24 @@ const installations = z.object({
     .max(100),
 });
 
-const syncAccessRequired = () => new HttpError(403, "github_access_required", "Your GitHub account needs access to this repository.");
+/** A VM credential's broker deadline for a worker that does not hold one (no github-token-hold-v1). */
+export const GITHUB_VM_TOKEN_DEADLINE_MS = 120_000;
+/** A held VM credential (github-token-hold-v1/v2) stops being handed out this long before its own expiry, so a clone,
+ * push or gh run started on it keeps a live credential for at least this long. */
+export const GITHUB_HELD_TOKEN_MARGIN_MS = 30 * 60_000;
+/** A renewable App pair this close to expiry is renewed before it is held (best effort), so every held grant is at least
+ * 15 minutes long: the worker's long-grant refresh point (five minutes before it) applies. */
+export const GITHUB_HELD_TOKEN_RENEW_MS = GITHUB_HELD_TOKEN_MARGIN_MS + 15 * 60_000;
+/** The worker refreshes a grant longer than this five minutes before its deadline, a shorter one ten seconds before. */
+const WORKER_LONG_GRANT_MS = 10 * 60_000;
+/** A held credential's broker deadline: `holdMs` long, ending the margin before the credential's own expiry. A credential
+ * too close to its expiry for a long grant (a PAT, a cooling-down pair, a failed early renewal) gets the two-minute one. */
+export function heldGithubDeadline(expiresAt: number | null | undefined, holdMs: number, now = Date.now()): number {
+  const held = Math.min((expiresAt ?? Infinity) - GITHUB_HELD_TOKEN_MARGIN_MS, now + holdMs);
+  return held - now > WORKER_LONG_GRANT_MS ? held : Math.min(expiresAt ?? Infinity, now + GITHUB_VM_TOKEN_DEADLINE_MS);
+}
+
+const syncAccessRequired =() => new HttpError(403, "github_access_required", "Your GitHub account needs access to this repository.");
 
 /** VM credentials keep the selected human's scope. Computer builds and Mac
  * sync use installation credentials scoped to the exact repository. */
@@ -45,11 +62,14 @@ export function createSelectedCloudGithubTokens(
     beforeRelease: () => Promise<void> = async () => {},
     failedTokenSha256?: string,
     prepared?: Awaited<ReturnType<CloudGithubConnections["access"]>> & { probe?<T>(work: (api: CloudGithubApi) => Promise<T>): Promise<T> },
-    /** A VM credential's broker deadline: two minutes, or longer for a worker that drops it on revocation signals. */
-    holdMs = 120_000,
+    /** A held VM credential's broker deadline (heldGithubDeadline), for a worker that drops it on revocation signals;
+     * without it, two minutes. A `prepared` grant's caller applies GITHUB_HELD_TOKEN_RENEW_MS itself. */
+    holdMs?: number,
   ) => {
     if (purpose === "sync" && (access !== "read" || !target.repositoryId)) throw syncAccessRequired();
-    const grant: NonNullable<typeof prepared> = prepared ?? await connections.access(scope, failedTokenSha256);
+    const grant: NonNullable<typeof prepared> = prepared ?? await (holdMs && purpose !== "sync" && purpose !== "computer"
+      ? connections.access(scope, failedTokenSha256, { renewBelowMs: GITHUB_HELD_TOKEN_RENEW_MS })
+      : connections.access(scope, failedTokenSha256));
     const checkAccess = async (api: CloudGithubApi) => {
       const repository = await api.repository(target);
       if (access === "write" && !repository.canPush)
@@ -75,9 +95,9 @@ export function createSelectedCloudGithubTokens(
       // This is a broker cache deadline, not a claimed GitHub token lifetime.
       return {
         token: grant.material.accessToken,
-        expiresAt: Math.min(
+        expiresAt: holdMs ? heldGithubDeadline(grant.material.expiresAt, holdMs) : Math.min(
           grant.material.expiresAt ?? Infinity,
-          Date.now() + holdMs,
+          Date.now() + GITHUB_VM_TOKEN_DEADLINE_MS,
         ),
       };
     }

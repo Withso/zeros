@@ -251,6 +251,8 @@ export class CloudWorker {
   private acceptedConfigurationRevision?: bigint;
   private fixture?: WorkerConfig["workspace"]["devFixture"];
   private configurationRevision?: bigint;
+  /** The highest login revision the transport has named (loginRevisionSeen). */
+  private githubRevision?: bigint;
   private configuredReviewAvailable = false;
   private planReviewAvailable = false;
   private environmentVersion?: string;
@@ -471,6 +473,7 @@ export class CloudWorker {
       },
       frame: (raw) => this.receive(raw),
       runtimeUpdate: () => { this.runtimeUpdater?.hint(); void this.runtimeUpdater?.tick(); },
+      loginRevision: revision => this.loginRevisionSeen(revision),
       close: () => {
         this.online = false; this.appliedSections = undefined; this.disconnects++;
         for (const client of this.clients.values()) this.terminals?.detach(client);
@@ -740,6 +743,21 @@ export class CloudWorker {
     }
   }
 
+  private dropGithubGrants(): void {
+    this.tokens.invalidate(); this.githubCredentials.invalidate();
+    for (const flight of this.repositoryGithub.values()) { flight.tokens.invalidate(); flight.recovery.invalidate(); }
+  }
+
+  /** github-token-hold-v2: a login revision above the highest seen drops every held GitHub grant at once, before its
+   * configuration is read or applied, and even when that read fails or waits behind another configuration. */
+  private loginRevisionSeen(value: string): void {
+    if (this.disposed || !/^[0-9]{1,19}$/.test(value)) return;
+    const revision = BigInt(value), known = this.githubRevision;
+    if (known !== undefined && revision <= known) return;
+    this.githubRevision = revision;
+    if (known !== undefined) this.dropGithubGrants();
+  }
+
   private async configure(received: WorkerConfig): Promise<void> {
     // Activated: a global personal environment never applies (each lease brings its person's); one is ignored, not seeded.
     const config: WorkerConfig = received.actingUser === 1 && received.environment ? (({ environment: _ignored, ...rest }) => rest)(received) : received;
@@ -751,10 +769,7 @@ export class CloudWorker {
     if (this.acceptedConfigurationRevision !== undefined && revision < this.acceptedConfigurationRevision) return;
     // A new login revision can be a GitHub disconnect or account switch: no held credential outlives it, even when the rest
     // of this configuration then fails.
-    if (this.configurationRevision !== revision) {
-      this.tokens.invalidate(); this.githubCredentials.invalidate();
-      for (const flight of this.repositoryGithub.values()) { flight.tokens.invalidate(); flight.recovery.invalidate(); }
-    }
+    if (this.configurationRevision !== revision) this.dropGithubGrants();
     this.acting = config.actingUser === 1;
     this.environmentReloadEnabled = !this.acting && config.environmentReload === 1 && !!this.options.transport.environmentUpdates;
     // The Dev fixture's GitHub is its assigned broker, not api.github.com: its PR reads stay on the relay.

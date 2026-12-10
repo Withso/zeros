@@ -220,6 +220,17 @@ suite("worker GitHub credential (legacy workspace)", () => {
     expect(later.transactions).toBe(2);
   });
 
+  it("grants a github-token-hold-v2 worker two hours in the same two transactions, where v1 gets 15 minutes", async () => {
+    const at = Date.now();
+    expect((await (await request()).json()).expiresAt).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
+    let transactions = -1;
+    const response = await observeTransactionTiming(() => f.worker("github-token", { purpose: "git" }, { features: `${features()},github-token-hold-v2` }),
+      summary => { transactions = summary.transactions; });
+    expect(transactions).toBe(2);
+    // The fixture's PAT never expires: the grant is the full two-hour hold, ten times fewer requests than v1's.
+    expect((await response.json()).expiresAt).toBeGreaterThanOrEqual(at + 2 * 60 * 60_000);
+  });
+
   it("refuses a credential whose GitHub connection changed while GitHub was asked", async () => {
     during(() => pool.query("UPDATE cloud_github_credentials SET generation=gen_random_uuid() WHERE owner_user_id=$1", [f.creator.id]));
     expect(await refusedCause((await cost()).response)).toBe("github_authorization_changed");

@@ -388,10 +388,6 @@ export type CloudV2Config = {
   /** direct-github-v1: a creator-only workspace's worker that advertises it gets config.directGithub and answers its
    * owner's PR reads on the read socket with its own GitHub token. CLOUD_V2_DIRECT_GITHUB_ENABLED=true; default off. */
   directGithub?: boolean;
-  /** github-token-hold-v1: a legacy workspace's worker that advertises it gets its GitHub credential with a 15 min broker
-   * deadline (never past the credential's own expiry) instead of 2 min. CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED=true;
-   * default off. */
-  githubTokenHold?: boolean;
   /** history-cadence-v1: a worker that advertises it gets config.historyCadence "turn-30s" (a running turn's server copy at
    * most once per 30 s plus boundaries). CLOUD_V2_HISTORY_CADENCE=default|conductor; default "default". */
   historyCadence?: "default" | "conductor";
@@ -569,8 +565,6 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (environmentReloadQuiet && !["true", "false"].includes(environmentReloadQuiet)) throw new Error("Invalid environment: CLOUD_V2_ENVIRONMENT_RELOAD_QUIET_ENABLED must be true or false");
   const directGithub = env.CLOUD_V2_DIRECT_GITHUB_ENABLED?.trim().toLowerCase();
   if (directGithub && !["true", "false"].includes(directGithub)) throw new Error("Invalid environment: CLOUD_V2_DIRECT_GITHUB_ENABLED must be true or false");
-  const githubTokenHold = env.CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED?.trim().toLowerCase();
-  if (githubTokenHold && !["true", "false"].includes(githubTokenHold)) throw new Error("Invalid environment: CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED must be true or false");
   const historyCadence = env.CLOUD_V2_HISTORY_CADENCE?.trim().toLowerCase();
   if (historyCadence && !["default", "conductor"].includes(historyCadence)) throw new Error("Invalid environment: CLOUD_V2_HISTORY_CADENCE must be default or conductor");
   const historyTailRange = env.CLOUD_V2_HISTORY_TAIL_RANGE?.trim().toLowerCase();
@@ -710,7 +704,6 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     directGrantLife: directGrantLife === "true",
     environmentReloadQuiet: environmentReloadQuiet === "true",
     directGithub: directGithub === "true",
-    githubTokenHold: githubTokenHold === "true",
     historyCadence: historyCadence === "conductor" ? "conductor" : "default",
     historyTailRange: historyTailRange === "true",
     historyGzip: historyGzip === "true",

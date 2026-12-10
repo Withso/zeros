@@ -30,7 +30,8 @@ export function cloudGithubRequestContext(deps: {
 }) {
   /** `recheck`: the caller's fence, first in every recheck (the opening read is the caller's own). */
   const request = (workspaceId: string, userId: string, options: { checkout: boolean }, repository?: string, recheck?: (tx: Tx) => Promise<void>) => {
-    const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string }) => {
+    /** `renewBelowMs`: an opening read declines a renewable App pair this close to expiry, which access() renews first. */
+    const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string }, renewBelowMs?: number) => {
       if (expected && recheck) await recheck(tx);
       // Credential callers retain the source-retirement refusal even when a
       // deleted checkout no longer has readable PR metadata.
@@ -41,7 +42,8 @@ export function cloudGithubRequestContext(deps: {
       const scope = { organizationId: context.organizationId, userId: context.actorUserId ?? context.creatorUserId };
       let credential: CloudGithubCredentialSnapshot | null = null;
       if (expected) await deps.connections.store.assertCurrent(scope, expected.generation, tx);
-      else credential = await deps.connections.store.currentCredential(tx, scope);
+      else credential = renewBelowMs !== undefined ? await deps.connections.store.currentCredential(tx, scope, renewBelowMs)
+        : await deps.connections.store.currentCredential(tx, scope);
       if (!expected && !credential) return { context, scope, credential, admission: null };
       const admission = tokenAdmission !== undefined ? tokenAdmission
         : await deps.verifications.workspaceAdmission(tx, workspaceId, scope, expected?.generation ?? credential!.generation);
@@ -96,12 +98,13 @@ export function cloudGithubRequestContext(deps: {
     return { context, access };
   };
 
-  /** `repository`: one of a workspace of several's repositories; the first without one. */
-  const open = async (workspaceId: string, userId: string, options = { checkout: true }, repository?: string) => {
+  /** `repository`: one of a workspace of several's repositories; the first without one. `renewBelowMs`: a held VM grant's
+   * early renewal (github-token-hold-v2), best effort: the read after access() takes whatever credential it left. */
+  const open = async (workspaceId: string, userId: string, options = { checkout: true }, repository?: string, renewBelowMs?: number) => {
     const { read, bind } = request(workspaceId, userId, options, repository);
-    let initial = await withSystemTx(deps.pool, tx => read(tx));
+    let initial = await withSystemTx(deps.pool, tx => read(tx, undefined, renewBelowMs));
     if (!initial.credential) {
-      await deps.connections.access(initial.scope);
+      await (renewBelowMs !== undefined ? deps.connections.access(initial.scope, undefined, { renewBelowMs }) : deps.connections.access(initial.scope));
       initial = await withSystemTx(deps.pool, tx => read(tx));
     }
     if (!initial.admission) {
@@ -114,7 +117,7 @@ export function cloudGithubRequestContext(deps: {
   /** open() in one transaction that `fence` opens, as it opens every recheck. Null, granting nothing, when the fence
    * declines or the request needs work outside a transaction now or soon: a credential renewal, or a source
    * verification that is missing, failed or due for renewal (open() and the source lease do that work). */
-  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }) => {
+  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }, renewBelowMs?: number) => {
     let subject: { workspaceId: string; userId: string } | null = null;
     const recheck = async (tx: Tx) => {
       const again = await fence(tx);
@@ -124,7 +127,7 @@ export function cloudGithubRequestContext(deps: {
       subject = await fence(tx);
       if (!subject) return null;
       const started = request(subject.workspaceId, subject.userId, options, undefined, recheck);
-      return { started, initial: await started.read(tx) };
+      return { started, initial: await started.read(tx, undefined, renewBelowMs) };
     });
     if (!opened || !opened.initial.credential || !opened.initial.admission || Date.now() >= opened.initial.admission.refreshAt) return null;
     return opened.started.bind(opened.initial);

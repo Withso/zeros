@@ -120,6 +120,38 @@ database("cloud GitHub connection ownership and rotation", () => {
     expect((await store.credential(scope(), refresh, failedTokenSha256)).material.accessToken).toBe("synthetic-renewed-user");
     expect(refresh).toHaveBeenCalledOnce();
   });
+  it("renews an App pair early only for a held grant, and serves the current pair when that renewal fails unspent", async () => {
+    const ending = { ...app, expiresAt: Date.now() + 40 * 60_000 };
+    await store.save(scope(), await store.fingerprint(scope()), identity, ending);
+    const current = (renewBelowMs?: number) => withSystemTx(pool, tx => store.currentCredential(tx, scope(), renewBelowMs));
+    // An ordinary read serves forty minutes; a held grant's opening read declines it so the renewing path runs.
+    expect((await current())?.material.accessToken).toBe(ending.accessToken);
+    expect(await current(45 * 60_000)).toBeNull();
+    const refused = vi.fn(async (): Promise<typeof app> => { throw new HttpError(502, "github_oauth_failed", "unavailable"); });
+    expect((await store.credential(scope(), refused)).material.accessToken).toBe(ending.accessToken);
+    expect(refused).not.toHaveBeenCalled();
+    expect((await store.credential(scope(), refused, undefined, undefined, 45 * 60_000)).material.accessToken).toBe(ending.accessToken);
+    expect(refused).toHaveBeenCalledOnce();
+    const renewed = vi.fn(async () => ({ ...app, accessToken: "synthetic-early-renewal", expiresAt: Date.now() + 8 * 3_600_000 }));
+    expect((await store.credential(scope(), renewed, undefined, undefined, 45 * 60_000)).material.accessToken).toBe("synthetic-early-renewal");
+    expect(renewed).toHaveBeenCalledOnce();
+    expect((await current(45 * 60_000))?.material.accessToken).toBe("synthetic-early-renewal");
+  });
+  it("never renews a cooling-down App pair early for a held grant", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 40 * 60_000 });
+    await pool.query("UPDATE cloud_github_credentials SET refresh_lease_until=clock_timestamp()+interval '1 minute' WHERE org_id=$1", [organizationId]);
+    const refresh = vi.fn(async () => app);
+    expect((await store.credential(scope(), refresh, undefined, undefined, 45 * 60_000)).material.accessToken).toBe(app.accessToken);
+    expect((await withSystemTx(pool, tx => store.currentCredential(tx, scope(), 45 * 60_000)))?.material.accessToken).toBe(app.accessToken);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+  it("serves a PAT near its expiry to a held grant, which cannot renew it", async () => {
+    await save({ ...pat, expiresAt: Date.now() + 40 * 60_000 } as unknown as typeof pat);
+    const refresh = vi.fn(async () => app);
+    expect((await store.credential(scope(), refresh, undefined, undefined, 45 * 60_000)).material.accessToken).toBe(pat.accessToken);
+    expect((await withSystemTx(pool, tx => store.currentCredential(tx, scope(), 45 * 60_000)))?.material.accessToken).toBe(pat.accessToken);
+    expect(refresh).not.toHaveBeenCalled();
+  });
   it("keeps a rejected PAT expired until the user reconnects without substituting an App credential", async () => {
     await save();
     const hash = createHash("sha256").update(pat.accessToken).digest("hex");

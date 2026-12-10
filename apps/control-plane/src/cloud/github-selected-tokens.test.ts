@@ -168,21 +168,39 @@ describe("cloud Git and gh actors", () => {
     }
     expect(f.issued).toEqual([]);
   });
-  it("holds a VM credential for a hold-capable worker as asked, never past the credential's own expiry", async () => {
-    const hold = 15 * 60_000;
-    for (const method of ["github-app", "pat"] as const) {
-      const f = fixture(method), before = Date.now();
-      const held = await f.token(scope, target, "user", "git", async () => {}, undefined, undefined, hold);
-      expect(held.expiresAt).toBeGreaterThanOrEqual(before + hold);
-      expect(held.expiresAt).toBeLessThanOrEqual(Date.now() + hold);
-      if (method === "github-app") {
-        const ending = Date.now() + 4 * 60_000;
-        (f.snapshot.material as { expiresAt: number }).expiresAt = ending;
-        expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, hold)).expiresAt).toBe(ending);
+  it("holds a VM credential for a hold-capable worker as asked, ending half an hour before the credential's own expiry", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    try {
+      const at = Date.now(), long = 2 * 60 * 60_000, v1 = 15 * 60_000;
+      for (const method of ["github-app", "pat"] as const) {
+        const f = fixture(method);
+        // A fresh eight-hour GitHub user token (or a PAT, which never expires) is held two hours, as Conductor's worker holds it.
+        if (method === "github-app") (f.snapshot.material as { expiresAt: number }).expiresAt = at + 8 * 60 * 60_000;
+        expect((await f.token(scope, target, "user", "git", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + long);
+        expect((await f.token(scope, target, "user", "git", async () => {}, undefined, undefined, v1)).expiresAt).toBe(at + v1);
+        if (method === "github-app") {
+          // Later in its life it is held until half an hour before it expires, so a long clone or push started on it lives.
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 100 * 60_000;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 70 * 60_000);
+          // Too close to expiry for a long grant (a cooling-down pair or a failed early renewal): the two-minute deadline.
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 35 * 60_000;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 60_000;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 60_000);
+        }
+        expect((await f.token(scope, target, "user", "gh")).expiresAt).toBeLessThanOrEqual(at + 120_000);
+        expect(f.issued).toEqual([]);
       }
-      expect((await f.token(scope, target, "user", "gh")).expiresAt).toBeLessThanOrEqual(Date.now() + 120_000);
-      expect(f.issued).toEqual([]);
-    }
+    } finally { now.mockRestore(); }
+  });
+  it("asks for an early renewal of the connection's App pair only for a held VM credential", async () => {
+    const f = fixture(), credential = vi.fn(async () => f.snapshot);
+    const connections = new CloudGithubConnections({ credential } as unknown as CloudGithubConnectionStore, config, f.fetcher);
+    const token = createSelectedCloudGithubTokens({ query: vi.fn() } as unknown as pg.Pool, connections, f.fetcher);
+    await token(scope, target, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000);
+    expect(credential).toHaveBeenLastCalledWith(scope, expect.anything(), undefined, undefined, 45 * 60_000);
+    await token(scope, target, "user", "git");
+    expect(credential).toHaveBeenLastCalledWith(scope, expect.anything(), undefined);
   });
   it("narrows shared Computer builds to the pinned repository while workspaces keep the selected human", async () => {
     const f = fixture();
