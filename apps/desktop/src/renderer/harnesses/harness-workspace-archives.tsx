@@ -373,6 +373,7 @@ const { useSessionsStore, BLANK } =
   await import("../features/agent/sessions-store");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
 const { SettingsPage } = await import("../features/settings/settings-page");
+const { ShellFrame } = await import("../shell/shell-frame");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
 const { Toaster } = await import("../shared/ui/primitives/elements/toast");
 const { Button } = await import("../shared/ui/primitives/button");
@@ -519,7 +520,7 @@ function Harness() {
                 >
                   <DashboardPage />
                 </div>
-                {activePage === "settings" && <SettingsPage />}
+                {activePage === "settings" && <ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame>}
                 {activePage === "repo" && <RepoWorkspacesList project={repo} />}
                 {activePage === "workspace" && <HistoryRoute />}
               </main>
