@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mergeMcpSecrets, materializeMcp, selectMcpEntries, SECRET_REF, newOAuthBinding, sameOAuthIdentity } from "./model.js";
+import { McpConfigSchema, mergeMcpSecrets, materializeMcp, selectMcpEntries, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+  reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions } from "./model.js";
 
 describe("organization MCP configuration", () => {
   it("seals every new variable/header and retains only explicit same-row references", () => {
@@ -63,5 +64,65 @@ describe("organization MCP configuration", () => {
     const oauth = McpConfigSchema.parse({ ...config, auth: "oauth" });
     expect(sameOAuthIdentity({ config: oauth, secrets: {} }, { config: McpConfigSchema.parse({ ...oauth, oauth_client_mode: "auto", oauth_scopes: [] }), secrets: {} })).toBe(true);
     expect(sameOAuthIdentity({ config, secrets: {} }, { config: oauth, secrets: {} })).toBe(false);
+  });
+
+  describe("tool permissions", () => {
+    const remote = { name: "tool", transport: "http" as const, url: "https://example.test/mcp" };
+    const parse = (value: unknown) => McpConfigSchema.parse(value);
+
+    it("accepts strict Off, Ask and Allow permissions on every transport and configurations without them", () => {
+      const tool_permissions = { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { search: "allow", write: "ask", drop: "off" } };
+      for (const config of [{ name: "s", transport: "stdio", command: "server" }, remote, { ...remote, transport: "sse" }]) {
+        expect(McpConfigSchema.safeParse(config).success).toBe(true);
+        expect(McpConfigSchema.safeParse({ ...config, tool_permissions }).success).toBe(true);
+        for (const invalid of [{}, { v: 2 }, { v: 1, tools: { a: "deny" } }, { v: 1, tools: { "": "off" } }, { v: 1, extra: true },
+          { v: 1, defaults: { writes: "ask" } }, { v: 1, tools: Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`t${i}`, "off"])) },
+          { v: 1, tools: { ["x".repeat(257)]: "off" } }])
+          expect(McpConfigSchema.safeParse({ ...config, tool_permissions: invalid }).success).toBe(false);
+      }
+    });
+
+    it("converts stored disabled tools on read without granting or removing anything", () => {
+      const legacy = parse({ ...remote, disabled_tools: ["write", "write", "drop"] });
+      expect(toolPermissionsOf(legacy)).toEqual({ v: 1, tools: { write: "off", drop: "off" } });
+      expect(withToolPermissions(legacy)).toEqual({ ...remote, tool_permissions: { v: 1, tools: { write: "off", drop: "off" } }, disabled_tools: ["write", "drop"] });
+      expect(withToolPermissions(parse(remote))).toEqual({ ...remote, tool_permissions: { v: 1 } });
+      expect(toolPermissionsOf(parse({ name: "s", transport: "stdio", command: "server" }))).toEqual({ v: 1 });
+    });
+
+    it("projects only explicit Off to disabled tools for editors and Ask to Off for consumers that cannot prompt", () => {
+      const tool_permissions = { v: 1 as const, defaults: { changes: "ask" as const }, tools: { search: "allow" as const, write: "ask" as const, drop: "off" as const } };
+      expect(withToolPermissions(parse({ ...remote, tool_permissions, disabled_tools: ["stale"] })).disabled_tools).toEqual(["drop"]);
+      expect(unpromptedOffTools(tool_permissions)).toEqual(["write", "drop"]);
+      expect(unpromptedOffTools({ v: 1, defaults: { read_only: "off", changes: "off" } })).toEqual([]);
+    });
+
+    it("treats a disabled tools edit from an older editor as Off changes and keeps permissions authoritative", () => {
+      const tool_permissions = { v: 1 as const, defaults: { read_only: "allow" as const, changes: "ask" as const }, tools: { write: "ask" as const, drop: "off" as const, read: "allow" as const } };
+      const current = withToolPermissions(parse({ ...remote, tool_permissions }));
+      // Unchanged round-trip keeps every mode.
+      expect(reconcileToolPermissions(parse(current))).toEqual(current);
+      // Newly listed becomes Off, including a tool that was Ask or Allow.
+      expect(reconcileToolPermissions(parse({ ...current, disabled_tools: ["drop", "write", "new"] })).tool_permissions)
+        .toEqual({ ...tool_permissions, tools: { write: "off", drop: "off", read: "allow", new: "off" } });
+      // An empty list is omitted by older editors: every Off entry is dropped, Ask and Allow stay.
+      const { disabled_tools: _omitted, ...cleared } = current;
+      expect(reconcileToolPermissions(parse(cleared))).toEqual({ ...cleared, tool_permissions: { ...tool_permissions, tools: { write: "ask", read: "allow" } } });
+      // A writer that sends both, consistently, is taken as is.
+      const next = { ...tool_permissions, tools: { write: "allow" as const, drop: "ask" as const } };
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: next }))).toEqual({ ...remote, tool_permissions: next });
+    });
+
+    it("upgrades a stored row on save, keeping its permissions when an older writer omits them", () => {
+      const legacy = parse({ ...remote, disabled_tools: ["drop"] });
+      expect(reconcileToolPermissions(parse({ ...remote, disabled_tools: ["drop", "write"] }), legacy))
+        .toEqual({ ...remote, tool_permissions: { v: 1, tools: { drop: "off", write: "off" } }, disabled_tools: ["drop", "write"] });
+      const stored = parse({ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" }, tools: { write: "ask", drop: "off" } }, disabled_tools: ["drop"] });
+      expect(reconcileToolPermissions(parse(remote), stored).tool_permissions).toEqual({ v: 1, defaults: { changes: "ask" }, tools: { write: "ask" } });
+      expect(reconcileToolPermissions(parse(remote))).toEqual({ ...remote, tool_permissions: { v: 1 } });
+      const stdio = { name: "s", transport: "stdio" as const, command: "server" };
+      expect(reconcileToolPermissions(parse(stdio), parse({ ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } })))
+        .toEqual({ ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } });
+    });
   });
 });

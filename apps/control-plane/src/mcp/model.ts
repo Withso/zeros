@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
-import { McpUuidSchema } from "../cloud/contract.js";
+import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions } from "../cloud/contract.js";
 
 export const SECRET_REF = "${zeros.secret}";
 const text = z.string().max(16384).refine(value => !value.includes("\0"));
@@ -25,7 +25,8 @@ const url = z.string().min(1).max(4096).url().refine(value => {
   const parsed = new URL(value);
   return ["https:", "http:"].includes(parsed.protocol) && !parsed.username && !parsed.password && !parsed.hash;
 });
-const common = { name, enabled: z.boolean().optional(), credential_id: z.string().min(1).max(256).optional(), env: env.optional() };
+const common = { name, enabled: z.boolean().optional(), credential_id: z.string().min(1).max(256).optional(), env: env.optional(),
+  tool_permissions: McpToolPermissionsSchema.optional() };
 const remote = {
   ...common, url, headers: headers.optional(), auth: z.enum(["none", "header", "oauth"]).optional(),
   header_name: headerName.optional(), header_names: z.array(headerName).max(128).optional(),
@@ -133,6 +134,47 @@ export function sameOAuthIdentity(left: OAuthIdentity, right: OAuthIdentity): bo
     rightBytes = oauthIdentityBytes(right);
     return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
   } finally { leftBytes.fill(0); rightBytes?.fill(0); }
+}
+
+/** Explicit Off entries: the `disabled_tools` stored and returned to editors. */
+export function offTools(permissions: McpToolPermissions): string[] {
+  return Object.entries(permissions.tools ?? {}).filter(([, mode]) => mode === "off").map(([tool]) => tool);
+}
+/** Consumers that cannot prompt receive Ask as Off, never as Allow. Group
+ * defaults need the live tool list, so they are not projected here. */
+export function unpromptedOffTools(permissions: McpToolPermissions): string[] {
+  return Object.entries(permissions.tools ?? {}).filter(([, mode]) => mode !== "allow").map(([tool]) => tool);
+}
+/** Rows written before tool permissions convert on read, never by an UPDATE:
+ * any `organization_extensions` UPDATE ends active cloud turns. A row without
+ * defaults allows every tool that is not explicitly listed. */
+export function toolPermissionsOf(config: McpConfig): McpToolPermissions {
+  if (config.tool_permissions) return config.tool_permissions;
+  const disabled = config.transport === "stdio" ? [] : config.disabled_tools ?? [];
+  return disabled.length ? { v: 1, tools: Object.fromEntries(disabled.map(tool => [tool, "off" as const])) } : { v: 1 };
+}
+/** `tool_permissions` is authoritative and `disabled_tools` is its projection. */
+export function withToolPermissions(config: McpConfig, permissions = toolPermissionsOf(config)): McpConfig {
+  if (config.transport === "stdio") return { ...config, tool_permissions: permissions };
+  const { disabled_tools: _disabled, ...rest } = config, disabled = offTools(permissions);
+  return { ...rest, tool_permissions: permissions, ...(disabled.length ? { disabled_tools: disabled } : {}) };
+}
+/** An editor that predates tool permissions carries `tool_permissions`
+ * forward unchanged (or omits it) and edits only `disabled_tools`, omitting an
+ * empty list. A difference from the projection is that edit: a newly listed
+ * tool becomes Off; an Off tool no longer listed loses its entry. Writers of
+ * `tool_permissions` therefore also send its `disabled_tools` projection. */
+export function reconcileToolPermissions(config: McpConfig, previous?: McpConfig): McpConfig {
+  const base = config.tool_permissions ?? (previous ? toolPermissionsOf(previous) : { v: 1 as const });
+  if (config.transport === "stdio") return withToolPermissions(config, base);
+  const tools = new Map(Object.entries(base.tools ?? {}));
+  const listed = new Set(config.disabled_tools ?? []), projected = new Set(offTools(base));
+  for (const tool of listed) if (!projected.has(tool)) tools.set(tool, "off");
+  for (const tool of projected) if (!listed.has(tool)) tools.delete(tool);
+  const permissions = McpToolPermissionsSchema.safeParse({ v: 1, ...(base.defaults ? { defaults: base.defaults } : {}),
+    ...(tools.size ? { tools: Object.fromEntries(tools) } : {}) });
+  if (!permissions.success) throw invalid();
+  return withToolPermissions(config, permissions.data);
 }
 
 export function selectMcpEntries<T extends { id: string; ownerUserId: string | null; repository: string | null; config: McpConfig }>(

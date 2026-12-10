@@ -6,7 +6,8 @@ import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  materializeMcp, mergeMcpSecrets, newOAuthBinding, sameOAuthIdentity, selectMcpEntries, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
+  materializeMcp, mergeMcpSecrets, newOAuthBinding, offTools, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, toolPermissionsOf,
+  unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
   id: string; org_id: string; owner_user_id: string | null; kind: "mcp"; repository: string | null; repository_id: string | null; repository_identity_revision: number | null; revision: number;
@@ -17,6 +18,10 @@ export interface McpExtension {
   id: string; kind: "mcp"; owner: "organization" | "user"; repository: string | null; revision: number; config: McpConfig;
   secrets: McpRow["secret_names"]; canEdit: boolean; updatedAt: string; oauth: { status: "connected" | "needs-auth" };
 }
+/** `toolPermissions` sends `tool_permissions`. Desktops and workers in the
+ * field parse runtime servers strictly and cannot prompt, so by default they
+ * receive only `disabled_tools`, with Ask projected to Off. */
+export interface McpRuntimeDelivery { toolPermissions?: boolean }
 export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attemptId: string, row: McpRow) => Promise<void>;
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
@@ -30,7 +35,7 @@ export function uuid(value: string): string {
 }
 const publicRow = (row: McpRow, userId: string, role: OrganizationRole): McpExtension => ({
   id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
-  revision: row.revision, config: McpConfigSchema.parse(row.config), secrets: row.secret_names,
+  revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
   canEdit: row.owner_user_id === userId || (row.owner_user_id === null && roleAtLeast(role, "admin")),
   updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" },
 });
@@ -164,7 +169,8 @@ export class McpStore {
         const count = await tx.query<{ count: number }>(`SELECT count(*)::int AS count FROM organization_extensions
           WHERE org_id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND id<>$3`, [organizationId, ownerUserId, id]);
         if (count.rows[0]!.count >= 64) throw new HttpError(409, "mcp_limit", "This owner already has 64 MCP configurations");
-        const previous = existing ? this.secrets(existing) : {}, next = mergeMcpSecrets(input.config, input.secrets ?? {}, previous);
+        const previous = existing ? this.secrets(existing) : {};
+        const next = mergeMcpSecrets(reconcileToolPermissions(input.config, existing && McpConfigSchema.parse(existing.config)), input.secrets ?? {}, previous);
         // Historical SHA/HMAC markers stay opaque; only decrypted identity
         // equality permits retention, independently of the current server key.
         const retainedBinding = existing && sameOAuthIdentity({ config: existing.config, secrets: previous }, next) ? existing.oauth_binding : undefined;
@@ -224,7 +230,8 @@ export class McpStore {
       return { input, ...next, binding };
     });
   }
-  async resolve(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx): Promise<RuntimeMcpServer[]> {
+  async resolve(organizationId: string, userId: string, repository: string, admittedWorkspace?: CloudMcpRepositoryTarget, transaction?: Tx,
+    delivery: McpRuntimeDelivery = {}): Promise<RuntimeMcpServer[]> {
     if (!transaction) await this.requireMember(organizationId, userId);
     repository = McpRepositorySchema.parse(repository);
     // A cloud caller supplies its admitted workspace's immutable source ID.
@@ -244,16 +251,18 @@ export class McpStore {
       // All scoped rows above already match the admitted identity. Normalize
       // only this selection view so renamed repositories retain override order.
       return selectMcpEntries(rows.map(row => ({ ...row, ownerUserId: row.owner_user_id,
-        repository: row.repository === null ? null : repository })), userId, repository).map(row => this.runtime(row));
+        repository: row.repository === null ? null : repository })), userId, repository).map(row => this.runtime(row, delivery));
     };
     return transaction ? read(transaction) : withSystemTx(this.pool, read);
   }
-  runtime(row: McpRow): RuntimeMcpServer {
-    const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row));
+  runtime(row: McpRow, delivery: McpRuntimeDelivery = {}): RuntimeMcpServer {
+    const config = materializeMcp(McpConfigSchema.parse(row.config), this.secrets(row)), permissions = toolPermissionsOf(config);
+    const toolPermissions = delivery.toolPermissions ? { tool_permissions: permissions } : {};
     if (config.transport === "stdio") return { id: row.id, name: config.name, transport: "stdio", command: config.command,
       ...(config.args ? { args: config.args } : {}), ...(config.cwd ? { cwd: config.cwd } : {}),
-      ...(config.env ? { env: config.env } : {}), ...(config.listen_url ? { listen_url: config.listen_url } : {}) };
+      ...(config.env ? { env: config.env } : {}), ...(config.listen_url ? { listen_url: config.listen_url } : {}), ...toolPermissions };
+    const disabled = delivery.toolPermissions ? offTools(permissions) : unpromptedOffTools(permissions);
     return { id: row.id, name: config.name, transport: config.transport, url: config.url, auth: config.auth ?? "none",
-      ...(config.headers ? { headers: config.headers } : {}), ...(config.disabled_tools ? { disabled_tools: config.disabled_tools } : {}) };
+      ...(config.headers ? { headers: config.headers } : {}), ...(disabled.length ? { disabled_tools: disabled } : {}), ...toolPermissions };
   }
 }

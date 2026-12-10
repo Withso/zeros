@@ -252,4 +252,49 @@ d("organization MCP store", () => {
       expect((await rotated.get(org, admin, entry.id)).oauth_binding).not.toBe(before.oauth_binding);
     }
   });
+
+  it("keeps tool permissions authoritative through an older editor's round-trip and never sends them to current runtimes", async () => {
+    const remote = { name: "tools-http", transport: "http" as const, url: "https://tools.example.test/mcp" };
+    const id = randomUUID();
+    await store.put(org, admin, id, { ...input("organization"), config: { ...remote, disabled_tools: ["drop"] } });
+    // A row saved before tool permissions: converted on read, never rewritten in place.
+    await pool.query("UPDATE organization_extensions SET config=config-'tool_permissions' WHERE id=$1", [id]);
+    const stored = (await pool.query<{ config: object; revision: number; updated_at: Date }>("SELECT config,revision,updated_at FROM organization_extensions WHERE id=$1", [id])).rows[0]!;
+    const listed = (await store.list(org, member)).find(row => row.id === id)!;
+    expect(listed.config).toEqual({ ...remote, tool_permissions: { v: 1, tools: { drop: "off" } }, disabled_tools: ["drop"] });
+    expect(await store.resolve(org, member, "org/repo")).toEqual([{ id, ...remote, auth: "none", disabled_tools: ["drop"] }]);
+    expect((await pool.query("SELECT config,revision,updated_at FROM organization_extensions WHERE id=$1", [id])).rows[0]).toEqual(stored);
+
+    const permissions = { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { drop: "off", write: "ask", read: "allow" } } as const;
+    const saved = await store.put(org, admin, id, { ...input("organization"), expectedRevision: listed.revision,
+      config: { ...remote, tool_permissions: permissions, disabled_tools: ["drop"] } });
+    expect(saved.config).toEqual({ ...remote, tool_permissions: permissions, disabled_tools: ["drop"] });
+    // An older editor carries tool_permissions forward and edits only disabled_tools.
+    const edited = await store.put(org, admin, id, { ...input("organization"), expectedRevision: saved.revision,
+      config: { ...saved.config, disabled_tools: ["read"] } });
+    expect(edited.config).toEqual({ ...remote, tool_permissions: { ...permissions, tools: { write: "ask", read: "off" } }, disabled_tools: ["read"] });
+    // One that drops unknown keys keeps the stored permissions it cannot see.
+    const { tool_permissions: _unknown, ...older } = edited.config as typeof edited.config & { tool_permissions?: unknown };
+    const dropped = await store.put(org, admin, id, { ...input("organization"), expectedRevision: edited.revision, config: { ...older, disabled_tools: ["read", "new"] } });
+    // jsonb orders object keys, so projections compare as sets.
+    const names = (list?: unknown) => [...(list as string[])].sort();
+    expect(dropped.config.tool_permissions).toEqual({ ...permissions, tools: { write: "ask", read: "off", new: "off" } });
+    expect(names(dropped.config.disabled_tools)).toEqual(["new", "read"]);
+
+    // Ask fails closed for consumers that cannot prompt; the full permissions
+    // only go to a caller that opts in.
+    const [legacy] = await store.resolve(org, member, "org/repo");
+    expect({ ...legacy, disabled_tools: names(legacy!.transport === "stdio" ? [] : legacy!.disabled_tools) })
+      .toEqual({ id, ...remote, auth: "none", disabled_tools: ["new", "read", "write"] });
+    const [negotiated] = await store.resolve(org, member, "org/repo", undefined, undefined, { toolPermissions: true });
+    expect(negotiated).toMatchObject({ id, tool_permissions: dropped.config.tool_permissions });
+    expect(names(negotiated!.transport === "stdio" ? [] : negotiated!.disabled_tools)).toEqual(["new", "read"]);
+
+    const stdio = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "ask" } } } });
+    expect(stdio.config).toMatchObject({ tool_permissions: { v: 1, tools: { drop: "ask" } } });
+    const servers = await store.resolve(org, member, "org/repo");
+    expect(servers.find(server => server.id === stdio.id)).not.toHaveProperty("tool_permissions");
+    await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...remote, name: "bad", tool_permissions: { v: 1, tools: { a: "deny" } } } }))
+      .rejects.toMatchObject({ status: 422 });
+  });
 });

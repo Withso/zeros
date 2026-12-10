@@ -268,7 +268,17 @@ export const CloudV2AgentLoginsSchema = z.object({
 
 const mcpValues = z.record(z.string().min(1).max(256), z.string().max(16384))
   .refine(value => Object.keys(value).length <= 128, "Too many MCP values");
-const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128) };
+const mcpToolMode = z.enum(["off", "ask", "allow"]);
+/** Per-tool Off, Ask or Allow. Sent only to a consumer that negotiated it;
+ * older consumers parse this schema strictly and receive `disabled_tools`. */
+export const McpToolPermissionsSchema = z.object({
+  v: z.literal(1),
+  defaults: z.object({ read_only: mcpToolMode.optional(), changes: mcpToolMode.optional() }).strict().optional(),
+  tools: z.record(z.string().min(1).max(256).refine(name => name !== "__proto__"), mcpToolMode)
+    .refine(value => Object.keys(value).length <= 1024, "Too many MCP tools").optional(),
+}).strict();
+export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
+const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };
 /** Private delivery only. These values must never enter history or diagnostics. */
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),

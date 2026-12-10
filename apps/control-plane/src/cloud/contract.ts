@@ -188,7 +188,15 @@ const mcpValues = z.record(z.string().min(1).max(256), z.string().max(16384))
   .refine(value => Object.keys(value).length <= 128, "Too many MCP values");
 // Zod 3's uuid() accepts versions/variants rejected by the shared Zod 4 wire.
 export const McpUuidSchema = z.string().regex(/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i);
-const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128) };
+const mcpToolMode = z.enum(["off", "ask", "allow"]);
+export const McpToolPermissionsSchema = z.object({
+  v: z.literal(1),
+  defaults: z.object({ read_only: mcpToolMode.optional(), changes: mcpToolMode.optional() }).strict().optional(),
+  tools: z.record(z.string().min(1).max(256).refine(name => name !== "__proto__"), mcpToolMode)
+    .refine(value => Object.keys(value).length <= 1024, "Too many MCP tools").optional(),
+}).strict();
+export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
+const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),
     args: z.array(z.string().max(8192)).max(128).optional(), cwd: z.string().max(4096).optional(),
