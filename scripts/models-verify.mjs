@@ -229,8 +229,10 @@ export function checkCliVersionGate(catalog, bundledVersion) {
 }
 
 
-/** Bun-compiled Claude binaries retain model-ID literals in their string table. */
-const CLAUDE_MODEL_ID_RE = /claude-[a-z]+-[0-9][0-9a-z.-]*/g;
+/** Bun-compiled Claude binaries retain model-ID literals in their string table.
+ * From 0.3.341 some literals are packed back to back
+ * (`claude-haiku-5-5claude-sonnet-5-5`), so an ID ends where the next begins. */
+const CLAUDE_MODEL_ID_RE = /claude-[a-z]+-[0-9](?:(?!claude-)[0-9a-z.-])*/g;
 
 /** Retain more than the longest model ID so a chunk boundary cannot truncate it. */
 const SCAN_OVERLAP = 64;

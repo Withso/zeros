@@ -6510,7 +6510,7 @@
       "provider": "claude",
       "fingerprint": "20f91d54ec280068c1967f3bf8b7e6ab4b3fc5e8b1be69fcd31f560d4f289cd3",
       "disposition": "implemented",
-      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, …>, so each new event needed an explicit classification; both are SDK-owned.",
+      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, \u2026>, so each new event needed an explicit classification; both are SDK-owned.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
       ]
@@ -10392,6 +10392,196 @@
         "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
         "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
         "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "8a079a485c0fae2a831f6e21a5fd31f305f2ad9b0291b3e86124127bdb620865",
+      "disposition": "preserved-generically",
+      "rationale": "BashInput adds optional allowed_domains for sandboxed commands and documents the background timeout cap. Both translators keep the native Bash input, including the requested hosts, on the tool row; Zeros does not interpret or approve hosts itself.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5a0921073ed7bd77c216e09d631ecbc58b30c2fc743166b90754ebdbec8d9c44",
+      "disposition": "sdk-owned",
+      "rationale": "ClaudeDesignInput was removed with the native ClaudeDesign tool. Neither Local nor cloud references the type or tool name; any tool the CLI still reports renders through the generic tool row.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/tool-name-contract.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "63e38a1e00701a66a1bfd90c22a6727d9c17a8a500a262b98f5034283d7a4d88",
+      "disposition": "sdk-owned",
+      "rationale": "ClaudeDesignOutput was removed with the native ClaudeDesign tool. Neither Local nor cloud reads its result shape; tool results keep their native text content through the generic path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/tool-name-contract.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4d08e63d2167bdc58557492b98929f9bc84170fe2ba470fb9bae5850fbe83a0a",
+      "disposition": "preserved-generically",
+      "rationale": "MonitorInput adds optional allowed_domains like Bash. Both translators keep the native Monitor input on its row; Zeros adds no host policy of its own.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "435946561a225552c879cd61e26db1b700d28636e0bb0b9d9e19bf8426488f09",
+      "disposition": "preserved-generically",
+      "rationale": "ProjectsOutput adds optional updated_at and dates_notice metadata. Both translators keep the native tool-result text readable with or without them; no project-details UI reads the dates.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3331b842d3c95ec10be4aa02ccc519e4eaf18d13335f38706c59a7a4e8d97e80",
+      "disposition": "preserved-generically",
+      "rationale": "ReadMcpResourceDirOutput adds optional leftOut, the number of unlisted children. Both translators keep the listing text readable with or without it; Zeros does not page MCP directories.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "84f5060c437d98ddd9ab80d93ecbf6aa3c9e9c391923d8aea21a12905521e27e",
+      "disposition": "generated-only",
+      "rationale": "ToolInputSchemas is the generated union of tool inputs. Its change only reflects ClaudeDesignInput removal and the Bash and Monitor additions, each reviewed separately.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5669a215714a9a5970d2a58df3cb039f57dca0daeb407f9febbd4ea642f9da4f",
+      "disposition": "generated-only",
+      "rationale": "ToolOutputSchemas is the generated union of tool outputs. Its change only reflects ClaudeDesignOutput removal and the Projects and ReadMcpResourceDir additions, each reviewed separately.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "33915aebb3b681fd3cc42590f5aa95be950591a2d272f21a4fbeb64031b71d13",
+      "disposition": "intentionally-deferred",
+      "rationale": "CanUseTool adds autoModeUnchecked, sent only when a host opts in with askWhenAutoModeCannotCheck. Neither Local nor cloud opts in here, so unchecked Auto mode calls stay refused and keep the existing notice with Switch to Manual. Asking a person through the permission card is a separate follow-up.",
+      "evidence": [
+        "packages/protocol/src/claude-auto-mode.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f4ceac4f19c588d952c58069b192782b8c3c96a571090ffed7b252032dcc00cc",
+      "disposition": "intentionally-deferred",
+      "rationale": "Options adds askWhenAutoModeCannotCheck and documents the credentials preset for the sandbox option. Local and cloud set neither; the opt-in for sessions a person answers is a separate follow-up, and sandbox settings remain native configuration.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/claude-auto-mode.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "1da36fb1bebed5eff381b07c2f50de1f0821149c0229cc73c4c4ea744b21494c",
+      "disposition": "sdk-owned",
+      "rationale": "PublishedSandboxSettingsSchema adds credentials.preset. Zeros passes no sandbox settings in Local or cloud; native settings files are read and enforced by the CLI.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "8411bc4f58a83c039fb3aa790f33aee6b6a73721a751316b7bc32b171a4bedda",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlInitializeRequest adds askWhenAutoModeCannotCheck. The SDK builds the initialize request from Options; Zeros never writes control frames, and does not set the option.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/claude-auto-mode.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e2abd44e29d437f0ff5194fbaa445de2897d1ee1bd3beb045ac55d1db9948ff6",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlInitializeResponse adds resumes_deferred_tool for PreToolUse hooks that defer a call. The SDK owns stdin and the initialize exchange; the Local and cloud AskUserQuestion hooks answer instead of deferring, so no deferred resume occurs.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "d53ead613ebd7a7c686ffb1e46d72179fd6245b6f4a8154bec33dc0e38a4c7ea",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlPermissionRequest adds auto_mode_unchecked, which the SDK maps to CanUseTool autoModeUnchecked only after the opt-in. Without it the CLI keeps refusing these calls, which both placements already report; the opt-in is a separate follow-up.",
+      "evidence": [
+        "packages/protocol/src/claude-auto-mode.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "1284391df47d654fd0d5ad8ada0bf045095282e89ce1953eff76b1ff9dc067df",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlRenameSessionRequest adds the model source for a title Claude chose. Neither Local nor cloud sends or handles rename_session; Zeros chat titles stay its own.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "7a9285a51b52c6c717ead089bd19a5f53145c9dd77633e72a4335af9c1ce4e58",
+      "disposition": "sdk-owned",
+      "rationale": "SandboxCredentialsConfigSchema adds a standard preset that keeps sandboxed commands out of known credential stores. Zeros configures no sandbox in Local or cloud; the CLI applies native settings.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e21c1a5ef6a775a94157697e2e5f878b890fc93d26379cc9c9b08651f19d511c",
+      "disposition": "sdk-owned",
+      "rationale": "Settings adds customHeadersHelper for managed settings and the sandbox credentials preset, with documentation changes. Zeros passes only its own effort, speed, output style and hook settings; managed and native settings are read by the CLI.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
       ]
     }
   ]
