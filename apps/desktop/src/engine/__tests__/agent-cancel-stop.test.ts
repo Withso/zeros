@@ -590,19 +590,62 @@ describe("prompt start time continuity", () => {
   });
 
   it("records no override when the execution ran the bundled runtime", async () => {
-    const { state } = testEngine(29_946);
-    const { client } = testClient();
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const { state } = testEngine(29_946);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "codex");
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      vi.spyOn(state.agents, "prompt").mockRejectedValue(codexDisconnectedFailure("process-exited"));
+      // Publishes without any probe wait: no timer has to fire.
+      await state.handleMessage(promptMessage({ agentId: "codex" }), client);
+      const notice = persisted.mock.calls.map(([, n]) => (n as SessionNotification).update)
+        .find(update => update.sessionUpdate === "error_notice");
+      expect(notice).toMatchObject({ turnFailure: { turnId: "user-1", kind: "transport-closed" } });
+      expect(notice).not.toHaveProperty("providerBinary");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["before", "during"] as const)("records a Stop %s the version wait as cancelled, without the override", async (when) => {
+    const { state } = testEngine(29_948);
+    const { client, messages } = testClient();
     state.router.register(client);
     state.sessionAgent.set("session-1", "claude");
-    const persisted = vi.spyOn(state, "persistSessionUpdate");
-    vi.spyOn(state.agents, "prompt").mockRejectedValue(new AgentFailureError({
-      kind: "subprocess-exited", stage: "prompt", agentId: "claude", message: "The provider stopped.",
-    }));
-    await state.handleMessage(promptMessage({ agentId: "claude" }), client);
-    const notice = persisted.mock.calls.map(([, n]) => (n as SessionNotification).update)
-      .find(update => update.sessionUpdate === "error_notice");
-    expect(notice).toBeDefined();
-    expect(notice).not.toHaveProperty("providerBinary");
+    vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-override-stop-"));
+    const started = path.join(dir, "started");
+    const binary = path.join(dir, "claude");
+    fs.writeFileSync(binary, `#!/bin/sh\ntouch '${started}'\nexec sleep 30\n`);
+    fs.chmodSync(binary, 0o755);
+    try {
+      vi.spyOn(state.agents, "providerBinaryOverridePath").mockReturnValue(binary);
+      let fail!: () => void;
+      vi.spyOn(state.agents, "prompt").mockImplementation(() => new Promise((_, reject) => {
+        fail = () => reject(codexDisconnectedFailure("process-exited"));
+      }));
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      const inFlight = state.handleMessage(promptMessage({ agentId: "claude" }), client);
+      await vi.waitFor(() => expect(fail).toBeTypeOf("function"));
+      if (when === "before") {
+        await state.handleMessage(cancelMessage("claude"), client);
+        fail();
+      } else {
+        fail();
+        await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true));
+        await state.handleMessage(cancelMessage("claude"), client);
+      }
+      await inFlight;
+      // A stopped turn never starts the wait.
+      if (when === "before") expect(fs.existsSync(started)).toBe(false);
+      expect(JSON.stringify(persisted.mock.calls)).not.toContain("providerBinary");
+      expect(turnStates(messages)).toContainEqual(expect.objectContaining({ state: "cancelled" }));
+      expect(turnStates(messages)).not.toContainEqual(expect.objectContaining({ state: "failed" }));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("publishes the original renderer send time after delayed admission", async () => {

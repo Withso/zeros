@@ -13,7 +13,9 @@ import { probeCliVersion, type ProbeCommandRunner } from "./probes";
 export const OVERRIDE_VERSION_TIMEOUT_MS = 2_000;
 const OUTPUT_LIMIT = 64 * 1024;
 
-type RunVersion = ProbeCommandRunner["run"];
+type RunVersion = (
+  ...args: Parameters<ProbeCommandRunner["run"]>
+) => Promise<{ exitCode: number | null; stdout: string; stderr?: string }>;
 
 export interface OverrideVersionProbeOptions {
   run?: RunVersion;
@@ -48,6 +50,8 @@ function binaryIdentity(binary: string): string | null {
 const running = new Set<ChildProcess>();
 
 function killProbe(child: ChildProcess): void {
+  // Once the leader has exited its pid may be reused; never signal it again.
+  if (child.exitCode !== null || child.signalCode !== null) return;
   try {
     // The npm `codex` wrapper leaves its native child behind unless the whole
     // group goes.
@@ -81,7 +85,7 @@ export function runVersionCommand(
   binary: string,
   args: string[],
   options: { timeoutMs: number; pathValue?: string },
-): Promise<{ exitCode: number | null; stdout: string }> {
+): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
     try {
@@ -97,28 +101,26 @@ export function runVersionCommand(
       return;
     }
     running.add(child);
-    let output = "";
-    const take = (chunk: string) => {
-      if (output.length < OUTPUT_LIMIT) output += chunk;
-    };
-    child.stdout?.setEncoding("utf8").on("data", take);
-    child.stderr?.setEncoding("utf8").on("data", take);
+    const output = { stdout: "", stderr: "" };
+    for (const stream of ["stdout", "stderr"] as const) {
+      child[stream]?.setEncoding("utf8").on("data", (chunk: string) => {
+        if (output[stream].length < OUTPUT_LIMIT) output[stream] += chunk;
+      });
+    }
     const timer = setTimeout(() => {
       killProbe(child);
       reject(new Error("version probe timed out"));
     }, options.timeoutMs);
     timer.unref?.();
-    const settle = () => {
+    child.once("exit", () => running.delete(child));
+    child.once("error", (error) => {
       clearTimeout(timer);
       running.delete(child);
-    };
-    child.once("error", (error) => {
-      settle();
       reject(error);
     });
     child.once("close", (exitCode) => {
-      settle();
-      resolve({ exitCode, stdout: output });
+      clearTimeout(timer);
+      resolve({ exitCode, ...output });
     });
   });
 }
@@ -151,7 +153,9 @@ export async function probeOverrideBinaryVersion(
     // its looser pattern reads `v1.2.3` as `2.3`.
     run: async (target, args, runOptions) => {
       const result = await bounded(run(target, args, { ...runOptions, timeoutMs }), timeoutMs);
-      return { exitCode: result.exitCode, stdout: parseCliVersion(result.stdout) ?? "" };
+      // A wrapper's stderr warning can name its interpreter's version.
+      const version = parseCliVersion(result.stdout) ?? parseCliVersion(result.stderr ?? "");
+      return { exitCode: result.exitCode, stdout: version ?? "" };
     },
   });
   return raw ? parseCliVersion(raw) : null;

@@ -109,6 +109,17 @@ describe("override binary version probe", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it("reads stdout before stderr, so a wrapper's interpreter warning is not the version", async () => {
+    const binary = executable("codex");
+    expect(await probeOverrideBinaryVersion(binary, {
+      run: async () => ({ exitCode: 0, stdout: "codex-cli 0.170.0\n", stderr: "warning: node v18.17.0 is deprecated" }),
+    })).toBe("0.170.0");
+    clearVersionCache();
+    expect(await probeOverrideBinaryVersion(binary, {
+      run: async () => ({ exitCode: 0, stdout: "", stderr: "claude 1.0.10" }),
+    })).toBe("1.0.10");
+  });
+
   it("reads a v prefix and treats unparsable output or a failed run as unknown", async () => {
     const binary = executable("claude");
     expect(await probeOverrideBinaryVersion(binary, { run: async () => ({ exitCode: 0, stdout: "claude v1.2.3" }) })).toBe("1.2.3");
@@ -125,7 +136,7 @@ describe.skipIf(process.platform === "win32")("real version command", () => {
   it("runs with only PATH and HOME in a neutral directory", async () => {
     vi.stubEnv("ZEROS_LOCAL_WS_TOKEN", "fixture-engine-token");
     const binary = executable("claude",
-      "#!/bin/sh\necho \"v1.0.10 token=${ZEROS_LOCAL_WS_TOKEN:-none} cwd=$(pwd -P)\"\n");
+      "#!/bin/sh\necho 'warning: node v18.17.0' >&2\necho \"v1.0.10 token=${ZEROS_LOCAL_WS_TOKEN:-none} cwd=$(pwd -P)\"\n");
     const { exitCode, stdout } = await runVersionCommand(binary, ["--version"], { timeoutMs: 5_000, pathValue: "/usr/bin:/bin" });
     expect(exitCode).toBe(0);
     expect(stdout).toContain("token=none");

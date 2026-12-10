@@ -4112,8 +4112,10 @@ export class AgentGateway {
    * Starts the background `--version` probe; never throws. */
   providerBinaryOverridePath(agentId: string, sessionId: string): string | null {
     const source = this.executionConnectionSources.get(sessionId);
+    // A Local renderer couriers the Settings path with every spawn; without
+    // one this skips the settings read on every prompt.
     if ((agentId !== "claude" && agentId !== "codex") ||
-        this.executionToAgent.get(sessionId) !== agentId || !source) return null;
+        this.executionToAgent.get(sessionId) !== agentId || !source?.cliBinary?.trim()) return null;
     try {
       const binary = overrideBinaryPath(agentId, this.currentProviderConnection(agentId, sessionId, []).cliBinary);
       if (binary) void probeOverrideBinaryVersion(binary, { pathValue: source.env.PATH });
