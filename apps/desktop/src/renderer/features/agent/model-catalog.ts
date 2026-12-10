@@ -30,7 +30,8 @@ import {
   getClaudeIdleTimeoutMinutes,
   getClaudeOutputStyle,
 } from "./reliability-settings";
-import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { outputStyleForChat } from "./chat-output-style";
 import catalogJson from "../../../../../../catalogs/models-v1.json";
 import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
@@ -1292,6 +1293,8 @@ export function envForChatSettings(args: {
   additionalDirectories?: string[];
   permissionMode?: string;
   lastModeId?: string | null;
+  /** The chat's own Claude output style; the setting when absent. */
+  outputStyle?: ClaudeOutputStyle;
 }): Record<string, string> {
   const env: Record<string, string> = {};
   const modelEnv = modelEnvVarForAgent(args.agentId, args.initialize);
@@ -1349,7 +1352,7 @@ export function envForChatSettings(args: {
     env[CLAUDE_IDLE_TIMEOUT_ENV_VAR] = String(getClaudeIdleTimeoutMinutes());
     env.ZEROS_CLAUDE_AUTO_MEMORY = getClaudeAutoMemoryEnabled() ? "1" : "0";
     env.ZEROS_CLAUDE_IDLE_COMPACTION = getClaudeIdleCompactionEnabled() ? "1" : "0";
-    const outputStyle = getClaudeOutputStyle();
+    const outputStyle = args.outputStyle ?? getClaudeOutputStyle();
     if (outputStyle !== DEFAULT_CLAUDE_OUTPUT_STYLE) env[CLAUDE_OUTPUT_STYLE_ENV_VAR] = outputStyle;
   }
   if (agentFamily(args.agentId) === "cursor") Object.assign(env, cursorCommitCreditEnv());
@@ -1387,5 +1390,6 @@ export function envForChat(
     additionalDirectories: chat.additionalDirectories,
     permissionMode: chat.permissionMode,
     lastModeId: chat.lastModeId,
+    ...(agentFamily(chat.agentId) === "claude" ? { outputStyle: outputStyleForChat(chat.id) } : {}),
   });
 }

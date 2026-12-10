@@ -419,6 +419,42 @@ describe("cloud GitHub API", () => {
     ]);
     expect(result.expected).toEqual([{ name: "Preview deployment" }]);
   });
+  it("carries a plain-text reason only for runs that failed, were cancelled, timed out or failed to start", async () => {
+    const run = (name: string, conclusion: string, output?: unknown) => ({
+      name, status: "completed", conclusion, details_url: null, html_url: null, started_at: null, completed_at: null,
+      app: { slug: "github-actions" }, ...(output === undefined ? {} : { output }),
+    });
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs"))
+        return Response.json({
+          total_count: 6,
+          check_runs: [
+            run("test", "failure", { title: "Tests **failed**", summary: "## Summary\n\n- `3` <b>failing</b> in [run](https://example.test/run)" }),
+            run("lint", "success", { title: "Lint passed", summary: "All good" }),
+            run("deploy", "startup_failure", { title: null, summary: "The job was not started   because the runner label is unknown." }),
+            run("e2e", "cancelled", { title: null, summary: null }),
+            run("build", "timed_out"),
+            run("huge", "failure", { title: 1, summary: "x".repeat(70_000) }),
+          ],
+        });
+      if (path.includes("/statuses")) return Response.json([]);
+      if (path.includes("/branches/")) return new Response(null, { status: 404 });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(Object.fromEntries(result.checks.map((check) => [check.name, check.reason]))).toEqual({
+      test: "Tests failed\nSummary 3 failing in run",
+      lint: undefined,
+      deploy: "The job was not started because the runner label is unknown.",
+      e2e: undefined,
+      build: undefined,
+      huge: `${"x".repeat(499)}…`,
+    });
+    expect(result.checks.find((check) => check.name === "lint")).not.toHaveProperty("reason");
+    expect(result.failed).toBe(5);
+  });
+
   it("keeps the checks when the base branch's requirements cannot be read", async () => {
     const { api } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);

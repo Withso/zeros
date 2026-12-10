@@ -1678,7 +1678,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // the resend if this turn already streamed output. Checked before the
       // auth/quota branch — a dead process is unambiguous.
       if (result.status === "failed" && session.childExitedMidTurn) {
-        throw codexDisconnectedFailure();
+        throw codexDisconnectedFailure("process-exited");
       }
       // Classify the native terminal error before decorating it. Codes and
       // additionalDetails must survive completion-only failures too.
@@ -1737,7 +1737,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       // so the renderer auto-rebuilds + resends instead of a hard "client
       // closed" protocol-error. (childExitedMidTurn is only set when the child
       // actually died mid-turn, so this never false-positives.)
-      if (session.childExitedMidTurn) throw codexDisconnectedFailure();
+      if (session.childExitedMidTurn) throw codexDisconnectedFailure("process-exited");
       // Classify the error so the renderer can route on `failure.kind`
       // instead of regex-matching the message. Without this, codex's
       // mid-turn "no rollout" / "thread not found" responses bubble up
@@ -4668,12 +4668,13 @@ export const STALE_THREAD_RX =
  *  deliberate: even if the structured `failure` were ever dropped on the
  *  wire (legacy back-compat), the renderer's message-regex fallback
  *  (TRANSPORT_RX) still classifies it as transport-closed. */
-export function codexDisconnectedFailure(): AgentFailureError {
+export function codexDisconnectedFailure(runtimeCause?: "process-exited"): AgentFailureError {
   return new AgentFailureError({
     kind: "transport-closed",
     message: "Codex disconnected — reconnecting…",
     stage: "prompt",
     agentId: AGENT_ID,
+    ...(runtimeCause ? { runtimeCause } : {}),
   });
 }
 

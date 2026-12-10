@@ -13,6 +13,15 @@ function isQuestion(value: unknown, depth = 0): boolean {
 const interactiveError = () => new Error(CURSOR_INTERACTIVE_MESSAGE);
 const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
 
+// When a call omits apiKey, @cursor/sdk 1.5.6 falls back to GROK_BUILD_API_KEY (ahead of CURSOR_API_KEY), then
+// CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and the CURSOR_AGENT_SOCKET pod identity. Only the login this host
+// was given may authenticate Cursor. The worker's environment allowlist already excludes these names; the host
+// enforces that again for itself.
+const AMBIENT_CURSOR_CREDENTIAL = /^(?:GROK_BUILD_.*|CURSOR_API_KEY_FILE|CURSOR_SERVICE_ACCOUNT_KEY|CURSOR_AGENT_SOCKET)$/i;
+export function dropAmbientCursorCredentials(env: NodeJS.ProcessEnv): void {
+  for (const name of Object.keys(env)) if (AMBIENT_CURSOR_CREDENTIAL.test(name)) delete env[name];
+}
+
 /** The SDK's typed error fields (rate limit, blocked MCP servers), bounded. */
 export function hostErrorDetail(error: unknown): HostErrorDetail | undefined {
   const row = record(error), detail: HostErrorDetail = {};

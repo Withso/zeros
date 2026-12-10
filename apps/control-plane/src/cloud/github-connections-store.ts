@@ -129,6 +129,60 @@ export type RefreshCloudGithub = CloudGithubRotation | CloudGithubRotation["exch
 const UNSPENT_REFRESH_ERRORS = new Set(["github_oauth_failed", "github_not_configured"]);
 const RENEW_MARGIN_MS = 60_000;
 
+export type GithubAccountIntent = "connect" | "reconnect" | "switch";
+const CLOUD_OAUTH_STATE_TTL_MS = 10 * 60_000;
+/** `legacy`: a shared exchange from a desktop that sends no intent. `adopt`: only when the account has no connection. */
+export type GithubAccountSaveIntent = GithubAccountIntent | "legacy" | "adopt";
+export type GithubAccountSaveResult = {
+  id: string;
+  outcome: "created" | "replaced" | "switched";
+  /** The access token this save replaced, for a best-effort revoke after commit. */
+  replacedAccessToken?: string;
+};
+export type GithubAccountRow = {
+  scope: CloudGithubConnectionScope;
+  row: {
+    id: string;
+    githubUserId: string;
+    login: string;
+    material: AppCredential | null;
+    /** A rotation's lease lapsed: GitHub may have spent the refresh token, so it is never replayed. */
+    leaseLapsed: boolean;
+  } | null;
+};
+export type GithubReconnectReason = "not_connected" | "expired" | "revoked";
+/** The only answer that ends a desktop's cached account token. */
+export class GithubReconnectRequired extends HttpError {
+  constructor(readonly reason: GithubReconnectReason) {
+    super(409, "github_reconnect_required", "Connect GitHub again to continue.");
+  }
+}
+/** Keeps the legacy identity and liveness row in step with the account connection.
+ * Its grant generation survives a same-user save, so existing bindings keep working;
+ * a switch or a different GitHub user starts a new one. */
+export async function syncGithubAuthorization(
+  tx: Tx,
+  userId: string,
+  identity: { id: string; login: string; name?: string | undefined },
+  rotate: boolean,
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO github_authorizations(owner_user_id,app_variant,github_login,github_user_id,git_author_name,last_verified_at,grant_generation)
+    VALUES($1,'github.com',$2,$3,$4,now(),gen_random_uuid())
+    ON CONFLICT(owner_user_id,app_variant) DO UPDATE SET
+      grant_generation=CASE WHEN NOT $5::boolean AND (github_authorizations.github_user_id=EXCLUDED.github_user_id
+        OR (github_authorizations.github_user_id IS NULL AND lower(github_authorizations.github_login)=lower(EXCLUDED.github_login)))
+        THEN github_authorizations.grant_generation ELSE EXCLUDED.grant_generation END,
+      git_author_name=CASE WHEN github_authorizations.github_user_id=EXCLUDED.github_user_id
+        THEN COALESCE(EXCLUDED.git_author_name,github_authorizations.git_author_name) ELSE EXCLUDED.git_author_name END,
+      github_login=EXCLUDED.github_login,github_user_id=EXCLUDED.github_user_id,last_verified_at=now(),updated_at=now()`,
+    [userId, identity.login, identity.id, identity.name ?? null, rotate]);
+}
+const accountMismatch = (login: string, expectedLogin?: string) => new HttpError(409, "github_account_mismatch",
+  expectedLogin
+    ? `GitHub signed in as @${login}, but your Zeros account is connected to @${expectedLogin}. Sign in to GitHub as @${expectedLogin}, or switch GitHub accounts in Settings.`
+    : `GitHub signed in as @${login}, which is not the account connected to Zeros. Switch GitHub accounts in Settings instead.`);
+
 /** Secrets and explicit method selection belong to one human and organization.
  * Reads never borrow Local credentials or another member's installation. */
 export class CloudGithubConnectionStore {
@@ -455,6 +509,7 @@ export class CloudGithubConnectionStore {
     expected: string,
     state: string,
     verifier: string,
+    account?: { intent: GithubAccountIntent; expectedGithubUserId: string | null },
   ): Promise<string> {
     return this.edit(scope, expected, async (tx, value) => {
       // Starting a new attempt invalidates older callbacks without changing the
@@ -466,14 +521,18 @@ export class CloudGithubConnectionStore {
         [scope.organizationId, scope.userId],
       );
       await tx.query(
-        `INSERT INTO cloud_github_oauth_states(state_hash,org_id,owner_user_id,expected_generation,pkce_verifier,expires_at)
-        VALUES($1,$2,$3,$4,$5,now()+interval '10 minutes')`,
+        `INSERT INTO cloud_github_oauth_states(state_hash,org_id,owner_user_id,expected_generation,pkce_verifier,expires_at,
+          account_intent,expected_github_user_id)
+        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs => $8),$6,$7)`,
         [
           createHash("sha256").update(state).digest(),
           scope.organizationId,
           scope.userId,
           generation,
           verifier,
+          account?.intent ?? null,
+          account?.expectedGithubUserId ?? null,
+          CLOUD_OAUTH_STATE_TTL_MS / 1000,
         ],
       );
       return generation;
@@ -485,6 +544,8 @@ export class CloudGithubConnectionStore {
     scope: CloudGithubConnectionScope;
     expected: string;
     verifier: string;
+    startedAt: Date;
+    account?: { intent: GithubAccountIntent; expectedGithubUserId: string | null; startedAt: Date };
   }> {
     const row = await withSystemTx(
       this.pool,
@@ -495,6 +556,9 @@ export class CloudGithubConnectionStore {
             owner_user_id: string;
             expected_generation: string;
             pkce_verifier: string;
+            account_intent: GithubAccountIntent | null;
+            expected_github_user_id: string | null;
+            expires_at: Date;
           }>(
             `DELETE FROM cloud_github_oauth_states WHERE state_hash=$1 AND expires_at>now() RETURNING *`,
             [createHash("sha256").update(state).digest()],
@@ -509,10 +573,13 @@ export class CloudGithubConnectionStore {
       );
     const scope = { organizationId: row.org_id, userId: row.owner_user_id };
     await this.assertCurrent(scope, row.expected_generation);
+    const startedAt = new Date(row.expires_at.getTime() - CLOUD_OAUTH_STATE_TTL_MS);
     return {
       scope,
       expected: row.expected_generation,
       verifier: row.pkce_verifier,
+      startedAt,
+      ...(row.account_intent ? { account: { intent: row.account_intent, expectedGithubUserId: row.expected_github_user_id, startedAt } } : {}),
     };
   }
   async cancelOauth(
@@ -561,6 +628,7 @@ export class CloudGithubConnectionStore {
     scope: CredentialScope,
     refresh?: RefreshCloudGithub,
     failedTokenSha256?: string,
+    minRemainingMs = RENEW_MARGIN_MS,
   ): Promise<CloudGithubCredentialSnapshot> {
     const value = await this.read(scope), { row, material } = this.selectedCredential(value, scope[desktopAppRow]);
     if (failedTokenSha256 === createHash("sha256").update(material.accessToken).digest("hex")) {
@@ -569,7 +637,7 @@ export class CloudGithubConnectionStore {
         [row.id, row.version],
       )).rowCount);
       // A late report must not expire a concurrently rotated credential.
-      if (!marked) return this.credential(scope, refresh);
+      if (!marked) return this.credential(scope, refresh, undefined, minRemainingMs);
       row.expires_at = new Date(0);
     }
     const now = Date.now();
@@ -580,8 +648,8 @@ export class CloudGithubConnectionStore {
     if (coolingDown && ((material.expiresAt !== null && material.expiresAt <= now) || (row.expires_at !== null && row.expires_at.getTime() <= now)))
       throw new HttpError(503, "github_refresh_pending", "GitHub is refreshing this connection. Try again shortly.");
     if (!coolingDown && (
-      (material.expiresAt !== null && material.expiresAt <= now + RENEW_MARGIN_MS) ||
-      (row.expires_at !== null && row.expires_at.getTime() <= now + RENEW_MARGIN_MS) ||
+      (material.expiresAt !== null && material.expiresAt <= now + minRemainingMs) ||
+      (row.expires_at !== null && row.expires_at.getTime() <= now + minRemainingMs) ||
       row.refresh_lease !== null
     )) {
       if (
@@ -601,6 +669,166 @@ export class CloudGithubConnectionStore {
       generation: value.generation,
       assertCurrent: () => this.assertCurrent(scope, value.generation),
     };
+  }
+  /** A browser attempt that began before a disconnect everywhere cannot save after it. */
+  async assertNotDisconnectedSince(tx: Tx, userId: string, startedAt: Date): Promise<void> {
+    if ((await tx.query(
+      `SELECT 1 FROM github_audit_log WHERE owner_user_id=$1 AND action='github.account_connection.disconnected' AND created_at>=$2 LIMIT 1`,
+      [userId, startedAt])).rowCount) throw changed();
+  }
+  /** The account's connection is its Personal organization's App row, readable without Pro. */
+  async accountScope(tx: Tx, userId: string): Promise<CloudGithubConnectionScope | null> {
+    const row = (await tx.query<{ id: string }>(
+      `SELECT o.id FROM organizations o JOIN organization_members m ON m.org_id=o.id AND m.user_id=o.created_by
+      JOIN users u ON u.id=o.created_by WHERE o.created_by=$1 AND o.is_personal AND o.deleted_at IS NULL
+        AND u.auth_status='active' AND u.deleted_at IS NULL`, [userId])).rows[0];
+    return row ? { organizationId: row.id, userId } : null;
+  }
+  async account(userId: string): Promise<GithubAccountRow | null> {
+    return withSystemTx(this.pool, async (tx) => {
+      const scope = await this.accountScope(tx, userId);
+      if (!scope) return null;
+      const row = (await tx.query<Row>(
+        "SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 AND method='github-app'",
+        [scope.organizationId, userId])).rows[0];
+      if (!row) return { scope, row: null };
+      return { scope, row: { id: row.id, githubUserId: row.github_user_id, login: row.github_login, material: this.openApp(row),
+        // Only a held lease that lapsed is uncertain; a cool-down sets refresh_lease_until without one.
+        leaseLapsed: !!row.refresh_lease && !!row.refresh_lease_until && row.refresh_lease_until.getTime() <= Date.now() } };
+    });
+  }
+  private openApp(row: Row): AppCredential | null {
+    try {
+      const opened = openGithubCredential({ nonce: row.nonce, ciphertext: row.ciphertext, authTag: row.auth_tag }, binding(row), this.keys);
+      return opened.method === "github-app" ? opened : null;
+    } catch {
+      return null;
+    }
+  }
+  /** The account row's token with at least `minRemainingMs` left, renewed under the row's lease when needed. */
+  accountCredential(scope: CloudGithubConnectionScope, id: string, refresh: RefreshCloudGithub,
+    options: { minRemainingMs?: number; rejected?: string } = {}) {
+    return this.credential({ ...scope, [desktopAppRow]: id }, refresh, options.rejected, options.minRemainingMs);
+  }
+  /** Same-user saves replace the pair in place and keep the row's id and generation, so
+   * every device and legacy binding keeps working; a switch issues a new id and generation. */
+  async saveAccount(
+    userId: string,
+    input: {
+      intent: GithubAccountSaveIntent;
+      expectedGithubUserId?: string | null;
+      /** The Personal organization's fingerprint when the caller pinned one. */
+      expected?: string;
+      /** When the browser attempt began: a disconnect since then ends it. */
+      startedAt?: Date;
+      select: boolean | "if-unset";
+    },
+    identity: CloudGithubAccount,
+    material: AppCredential,
+    inTransaction?: (tx: Tx, result: GithubAccountSaveResult) => Promise<void>,
+  ): Promise<GithubAccountSaveResult> {
+    if (!/^[1-9][0-9]{0,15}$/.test(identity.id) || !/^[A-Za-z0-9_.-]{1,100}$/.test(identity.login)) throw expired();
+    const scope = await withSystemTx(this.pool, tx => this.accountScope(tx, userId));
+    if (!scope) throw new HttpError(404, "not_found", "Organization not found.");
+    return this.locked(scope, async (tx) => {
+      const value = await this.snapshot(tx, { ...scope, [desktopAppRow]: "account" });
+      if (input.expected !== undefined && value.generation !== input.expected) throw changed();
+      const row = value.rows.find(item => item.method === "github-app");
+      const sameUser = row?.github_user_id === identity.id;
+      if (row && input.intent === "adopt") throw new HttpError(409, "github_account_connected", "This account already has a GitHub connection.");
+      if (input.startedAt) await this.assertNotDisconnectedSince(tx, userId, input.startedAt);
+      // Only an explicit switch may change the GitHub user behind the connection.
+      if ((input.intent === "reconnect" || input.intent === "connect") &&
+        ((input.expectedGithubUserId && input.expectedGithubUserId !== identity.id) || (row && !sameUser)))
+        throw accountMismatch(identity.login, row?.github_login);
+      assertMethodIdentity(value, "github-app", identity);
+      const replaced = row ? this.openApp(row)?.accessToken : undefined;
+      const switched = !!row && (input.intent === "switch" || !sameUser);
+      const kept = row && !switched ? row : null;
+      const seal = {
+        id: kept?.id ?? randomUUID(),
+        generation: kept?.generation ?? randomUUID(),
+        organizationId: scope.organizationId,
+        userId,
+        method: "github-app" as const,
+        version: kept ? kept.version + 1 : 1,
+        keyVersion: this.keys.currentKeyVersion,
+      };
+      const envelope = sealGithubCredential(material, seal, this.keys);
+      const selected = value.actor.selected_method;
+      await this.selection(tx, scope, input.select === true ? "github-app"
+        : input.select === "if-unset" ? selected ?? "github-app" : selected);
+      // Clearing the lease makes a rotation still in flight fail its compare-and-swap
+      // and revoke what it minted, instead of overwriting this pair.
+      await tx.query(
+        `INSERT INTO cloud_github_credentials(id,org_id,owner_user_id,method,generation,github_user_id,github_login,
+        version,key_version,nonce,ciphertext,auth_tag,expires_at) VALUES($1,$2,$3,'github-app',$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        ON CONFLICT(org_id,owner_user_id,method) DO UPDATE SET id=EXCLUDED.id,generation=EXCLUDED.generation,
+        github_user_id=EXCLUDED.github_user_id,github_login=EXCLUDED.github_login,version=EXCLUDED.version,key_version=EXCLUDED.key_version,
+        nonce=EXCLUDED.nonce,ciphertext=EXCLUDED.ciphertext,auth_tag=EXCLUDED.auth_tag,expires_at=EXCLUDED.expires_at,
+        refresh_lease=NULL,refresh_lease_until=NULL,updated_at=now()`,
+        [seal.id, seal.organizationId, userId, seal.generation, identity.id, identity.login, seal.version, seal.keyVersion,
+          envelope.nonce, envelope.ciphertext, envelope.authTag, new Date(material.expiresAt)],
+      );
+      if (switched) await this.bumpAllLogins(tx, userId);
+      const result: GithubAccountSaveResult = {
+        id: seal.id,
+        outcome: switched ? "switched" : row ? "replaced" : "created",
+        ...(replaced && replaced !== material.accessToken ? { replacedAccessToken: replaced } : {}),
+      };
+      await inTransaction?.(tx, result);
+      await tx.query(
+        `INSERT INTO github_audit_log(owner_user_id,actor_id,action,subject) VALUES($1,$1,'github.account_connection.saved',$2::jsonb)`,
+        [userId, JSON.stringify({ intent: input.intent, outcome: result.outcome })]);
+      return result;
+    });
+  }
+  /** Disconnect everywhere. One transaction removes this person's App rows in every
+   * organization and pending browser attempts, ends every legacy binding and asks
+   * every cloud workspace to sign in again. */
+  async disconnectAccount(userId: string, inTransaction: (tx: Tx) => Promise<void>): Promise<AppCredential[]> {
+    return withSystemTx(this.pool, async (tx) => {
+      const personal = await this.accountScope(tx, userId);
+      const organizations = (await tx.query<{ org_id: string }>(
+        "SELECT DISTINCT org_id FROM cloud_github_credentials WHERE owner_user_id=$1 AND method='github-app'", [userId])).rows
+        .map(row => row.org_id).filter(id => id !== personal?.organizationId).sort();
+      // Personal first, then a fixed order, so concurrent edits of one scope cannot deadlock with this.
+      for (const organizationId of [...(personal ? [personal.organizationId] : []), ...organizations])
+        await tx.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0)) /* lock_purpose='cloud-github-connection' */`,
+          [organizationId, userId]);
+      const removed = (await tx.query<Row>(
+        "DELETE FROM cloud_github_credentials WHERE owner_user_id=$1 AND method='github-app' RETURNING *", [userId])).rows;
+      const deselect = (await tx.query<{ org_id: string }>(
+        "SELECT org_id FROM cloud_github_selections WHERE owner_user_id=$1 AND selected_method='github-app' ORDER BY org_id", [userId])).rows;
+      for (const { org_id: organizationId } of deselect) await this.selection(tx, { organizationId, userId }, null);
+      await tx.query("DELETE FROM cloud_github_oauth_states WHERE owner_user_id=$1", [userId]);
+      await this.bumpAllLogins(tx, userId);
+      await inTransaction(tx);
+      await tx.query(
+        `INSERT INTO github_audit_log(owner_user_id,actor_id,action,subject) VALUES($1,$1,'github.account_connection.disconnected',$2::jsonb)`,
+        [userId, JSON.stringify({ scope: "everywhere", connections: removed.length })]);
+      return removed.flatMap(row => this.openApp(row) ?? []);
+    });
+  }
+  /** Why the account has no usable connection, from its latest connection event. */
+  async accountMissingReason(scope: CloudGithubConnectionScope): Promise<"not_connected" | "expired" | "revoked"> {
+    const latest = (await withSystemTx(this.pool, tx => tx.query<{ action: string; reason: string | null }>(
+      `SELECT action,subject->>'reason' AS reason FROM github_audit_log WHERE owner_user_id=$1
+        AND (action IN ('github.account_connection.saved','github.account_connection.disconnected')
+          OR (action='github.cloud_credential.expired' AND subject->>'organizationId'=$2 AND subject->>'method'='github-app'))
+      ORDER BY created_at DESC,id DESC LIMIT 1`, [scope.userId, scope.organizationId]))).rows[0];
+    if (latest?.action === "github.account_connection.disconnected") return "revoked";
+    if (latest?.action === "github.cloud_credential.expired") return latest.reason === "account_changed" ? "revoked" : "expired";
+    return "not_connected";
+  }
+  /** Every cloud workspace of this person, in every organization, signs in again. */
+  private async bumpAllLogins(tx: Tx, userId: string): Promise<void> {
+    await tx.query("UPDATE cloud_v2_workspaces SET login_revision=login_revision+1 WHERE creator_user_id=$1 AND state<>'deleted'", [userId]);
+    const organizations = (await tx.query<{ org_id: string }>(
+      "SELECT org_id FROM organization_members WHERE user_id=$1 ORDER BY org_id", [userId])).rows;
+    for (const { org_id: organizationId } of organizations)
+      await tx.query("SELECT pg_notify('zeros_cloud_v2_logins',$1)", [JSON.stringify({ organizationId, ownerUserId: userId })]);
   }
   private renew(
     scope: CloudGithubConnectionScope,

@@ -32,7 +32,7 @@ export type CloudControlRoute =
   | "mac_connect" | "mac_disconnect" | "sync_flag" | "sync_wanted" | "sync_grant" | "terminal_grant" | "read_grant"
   | "github_read_token" | "github_connection" | "chat_cache_prompts" | "agent_credential" | "auth_snapshot" | "auth_events"
   | "auth_events_resume"
-  | "github_oauth_refresh" | "account_me" | "org_settings" | "catalog_list" | "relay_connect" | "workspace_events"
+  | "github_oauth_refresh" | "github_account_token" | "account_me" | "org_settings" | "catalog_list" | "relay_connect" | "workspace_events"
   | "computer_repositories" | "computer_repositories_warm";
 
 export const CLOUD_REQUEST_WINDOW_MS = 60_000;

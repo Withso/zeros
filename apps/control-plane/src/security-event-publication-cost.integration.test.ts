@@ -54,8 +54,9 @@ database("security event publication cost in a combined process", () => {
     return created;
   };
 
-  /** The process: publisher and topic on `pool`, each LISTEN session on its own pool, every proof beat on `proofPool`. */
-  const combined = async (who: AuthedUser) => {
+  /** The process: publisher and topic on `pool` (the topic on `readerPool` when given), each LISTEN session on its own
+   * pool, every proof beat on `proofPool`. */
+  const combined = async (who: AuthedUser, readerPool = pool) => {
     const broker = new PostgresSecurityEventBroker(listener("zeros-cost-broker"), { securityScopes: true, deliveryProof: { pool: proofPool, intervalMs: 300 } });
     stops.push(() => broker.stop());
     await broker.start();
@@ -69,18 +70,19 @@ database("security event publication cost in a combined process", () => {
     const messages: Array<{ event: string; data: Record<string, unknown> }> = [], ends: string[] = [];
     const sink: AccountStreamTopicSink = { user: () => who, message: (event, data) => { messages.push({ event, data: data as Record<string, unknown> }); },
       end: code => { ends.push(code); } };
-    const topic = createSecurityEventTopic(pool, broker, { streamTiming: { heartbeatMs: 60_000, safetyMs: 600_000 }, delivery: true, catalogScope: true });
+    const topic = createSecurityEventTopic(readerPool, broker, { streamTiming: { heartbeatMs: 60_000, safetyMs: 600_000 }, delivery: true, catalogScope: true });
     const answer = await topic.open({ topic: "security", afterOffset: 0 }, sink);
     stops.push(() => { if ("stop" in answer) answer.stop(); });
     return { messages, ends };
   };
 
-  /** Transactions (explicit or single-statement) the process's pool runs while `run` and the settling after it last. */
-  const counted = async (run: () => Promise<unknown>, settleMs: number) => {
+  /** Transactions (explicit or single-statement) the process's pools run while `run` and the settling after it last. */
+  const counted = async (run: () => Promise<unknown>, settleMs: number, pools = [pool]) => {
     const clients = new Set<pg.Client>();
-    pool.on("connect", client => clients.add(client as pg.Client));
-    const idle = (pool as unknown as { _clients: pg.Client[] })._clients;
-    for (const client of idle) clients.add(client);
+    for (const counting of pools) {
+      counting.on("connect", client => clients.add(client as pg.Client));
+      for (const client of (counting as unknown as { _clients: pg.Client[] })._clients) clients.add(client);
+    }
     const query = pg.Client.prototype.query, sites: string[] = [];
     const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
       const text = typeof args[0] === "string" ? args[0] : (args[0] as { text?: string } | undefined)?.text ?? "";
@@ -104,6 +106,24 @@ database("security event publication cost in a combined process", () => {
       await writer.query("INSERT INTO security_events(kind,org_id,payload) VALUES('organization.data_changed',$1,$2)", [organization, hint]);
       await vi.waitFor(() => expect(messages.map(message => message.event)).toContain("organization.data_changed"), { timeout: 3_000 });
     }, 3_000);
+    expect(sites, JSON.stringify(sites)).toHaveLength(1);
+    expect(messages.filter(message => message.event === "organization.data_changed").map(message => message.data.payload)).toEqual([hint]);
+  });
+
+  // Alpha's combined process reads a person's events on more than one pool: the account-stream topic on the worker pool,
+  // and `/v1/auth/events` on the API pool. Both are separate pools with the same connection string, so a read on either
+  // still covers the publisher.
+  it("still costs one transaction when the stream reads on another pool with the same connection string", { timeout: 30_000 }, async () => {
+    const { who, organization } = await person();
+    const apiPool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 6, statement_timeout: 10_000 });
+    stops.push(() => apiPool.end());
+    const { messages } = await combined(who, apiPool);
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    const hint = { resource: "cloud_workspace", workspaceId: randomUUID(), change: "pull_request" };
+    const sites = await counted(async () => {
+      await writer.query("INSERT INTO security_events(kind,org_id,payload) VALUES('organization.data_changed',$1,$2)", [organization, hint]);
+      await vi.waitFor(() => expect(messages.map(message => message.event)).toContain("organization.data_changed"), { timeout: 3_000 });
+    }, 3_000, [pool, apiPool]);
     expect(sites, JSON.stringify(sites)).toHaveLength(1);
     expect(messages.filter(message => message.event === "organization.data_changed").map(message => message.data.payload)).toEqual([hint]);
   });

@@ -23,6 +23,8 @@ const httpStatus = (error: unknown) => error && typeof error === "object" && "st
 export class PromptInbox {
   private readonly lifetime = new AbortController();
   private readonly held = new Set<string>();
+  /** prompt-begin-ack-v1: deliveries saved here whose begin also acknowledges them (no ack was sent). */
+  private readonly beginAcks = new Set<string>();
   private polling?: AbortController;
   private hinted = true;
   /** push-signals-v1 accepted: the long poll lasts 60 s (the relay's hint still wakes it at once). */
@@ -115,8 +117,19 @@ export class PromptInbox {
   private async dispatch(entry: InboxEntry, reuseContextId?: string): Promise<boolean | OutboxAssignment> {
     const input = entry.outbox;
     if (!input?.acknowledged || !input.dispatchId) throw new Error("Prompt has no durable dispatch intent.");
-    const body = await this.call("begin", { userMessageId: entry.userMessageId,
-      deliveryId: input.deliveryId, dispatchId: input.dispatchId }, reuseContextId);
+    const request = { userMessageId: entry.userMessageId, deliveryId: input.deliveryId, dispatchId: input.dispatchId };
+    let body: unknown;
+    try { body = await this.call("begin", request, reuseContextId); }
+    catch (error) {
+      // A control plane without prompt-begin-ack-v1 (another replica, or a rollback) refuses an unacknowledged begin
+      // with a plain 409: acknowledge as before, then begin once more. Context refusals keep their own handling.
+      if (!this.beginAcks.has(entry.userMessageId) || httpStatus(error) !== 409 || (error as { contextCode?: unknown }).contextCode !== undefined) throw error;
+      this.beginAcks.delete(entry.userMessageId);
+      const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId: input.deliveryId }));
+      if (!["queued", "inboxed", "dispatching", "accepted"].includes(reply.state)) return false;
+      body = await this.call("begin", request, reuseContextId);
+    }
+    this.beginAcks.delete(entry.userMessageId);
     if (body && typeof body === "object" && "actingUser" in body) {
       const reply = CloudV2BeginActiveReplySchema.parse(body);
       return { actingUser: reply.actingUser, contextId: reply.contextId, mode: reply.mode, ...(reply.lease ? { lease: reply.lease } : {}) };
@@ -152,19 +165,22 @@ export class PromptInbox {
         : outbox.accepted && outbox.dispatchId ? "accepted" : undefined;
       if (!state || outbox.reported === state) continue;
       try {
+        // The current delivery as well as the dispatch: a turn saved for dispatch whose begin never committed has no
+        // dispatch on the control plane, which settles it by this boot's delivery instead (a begun one, by its dispatch).
         await this.call("outcome", { userMessageId: entry.userMessageId,
-          ...(outbox.dispatchId ? { dispatchId: outbox.dispatchId } : { deliveryId: outbox.deliveryId }), state });
+          ...(outbox.dispatchId ? { dispatchId: outbox.dispatchId } : {}), deliveryId: outbox.deliveryId, state });
       } catch (error) {
         // Chat erasure and already-fenced receipts need no further repair. A
         // new boot never invents a new dispatch just to clear an old receipt.
         if (![404, 409].includes(Number(httpStatus(error)))) throw error;
       }
       await this.store.reportOutbox(chatId, entry.requestId, state);
-      if (terminal(entry)) this.held.delete(entry.userMessageId);
+      if (terminal(entry)) { this.held.delete(entry.userMessageId); this.beginAcks.delete(entry.userMessageId); }
     }
   }
 
-  private async receive(item: CloudV2PromptDelivery): Promise<void> {
+  /** beginAcks: the pull reply offered prompt-begin-ack-v1, so the begin acknowledges this delivery instead of an ack. */
+  private async receive(item: CloudV2PromptDelivery, beginAcks: boolean): Promise<void> {
     let entry: InboxEntry;
     try { entry = await this.agents.receiveOutbox(item, this.lifetime.signal); }
     catch (error) {
@@ -175,8 +191,15 @@ export class PromptInbox {
       await this.call("outcome", { userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId, state: "failed" });
       return;
     }
-    const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId: item.deliveryId }));
-    await this.store.acknowledgeOutbox(item.payload.chatId, entry.requestId, reply.state);
+    if (beginAcks) {
+      // Marked before the saved ack can release the entry to dispatch.
+      this.beginAcks.add(entry.userMessageId);
+      await this.store.acknowledgeOutbox(item.payload.chatId, entry.requestId, "queued");
+    } else {
+      this.beginAcks.delete(entry.userMessageId);
+      const reply = ack.parse(await this.call("ack", { userMessageId: entry.userMessageId, deliveryId: item.deliveryId }));
+      await this.store.acknowledgeOutbox(item.payload.chatId, entry.requestId, reply.state);
+    }
     this.held.add(entry.userMessageId);
     this.agents.resumeOutbox(item.payload.chatId);
   }
@@ -205,7 +228,7 @@ export class PromptInbox {
           await this.agents.stopOutbox(stop.chatId, stop.epoch);
           await this.call("stop-ack", stop);
         }));
-        for (const item of batch.prompts) await this.receive(item);
+        for (const item of batch.prompts) await this.receive(item, batch.beginAcks === true);
         // After the deliveries, which may create the chats these edits name.
         let edited = false;
         for (const edit of batch.chatEdits ?? []) {

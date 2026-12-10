@@ -8,13 +8,17 @@ import type {
 
 import {
   GithubAppClientError,
+  type GithubAccountToken,
+  type GithubAdoptResult,
   type GithubAppTokenResult,
 } from "../github-app-client";
 import {
+  GITHUB_ACCOUNT_ADOPT_GIVE_UP_MS,
   GITHUB_APP_TRANSIENT_REFRESH_RETRY_MS,
   GITHUB_APP_UNAVAILABLE_REFRESH_RETRY_MS,
   GithubAppController,
   GithubAppFlowError,
+  type GithubAdoptAttempts,
   type GithubAppControllerDependencies,
   type PendingConsumeResult,
 } from "../github-app-controller";
@@ -27,6 +31,48 @@ const gitIdentity = {
 } as const;
 const binding = (suffix: string) =>
   `zghrb_v1.${suffix.repeat(43)}.${suffix.toUpperCase().repeat(43)}`;
+
+function accountToken(accessToken = "ghu-account"): GithubAccountToken {
+  return {
+    accessToken,
+    expiresAtMs: 1_000_000 + 8 * 3_600_000,
+    login: "octocat",
+    githubUserId: "583231",
+    connectionId: "conn-1",
+  };
+}
+
+function accountCache(overrides: Partial<AppCredential> = {}): AppCredential {
+  return {
+    ...gitIdentity,
+    method: "github-app",
+    source: "account",
+    accessToken: "ghu-cached",
+    expiresAtMs: 1_000_000 + 3_600_000,
+    login: "octocat",
+    githubUserId: "583231",
+    connectionId: "conn-1",
+    ownerSub: "account-one",
+    variantKey: "github.com",
+    installationCount: 2,
+    activeInstallationCount: 2,
+    ...overrides,
+  };
+}
+
+function legacyPair(overrides: Partial<AppCredential> = {}): AppCredential {
+  return {
+    ...gitIdentity,
+    method: "github-app",
+    accessToken: "app-access-old",
+    refreshToken: "app-refresh-old",
+    refreshBinding: binding("a"),
+    expiresAtMs: 1_000_000 + 3_600_000,
+    ownerSub: "account-one",
+    login: "octocat",
+    ...overrides,
+  };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -82,7 +128,14 @@ function harness(options?: {
       repositoryCount: 7,
       allRepositories: false,
     })),
+    accountToken: vi.fn(async (): Promise<GithubAccountToken> => accountToken()),
+    reportAccountTokenFailure: vi.fn(async (): Promise<GithubAccountToken> => accountToken("ghu-reported")),
+    adoptLegacyPair: vi.fn(async (): Promise<GithubAdoptResult> => ({ outcome: "adopted", token: accountToken("ghu-adopted") })),
+    disconnectAccount: vi.fn(async () => ({ remotelyRevoked: true })),
+    selectCloudGithubApp: vi.fn(async () => undefined),
   };
+  const adoptAttempts = new Map<string, GithubAdoptAttempts>();
+  const accountStatus = vi.fn();
   const deps: GithubAppControllerDependencies = {
     client,
     credentialStore: {
@@ -123,9 +176,9 @@ function harness(options?: {
         return { status: "expired" };
       }
       if (pending.nonce !== nonce) return { status: "mismatch" };
-      const { preserveSelectedMethod, ownerSub, shared } = pending;
+      const { preserveSelectedMethod, ownerSub, shared, accountIntent } = pending;
       pending = null;
-      return { status: "consumed", preserveSelectedMethod, ownerSub, ...(shared ? { shared } : {}) };
+      return { status: "consumed", preserveSelectedMethod, ownerSub, ...(shared ? { shared } : {}), ...(accountIntent ? { accountIntent } : {}) };
     },
     discardPending: (nonce) => {
       if (pending?.nonce === nonce) pending = null;
@@ -142,8 +195,18 @@ function harness(options?: {
     emitError: (reason) => events.push({ name: "error", payload: { reason } }),
     log: { warn: (line: string) => events.push({ name: "log", payload: line }) },
     now: () => 1_000_000,
+    onAccountStatus: accountStatus,
+    adoptAttempts: {
+      get: (key) => adoptAttempts.get(key) ?? null,
+      set: (key, record) => {
+        if (record === null) adoptAttempts.delete(key);
+        else adoptAttempts.set(key, record);
+      },
+    },
   };
   return {
+    accountStatus,
+    adoptAttempts,
     after,
     afterTransientRefreshFailure,
     client,
@@ -880,5 +943,320 @@ describe("GitHub App desktop controller", () => {
     expect(h.after).toHaveBeenCalledWith(null);
     expect(h.events.filter(event => event.name === "log").map(event => event.payload))
       .toEqual(["[github-app] removed this Mac's connection: disconnected"]);
+  });
+});
+
+describe("GitHub App tokens from the Zeros account", () => {
+  const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+  const unavailable = (code = "github_refresh_pending", status = 503) =>
+    new GithubAppClientError("unavailable", code, status, false);
+  const reconnect = (reason: string) =>
+    new GithubAppClientError("reconnect", "github_reconnect_required", 409, false, reason);
+
+  it("renews a cache ten minutes before expiry and never asks the refresh route", async () => {
+    const fresh = harness({ credential: accountCache({ expiresAtMs: 1_000_000 + 11 * 60_000 }) });
+    await expect(fresh.controller.refresh()).resolves.toMatchObject({ accessToken: "ghu-cached" });
+    expect(fresh.client.accountToken).not.toHaveBeenCalled();
+
+    const h = harness({ credential: accountCache({ expiresAtMs: 1_000_000 + 9 * 60_000 }) });
+    const next = await h.controller.refresh();
+    expect(h.client.accountToken).toHaveBeenCalledWith("zeros-access");
+    expect(h.client.refresh).not.toHaveBeenCalled();
+    expect(next).toEqual(h.credential());
+    expect(next).toMatchObject({
+      source: "account", accessToken: "ghu-account", ownerSub: "account-one", connectionId: "conn-1",
+      githubUserId: "583231", installationCount: 2,
+    });
+    expect(next).not.toHaveProperty("refreshToken");
+    expect(next).not.toHaveProperty("refreshBinding");
+    expect(h.after).toHaveBeenCalledWith(next);
+    expect(h.accountStatus).toHaveBeenLastCalledWith("account-one", "connected");
+  });
+
+  it("keeps the token on transient failures and backs off further each time", async () => {
+    const h = harness({ credential: accountCache({ expiresAtMs: 1_000_000 + 60_000 }) });
+    for (const error of [unavailable(), unavailable("rate_limited", 429), new GithubAppClientError("offline", "network", 0, false)])
+      h.client.accountToken.mockRejectedValueOnce(error);
+    const delays: number[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const error = await h.controller.refresh().catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ reason: "github_unavailable", terminal: false });
+      delays.push((error as GithubAppFlowError).retryAfterMs!);
+    }
+    expect(delays).toEqual([30_000, 60_000, 120_000]);
+    expect(h.afterTransientRefreshFailure.mock.calls.map(call => call[0])).toEqual(delays);
+    expect(h.credential()?.accessToken).toBe("ghu-cached");
+    expect(h.accountStatus).toHaveBeenLastCalledWith("account-one", "unavailable");
+
+    await expect(h.controller.refresh()).resolves.toMatchObject({ accessToken: "ghu-account" });
+    // A success resets the backoff.
+    h.client.reportAccountTokenFailure.mockRejectedValueOnce(unavailable());
+    await expect(h.controller.refresh({ force: true })).rejects.toMatchObject({ retryAfterMs: 30_000 });
+    expect(h.credential()?.accessToken).toBe("ghu-account");
+  });
+
+  it("backs off instead of asking again when the control plane answers with the same token", async () => {
+    // A Mac clock ahead of the control plane's sees the token due before the control plane renews it.
+    const current = accountCache({ expiresAtMs: 1_000_000 + 9 * 60_000 });
+    const h = harness({ credential: current });
+    h.client.accountToken.mockResolvedValue({ ...accountToken("ghu-cached"), expiresAtMs: current.expiresAtMs! });
+    await expect(h.controller.refresh()).resolves.toMatchObject({ accessToken: "ghu-cached" });
+    expect(h.controller.accountRenewalHeldMs()).toBe(30_000);
+    await h.controller.refresh();
+    expect(h.client.accountToken).toHaveBeenCalledTimes(1);
+
+    const later = new GithubAppController({ ...h.deps, now: () => 1_000_000 + 30_000 });
+    expect(later.accountRenewalHeldMs()).toBe(0);
+    await later.refresh();
+    expect(later.accountRenewalHeldMs()).toBe(30_000);
+    await later.refresh();
+    expect(h.client.accountToken).toHaveBeenCalledTimes(2);
+  });
+
+  it("backs off further each time the same token comes back", async () => {
+    let clock = 1_000_000;
+    const current = accountCache({ expiresAtMs: 1_000_000 + 9 * 60_000 });
+    const h = harness({ credential: current });
+    h.client.accountToken.mockResolvedValue({ ...accountToken("ghu-cached"), expiresAtMs: current.expiresAtMs! });
+    const ctl = new GithubAppController({ ...h.deps, now: () => clock });
+    const holds: number[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await ctl.refresh();
+      holds.push(ctl.accountRenewalHeldMs());
+      clock += holds.at(-1)!;
+    }
+    expect(holds).toEqual([30_000, 60_000, 120_000]);
+
+    h.client.accountToken.mockResolvedValue(accountToken("ghu-next"));
+    await expect(ctl.refresh()).resolves.toMatchObject({ accessToken: "ghu-next" });
+    expect(ctl.accountRenewalHeldMs()).toBe(0);
+  });
+
+  it("keeps the token and slows right down when the control plane loses the feature", async () => {
+    const h = harness({ credential: accountCache({ expiresAtMs: 1_000_000 + 60_000 }) });
+    h.client.accountToken.mockRejectedValueOnce(new GithubAppClientError("gone", "github_account_connection_unavailable", 404, false));
+    await expect(h.controller.refresh()).rejects.toMatchObject({
+      reason: "not_configured", retryAfterMs: GITHUB_APP_UNAVAILABLE_REFRESH_RETRY_MS,
+    });
+    expect(h.credential()?.accessToken).toBe("ghu-cached");
+  });
+
+  it.each([
+    ["revoked", "reconnect-required"],
+    ["expired", "reconnect-required"],
+    ["switched", "reconnect-required"],
+    ["not_connected", "not-connected"],
+  ])("clears the cache only when the account must reconnect (%s)", async (reason, status) => {
+    const h = harness({ credential: accountCache({ expiresAtMs: 1_000_000 + 60_000 }) });
+    h.client.accountToken.mockRejectedValueOnce(reconnect(reason));
+    await expect(h.controller.refresh()).resolves.toBeNull();
+    expect(h.credential()).toBeNull();
+    expect(h.after).toHaveBeenCalledWith(null);
+    expect(h.accountStatus).toHaveBeenLastCalledWith("account-one", status);
+    expect(h.events.filter(event => event.name === "log").map(event => event.payload))
+      .toEqual(["[github-app] removed this Mac's connection: reconnect_required"]);
+  });
+
+  it("reports a rejected cache by hash instead of treating the missing refresh token as terminal", async () => {
+    const h = harness({ credential: accountCache() });
+    await expect(h.controller.refresh({ rejectedAccessToken: "ghu-cached" })).resolves.toMatchObject({ accessToken: "ghu-reported" });
+    expect(h.client.reportAccountTokenFailure).toHaveBeenCalledWith("zeros-access", sha256("ghu-cached"));
+    expect(h.client.accountToken).not.toHaveBeenCalled();
+    expect(h.client.refresh).not.toHaveBeenCalled();
+    expect(h.events.some(event => event.name === "log")).toBe(false);
+  });
+
+  it("drops installation counts when the account's GitHub user changed", async () => {
+    const h = harness({ credential: accountCache({ expiresAtMs: 1_000_000 + 60_000, githubUserId: "1" }) });
+    const next = await h.controller.refresh();
+    expect(next?.githubUserId).toBe("583231");
+    expect(next).not.toHaveProperty("installationCount");
+  });
+
+  it("fetches a cache for an empty slot, and reports a missing connection as null", async () => {
+    const h = harness();
+    await expect(h.controller.useAccountConnection()).resolves.toMatchObject({ source: "account", accessToken: "ghu-account" });
+    expect(h.credential()).toMatchObject({ source: "account", ownerSub: "account-one" });
+    expect(h.after).toHaveBeenCalledTimes(1);
+
+    const none = harness();
+    none.client.accountToken.mockRejectedValueOnce(reconnect("not_connected"));
+    await expect(none.controller.useAccountConnection()).resolves.toBeNull();
+    expect(none.credential()).toBeNull();
+    expect(none.accountStatus).toHaveBeenLastCalledWith("account-one", "not-connected");
+  });
+
+  it("leaves a legacy pair to the legacy refresh", async () => {
+    const h = harness({ credential: legacyPair() });
+    await expect(h.controller.useAccountConnection()).resolves.toMatchObject({ refreshToken: "app-refresh-old" });
+    expect(h.client.accountToken).not.toHaveBeenCalled();
+  });
+
+  describe("moving a legacy pair to the account", () => {
+    it("keeps only the returned token once adopted", async () => {
+      const h = harness({ credential: legacyPair() });
+      await expect(h.controller.adoptLegacyConnection()).resolves.toBe("adopted");
+      expect(h.client.adoptLegacyPair).toHaveBeenCalledWith("zeros-access", "app-refresh-old", binding("a"));
+      expect(h.credential()).toMatchObject({ source: "account", accessToken: "ghu-adopted", ownerSub: "account-one" });
+      expect(JSON.stringify(h.credential())).not.toMatch(/app-refresh-old|zghrb/);
+    });
+
+    it("deletes a discarded pair even without a token", async () => {
+      const h = harness({ credential: legacyPair() });
+      h.client.adoptLegacyPair.mockResolvedValueOnce({ outcome: "discarded" });
+      await expect(h.controller.adoptLegacyConnection()).resolves.toBe("discarded");
+      expect(h.credential()).toBeNull();
+    });
+
+    it("keeps a deferred pair on its legacy binding", async () => {
+      const h = harness({ credential: legacyPair() });
+      h.client.adoptLegacyPair.mockResolvedValueOnce({ outcome: "deferred" });
+      await expect(h.controller.adoptLegacyConnection()).resolves.toBe("deferred");
+      expect(h.credential()).toEqual(legacyPair());
+    });
+
+    const day = 24 * 60 * 60_000;
+    const adoptAt = (h: ReturnType<typeof harness>, at: number) =>
+      new GithubAppController({ ...h.deps, now: () => at }).adoptLegacyConnection();
+
+    it("keeps the pair while the control plane is unreachable and gives up only after failures on several days", async () => {
+      const h = harness({ credential: legacyPair() });
+      h.client.adoptLegacyPair.mockRejectedValue(unavailable("github_unavailable"));
+      for (const at of [0, 0, 0, 8 * day, 9 * day]) {
+        await expect(adoptAt(h, 1_000_000 + at)).resolves.toBe("pending");
+      }
+      expect(h.credential()).toEqual(legacyPair());
+      expect([...h.adoptAttempts.keys()][0]).not.toContain("app-refresh-old");
+      expect([...h.adoptAttempts.values()][0]).toMatchObject({ firstMs: 1_000_000, count: 5 });
+
+      await expect(adoptAt(h, 1_000_000 + 9 * day + 60_000)).resolves.toBe("given-up");
+      expect(h.credential()).toBeNull();
+      expect(h.adoptAttempts.size).toBe(0);
+    });
+
+    it("keeps the pair of a Mac that was simply not used for a week", async () => {
+      const h = harness({ credential: legacyPair() });
+      h.client.adoptLegacyPair.mockRejectedValue(unavailable("github_unavailable"));
+      await expect(adoptAt(h, 1_000_000)).resolves.toBe("pending");
+      await expect(adoptAt(h, 1_000_000 + GITHUB_ACCOUNT_ADOPT_GIVE_UP_MS + day)).resolves.toBe("pending");
+      expect(h.credential()).toEqual(legacyPair());
+    });
+
+    it("counts only failures to reach the control plane", async () => {
+      const h = harness({ credential: legacyPair() });
+      h.client.adoptLegacyPair.mockRejectedValue(new GithubAppClientError("Invalid", "invalid_input", 422, false));
+      for (const at of [0, 0, 0, 8 * day, 9 * day, 10 * day]) {
+        await expect(adoptAt(h, 1_000_000 + at)).resolves.toBe("pending");
+      }
+      expect(h.credential()).toEqual(legacyPair());
+      expect(h.adoptAttempts.size).toBe(0);
+    });
+
+    it("forgets earlier failures on a control plane without the feature", async () => {
+      const h = harness({ credential: legacyPair() });
+      h.client.adoptLegacyPair.mockRejectedValueOnce(unavailable("github_unavailable"));
+      await expect(h.controller.adoptLegacyConnection()).resolves.toBe("pending");
+      expect(h.adoptAttempts.size).toBe(1);
+      h.client.adoptLegacyPair.mockRejectedValueOnce(new GithubAppClientError("Not found", "not_found", 404, false));
+      await expect(h.controller.adoptLegacyConnection()).resolves.toBe("unsupported");
+      expect(h.credential()).toEqual(legacyPair());
+      expect(h.adoptAttempts.size).toBe(0);
+    });
+
+    it("ignores caches, other accounts' pairs and an empty slot", async () => {
+      for (const credential of [accountCache(), legacyPair({ ownerSub: "account-two" }), null]) {
+        const h = harness({ credential });
+        await expect(h.controller.adoptLegacyConnection()).resolves.toBe("none");
+        expect(h.client.adoptLegacyPair).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe("connecting in the browser", () => {
+    it("asks for the intent and reads the token instead of a handed-off pair", async () => {
+      const h = harness();
+      await h.controller.begin({ scheme: "zeros-alpha", installFlow: false, accountIntent: "reconnect" });
+      expect(h.client.start).toHaveBeenCalledWith("zeros-access", expect.objectContaining({ intent: "reconnect" }));
+      await h.controller.complete({ nonce: "n".repeat(43) });
+      expect(h.client.exchange).not.toHaveBeenCalled();
+      expect(h.client.accountToken).toHaveBeenCalledWith("zeros-access");
+      expect(h.credential()).toMatchObject({ source: "account", accessToken: "ghu-account", installationCount: 1, repositoryCount: 7 });
+      expect(h.credential()).not.toHaveProperty("refreshToken");
+      expect(h.selected()).toBe("github-app");
+      expect(h.events).toContainEqual({ name: "connected", payload: { login: "octocat", installationCount: 1 } });
+    });
+
+    it("redeems no handoff for a Cloud target and selects the App for that organization", async () => {
+      const h = harness();
+      const shared = { userId: "account-one", organizationId: "org-one", expected: "a".repeat(64) };
+      await h.controller.begin({ scheme: "zeros-alpha", installFlow: false, shared, accountIntent: "connect" });
+      await h.controller.complete({ nonce: "n".repeat(43) });
+      expect(h.client.exchange).not.toHaveBeenCalled();
+      expect(h.client.accountToken).toHaveBeenCalledWith("zeros-access");
+      expect(h.client.selectCloudGithubApp).toHaveBeenCalledWith("zeros-access", "org-one");
+      expect(h.credential()).toMatchObject({ source: "account", accessToken: "ghu-account" });
+      expect(h.events).toContainEqual({ name: "connected", payload: { login: "octocat", installationCount: 1 } });
+      expect(h.events.some((event) => event.name === "error")).toBe(false);
+    });
+
+    it("leaves Cloud's method alone when the target keeps it", async () => {
+      const h = harness();
+      const shared = { userId: "account-one", organizationId: "org-one", expected: "a".repeat(64), keepSelection: true as const };
+      await h.controller.begin({ scheme: "zeros-alpha", installFlow: false, shared, accountIntent: "connect" });
+      await h.controller.complete({ nonce: "n".repeat(43) });
+      expect(h.client.exchange).not.toHaveBeenCalled();
+      expect(h.client.selectCloudGithubApp).not.toHaveBeenCalled();
+      expect(h.credential()).toMatchObject({ source: "account" });
+    });
+
+    it("keeps this Mac's connection when Cloud cannot select the App", async () => {
+      const h = harness();
+      h.client.selectCloudGithubApp.mockRejectedValueOnce(new GithubAppClientError("Connect first", "github_connection_required", 409, false));
+      const shared = { userId: "account-one", organizationId: "org-one", expected: "a".repeat(64) };
+      await h.controller.begin({ scheme: "zeros-alpha", installFlow: false, shared, accountIntent: "connect" });
+      await h.controller.complete({ nonce: "n".repeat(43) });
+      expect(h.credential()).toMatchObject({ source: "account", accessToken: "ghu-account" });
+      expect(h.events).toContainEqual({ name: "connected", payload: { login: "octocat", installationCount: 1 } });
+    });
+
+    it("names a reconnect as a different GitHub user", async () => {
+      const h = harness();
+      await h.controller.begin({ scheme: "zeros-alpha", installFlow: false, accountIntent: "reconnect" });
+      await h.controller.complete({ nonce: "n".repeat(43), error: "github_account_mismatch" });
+      expect(h.events).toContainEqual({ name: "error", payload: { reason: "account_mismatch" } });
+      expect(h.client.accountToken).not.toHaveBeenCalled();
+    });
+
+    it("omits the intent for a legacy connection", async () => {
+      const h = harness();
+      await h.controller.begin({ scheme: "zeros-alpha", installFlow: false });
+      expect((h.client.start.mock.calls[0] as unknown[])[1]).not.toHaveProperty("intent");
+      await h.controller.complete({ nonce: "n".repeat(43) });
+      expect(h.client.accountToken).not.toHaveBeenCalled();
+      expect(h.credential()).toMatchObject({ refreshToken: "app-refresh-new" });
+    });
+  });
+
+  describe("disconnecting", () => {
+    it("drops only this Mac's cache without asking the control plane", async () => {
+      const h = harness({ credential: accountCache() });
+      await expect(h.controller.disconnect(undefined, "this-mac")).resolves.toBe(true);
+      expect(h.client.disconnectAccount).not.toHaveBeenCalled();
+      expect(h.client.revoke).not.toHaveBeenCalled();
+      expect(h.credential()).toBeNull();
+    });
+
+    it("disconnects everywhere before dropping the cache, and keeps it when that fails", async () => {
+      const failed = harness({ credential: accountCache() });
+      failed.client.disconnectAccount.mockRejectedValueOnce(unavailable("github_unavailable"));
+      await expect(failed.controller.disconnect(undefined, "everywhere")).rejects.toMatchObject({ reason: "github_unavailable" });
+      expect(failed.credential()?.accessToken).toBe("ghu-cached");
+
+      const h = harness({ credential: accountCache() });
+      await expect(h.controller.disconnect("account-one", "everywhere")).resolves.toBe(true);
+      expect(h.client.disconnectAccount).toHaveBeenCalledWith("zeros-access");
+      expect(h.credential()).toBeNull();
+      expect(h.accountStatus).toHaveBeenLastCalledWith("account-one", "not-connected");
+    });
   });
 });

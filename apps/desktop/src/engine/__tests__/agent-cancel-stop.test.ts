@@ -29,6 +29,9 @@ import type { LoadSessionResponse, RequestPermissionRequest, SessionNotification
 import type { EngineMessage } from "../types";
 import { ZerosEngine } from "../index";
 import { AgentFailureError } from "../agents/types";
+import { normalizeProviderError, providerErrorFailure } from "../agents/adapters/shared/provider-error";
+import { codexDisconnectedFailure } from "../agents/adapters/codex/app-server-adapter";
+import { bundledRuntimeVersion } from "../agents/registry";
 import { CLAUDE_ORGANIZATION_STARTUP_MESSAGES } from "@zeros/protocol/claude-startup-notice";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../db";
 import { windowChatMessages } from "../db/messages";
@@ -80,6 +83,7 @@ interface TestEngineInternals {
     loadSession: (...args: unknown[]) => Promise<unknown>;
     retirePooledUtilityBoundaries: (...args: unknown[]) => Promise<void>;
     reopenPooledUtilityBoundaries: () => void;
+    providerBinaryOverridePath: (...args: unknown[]) => string | null;
   };
   setup: { stopAllAndProve: () => Promise<void> };
   runs: { stopAllAndProve: () => Promise<void> };
@@ -529,6 +533,121 @@ describe("prompt start time continuity", () => {
       expect(failedIndex).toBeGreaterThan(noticeIndex);
     },
   );
+
+  it.each([
+    ["claude startup reason", "claude", () => providerErrorFailure("claude", normalizeProviderError("claude", {
+      subtype: "error_during_execution", startup_failure_reason: "cli_version_too_old",
+      errors: ["This Claude Code version is too old for this SDK."],
+    }), "prompt"), "cli_version_too_old"],
+    ["claude exit", "claude", () => providerErrorFailure("claude", normalizeProviderError("claude",
+      new Error("Claude Code process exited with code 1")), "prompt"), "process-exited"],
+    ["codex crash", "codex", () => codexDisconnectedFailure("process-exited"), "process-exited"],
+  ] as const)("records the Settings executable behind a %s, waiting for its version probe", async (_, agentId, failure, cause) => {
+    const { state } = testEngine(29_945);
+    const { client } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", agentId);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-override-"));
+    const binary = path.join(dir, `${agentId}-${cause}`);
+    fs.writeFileSync(binary, "#!/bin/sh\necho 'v1.0.10'\n");
+    fs.chmodSync(binary, 0o755);
+    try {
+      vi.spyOn(state.agents, "providerBinaryOverridePath").mockReturnValue(binary);
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      const error = failure();
+      expect(error.failure.runtimeCause).toBe(cause);
+      vi.spyOn(state.agents, "prompt").mockRejectedValue(error);
+      await state.handleMessage(promptMessage({ agentId }), client);
+      const bundledVersion = bundledRuntimeVersion(agentId);
+      expect(persisted).toHaveBeenCalledWith("session-1", expect.objectContaining({ update: expect.objectContaining({
+        sessionUpdate: "error_notice", turnFailure: { turnId: "user-1", kind: error.failure.kind },
+        providerBinary: { source: "override", cause, version: "1.0.10", ...(bundledVersion ? { bundledVersion } : {}) },
+      }) }));
+      expect(JSON.stringify(persisted.mock.calls)).not.toContain(binary);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ["billing", () => providerErrorFailure("claude", { message: "Credit balance is too low", code: "billing_error", category: "protocol-error" }, "prompt")],
+    ["network", () => providerErrorFailure("claude", normalizeProviderError("claude", new Error("fetch failed: ECONNRESET")), "prompt")],
+    ["context window", () => providerErrorFailure("claude", normalizeProviderError("claude", new Error("Prompt is too long")), "prompt")],
+    ["superseded Codex session", () => codexDisconnectedFailure()],
+  ])("does not record the Settings executable for a %s failure", async (_, failure) => {
+    const { state } = testEngine(29_947);
+    const { client } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    const probe = vi.spyOn(state.agents, "providerBinaryOverridePath").mockReturnValue("/nonexistent/claude");
+    const persisted = vi.spyOn(state, "persistSessionUpdate");
+    vi.spyOn(state.agents, "prompt").mockRejectedValue(failure());
+    await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+    expect(probe).toHaveBeenCalled();
+    const notice = persisted.mock.calls.map(([, n]) => (n as SessionNotification).update)
+      .find(update => update.sessionUpdate === "error_notice");
+    expect(notice).toBeDefined();
+    expect(notice).not.toHaveProperty("providerBinary");
+  });
+
+  it("records no override when the execution ran the bundled runtime", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const { state } = testEngine(29_946);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "codex");
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      vi.spyOn(state.agents, "prompt").mockRejectedValue(codexDisconnectedFailure("process-exited"));
+      // Publishes without any probe wait: no timer has to fire.
+      await state.handleMessage(promptMessage({ agentId: "codex" }), client);
+      const notice = persisted.mock.calls.map(([, n]) => (n as SessionNotification).update)
+        .find(update => update.sessionUpdate === "error_notice");
+      expect(notice).toMatchObject({ turnFailure: { turnId: "user-1", kind: "transport-closed" } });
+      expect(notice).not.toHaveProperty("providerBinary");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["before", "during"] as const)("records a Stop %s the version wait as cancelled, without the override", async (when) => {
+    const { state } = testEngine(29_948);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    vi.spyOn(state.agents, "cancel").mockResolvedValue(undefined);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-override-stop-"));
+    const started = path.join(dir, "started");
+    const binary = path.join(dir, "claude");
+    fs.writeFileSync(binary, `#!/bin/sh\ntouch '${started}'\nexec sleep 30\n`);
+    fs.chmodSync(binary, 0o755);
+    try {
+      vi.spyOn(state.agents, "providerBinaryOverridePath").mockReturnValue(binary);
+      let fail!: () => void;
+      vi.spyOn(state.agents, "prompt").mockImplementation(() => new Promise((_, reject) => {
+        fail = () => reject(codexDisconnectedFailure("process-exited"));
+      }));
+      const persisted = vi.spyOn(state, "persistSessionUpdate");
+      const inFlight = state.handleMessage(promptMessage({ agentId: "claude" }), client);
+      await vi.waitFor(() => expect(fail).toBeTypeOf("function"));
+      if (when === "before") {
+        await state.handleMessage(cancelMessage("claude"), client);
+        fail();
+      } else {
+        fail();
+        await vi.waitFor(() => expect(fs.existsSync(started)).toBe(true));
+        await state.handleMessage(cancelMessage("claude"), client);
+      }
+      await inFlight;
+      // A stopped turn never starts the wait.
+      if (when === "before") expect(fs.existsSync(started)).toBe(false);
+      expect(JSON.stringify(persisted.mock.calls)).not.toContain("providerBinary");
+      expect(turnStates(messages)).toContainEqual(expect.objectContaining({ state: "cancelled" }));
+      expect(turnStates(messages)).not.toContainEqual(expect.objectContaining({ state: "failed" }));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("publishes the original renderer send time after delayed admission", async () => {
     const { state } = testEngine(29_940);

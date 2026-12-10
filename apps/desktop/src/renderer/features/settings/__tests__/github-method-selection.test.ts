@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GitHubSection } from "../github-section";
 import { GithubAppNotifications } from "../../../platform/bridge/github-app-notifications";
 import { toast } from "../../../shared/ui/primitives/elements";
 
 const adapters = vi.hoisted(() => ({
+  account: undefined as { state: string; login?: string } | undefined,
   localMethod: "pat",
   cloudMethod: null as "github-app" | "pat" | null,
   localPat: true,
@@ -51,7 +52,8 @@ vi.mock("../../../platform/cloud-github-connection", async original => ({
   changeCloudGithubConnection: adapters.changeAfterSave,
 }));
 vi.mock("../../../state/use-recovering-read", () => ({
-  useRecoveringRead: () => adapters.localError ? { data: undefined, readError: new Error("Local read failed") } : ({ data: { selectedMethod: adapters.localMethod, methods: {
+  useRecoveringRead: () => adapters.localError ? { data: undefined, readError: new Error("Local read failed") } : ({ data: { selectedMethod: adapters.localMethod,
+    ...(adapters.account ? { account: adapters.account } : {}), methods: {
     pat: { configured: !adapters.empty && adapters.localPat, method: "pat", login: adapters.empty ? undefined : "octocat", health: adapters.patHealth },
     "github-app": { configured: !adapters.empty && adapters.localApp, method: "github-app", health: adapters.empty ? "not-connected" : adapters.appHealth, login: adapters.empty ? undefined : "octocat" },
     "gh-cli": { configured: !!adapters.cliLogin, login: adapters.cliLogin, method: "gh-cli", health: adapters.cliLogin ? "connected" : adapters.empty ? "not-connected" : "unavailable" },
@@ -67,6 +69,7 @@ vi.mock("../use-shared-github", () => ({
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView ??= vi.fn();
   vi.clearAllMocks();
+  adapters.account = undefined;
   adapters.cloudPatConfigured = true;
   adapters.hasCloudSnapshot = true;
   adapters.empty = false;
@@ -471,4 +474,182 @@ it("stops using GitHub on this Mac by deselecting, not by removing a credential"
     // Only the borrowed CLI is marked unused; the saved PAT and App stay.
     expect(adapters.remove).toHaveBeenCalledExactlyOnceWith("gh-cli", "a");
   } finally { page.close(); }
+});
+
+describe("the Zeros account's GitHub App connection", () => {
+  const buttons = (root: ParentNode, text: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>("button")].filter(button => button.textContent?.trim() === text);
+  const openAppMenu = async (container: HTMLElement) => {
+    const trigger = container.querySelector<HTMLElement>('[aria-label="More actions for GitHub App"]')!;
+    await act(async () => trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  };
+
+  it.each([false, true])("offers the connection on a Mac that uses another method (workspace layout=%s)", async workspaceIdentity => {
+    adapters.account = { state: "connected", login: "octocat" };
+    adapters.localMethod = "pat";
+    adapters.localApp = false;
+    adapters.mac.mockResolvedValueOnce({ selectedMethod: "github-app", methods: {} } as never);
+    const page = workspaceIdentity ? await workspacePage(undefined, "a")
+      : await (async () => {
+        const container = document.body.appendChild(document.createElement("div"));
+        const root = createRoot(container);
+        await act(async () => root.render(createElement(GitHubSection, { accountId: "a" })));
+        return { container, close() { act(() => root.unmount()); container.remove(); } };
+      })();
+    try {
+      expect(page.container.textContent).toContain("Connected to your Zeros account.");
+      const use = buttons(page.container, "Use on this Mac");
+      expect(use).toHaveLength(1);
+      await act(async () => use[0]!.click());
+      expect(adapters.mac).toHaveBeenCalledExactlyOnceWith("github-app", "a");
+      expect(adapters.connectApp).not.toHaveBeenCalled();
+    } finally { page.close(); }
+  });
+
+  it("asks to reconnect when the account connection ended", async () => {
+    adapters.account = { state: "reconnect-required", login: "octocat" };
+    adapters.localMethod = "github-app";
+    adapters.localApp = false;
+    const page = await workspacePage(undefined, "a");
+    try {
+      expect(page.container.textContent).toContain("Reconnect GitHub to continue.");
+      await act(async () => buttons(page.container, "Reconnect")[0]!.click());
+      expect(adapters.connectApp).toHaveBeenCalledTimes(1);
+      expect(adapters.connectApp.mock.calls[0]).not.toContainEqual(expect.objectContaining({ switchAccount: true }));
+      expect(page.container.textContent).toContain("Finish on GitHub");
+    } finally { page.close(); }
+  });
+
+  it("says when it is still using the last token", async () => {
+    adapters.account = { state: "unavailable", login: "octocat" };
+    adapters.localMethod = "github-app";
+    const page = await workspacePage(undefined, "a");
+    try {
+      expect(page.container.textContent).toContain("Zeros unreachable. Using the last token.");
+    } finally { page.close(); }
+  });
+
+  it("does not claim a last token when this Mac has none", async () => {
+    adapters.account = { state: "unavailable", login: "octocat" };
+    adapters.localMethod = "github-app";
+    adapters.localApp = false;
+    const page = await workspacePage(undefined, "a");
+    try {
+      expect(page.container.textContent).not.toContain("Using the last token");
+      expect(page.container.textContent).toContain("Zeros unreachable. Try again shortly.");
+    } finally { page.close(); }
+  });
+
+  it("keeps the selected App's own problem visible beside the account status", async () => {
+    adapters.account = { state: "unavailable", login: "octocat" };
+    adapters.localMethod = "github-app";
+    adapters.appHealth = "invalid";
+    const page = await workspacePage(undefined, "a");
+    try {
+      expect(page.container.textContent).toContain("Zeros unreachable. Using the last token.");
+      expect(page.container.textContent).toContain("GitHub revoked this connection. Reconnect to continue.");
+    } finally { page.close(); }
+  });
+
+  it("keeps the menu for a saved App this Mac does not use", async () => {
+    adapters.account = { state: "connected", login: "octocat" };
+    adapters.localMethod = "pat";
+    adapters.localApp = true;
+    const page = await workspacePage(undefined, "a");
+    try {
+      expect(buttons(page.container, "Use on this Mac")).toHaveLength(1);
+      const items = await openAppMenu(page.container);
+      expect(items.map(item => item.textContent?.trim())).toEqual(expect.arrayContaining(["Switch GitHub account", "Disconnect"]));
+    } finally { page.close(); }
+  });
+
+  it("connects a Personal Cloud target into the account connection", async () => {
+    adapters.account = { state: "not-connected" };
+    const page = await workspacePage(org, "a", true);
+    try {
+      await page.pick("Cloud", "GitHub App");
+      const open = [...page.container.querySelectorAll("button")].find(node => node.textContent?.trim() === "Open GitHub");
+      await act(async () => open!.click());
+      expect(adapters.connectApp).toHaveBeenCalledWith(expect.objectContaining({
+        shared: { userId: "a", organizationId: "o", expected: "c".repeat(64) }, personalCloud: true,
+      }));
+    } finally { page.close(); }
+  });
+
+  it("disconnects the account first and only then an organization's Cloud App", async () => {
+    adapters.account = { state: "connected", login: "octocat" };
+    adapters.localMethod = "github-app";
+    adapters.cloudMethod = "github-app";
+    const order: string[] = [];
+    adapters.remove.mockImplementation(async () => { order.push("account"); return { snapshot: { selectedMethod: "gh-cli", methods: {} } }; });
+    adapters.cloud.mockImplementation(async () => { order.push("cloud"); return { generation: "g", methods: { pat: { login: "octocat" } } }; });
+    const page = await workspacePage(org, "a");
+    try {
+      const menu = await openAppMenu(page.container);
+      await act(async () => menu.find(item => item.textContent?.trim() === "Disconnect")!.click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      await act(async () => buttons(dialog, "Everywhere")[0]!.click());
+      expect(order).toEqual(["account", "cloud"]);
+      expect(adapters.cloud).toHaveBeenCalledWith({ action: "disconnect", method: "github-app" });
+    } finally {
+      page.close();
+      adapters.remove.mockReset();
+      adapters.cloud.mockReset();
+    }
+  });
+
+  it("leaves Cloud untouched when the account disconnect fails", async () => {
+    adapters.account = { state: "connected", login: "octocat" };
+    adapters.localMethod = "github-app";
+    adapters.cloudMethod = "github-app";
+    adapters.remove.mockRejectedValueOnce(new Error("offline"));
+    const page = await workspacePage(org, "a");
+    try {
+      const menu = await openAppMenu(page.container);
+      await act(async () => menu.find(item => item.textContent?.trim() === "Disconnect")!.click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      await act(async () => buttons(dialog, "Everywhere")[0]!.click());
+      expect(adapters.cloud).not.toHaveBeenCalledWith({ action: "disconnect", method: "github-app" });
+    } finally { page.close(); }
+  });
+
+  it("switches the GitHub account and disconnects this Mac or everywhere", async () => {
+    adapters.account = { state: "connected", login: "octocat" };
+    adapters.localMethod = "github-app";
+    adapters.remove.mockResolvedValue({ snapshot: { selectedMethod: "gh-cli", methods: {} } } as never);
+    const page = await workspacePage(undefined, "a");
+    try {
+      const items = await openAppMenu(page.container);
+      expect(items.map(item => item.textContent?.trim())).not.toContain("Reconnect / replace");
+      await act(async () => items.find(item => item.textContent?.trim() === "Switch GitHub account")!.click());
+      expect(adapters.connectApp).toHaveBeenCalledWith(expect.objectContaining({ switchAccount: true }));
+
+      for (const [label, scope] of [["This Mac", "this-mac"], ["Everywhere", "everywhere"]] as const) {
+        const menu = await openAppMenu(page.container);
+        await act(async () => menu.find(item => item.textContent?.trim() === "Disconnect")!.click());
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(buttons(dialog, "Disconnect")).toHaveLength(0);
+        await act(async () => buttons(dialog, label)[0]!.click());
+        expect(adapters.remove).toHaveBeenLastCalledWith("github-app", "a", scope);
+      }
+    } finally {
+      page.close();
+      adapters.remove.mockReset();
+    }
+  });
+
+  it("keeps the legacy menu and dialog without an account connection", async () => {
+    adapters.localMethod = "github-app";
+    const page = await workspacePage(undefined, "a");
+    try {
+      const items = await openAppMenu(page.container);
+      expect(items.map(item => item.textContent?.trim())).toContain("Reconnect / replace");
+      expect(items.map(item => item.textContent?.trim())).not.toContain("Switch GitHub account");
+      await act(async () => items.find(item => item.textContent?.trim() === "Disconnect")!.click());
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(buttons(dialog, "This Mac")).toHaveLength(0);
+      expect(buttons(dialog, "Disconnect")).toHaveLength(1);
+    } finally { page.close(); }
+  });
 });

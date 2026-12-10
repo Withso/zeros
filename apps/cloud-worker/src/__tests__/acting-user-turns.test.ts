@@ -744,14 +744,18 @@ it("records where a native turn failed: closed classes on its failure notice and
   await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
   f.relay.deliver(delivery(ALEX));
   await until(() => f.drivers[0]?.prompts.length).toBe(1);
-  f.drivers[0]!.fail(withTurnFailure(new Error("secret provider detail"), { reason: "host_event_failed", name: "TypeError" }));
+  // The worker's code (the failure kind a driver reports) and the native one stay separate fields.
+  f.drivers[0]!.fail(withTurnFailure(Object.assign(new Error("secret provider detail"), { code: "protocol-error" }),
+    { reason: "run_error_event", name: "ConnectError", code: "resource_exhausted" }));
   await until(() => f.relay.calls.find(call => call.op === "outcome")?.body.state).toBe("failed");
-  expect(lines.find(line => line.startsWith("turn failed")))
-    .toBe("turn failed class=prompt_failed reason=host_event_failed name=TypeError");
+  const line = lines.find(entry => entry.startsWith("turn failed"))!;
+  expect(line).toBe("turn failed class=prompt_failed code=protocol-error reason=run_error_event name=ConnectError native_code=resource_exhausted");
+  expect(line.split(" ").filter(field => field.startsWith("code="))).toHaveLength(1);
   await f.worker.dispose();
   const store = await SessionStore.open(join(f.directory, "sessions"), WORKSPACE_KEY);
   const notice = store.snapshot("chat")!.messages.filter(message => message.kind === "error_notice").at(-1);
-  expect(notice).toMatchObject({ turnFailure: { kind: "protocol-error" }, failureReason: "reason=host_event_failed name=TypeError" });
+  expect(notice).toMatchObject({ turnFailure: { kind: "protocol-error" },
+    failureReason: "reason=run_error_event name=ConnectError native_code=resource_exhausted" });
   expect(JSON.stringify(notice)).not.toContain("secret");
   await store.flush();
 });

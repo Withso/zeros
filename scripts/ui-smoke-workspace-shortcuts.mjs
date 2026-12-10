@@ -11,6 +11,8 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   const rows = page.locator("[data-workspace-id]");
   const order = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.workspaceId));
   const row = id => page.locator(`[data-workspace-id="${id}"]`);
+  const tabs = page.locator('[data-title-bar] [role="tab"]');
+  const activeTab = () => tabs.evaluateAll(nodes => nodes.findIndex(node => node.getAttribute("aria-selected") === "true"));
   const composer = () => page.locator('[data-pane-focused="true"] .composer-pm:visible');
   const paneRoot = () => page.locator('[data-pane-root][data-pane-focused="true"]');
   const activeChat = async () => (await state()).chatId;
@@ -91,8 +93,9 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   const selectSort = name => selectSidebarSort(page, name);
   await expect(rows).toHaveCount(35);
   let ids = await order();
-  await page.keyboard.press("Meta+Digit5");
+  await row(ids[4]).click();
   await expect(row(ids[4])).toHaveAttribute("data-active", "true");
+  await expect(tabs).toHaveCount(1);
   await expect(composer()).toBeVisible();
   await composer().fill("Keep this workspace draft");
   await page.keyboard.press("Meta+Alt+ArrowDown");
@@ -101,51 +104,91 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await page.keyboard.press("Meta+Alt+ArrowUp");
   await expect(row(ids[4])).toHaveAttribute("data-active", "true");
   await expect(composer()).toHaveText("Keep this workspace draft");
+  // Sidebar arrows replace the tab on screen; they never add one.
+  await expect(tabs).toHaveCount(1);
+  await row(ids[8]).click({ modifiers: ["Meta"] });
+  await expect(row(ids[8])).toHaveAttribute("data-active", "true");
+  await expect(tabs).toHaveCount(2);
   await composer().focus();
+  await page.keyboard.press("Meta+Digit1");
+  await expect(row(ids[4])).toHaveAttribute("data-active", "true");
+  await expect(composer()).toHaveText("Keep this workspace draft");
   await page.keyboard.press("Meta+Digit9");
   await expect(row(ids[8])).toHaveAttribute("data-active", "true");
-  await expect(row(ids.at(-1))).toHaveAttribute("data-active", "false");
+  // No fifth tab: nothing moves.
+  await page.keyboard.press("Meta+Digit5");
+  await expect(row(ids[8])).toHaveAttribute("data-active", "true");
   await composer().focus();
   await page.keyboard.press("Meta+Alt+ArrowDown");
   await expect(row(ids[9])).toHaveAttribute("data-active", "true");
-  await composer().focus();
-  await page.keyboard.press("Meta+Digit1");
-  await expect(row(ids[0])).toHaveAttribute("data-active", "true");
-  await page.keyboard.press("Meta+Alt+ArrowUp");
-  await expect(row(ids[0])).toHaveAttribute("data-active", "true");
-  check("Workspace keys work in the composer, preserve drafts, limit numbers to nine and continue with arrows", true);
+  await expect(tabs).toHaveCount(2);
+  await page.keyboard.press("Control+Tab");
+  await expect(row(ids[4])).toHaveAttribute("data-active", "true");
+  await page.keyboard.press("Control+Shift+Tab");
+  await expect(row(ids[9])).toHaveAttribute("data-active", "true");
+  // A plain click on a workspace that already has a tab focuses that tab.
+  await row(ids[4]).click();
+  await expect.poll(activeTab).toBe(0);
+  await expect(tabs).toHaveCount(2);
+  // Many tabs in a narrow window: tabs shrink to 120px, the rest go behind
+  // a count button, and the active tab stays in view.
+  await page.setViewportSize({ width: 1100, height: 1000 });
+  for (const id of ids.slice(10, 18)) await row(id).click({ modifiers: ["Meta"] });
+  await expect(row(ids[17])).toHaveAttribute("data-active", "true");
+  await expect(page.locator("[data-shell-tab-overflow]")).toBeVisible();
+  const strip = await tabs.evaluateAll(nodes => nodes.map(node => {
+    const box = node.getBoundingClientRect();
+    return { width: box.width, height: box.height, selected: node.getAttribute("aria-selected") === "true" };
+  }));
+  expect(strip.some(tab => tab.selected)).toBe(true);
+  expect(strip.every(tab => tab.height === 26 && tab.width >= 119.5 && tab.width <= 184.5)).toBe(true);
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/tabs-overflow.png` });
+  // New tabs open right after the one on screen, so the closed tab's right
+  // neighbour is the tab that was second before the run.
+  await page.keyboard.press("Meta+KeyW");
+  await expect(row(ids[9])).toHaveAttribute("data-active", "true");
+  await expect(page.locator("[data-shell-tab-overflow]")).toHaveText("+3");
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  if (process.env.SHELL_SHOTS) await page.screenshot({ path: `${process.env.SHELL_SHOTS}/tabs.png` });
+  check("Workspace keys keep drafts; ⌘-click opens a tab, ⌘1–8 and ⌘9 (last) and ⌃Tab pick tabs, ⌥⌘↑/↓ follow the sidebar", true);
 
   for (const group of ["Repository", "Status", "None"]) {
     await selectGroup(group);
     ids = await order();
-    await page.keyboard.press("Meta+Digit5");
+    await row(ids[3]).click();
+    await page.keyboard.press("Meta+Alt+ArrowDown");
     await expect(row(ids[4])).toHaveAttribute("data-active", "true");
   }
   await page.evaluate(() => window.appSidebarRecordActivity("ws-new-york", Date.now()));
   await expect.poll(async () => (await order())[0]).toBe("ws-new-york");
-  await page.keyboard.press("Meta+Digit1");
+  ids = await order();
+  await row(ids[1]).click();
+  await page.keyboard.press("Meta+Alt+ArrowUp");
   await expect(row("ws-new-york")).toHaveAttribute("data-active", "true");
   await selectSort("Created");
   ids = await order();
   expect(ids[0]).not.toBe("ws-new-york");
-  await page.keyboard.press("Meta+Digit1");
+  await row(ids[1]).click();
+  await page.keyboard.press("Meta+Alt+ArrowUp");
   await expect(row(ids[0])).toHaveAttribute("data-active", "true");
-  check("Workspace numbers follow Repository, Status, None, Updated and Created ordering", true);
+  check("Option+Command+Up/Down follow Repository, Status, None, Updated and Created ordering", true);
 
   const hideSidebar = page.getByRole("button", { name: "Hide sidebar", exact: true });
   await hideSidebar.click();
   await composer().focus();
-  await page.keyboard.press("Meta+Digit2");
+  await page.keyboard.press("Meta+Alt+ArrowDown");
   await expect(row(ids[1])).toHaveAttribute("data-active", "true");
   await page.getByRole("button", { name: "Show sidebar", exact: true }).click();
   await composer().fill("Keep this chat draft");
+  const tabsBeforeNew = await tabs.count();
   await page.keyboard.press("Meta+KeyN");
   await expect.poll(async () => (await state()).page).toBe("create");
   await expect.poll(async () => (await state()).createProjectId).toBe("project-zeros");
+  await expect(tabs).toHaveCount(tabsBeforeNew + 1);
   await page.locator('[data-harness-page="create"] .composer-pm:visible').focus();
-  await page.keyboard.press("Meta+Digit2");
+  await page.keyboard.press("Control+Shift+Tab");
   await expect(composer()).toHaveText("Keep this chat draft");
-  check("Command+N opens Create for the current repository; workspace keys also work on Create and with a hidden sidebar", true);
+  check("Command+N opens a new tab on Create for the current repository; tab keys also work on Create and with a hidden sidebar", true);
 
   const chatIds = await paneChatIds();
   expect(chatIds).toHaveLength(3);
@@ -400,17 +443,15 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
       if (screenshotDir) await palette.screenshot({ path: join(screenshotDir, `shortcuts-${category.toLowerCase()}-${theme}.png`) });
     }
   }
-  await search.fill("first 9");
-  await expect(palette.locator('[data-slot="command-item"]')).toHaveCount(1);
-  await expect(palette.getByText("Go to workspace 1–9 (first 9 in sidebar order)", { exact: true })).toBeVisible();
+  await search.fill("last");
+  await expect(palette.getByText("Go to tab 1–8, ⌘9 for the last", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);
   check("Shortcut search documents the bindings, arrow icons align in both themes, and overlays retain keyboard ownership", true);
 
   const cloud = await page.evaluate(() => window.appSidebarSeedCloud());
   await expect(rows).toHaveCount(2);
-  await page.getByRole("button", { name: "Home", exact: true }).focus();
-  await page.keyboard.press("Meta+Digit1");
+  await rows.first().click();
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[0]);
   const cloudChatIds = await paneChatIds();
   expect(cloudChatIds).toHaveLength(3);
@@ -451,22 +492,28 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await composer().focus();
   await page.keyboard.press("Meta+Alt+ArrowUp");
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[0]);
+  const organizationTabs = await tabs.count();
+  await page.evaluate(id => window.appSidebarSelectOwner(id), cloud.otherOrganizationId);
   await page.evaluate(id => window.appSidebarSelectOwner(id), cloud.otherOrganizationId);
   await expect(rows).toHaveCount(1);
-  await page.keyboard.press("Meta+Digit1");
+  await rows.first().click();
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[2]);
-  await page.keyboard.press("Meta+Digit2");
+  // Each organization keeps its own strip.
+  await expect(tabs).toHaveCount(1);
+  await page.keyboard.press("Meta+Alt+ArrowDown");
   expect((await state()).folder).toBe(cloud.keys[2]);
   await page.evaluate(id => window.appSidebarSelectOwner(id), cloud.organizationId);
   await expect(rows).toHaveCount(2);
-  await page.keyboard.press("Meta+Digit2");
+  await expect(tabs).toHaveCount(organizationTabs);
+  await rows.nth(1).click();
   await expect.poll(async () => (await state()).folder).toBe(cloud.keys[1]);
   await page.evaluate(() => window.appSidebarSelectOwner(null));
   await expect(rows).toHaveCount(35);
   ids = await order();
-  await page.keyboard.press("Meta+Digit5");
+  await row(ids[3]).click();
+  await page.keyboard.press("Meta+Alt+ArrowDown");
   await expect(row(ids[4])).toHaveAttribute("data-active", "true");
-  check("Workspace shortcuts isolate cloud organizations and restore Local ordering across A → B → A", true);
+  check("Workspace tabs and shortcuts isolate cloud organizations and restore Local ordering across A → B → A", true);
 
   await page.setViewportSize(viewport);
 }

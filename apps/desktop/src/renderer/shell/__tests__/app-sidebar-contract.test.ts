@@ -15,6 +15,7 @@ const HEADER = source(
   "apps/desktop/src/renderer/shell/sidebar-repository-header.tsx",
 );
 const SHELL = source("apps/desktop/src/renderer/app-shell.tsx");
+const FRAME = source("apps/desktop/src/renderer/shell/shell-frame.tsx");
 const MODEL = source(
   "apps/desktop/src/renderer/shell/sidebar-workspace-model.ts",
 );
@@ -54,30 +55,32 @@ describe("app shell navigation", () => {
 
   it("replaces the top bar and Home rail with one always-mounted sidebar", () => {
     expect(SHELL).toContain(
-      "<AppSidebar hidden={settingsActive || sidebarCollapsed} />",
+      "sidebar={<AppSidebar hidden={settingsActive || sidebarCollapsed} />}",
     );
+    expect(SHELL).toContain("sidebarNavActive={settingsActive}");
     expect(SHELL).not.toContain("<TopBar");
     expect(SHELL).not.toContain("<HomeSidebar");
   });
 
-  it("keeps the 40px title band clear of the macOS traffic lights", () => {
+  it("puts the window controls in a 38px title bar clear of the macOS traffic lights", () => {
     const electronMain = source("apps/desktop/electron/main.ts");
     expect(electronMain).toContain('titleBarStyle: "hiddenInset"');
+    // y 12 centres the lights on the title bar's 19px midline.
     expect(electronMain).toContain("trafficLightPosition: { x: 19, y: 12 }");
-    expect(SIDEBAR).toMatch(
-      /data-tauri-drag-region\s*className="flex h-10 shrink-0/,
+    expect(FRAME).toMatch(
+      /data-tauri-drag-region\s*data-title-bar=""\s*className="flex h-\[38px\] shrink-0/,
     );
     expect(SIDEBAR).toMatch(
-      /<div className=\{TRAFFIC_LIGHT_RESERVE_CLS\} aria-hidden="true" \/>\s*<SidebarToggleButton collapsed=\{false\} \/>/,
+      /<div className=\{TRAFFIC_LIGHT_RESERVE_CLS\} aria-hidden="true" \/>\s*<SidebarToggleButton collapsed=\{collapsed\} \/>/,
     );
+    expect(SIDEBAR).toContain("createPortal(");
     expect(SIDEBAR).not.toContain("useCustomWindowDrag");
     const settings = source(
       "apps/desktop/src/renderer/features/settings/settings-page.tsx",
     );
     expect(settings).not.toContain("useCustomWindowDrag");
-    expect(settings).toMatch(
-      /data-tauri-drag-region\s*className="flex h-10 shrink-0/,
-    );
+    expect(settings).not.toContain("TRAFFIC_LIGHT_RESERVE_CLS");
+    expect(settings).toMatch(/\{sidebarNav && createPortal\(/);
   });
 
   it("offers Home and Customize as destinations and Create as an action", () => {
@@ -124,15 +127,17 @@ describe("app shell navigation", () => {
   it("follows resources with Go back and Go forward in the title band", () => {
     const band = between(
       SIDEBAR,
-      "data-tauri-drag-region",
-      "<OrganizationSwitcher",
+      'data-window-controls=""',
+      "windowControls,\n      )}",
     );
     const resources = band.indexOf(
       "<ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
     );
     expect(resources).toBeGreaterThan(0);
     expect(band.indexOf("<SidebarHistoryButtons")).toBeGreaterThan(resources);
-    expect(band).toMatch(/\{!hidden && \(\s*<SidebarHistoryButtons/);
+    // Back and Forward stay while the sidebar is collapsed; Settings has its own Back.
+    expect(band).not.toMatch(/\{!hidden && \(\s*<SidebarHistoryButtons/);
+    expect(band).toMatch(/\{activePage !== "settings" && \(\s*<SidebarHistoryButtons/);
     const buttons = source(
       "apps/desktop/src/renderer/shell/sidebar-history-buttons.tsx",
     );
@@ -320,25 +325,22 @@ describe("sidebar collapse and geometry", () => {
     expect(TOGGLE).toMatch(
       /export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-\[var\(--traffic-light-reserve,80px\)\] shrink-0";/,
     );
-    // Nudged up 1px onto the traffic lights' ~19px midline in both states.
+    // Nudged up 1px onto the traffic lights' ~19px midline.
     expect(TOGGLE).toMatch(/const TOGGLE_CLS =\s*"[^"]*-translate-y-px/);
-    // The open title band and the collapsed band share the reserve and the
-    // same 4px gap, so the button never moves when it is pressed.
-    expect(TOGGLE).toMatch(
-      /className="absolute top-0 left-0 z-\(--z-chrome\) flex h-10 items-center gap-1 pr-1"/,
-    );
-    expect(SIDEBAR).toMatch(
-      /data-tauri-drag-region\s*className="flex h-10 shrink-0 items-center gap-1/,
-    );
+    // One segment for both states, so the button never moves when pressed;
+    // open, it spans the sidebar so Back and Forward end at its edge.
+    expect(SIDEBAR).toContain("style={{ minWidth: collapsed ? 0 : sidebarWidthCss }}");
+    expect(TOGGLE).not.toContain("CollapsedSidebarControls");
     expect(TOGGLE).toContain("aria-controls={APP_SIDEBAR_ID}");
     expect(SIDEBAR).toContain("id={APP_SIDEBAR_ID}");
   });
 
   it("floors the sidebar at the width its title band controls need", () => {
-    expect(SIDEBAR).toContain(
-      `showResourceSlot ? "min-w-[280px]" : "min-w-[${HOME_SIDEBAR_MIN_PX}px]"`,
-    );
-    expect(SIDEBAR).toContain("const cachedResourceSlot =");
+    const WIDTH = source("apps/desktop/src/renderer/shell/app-sidebar-width.ts");
+    expect(WIDTH).toContain("live || cached ? RESOURCE_SUMMARY_MIN_PX : HOME_SIDEBAR_MIN_PX");
+    expect(WIDTH).toContain("const RESOURCE_SUMMARY_MIN_PX = 280;");
+    expect(HOME_SIDEBAR_MIN_PX).toBe(220);
+    expect(FRAME).toContain("width: widthCss,");
     expect(SIDEBAR).toContain(
       "<ResourceMonitor displayOnly={cachedResourceSlot && !resourceSummary} />",
     );
@@ -357,29 +359,24 @@ describe("sidebar collapse and geometry", () => {
     expect(CREATE).toContain("!needsGitSetup && selectedProject && (");
   });
 
-  it("keeps the corner the collapsed controls float over clear", () => {
-    expect(SHELL).toContain(
-      "const collapsedControlsVisible = sidebarCollapsed && !settingsActive;",
-    );
-    expect(SHELL).toContain(
-      "{collapsedControlsVisible && <CollapsedSidebarControls />}",
-    );
-    // Home reserves the corner in the Dashboard's own title row instead of
-    // dropping every page below a 40px band; only Create still starts below.
-    expect(SHELL).toContain('collapsedControlsVisible && activeHomePageId === "create" ? "mt-10" : ""');
+  it("leaves the window corner to the title bar, not the page", () => {
+    expect(SHELL).not.toContain("collapsedControlsVisible");
+    expect(SHELL).not.toContain('"mt-10"');
     const DASHBOARD = source("apps/desktop/src/renderer/features/dashboard/dashboard-page.tsx");
-    expect(DASHBOARD).toMatch(/sidebarCollapsed && \(\s*<span\s+className=\{COLLAPSED_CONTROLS_RESERVE_CLS\}/);
-    expect(TOGGLE).toContain('export const COLLAPSED_CONTROLS_RESERVE_CLS = "h-full w-[calc(var(--traffic-light-reserve,80px)+36px)] shrink-0";');
-    expect(SHELL).toContain("windowControlsInset={sidebarCollapsed}");
-    // The reserve belongs to the single column header, above all split panes.
-    expect(PANE).toMatch(
-      /<ConversationWorkspaceHeader\s[\s\S]*?windowControlsInset=\{windowControlsInset\}/,
-    );
-    expect(WORKSPACE_HEADER).toMatch(
-      /windowControlsInset && <span className="block h-full w-\[calc\(var\(--traffic-light-reserve,80px\)\+28px\)\] shrink-0"[^>]*data-window-controls-reserve/,
-    );
+    expect(DASHBOARD).not.toContain("COLLAPSED_CONTROLS_RESERVE_CLS");
+    expect(PANE).not.toContain("windowControlsInset");
     expect(PANE).not.toContain("data-window-controls-reserve");
-    expect(WORKSPACE_HEADER.match(/data-window-controls-reserve/g)).toHaveLength(1);
+    expect(WORKSPACE_HEADER).not.toContain("data-window-controls-reserve");
+  });
+
+  it("slides the sidebar column and insets the island panel", () => {
+    expect(FRAME).toContain("marginLeft: collapsed ? `calc(-1 * ${widthCss})` : 0,");
+    expect(FRAME).toContain("transition-[margin-left,visibility] duration-slow ease-move motion-reduce:transition-none");
+    expect(FRAME).toContain("beginContinuousLayoutResize()");
+    expect(FRAME).toMatch(/border-border1 bg-bg1 relative mr-1\.5 mb-1\.5 [^"]*rounded-panel border/);
+    expect(FRAME).toContain('collapsed && "ml-1.5"');
+    expect(FRAME).toContain("setHomeSidebarWidth(HOME_SIDEBAR_DEFAULT_PX);");
+    expect(source("styles/zeros-tokens.css")).toContain("--radius-panel: 10px;");
   });
 
   it("uses 32px rows and 2px gaps on one 16px icon column, with a quiet section header", () => {
@@ -457,13 +454,16 @@ describe("sidebar typography and colour", () => {
 describe("sidebar repository headers", () => {
   it("keep the logo and put the arrow at the right end, after the actions", () => {
     expect(HEADER).not.toMatch(/group-hover\/repo:invisible/);
-    expect(HEADER).toContain("<RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />");
+    expect(HEADER).toContain("<RepositoryIcon project={project} name={name} className={REPOSITORY_ICON_CHIP_CLS} />");
     const arrow = HEADER.indexOf("data-sidebar-header-arrow");
-    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${project.name}`}"));
+    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${name}`}"));
     expect(HEADER).toContain("<ChevronDown");
     expect(HEADER).toContain("<ChevronRight");
     expect(HEADER).toContain("aria-expanded={!collapsed}");
     expect(HEADER).toContain('<span className="text-fg3 shrink-0 font-normal tabular-nums">{count}</span>');
+    // The placeholder initial and the icon dialog follow the name the header shows.
+    expect(HEADER).toContain("<RepositoryIcon project={project} name={name}");
+    expect(HEADER).toMatch(/<RepositoryIconDialog\s+project=\{project\}\s+name=\{name\}/);
   });
 
   it("reveal settings, ⋯ and + before the arrow on hover or while the menu is open", () => {
@@ -478,7 +478,7 @@ describe("sidebar repository headers", () => {
     expect(HEADER).not.toContain("hidden group-hover/repo:flex");
     const actions = HEADER.slice(HEADER.indexOf("REPOSITORY_HOVER_ACTIONS_CLS,"));
     const plus = actions.indexOf(
-      "aria-label={`Create workspace in ${project.name}`}",
+      "aria-label={`Create workspace in ${name}`}",
     );
     const menuEnd = actions.indexOf("</DropdownMenu>");
     expect(plus).toBeGreaterThan(menuEnd);

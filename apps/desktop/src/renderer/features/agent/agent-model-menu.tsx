@@ -4,12 +4,13 @@ import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 // ──────────────────────────────────────────────────────────
 //
 // One dropdown for both the chat composer and new-workspace dispatcher.
-// It opens on the Dock (Settings → Models): up to five models, one click or
-// ⌃⌘1–5 to switch. Below it, an always-focused search finds any model of any
-// connected agent, grouped under a brand mark + agent title, and the active
-// model's reasoning/Fast configuration. The whole catalog is never listed
-// until the user types, so the picker stays short however many agents are
-// connected. Rows show each exact model's remembered effort/Fast state.
+// It opens on Favorites (Settings → Models): up to seven models as a plain
+// list, one click or ⌃⌘1–7 to switch. ← and → step through one list per
+// connected agent and wrap back to Favorites; nothing on screen names the
+// page. An always-focused search finds any model of any connected agent,
+// grouped under a brand mark + agent title. Below the list sit the current
+// model's Effort (⇧⌘/), Fast (⇧⌘E) and, when offered, Context. ⌘/ opens it
+// from the composer. A favorite whose agent is signed out opens its sign-in.
 //
 // Universal search spans every connected agent.
 //   - Picking a model under a DIFFERENT agent emits the full selection —
@@ -30,13 +31,12 @@ import {
   Fragment,
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { Check, ChevronRight, Plus } from "lucide-react";
+import { Check, ChevronRight, Settings } from "lucide-react";
 
 import { cn } from "../../shared/ui/cn";
 import {
@@ -44,8 +44,7 @@ import {
   MENU_SURFACE_INSET,
 } from "../../shared/ui/menu-surface";
 import { ModelMetadata } from "./model-metadata";
-import { StepSlider } from "../../shared/ui/primitives/step-slider";
-import { Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import { Button, Kbd, Switch, Tooltip } from "@/renderer/shared/ui/primitives";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -85,8 +84,8 @@ import {
   rememberModelConfiguration,
   modelForNewChat,
 } from "./new-chat-defaults";
-import { addToDock, MODEL_DOCK_SIZE, setImplicitDefault, useModelDock } from "./model-dock";
-import { ModelDockRow, type DockButton } from "./model-dock-row";
+import { FAVORITES_SIZE, useFavorites } from "./model-dock";
+import { startBackgroundSignIn, supportsBackgroundSignIn } from "./background-signin";
 import {
   rememberedModelContext,
   resolveModelConfiguration,
@@ -94,6 +93,7 @@ import {
   type ModelConfiguration,
 } from "./model-preferences";
 import { claimShortcutPriority } from "./shortcut-priority";
+import { resolveModelPickerShortcut } from "../../shared/lib/navigation-shortcuts";
 import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
@@ -105,9 +105,10 @@ import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import type { InitializeResponse } from "../../platform/bridge/agent-events";
-import { acpInventoryChoices, advertisedSessionModels, type SelectSessionOption } from "./session-config-options";
+import { acpInventoryChoices, advertisedSessionModels, withAccountEfforts, type SelectSessionOption } from "./session-config-options";
 import { useAcpModelInventory } from "./use-acp-model-inventory";
 import { loadAcpModelInventory } from "./acp-model-inventory-client";
+import { useAccountModels } from "./account-model-cache";
 import { useActiveOrganization } from "../team/team-store";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
@@ -130,15 +131,10 @@ const familyTitle = (family: string) => isAgentProviderId(family) ? AGENT_PROVID
  *  menu label (12px medium fg3); 28px tall so they keep the row rhythm. Every
  *  label and row text starts 12px in: a 4px inset plus 8px row padding. */
 const MODEL_SECTION_HEADING = "text-fg3 flex h-7 items-center text-3xxs leading-4 font-medium";
-/** The small popover width (240px), for a row's settings. */
-const MODEL_POPOVER_WIDTH = "w-60 max-w-[calc(100vw-1rem)]";
-/** The picker itself: room for five Dock buttons. */
-const MODEL_PICKER_WIDTH = "w-100 max-w-[calc(100vw-1rem)]";
-const MODEL_ROW_ACTION_VISIBILITY =
-  "pointer-events-none opacity-0 group-hover/mi:pointer-events-auto group-hover/mi:opacity-100 group-focus-within/mi:pointer-events-auto group-focus-within/mi:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100";
+/** The picker itself. */
+const MODEL_PICKER_WIDTH = "w-72 max-w-[calc(100vw-1rem)]";
 /** The 28px menu row. */
 const MODEL_ROW_HEIGHT = "min-h-7 py-1";
-const MODEL_ITEM_STACK = "flex flex-col";
 const MODEL_COMMAND_ITEM_STACK =
   "[&_[cmdk-list-sizer]]:flex [&_[cmdk-list-sizer]]:flex-col";
 
@@ -161,6 +157,12 @@ function effortLevelsForRow(row: Row) {
     row.model.effortLevels ??
     effortLevelsFor(row.agent.id, row.model.value, null)
   );
+}
+
+/** Antigravity lists each model, and its effort levels, per account rather
+ *  than in the bundled catalog; hand that one model to the catalog helpers. */
+function accountRowCatalog(row: Row): InitializeResponse | null {
+  return row.family === "antigravity" ? ({ protocolVersion: 1, _meta: { models: [row.model] } } as InitializeResponse) : null;
 }
 
 function rowSupportsEffort(row: Row): boolean {
@@ -242,7 +244,7 @@ export function AgentModelMenu({
    *  caret back in its composer. A click elsewhere keeps that click's focus. */
   onCloseFocus?: () => void;
   footer?: React.ReactNode;
-  /** ⌃⌘1–5 switch to a Dock model while focus is in the trigger's composer. */
+  /** ⌘/, ⇧⌘/, ⇧⌘E and ⌃⌘1–7 work while focus is in the trigger's composer. */
   dockShortcuts?: boolean;
   /** The trigger element (rendered via PopoverTrigger asChild). */
   children: React.ReactNode;
@@ -268,11 +270,16 @@ export function AgentModelMenu({
   const owner = organization && !organization.isPersonal ? organization.id : "personal";
   const discoveryScope = JSON.stringify([owner, discoveryCwd]);
   const [discoveryTarget, setDiscoveryTarget] = useState<{ scope: string; agentId: string } | null>(null);
-  const inventoryAgent = discoveryAgents.find(agent => agent.id === (discoveryTarget?.scope === discoveryScope
+  // Antigravity lists the models of the signed-in account from the saved
+  // list (account-model-cache.ts): never loaded or refreshed on open, so the
+  // picker doesn't flicker. Other managed agents load on demand.
+  const accountAgent = discoveryAgents.find(agent => agentFamily(agent.id) === "antigravity") ?? null;
+  const accountModels = useAccountModels(accountAgent?.id ?? null, owner);
+  const inventoryAgent = discoveryAgents.find(agent => agent !== accountAgent && agent.id === (discoveryTarget?.scope === discoveryScope
     ? discoveryTarget.agentId : value?.agentId));
   const inventoryAgentId = inventoryAgent?.id ?? null;
   const selectedInventoryIds = inventoryAgentId ? selectedModelsByAgent?.get(inventoryAgentId) : undefined;
-  const { models: inventoryModels, selectedModelIds, error: inventoryError, loading: inventoryLoading, retry: retryInventory } = useAcpModelInventory({
+  const { models: inventoryModels, selectedModelIds, loading: inventoryLoading } = useAcpModelInventory({
     active: open && !!inventoryAgent,
     agentId: inventoryAgentId,
     owner,
@@ -304,12 +311,14 @@ export function AgentModelMenu({
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
         const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
-        const ownedModels = agent.id === inventoryAgentId ? inventoryModels : undefined;
+        const fromAccount = agent === accountAgent;
+        const ownedModels = fromAccount ? accountModels?.models : agent.id === inventoryAgentId ? inventoryModels : undefined;
         const managedHere = discoveryAvailable && agent.managedAcp;
         const confirmedIds = (managedHere ? selectedModelsByAgent?.get(agent.id) : undefined) ??
-          (ownedModels ? selectedModelIds : catalog?._meta?.selectedModelIds);
+          (ownedModels ? (fromAccount ? accountModels?.selectedModelIds : selectedModelIds) : catalog?._meta?.selectedModelIds);
         const models = liveModel && agent.id === value?.agentId
-          ? advertisedSessionModels(liveModel, confirmedIds)
+          ? withAccountEfforts(advertisedSessionModels(liveModel, confirmedIds),
+              fromAccount ? acpInventoryChoices(ownedModels, undefined, null) : undefined)
           : managedHere
             ? acpInventoryChoices(ownedModels, confirmedIds, agent.id === value?.agentId ? value?.model ?? null : null)
             : modelsForAgent(agent.id, catalog, agent, organizationLocal, selectedOpenCodeModels);
@@ -336,35 +345,20 @@ export function AgentModelMenu({
         (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
   }, [organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
-    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
+    liveModel, accountAgent, accountModels, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
 
   const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
-  const displayedSelection = selectedInventoryIds ?? selectedModelIds;
-  const missingSelectedModels = !!inventoryModels && !!displayedSelection && !inventoryModels.some(model =>
-    model.selectable !== false && displayedSelection.includes(model.value));
-  const inventoryUnavailable = inventoryError || inventoryModels?.length === 0 || missingSelectedModels;
   const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
 
-  // Search resets on every outer open, so the picker opens on the Dock.
+  // Search resets on every outer open, so the picker opens on Favorites.
   const [search, setSearch] = useState("");
-  const [editingModelKey, setEditingModelKeyState] = useState<string | null>(
-    null,
-  );
-  const setEditingModelKey = useCallback((key: string | null) => {
-    setEditingModelKeyState(key);
-  }, []);
   useEffect(() => {
-    if (!open) return;
-    setSearch("");
-    setEditingModelKey(null);
-  }, [open, setEditingModelKey]);
+    if (open) setSearch("");
+  }, [open]);
 
-  // True while the query is non-empty: results from every provider replace
-  // the Dock.
+  // True while the query is non-empty: results from every connected agent
+  // replace the list.
   const searching = search.trim().length > 0;
-  useEffect(() => {
-    if (searching) setEditingModelKey(null);
-  }, [searching, setEditingModelKey]);
 
   // Row-highlight mode:
   //   "idle"    → show cmdk selection (used on open for the active model,
@@ -451,6 +445,9 @@ export function AgentModelMenu({
   const activeSpeed = value?.agentId
     ? effectiveModelSpeed(value.agentId, activeModel, initialize, value.speed, value.fast)
     : "off";
+  // An Antigravity chat's levels come from the account list, not the session.
+  const activeAccountCatalog = activeRow ? accountRowCatalog(activeRow) : null;
+  const activeCatalog = activeAccountCatalog ?? initialize;
   const activeConfiguration: ModelConfiguration | null =
     value?.agentId && activeModel
       ? {
@@ -458,7 +455,7 @@ export function AgentModelMenu({
             value.agentId,
             activeModel,
             value.effort,
-            initialize,
+            activeCatalog,
           ),
           speed: activeSpeed,
           fast: activeSpeed !== "off",
@@ -466,12 +463,11 @@ export function AgentModelMenu({
         }
       : null;
   const canConfigureActive =
-    !liveModel &&
-    !currentManaged &&
+    (!!activeAccountCatalog || (!liveModel && !currentManaged)) &&
     !!value?.agentId &&
     !!activeModel &&
     !activeRow?.unavailable &&
-    (agentSupportsEffort(value.agentId, activeModel, initialize) ||
+    (agentSupportsEffort(value.agentId, activeModel, activeCatalog) ||
       agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast ||
       !!modelContextOptions(activeRow?.model));
 
@@ -479,19 +475,14 @@ export function AgentModelMenu({
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
     const speed = next.speed ?? activeSpeed;
     const configuration = { ...activeConfiguration, ...next, speed, fast: speed !== "off" };
-    rememberModelConfiguration(value.agentId, activeModel, next);
+    rememberModelConfiguration(value.agentId, activeModel, next, activeCatalog);
     onConfigure(configuration);
   };
 
-  // The Dock, resolved against what can run here. Before anything is chosen,
-  // the model new chats start with stands in with the stamp.
-  const dock = useModelDock();
-  const implicitDefaultAgentId = defaultAgent && agentFamily(defaultAgent.id) ? defaultAgent.id : null;
-  useEffect(() => {
-    if (agentsPending || isCloudWorkspace(discoveryCwd ?? null)) return;
-    setImplicitDefault(implicitDefaultAgentId && defaultValue ? { agentId: implicitDefaultAgentId, model: defaultValue } : null);
-  }, [agentsPending, discoveryCwd, implicitDefaultAgentId, defaultValue]);
-  const dockRows = dock.entries.map((entry) => {
+  // Favorites, resolved against what can run here. The store seeds and
+  // keeps them; the picker only reads.
+  const dock = useFavorites();
+  const favoriteRows = dock.entries.map((entry) => {
     const group = groups.find((candidate) => candidate.agent.id === entry.agentId) ??
       groups.find((candidate) => candidate.family !== "" && candidate.family === agentFamily(entry.agentId));
     const model = group?.models.find((option) => option.value === entry.model);
@@ -500,22 +491,40 @@ export function AgentModelMenu({
       : null;
     const provider = registry?.find((agent) => agent.id === entry.agentId);
     const label = displayModelLabel(entry.agentId, model?.label ?? resolveModelOption(entry.agentId, entry.model, null)?.label ?? entry.model);
-    const unavailable = !row
-      ? `${provider?.name || familyTitle(agentFamily(entry.agentId)) || "This agent"} isn't available here.`
-      : row.unavailable ? unavailableReason(row) : null;
     const active = !!row && currentFamily === row.family && activeModel === row.model.value;
-    return { entry, row, label, unavailable, active, iconUrl: provider?.icon ?? null };
+    return { entry, row, label, active, iconUrl: provider?.icon ?? null, agentName: provider?.name || familyTitle(agentFamily(entry.agentId)) || entry.agentId };
   });
-  const dockButtons: DockButton[] = dockRows.map(({ entry, label, unavailable, active, iconUrl }) => ({
-    key: `${entry.agentId}:${entry.model}`, agentId: entry.agentId, iconUrl, label, unavailable, active,
-  }));
-  const inDock = (row: Row) => dock.entries.some((entry) => entry.agentId === row.agent.id && entry.model === row.model.value);
-  const dockFull = dock.entries.length >= MODEL_DOCK_SIZE;
-  // Models from a live session or an on-demand inventory can't be resolved
-  // when the picker opens elsewhere, so only catalog models are docked.
-  const dockable = (row: Row) => !row.unavailable && !row.agent.managedAcp && !(liveModel && row.agent.id === value?.agentId) &&
-    !(row.family === "codex" && row.model.liveRequired);
-  const extraRow = activeRow && !dockRows.some((dockRow) => dockRow.active) ? activeRow : null;
+  const extraRow = activeRow && !favoriteRows.some((favorite) => favorite.active) ? activeRow : null;
+
+  // ← → step through one list per connected agent and wrap back to Favorites.
+  // A shortcut only: nothing on screen names the page, and every open starts
+  // on Favorites.
+  const pageAgents = useMemo(() => (registry ?? [])
+    .filter((agent) => isEnabled(agent.id, agent.beta) && isSelectableAgent(agent) &&
+      (agentFamily(agent.id) !== "" || (discoveryAvailable && !!agent.managedAcp)))
+    .sort((a, b) => familyOrder(agentFamily(a.id) || a.id) - familyOrder(agentFamily(b.id) || b.id)),
+  [registry, isEnabled, discoveryAvailable]);
+  const [page, setPage] = useState(0);
+  useEffect(() => {
+    if (open) setPage(0);
+  }, [open]);
+  const pageAgent = page > 0 ? pageAgents[page - 1] ?? null : null;
+  useEffect(() => {
+    if (pageAgent?.managedAcp && pageAgent !== accountAgent && discoveryAvailable) setDiscoveryTarget({ scope: discoveryScope, agentId: pageAgent.id });
+  }, [pageAgent, accountAgent, discoveryAvailable, discoveryScope]);
+  const pageGroup = pageAgent ? groups.find((group) => group.agent.id === pageAgent.id) ?? null : null;
+  const pageRows: Row[] = pageGroup
+    ? pageGroup.models.map((model) => ({ agent: pageGroup.agent, family: pageGroup.family, model, unavailable: rowUnavailable(pageGroup.agent, model) }))
+    : [];
+  // Placeholder rows only before an agent's very first list arrives.
+  const pageLoading = !!pageAgent && pageRows.length === 0 && (pageAgent === accountAgent
+    ? accountModels === null
+    : pageAgent.id === inventoryAgentId && inventoryLoading);
+  const turnPage = (step: 1 | -1) => {
+    const count = pageAgents.length + 1;
+    setPage((current) => (current + step + count) % count);
+    setHlMode("idle");
+  };
 
   const openSettings = (section: string) => {
     requestUserSettingsSection(section);
@@ -526,7 +535,6 @@ export function AgentModelMenu({
   const returnFocusOnCloseRef = useRef(false);
   const pick = (row: Row) => {
     if (row.unavailable) return;
-    setEditingModelKey(null);
     onSelect({
       agentId: row.agent.id,
       agentName: agentTitle(row.agent, row.family),
@@ -537,55 +545,112 @@ export function AgentModelMenu({
     onOpenChange(false);
   };
 
-  // The menu no longer owns provider-switch arrows, but it still claims global
-  // shortcut priority while open so bare digits type into search instead of
-  // toggling a background question card.
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const dockAdd = (row: Row) => {
-    addToDock({ agentId: row.agent.id, model: row.model.value });
-    // Keep the menu's type-immediately caret after the click.
-    contentRef.current
-      ?.querySelector<HTMLInputElement>("[cmdk-input]")
-      ?.focus({ preventScroll: true });
+  // A favorite whose agent is signed out opens that agent's sign-in; once it
+  // succeeds the chat switches to that favorite.
+  const signInFor = (favorite: (typeof favoriteRows)[number]) => {
+    const { agentId, model } = favorite.entry;
+    returnFocusOnCloseRef.current = true;
+    onOpenChange(false);
+    if (supportsBackgroundSignIn(agentId)) {
+      void startBackgroundSignIn(agentId).then((result) => {
+        if (result.ok) onSelect({ agentId, agentName: favorite.agentName, model });
+      });
+      return;
+    }
+    requestProviderSettings(agentId);
+    useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
   };
+  const pickFavorite = (index: number) => {
+    const favorite = favoriteRows[index];
+    if (!favorite) return;
+    if (favorite.row && !favorite.row.unavailable) pick(favorite.row);
+    else signInFor(favorite);
+  };
+
+  // Claims global shortcut priority while open so bare digits type into
+  // search instead of toggling a background question card.
+  const contentRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!open) return;
     return claimShortcutPriority();
   }, [open]);
 
-  // ⌃⌘1–5 from this trigger's composer switch to that Dock model.
+  // An open Effort / Fast / Context submenu: a click outside closes only it.
+  const [submenuOpen, setSubmenuOpen] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open) setSubmenuOpen(null);
+  }, [open]);
+  const submenuProps = (name: string) => ({
+    open: submenuOpen === name,
+    onOpenChange: (next: boolean) => setSubmenuOpen((current) => next ? name : current === name ? null : current),
+  });
+
+  // Composer shortcuts, while focus is in this trigger's composer or picker:
+  // ⌘/ opens the picker, ⇧⌘/ cycles effort, ⇧⌘E toggles Fast, ⌃⌘1–7 switch
+  // to a favorite.
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const dockShortcutRef = useRef<(index: number) => boolean>(() => false);
-  dockShortcutRef.current = (index) => {
-    const row = dockRows[index]?.row;
-    if (!row || row.unavailable) return false;
-    onSelect({
-      agentId: row.agent.id,
-      agentName: agentTitle(row.agent, row.family),
-      model: row.model.value,
-    });
+  const shortcutRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
+  shortcutRef.current = (event) => {
+    const shortcut = resolveModelPickerShortcut(event);
+    if (!shortcut) return false;
+    if (shortcut.kind === "model-favorite") {
+      if (shortcut.index >= FAVORITES_SIZE) return false;
+      const favorite = favoriteRows[shortcut.index];
+      if (!favorite) return false;
+      if (favorite.row && !favorite.row.unavailable) {
+        onSelect({ agentId: favorite.row.agent.id, agentName: agentTitle(favorite.row.agent, favorite.row.family), model: favorite.row.model.value });
+      } else {
+        signInFor(favorite);
+      }
+      return true;
+    }
+    if (shortcut.kind === "model-picker") {
+      if (open) returnFocusOnCloseRef.current = true;
+      onOpenChange(!open);
+      return true;
+    }
+    if (!canConfigureActive || !activeRow || !activeConfiguration) return false;
+    if (shortcut.kind === "model-effort") {
+      const levels = effortLevelsForRow(activeRow);
+      if (levels.length === 0) return false;
+      const index = levels.indexOf(activeConfiguration.effort as (typeof levels)[number]);
+      configureActive({ effort: levels[(index + 1) % levels.length] });
+      return true;
+    }
+    if (!rowSupportsFast(activeRow)) return false;
+    configureActive({ speed: activeSpeed === "off" ? "fast" : "off" });
     return true;
   };
   useEffect(() => {
     if (!dockShortcuts) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!event.ctrlKey || !event.metaKey || event.altKey || event.shiftKey || event.repeat) return;
-      const digit = /^Digit([1-5])$/.exec(event.code)?.[1];
-      if (!digit) return;
+      if (event.repeat || !event.metaKey) return;
       const composer = triggerRef.current?.closest("[data-composer-ask]");
-      if (!composer || !(document.activeElement && composer.contains(document.activeElement))) return;
-      if (dockShortcutRef.current(Number(digit) - 1)) event.preventDefault();
+      const focus = document.activeElement;
+      const inComposer = !!composer && !!focus && composer.contains(focus);
+      const inPicker = !!focus && !!contentRef.current?.contains(focus);
+      if (!inComposer && !inPicker) return;
+      if (shortcutRef.current(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [dockShortcuts]);
+
+  const configurationFor = (row: Row, isActive: boolean) =>
+    isActive && activeConfiguration
+      ? activeConfiguration
+      : resolveModelConfiguration(row.agent.id, row.model.value,
+        accountRowCatalog(row) ?? modelCatalogInitialize(row.agent.id, value?.agentId, initialize));
+  const shortcutRange = favoriteRows.length > 1 ? `⌃⌘1–${favoriteRows.length}` : "⌃⌘1";
 
   return (
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
         if (nextOpen) returnFocusOnCloseRef.current = false;
-        if (!nextOpen) setEditingModelKey(null);
         onOpenChange(nextOpen);
       }}
     >
@@ -597,18 +662,19 @@ export function AgentModelMenu({
         side="top"
         align="start"
         sideOffset={6}
+        data-model-picker
         className={cn(
           "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-0",
           MODEL_PICKER_WIDTH,
         )}
-        // The Dock precedes the input in DOM order, so Radix would otherwise
-        // focus its first button. Keep the selector's type-immediately
-        // behavior explicitly.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           contentRef.current
             ?.querySelector<HTMLInputElement>("[cmdk-input]")
             ?.focus();
+        }}
+        onInteractOutside={(event) => {
+          if (submenuOpen) event.preventDefault();
         }}
         onEscapeKeyDown={() => { returnFocusOnCloseRef.current = true; }}
         // Never restore focus to the trigger pill (an unrelated ring). After a
@@ -620,187 +686,148 @@ export function AgentModelMenu({
           onCloseFocus?.();
         }}
       >
-        {!searching && dock.entries.length > 0 && (
-          <ModelDockRow
-            buttons={dockButtons}
-            onPick={(index) => {
-              const row = dockRows[index]?.row;
-              if (row) pick(row);
-            }}
-            onAdd={() => openSettings("models")}
-          />
-        )}
-        {!searching && extraRow && (
-          <div
-            data-model-current-outside-dock
-            className={cn("group/mi border-border2 relative flex items-center gap-2 border-b px-3", MODEL_ROW_HEIGHT)}
-          >
-            <AgentIcon agentId={extraRow.agent.id} iconUrl={extraRow.agent.icon ?? null} size={14} className="shrink-0" />
-            {activeConfiguration && <ModelRowDetails row={extraRow} configuration={activeConfiguration} className="flex-1" />}
-            {dockable(extraRow) && (
-              <DockAction row={extraRow} inDock={false} full={dockFull} visible onAdd={() => dockAdd(extraRow)} />
-            )}
-            <Check aria-label="Selected model" role="img" className="text-fg1 size-3.5 shrink-0" />
-          </div>
-        )}
         <Command
           shouldFilter={false}
+          loop
           className="h-auto min-w-0 rounded-none bg-transparent"
-          defaultValue={
-            value?.agentId && activeModel
-              ? `${value.agentId}:${activeModel}`
-              : undefined
-          }
+          defaultValue={value?.agentId && activeModel ? `${value.agentId}:${activeModel}` : undefined}
           onKeyDown={(e) => {
-            if (/^Arrow(Down|Up)$|^(Home|End)$/.test(e.key)) {
-              setHlMode("kb");
-            }
-            // ⌘↵ docks the highlighted result instead of using it.
-            if (e.key === "Enter" && e.metaKey && searching) {
+            if (/^Arrow(Down|Up)$|^(Home|End)$/.test(e.key)) setHlMode("kb");
+            if (!searching && (e.key === "ArrowRight" || e.key === "ArrowLeft") &&
+              !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
               e.preventDefault();
-              e.stopPropagation();
-              const key = contentRef.current
-                ?.querySelector<HTMLElement>('[cmdk-item][data-selected="true"]')
-                ?.getAttribute("data-model-key");
-              const row = rows.find((candidate) => `${candidate.agent.id}:${candidate.model.value}` === key);
-              if (row && dockable(row) && !inDock(row) && !dockFull) dockAdd(row);
+              turnPage(e.key === "ArrowRight" ? 1 : -1);
             }
           }}
         >
-          <CommandInput
-            value={search}
-            onValueChange={setSearch}
-            placeholder="Search all models"
-          />
-          {searching ? (
+          <CommandInput value={search} onValueChange={setSearch} placeholder="Search models" />
+          {groups.length > 0 || dock.entries.length > 0 || pageAgents.length > 0 ? (
             <CommandList
-              className={cn("max-h-[260px] py-1", MODEL_COMMAND_ITEM_STACK)}
+              data-model-page={searching ? "search" : pageAgent ? pageAgent.id : "favorites"}
+              className={cn("max-h-[320px] py-1", MODEL_COMMAND_ITEM_STACK)}
               onPointerEnter={() => setHlMode("pointer")}
               onPointerLeave={() => setHlMode("left")}
               onPointerMove={() => {
                 if (hlMode === "kb") setHlMode("pointer");
               }}
             >
-              <CommandEmpty>No models match.</CommandEmpty>
-              {rows.map((row, index) => {
-                const isActive =
-                  currentFamily === row.family &&
-                  activeModel === row.model.value;
-                const configuration =
-                  isActive && activeConfiguration
-                    ? activeConfiguration
-                    : resolveModelConfiguration(
-                        row.agent.id,
-                        row.model.value,
-                        modelCatalogInitialize(row.agent.id, value?.agentId, initialize),
-                      );
+              {searching && <CommandEmpty>No models match “{search.trim()}”</CommandEmpty>}
+              {searching ? rows.map((row, index) => {
+                const isActive = currentFamily === row.family && activeModel === row.model.value;
                 const key = `${row.agent.id}:${row.model.value}`;
                 return (
                   <Fragment key={key}>
                     {rows[index - 1]?.agent.id !== row.agent.id && (
-                      <div
-                        data-model-section-heading="agent"
-                        className={cn(MODEL_SECTION_HEADING, "gap-1.5 px-3")}
-                      >
+                      <div data-model-section-heading="agent" className={cn(MODEL_SECTION_HEADING, "gap-1.5 px-3")}>
                         <AgentIcon agentId={row.agent.id} iconUrl={row.agent.icon ?? null} size={12} className="shrink-0" />
                         <span data-model-section-title>{groupTitle(row.agent, row.family)}</span>
                       </div>
                     )}
-                    <SearchModelRow
+                    <ModelRowItem
+                      value={key}
                       row={row}
-                      configuration={configuration}
+                      configuration={configurationFor(row, isActive)}
                       isActive={isActive}
-                      inDock={inDock(row)}
-                      canDock={dockable(row)}
-                      dockFull={dockFull}
-                      editorOpen={editingModelKey === key}
-                      redirects={
-                        redirectCrossAgent && row.family !== currentFamily
-                      }
+                      redirects={redirectCrossAgent && row.family !== currentFamily}
                       highlightMode={hlMode}
                       showCmdkSelection={showCmdkSelection}
                       onPick={() => pick(row)}
-                      onEditorOpenChange={(nextOpen) =>
-                        setEditingModelKey(nextOpen ? key : null)
-                      }
-                      onDock={() => dockAdd(row)}
                     />
                   </Fragment>
                 );
-              })}
+              }) : pageAgent ? (
+                pageLoading ? (
+                  <div data-model-page-loading aria-busy="true" className="flex flex-col">
+                    {[96, 120, 80, 108].map((width) => (
+                      <div key={width} className={cn("flex items-center px-3", MODEL_ROW_HEIGHT)}>
+                        <SkeletonLine className="h-3" style={{ width }} />
+                      </div>
+                    ))}
+                  </div>
+                ) : pageRows.map((row) => {
+                  const isActive = currentFamily === row.family && activeModel === row.model.value;
+                  const key = `${row.agent.id}:${row.model.value}`;
+                  return (
+                    <ModelRowItem
+                      key={key}
+                      value={key}
+                      row={row}
+                      configuration={configurationFor(row, isActive)}
+                      isActive={isActive}
+                      redirects={redirectCrossAgent && row.family !== currentFamily}
+                      highlightMode={hlMode}
+                      showCmdkSelection={showCmdkSelection}
+                      onPick={() => pick(row)}
+                    />
+                  );
+                })
+              ) : (
+                <>
+                  {favoriteRows.map((favorite, index) => {
+                    const { row } = favorite;
+                    const metadata = row
+                      ? rowMetadata(row, configurationFor(row, favorite.active))
+                      : favoriteMetadata(favorite.entry.agentId, favorite.entry.model);
+                    return (
+                      <ListItem
+                        key={`${favorite.entry.agentId}:${favorite.entry.model}`}
+                        value={row ? `${row.agent.id}:${row.model.value}` : `favorite:${index}`}
+                        agentId={favorite.entry.agentId}
+                        iconUrl={favorite.iconUrl}
+                        label={favorite.label}
+                        metadata={metadata}
+                        isActive={favorite.active}
+                        favorite
+                        highlightMode={hlMode}
+                        showCmdkSelection={showCmdkSelection}
+                        onPick={() => pickFavorite(index)}
+                      />
+                    );
+                  })}
+                  {extraRow && (
+                    <ModelRowItem
+                      value={`${extraRow.agent.id}:${extraRow.model.value}`}
+                      row={extraRow}
+                      configuration={configurationFor(extraRow, true)}
+                      isActive
+                      redirects={false}
+                      highlightMode={hlMode}
+                      showCmdkSelection={showCmdkSelection}
+                      onPick={() => pick(extraRow)}
+                    />
+                  )}
+                </>
+              )}
             </CommandList>
-          ) : groups.length > 0 || dock.entries.length > 0 ? null : discoveryAgents.length > 0 ? null : agentsPending ? (
-            <div role="status" className="text-fg2 px-3 pb-3 text-xs">
+          ) : agentsPending ? (
+            <div role="status" className="text-fg2 px-3 py-2 text-xs">
               Agents appear when the workspace is ready.
             </div>
           ) : (
-            <div className="text-fg2 px-3 pb-3 text-xs">
+            <div className="text-fg2 px-3 py-2 text-xs">
               No connected agents.
             </div>
           )}
         </Command>
         {!searching &&
           canConfigureActive &&
-          value?.agentId &&
-          activeModel &&
           activeRow &&
           activeConfiguration && (
             <div className="border-border2 border-t">
-              <ModelConfigurationEditor
+              <ModelOptions
                 row={activeRow}
                 configuration={activeConfiguration}
                 onChange={configureActive}
+                submenuProps={submenuProps}
               />
             </div>
           )}
-        {discoveryAgents.length > 0 && (
-          <div role="group" aria-label="Provider models" className="flex flex-wrap items-center gap-1 px-2 py-1">
-            {discoveryAgents.map(agent => (
-              <Button key={agent.id} type="button" variant="ghost" size="compact" aria-pressed={agent.id === inventoryAgentId}
-                onClick={() => setDiscoveryTarget({ scope: discoveryScope, agentId: agent.id })}>
-                {agent.name}
-              </Button>
-            ))}
-          </div>
-        )}
-        {inventoryAgent && (inventoryUnavailable || inventoryLoading && !inventoryModels) && (
-          <div className="flex min-h-7 flex-wrap items-center gap-1 px-3 text-xs text-fg2" aria-busy={inventoryLoading && !inventoryModels || undefined}>
-            {inventoryUnavailable ? <>
-              <span role="status">{missingSelectedModels ? "No selected models" : "Models unavailable"}</span>
-              {inventoryError && <Button type="button" size="compact" variant="ghost" onClick={() => void retryInventory()}>Retry</Button>}
-              <Button type="button" size="compact" variant="ghost" onClick={() => {
-                requestProviderSettings(inventoryAgent.id);
-                useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
-                onOpenChange(false);
-              }}>Settings</Button>
-            </> : <SkeletonLine className="h-3 w-24" />}
-          </div>
-        )}
-        <div data-model-picker-footer className="border-border2 text-fg3 flex min-h-7 items-center gap-2 border-t px-3 text-3xxs leading-4">
-          {searching ? (
-            rows.length > 0 ? (
-              <>
-                <span>↵ Use in this chat</span>
-                <span className="ml-auto">⌘↵ Add to dock</span>
-              </>
-            ) : (
-              <>
-                <span>Set up more agents</span>
-                <button type="button" className="text-fg2 hover:text-fg1 ml-auto outline-none focus-visible:underline" onClick={() => openSettings("providers")}>
-                  Agents
-                </button>
-              </>
-            )
-          ) : dock.entries.length <= 1 ? (
-            <span>Add models from search to fill your dock</span>
-          ) : (
-            <>
-              <span>⌃⌘1–{dock.entries.length} switch</span>
-              <button type="button" className="text-fg2 hover:text-fg1 ml-auto outline-none focus-visible:underline" onClick={() => openSettings("models")}>
-                Edit dock
-              </button>
-            </>
-          )}
+        <div data-model-picker-footer className="border-border2 text-fg3 flex min-h-8 items-center gap-2 border-t pr-2 pl-1 text-3xxs leading-4">
+          <Button type="button" variant="ghost" size="compact" className="text-fg2 gap-1.5 px-2" onClick={() => openSettings("models")}>
+            <Settings aria-hidden="true" className="size-3.5" />
+            Edit
+          </Button>
+          {favoriteRows.length > 0 && <Kbd className="ml-auto" aria-label={`Control Command 1 to ${favoriteRows.length}: switch favorite`}>{shortcutRange}</Kbd>}
         </div>
         {footer}
       </PopoverContent>
@@ -814,41 +841,20 @@ function rowSpeedLabel(row: Row, configuration: ModelConfiguration): string {
   return configuration.fast && fast ? " Fast" : "";
 }
 
-function ModelRowDetails({
-  row,
-  configuration,
-  className,
-}: {
-  row: Row;
-  configuration: ModelConfiguration;
-  className?: string;
-}) {
-  const showsEffort = rowSupportsEffort(row);
-  const metadata = [
-    showsEffort ? effortLabel(row.agent.id, configuration.effort) : null,
+/** A row's grey metadata: its effort, then Fast when on. */
+function rowMetadata(row: Row, configuration: ModelConfiguration): string[] {
+  return [
+    rowSupportsEffort(row) ? effortLabel(row.agent.id, configuration.effort) : null,
     rowSpeedLabel(row, configuration).trim() || null,
   ].filter((part): part is string => part !== null);
-  return (
-    <span
-      className={cn("flex min-w-0 items-center gap-1.5 overflow-hidden", className)}
-      data-model-row-details
-      // The menu carries no description text; a disabled row's reason is its hover title.
-      title={row.unavailable ? unavailableReason(row) : undefined}
-    >
-      <span data-model-name className="max-w-full shrink-0 truncate text-xs">
-        {displayModelLabel(row.agent.id, row.model.label)}
-      </span>
-      {row.model.badge && <span className="text-fg3 text-2xxs">{row.model.badge}</span>}
-      {metadata.length > 0 && (
-        <span
-          data-model-metadata
-          className="text-fg2 min-w-0 truncate text-xs opacity-80"
-        >
-          <ModelMetadata parts={metadata} />
-        </span>
-      )}
-    </span>
-  );
+}
+
+/** A favorite whose agent isn't connected here: its remembered effort. */
+function favoriteMetadata(agentId: string, model: string): string[] {
+  if (effortLevelsFor(agentId, model, null).length === 0) return [];
+  const configuration = resolveModelConfiguration(agentId, model, null);
+  return [effortLabel(agentId, configuration.effort), configuration.fast && agentSupportsFast(agentId, model, null) ? "Fast" : null]
+    .filter((part): part is string => part !== null);
 }
 
 function unavailableReason(row: Row): string {
@@ -857,61 +863,110 @@ function unavailableReason(row: Row): string {
   return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";
 }
 
-/** "In dock", or "+ Dock" on a highlighted row. Adding never picks the row. */
-function DockAction({
-  row,
-  inDock,
-  full,
-  visible = false,
-  onAdd,
+/** One picker row: logo, model, effort in grey, a check on the current one.
+ *  Nothing else sits at its right end. */
+function ListItem({
+  value,
+  agentId,
+  iconUrl,
+  label,
+  badge,
+  metadata,
+  isActive,
+  disabled = false,
+  title,
+  favorite = false,
+  ariaLabel,
+  highlightMode,
+  showCmdkSelection,
+  onPick,
 }: {
-  row: Row;
-  inDock: boolean;
-  full: boolean;
-  /** Always shown (the current model's row), not only on hover. */
-  visible?: boolean;
-  onAdd: () => void;
+  value: string;
+  agentId: string;
+  iconUrl: string | null;
+  label: string;
+  badge?: string;
+  metadata: string[];
+  isActive: boolean;
+  disabled?: boolean;
+  title?: string;
+  favorite?: boolean;
+  ariaLabel?: string;
+  highlightMode: "idle" | "pointer" | "left" | "kb";
+  showCmdkSelection: boolean;
+  onPick: () => void;
 }) {
-  if (inDock) {
-    return <span data-model-in-dock className="text-fg3 shrink-0 text-3xxs leading-4">In dock</span>;
-  }
-  const label = displayModelLabel(row.agent.id, row.model.label);
   return (
-    <button
-      type="button"
-      data-model-dock-action
-      disabled={full}
-      title={full ? "The dock is full. Remove a model in Settings → Models." : undefined}
-      aria-label={`Add ${label} to dock`}
+    <CommandItem
+      value={value}
+      data-model-key={value}
+      data-model-favorite={favorite ? "" : undefined}
+      data-model-unavailable={disabled ? "" : undefined}
+      aria-current={isActive ? "true" : undefined}
+      disabled={disabled}
+      aria-label={ariaLabel ?? `Select ${label}${metadata.length ? ` ${metadata.join(" ")}` : ""}`}
       className={cn(
-        "text-fg2 hover:text-fg1 focus-visible:text-fg1 relative z-10 flex h-5 shrink-0 items-center gap-0.5 rounded-sm px-1 text-3xxs outline-none disabled:opacity-50 [&_svg]:size-3",
-        !visible && MODEL_ROW_ACTION_VISIBILITY,
-        !visible && "group-data-[selected=true]/mi:pointer-events-auto group-data-[selected=true]/mi:opacity-100",
+        "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover relative mx-1 gap-2",
+        MODEL_ROW_HEIGHT,
+        !showCmdkSelection && "data-[selected=true]:bg-bg3",
+        showCmdkSelection && highlightMode === "pointer" && "data-[selected=true]:hover:bg-bg3-hover",
       )}
-      onPointerDown={(event) => {
-        // Docking is metadata-only. Keep the search caret and keep cmdk
-        // from treating this as a model selection.
-        event.preventDefault();
-        event.stopPropagation();
-      }}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      }}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onAdd();
-      }}
+      onSelect={onPick}
     >
-      <Plus aria-hidden="true" />
-      Dock
-    </button>
+      <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" data-model-row-details title={title}>
+        <span data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
+        {badge && <span className="text-fg3 text-2xxs">{badge}</span>}
+        {metadata.length > 0 && (
+          <span data-model-metadata className="text-fg2 min-w-0 truncate text-xs opacity-80">
+            <ModelMetadata parts={metadata} />
+          </span>
+        )}
+      </span>
+      {isActive && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
+    </CommandItem>
   );
 }
 
-function modelCanBeConfigured(row: Row): boolean {
-  return rowSupportsEffort(row) || rowSupportsFast(row) || !!row.model.supportsUltrafast || !!modelContextOptions(row.model);
+function ModelRowItem({
+  value,
+  row,
+  configuration,
+  isActive,
+  redirects,
+  highlightMode,
+  showCmdkSelection,
+  onPick,
+}: {
+  value: string;
+  row: Row;
+  configuration: ModelConfiguration;
+  isActive: boolean;
+  redirects: boolean;
+  highlightMode: "idle" | "pointer" | "left" | "kb";
+  showCmdkSelection: boolean;
+  onPick: () => void;
+}) {
+  const label = displayModelLabel(row.agent.id, row.model.label);
+  return (
+    <ListItem
+      value={value}
+      agentId={row.agent.id}
+      iconUrl={row.agent.icon ?? null}
+      label={label}
+      badge={row.model.badge}
+      metadata={rowMetadata(row, configuration)}
+      isActive={isActive}
+      disabled={row.unavailable}
+      title={row.unavailable ? unavailableReason(row) : undefined}
+      ariaLabel={redirects
+        ? `Open ${label} in a new chat with ${groupTitle(row.agent, row.family)}`
+        : `Select ${label}${rowSpeedLabel(row, configuration)}`}
+      highlightMode={highlightMode}
+      showCmdkSelection={showCmdkSelection}
+      onPick={onPick}
+    />
+  );
 }
 
 /** The remembered context size, else the model's default variant's. */
@@ -929,292 +984,113 @@ function activeContext(
   return context ? { context } : {};
 }
 
-function ModelConfigurationPopover({
-  row,
-  configuration,
-  open,
-  onOpenChange,
-  onPointerEnter,
-  onPointerLeave,
-}: {
-  row: Row;
-  configuration: ModelConfiguration;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onPointerEnter?: () => void;
-  onPointerLeave?: () => void;
-}) {
-  const label = displayModelLabel(row.agent.id, row.model.label);
-  return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          aria-label={`Edit settings for ${label}`}
-          data-model-row-end-action
-          className={cn(
-            "text-fg2 hover:text-fg1 focus-visible:text-fg1 mr-1 flex h-5 shrink-0 items-center justify-center rounded-sm px-1.5 text-3xxs outline-none",
-            MODEL_ROW_ACTION_VISIBILITY,
-          )}
-          onPointerDown={(event) => {
-            event.stopPropagation();
-          }}
-          onMouseDown={(event) => {
-            event.stopPropagation();
-          }}
-          onClick={(event) => {
-            // In search mode this button lives inside a cmdk item. Keep its
-            // click from selecting the model; the nested Popover trigger still
-            // receives the same-element composed event and opens normally.
-            event.stopPropagation();
-          }}
-        >
-          Edit
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        data-testid="model-configuration-popover"
-        aria-label={`Model settings for ${label}`}
-        side="right"
-        align="start"
-        sideOffset={6}
-        collisionPadding={8}
-        className={cn(
-          "max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-0",
-          MODEL_POPOVER_WIDTH,
-        )}
-        onPointerEnter={onPointerEnter}
-        onPointerLeave={onPointerLeave}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-      >
-        <ModelConfigurationEditor
-          row={row}
-          configuration={configuration}
-          onChange={(next) =>
-            rememberModelConfiguration(row.agent.id, row.model.value, next)
-          }
-        />
-      </PopoverContent>
-    </Popover>
-  );
-}
+type SubmenuProps = (name: string) => { open: boolean; onOpenChange: (open: boolean) => void };
 
-function SearchModelRow({
-  row,
-  configuration,
-  isActive,
-  inDock,
-  canDock,
-  dockFull,
-  editorOpen,
-  redirects,
-  highlightMode,
-  showCmdkSelection,
-  onPick,
-  onEditorOpenChange,
-  onDock,
-}: {
-  row: Row;
-  configuration: ModelConfiguration;
-  isActive: boolean;
-  inDock: boolean;
-  canDock: boolean;
-  dockFull: boolean;
-  editorOpen: boolean;
-  redirects: boolean;
-  highlightMode: "idle" | "pointer" | "left" | "kb";
-  showCmdkSelection: boolean;
-  onPick: () => void;
-  onEditorOpenChange: (open: boolean) => void;
-  onDock: () => void;
-}) {
-  return (
-    <CommandItem
-      value={`${row.agent.id}:${row.model.value}`}
-      data-model-key={`${row.agent.id}:${row.model.value}`}
-      data-model-value={row.model.value}
-      data-model-unavailable={row.unavailable ? "" : undefined}
-      disabled={row.unavailable}
-      aria-label={
-        redirects
-          ? `Open ${displayModelLabel(row.agent.id, row.model.label)} in a new chat with ${groupTitle(row.agent, row.family)}`
-          : `Select ${displayModelLabel(row.agent.id, row.model.label)}${rowSpeedLabel(row, configuration)}`
-      }
-      className={cn(
-        "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover relative mx-1 gap-1",
-        MODEL_ROW_HEIGHT,
-        !showCmdkSelection && "data-[selected=true]:bg-bg3",
-        showCmdkSelection &&
-          highlightMode === "pointer" &&
-          "data-[selected=true]:hover:bg-bg3-hover",
-      )}
-      onSelect={onPick}
-    >
-      <ModelRowDetails row={row} configuration={configuration} className="flex-1" />
-      {!row.unavailable && !isActive && modelCanBeConfigured(row) && (
-        <ModelConfigurationPopover
-          row={row}
-          configuration={configuration}
-          open={editorOpen}
-          onOpenChange={onEditorOpenChange}
-        />
-      )}
-      {(inDock || canDock) && <DockAction row={row} inDock={inDock} full={dockFull} onAdd={onDock} />}
-      {isActive && <Check role="img" aria-label="Selected model" className="text-fg1 size-3.5 shrink-0" />}
-    </CommandItem>
-  );
-}
+const OPTION_ROW =
+  "hover:bg-bg3-hover data-[state=open]:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs outline-none focus-visible:inset-ring focus-visible:inset-ring-accent";
 
-function ModelConfigurationEditor({
+/** Effort (a submenu, ⇧⌘/ cycles it), Fast (a switch, ⇧⌘E) and Context
+ *  (only when the model offers more than one size) for the current model. */
+function ModelOptions({
   row,
   configuration,
   onChange,
+  submenuProps,
 }: {
   row: Row;
   configuration: ModelConfiguration;
   onChange: (next: Partial<ModelConfiguration>) => void;
+  submenuProps: SubmenuProps;
 }) {
   const levels = effortLevelsForRow(row);
-  const stops: ChatSpeed[] = ["off"];
-  if (rowSupportsFast(row)) stops.push("fast");
-  if (row.family === "codex" && row.model.supportsUltrafast) stops.push("ultrafast");
-  const speed = configuration.speed ?? (configuration.fast ? "fast" : "off");
-  const sliderId = useId();
   const agentId = row.agent.id;
   const model = row.model.value;
-  const reasoningHeadingId = useId();
-  const optionsHeadingId = useId();
+  const fast = rowSupportsFast(row);
+  const ultrafast = row.family === "codex" && !!row.model.supportsUltrafast;
+  const speed = configuration.speed ?? (configuration.fast ? "fast" : "off");
   const contextOptions = modelContextOptions(row.model);
   const contextValue = configuration.context ?? contextOptions?.defaultValue;
-  const showOptions = stops.length > 1 || !!contextOptions;
   return (
-    <div>
+    <div className={MENU_SURFACE_INSET} data-model-options>
       {levels.length > 0 && (
-        <section
-          aria-labelledby={reasoningHeadingId}
-          className={MENU_SURFACE_INSET}
-        >
-          <div
-            id={reasoningHeadingId}
-            data-model-section-heading="reasoning"
-            className={cn(MODEL_SECTION_HEADING, "px-2")}
+        <DropdownMenu modal={false} {...submenuProps("effort")}>
+          <DropdownMenuTrigger
+            aria-label={`Effort for ${model}`}
+            data-model-effort-trigger
+            className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
-            Reasoning
-          </div>
-          <div
-            role="radiogroup"
-            aria-label="Reasoning effort"
-            className={MODEL_ITEM_STACK}
-          >
-            {levels.map((level) => {
-              const selected = configuration.effort === level;
-              return (
-                <button
-                  key={level}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className={cn(
-                    "hover:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs",
-                    MENU_ITEM_RADIUS,
-                    MODEL_ROW_HEIGHT,
-                  )}
-                  onClick={() => onChange({ effort: level })}
-                >
-                  <span className="min-w-0 flex-1">
-                    {effortLabel(agentId, level)}
-                  </span>
-                  {selected && <Check className="size-3.5 shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
-        </section>
+            <span className="min-w-0 flex-1">Effort</span>
+            <Kbd aria-hidden="true" className="border-transparent bg-transparent">⇧⌘/</Kbd>
+            <span className="text-fg3">{effortLabel(agentId, configuration.effort)}</span>
+            <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" className="w-36">
+            <DropdownMenuRadioGroup aria-label="Effort" value={configuration.effort ?? ""}
+              onValueChange={(level) => onChange({ effort: level as ModelConfiguration["effort"] })}>
+              {levels.map((level) => (
+                <DropdownMenuRadioItem key={level} value={level}>{effortLabel(agentId, level)}</DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
-      {showOptions && (
-        <section
-          aria-labelledby={optionsHeadingId}
-          className={cn(
-            MENU_SURFACE_INSET,
-            levels.length > 0 && "border-border2 border-t",
-          )}
-        >
-          <div
-            id={optionsHeadingId}
-            data-model-section-heading="options"
-            className={cn(MODEL_SECTION_HEADING, "px-2")}
+      {ultrafast ? (
+        <DropdownMenu modal={false} {...submenuProps("speed")}>
+          <DropdownMenuTrigger
+            aria-label={`Fast mode for ${model}`}
+            data-model-fast-trigger
+            className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
-            Options
-          </div>
-          {stops.length > 1 && <div
-            className={cn(
-              "text-fg1 flex items-center gap-3 px-2 text-xs",
-              MENU_ITEM_RADIUS,
-              MODEL_ROW_HEIGHT,
-            )}
+            <span className="min-w-0 flex-1">Fast</span>
+            <Kbd aria-hidden="true" className="border-transparent bg-transparent">⇧⌘E</Kbd>
+            <span className="text-fg3">{speed === "ultrafast" ? "Ultrafast" : speed === "fast" ? "On" : "Off"}</span>
+            <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" className="w-36">
+            <DropdownMenuRadioGroup aria-label="Speed" value={speed}
+              onValueChange={(next) => onChange({ speed: next as ChatSpeed, fast: next !== "off" })}>
+              <DropdownMenuRadioItem value="off">Off</DropdownMenuRadioItem>
+              {fast && <DropdownMenuRadioItem value="fast">Fast</DropdownMenuRadioItem>}
+              <DropdownMenuRadioItem value="ultrafast">Ultrafast</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : fast && (
+        <label className={cn("text-fg1 flex cursor-pointer items-center gap-2 px-2 text-xs", MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}>
+          <span className="min-w-0 flex-1">Fast</span>
+          <Kbd aria-hidden="true" className="border-transparent bg-transparent">⇧⌘E</Kbd>
+          <Switch
+            aria-label={`Fast mode for ${model}`}
+            data-model-fast-switch
+            checked={speed !== "off"}
+            onCheckedChange={(checked) => onChange({ fast: checked, speed: checked ? "fast" : "off" })}
+          />
+        </label>
+      )}
+      {contextOptions && (
+        <DropdownMenu modal={false} {...submenuProps("context")}>
+          <DropdownMenuTrigger
+            aria-label={`Context size for ${model}`}
+            data-model-context-trigger
+            className={cn(OPTION_ROW, MENU_ITEM_RADIUS, MODEL_ROW_HEIGHT)}
           >
-            <label htmlFor={sliderId} className="min-w-0 flex-1 cursor-pointer">{speed === "ultrafast" ? "Ultrafast" : "Fast"}</label>
-            <StepSlider
-              id={sliderId} label={`Fast mode for ${model}`}
-              value={Math.max(0, stops.indexOf(speed))}
-              stops={stops.map(stop => stop === "off" ? "Off" : stop === "fast" ? "Fast" : "Ultrafast")}
-              onChange={index => onChange({ fast: index > 0, speed: stops[index] })}
-            />
-          </div>}
-          {contextOptions && (
-            <ContextSizeRow
-              model={model}
-              options={contextOptions.options}
-              value={contextValue}
-              onChange={(context) => onChange({ context })}
-            />
-          )}
-        </section>
+            <span className="min-w-0 flex-1">Context</span>
+            <span className="text-fg3 tabular-nums">
+              {contextOptions.options.find((option) => option.value === contextValue)?.label}
+            </span>
+            <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" className="w-32">
+            <DropdownMenuRadioGroup aria-label="Context size" value={contextValue ?? ""} onValueChange={(context) => onChange({ context })}>
+              {contextOptions.options.map((option: ContextSizeOption) => (
+                <DropdownMenuRadioItem key={option.value} value={option.value} className="tabular-nums">
+                  {option.label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
     </div>
-  );
-}
-
-/** Options → Context: the current size, then a submenu of the sizes the
- *  model offers. Shown only when there is more than one. */
-function ContextSizeRow({
-  model,
-  options,
-  value,
-  onChange,
-}: {
-  model: string;
-  options: ContextSizeOption[];
-  value: string | undefined;
-  onChange: (value: string) => void;
-}) {
-  const current = options.find((option) => option.value === value);
-  return (
-    // Not modal: it opens inside the model menu's own popover.
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger
-        aria-label={`Context size for ${model}`}
-        data-model-context-trigger
-        className={cn(
-          "hover:bg-bg3-hover data-[state=open]:bg-bg3-hover text-fg1 flex w-full items-center gap-2 px-2 text-left text-xs outline-none focus-visible:inset-ring focus-visible:inset-ring-accent",
-          MENU_ITEM_RADIUS,
-          MODEL_ROW_HEIGHT,
-        )}
-      >
-        <span className="min-w-0 flex-1">Context</span>
-        {current && <span className="text-fg3 tabular-nums">{current.label}</span>}
-        <ChevronRight className="text-fg3 size-3.5 shrink-0" aria-hidden="true" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="right" align="start" className="w-32">
-        <DropdownMenuRadioGroup aria-label="Context size" value={value ?? ""} onValueChange={onChange}>
-          {options.map((option) => (
-            <DropdownMenuRadioItem key={option.value} value={option.value} className="tabular-nums">
-              {option.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }

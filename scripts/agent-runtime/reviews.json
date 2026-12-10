@@ -6510,7 +6510,7 @@
       "provider": "claude",
       "fingerprint": "20f91d54ec280068c1967f3bf8b7e6ab4b3fc5e8b1be69fcd31f560d4f289cd3",
       "disposition": "implemented",
-      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, …>, so each new event needed an explicit classification; both are SDK-owned.",
+      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, \u2026>, so each new event needed an explicit classification; both are SDK-owned.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
       ]
@@ -9342,6 +9342,1246 @@
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
         "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadSampleTextDeltaNotification.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "abeff886858eb87d8754783fc4549385f593d33293dbcb5ae5e1ce1fe046b996",
+      "disposition": "preserved-generically",
+      "rationale": "AgentOperationOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "882a6bdd5752a79d2a0698e97ca8903e4cd2a18f16e086416f0c507340f19406",
+      "disposition": "preserved-generically",
+      "rationale": "CursorRequestOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "f09579968731dc52ec27e2efe46aba32493b7b2670e240d49ee7c254e43428e3",
+      "disposition": "preserved-generically",
+      "rationale": "GetAgentOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "3798da731697c4cc0af36568cb55a87924b3d4bd99cadf9dc0bfa33bd1f30ed6",
+      "disposition": "preserved-generically",
+      "rationale": "GetRunOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "2ca8bd6cf207f0b7a51f0b535880676975ac3cc71aaf51d93043081c1fee3f72",
+      "disposition": "preserved-generically",
+      "rationale": "ListAgentsOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "2a49505da3ff5f8738ede7ab8f0b04873c4bcd3e9145d18556754d1f1f9e0874",
+      "disposition": "preserved-generically",
+      "rationale": "ListRunsOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "e1527c27557822c0121bb3d27ef01ea031e6d9200d7e62573376867b106836a8",
+      "disposition": "intentionally-deferred",
+      "rationale": "SendOptions exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "54ab3689ea21a6924631f0fa999660a8f7e134b81b8ea11cd83212903b7fdf6b",
+      "disposition": "preserved-generically",
+      "rationale": "AgentOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "23dc274cdfdd3408d48dfa5bcc6a9cc73a0f77039bb142a6ce2fc42ca78810d3",
+      "disposition": "intentionally-deferred",
+      "rationale": "ApiKeyInput lets apiKey be a rotating credential provider. Zeros connections store one static minted Cursor API key (Local Personal, organization-local and cloud), so both hosts keep passing that string; no provider, expiry or refresh state is introduced.",
+      "evidence": [
+        "apps/desktop/electron/cursor-subscription-controller.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "daa6d7b00328e85d326fca08296aa6dbfe1093e8172cff126cf8d45bc2f0b938",
+      "disposition": "intentionally-deferred",
+      "rationale": "CursorCredential lets apiKey be a rotating credential provider. Zeros connections store one static minted Cursor API key (Local Personal, organization-local and cloud), so both hosts keep passing that string; no provider, expiry or refresh state is introduced.",
+      "evidence": [
+        "apps/desktop/electron/cursor-subscription-controller.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "3737719ba29fc8b53ece2a50ddd13b1a041c7338cc23437c1c661601c9df8298",
+      "disposition": "intentionally-deferred",
+      "rationale": "CursorCredentialProvider lets apiKey be a rotating credential provider. Zeros connections store one static minted Cursor API key (Local Personal, organization-local and cloud), so both hosts keep passing that string; no provider, expiry or refresh state is introduced.",
+      "evidence": [
+        "apps/desktop/electron/cursor-subscription-controller.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a2680081523169ef40dbec708dbcba092ec805befe8ce176ade87eb79771b1a2",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkExecutorStartup is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "113d98dbcf92dd8171d0df13b6da1d47c42f0507253a13acb0193d79d99ed65f",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkMcpAdminToolLimit is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a4b1060ac40a31cd8702a0b0642e873dbe1203cd712d1d04bd5392667a2207dd",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkOperationFailed is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "b8bb97d979d2685098352adaa285fc1f65c434e674c332e8ad8f1c4e46df1ced",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkRequestPrOpened is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "ed18cbc79ff5fcc5cd0793c99afe6fd74cb059773f713e1cf4f1ebc776178f1a",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkRunCompleted is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "db2cf0f86986e1325a2f540ffcaba19a3b26c707015b38bd8c8997df0fa0ca0d",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkRunCreated is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "65e0581c529dff877d2cf86b71b863b1669719a0a90152da0166c09feb8811aa",
+      "disposition": "sdk-owned",
+      "rationale": "trackSdkRunSendLatency is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a22173dc862d6b94345fe5fc5d7374a6de0e12ad3965ca8473d723f261570fec",
+      "disposition": "sdk-owned",
+      "rationale": "MemoizedCredentials is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "21b339ae3ee1362e22b6a4f3fda703d34471dab7778a58cb7b089fddfbb83095",
+      "disposition": "sdk-owned",
+      "rationale": "credentialsFor is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "ce642102d5de90e6cdb8a7c70a26bbc9963977cbefc6bf8322db3abb03561b08",
+      "disposition": "sdk-owned",
+      "rationale": "memoizeCredentials is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "819300180c5875adf2c5da5229b2137601741e7b839ab2441bb916d220b84b8c",
+      "disposition": "sdk-owned",
+      "rationale": "registerMemoized is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "ab0c6e55a15ce5e50c8a2a0f6d21bb2553d468b408e620da25f56be874a32e74",
+      "disposition": "implemented",
+      "rationale": "POD_FEDERATED_TOKEN_PATH is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "1a3e1b5f4808aeb2564ce2eb4772e408245936fd7f849b37ebed70df8e0e37bb",
+      "disposition": "implemented",
+      "rationale": "POD_OIDC_MINT_PATH is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "002147a3b38ce058628354f8fca0323c407ab8077ee76365a438191f6e4a201a",
+      "disposition": "implemented",
+      "rationale": "PodCredentialOptions is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "2c5ac714669aafe53200bb46af9620599a778fad1c6ad073f85bae13acc7456f",
+      "disposition": "implemented",
+      "rationale": "createPodCredentialProvider is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "e1f62c384032626e6652929e3434a3f99537a9598616129cf8fa93f3f71ad7ea",
+      "disposition": "implemented",
+      "rationale": "getPodCredentialProvider is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "74aa7dd52aeeb530e70f4a1e7254fbf2f886a1a536702e852713bd9d63327e93",
+      "disposition": "implemented",
+      "rationale": "podIdentitySocketPresent is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a10c51d1815a8fa6ab4264addc17db6157536a09421d1db38aba34380926bcd0",
+      "disposition": "implemented",
+      "rationale": "resetPodCredentialProvidersForTests is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "7c185217d33ff017f6a2fd4f692f943080043e70f322baae8a3403fbe990f84e",
+      "disposition": "implemented",
+      "rationale": "StaticKeyTarget is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c5527195062bf0854dce3231e6e105ec0afa6917c3d1e10fc548d4d8085e8f1e",
+      "disposition": "sdk-owned",
+      "rationale": "callWithApiKey is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "7fa3bd64a0b2511d9ca2af7262ecb7c62b18fe5faea06bd18a50861144b23b18",
+      "disposition": "implemented",
+      "rationale": "findStaticApiKey is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "7df197b03d87cdc57407857d0af2d1ca1e828826f734ecf89a9ea2a2d9cd4b40",
+      "disposition": "sdk-owned",
+      "rationale": "getApiKeyCacheKey is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "98bcb982aba5710981ebbb8de567c6edac17970ffd97021173fb2c14ee3a6c6d",
+      "disposition": "implemented",
+      "rationale": "getStoredLoginApiKey is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c3678c162755faf440d38a301be1229ddbb32dd079f6bed4e47dcc512ddb8311",
+      "disposition": "sdk-owned",
+      "rationale": "resolveApiKeyValue is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "ef678ce44f270f291087d559687a6c38eea55d97e740fd7d0ad3a842ec68b529",
+      "disposition": "implemented",
+      "rationale": "resolveDefaultApiKey is part of 1.5.6's default credential chain, used only when a call omits apiKey: GROK_BUILD_API_KEY, CURSOR_API_KEY, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY, the stored login, then the CURSOR_AGENT_SOCKET pod identity. Zeros passes the selected key explicitly; both the Local host and the cloud host also drop GROK_BUILD_*, CURSOR_API_KEY_FILE, CURSOR_SERVICE_ACCOUNT_KEY and CURSOR_AGENT_SOCKET so no ambient source can authenticate Cursor. The cloud worker's environment allowlist already excludes these names.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "43fe81814489ea7799859bd61e904c3ab14c3a3f8634662c74ae04fa667dac19",
+      "disposition": "sdk-owned",
+      "rationale": "validateCloudModelAvailability is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "46b94ecb7d08380d31b66eec46ef42a1357d4ab44fb6f92286d404102210ba11",
+      "disposition": "sdk-owned",
+      "rationale": "CloudApiClient is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "373305e386ed081da03c6bc6fa925c925d649e2d0effeafc1dcba9eca666a58d",
+      "disposition": "sdk-owned",
+      "rationale": "buildApiKeyCredentials is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "50a36e5f053a2a10edde06474b0f47ad5b4864aed78ed95613f73ca62f76c7d4",
+      "disposition": "sdk-owned",
+      "rationale": "buildTransport is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "793146df9824c8ee1889655c40ca75277e5c432596b79d1ebb567a9de08e4262",
+      "disposition": "sdk-owned",
+      "rationale": "ensureGhostModeHeaderForApiKey is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "e68aa9d9c0f7dc2c49960bdedb5d4042204041ac1cd33926c1dfba3a06aed154",
+      "disposition": "sdk-owned",
+      "rationale": "ensureServerHttp2ConfigForApiKey is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "34346c7cd8277c8fa650d16d4e486220d28f5a389218abce2e2c3067c28c1c32",
+      "disposition": "sdk-owned",
+      "rationale": "exchangeApiKeyForAccessToken is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "32bed36201d12c776e22b308c83cbe1da4afffdc68aa812911cc2ca6a2e8f24f",
+      "disposition": "sdk-owned",
+      "rationale": "exchangeApiKeyForAccessTokenWithSource is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "960bc731dee3cd14069c51260a85a15b7d4b4690271405338fd8837361e660b5",
+      "disposition": "sdk-owned",
+      "rationale": "ghostModeHeaderValue is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "bf35e7ecc06f7cea8358fe0308159e9eb9cc531be938ad3452ab0bb4c406890d",
+      "disposition": "sdk-owned",
+      "rationale": "repoIdentityAllowedInAnalytics is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "0e38e1e05e6857c99036fe322a03c2e5904cbf50c2b14b7a60b2e523362549f2",
+      "disposition": "sdk-owned",
+      "rationale": "RunExecutorOptions carries 1.5.6 structured output (outputSchema) and the widened apiKey inside the executor. Zeros never sends outputSchema, so the SDK skips the final-reply check and runs end exactly as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "784ddd025dfc17ca4ac8fdd155bbad9602e0bd355b5857afd0d8a75ba21d2b01",
+      "disposition": "intentionally-deferred",
+      "rationale": "\"./public-api.js\" exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c5760bd3b033d8b3142ab9d0b76412f45601e333ed01f4937d845474eea0dc6a",
+      "disposition": "sdk-owned",
+      "rationale": "CreateLocalExecutorOptions is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c063395d3702e9c60b24c451b7424d3b292f088868489e34068d006b1a53ee08",
+      "disposition": "sdk-owned",
+      "rationale": "createLocalExecutor is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a82d5f14be7dac87ef4e9eb966a52ec2bc2a1d601b8b5534cbfd933216b04689",
+      "disposition": "sdk-owned",
+      "rationale": "LocalGoalContinuation: 1.5.6 removes the Statsig gates for local goal continuation and bounded MCP tool-call timeouts, so the SDK applies them without a server flag. Both are internal to the SDK's own turn loop and MCP client; Zeros neither calls nor surfaces them, and translators keep handling the resulting native events generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "cf55b09d5fb810720ab9c38f838dbfa132ea364728a058a1a85560f4a1bbfa6a",
+      "disposition": "sdk-owned",
+      "rationale": "createLocalGoalContinuation: 1.5.6 removes the Statsig gates for local goal continuation and bounded MCP tool-call timeouts, so the SDK applies them without a server flag. Both are internal to the SDK's own turn loop and MCP client; Zeros neither calls nor surfaces them, and translators keep handling the resulting native events generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "52476d94afed236f1c8424465c5cb487064fe08b88425dacb5e46b114c53bb15",
+      "disposition": "preserved-generically",
+      "rationale": "AgentOptions.apiKey widens from string to ApiKeyInput. The string Zeros passes for the selected login stays valid, so Local and cloud calls are unchanged; the documented fallback chain is covered by the ambient-credential removal in both hosts.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/host.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "3766e5737010ac0fd6d0d8a9a3d517cfe5a9f5ceb3b31852a2639ff98d1f677b",
+      "disposition": "intentionally-deferred",
+      "rationale": "ApiKeyInput lets apiKey be a rotating credential provider. Zeros connections store one static minted Cursor API key (Local Personal, organization-local and cloud), so both hosts keep passing that string; no provider, expiry or refresh state is introduced.",
+      "evidence": [
+        "apps/desktop/electron/cursor-subscription-controller.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "fe695f9ce1437f7628211efc3cf9cb510ce118edb74fa9b002b6332a73032022",
+      "disposition": "intentionally-deferred",
+      "rationale": "CursorCredential lets apiKey be a rotating credential provider. Zeros connections store one static minted Cursor API key (Local Personal, organization-local and cloud), so both hosts keep passing that string; no provider, expiry or refresh state is introduced.",
+      "evidence": [
+        "apps/desktop/electron/cursor-subscription-controller.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "2b0fced9618328c642ddff57eee4605a526c7bf06c6dfdc260056ace49c256cb",
+      "disposition": "intentionally-deferred",
+      "rationale": "CursorCredentialProvider lets apiKey be a rotating credential provider. Zeros connections store one static minted Cursor API key (Local Personal, organization-local and cloud), so both hosts keep passing that string; no provider, expiry or refresh state is introduced.",
+      "evidence": [
+        "apps/desktop/electron/cursor-subscription-controller.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "3b3426f27955bcc9613d1e6a344e6052a0a6330efbb5734a88884d0f7185a414",
+      "disposition": "sdk-owned",
+      "rationale": "FinalReplyCheck carries 1.5.6 structured output (outputSchema) and the widened apiKey inside the executor. Zeros never sends outputSchema, so the SDK skips the final-reply check and runs end exactly as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "f2d3ad70f85a494b591dc64d69cef6653fab165c93c1190615271e46aa1aa6d1",
+      "disposition": "sdk-owned",
+      "rationale": "SendOutputSchema carries 1.5.6 structured output (outputSchema) and the widened apiKey inside the executor. Zeros never sends outputSchema, so the SDK skips the final-reply check and runs end exactly as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "33f4a3bf6145a9d1bcbc3dcd908f153a5fb89d7e0e62bb7188ee4160e73929ab",
+      "disposition": "sdk-owned",
+      "rationale": "checkFinalReply carries 1.5.6 structured output (outputSchema) and the widened apiKey inside the executor. Zeros never sends outputSchema, so the SDK skips the final-reply check and runs end exactly as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "67d0454ff90c2f6609f38d066cec23eca0dd180c68e3119ea294c7b59b809ee0",
+      "disposition": "sdk-owned",
+      "rationale": "prepareSendOutputSchema carries 1.5.6 structured output (outputSchema) and the widened apiKey inside the executor. Zeros never sends outputSchema, so the SDK skips the final-reply check and runs end exactly as before.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "94d548718f6914322517c9cf9ce3a45804b870b3fc3af61f36fb756d751e30cd",
+      "disposition": "sdk-owned",
+      "rationale": "AgentExecutorCacheOptions is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c259da4e28c1a8743ba5046e0903d15f2029e6a4ee60f58b7269d021516f8b82",
+      "disposition": "sdk-owned",
+      "rationale": "CursorAgentPlatform is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "358e99de14e534e61c3b33bab09139e5af407513c5dfc5d6a6c10c15b46aeeae",
+      "disposition": "sdk-owned",
+      "rationale": "MaybeEmitSdkPrOpenedArgs is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "25d3242136cec05aeaedb054e5b06e6629fde27aa6b7a62dd3e3b2f454b327b5",
+      "disposition": "intentionally-deferred",
+      "rationale": "\"./options.js\" exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c3356afdc01c3b85caca3fb6f60ea05c223c760c4d355fe3651e20cfab666142",
+      "disposition": "intentionally-deferred",
+      "rationale": "\"./run.js\" exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a999d84b09c137ecd0cbb0b0943638314a530d9aeb8d714fa7c904d37abf2259",
+      "disposition": "intentionally-deferred",
+      "rationale": "Run exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "f482ac8750c600013180605078112d599030afbf71168a680469e5799a816029",
+      "disposition": "intentionally-deferred",
+      "rationale": "RunResult exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "a25a765e607357488bb95e07d83a03f3949cc1a8dd8bdc25eec5e090e8e3c92e",
+      "disposition": "intentionally-deferred",
+      "rationale": "StructuredOutputErrorCode exposes new optional public API: SendOptions.outputSchema with Run/RunResult.structuredOutput and the structured_output_* error codes, plus exported credential-provider types. Local-only and limited to some models, so Zeros does not send outputSchema; runs never produce structuredOutput or these codes. No chat or one-shot feature depends on it yet.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/translator.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "098be5ac305cdbd15301b22057ea0c7ec8b13af201b55d50688a6f42c5d1fd6f",
+      "disposition": "sdk-owned",
+      "rationale": "AGENT_GOAL_CONTINUATION_GATE: 1.5.6 removes the Statsig gates for local goal continuation and bounded MCP tool-call timeouts, so the SDK applies them without a server flag. Both are internal to the SDK's own turn loop and MCP client; Zeros neither calls nor surfaces them, and translators keep handling the resulting native events generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "503367f5878b3cd471766fe10491bc749fa82ddd52b10d7b93423983fc3b1759",
+      "disposition": "sdk-owned",
+      "rationale": "SDK_LOCAL_MCP_BOUNDED_TOOL_CALL_TIMEOUT_GATE: 1.5.6 removes the Statsig gates for local goal continuation and bounded MCP tool-call timeouts, so the SDK applies them without a server flag. Both are internal to the SDK's own turn loop and MCP client; Zeros neither calls nor surfaces them, and translators keep handling the resulting native events generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "2926077b2c3784a2b9d58444c2be0e637e04cef024ddb6b7a1dc023dbf182ee9",
+      "disposition": "sdk-owned",
+      "rationale": "bootstrapSdkStatsig is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "9dd18598663a22f5127b0ae368b12bb67333c7e703b6b3d9c435e3267c7e167d",
+      "disposition": "sdk-owned",
+      "rationale": "goalContinuationGate: 1.5.6 removes the Statsig gates for local goal continuation and bounded MCP tool-call timeouts, so the SDK applies them without a server flag. Both are internal to the SDK's own turn loop and MCP client; Zeros neither calls nor surfaces them, and translators keep handling the resulting native events generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "c115a83390aa52b6b0b9beac4d0bbae41af6e911c694f5b26943ae09e73df91e",
+      "disposition": "sdk-owned",
+      "rationale": "mcpBoundedToolCallTimeoutGate: 1.5.6 removes the Statsig gates for local goal continuation and bounded MCP tool-call timeouts, so the SDK applies them without a server flag. Both are internal to the SDK's own turn loop and MCP client; Zeros neither calls nor surfaces them, and translators keep handling the resulting native events generically.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/__tests__/run-lifecycle.test.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "cursor",
+      "fingerprint": "590035ac3386e92d726cbe088386d7169c11401cb0146b69e06924cfce21473b",
+      "disposition": "sdk-owned",
+      "rationale": "Agent is SDK-internal plumbing that now accepts ApiKeyInput (string or credential provider) or memoizes, exchanges and refreshes provider tokens. Zeros does not import it; both hosts pass a string key, which remains valid input, and the runtime smokes exercise the unchanged string path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/host/cursor-host.cjs",
+        "apps/cloud-worker/src/drivers/cursor/host.ts",
+        "apps/cloud-worker/src/drivers/cursor/host-entry.ts",
+        "apps/cloud-worker/src/drivers/cursor/__tests__/parity.test.ts",
+        "apps/desktop/src/engine/agents/adapters/cursor-sdk/__tests__/transcript-fidelity.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "8a079a485c0fae2a831f6e21a5fd31f305f2ad9b0291b3e86124127bdb620865",
+      "disposition": "preserved-generically",
+      "rationale": "BashInput adds optional allowed_domains for sandboxed commands and documents the background timeout cap. Both translators keep the native Bash input, including the requested hosts, on the tool row; Zeros does not interpret or approve hosts itself.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5a0921073ed7bd77c216e09d631ecbc58b30c2fc743166b90754ebdbec8d9c44",
+      "disposition": "sdk-owned",
+      "rationale": "ClaudeDesignInput was removed with the native ClaudeDesign tool. Neither Local nor cloud references the type or tool name; any tool the CLI still reports renders through the generic tool row.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/tool-name-contract.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "63e38a1e00701a66a1bfd90c22a6727d9c17a8a500a262b98f5034283d7a4d88",
+      "disposition": "sdk-owned",
+      "rationale": "ClaudeDesignOutput was removed with the native ClaudeDesign tool. Neither Local nor cloud reads its result shape; tool results keep their native text content through the generic path.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/tool-name-contract.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "4d08e63d2167bdc58557492b98929f9bc84170fe2ba470fb9bae5850fbe83a0a",
+      "disposition": "preserved-generically",
+      "rationale": "MonitorInput adds optional allowed_domains like Bash. Both translators keep the native Monitor input on its row; Zeros adds no host policy of its own.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "435946561a225552c879cd61e26db1b700d28636e0bb0b9d9e19bf8426488f09",
+      "disposition": "preserved-generically",
+      "rationale": "ProjectsOutput adds optional updated_at and dates_notice metadata. Both translators keep the native tool-result text readable with or without them; no project-details UI reads the dates.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "3331b842d3c95ec10be4aa02ccc519e4eaf18d13335f38706c59a7a4e8d97e80",
+      "disposition": "preserved-generically",
+      "rationale": "ReadMcpResourceDirOutput adds optional leftOut, the number of unlisted children. Both translators keep the listing text readable with or without it; Zeros does not page MCP directories.",
+      "evidence": [
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/runtime-upgrade.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "84f5060c437d98ddd9ab80d93ecbf6aa3c9e9c391923d8aea21a12905521e27e",
+      "disposition": "generated-only",
+      "rationale": "ToolInputSchemas is the generated union of tool inputs. Its change only reflects ClaudeDesignInput removal and the Bash and Monitor additions, each reviewed separately.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "5669a215714a9a5970d2a58df3cb039f57dca0daeb407f9febbd4ea642f9da4f",
+      "disposition": "generated-only",
+      "rationale": "ToolOutputSchemas is the generated union of tool outputs. Its change only reflects ClaudeDesignOutput removal and the Projects and ReadMcpResourceDir additions, each reviewed separately.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude/translator.ts",
+        "apps/cloud-worker/src/drivers/claude/translator.ts",
+        "scripts/__tests__/claude-runtime-upgrade-contract.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "33915aebb3b681fd3cc42590f5aa95be950591a2d272f21a4fbeb64031b71d13",
+      "disposition": "intentionally-deferred",
+      "rationale": "CanUseTool adds autoModeUnchecked, sent only when a host opts in with askWhenAutoModeCannotCheck. Neither Local nor cloud opts in here, so unchecked Auto mode calls stay refused and keep the existing notice with Switch to Manual. Asking a person through the permission card is a separate follow-up.",
+      "evidence": [
+        "packages/protocol/src/claude-auto-mode.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "f4ceac4f19c588d952c58069b192782b8c3c96a571090ffed7b252032dcc00cc",
+      "disposition": "intentionally-deferred",
+      "rationale": "Options adds askWhenAutoModeCannotCheck and documents the credentials preset for the sandbox option. Local and cloud set neither; the opt-in for sessions a person answers is a separate follow-up, and sandbox settings remain native configuration.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/claude-auto-mode.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "1da36fb1bebed5eff381b07c2f50de1f0821149c0229cc73c4c4ea744b21494c",
+      "disposition": "sdk-owned",
+      "rationale": "PublishedSandboxSettingsSchema adds credentials.preset. Zeros passes no sandbox settings in Local or cloud; native settings files are read and enforced by the CLI.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "8411bc4f58a83c039fb3aa790f33aee6b6a73721a751316b7bc32b171a4bedda",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlInitializeRequest adds askWhenAutoModeCannotCheck. The SDK builds the initialize request from Options; Zeros never writes control frames, and does not set the option.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/claude-auto-mode.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e2abd44e29d437f0ff5194fbaa445de2897d1ee1bd3beb045ac55d1db9948ff6",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlInitializeResponse adds resumes_deferred_tool for PreToolUse hooks that defer a call. The SDK owns stdin and the initialize exchange; the Local and cloud AskUserQuestion hooks answer instead of deferring, so no deferred resume occurs.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "d53ead613ebd7a7c686ffb1e46d72179fd6245b6f4a8154bec33dc0e38a4c7ea",
+      "disposition": "intentionally-deferred",
+      "rationale": "SDKControlPermissionRequest adds auto_mode_unchecked, which the SDK maps to CanUseTool autoModeUnchecked only after the opt-in. Without it the CLI keeps refusing these calls, which both placements already report; the opt-in is a separate follow-up.",
+      "evidence": [
+        "packages/protocol/src/claude-auto-mode.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts",
+        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "1284391df47d654fd0d5ad8ada0bf045095282e89ce1953eff76b1ff9dc067df",
+      "disposition": "sdk-owned",
+      "rationale": "SDKControlRenameSessionRequest adds the model source for a title Claude chose. Neither Local nor cloud sends or handles rename_session; Zeros chat titles stay its own.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "7a9285a51b52c6c717ead089bd19a5f53145c9dd77633e72a4335af9c1ce4e58",
+      "disposition": "sdk-owned",
+      "rationale": "SandboxCredentialsConfigSchema adds a standard preset that keeps sandboxed commands out of known credential stores. Zeros configures no sandbox in Local or cloud; the CLI applies native settings.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
+      ]
+    },
+    {
+      "provider": "claude",
+      "fingerprint": "e21c1a5ef6a775a94157697e2e5f878b890fc93d26379cc9c9b08651f19d511c",
+      "disposition": "sdk-owned",
+      "rationale": "Settings adds customHeadersHelper for managed settings and the sandbox credentials preset, with documentation changes. Zeros passes only its own effort, speed, output style and hook settings; managed and native settings are read by the CLI.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/cloud-worker/src/drivers/claude/driver.ts"
       ]
     }
   ]

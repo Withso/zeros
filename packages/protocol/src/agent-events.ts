@@ -808,7 +808,7 @@ export interface ErrorNoticeUpdate {
    * receipt. Does not establish turn ownership or automatic recoverability. */
   failureKind?: string;
   /** Diagnostics only: where a cloud worker's native turn failed, as closed
-   * classes (`reason=<class>[ name=…][ code=…][ status=…][ signal=…][ exit=…][ method=…]`).
+   * classes (`reason=<class>[ name=…][ native_code=…][ status=…][ signal=…][ exit=…][ method=…]`).
    * Never provider text; not shown, and not a failure classification. */
   failureReason?: string;
   /** True for transient/retryable notices where the active turn is expected
@@ -816,6 +816,8 @@ export interface ErrorNoticeUpdate {
   recoverable?: boolean;
   /** Adapter-side error code for click-through/docs, when known. */
   code?: string;
+  /** Local terminal failure of a turn that ran the Settings executable path. */
+  providerBinary?: import("./provider-notice-policy").ProviderBinaryOverride;
   /** Wallclock ms — replay carries the original time; live omits and the
    *  reducer stamps Date.now(). */
   at?: number;

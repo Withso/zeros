@@ -60,6 +60,7 @@
     "folder-workspace",
     "composer-editor",
     "composer-send-failures",
+    "cloud-create-first-turn",
     "question-card-scroll",
     "workspace-recovery-navigation",
     "create-source-immediate-escape",
@@ -67,7 +68,8 @@
     "start-from-scratch",
     "mentions",
     "design-pages",
-    "cloud-chat-edits"
+    "cloud-chat-edits",
+    "review-checks"
   ],
   [
     "design-workspace-canvas",

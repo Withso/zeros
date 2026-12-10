@@ -21,6 +21,12 @@ export function githubAppErrorCopy(reason: GithubAppErrorReason): {
   description: string;
 } | null {
   if (reason === "access_denied") return null;
+  if (reason === "account_mismatch") {
+    return {
+      title: "That’s a different GitHub account",
+      description: "Use Switch GitHub account in Settings to change it.",
+    };
+  }
   if (reason === "authorization_expired") {
     return {
       title: "GitHub authorization expired",

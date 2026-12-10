@@ -24,3 +24,10 @@ it("preserves the failed transfer and its successors without replaying ambiguous
   queue.get("chat")![0]!.steerRequest = { attemptId: "unknown" };
   await expect(handoff.run(input)).rejects.toThrow(/previous delivery/i); expect(input.save).toHaveBeenCalledTimes(1);
 });
+it("keeps why the queue was already paused while it migrates", async () => {
+  const queue = new SendQueue<{ bubbleId: string }>(), handoff = new CloudPromptHandoff(), gate = deferred();
+  queue.set("chat", [{ bubbleId: "one" }]); queue.pause("chat", "stop");
+  const run = handoff.run({ queue, chatId: "chat", save: async () => { await gate.promise; }, remove: vi.fn(), cancelReadiness: vi.fn() });
+  expect(queue.pauseReason("chat")).toBe("stop");
+  gate.resolve(); await run;
+});

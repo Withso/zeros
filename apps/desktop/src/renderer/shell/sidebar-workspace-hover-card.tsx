@@ -39,6 +39,7 @@ import { pullRequestTarget, workspaceRepositories } from "../state/workspace-rep
 export function SidebarWorkspaceHoverCard({
   workspace,
   project,
+  repositoryName,
   chatIds,
   changeLines,
   activeAt,
@@ -48,6 +49,8 @@ export function SidebarWorkspaceHoverCard({
 }: {
   workspace: Workspace;
   project: Project | null;
+  /** A cloud row's repository, as its sidebar header names it. */
+  repositoryName?: string;
   chatIds: readonly string[];
   changeLines: ChangeLineCounts;
   activeAt?: number;
@@ -95,7 +98,7 @@ export function SidebarWorkspaceHoverCard({
   const action = folder ? null : resolveCardActionKind(workspace, hasChanges, github);
   const chatTitle = chat?.title.trim();
   const title = chatTitle && chatTitle !== "Untitled" ? chatTitle : workspaceLabel(workspace);
-  const repoName = project?.name ?? workspace.repoSlug;
+  const repoName = repositoryName ?? project?.name ?? workspace.repoSlug;
   const at = settledCloud
     ? workspaceUpdatedAt(workspace, activeAt)
     : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, chat?.updatedAt ?? 0);
@@ -142,7 +145,7 @@ export function SidebarWorkspaceHoverCard({
         )}
         <span className="ml-auto flex min-w-0 items-center gap-1.5" title={repoName}>
           {cloud && !unified && <Cloud className="size-3.5 shrink-0" aria-label="Cloud workspace" />}
-          {project && <RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />}
+          {project && <RepositoryIcon project={project} name={repoName} className={REPOSITORY_ICON_CHIP_CLS} />}
           <span className="truncate">{repoName}</span>
         </span>
       </div>

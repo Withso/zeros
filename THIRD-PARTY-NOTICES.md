@@ -218,6 +218,22 @@ NOTICE also records code derived from Ratatui under MIT.
   Phosphor Icons, under MIT. The license is preserved at
   [`third_party/phosphor-icons/LICENSE`](third_party/phosphor-icons/LICENSE).
 
+### Terminal icon font
+
+- **Component:** Symbols Nerd Font Mono from the
+  [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) `v3.5.1` release,
+  converted to WOFF2 without changing its glyphs, metrics or names. Nerd Fonts
+  adapted the upstream icons (rescaled and moved to its own code points).
+- **Use:** the last fallback in the desktop terminal's font stack, for the
+  prompt-theme icons no earlier font draws. Vite bundles it into the
+  renderer; it is never fetched over the network.
+- **License:** the font is MIT. Its icon sets keep their own terms: MIT,
+  CC-BY-4.0 (Codicons and Font Awesome icons), Apache-2.0 (Material Design
+  Icons), OFL-1.1 (Pomicons, Weather Icons) and the Unlicense (Font Logos).
+  The release checksum, per-set versions and every license text are in
+  [`third_party/nerd-fonts/`](third_party/nerd-fonts) and reproduced in
+  `THIRD-PARTY-LICENSES.txt`. Brand icons remain trademarks of their owners.
+
 ### Lucide icon paths
 
 - **Marketing path:** `apps/marketing/src/home/markup.ts` inlines SVG path

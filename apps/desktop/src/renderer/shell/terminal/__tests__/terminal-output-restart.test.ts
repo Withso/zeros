@@ -462,6 +462,18 @@ describe("Local terminal output at app restart", () => {
     expect(records.get(key)?.text).toBe(" and new output\nmore output");
   });
 
+  it("saves output after a clear at the renderer's Unicode 11 emoji widths", async () => {
+    const id = createSession(local);
+    const term = await mount(local, id, { pid: 7, prompt: "" });
+    const key = recordKey(local, id);
+    await clearSavedTerminalHistory();
+    write(id, "\u{1F680}ab\x1b[1;19Hrp\r\n");
+    await vi.waitFor(async () => expect(await rendered(term)).toContain("rp"));
+    mirrors.set(key, { folder: local, id, pid: 7, text: "", observedAt: Date.now() });
+    await quit();
+    expect(records.get(key)?.text).toBe(`\u{1F680}ab${" ".repeat(14)}rp`);
+  });
+
   it("puts bounded dimmed history before an early fresh prompt, with only one separator after successive restarts", async () => {
     const id = createSession(local);
     await mount(local, id);

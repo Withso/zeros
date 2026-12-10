@@ -141,7 +141,8 @@ export function installAppMenu(): void {
 
     fileSubmenu.push(
       { type: "separator" },
-      { role: "close", label: "Close Window" },
+      // ⌘W closes the workspace tab (renderer); the window takes ⇧⌘W.
+      { role: "close", label: "Close Window", accelerator: "Shift+CmdOrCtrl+W" },
     );
 
     const template: MenuItemConstructorOptions[] = [

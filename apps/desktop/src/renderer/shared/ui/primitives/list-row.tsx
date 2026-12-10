@@ -60,7 +60,8 @@ ListRow.displayName = "ListRow";
 const LIST_ROW_IN_GROUP =
   "m-0 min-h-0 min-w-0 rounded-none p-0 hover:bg-transparent focus-visible:inset-ring-0 focus-visible:ring-0";
 
-const GROUP_FOCUS =
+/** The keyboard ring a row draws while the `data-list-row-disclosure` inside it has focus. */
+const LIST_ROW_GROUP_FOCUS =
   "has-[[data-list-row-disclosure]:focus-visible]:inset-ring has-[[data-list-row-disclosure]:focus-visible]:inset-ring-accent";
 
 export interface ListRowGroupProps extends React.HTMLAttributes<HTMLDivElement> {
@@ -83,7 +84,7 @@ const ListRowGroup = React.forwardRef<HTMLDivElement, ListRowGroupProps>(
       className={cn(
         "-ml-2 flex min-h-7 w-fit max-w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 transition-colors duration-fast ease-out",
         interactive && "hover:bg-bg1-hover cursor-pointer",
-        interactive && GROUP_FOCUS,
+        interactive && LIST_ROW_GROUP_FOCUS,
         className,
       )}
       onClick={(event) => {
@@ -98,4 +99,4 @@ const ListRowGroup = React.forwardRef<HTMLDivElement, ListRowGroupProps>(
 );
 ListRowGroup.displayName = "ListRowGroup";
 
-export { LIST_ROW_IN_GROUP, ListRow, ListRowGroup };
+export { LIST_ROW_GROUP_FOCUS, LIST_ROW_IN_GROUP, ListRow, ListRowGroup };

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { CursorHost } from "../host";
+import { CursorHost, dropAmbientCursorCredentials } from "../host";
 import type { HostEvent, NativeAgent, NativeResult, NativeRun, NativeSDK, NativeSend } from "../native-types";
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
@@ -156,4 +156,11 @@ it("passes Plan through create/resume and send without changing native question 
     expect(f.calls[1]).toMatchObject({ options: { mode: "plan" } });
     await f.host.dispose();
   }
+});
+
+it("drops every ambient Cursor credential source except the selected login", () => {
+  const env: NodeJS.ProcessEnv = { CURSOR_API_KEY: "selected", GROK_BUILD_API_KEY: "ambient", grok_build_other: "ambient", CURSOR_API_KEY_FILE: "/nonexistent/key",
+    CURSOR_SERVICE_ACCOUNT_KEY: "ambient", CURSOR_AGENT_SOCKET: "/nonexistent/socket", CURSOR_BACKEND_URL: "http://127.0.0.1:1", PATH: "/bin" };
+  dropAmbientCursorCredentials(env);
+  expect(env).toEqual({ CURSOR_API_KEY: "selected", CURSOR_BACKEND_URL: "http://127.0.0.1:1", PATH: "/bin" });
 });

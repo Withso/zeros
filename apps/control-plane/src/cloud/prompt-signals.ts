@@ -6,8 +6,9 @@ const MAX_WORKSPACE_WAITERS = 8;
 export type CloudPromptPollBoot = { id: string; requestOrder: number };
 
 /** Notifications are hints, not a queue. Register before the database read;
- * timeout/reconnect always re-read the outbox. No database connection is held
- * while a worker waits, and a hint never creates or wakes a VM. */
+ * a wake (a notice or a LISTEN change) always re-reads the outbox, and so does a
+ * timeout unless the first read was settled (worker-routes.ts). No database
+ * connection is held while a worker waits, and a hint never creates or wakes a VM. */
 export class CloudV2PromptSignals {
   private readonly waiters = new Map<string, Set<() => void>>();
   private readonly wakes = new WeakMap<() => void, (targeted: boolean) => void>();

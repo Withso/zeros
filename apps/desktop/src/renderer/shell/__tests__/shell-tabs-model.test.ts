@@ -1,0 +1,158 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_TAB_LAYOUT,
+  EMPTY_SHELL_TABS,
+  adjacentShellTab,
+  closeShellTab,
+  closeWorkspaceTabs,
+  followShellDestination,
+  moveShellTab,
+  parseShellTabs,
+  recordShellTabLayout,
+  restoreShellTabs,
+  serializeShellTabs,
+  shellTabForNumber,
+  type ShellTabDestination,
+  type ShellTabsState,
+} from "../shell-tabs-model";
+
+function ids() {
+  let n = 0;
+  return () => `t${++n}`;
+}
+const ws = (folder: string): ShellTabDestination => ({ kind: "workspace", folder });
+const layout = DEFAULT_TAB_LAYOUT;
+
+function open(...destinations: ShellTabDestination[]): ShellTabsState {
+  const makeId = ids();
+  let state = EMPTY_SHELL_TABS;
+  for (const destination of destinations) {
+    state = followShellDestination(state, destination, { newTab: state.tabs.length > 0, layout, makeId });
+  }
+  return state;
+}
+const kinds = (state: ShellTabsState) =>
+  state.tabs.map((tab) => (tab.destination.kind === "workspace" ? tab.destination.folder : tab.destination.kind));
+
+describe("followShellDestination", () => {
+  it("replaces the active tab with a destination that is not open", () => {
+    const state = followShellDestination(open(ws("/a"), ws("/b")), ws("/c"), { layout, makeId: ids() });
+    expect(kinds(state)).toEqual(["/a", "/c"]);
+    expect(state.activeId).toBe("t2");
+  });
+
+  it("focuses a tab that already shows the destination", () => {
+    const state = followShellDestination(open(ws("/a"), ws("/b")), ws("/a"), { layout, makeId: ids() });
+    expect(kinds(state)).toEqual(["/a", "/b"]);
+    expect(state.activeId).toBe("t1");
+  });
+
+  it("opens a new tab right after the active one when asked", () => {
+    let state = open(ws("/a"), ws("/b"));
+    state = { ...state, activeId: "t1" };
+    state = followShellDestination(state, ws("/c"), { newTab: true, layout, makeId: () => "n" });
+    expect(kinds(state)).toEqual(["/a", "/c", "/b"]);
+    expect(state.activeId).toBe("n");
+  });
+
+  it("gives Settings its own tab and returns to the tab it came from", () => {
+    let state = open(ws("/a"), ws("/b"));
+    state = { ...state, activeId: "t1" };
+    state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
+    expect(kinds(state)).toEqual(["/a", "settings", "/b"]);
+    state = followShellDestination(state, ws("/a"), { layout, makeId: ids() });
+    expect(kinds(state)).toEqual(["/a", "/b"]);
+    expect(state.activeId).toBe("t1");
+  });
+
+  it("treats every Create page as one destination", () => {
+    const state = followShellDestination(
+      open({ kind: "create", projectId: null }),
+      { kind: "create", projectId: "p1" },
+      { layout, makeId: ids() },
+    );
+    expect(state.tabs).toHaveLength(1);
+    expect(state.tabs[0].destination).toEqual({ kind: "create", projectId: "p1" });
+  });
+});
+
+describe("closeShellTab", () => {
+  it("shows the right neighbour, else the left one", () => {
+    const state = { ...open(ws("/a"), ws("/b"), ws("/c")), activeId: "t2" };
+    expect(closeShellTab(state, "t2", { layout, makeId: ids() }).show?.id).toBe("t3");
+    const last = { ...state, activeId: "t3" };
+    expect(closeShellTab(last, "t3", { layout, makeId: ids() }).show?.id).toBe("t2");
+  });
+
+  it("leaves a new tab page when the last tab closes", () => {
+    const { state, show } = closeShellTab(open(ws("/a")), "t1", { layout, makeId: () => "new" });
+    expect(kinds(state)).toEqual(["create"]);
+    expect(show?.id).toBe("new");
+  });
+
+  it("closing a background tab keeps the active one", () => {
+    const state = open(ws("/a"), ws("/b"));
+    const result = closeShellTab(state, "t1", { layout, makeId: ids() });
+    expect(result.show).toBeNull();
+    expect(result.state.activeId).toBe("t2");
+  });
+});
+
+describe("archive closes and Undo restores", () => {
+  it("removes every tab of a workspace and puts it back in place", () => {
+    const state = { ...open(ws("/a"), ws("/b"), ws("/c")), activeId: "t2" };
+    const closed = closeWorkspaceTabs(state, "/b");
+    expect(kinds(closed.state)).toEqual(["/a", "/c"]);
+    expect(closed.state.activeId).toBe("t3");
+    expect(kinds(restoreShellTabs(closed.state, closed.removed))).toEqual(["/a", "/b", "/c"]);
+  });
+});
+
+describe("order, keys and layout", () => {
+  it("moves a tab", () => {
+    expect(kinds(moveShellTab(open(ws("/a"), ws("/b"), ws("/c")), "t1", 2))).toEqual(["/b", "/c", "/a"]);
+  });
+
+  it("⌘9 goes to the last tab and ⌘1–8 to that position", () => {
+    const state = open(ws("/a"), ws("/b"), ws("/c"));
+    expect(shellTabForNumber(state.tabs, 9)?.id).toBe("t3");
+    expect(shellTabForNumber(state.tabs, 2)?.id).toBe("t2");
+    expect(shellTabForNumber(state.tabs, 5)).toBeNull();
+  });
+
+  it("⌃Tab wraps around", () => {
+    const state = open(ws("/a"), ws("/b"));
+    expect(adjacentShellTab(state, 1)?.id).toBe("t1");
+    expect(adjacentShellTab(state, -1)?.id).toBe("t1");
+  });
+
+  it("records layout on the active tab only", () => {
+    const state = recordShellTabLayout(open(ws("/a"), ws("/b")), { sidebarCollapsed: true });
+    expect(state.tabs.map((tab) => tab.layout.sidebarCollapsed)).toEqual([false, true]);
+  });
+});
+
+describe("persistence", () => {
+  it("round-trips tabs and never restores Settings", () => {
+    let state = open(ws("/a"), ws("/b"));
+    state = followShellDestination(state, { kind: "settings" }, { layout, makeId: () => "s" });
+    const parsed = parseShellTabs(serializeShellTabs(state));
+    expect(kinds(parsed)).toEqual(["/a", "/b"]);
+    expect(parsed.activeId).toBe("t1");
+  });
+
+  it("drops invalid and duplicate entries", () => {
+    const raw = JSON.stringify({
+      tabs: [
+        { id: "x", destination: ws("/a") },
+        { id: "y", destination: ws("/a") },
+        { id: "z", destination: { kind: "nope" } },
+      ],
+      activeId: "gone",
+    });
+    const parsed = parseShellTabs(raw);
+    expect(kinds(parsed)).toEqual(["/a"]);
+    expect(parsed.activeId).toBe("x");
+    expect(parseShellTabs("{")).toEqual(EMPTY_SHELL_TABS);
+  });
+});

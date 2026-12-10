@@ -421,6 +421,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       const option = settings.find(entry => entry.id === params.configId);
       if (!option) { error(id, -32602, "Unknown option"); break; }
       option.currentValue = params.value;
+      // Like Antigravity, each model can list its own reasoning levels.
+      if (process.env.FIXTURE_MODEL_EFFORTS && option.category === "model") {
+        const thinking = settings.find(entry => entry.id === "thinking");
+        thinking.options = (params.value === "large" ? ["low", "medium", "high"] : ["low", "high"]).map(value => ({ value, name: value }));
+      }
       note("configured", { configId: params.configId, value: params.value });
       reply(id, { configOptions: settings });
       break;

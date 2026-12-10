@@ -4,6 +4,8 @@ import {
   AUTOMATIC_REPOSITORY_ICON_PATHS,
   detectAutomaticRepositoryIcon,
   getRepositoryIconChoice,
+  chooseAutomaticRepositoryIcon,
+  resolveRepositoryIcon,
   setRepositoryIconChoice,
 } from "../../features/repositories/repository-icons";
 
@@ -219,5 +221,94 @@ describe("repository icons", () => {
 
     setRepositoryIconChoice("/repo", null);
     expect(getRepositoryIconChoice("/repo")).toBeNull();
+  });
+
+  describe("borrowing a Local clone's icon", () => {
+    const origin = "https://github.com/withso/zeros-dev-fixture.git";
+    const cloud = {
+      repoRoot: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
+      repoSlug: "cloud-11111111-1111-4111-8111-111111111111:github.com:withso/zeros-dev-fixture",
+      originUrl: origin,
+    };
+    const cloneA = { repoRoot: "/repos/fixture-a", repoSlug: "withso-zeros-dev-fixture", originUrl: "git@github.com:Withso/zeros-dev-fixture.git" };
+    const cloneB = { repoRoot: "/repos/fixture-b", repoSlug: "withso-zeros-dev-fixture", originUrl: "https://github.com/withso/zeros-dev-fixture" };
+    const other = { repoRoot: "/repos/other", repoSlug: "withso-other", originUrl: "git@github.com:withso/other.git" };
+    type Owner = { repoRoot: string; repoSlug: string; originUrl: string | null };
+    const choice = (project: Owner, projects: Owner[]) => resolveRepositoryIcon(project, projects);
+    afterEach(() => vi.useRealTimers());
+
+    it("gives a cloud header the icon chosen for a Local clone of the same repository", () => {
+      setRepositoryIconChoice(other.repoRoot, { kind: "emoji", value: "🐢" });
+      expect(choice(cloud, [cloneA, other, cloud])).toEqual({ choice: null, inherited: false });
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "upload", dataUrl: "data:image/png;base64,AAAA" });
+      expect(choice(cloud, [cloneA, other, cloud])).toEqual({ choice: { kind: "upload", dataUrl: "data:image/png;base64,AAAA" }, inherited: true });
+      // An unregistered cloud create is cloud by its catalog slug.
+      expect(choice({ ...cloud, repoRoot: "cloud-create:token" }, [cloneA]).inherited).toBe(true);
+    });
+
+    it("keeps two Local clones' icons apart, and never lends a cloud choice to a clone", () => {
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "emoji", value: "🅰️" });
+      setRepositoryIconChoice(cloud.repoRoot, { kind: "lucide", value: "cloud" });
+      expect(choice(cloneB, [cloneA, cloneB, cloud])).toEqual({ choice: null, inherited: false });
+      expect(choice(cloneA, [cloneA, cloneB, cloud])).toEqual({ choice: { kind: "emoji", value: "🅰️" }, inherited: false });
+    });
+
+    it("prefers the cloud repository's own choice, then the most recently set clone", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(2_000);
+      setRepositoryIconChoice(cloneB.repoRoot, { kind: "emoji", value: "🅱️" });
+      vi.setSystemTime(1_000);
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "emoji", value: "🅰️" });
+      expect(choice(cloud, [cloneA, cloneB]).choice).toEqual({ kind: "emoji", value: "🅱️" });
+      vi.setSystemTime(3_000);
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "lucide", value: "rocket" });
+      expect(choice(cloud, [cloneA, cloneB]).choice).toEqual({ kind: "lucide", value: "rocket" });
+      setRepositoryIconChoice(cloud.repoRoot, { kind: "lucide", value: "cloud" });
+      expect(choice(cloud, [cloneA, cloneB])).toEqual({ choice: { kind: "lucide", value: "cloud" }, inherited: false });
+      setRepositoryIconChoice(cloneA.repoRoot, null);
+      setRepositoryIconChoice(cloud.repoRoot, null);
+      expect(choice(cloud, [cloneA, cloneB]).choice).toEqual({ kind: "emoji", value: "🅱️" });
+    });
+
+    it("stops borrowing once the person chooses the automatic icon, until they choose another", () => {
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "emoji", value: "🅰️" });
+      chooseAutomaticRepositoryIcon(cloud);
+      expect(choice(cloud, [cloneA])).toEqual({ choice: null, inherited: false });
+      setRepositoryIconChoice(cloud.repoRoot, { kind: "lucide", value: "cloud" });
+      setRepositoryIconChoice(cloud.repoRoot, null);
+      expect(choice(cloud, [cloneA]).inherited).toBe(true);
+    });
+
+    it("follows the Local clone's icon changes and stops borrowing once that clone is removed", () => {
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "emoji", value: "🅰️" });
+      const registered = [cloneA, cloud];
+      expect(choice(cloud, registered).choice).toEqual({ kind: "emoji", value: "🅰️" });
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "lucide", value: "rocket" });
+      expect(choice(cloud, registered).choice).toEqual({ kind: "lucide", value: "rocket" });
+      // Removing the folder drops it from the registry; its stored choice stays behind.
+      expect(choice(cloud, [cloud])).toEqual({ choice: null, inherited: false });
+    });
+
+    it("has no fallback without an origin, and matches other hosts case-sensitively", () => {
+      setRepositoryIconChoice("/repos/plain", { kind: "emoji", value: "📁" });
+      expect(choice({ ...cloud, originUrl: null }, [{ repoRoot: "/repos/plain", repoSlug: "plain", originUrl: null }]).choice).toBeNull();
+      setRepositoryIconChoice("/repos/gitlab", { kind: "emoji", value: "🦊" });
+      const gitlab = { repoRoot: "/repos/gitlab", repoSlug: "gitlab", originUrl: "git@GitLab.com:Group/App.git" };
+      expect(choice({ ...cloud, originUrl: "https://gitlab.com/Group/App" }, [gitlab]).choice).toEqual({ kind: "emoji", value: "🦊" });
+      expect(choice({ ...cloud, originUrl: "https://gitlab.com/group/app" }, [gitlab]).choice).toBeNull();
+    });
+
+    it("reads stored choices once per registry and choice change", () => {
+      setRepositoryIconChoice(cloneA.repoRoot, { kind: "emoji", value: "🅰️" });
+      const projects = [cloneA, cloud];
+      choice(cloud, projects);
+      const reads = vi.spyOn(globalThis.localStorage, "getItem");
+      for (let i = 0; i < 20; i++) choice(i % 2 ? cloud : cloneA, projects);
+      expect(reads).not.toHaveBeenCalled();
+      setRepositoryIconChoice(cloneB.repoRoot, { kind: "emoji", value: "🅱️" });
+      reads.mockClear();
+      choice(cloud, projects);
+      expect(reads).toHaveBeenCalled();
+    });
   });
 });

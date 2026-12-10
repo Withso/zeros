@@ -111,10 +111,12 @@ export const scenarioRegistry = [
   ),
   fresh("simulator-tab", "simulator-tab", "runSimulatorTabSmoke", 900, 760),
   fresh("context-gauge", "context-gauge", "runContextGaugeSmoke"),
+  fresh("review-checks", "review-checks", "runReviewChecksSmoke", 900, 600),
   fresh("claude-runtime-ui", "claude-runtime-ui", "runClaudeRuntimeUiSmoke", 1280, 950),
   fresh("codex-runtime-ui", "codex-runtime-ui", "runCodexRuntimeUiSmoke", 1280, 950),
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
+  fresh("cloud-create-first-turn", "cloud-create-first-turn", "runCloudCreateFirstTurnSmoke", 1100, 760),
   fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
   fresh("permission-hints", "permission-hints", "runPermissionHintsSmoke"),
   fresh(

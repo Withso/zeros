@@ -43,6 +43,10 @@ describe("SHORTCUT_CATEGORIES", () => {
     for (const [id, keys] of [
       ["create-workspace", ["⌘N"]],
       ["workspace-by-number", ["⌘1–9"]],
+      ["close-tab", ["⌘W"]],
+      ["close-window", ["⇧⌘W"]],
+      ["next-tab", ["⌃Tab", "⌃⇧Tab"]],
+      ["toggle-sidebar", ["⌘B"]],
       ["previous-workspace", ["⌥⌘↑"]],
       ["next-workspace", ["⌥⌘↓"]],
       ["previous-chat", ["⌘←"]],
@@ -59,7 +63,8 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(shortcuts.get("scroll-agent-panel-bottom")?.label).toBe("Scroll agent panel to bottom");
     expect(shortcuts.has("first-message")).toBe(false);
     expect(shortcuts.has("last-message")).toBe(false);
-    expect(shortcuts.get("workspace-by-number")?.label).toContain("first 9");
+    // Workspace tabs (decision 7): ⌘1–⌘8 by position, ⌘9 the last tab.
+    expect(shortcuts.get("workspace-by-number")?.label).toBe("Go to tab 1–8, ⌘9 for the last");
   });
 
   it("gives every shortcut a label and non-empty key chords", () => {

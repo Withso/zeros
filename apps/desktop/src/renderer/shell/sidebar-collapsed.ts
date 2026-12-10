@@ -25,6 +25,11 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+/** Workspace tabs record the sidebar's state into the tab on screen. */
+export function subscribeSidebarCollapsed(listener: () => void): () => void {
+  return subscribe(listener);
+}
+
 export function sidebarCollapsed(): boolean {
   return current();
 }

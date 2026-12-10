@@ -512,6 +512,7 @@ const DispatcherPage = createFixture || scratchFixture
   ? (await import("../shell/dispatcher/dispatcher-modal")).DispatcherPage
   : null;
 const { AppSidebar } = await import("../shell/app-sidebar");
+const { HarnessSidebarColumn } = await import("./harness-sidebar-column");
 const { useProjectCapabilitiesRefresh } =
   await import("../shell/use-project-capabilities-refresh");
 const { RepoPage } = await import("../features/repositories/repo-page");
@@ -610,7 +611,7 @@ function Harness() {
         </Button>
       </nav>
       <div data-folder-workspace-surface className="flex h-[600px]">
-        <AppSidebar />
+        <HarnessSidebarColumn><AppSidebar /></HarnessSidebarColumn>
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* With no repository the app opens Create, whose start banners
               add the first one. */}

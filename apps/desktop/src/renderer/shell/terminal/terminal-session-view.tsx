@@ -32,6 +32,12 @@ import { terminalExitPolicy } from "./terminal-exit-policy";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
+import {
+  TERMINAL_FONT_FAMILY,
+  enableUnicode11Widths,
+  loadTerminalFonts,
+  remeasureTerminalGlyphs,
+} from "./terminal-glyphs";
 import { useAppearance } from "../../shared/theme/provider";
 import { useAppThemeRevision } from "../../shared/theme/use-theme-variant";
 import { resolveCodeTheme } from "../../shared/theme/code-themes";
@@ -77,12 +83,6 @@ function cloudTerminalEngineId(cwd: string): string | undefined {
   const bridge = getActiveBridge();
   return bridge instanceof WorkspaceRuntimeClient ? bridge.cloudEngineInstanceId(cwd) : undefined;
 }
-
-// Mirrors `--font-mono` in `styles/zeros-tokens.css` exactly — xterm can't
-// read a CSS variable, so this string has to be kept in sync by hand.
-// Touch both when adding/removing a fallback.
-const TERMINAL_FONT_FAMILY =
-  "'Geist Mono Variable', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace";
 
 // Shared default font size for every xterm surface — the workbench floating
 // panel AND the conversation pane terminal-agent chats both mount this component, so
@@ -301,6 +301,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    enableUnicode11Widths(term);
     term.open(host);
     const links = term.registerLinkProvider({
       provideLinks: (line, callback) => callback(terminalLinksAt(term, line)),
@@ -548,19 +549,14 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     roSpawn.observe(host);
 
     // Re-fit when the Geist Mono webfont swaps in, because metrics measured against
-    // the fallback are a few pixels off. Before spawn this retries the measurement;
-    // after spawn applyFit sends at most one ptyResize, so the shell sees one clean
-    // SIGWINCH.
-    if (
-      typeof document !== "undefined" &&
-      document.fonts &&
-      document.fonts.load
-    ) {
-      void document.fonts
-        .load(`${TERMINAL_FONT_SIZE_PX}px "Geist Mono Variable"`)
-        .catch(() => [])
-        .then(() => {
+    // the fallback are a few pixels off, and re-measure glyphs drawn before the
+    // symbols font arrived. Before spawn this retries the measurement; after spawn
+    // applyFit sends at most one ptyResize, so the shell sees one clean SIGWINCH.
+    if (typeof document !== "undefined" && document.fonts) {
+      void loadTerminalFonts(document.fonts, TERMINAL_FONT_SIZE_PX)
+        .then((symbolsArrived) => {
           if (cancelled) return;
+          if (symbolsArrived) remeasureTerminalGlyphs(term);
           if (!spawnStartedRef.current) {
             tryMeasureAndSpawn();
             return;

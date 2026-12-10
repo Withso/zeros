@@ -109,10 +109,11 @@ describe("workspace column header", () => {
     "gives %s native titlebar behavior on its first render",
     folder => {
       for (const readOnly of [false, true]) {
-        const html = render({ folder, readOnly, windowControlsInset: true });
+        const html = render({ folder, readOnly });
         const header = html.match(/<div[^>]*data-workspace-header=""[^>]*>/)?.[0];
         expect(header).toContain('data-tauri-drag-region=""');
-        expect(html).toContain("data-window-controls-reserve");
+        // The title bar above the island owns the traffic lights now.
+        expect(html).not.toContain("data-window-controls-reserve");
         expect(html.includes('aria-label="Summary"')).toBe(!readOnly);
       }
     },
@@ -153,7 +154,7 @@ describe("workspace column header", () => {
   );
   it("names a numbered workspace w-<n>, with its title as the tooltip and in its name", () => {
     const local = { id: "ws_a1b2c3-w-12", number: 12, path: "/local/personal", repoRoot: "/local/repo", branch: "alex/w-12" } as Workspace;
-    const control = identity(provided(createElement(ConversationWorkspaceHeader, { workspace: local, readOnly: false, windowControlsInset: false })));
+    const control = identity(provided(createElement(ConversationWorkspaceHeader, { workspace: local, readOnly: false })));
     expect(control.html).toContain(">w-12<");
     expect(control.opening).toContain('aria-label="w-12, Local branch, Local workspace"');
     state.documents[first] = { ...state.documents[first]!, number: 3, title: "Add canvas zoom" };
@@ -255,10 +256,6 @@ describe("workspace column header", () => {
     expect(creator).not.toContain(">Follow<"); expect(creator).toContain('aria-label="Unpin workspace"');
     delete (state.documents[first] as { sharing?: unknown }).sharing;
     expect(render()).not.toContain("data-team-sharing-header");
-  });
-  it("reserves native window controls only in the column header", () => {
-    expect(render({ windowControlsInset: true })).toContain("data-window-controls-reserve");
-    expect(render()).not.toContain("data-window-controls-reserve");
   });
 });
 
