@@ -753,7 +753,7 @@ export class HybridTransport implements Transport {
     return this.activityFlight;
   }
   /** A boot's first configuration takes a while to apply and the worker reports activity meanwhile: the revision being
-   * applied is not stale. If that application fails, the transport reconnects and reads it again. */
+   * applied is not stale. If that application fails, the reconnect (hello's) or the next report reads it again. */
   private configurationStale(revision: string): boolean {
     if (this.pendingConfig?.loginRevision === revision) return false;
     return revision !== this.applied?.loginRevision || Date.now() - this.configAt >= 12 * 60 * 60_000;
