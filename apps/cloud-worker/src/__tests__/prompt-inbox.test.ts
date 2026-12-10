@@ -280,6 +280,17 @@ it("settles a turn saved for dispatch but never begun with its dispatch and its 
   expect(recovered.driver.prompts).toHaveLength(0);
 });
 
+it("settles a turn whose begin is refused with its current delivery, so the chat is not offered it forever", async () => {
+  const relay = new PullRelay(), item = delivery();
+  relay.onBegin = async () => { throw Object.assign(new Error("Conversation not found"), { status: 404 }); };
+  relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => relay.calls.some(call => call.op === "outcome")).toBe(true);
+  expect(relay.calls.find(call => call.op === "outcome")!.body).toEqual({ userMessageId: item.receipt.userMessageId,
+    dispatchId: expect.any(String), deliveryId: item.deliveryId, state: "failed" });
+  expect(f.driver.prompts).toHaveLength(0);
+});
+
 it("resumes an inbox saved before its ACK was received, using the same message id", async () => {
   const relay = new PullRelay(), ack = defer<unknown>(), item = delivery();
   relay.onAck = () => ack.promise;
