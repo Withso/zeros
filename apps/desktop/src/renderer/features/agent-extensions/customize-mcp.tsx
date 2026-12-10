@@ -77,7 +77,7 @@ import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "./m
 import { McpImportDialog } from "./mcp-import-dialog";
 import type { ResolvedCustomizeScope } from "./customize-page";
 import { useCachedRead } from "../../state/use-cached-read";
-import { mcpGatewayStatusCache, mcpGatewayStatusKey } from "../../state/read-caches";
+import { mcpComposedCache, mcpComposedKey, mcpGatewayStatusCache, mcpGatewayStatusKey } from "../../state/read-caches";
 import { shouldUseHeadlessMcpAuth } from "./mcp-auth-flow";
 import { mcpConnectionView } from "./mcp-connection-view";
 import { McpServerRow, McpToolCount, McpToolList } from "./mcp-server-row";
@@ -429,6 +429,32 @@ export function useMcpGatewayStatusRead(repoRoot: string | undefined, surfaceAct
     return snapshot;
   }, { enabled: surfaceActive, maxAgeMs: 30_000 });
   return { bridge, execution, statusKey, gatewayRead };
+}
+
+/** The composed (every layer) server list for this exact engine connection,
+ * through the keyed cache: another owner never shows these rows, and the
+ * last confirmed list stays while a changed configuration revalidates. */
+export function useMcpComposedRead(
+  bridge: ReturnType<typeof useBridge>,
+  execution: string,
+  servers: readonly RawServer[],
+  surfaceActive: boolean,
+) {
+  const key = bridge ? mcpComposedKey(bridge, execution) : null;
+  const read = useCachedRead(mcpComposedCache, key, async (requested) => {
+    const matches = () => bridge && requested === mcpComposedKey(bridge, runtimeExecutionKey(bridge.executionIdentity));
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const rows = await bridgeMcpResolveComposed(bridge);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return rows;
+  }, { enabled: surfaceActive, maxAgeMs: 30_000 });
+  // An edited server list changes what composes; revalidate the same key.
+  const previous = useRef({ key, servers });
+  useEffect(() => {
+    if (key && previous.current.key === key && previous.current.servers !== servers) mcpComposedCache.invalidate(key);
+    previous.current = { key, servers };
+  }, [key, servers]);
+  return read;
 }
 
 // ── Section ──────────────────────────────────────────────

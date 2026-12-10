@@ -32,7 +32,9 @@ beforeEach(() => {
   });
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
   vi.stubGlobal("cancelAnimationFrame", () => {});
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 1000 } as DOMRect);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(1000);
+  // A transformed ancestor scales the bounding rect but not the border box.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 970 } as DOMRect);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -47,7 +49,7 @@ afterEach(() => {
 const resize = (width: number) => observers.at(-1)!.callback([{ contentRect: { width }, borderBoxSize: [{ inlineSize: width }] }]);
 
 describe("useElementWidth", () => {
-  it("measures before paint, then batches resizes to one update per frame", () => {
+  it("measures the layout border box before paint, then batches resizes to one update per frame", () => {
     act(() => root.render(createElement(Probe)));
     expect(host.querySelector("div")!.dataset.width).toBe("1000");
     const renders = seen.length;

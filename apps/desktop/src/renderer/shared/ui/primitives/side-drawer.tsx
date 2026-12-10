@@ -15,8 +15,11 @@ export function sideDrawerMode(hostWidth: number | null): SideDrawerMode {
   return hostWidth !== null && hostWidth < SIDE_DRAWER_FULL_BELOW ? "full" : "side";
 }
 
-/** Layers that own Escape pressed inside them or while they are open. */
+/** Layers that own Escape pressed inside them. Radix menus, popovers and
+ * selects also mark their Escape handled (`defaultPrevented`). */
 const OTHER_ESCAPE_OWNERS = '[role="menu"], [role="listbox"], [role="alertdialog"], [aria-modal="true"], [data-radix-popper-content-wrapper]';
+/** A modal layer open anywhere owns Escape; a tooltip or a list elsewhere does not. */
+const MODAL_ESCAPE_OWNERS = '[aria-modal="true"], [role="alertdialog"]';
 
 interface SideDrawerContextValue {
   mode: SideDrawerMode;
@@ -44,6 +47,9 @@ export interface SideDrawerProps extends Omit<React.HTMLAttributes<HTMLDivElemen
   returnFocusTo?: () => HTMLElement | null;
   /** Escape pressed here (the list behind the drawer) also closes it. */
   escapeScope?: React.RefObject<HTMLElement | null>;
+  /** False while a retained surface is hidden: the drawer stays as it was
+   * but takes no focus and handles no Escape. */
+  active?: boolean;
 }
 
 /** A non-modal panel inside its positioned host, with no scrim: the content
@@ -55,6 +61,7 @@ export function SideDrawer({
   onClose,
   returnFocusTo,
   escapeScope,
+  active = true,
   className,
   children,
   ...props
@@ -71,23 +78,24 @@ export function SideDrawer({
     const opened = open && !wasOpen.current;
     const closed = !open && wasOpen.current;
     wasOpen.current = open;
+    if (!active) return;
     if (opened) document.getElementById(titleId)?.focus({ preventScroll: true });
     // Closing from inside drops focus to the body; return it to the invoker
     // without stealing focus that has already moved elsewhere.
     if (closed && (!document.activeElement || document.activeElement === document.body))
       returnFocus.current?.()?.focus({ preventScroll: true });
-  }, [open, titleId]);
+  }, [open, titleId, active]);
 
   // The full mode covers what had focus, which the caller makes inert.
   React.useEffect(() => {
-    if (!open || mode !== "full") return;
+    if (!open || mode !== "full" || !active) return;
     const drawer = drawerRef.current;
     if (drawer && !drawer.contains(document.activeElement))
       document.getElementById(titleId)?.focus({ preventScroll: true });
-  }, [open, mode, titleId]);
+  }, [open, mode, titleId, active]);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open || !active) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
@@ -96,13 +104,13 @@ export function SideDrawer({
       const inScope = !!target && !!escapeScope?.current?.contains(target);
       if (!inDrawer && !inScope) return;
       if (target instanceof Element && target.closest(OTHER_ESCAPE_OWNERS)) return;
-      if (document.querySelector(OTHER_ESCAPE_OWNERS)) return;
+      if (document.querySelector(MODAL_ESCAPE_OWNERS)) return;
       event.preventDefault();
       close.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, escapeScope]);
+  }, [open, escapeScope, active]);
 
   const context = React.useMemo(() => ({ mode, titleId, onClose: () => close.current() }), [mode, titleId]);
   if (!open) return null;

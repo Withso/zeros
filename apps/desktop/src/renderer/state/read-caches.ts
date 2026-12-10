@@ -459,6 +459,7 @@ export function invalidateAllEngineReadCaches(): void {
   workingDirectoriesCache.invalidateAll();
   designCheckoutStatusCache.invalidateAll();
   mcpGatewayStatusCache.invalidateAll();
+  mcpComposedCache.invalidateAll();
   designDirectoryTargetCache.invalidateAll();
   designDirectoryListingCache.invalidateAll();
 
@@ -477,6 +478,12 @@ export function mcpGatewayStatusKey(bridge: object, execution = "local:sidecar",
   let key = mcpBridgeKeys.get(bridge);
   if (!key) { key = `mcp:${++mcpBridgeSequence}`; mcpBridgeKeys.set(bridge, key); }
   return repoRoot ? `${key}:${execution}:repo:${repoRoot}` : `${key}:${execution}`;
+}
+
+/** The composed (every layer) MCP server list, per exact engine connection. */
+export const mcpComposedCache = new KeyedAsyncCache<import("../platform/bridge/workspace-bridge").ComposedMcpServerWire[]>(16);
+export function mcpComposedKey(bridge: object, execution = "local:sidecar"): string {
+  return `${mcpGatewayStatusKey(bridge, execution)}:composed`;
 }
 
 /** This Mac's Cursor commit and PR credit, from Cursor's CLI config. */

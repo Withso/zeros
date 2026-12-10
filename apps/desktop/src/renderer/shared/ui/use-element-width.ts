@@ -13,7 +13,9 @@ export function useElementWidth(
     const element = ref.current;
     if (!enabled || !element) return;
     // Measured before paint, so the first frame already has the right mode.
-    setWidth(Math.round(element.getBoundingClientRect().width));
+    // offsetWidth is the layout border box the observer reports, unlike the
+    // bounding rect, which a transform (such as an entering scale) changes.
+    setWidth(element.offsetWidth);
     if (typeof ResizeObserver === "undefined") return;
     let frame: number | null = null;
     let latest: number | null = null;

@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { SideDrawer, SideDrawerBody, SideDrawerHeader, sideDrawerMode, type SideDrawerMode } from "../side-drawer";
-import { TooltipProvider } from "../tooltip";
+import { TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from "../tooltip";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -12,18 +12,23 @@ let host: HTMLDivElement;
 let root: Root;
 const ITEMS = ["alpha", "beta"];
 
-function List({ mode }: { mode: SideDrawerMode }) {
+function List({ mode, active = true, tooltip = false }: { mode: SideDrawerMode; active?: boolean; tooltip?: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const last = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   return createElement("div", { className: "relative" },
+    // Another pane with an open tooltip that does not involve the drawer.
+    tooltip ? createElement("div", { "data-other-pane": "" },
+      createElement(TooltipRoot, { defaultOpen: true },
+        createElement(TooltipTrigger, null, "Other"),
+        createElement(TooltipContent, null, "Other help"))) : null,
     createElement("div", { ref: listRef, "data-list": "", ...(open && mode === "full" ? { inert: "" } : {}) },
       ITEMS.map((item) => createElement("button", {
         key: item, type: "button", "data-row": item, "data-selected": item === open || undefined,
         onClick: () => { last.current = item; setOpen(item); },
       }, item))),
     createElement(SideDrawer, {
-      open: open !== null, mode, onClose: () => setOpen(null), escapeScope: listRef,
+      open: open !== null, mode, active, onClose: () => setOpen(null), escapeScope: listRef,
       returnFocusTo: () => host.querySelector<HTMLElement>(`[data-row="${last.current}"]`),
     }, open ? [
       createElement(SideDrawerHeader, { key: "header", title: open }),
@@ -31,8 +36,8 @@ function List({ mode }: { mode: SideDrawerMode }) {
     ] : null));
 }
 
-const render = (mode: SideDrawerMode) =>
-  act(() => root.render(createElement(TooltipProvider, null, createElement(List, { mode }))));
+const render = (mode: SideDrawerMode, props: { active?: boolean; tooltip?: boolean } = {}) =>
+  act(() => root.render(createElement(TooltipProvider, null, createElement(List, { mode, ...props }))));
 const row = (item: string) => host.querySelector<HTMLButtonElement>(`[data-row="${item}"]`)!;
 const dialog = () => host.querySelector<HTMLElement>('[role="dialog"]');
 const click = (element: HTMLElement) => act(() => element.click());
@@ -94,19 +99,71 @@ describe("a side drawer", () => {
     expect(document.activeElement).toBe(row("beta"));
   });
 
-  it("Escape on the list behind it closes it too, but not while a menu owns Escape", () => {
+  it("Escape on the list behind it closes it too, but not while a menu or modal owns Escape", () => {
     render("side");
     click(row("alpha"));
     row("alpha").focus();
+    // A menu handles its Escape first and marks it handled.
+    const claim = (event: KeyboardEvent) => event.preventDefault();
+    document.addEventListener("keydown", claim, { capture: true });
+    escape(row("alpha"));
+    document.removeEventListener("keydown", claim, { capture: true });
+    expect(dialog()).not.toBeNull();
+    // Escape inside a menu belongs to the menu.
     const menu = document.createElement("div");
     menu.setAttribute("role", "menu");
-    document.body.append(menu);
+    const item = document.createElement("button");
+    menu.append(item);
+    dialog()!.append(menu);
+    escape(item);
+    menu.remove();
+    expect(dialog()).not.toBeNull();
+    // A modal open anywhere owns Escape.
+    const modal = document.createElement("div");
+    modal.setAttribute("aria-modal", "true");
+    document.body.append(modal);
     escape(row("alpha"));
     expect(dialog()).not.toBeNull();
-    menu.remove();
+    modal.remove();
     escape(row("alpha"));
     expect(dialog()).toBeNull();
     expect(document.activeElement).toBe(row("alpha"));
+  });
+
+  it("a tooltip or list open in another pane does not keep Escape from closing it", () => {
+    render("side", { tooltip: true });
+    click(row("alpha"));
+    expect(document.querySelector("[data-radix-popper-content-wrapper]")).not.toBeNull();
+    // The open tooltip is the top layer: the first Escape dismisses it alone.
+    escape(dialog()!.querySelector("h2")!);
+    expect(document.querySelector("[data-radix-popper-content-wrapper]")).toBeNull();
+    expect(dialog()).not.toBeNull();
+    // A tooltip wrapper still leaving and a list in another pane own no Escape.
+    const leaving = document.createElement("div");
+    leaving.setAttribute("data-radix-popper-content-wrapper", "");
+    const listbox = document.createElement("div");
+    listbox.setAttribute("role", "listbox");
+    document.body.append(leaving, listbox);
+    escape(dialog()!.querySelector("h2")!);
+    leaving.remove();
+    listbox.remove();
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(row("alpha"));
+  });
+
+  it("on a hidden surface it takes no focus and leaves Escape alone", () => {
+    render("side");
+    click(row("alpha"));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    render("full", { active: false });
+    expect(document.activeElement).toBe(outside);
+    escape(row("alpha"));
+    expect(dialog()).not.toBeNull();
+    render("full", { active: true });
+    expect(document.activeElement?.tagName).toBe("H2");
+    outside.remove();
   });
 
   it("× closes it and returns focus to the row", () => {
