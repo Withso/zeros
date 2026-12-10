@@ -924,7 +924,7 @@ async function assertAuthorizedGithubLogin(
 
 /** GitHub revokes only this access token; the grant, refresh token and
  * installation survive. assertLiveAuthorization enforces local disconnects. */
-async function revokeGithubAccessToken(
+export async function revokeGithubAccessToken(
   fetchImpl: FetchLike,
   config: GithubBackendConfig,
   accessToken: string,
