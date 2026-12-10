@@ -592,7 +592,7 @@ it("lists each model's own reasoning levels when the provider names its effort o
 it("starts a chat on its effort and follows a changed effort through the provider's effort option", async () => {
   const { adapter, opts } = setup({ effortConfigId: "thinking" });
   const { session } = await adapter.newSession({ ...opts, env: { ZEROS_THINKING_EFFORT: "high" } });
-  const effort = (options: typeof session.configOptions) => options?.find(option => option.id === "thinking")?.currentValue;
+  const effort = (options: typeof session.configOptions | undefined) => options?.find(option => option.id === "thinking")?.currentValue;
   expect(effort(session.configOptions)).toBe("high");
   const config = resolveAgentCapabilityPorts(adapter).runtimeConfiguration;
   await config?.updateConfig?.({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "low" } });
