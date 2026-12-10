@@ -1419,7 +1419,9 @@ export function AgentSessionsProvider({
     const entries = (queue.get(chatId) ?? [])
       .filter(entry => !entry.cloud && !entry.steerRequest)
       .map(entry => localQueuedPrompt(entry, messages));
-    void localQueueJournal().write(chatId, entries, queue.pauseReason(chatId)).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
+    // The uncertain steer is never saved, so a restored queue holds nothing unconfirmed.
+    const reason = queue.pauseReason(chatId);
+    void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
   useEffect(() => {
     const queue = sendQueueRef.current;
@@ -1450,7 +1452,7 @@ export function AgentSessionsProvider({
     if (entries.length === 0) { saveLocalQueue(chatId); return; }
     getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles] });
     sendQueueRef.current.set(chatId, [...queued, ...entries]);
-    pauseQueue(chatId, saved.pauseReason ?? "reload");
+    pauseQueue(chatId, sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload");
   }, [getStore, isLocalQueueChat, pauseQueue, saveLocalQueue]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;

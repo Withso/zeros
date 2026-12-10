@@ -14,6 +14,7 @@ const props: QueuedMessagesCardProps = {
 function render(overrides: Partial<QueuedMessagesCardProps> = {}) {
   return renderToStaticMarkup(createElement(QueuedMessagesCard, { ...props, ...overrides }));
 }
+const header = (html: string) => /aria-expanded="[^"]*"[^>]*>([\s\S]*?)<svg/.exec(html)?.[1]?.replace(/<[^>]+>/g, "") ?? "";
 describe("cloud readiness in the existing queued card", () => {
   it.each([false, true])("shows the forwarded draft with a queued PR action (cloud waiting: %s)", waiting => {
     const html = render({ waiting, messages: [{ ...props.messages[0], text: "Create a PR", autoAction: "create-pr",
@@ -69,7 +70,7 @@ describe("cloud readiness in the existing queued card", () => {
   });
   it("preserves the Local queue count, paused copy, send affordance and empty state with default props", () => {
     const html = render({ paused: true });
-    expect(html).toContain("1 queued message · Paused"); expect(html).toContain('aria-label="Send now"');
+    expect(header(html)).toBe("1 queued message · Paused"); expect(html).toContain('aria-label="Send now"');
     expect(html).not.toContain("Waiting for agent"); expect(html).not.toContain('role="alert"');
     expect(render({ messages: [] })).toBe("");
   });
@@ -83,10 +84,11 @@ describe("why the queue is paused", () => {
     ["send-failed", "2 queued messages · Paused, send failed"],
     ["turn-failed", "2 queued messages · Paused, turn failed"],
     ["unconfirmed", "2 queued messages · Paused, delivery unconfirmed"],
-    [undefined, "2 queued messages · Paused<"],
-  ] as const)("says %s in the header and nowhere else", (pauseReason, header) => {
+    [undefined, "2 queued messages · Paused"],
+  ] as const)("says %s in the header and nowhere else", (pauseReason, text) => {
     const html = render({ paused: true, pauseReason, messages: [...props.messages, { ...props.messages[0], id: "second", text: "Second" }] });
-    expect(html).toContain(header);
+    expect(header(html)).toBe(text);
+    expect(html).toContain('<span class="whitespace-nowrap">2 queued messages</span> · <span class="whitespace-nowrap">');
     expect(html.match(/Paused/g)).toHaveLength(1);
     expect(html).not.toContain("Send now to continue");
     expect(html).not.toContain('role="status"');
@@ -98,14 +100,14 @@ describe("why the queue is paused", () => {
     expect(card).toContain("pauseReason={session.queuePauseReason}");
   });
   it("ignores a stale reason once the queue is no longer paused", () => {
-    expect(render({ paused: false, pauseReason: "stop" })).not.toContain("Paused");
+    expect(header(render({ paused: false, pauseReason: "stop" }))).toBe("1 queued message");
   });
   it.each([
     [{ waiting: true }, "Waiting for agent"],
     [{ notSent: true }, "Not sent"],
-  ])("keeps cloud readiness wording ahead of the pause reason (%o)", (state, header) => {
+  ])("keeps cloud readiness wording ahead of the pause reason (%o)", (state, text) => {
     const html = render({ paused: true, pauseReason: "stop", ...state });
-    expect(html).toContain(header);
+    expect(header(html)).toBe(text);
     expect(html).not.toContain("Paused");
   });
 });

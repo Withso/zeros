@@ -1139,6 +1139,47 @@ describe("Local queued follow-ups across a restart", () => {
     await vi.waitFor(async () => expect(await flowing.read("chat")).not.toHaveProperty("pauseReason"));
   });
 
+  it("saves the pause and its reason through the queue's change hook, without a manual save", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const h = setup("claude", "streaming", journal);
+    h.context.localQueueReadRef.current.add("chat");
+    h.queue.onChange = chatId => queueMicrotask(() => h.actions.saveLocalQueue(chatId));
+    const stop = h.actions.cancel("chat");
+    for (const request of h.requests) request.resolve({ type: "AGENT_CANCELLED" });
+    await stop;
+    await vi.waitFor(async () => expect(await journal.read("chat")).toMatchObject({ pauseReason: "stop", entries: [{ bubbleId: "B" }, { bubbleId: "C" }, { bubbleId: "D" }] }));
+    h.actions.resumeQueue("chat");
+    await vi.waitFor(async () => expect(await journal.read("chat")).not.toHaveProperty("pauseReason"));
+    expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["B", "C", "D"]);
+  });
+
+  it("never brings back an unconfirmed delivery reason, because the uncertain steer is not saved", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    const before = setup("claude", "streaming", journal);
+    before.context.localQueueReadRef.current.add("chat");
+    const steer = before.actions.steerQueued("chat", "C");
+    before.requests[0]!.reject(new Error("reply lost"));
+    await steer;
+    expect(before.store.sessions.chat.queuePauseReason).toBe("unconfirmed");
+    before.actions.saveLocalQueue("chat");
+    await vi.waitFor(async () => expect((await journal.read("chat")).entries.map(entry => entry.bubbleId)).toEqual(["B", "D"]));
+    expect(await journal.read("chat")).toMatchObject({ pauseReason: "reload" });
+    const after = restart(journal);
+    await after.actions.restoreLocalQueue("chat");
+    expect(after.store.sessions.chat).toMatchObject({ queuePaused: true, queuePauseReason: "reload" });
+  });
+
+  it("keeps a Stop made before the saved queue finished restoring", async () => {
+    const journal = createMemoryLocalQueueJournal();
+    await journal.write("chat", [{ bubbleId: "saved", createdAt: 1, text: "Saved" }], "send-failed");
+    const h = restart(journal);
+    h.queue.set("chat", [{ bubbleId: "live", args: ["chat", "Live"] }]);
+    h.actions.pauseQueue("chat", "stop");
+    await h.actions.restoreLocalQueue("chat");
+    expect(h.queue.get("chat")?.map(entry => entry.bubbleId)).toEqual(["live", "saved"]);
+    expect(h.store.sessions.chat.queuePauseReason).toBe("stop");
+  });
+
   it("keeps a claimed follow-up saved until it leaves the queue for dispatch", async () => {
     const journal = createMemoryLocalQueueJournal();
     const h = setup("claude", "streaming", journal);
@@ -1249,7 +1290,7 @@ describe("queue pause reasons", () => {
     };
     visit(ast, "");
     const restored = calls.find(call => call.owner === "restoreLocalQueue");
-    expect(restored?.reasons).toEqual(['saved.pauseReason ?? "reload"']);
+    expect(restored?.reasons).toEqual(['sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload"']);
     for (const call of calls.filter(call => call !== restored))
       for (const value of call.reasons) expect(QUEUE_PAUSE_REASONS).toContain(value);
     expect(calls.filter(call => call.owner === "settleCloudPromptFailure").map(call => call.reasons)).toEqual([["turn-failed"]]);

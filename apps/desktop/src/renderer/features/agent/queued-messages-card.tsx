@@ -146,7 +146,10 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           className="text-fg2 hover:text-fg1 flex min-w-0 flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition-colors"
         >
           <span>
-            {waiting ? "Waiting for agent" : notSent ? "Not sent" : `${messages.length} queued message${messages.length === 1 ? "" : "s"}${paused ? ` · ${(pauseReason && PAUSED_LABEL[pauseReason]) ?? "Paused"}` : ""}`}
+            {waiting ? "Waiting for agent" : notSent ? "Not sent" : <>
+              <span className="whitespace-nowrap">{`${messages.length} queued message${messages.length === 1 ? "" : "s"}`}</span>
+              {paused && <>{" · "}<span className="whitespace-nowrap">{(pauseReason && PAUSED_LABEL[pauseReason]) ?? "Paused"}</span></>}
+            </>}
           </span>
           {collapsed ? (
             <ChevronUp size={16} aria-hidden="true" />
