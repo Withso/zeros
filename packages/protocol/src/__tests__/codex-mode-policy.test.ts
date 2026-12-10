@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { codexAnyModeAllowed, codexModeAllowed, codexPolicyBlockedMessage, resolveCodexMode } from "../agent-modes";
+import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexLocalSessionsAllowed, codexModeAllowed, codexPolicyBlockedMessage, resolveCodexMode } from "../agent-modes";
 
 describe("Codex managed mode resolution", () => {
   it("keeps every mode when no allow-list is configured", () => {
@@ -36,6 +36,22 @@ describe("Codex managed mode resolution", () => {
     expect(codexModeAllowed("auto-edit", requirements)).toBe(false);
     expect(codexPolicyBlockedMessage(requirements)).toBe(
       "Your organization's Codex policy allows none of Zeros' permission modes. Allowed approval policies: granular; allowed sandbox modes: any. Ask your administrator to allow one.",
+    );
+  });
+});
+
+describe("Codex managed local sessions", () => {
+  it("allows local sessions unless managed policy explicitly disallows them", () => {
+    expect(codexLocalSessionsAllowed(null)).toBe(true);
+    expect(codexLocalSessionsAllowed({})).toBe(true);
+    expect(codexLocalSessionsAllowed({ allowLocal: null })).toBe(true);
+    expect(codexLocalSessionsAllowed({ allowLocal: true })).toBe(true);
+    expect(codexLocalSessionsAllowed({ allowLocal: false })).toBe(false);
+  });
+
+  it("names the organization policy and the next step", () => {
+    expect(CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE).toBe(
+      "Your organization's Codex policy does not allow local Codex sessions. Ask your administrator to allow them, or choose another agent.",
     );
   });
 });

@@ -1409,7 +1409,7 @@ export interface InitializeResponse {
 
 export { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "./agent-questions";
 
-export { cloudModeId, cloudPermissionMode, cloudSessionModes, claudePermissionMode, claudeRequiresExplicitApproval, codexModePolicy, codexApprovalsReviewer, codexModeAllowed, codexAnyModeAllowed, resolveCodexMode, codexPolicyBlockedMessage, codexQuestionFeatureArgs, cursorSdkMode, cursorAutoReview } from "./agent-modes";
+export { cloudModeId, cloudPermissionMode, cloudSessionModes, claudePermissionMode, claudeRequiresExplicitApproval, codexModePolicy, codexApprovalsReviewer, codexModeAllowed, codexAnyModeAllowed, resolveCodexMode, codexPolicyBlockedMessage, codexLocalSessionsAllowed, CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexQuestionFeatureArgs, cursorSdkMode, cursorAutoReview } from "./agent-modes";
 export type { CodexApprovalsReviewer, CodexPermissionModeId, CodexPolicyRequirements } from "./agent-modes";
 export type { CloudPermissionMode } from "./agent-modes";
 

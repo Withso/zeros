@@ -3,7 +3,7 @@ import { legacyCodexConnections, readCodexConnections, type McpStatusPage } from
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import path, { dirname, join } from "node:path";
-import { codexAnyModeAllowed, codexApprovalsReviewer, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
+import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements, codexQuestionFeatureArgs, mapCodexUserInputToQuestion, mapNativeQuestionAnswerToCodex, isCodexApprovalMethod,
   mapCodexApprovalToPermission, mapCodexPermissionResponse, defaultCodexApprovalResponse, codexFileChangePaths,
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
@@ -141,6 +141,8 @@ export class CodexDriver implements Driver {
       // Managed policy (e.g. requirements.toml in the Cloud Computer) rejects a
       // thread outside its allow-lists, so bound the mode before thread/start.
       this.policyRequirements = await this.readPolicyRequirements();
+      if (!codexLocalSessionsAllowed(this.policyRequirements))
+        throw new WorkspaceError("invalid-params", CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE);
       const requestedMode = this.modeId;
       const startMode = resolveCodexMode(requestedMode, this.policyRequirements, ["read-only", "full-access"]);
       if (startMode !== "read-only" && startMode !== "full-access")
@@ -553,7 +555,7 @@ export class CodexDriver implements Driver {
   /** Older app-servers lack the method; a failed read means unrestricted. */
   private async readPolicyRequirements(): Promise<CodexPolicyRequirements | null> {
     try {
-      const response = await this.rpc!.request<{ requirements?: { allowedApprovalPolicies?: unknown; allowedSandboxModes?: unknown; allowedApprovalsReviewers?: unknown; autoReview?: { requiredOnModels?: unknown } | null } | null }>(
+      const response = await this.rpc!.request<{ requirements?: { allowedApprovalPolicies?: unknown; allowedSandboxModes?: unknown; allowedApprovalsReviewers?: unknown; autoReview?: { requiredOnModels?: unknown } | null; allowLocal?: unknown } | null }>(
         "configRequirements/read", undefined, { fatalTimeout: false });
       const requirements = response?.requirements;
       if (!requirements || typeof requirements !== "object") return null;
@@ -562,6 +564,7 @@ export class CodexDriver implements Driver {
         allowedSandboxModes: Array.isArray(requirements.allowedSandboxModes) ? requirements.allowedSandboxModes : null,
         allowedApprovalsReviewers: Array.isArray(requirements.allowedApprovalsReviewers) ? requirements.allowedApprovalsReviewers : null,
         autoReviewRequiredOnModels: Array.isArray(requirements.autoReview?.requiredOnModels) ? requirements.autoReview.requiredOnModels : null,
+        allowLocal: typeof requirements.allowLocal === "boolean" ? requirements.allowLocal : null,
       };
     } catch { return null; }
   }
