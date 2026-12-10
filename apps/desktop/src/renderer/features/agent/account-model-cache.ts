@@ -64,7 +64,8 @@ export function getAccountModels(agentId: string, owner: string): AccountModels 
 
 /** The last list read for this account, or null before the first read. */
 export function useAccountModels(agentId: string | null, owner: string): AccountModels | null {
-  return useSyncExternalStore(subscribe, () => (agentId ? read()[cacheKey(agentId, owner)] ?? null : null));
+  const get = () => (agentId ? read()[cacheKey(agentId, owner)] ?? null : null);
+  return useSyncExternalStore(subscribe, get, get);
 }
 
 // One background read per agent, owner and sign-in revision.
