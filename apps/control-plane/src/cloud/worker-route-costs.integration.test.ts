@@ -254,6 +254,102 @@ suite("worker GitHub credential (legacy workspace)", () => {
   });
 });
 
+// prompt-begin-ack-v1: a delivery is begun without an ack; a long poll that runs out with nothing to offer reads once.
+suite("worker prompt inbox costs", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  afterEach(async () => { await f?.close(); });
+  const setup = async (mode: "legacy" | "active", extra = "") => {
+    f = await executionFixture(pool, { teamOwnership: true });
+    const base = mode === "active" ? f.features : f.features.split(",").filter(value => value !== "acting-user-v1").join(",");
+    if (mode === "active") { await f.login(f.creator, "codex"); await f.activate(); }
+    const features = `${base},push-signals-v1,chat-edit-v1${extra}`;
+    expect((await f.hello(features)).status).toBe(200);
+    return features;
+  };
+  const cost = async (run: () => Promise<Response>) => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(run, summary => { transactions = summary.transactions; });
+    return { transactions, response };
+  };
+  const delivered = async (features: string, input = f.prompt(randomUUID(), { agentId: "codex" })) => {
+    expect((await f.send(input)).status).toBeLessThan(300);
+    const reply = await (await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features })).json();
+    return { input, reply, deliveryId: reply.prompts[0].deliveryId as string };
+  };
+
+  it.each(["legacy", "active"] as const)("begins a pulled delivery without an ack in one transaction (%s)", async mode => {
+    const features = await setup(mode, ",prompt-begin-ack-v1");
+    const { input, reply, deliveryId } = await delivered(features);
+    expect(reply.beginAcks).toBe(true);
+    const begun = await cost(() => f.worker("prompts/begin", { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() }, { features }));
+    expect(begun.response.status, await begun.response.clone().text()).toBe(200);
+    expect(begun.transactions).toBe(1);
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].state).toBe("dispatching");
+  });
+
+  it.each(["legacy", "active"] as const)("still requires the ack from a worker that does not advertise it (%s)", async mode => {
+    const features = await setup(mode);
+    const { input, reply, deliveryId } = await delivered(features);
+    expect(reply).not.toHaveProperty("beginAcks");
+    const begin = { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() };
+    const refused = await f.worker("prompts/begin", begin, { features });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error.code).toBe("prompt_inbox_required");
+    expect((await f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId }, { features })).status).toBe(200);
+    expect((await f.worker("prompts/begin", begin, { features })).status).toBe(200);
+  });
+
+  it("refuses a begin that names another delivery, even when it acknowledges", async () => {
+    const features = await setup("legacy", ",prompt-begin-ack-v1");
+    const { input } = await delivered(features);
+    const begun = await f.worker("prompts/begin", { userMessageId: input.userMessageId, deliveryId: randomUUID(), dispatchId: randomUUID() }, { features });
+    expect(begun.status).toBe(409);
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].state).toBe("queued");
+  });
+
+  const held = (features: string, waitMs: number) => cost(() => f.worker("prompts/pull", { waitMs, held: [] }, { features }));
+
+  it("answers a long poll that runs out with nothing to offer in one transaction", async () => {
+    const features = await setup("legacy");
+    const { transactions, response } = await held(features, 300);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ prompts: [], stops: [], chatEdits: [] });
+    expect(transactions).toBe(1);
+  });
+
+  it("reads again when a send wakes the long poll, and delivers it", { timeout: 30_000 }, async () => {
+    const features = await setup("legacy");
+    const input = f.prompt(randomUUID(), { agentId: "codex" });
+    const started = Date.now();
+    const { transactions, response } = await cost(async () => {
+      const pending = f.worker("prompts/pull", { waitMs: 20_000, held: [] }, { features });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect((await f.send(input)).status).toBeLessThan(300);
+      return pending;
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).prompts.map((item: { payload: { userMessageId: string } }) => item.payload.userMessageId)).toEqual([input.userMessageId]);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(transactions).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reads again when the poll runs out while a chat edit waits for its acknowledgement", async () => {
+    const features = await setup("legacy");
+    const row = { id: "chat-edit" };
+    await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,$2,$3)", [f.workspace.id, row.id, JSON.stringify({ id: row.id, title: "Before" })]);
+    await pool.query("INSERT INTO cloud_v2_chat_edits(workspace_id,chat_id,version,title) VALUES($1,$2,1,'After')", [f.workspace.id, row.id]);
+    expect((await (await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features })).json()).chatEdits).toHaveLength(1);
+    // Offered and not yet acknowledged: once due it is offered again with no notification, so the run-out poll reads again.
+    await pool.query("UPDATE cloud_v2_chat_edits SET last_offered_at=clock_timestamp()-interval '31 seconds'");
+    const { transactions, response } = await held(features, 300);
+    expect(response.status).toBe(200);
+    expect((await response.json()).chatEdits).toEqual([{ chatId: row.id, version: "1", title: "After" }]);
+    expect(transactions).toBe(2);
+  });
+});
+
 suite("worker activity cost (legacy workspace)", () => {
   let pool: pg.Pool, f: ExecutionFixture;
   beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });

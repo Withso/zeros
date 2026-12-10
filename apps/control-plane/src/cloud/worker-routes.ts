@@ -18,7 +18,7 @@ import { HotPathMetrics } from "./hot-path-metrics.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
 import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
-import { CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
+import { CLOUD_PROMPT_ACTIVITY_FEATURE, CLOUD_PROMPT_BEGIN_ACK_FEATURE, CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSchema, CloudV2PromptOutcomeSchema, CloudV2PromptPullSchema, CloudV2PromptStopReplySchema, CloudV2PromptStopSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
 import { CloudGithubCheckoutSchema, type CloudGithubCheckout } from "./github-pr-contract.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { cloudGithubFailure } from "./github-failure.js";
@@ -89,7 +89,8 @@ export type CloudV2WorkerRouteDeps = {
   appliedReady?(workspaceId: string, bootId: string): Promise<void>;
   helloTransaction?<T>(work: (tx?: Tx) => Promise<T>): Promise<T>;
   logger?: Pick<Console, "warn">;
-  waitForPrompts?(workspaceId: string, waitMs: number, signal: AbortSignal, boot: CloudPromptPollBoot): { wait: Promise<void>; dispose(): void };
+  /** `woken`: whether a wake, not the timer, an abort or a dispose, ended the wait (CloudV2PromptSignals). */
+  waitForPrompts?(workspaceId: string, waitMs: number, signal: AbortSignal, boot: CloudPromptPollBoot): { wait: Promise<void>; dispose(): void; woken?(): boolean };
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
   apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
@@ -975,7 +976,9 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const features = workerFeatures(c);
       if (waitMs > CLOUD_V2_PROMPT_POLL_MS && !features.has("push-signals-v1"))
         throw new HttpError(400, "invalid_request", "Longer delivery polls require push signal support");
-      const forWorker = async (batch: CloudV2PromptPullReply): Promise<CloudV2PromptPullReply> => {
+      const beginAcks = features.has(CLOUD_PROMPT_BEGIN_ACK_FEATURE) ? true as const : undefined;
+      const forWorker = async ({ settled: _settled, ...read }: CloudV2PromptPullReply & { settled?: boolean }): Promise<CloudV2PromptPullReply> => {
+        let batch: CloudV2PromptPullReply = read;
         if (!features.has("chat-edit-v1")) { const { chatEdits: _edits, ...legacy } = batch; batch = legacy; }
         if (!features.has("session-name-v1")) batch = { ...batch, prompts: batch.prompts.map(({ sessionName: _name, ...item }) => item) };
         if (!features.has(CLOUD_PROMPT_ACTIVITY_FEATURE)) batch = { ...batch, prompts: batch.prompts.map(({ personActivity: _activity, ...item }) => item) };
@@ -995,7 +998,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
             prompts.push({ ...item, payload });
           }
         }
-        return { ...batch, prompts };
+        return { ...batch, prompts, ...(beginAcks ? { beginAcks } : {}) };
       };
       let waiter: ReturnType<NonNullable<typeof deps.waitForPrompts>> | undefined;
       // Registered once the boot is known current and before the first outbox read: a wake can never fall between.
@@ -1003,8 +1006,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (waitMs && !waiter) waiter = deps.waitForPrompts?.(workspaceId, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder });
       };
       if (!fold) register(auth.workspace.id);
-      const options = (mode: "new" | "due") => features.has("chat-edit-v1") ? { chatEdits: mode } : undefined;
-      const afterSession = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
+      const options = (mode: "new" | "due") => ({ ...(features.has("chat-edit-v1") ? { chatEdits: mode } : {}), settle: !!waitMs && !!deps.waitForPrompts });
+      const afterSession = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply & { settled?: boolean }> => {
         if (auth.workspace.recoveryAttemptId && deps.recovery) {
           const state = await deps.recovery.pull(auth.token, auth.bootId, auth.workspace.recoveryAttemptId);
           if (state.hold) return { prompts: [], stops: [],
@@ -1015,7 +1018,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       // The same session statement as session(), now the first statement of the pull's transaction. The admission clock is
       // that transaction's start, as at main (whose pull transaction also begins before its worker lock). A recovery
       // attempt still answers before the outbox is touched: the pull rolls back and the recovery path runs as before.
-      const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
+      const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply & { settled?: boolean }> => {
         if (!fold) return afterSession(mode);
         let recovering = false;
         try {
@@ -1032,7 +1035,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
           return afterSession(mode);
         }
       };
-      const reply = async (batch: CloudV2PromptPullReply) => {
+      const reply = async (batch: CloudV2PromptPullReply & { settled?: boolean }) => {
         if (deps.execution) noteMode(auth.token, auth.bootId, auth.workspace.executionMode);
         const value = await forWorker(batch);
         if (auth.workspace.boatSandboxId) void deps.outboundProof?.({ workspaceId: auth.workspace.id, bootId: auth.bootId,
@@ -1044,6 +1047,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (!waiter || first.prompts.length || first.stops.length || first.chatEdits?.length || first.recovery) return await reply(first);
         await heldOpen(waiter.wait);
         if (c.req.raw.signal.aborted) throw new HttpError(503, "request_cancelled", "Delivery poll ended");
+        // Run out with no wake after a settled read: anything that could change this answer notifies (a send, Stop, an
+        // outcome, an edit, recovery), and the worker's next pull reads at once in any case, so a second read here would
+        // only repeat that one.
+        if (first.settled && waiter.woken?.() === false) return await reply({ prompts: [], stops: [], ...(first.chatEdits ? { chatEdits: [] } : {}) });
         if (!fold) auth = await session(c, deps);
         return await reply(await pull("due"));
       } finally { waiter?.dispose(); }
@@ -1059,13 +1066,15 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const features = workerFeatures(c);
       const reuseContextId = deps.execution && features.has(SHARED_TURN_FOLLOW_UPS_FEATURE) ? c.req.header(SHARED_TURN_CONTEXT_HEADER) : undefined;
       if (reuseContextId !== undefined && !z.uuid().safeParse(reuseContextId).success) throw new HttpError(400, "invalid_request", "Invalid worker request");
+      // The delivery and boot still have to match: a begin can acknowledge only this worker's own delivery.
+      const acknowledges = features.has(CLOUD_PROMPT_BEGIN_ACK_FEATURE);
       if (deps.execution && legacyWorkers.has(workerSessionKey(auth.token, auth.bootId))) {
-        try { return c.json(await outbox.begin(auth.token, auth.bootId, input, { refuseActive: true })); }
+        try { return c.json(await outbox.begin(auth.token, auth.bootId, input, { refuseActive: true, acknowledges })); }
         catch (error) { if (!(error instanceof ExecutionActive)) throw error; noteMode(auth.token, auth.bootId, "active"); }
       }
       if (deps.execution) {
         try {
-          const attempt = reuseContextId ? { ...input, reuseContextId } : input;
+          const attempt = { ...input, ...(reuseContextId ? { reuseContextId } : {}), ...(acknowledges ? { acknowledges } : {}) };
           if (!features.has(BEGIN_LEASE_FEATURE)) return c.json(await deps.execution.begin(auth, attempt));
           const { reply, missed } = await deps.execution.beginWithLease(auth, attempt);
           // A begin that could not carry its lease costs the old path plus a wasted attempt: make that visible.
@@ -1077,7 +1086,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
           noteMode(auth.token, auth.bootId, "legacy");
         }
       }
-      return c.json(await outbox.begin(auth.token, auth.bootId, input));
+      return c.json(await outbox.begin(auth.token, auth.bootId, input, { acknowledges }));
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/outcome`, async c => {
       const auth = credentials(c);
