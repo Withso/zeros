@@ -42,6 +42,7 @@ const originalOrder = [
   "codex-runtime-ui",
   "shared-default-model",
   "composer-send-failures",
+  "cloud-create-first-turn",
   "question-card-scroll",
   "permission-hints",
   "conversation-summary",
