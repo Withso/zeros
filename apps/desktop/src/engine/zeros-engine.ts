@@ -1782,6 +1782,10 @@ export class ZerosEngine {
         },
         binDir: () => this.localCliBinDir,
       }).admit, (input) => this.localOrchestration?.admissions.admit(input) ?? Promise.resolve(null)]),
+      // Permission requests reach the owning chat's people. Local
+      // orchestration agents may only deny explicit gates, and unanswered
+      // gates time out as denials.
+      personAnswersPermissions: true,
       events: {
         onBoundaryStatusChanged: (agentId, executionId, status) => {
           if (this.sessionAgent.get(executionId) !== agentId) return;

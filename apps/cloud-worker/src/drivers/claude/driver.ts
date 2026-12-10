@@ -9,6 +9,7 @@ import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { driverTiming } from "../../agent-timings";
 import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -297,6 +298,8 @@ export class ClaudeDriver implements Driver {
       env: this.childEnvironment(session),
       permissionMode: claudePermissionMode(this.modeId),
       ...(fullAccessQuestions ? { permissionPromptToolName: "stdio" } : {}),
+      // Not yet askWhenAutoModeCannotCheck: this worker's Claude pin predates
+      // it. Plan can still apply Auto mode's check, so opt in with the pin.
       ...(this.modeId === "bypass" ? { allowDangerouslySkipPermissions: true } : {
         canUseTool: (name, input, options) => process && this.process === process
           ? this.canUseTool(process, name, input, options) : Promise.resolve({ behavior: "deny", message: "This turn ended." }),
@@ -389,7 +392,7 @@ export class ClaudeDriver implements Driver {
     const session = this.input!, nativeId = options.toolUseID ?? randomUUID();
     const signal = AbortSignal.any([process.abort.signal, options.signal]);
     const request = { sessionId: session.sessionId, nativeRequestId: nativeId, allowLocalPolicies: false,
-      ...(claudeRequiresExplicitApproval(options) ? { requiresExplicitApproval: true } : {}),
+      ...(claudeRequiresExplicitApproval(options) ? { requiresExplicitApproval: true } : {}), ...claudeAutoUncheckedGate(options),
       toolCall: { toolCallId: this.mapper!.toolCallIdFor(nativeId) ?? nativeId, nativeToolCallId: nativeId, title: name,
         kind: name === "ExitPlanMode" ? "switch_mode" as const : "other" as const, rawInput: payload, status: "pending" as const },
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },

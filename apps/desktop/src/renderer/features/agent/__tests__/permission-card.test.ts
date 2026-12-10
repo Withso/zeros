@@ -24,6 +24,7 @@ import {
   relativizePath,
 } from "../permission-card";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
+import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { mapApprovalToCanonical } from "../../../../engine/agents/adapters/codex/app-server-adapter";
 
 const CWD = "/Users/x/repos/ws-feverfew";
@@ -107,6 +108,25 @@ describe("describePermission", () => {
     expect(html).not.toContain("Allow for this");
     const yes = html.match(/<button\b[^>]*>.*?>Yes<.*?<\/button>/)?.[0];
     expect(yes).not.toContain("↵");
+  });
+  it("asks about a call Auto mode couldn't check with Approve once or No", () => {
+    const request = {
+      ...req("other", "Bash", { command: "rm -rf dist" }),
+      ...claudeAutoUncheckedGate({ autoModeUnchecked: true }),
+      options: [
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+      ],
+    } as RequestPermissionRequest;
+    const html = renderToStaticMarkup(createElement(PermissionCard, { request, onRespond: () => {} }));
+    expect(html).toContain(">Auto mode couldn&#x27;t check this</div>");
+    expect(html).toContain("rm -rf dist");
+    expect(html.match(/<button /g)).toHaveLength(2);
+    expect(html).toContain(">Approve once</span>");
+    expect(html).not.toContain(">Yes</span>");
+    expect(html).not.toContain("don&#x27;t ask again");
+    const no = html.match(/<button\b[^>]*>.*?>No<.*?<\/button>/)?.[0];
+    expect(no).toContain("↵");
   });
   it("shows a Read's file (relative) + file icon — the Task 3 fix", () => {
     // Claude Read: kind arrives as "other", file_path is ABSOLUTE.

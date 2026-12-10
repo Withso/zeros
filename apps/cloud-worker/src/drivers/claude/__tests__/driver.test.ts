@@ -332,6 +332,31 @@ it.each([
   } finally { query.push(result(sent.uuid)); await turn; }
 });
 
+it("shows a call Auto mode couldn't check as an explicit Approve once gate without permission updates", async () => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_once" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!("Bash", { command: "git status" }, {
+      signal: new AbortController().signal, toolUseID: "unchecked", autoModeUnchecked: true,
+      suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash" }] }],
+    } as never);
+    expect(onPermission).toHaveBeenCalledWith(expect.objectContaining({ requiresExplicitApproval: true, allowLocalPolicies: false,
+      approveOnce: true, title: "Auto mode couldn't check this" }), expect.any(AbortSignal));
+    expect(decision).toEqual({ behavior: "allow", updatedInput: { command: "git status" } });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it("keeps Claude's refusal for unchecked Auto mode calls until the worker's Claude pin supports asking", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, modeId: "plan", onPermission: vi.fn(async () => ({ outcome: { outcome: "cancelled" as const } })) });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  expect(query.args.options.canUseTool).toBeTypeOf("function");
+  expect(query.args.options).not.toHaveProperty("askWhenAutoModeCannotCheck");
+  query.push(result(sent.uuid)); await turn;
+});
+
 it("deduplicates Claude tool/dialog questions and uses only the tool's answer channel", async () => {
   const { driver, queries } = setup();
   let answer!: (response: QuestionResponse) => void;

@@ -3,6 +3,7 @@ import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
+import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
 import type { SteerOutcome } from "@zeros/protocol/messages";
@@ -3323,6 +3324,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         mcpServer?: { name: string; source: string };
         defaultToNo?: boolean;
         suppressAlwaysAllowRule?: boolean;
+        autoModeUnchecked?: true;
         matchedAskRule?: {
           source: string;
           toolName: string;
@@ -3403,6 +3405,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         ...(typeof options.title === "string" && options.title.trim()
           ? { title: options.title.trim() }
           : {}),
+        ...claudeAutoUncheckedGate(options),
         nativeRequestId:
           typeof options.requestId === "string" && options.requestId
             ? options.requestId
@@ -3534,6 +3537,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       suggestions?: PermissionUpdate[];
       defaultToNo?: boolean;
       suppressAlwaysAllowRule?: boolean;
+      autoModeUnchecked?: true;
       matchedAskRule?: {
         source: string;
         toolName: string;
@@ -3543,7 +3547,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   ): Promise<PermissionResult> {
     const permissionId = randomUUID();
     const requiresExplicitApproval =
-      options.defaultToNo === true || options.suppressAlwaysAllowRule === true;
+      options.defaultToNo === true || options.suppressAlwaysAllowRule === true || options.autoModeUnchecked === true;
     const domain = requiresExplicitApproval ? null : claudeChromeSessionPermission(options);
     const request: RequestPermissionRequest = {
       sessionId: state.zerosSessionId,
@@ -3551,6 +3555,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         typeof options.title === "string" && options.title.trim()
           ? options.title.trim()
           : "Claude in Chrome wants to use your browser",
+      ...claudeAutoUncheckedGate(options),
       nativeRequestId:
         typeof options.requestId === "string" && options.requestId
           ? options.requestId
@@ -4620,7 +4625,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                 .filter((server) => server.transport === "http" && ZEROS_CONTROL_NAMESPACES.includes(server.name))
                 .map((server) => server.name),
             ),
-          ) }),
+          ),
+          // Claude runs a call its Auto mode check could not judge once the
+          // callback allows it, so only a host whose prompts reach a person
+          // may ask; others keep Claude's refusal.
+          ...(this.ctx.personAnswersPermissions ? { askWhenAutoModeCannotCheck: true } : {}) }),
       // (A) Blocking-dialog channel. Wired defensively: if this CLI routes
       // AskUserQuestion through onUserDialog we handle it here; otherwise the
       // canUseTool special-case (B) covers it. Deliberately exclude Claude in

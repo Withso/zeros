@@ -979,6 +979,10 @@ export interface RequestPermissionRequest {
    * shows Yes/No, starts on No and has no global approval shortcut. Saved
    * policies and broader approval options must not bypass this request. */
   requiresExplicitApproval?: boolean;
+  /** With `requiresExplicitApproval`, the allow choice covers this one call
+   * and grants nothing further, so the card labels it "Approve once". Older
+   * clients ignore it and show their explicit Yes/No gate. */
+  approveOnce?: boolean;
   /** Vendor correlation id (SDK control request_id / Codex RequestId).
    *  Used by the renderer to dedupe a replayed request on reconnect — the
    *  SDK re-arms in-flight requests on initialize and the adapter mints a

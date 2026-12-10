@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RequestPermissionRequest } from "../../../platform/bridge/agent-events";
+import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 import { permissionPolicyOption, type PolicyRule } from "../policies";
 
 const rule: PolicyRule = {
@@ -42,6 +43,11 @@ describe("permission policy eligibility", () => {
         requiresExplicitApproval: true,
       }),
     ).toBeNull();
+  });
+  it("never answers a call Auto mode couldn't check from a saved policy", () => {
+    const unchecked = { ...request, ...claudeAutoUncheckedGate({ autoModeUnchecked: true }) };
+    expect(permissionPolicyOption([rule], unchecked)).toBeNull();
+    expect(permissionPolicyOption([{ ...rule, decision: "reject" }], unchecked)).toBeNull();
   });
   it("retains native provider policy isolation", () => {
     expect(

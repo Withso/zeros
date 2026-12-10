@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "../claude-auto-mode";
+import { claudeRequiresExplicitApproval } from "../agent-modes";
+import { claudeAutoUncheckedGate, claudeUncheckedAutoDenials, claudeUncheckedAutoMessage } from "../claude-auto-mode";
 
 describe("Claude unchecked Auto mode actions", () => {
   it("keeps only denials Auto mode could not check", () => {
@@ -24,5 +25,17 @@ describe("Claude unchecked Auto mode actions", () => {
     const message = claudeUncheckedAutoMessage([{ tool_name: "Bash", auto_mode_unchecked: "no_verdict",
       tool_input: { command: `export ANTHROPIC_API_KEY=${key}` } }]);
     expect(message).not.toContain(key.slice(0, 24));
+  });
+});
+
+describe("Claude actions Auto mode hands to a person", () => {
+  it("makes only a literal autoModeUnchecked an explicit, once-only, policy-free gate", () => {
+    expect(claudeAutoUncheckedGate({ autoModeUnchecked: true })).toEqual({
+      requiresExplicitApproval: true, allowLocalPolicies: false, approveOnce: true, title: "Auto mode couldn't check this",
+    });
+    for (const options of [{}, { autoModeUnchecked: false }, { autoModeUnchecked: "true" }, { auto_mode_unchecked: true }])
+      expect(claudeAutoUncheckedGate(options)).toEqual({});
+    expect(claudeRequiresExplicitApproval({ autoModeUnchecked: true })).toBe(true);
+    expect(claudeRequiresExplicitApproval({ autoModeUnchecked: "true" })).toBe(false);
   });
 });

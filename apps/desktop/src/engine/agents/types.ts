@@ -273,6 +273,8 @@ export interface AgentGatewayOptions {
   previewGatewayFactory?: BoundaryPreviewGatewayFactory;
   /** Engine-owned product tools, scoped to one native Code execution. */
   sessionToolFactory?: import("./session-tools").AgentSessionToolFactory;
+  /** See AgentAdapterContext.personAnswersPermissions. */
+  personAnswersPermissions?: boolean;
 }
 
 // ── AgentAdapter — the per-CLI contract ──────────────────
@@ -295,6 +297,10 @@ export interface AgentAdapterContext {
   sessionDirRoot: string;
   /** Emit events up to the gateway. */
   emit: AgentGatewayEvents;
+  /** Every onPermissionRequest reaches a person who answers it or lets it
+   * time out. Providers may then ask about calls their own safety check could
+   * not judge. Hosts that answer prompts automatically leave this unset. */
+  personAnswersPermissions?: boolean;
 }
 
 export type AgentRole = "code";
