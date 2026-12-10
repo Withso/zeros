@@ -547,7 +547,8 @@ describe("prompt start time continuity", () => {
     const { client } = testClient();
     state.router.register(client);
     state.sessionAgent.set("session-1", agentId);
-    const binary = path.join(os.tmpdir(), `zeros-override-${agentId}-${process.pid}-${cause}`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-override-"));
+    const binary = path.join(dir, `${agentId}-${cause}`);
     fs.writeFileSync(binary, "#!/bin/sh\necho 'v1.0.10'\n");
     fs.chmodSync(binary, 0o755);
     try {
@@ -564,7 +565,7 @@ describe("prompt start time continuity", () => {
       }) }));
       expect(JSON.stringify(persisted.mock.calls)).not.toContain(binary);
     } finally {
-      fs.rmSync(binary, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
