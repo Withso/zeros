@@ -30,6 +30,8 @@ export type CloudPrReaderDeps = {
   githubFetch: typeof fetch;
   githubApiUrl?: string;
   now?(): number;
+  /** How long a workspace document read from the control plane, or a PR read's GitHub query, took (census only). */
+  timing?(hop: "document" | "github", ms: number): void;
 };
 
 const slug = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)
@@ -766,7 +768,12 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     const [account, doc] = await Promise.all([
       evidence(accounts, org, loadAccount(request.organizationId), connectionChanged ? "now" : "none",
         [["connection", request.hint?.connection], ["confirmed", confirmed]]),
-      evidence(documents, docKey, () => { mainCloudRequestCensus.detail("pr_reader"); return deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`); },
+      evidence(documents, docKey, () => {
+        mainCloudRequestCensus.detail("pr_reader");
+        const startedAt = now();
+        return deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`)
+          .finally(() => deps.timing?.("document", now() - startedAt));
+      },
         checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none",
         [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace]]),
     ]);
@@ -997,11 +1004,13 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const asked = joined?.parts ?? parts;
       let pending = joined?.read;
       if (!pending) {
+        const startedAt = now();
         const read = run(resolved.read, statusLookup(resolved.read, parsed.data.prNumber, parts, resolved.generation), started);
         const flight = { parts, read };
         flights.set(key, [...flights.get(key) ?? [], flight]);
         while (flights.size > 64) flights.delete(flights.keys().next().value!);
         const settle = () => {
+          deps.timing?.("github", now() - startedAt);
           const left = flights.get(key)?.filter(entry => entry !== flight);
           if (left?.length) flights.set(key, left); else if (flights.get(key)) flights.delete(key);
         };

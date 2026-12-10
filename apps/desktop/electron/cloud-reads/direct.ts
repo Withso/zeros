@@ -147,6 +147,7 @@ export class DirectReads {
     const frame = { type: "WORKSPACE_REQUEST", source: "browser", timestamp: this.now(), id, op: DIRECT_GITHUB_PR_OPERATION, params };
     if (!isDirectGithubFrame(frame)) return null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = this.now();
     const sent = this.send(link, socket, id, frame, false);
     const timeout = new Promise<null>(resolve => {
       timer = setTimeout(() => { this.cancel({ workspaceId, id }); resolve(null); }, timeoutMs);
@@ -154,11 +155,19 @@ export class DirectReads {
     });
     const reply = await Promise.race([sent, timeout]);
     clearTimeout(timer);
-    if (!reply || !("frame" in reply)) return null;
-    const answer = reply.frame as { type?: unknown; result?: unknown };
-    if (answer.type !== "WORKSPACE_RESPONSE") return null;
+    const answer = reply && "frame" in reply ? reply.frame as { type?: unknown; result?: unknown } : null;
+    if (answer?.type !== "WORKSPACE_RESPONSE") { this.hop("vm_miss", this.now() - startedAt); return null; }
+    this.hop("vm", this.now() - startedAt);
     this.census.github++;
     return { result: answer.result };
+  }
+
+  /** How long one hop of a cloud PR read took, for the census line. */
+  hop(name: CloudPrHop, ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0) return;
+    this.bump();
+    const held = this.census.hops[name] ??= { count: 0, total: 0, max: 0 };
+    held.count++; held.total += ms; held.max = Math.max(held.max, ms);
   }
 
   private send(link: Link, socket: ReadSocket, id: string, frame: Record<string, unknown>, keep: boolean): Promise<CloudReadRequestReply> {
@@ -466,22 +475,33 @@ export class DirectReads {
     const census = this.census;
     this.census = emptyCensus();
     if (!census.direct && !census.relay && !census.refused && !census.grants && !census.github && !Object.keys(census.grantRefused).length &&
-      !Object.keys(census.closes).length) return false;
+      !Object.keys(census.closes).length && !Object.keys(census.hops).length) return false;
     const list = (counts: Record<string, number>) => Object.entries(counts).map(([name, count]) => `${name}:${count}`).join(",") || "-";
+    const hops = HOPS.flatMap(name => {
+      const held = census.hops[name];
+      return held ? [`${name}:${held.count}/${Math.round(held.total / held.count)}/${Math.round(held.max)}`] : [];
+    }).join(",");
     this.deps.log(`direct=${census.direct} relay=${census.relay} refused=${census.refused} grants=${census.grants} ` +
-      `grant_refused=${list(census.grantRefused)} closes=${list(census.closes)}${census.github ? ` github=${census.github}` : ""}`);
+      `grant_refused=${list(census.grantRefused)} closes=${list(census.closes)}${census.github ? ` github=${census.github}` : ""}` +
+      (hops ? ` hops=${hops}` : ""));
     return true;
   }
 }
+
+/** The hops of a cloud PR read, in order: the VM's GitHub read (`vm` answered, `vm_miss` refused or silent), then on
+ * this Mac the control-plane workspace document read and the GitHub query. */
+export type CloudPrHop = "vm" | "vm_miss" | "document" | "github";
+const HOPS: readonly CloudPrHop[] = ["vm", "vm_miss", "document", "github"];
 
 /** Renewal refusals that will not pass on a retry. */
 const PERMANENT_RENEWAL_REFUSALS: ReadonlySet<string> = new Set(["direct_reads_unavailable", "worker_update_required",
   "cloud_workspace_not_running", "session_revoked", "device_registration_changed"]);
 const requestKey = (workspaceId: string, id: string) => `${workspaceId}\u0000${id}`;
 
-/** `github`: PR reads the VM answered (also counted in `direct`). */
-interface Census { direct: number; relay: number; refused: number; grants: number; github: number; grantRefused: Record<string, number>; closes: Record<string, number> }
-function emptyCensus(): Census { return { direct: 0, relay: 0, refused: 0, grants: 0, github: 0, grantRefused: {}, closes: {} }; }
+/** `github`: PR reads the VM answered (also counted in `direct`); `hops`: milliseconds per cloud PR read hop. */
+interface Census { direct: number; relay: number; refused: number; grants: number; github: number; grantRefused: Record<string, number>;
+  closes: Record<string, number>; hops: Partial<Record<CloudPrHop, { count: number; total: number; max: number }>> }
+function emptyCensus(): Census { return { direct: 0, relay: 0, refused: 0, grants: 0, github: 0, grantRefused: {}, closes: {}, hops: {} }; }
 
 /** The grant route's refusal as a closed name (its error code, else its HTTP status) and status. */
 function grantRefusal(error: unknown): { code: string; status?: number } {

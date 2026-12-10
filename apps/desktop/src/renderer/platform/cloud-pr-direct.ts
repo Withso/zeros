@@ -9,7 +9,7 @@
 // once when main's GitHub read fails (GITHUB_API_ERROR). A rate limit keeps its own error.
 
 import { isElectron, nativeInvoke } from "./runtime";
-import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
+import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp, cloudPrRefVersion } from "./cloud-github-pr";
 import { cloudGithubPrWriteVersion } from "./cloud-github-pr-writes";
 import { cloudGithubPrDocumentRevision, cloudGithubPrHead, cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
@@ -78,9 +78,11 @@ export function resetCloudPrDirect(): void {
 // re-reads. Surfaces reacting to one signal already share its read in flight. A read whose lifetime only such a signal
 // moved reuses the settled one, for a short while, while the catalog's head for its repository is the head a PR read
 // saw, under the same account, connection, pin and writes, and only for a part read no earlier than that PR read.
+// A ref notice since the settled read started is never covered by it: the notice arrives before the catalog's head
+// moves, so an equal head is no evidence that read saw the push.
 // A read under an unchanged lifetime (an explicit refresh, a poll) and anything else reads again.
 const REUSE_MS = 10_000;
-const settledReads = new Map<string, { seq: number; at: number; lifetime: string; value: unknown }>();
+const settledReads = new Map<string, { seq: number; at: number; lifetime: string; refs: number; value: unknown }>();
 const observedHeads = new Map<string, { seq: number; head: string }>();
 let readSeq = 0;
 
@@ -103,16 +105,16 @@ function reused<T>(workspaceId: string, prNumber: number, part: string, read: ()
   const key = JSON.stringify([reuse.group, part]);
   const lifetime = lifetimeOf(workspaceId, prNumber)?.key;
   if (!lifetime) return read();
-  const held = settledReads.get(key), seen = observedHeads.get(reuse.group);
+  const held = settledReads.get(key), seen = observedHeads.get(reuse.group), refs = cloudPrRefVersion(workspaceId);
   if (held && seen && reuse.head && seen.head === reuse.head && held.seq >= seen.seq && held.lifetime !== lifetime &&
-      Date.now() - held.at <= REUSE_MS)
+      held.refs === refs && Date.now() - held.at <= REUSE_MS)
     return Promise.resolve(held.value as T);
   const seq = ++readSeq, at = Date.now();
   const pending = read();
   return pending && pending.then(value => {
     if (reuseGroup(workspaceId, prNumber)?.group !== reuse.group) return value;
     settledReads.delete(key);
-    settledReads.set(key, { seq, at, lifetime, value });
+    settledReads.set(key, { seq, at, lifetime, refs, value });
     while (settledReads.size > 128) settledReads.delete(settledReads.keys().next().value!);
     const head = part === "pr" && value && typeof value === "object" ? (value as { headSha?: unknown }).headSha : undefined;
     if (typeof head === "string" && (observedHeads.get(reuse.group)?.seq ?? 0) < seq) {

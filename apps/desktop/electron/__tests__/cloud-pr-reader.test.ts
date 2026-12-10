@@ -773,3 +773,24 @@ describe("why a GitHub read on this Mac failed", () => {
       .toBe("github_failed command=cloud_pr_status reads=gh.prGet,gh.prChecks cause=other");
   });
 });
+
+// R11-3: the ~14 s between a push and the new commit in Review was not attributable to any hop.
+describe("hop timings for the census", () => {
+  it("times the control-plane document read and the GitHub query of a PR read, failed or not", async () => {
+    let now = 1_000_000;
+    const timing = vi.fn();
+    const githubFetch = vi.fn<typeof fetch>(async () => { now += 1_500; return Response.json({ data: graph() }); });
+    const controlPlane = vi.fn(async (path: string) => {
+      if (path.startsWith("/v1/cloud-v2/github/connection")) return connection();
+      now += 400;
+      return workspaceDoc();
+    });
+    const reader = createCloudPrReader({ credential: async () => ({ accessToken: "ghu_synthetic_token_t_padding", githubUserId: "77" }),
+      githubFetch, session: async () => session, controlPlane, now: () => now, timing });
+    await reader.read(request);
+    expect(timing.mock.calls).toEqual([["document", 400], ["github", 1_500]]);
+    githubFetch.mockImplementationOnce(async () => { now += 15_000; throw new DOMException("timeout", "TimeoutError"); });
+    await expect(reader.read({ ...request, prNumber: 57 })).rejects.toMatchObject({ code: "GITHUB_API_ERROR" });
+    expect(timing.mock.calls.slice(2)).toEqual([["github", 15_000]]);
+  });
+});

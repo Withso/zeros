@@ -50,6 +50,7 @@ import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
 import { workspacePrRefVersion } from "../../pr/pr-ref-version";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudGithubPrScope, useCloudGithubPrScope } from "../../../platform/cloud-github-pr-scope";
+import { cloudPrRefVersion } from "../../../platform/cloud-github-pr";
 import { documentIsForeground, observeForeground, pollWhileForeground } from "../../../shared/lib/element-activity";
 import {
   CHECKS_POLL_ACTIVE_MS,
@@ -107,6 +108,9 @@ export interface ReviewSnapshot {
   loadedAt: number;
   /** A refresh signal arrived while the tab was inactive/hidden. */
   stale: boolean;
+  /** Cloud only: a read that started after a ref notice (the branch moved) is in flight, so a newer commit than the
+   *  shown ones may be coming. Cleared when that read's commits answer or fail. */
+  commitsIncoming: boolean;
 }
 
 const EMPTY_SNAPSHOT: ReviewSnapshot = {
@@ -122,6 +126,7 @@ const EMPTY_SNAPSHOT: ReviewSnapshot = {
   refreshing: false,
   loadedAt: 0,
   stale: false,
+  commitsIncoming: false,
 };
 
 export function reviewStatusPending(
@@ -150,6 +155,8 @@ interface Entry {
   /** Invalidates reads that began before a newer refresh signal or mutation. */
   generation: number;
   refsVersion: number;
+  /** The cloud ref version (workspace and repository notices) the last full read started under. */
+  cloudRefsVersion: number;
 }
 
 const cache = new Map<string, Entry>();
@@ -266,6 +273,7 @@ function entryFor(key: string): Entry {
       inflightChecks: null,
       generation: 0,
       refsVersion: 0,
+      cloudRefsVersion: 0,
     };
     cache.set(key, e);
     // Bound the cache: PR review snapshots are small, but a long session
@@ -329,10 +337,16 @@ async function refreshFull(
   if (e.inflightFull) return e.inflightFull;
   const generation = e.generation;
   e.refsVersion = workspacePrRefVersion(target.workspaceId);
+  // Cloud: a ref notice since the last read means the branch moved, and GitHub's answer may hold a newer commit than
+  // the shown list. Local reads its engine's own refs and keeps its list as is.
+  const cloud = !isLocalReviewWorkspace(target.workspaceId);
+  const cloudRefs = cloud ? cloudPrRefVersion(target.workspaceId) : 0;
+  const incoming = cloud && cloudRefs !== e.cloudRefsVersion && e.snap.commits !== null;
+  e.cloudRefsVersion = cloudRefs;
   e.inflightFull = (async () => {
     let superseded = false;
     let stopAfterAuth = false;
-    patch(key, { refreshing: true, stale: false });
+    patch(key, { refreshing: true, stale: false, ...(incoming ? { commitsIncoming: true } : {}) });
     try {
       // Probe auth until it confirms a signed-in user, then trust the cached
       // verdict (authed === true). While still unauthenticated we re-probe on
@@ -370,7 +384,8 @@ async function refreshFull(
               publish({ ...(next ? { pr: next } : {}), ...(next && commitsPredateHead(e.snap, next) ? { commits: null } : {}),
                 authed: true, error: null, loadedAt: Date.now() });
             } else {
-              publish({ [resource]: value, resourceErrors: { ...e.snap.resourceErrors, [resource]: null } });
+              publish({ [resource]: value, resourceErrors: { ...e.snap.resourceErrors, [resource]: null },
+                ...(resource === "commits" ? { commitsIncoming: false } : {}) });
             }
           } catch (error) {
             if (isAuthFailure(error)) {
@@ -378,7 +393,8 @@ async function refreshFull(
               publish({ authed: false });
             } else if (!authFailed) {
               publish(resource === "pr" ? { error: reviewReadFailure(error) }
-                : { resourceErrors: { ...e.snap.resourceErrors, [resource]: reviewReadFailure(error) } });
+                : { resourceErrors: { ...e.snap.resourceErrors, [resource]: reviewReadFailure(error) },
+                  ...(resource === "commits" ? { commitsIncoming: false } : {}) });
             }
           }
         };
@@ -399,7 +415,9 @@ async function refreshFull(
       else patch(key, { error: reviewReadFailure(err) });
     } finally {
       e.inflightFull = null;
-      if (currentReviewEntry(provider, target, key, e)) patch(key, { refreshing: false });
+      // A superseded read leaves the incoming commit to the successor it starts below; any other ending clears it.
+      if (currentReviewEntry(provider, target, key, e))
+        patch(key, { refreshing: false, ...(superseded && documentIsForeground() ? {} : { commitsIncoming: false }) });
     }
     // An event or mutation that landed during this request invalidated its
     // response. Run exactly one successor after releasing the in-flight slot.

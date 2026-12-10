@@ -8,7 +8,7 @@ import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../../src/engine/cloud-workspace-capability";
 import { mainCloudRequestCensus } from "../../cloud-request-census";
-import { readCloudPrStatus } from "../../cloud-reads/github";
+import { readCloudPrStatus, recordCloudPrHop } from "../../cloud-reads/github";
 import { getValidSessionForMain, onMainAuthSessionChanged, onMainAuthSessionRetired } from "./auth-session";
 import type { CommandHandler } from "../router";
 
@@ -38,6 +38,7 @@ function cloudPrReader() {
       return response.json();
     },
     githubFetch: fetch,
+    timing: recordCloudPrHop,
   });
   // Replies to reads started before a sign-out or account switch are not delivered; a GitHub credential change
   // (rotation, reconnect, disconnect) restarts them once with the current credential.
