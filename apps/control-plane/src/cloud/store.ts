@@ -1800,11 +1800,11 @@ export class CloudV2Store {
   }
 
   /** Running workspaces whose worker went silent with work pending since before `before`, longest silent first:
-   * `pending` is a turn when one was begun, else a message. */
+   * `pending` is a turn when a silent turn matched (the same term as the selection), else a message. */
   async silentWorkers(before: Date, limit = 4): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; silent_since: Date; turn: boolean }>(
       `SELECT w.id,greatest(coalesce(w.active_at,w.updated_at),coalesce(w.running_at,w.updated_at)) AS silent_since,
-         EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.state IN ('dispatching','accepted')) AS turn
+         ${SILENT_TURN(sql`$1`).text} AS turn
        ${cloudV2SilentWorkers(sql`$1`).text} ORDER BY silent_since LIMIT $2`, [before, limit]));
     return rows.map(row => ({ id: row.id, silentSince: row.silent_since.toISOString(), pending: row.turn ? "turn" : "message" }));
   }

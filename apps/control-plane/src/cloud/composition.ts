@@ -64,6 +64,7 @@ import { accountStreamSubscription } from "./account-stream.js";
 import { accountStreamSecurityTopic, createAccountStream } from "./account-stream-runtime.js";
 import { DeployDrain } from "./deploy-drain.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
+import { silentWorkerProbe } from "./silent-worker-probe.js";
 import { CloudRecovery } from "./recovery.js";
 import { CloudRecoveryStore, RECOVERY_CHANNEL } from "./recovery-store.js";
 import { recoveryWorkerReady } from "./recovery-ready.js";
@@ -1049,7 +1050,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     checkpointRetry: v2.checkpointRetry === true,
     healFailed: v2.failedHeal !== false,
     wakeBreaker: v2.wakeBreaker !== false,
-    ...(v2.silentWorkerStop === true ? { silentWorkerStop: true } : {}),
+    ...(v2.silentWorkerStop === true ? { silentWorkerStop: true,
+      silentWorkerAbsent: silentWorkerProbe({ route: workerRoute, mint: (id, boot) => signer.mint(id, boot) }) } : {}),
     // Retention (CLOUD_V2_RETENTION_ENABLED): absent while off, so stops checkpoint and restores create as before.
     ...(v2.retention === true ? { retention: true, ...(v2.backupForksPerHour ? { backupForksPerHour: v2.backupForksPerHour } : {}),
       ...(v2.maintenancePerHour ? { maintenancePerHour: v2.maintenancePerHour } : {}), ...(v2.maintenancePerDay ? { maintenancePerDay: v2.maintenancePerDay } : {}),
