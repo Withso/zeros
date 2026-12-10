@@ -105,7 +105,7 @@ import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
 import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 import type { InitializeResponse } from "../../platform/bridge/agent-events";
-import { acpInventoryChoices, advertisedSessionModels, type SelectSessionOption } from "./session-config-options";
+import { acpInventoryChoices, advertisedSessionModels, withAccountEfforts, type SelectSessionOption } from "./session-config-options";
 import { useAcpModelInventory } from "./use-acp-model-inventory";
 import { loadAcpModelInventory } from "./acp-model-inventory-client";
 import { useAccountModels } from "./account-model-cache";
@@ -157,6 +157,12 @@ function effortLevelsForRow(row: Row) {
     row.model.effortLevels ??
     effortLevelsFor(row.agent.id, row.model.value, null)
   );
+}
+
+/** Antigravity lists each model, and its effort levels, per account rather
+ *  than in the bundled catalog; hand that one model to the catalog helpers. */
+function accountRowCatalog(row: Row): InitializeResponse | null {
+  return row.family === "antigravity" ? ({ protocolVersion: 1, _meta: { models: [row.model] } } as InitializeResponse) : null;
 }
 
 function rowSupportsEffort(row: Row): boolean {
@@ -311,7 +317,8 @@ export function AgentModelMenu({
         const confirmedIds = (managedHere ? selectedModelsByAgent?.get(agent.id) : undefined) ??
           (ownedModels ? (fromAccount ? accountModels?.selectedModelIds : selectedModelIds) : catalog?._meta?.selectedModelIds);
         const models = liveModel && agent.id === value?.agentId
-          ? advertisedSessionModels(liveModel, confirmedIds)
+          ? withAccountEfforts(advertisedSessionModels(liveModel, confirmedIds),
+              fromAccount ? acpInventoryChoices(ownedModels, undefined, null) : undefined)
           : managedHere
             ? acpInventoryChoices(ownedModels, confirmedIds, agent.id === value?.agentId ? value?.model ?? null : null)
             : modelsForAgent(agent.id, catalog, agent, organizationLocal, selectedOpenCodeModels);
@@ -438,6 +445,9 @@ export function AgentModelMenu({
   const activeSpeed = value?.agentId
     ? effectiveModelSpeed(value.agentId, activeModel, initialize, value.speed, value.fast)
     : "off";
+  // An Antigravity chat's levels come from the account list, not the session.
+  const activeAccountCatalog = activeRow ? accountRowCatalog(activeRow) : null;
+  const activeCatalog = activeAccountCatalog ?? initialize;
   const activeConfiguration: ModelConfiguration | null =
     value?.agentId && activeModel
       ? {
@@ -445,7 +455,7 @@ export function AgentModelMenu({
             value.agentId,
             activeModel,
             value.effort,
-            initialize,
+            activeCatalog,
           ),
           speed: activeSpeed,
           fast: activeSpeed !== "off",
@@ -453,12 +463,11 @@ export function AgentModelMenu({
         }
       : null;
   const canConfigureActive =
-    !liveModel &&
-    !currentManaged &&
+    (!!activeAccountCatalog || (!liveModel && !currentManaged)) &&
     !!value?.agentId &&
     !!activeModel &&
     !activeRow?.unavailable &&
-    (agentSupportsEffort(value.agentId, activeModel, initialize) ||
+    (agentSupportsEffort(value.agentId, activeModel, activeCatalog) ||
       agentSupportsFast(value.agentId, activeModel, initialize) || !!activeRow?.model.supportsUltrafast ||
       !!modelContextOptions(activeRow?.model));
 
@@ -466,7 +475,7 @@ export function AgentModelMenu({
     if (!value?.agentId || !activeModel || !activeConfiguration) return;
     const speed = next.speed ?? activeSpeed;
     const configuration = { ...activeConfiguration, ...next, speed, fast: speed !== "off" };
-    rememberModelConfiguration(value.agentId, activeModel, next);
+    rememberModelConfiguration(value.agentId, activeModel, next, activeCatalog);
     onConfigure(configuration);
   };
 
@@ -633,7 +642,8 @@ export function AgentModelMenu({
   const configurationFor = (row: Row, isActive: boolean) =>
     isActive && activeConfiguration
       ? activeConfiguration
-      : resolveModelConfiguration(row.agent.id, row.model.value, modelCatalogInitialize(row.agent.id, value?.agentId, initialize));
+      : resolveModelConfiguration(row.agent.id, row.model.value,
+        accountRowCatalog(row) ?? modelCatalogInitialize(row.agent.id, value?.agentId, initialize));
   const shortcutRange = favoriteRows.length > 1 ? `⌃⌘1–${favoriteRows.length}` : "⌃⌘1";
 
   return (
