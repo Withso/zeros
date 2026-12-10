@@ -14,7 +14,7 @@ const props: QueuedMessagesCardProps = {
 function render(overrides: Partial<QueuedMessagesCardProps> = {}) {
   return renderToStaticMarkup(createElement(QueuedMessagesCard, { ...props, ...overrides }));
 }
-const header = (html: string) => /aria-expanded="[^"]*"[^>]*>([\s\S]*?)<svg/.exec(html)?.[1]?.replace(/<[^>]+>/g, "") ?? "";
+const header = (html: string) => /aria-expanded="[^"]*"[^>]*>([\s\S]*?)<svg/.exec(html)?.[1]?.split(/<[^>]*>/).join("") ?? "";
 describe("cloud readiness in the existing queued card", () => {
   it.each([false, true])("shows the forwarded draft with a queued PR action (cloud waiting: %s)", waiting => {
     const html = render({ waiting, messages: [{ ...props.messages[0], text: "Create a PR", autoAction: "create-pr",
