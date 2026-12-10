@@ -179,6 +179,10 @@ d("reviewed WorkOS account recovery", () => {
       email,
       displayName: "Recovery Target",
     });
+    const personal = async () => (await pool.query<{ id: string }>(
+      "SELECT id FROM organizations WHERE created_by = $1 AND is_personal", [original.id])).rows;
+    const personalBefore = await personal();
+    expect(personalBefore).toHaveLength(1);
     const collaborative = await pool.query<{ id: string }>(
       `INSERT INTO organizations (
          slug, name, created_by, is_personal, cloud_workspaces_allowed
@@ -360,6 +364,8 @@ d("reviewed WorkOS account recovery", () => {
       [original.id],
     );
     expect(memberships.rows).toEqual([{ is_personal: true }]);
+    // The account's GitHub App connection lives in this Personal organization, so recovery keeps it.
+    expect(await personal()).toEqual(personalBefore);
   });
 
   it("recovers a provider identity without silently cancelling a pending account deletion", async () => {

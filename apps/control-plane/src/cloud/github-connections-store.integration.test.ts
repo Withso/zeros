@@ -5,6 +5,7 @@ import { CloudGithubConnections } from "./github-connections.js";
 import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -13,6 +14,9 @@ import {
   vi,
 } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
+import { configureCloudPersonal } from "../db-context.js";
+import { grantTestPro } from "../test-pro.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { withSystemTx } from "../db.js";
 import { CloudGithubConnectionStore } from "./github-connections-store.js";
 import { HttpError } from "../authz.js";
@@ -717,5 +721,251 @@ database("cloud GitHub connection ownership and rotation", () => {
     const removed = await list();
     expect(removed.status).toBe(404);
     expect(await removed.json()).toEqual({ error: { code: "not_found", message: expect.any(String) } });
+  });
+
+  describe("the account's App connection in every organization", () => {
+    let accountStore: CloudGithubConnectionStore, personalId: string, otherOrgId: string;
+    const personal = () => ({ organizationId: personalId, userId });
+    const other = () => ({ organizationId: otherOrgId, userId });
+    const otherPerson = { id: "456", login: "different-user" };
+    beforeEach(async () => {
+      accountStore = new CloudGithubConnectionStore(pool, keys, { accountConnection: true });
+      personalId = randomUUID();
+      otherOrgId = randomUUID();
+      await pool.query(`INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed)
+        VALUES($1,$2,'Personal',$3,true,false),($4,$5,'Other',$3,false,true)`, [personalId, `p-${personalId}`, userId, otherOrgId, `o-${otherOrgId}`]);
+      await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$3,'owner'),($2,$3,'owner')", [personalId, otherOrgId, userId]);
+    });
+    afterEach(() => configureCloudPersonal(pool, false));
+    const connect = (person = identity, material: typeof app = app) =>
+      accountStore.saveAccount(userId, { intent: "connect", select: true }, person, material);
+    const selectApp = async (target = scope()) => accountStore.select(target, await accountStore.fingerprint(target), "github-app", async () => {});
+    const appRows = async () => (await pool.query<{ id: string; org_id: string; generation: string; version: number }>(
+      "SELECT id,org_id,generation,version FROM cloud_github_credentials WHERE owner_user_id=$1 AND method='github-app' ORDER BY updated_at DESC",
+      [userId])).rows;
+
+    it("reads the account's App row in another organization only while the flag is on", async () => {
+      const saved = await connect();
+      expect((await store.status(scope())).methods["github-app"].configured).toBe(false);
+      expect((await accountStore.status(scope())).methods["github-app"]).toMatchObject({ configured: true, login: identity.login });
+      await selectApp();
+      const credential = await accountStore.credential(scope());
+      expect(credential.material).toEqual(app);
+      expect(credential.identity).toEqual(identity);
+      expect((await accountStore.selectedIdentity(scope()))?.identity).toEqual(identity);
+      await withSystemTx(pool, async (tx) => {
+        expect((await accountStore.fingerprintsForPeople(tx, organizationId, [userId])).get(userId)).toBe(await accountStore.fingerprint(scope(), tx));
+        expect(await accountStore.gitAuthor(scope(), tx)).toEqual({ name: identity.login, email: `${identity.id}+${identity.login}@users.noreply.github.com` });
+        expect(await store.gitAuthor(scope(), tx)).toBeNull();
+      });
+      expect(await appRows()).toEqual([expect.objectContaining({ id: saved.id, org_id: personalId })]);
+    });
+
+    it("keeps an organization's fingerprint through a same-user reconnect and changes it on a switch", async () => {
+      await connect();
+      await selectApp();
+      const before = await accountStore.fingerprint(scope());
+      await accountStore.saveAccount(userId, { intent: "reconnect", select: true }, identity, { ...app, accessToken: "synthetic-replaced" });
+      expect(await accountStore.fingerprint(scope())).toBe(before);
+      expect((await accountStore.credential(scope())).material.accessToken).toBe("synthetic-replaced");
+      await accountStore.saveAccount(userId, { intent: "switch", select: true }, otherPerson, app);
+      expect(await accountStore.fingerprint(scope())).not.toBe(before);
+    });
+
+    it("renews the account row from another organization under the Personal organization's lock", async () => {
+      await connect(identity, { ...app, expiresAt: Date.now() - 1 });
+      await selectApp();
+      const refresh = vi.fn(async () => ({ ...app, accessToken: "synthetic-renewed" }));
+      const holder = await pool.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query(
+          `SELECT pg_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0))`, [personalId, userId]);
+        let settled = false;
+        const pending = accountStore.credential(scope(), refresh).finally(() => { settled = true; });
+        pending.catch(() => {});
+        await delay(300);
+        expect(settled).toBe(false);
+        expect(refresh).not.toHaveBeenCalled();
+        await holder.query("COMMIT");
+        expect((await pending).material.accessToken).toBe("synthetic-renewed");
+      } finally {
+        holder.release();
+      }
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(await appRows()).toEqual([expect.objectContaining({ org_id: personalId, version: 2 })]);
+      expect((await pool.query("SELECT refresh_lease FROM cloud_github_credentials WHERE org_id=$1", [personalId])).rows)
+        .toEqual([{ refresh_lease: null }]);
+    });
+
+    it("only stops using the App when an organization disconnects it; Personal removes the connection", async () => {
+      await connect();
+      await selectApp();
+      await selectApp(other());
+      await accountStore.disconnect(scope(), await accountStore.fingerprint(scope()), "github-app");
+      expect((await accountStore.status(scope())).selectedMethod).toBeNull();
+      expect(await appRows()).toHaveLength(1);
+      expect((await accountStore.credential(other())).material).toEqual(app);
+
+      configureCloudPersonal(pool, true);
+      await grantTestPro(pool, userId);
+      const workspace = randomUUID();
+      await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+        VALUES($1,$2,$3,'Other','example/project','work','main','stopped')`, [workspace, otherOrgId, userId]);
+      const revision = async () => (await pool.query<{ login_revision: string }>(
+        "SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [workspace])).rows[0]!.login_revision;
+      const before = await revision();
+      await accountStore.disconnect(personal(), await accountStore.fingerprint(personal()), "github-app");
+      expect(await appRows()).toEqual([]);
+      expect(await revision()).not.toBe(before);
+      await expect(accountStore.credential(other())).rejects.toMatchObject({ code: "github_connection_required" });
+    });
+
+    it("keeps one GitHub account for an organization's PAT and the account's App", async () => {
+      await store.save(scope(), await store.fingerprint(scope()), otherPerson, pat);
+      await connect();
+      await expect(selectApp()).rejects.toMatchObject({ code: "github_account_mismatch" });
+      await expect(accountStore.saveAccount(userId, { intent: "reconnect", select: true, organizationId,
+        expected: await accountStore.fingerprint(scope()) }, identity, app)).rejects.toMatchObject({ code: "github_account_mismatch" });
+      await expect(accountStore.save(other(), await accountStore.fingerprint(other()), otherPerson, pat))
+        .rejects.toMatchObject({ code: "github_account_mismatch" });
+      expect((await accountStore.status(scope())).selectedMethod).toBe("pat");
+    });
+
+    it("saves an organization's App connection into the account row and selects it only there", async () => {
+      const saved = await accountStore.saveAccount(userId, { intent: "connect", select: true, organizationId,
+        expected: await accountStore.fingerprint(scope()) }, identity, app);
+      expect(await appRows()).toEqual([expect.objectContaining({ id: saved.id, org_id: personalId })]);
+      expect((await accountStore.status(scope())).selectedMethod).toBe("github-app");
+      expect((await accountStore.status(other())).selectedMethod).toBeNull();
+      await expect(accountStore.saveAccount(userId, { intent: "connect", select: true, organizationId,
+        expected: "0".repeat(64) }, identity, app)).rejects.toMatchObject({ code: "github_authorization_changed" });
+    });
+
+    it("moves the newest leftover App row into the account connection once, keeping its id and generation", async () => {
+      await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, accessToken: "synthetic-older" });
+      await store.save(other(), await store.fingerprint(other()), identity, { ...app, accessToken: "synthetic-newer" });
+      await pool.query("UPDATE cloud_github_credentials SET updated_at=now()-interval '1 hour' WHERE org_id=$1", [organizationId]);
+      const [newer, older] = await appRows();
+      const otherFingerprint = await store.fingerprint(other());
+      const results = await Promise.all([accountStore.account(userId), accountStore.account(userId), accountStore.status(scope())]);
+      expect(results[0]?.row).toMatchObject({ id: newer!.id, material: expect.objectContaining({ accessToken: "synthetic-newer" }) });
+      expect(results[1]?.row?.id).toBe(newer!.id);
+      expect(await appRows()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: newer!.id, org_id: personalId, generation: newer!.generation }),
+        expect.objectContaining({ id: older!.id, org_id: organizationId, generation: older!.generation }),
+      ]));
+      expect(await appRows()).toHaveLength(2);
+      expect((await accountStore.credential(scope())).material.accessToken).toBe("synthetic-newer");
+      expect(await accountStore.fingerprint(other())).toBe(otherFingerprint);
+      await expect(store.credential(other())).rejects.toMatchObject({ code: "github_connection_required" });
+    });
+
+    it("waits for a leftover row's renewal to finish before moving it", async () => {
+      await store.save(scope(), await store.fingerprint(scope()), identity, app);
+      await pool.query("UPDATE cloud_github_credentials SET refresh_lease=gen_random_uuid(),refresh_lease_until=now()+interval '45 seconds' WHERE org_id=$1",
+        [organizationId]);
+      expect((await accountStore.account(userId))?.row).toBeNull();
+      await expect(accountStore.credential(scope())).rejects.toMatchObject({ code: "github_connection_required" });
+      await pool.query("UPDATE cloud_github_credentials SET refresh_lease=NULL,refresh_lease_until=NULL WHERE org_id=$1", [organizationId]);
+      expect((await accountStore.credential(scope())).material).toEqual(app);
+      expect(await appRows()).toEqual([expect.objectContaining({ org_id: personalId })]);
+    });
+
+    it("moves a leftover row whose renewal lease lapsed", async () => {
+      await store.save(scope(), await store.fingerprint(scope()), identity, app);
+      await pool.query("UPDATE cloud_github_credentials SET refresh_lease=gen_random_uuid(),refresh_lease_until=now()-interval '1 second' WHERE org_id=$1",
+        [organizationId]);
+      expect((await accountStore.account(userId))?.row).toMatchObject({ material: app, leaseLapsed: false });
+      expect((await pool.query("SELECT org_id,refresh_lease FROM cloud_github_credentials WHERE owner_user_id=$1", [userId])).rows)
+        .toEqual([{ org_id: personalId, refresh_lease: null }]);
+    });
+
+    it("asks every cloud workspace to sign in again when a leftover row moves", async () => {
+      await store.save(other(), await store.fingerprint(other()), identity, app);
+      const workspace = randomUUID();
+      await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+        VALUES($1,$2,$3,'Team','example/project','work','main','stopped')`, [workspace, organizationId, userId]);
+      const revision = async () => (await pool.query<{ login_revision: string }>(
+        "SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [workspace])).rows[0]!.login_revision;
+      const before = await revision();
+      expect((await accountStore.account(userId))?.row?.material).toEqual(app);
+      expect(await revision()).not.toBe(before);
+    });
+
+    it("ends an organization's own App rows with the account connection, so no later read moves one back", async () => {
+      await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, accessToken: "synthetic-team" });
+      await connect();
+      await selectApp();
+      const retired: string[] = [];
+      accountStore.retirePair = async pair => { retired.push(pair.accessToken); return true; };
+      configureCloudPersonal(pool, true);
+      await grantTestPro(pool, userId);
+      await accountStore.disconnect(personal(), await accountStore.fingerprint(personal()), "github-app");
+      for (let read = 0; read < 2; read++) {
+        await expect(accountStore.credential(scope())).rejects.toMatchObject({ code: "github_connection_required" });
+        expect((await accountStore.account(userId))?.row).toBeNull();
+      }
+      expect(await appRows()).toEqual([]);
+      expect(retired).toEqual(["synthetic-team"]);
+    });
+
+    it("ends an organization's own App rows when GitHub refuses to renew the account connection", async () => {
+      await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, accessToken: "synthetic-team" });
+      await connect(identity, { ...app, expiresAt: Date.now() - 1 });
+      await selectApp();
+      const retired: string[] = [];
+      accountStore.retirePair = async pair => { retired.push(pair.accessToken); return true; };
+      const refused = vi.fn(async () => { throw new HttpError(401, "github_authorization_expired", "Reconnect."); });
+      await expect(accountStore.credential(scope(), refused)).rejects.toBeInstanceOf(HttpError);
+      expect(await appRows()).toEqual([]);
+      expect((await accountStore.account(userId))?.row).toBeNull();
+      await expect(accountStore.credential(scope())).rejects.toMatchObject({ code: "github_connection_required" });
+      expect(retired).toEqual(["synthetic-team"]);
+    });
+
+    it("moves no leftover App row while the person's organizations disagree on the GitHub account", async () => {
+      // Organization Y holds a PAT and an App row for one account and selects the App; X holds a newer App row for another.
+      await store.save(scope(), await store.fingerprint(scope()), identity, pat);
+      await store.save(scope(), await store.fingerprint(scope()), identity, app);
+      await store.select(scope(), await store.fingerprint(scope()), "github-app", async () => {});
+      await store.save(other(), await store.fingerprint(other()), otherPerson, { ...app, accessToken: "synthetic-hobby" });
+      await pool.query("UPDATE cloud_github_credentials SET updated_at=now()-interval '1 hour' WHERE org_id=$1", [organizationId]);
+      await expect(accountStore.credential(scope())).rejects.toMatchObject({ code: "github_connection_required" });
+      expect((await accountStore.account(userId))?.row).toBeNull();
+      expect((await appRows()).map(row => row.org_id).sort()).toEqual([organizationId, otherOrgId].sort());
+    });
+
+    it("reads a never-connected account and an unmovable leftover without taking a lock", async () => {
+      const query = vi.spyOn(pg.Client.prototype, "query");
+      const locks = () => query.mock.calls.filter(([text]) => typeof text === "string" && /pg_(try_)?advisory_xact_lock/.test(text)).length;
+      const reads = async () => {
+        const before = locks();
+        for (let read = 0; read < 3; read++) {
+          expect((await accountStore.account(userId))?.row).toBeNull();
+          await expect(accountStore.credential(scope())).rejects.toMatchObject({ code: "github_connection_required" });
+        }
+        return locks() - before;
+      };
+      try {
+        expect(await reads()).toBe(0);
+        // A leftover row that cannot be opened.
+        await store.save(scope(), await store.fingerprint(scope()), identity, app);
+        await pool.query("UPDATE cloud_github_credentials SET auth_tag=$2 WHERE org_id=$1", [organizationId, Buffer.alloc(16)]);
+        expect(await reads()).toBe(0);
+        // A renewal still holds the leftover row.
+        await pool.query("DELETE FROM cloud_github_credentials WHERE owner_user_id=$1", [userId]);
+        await store.save(scope(), await store.fingerprint(scope()), identity, app);
+        await pool.query("UPDATE cloud_github_credentials SET refresh_lease=gen_random_uuid(),refresh_lease_until=now()+interval '45 seconds' WHERE org_id=$1",
+          [organizationId]);
+        expect(await reads()).toBe(0);
+        // Leftover rows for two GitHub accounts.
+        await pool.query("UPDATE cloud_github_credentials SET refresh_lease=NULL,refresh_lease_until=NULL WHERE org_id=$1", [organizationId]);
+        await store.save(other(), await store.fingerprint(other()), otherPerson, app);
+        expect(await reads()).toBe(0);
+      } finally {
+        query.mockRestore();
+      }
+    });
   });
 });

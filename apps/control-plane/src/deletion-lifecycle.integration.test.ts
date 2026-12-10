@@ -17,6 +17,7 @@ import {
   DeletionLifecycleProcessor,
 } from "./deletion-lifecycle.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
+import { sealGithubCredential } from "./cloud/github-credential-envelope.js";
 import { createOpsRoutes } from "./ops.js";
 import {
   MAX_ACCOUNT_WORKOS_ERASURE_SUBJECTS,
@@ -853,6 +854,60 @@ d("account, organization, and operator deletion lifecycle", () => {
         },
       ],
     });
+  });
+
+  it("erases the account's cloud GitHub credentials in every organization and retires them only after commit", async () => {
+    const customer = await signup("GithubPurge");
+    const owner = await signup("GithubPurgeOwner");
+    const organizationId = await createOrganization(owner, "GitHub Purge Team");
+    await addOrganizationMember(organizationId, customer, "member");
+    const personal = (await pool.query<{ id: string }>(
+      "SELECT id FROM organizations WHERE created_by=$1 AND is_personal", [customer.id])).rows[0]!.id;
+    const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 9).toString("base64url") } };
+    const seeded: string[] = [];
+    const seed = async (orgId: string, method: "github-app" | "pat") => {
+      const id = randomUUID(), generation = randomUUID();
+      const material = method === "pat"
+        ? { method, accessToken: "synthetic-purge-pat", expiresAt: null }
+        : { method, accessToken: `synthetic-purge-${orgId}`, refreshToken: "synthetic-purge-refresh",
+          expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000 };
+      const sealed = sealGithubCredential(material, { id, organizationId: orgId, userId: customer.id, method, generation, version: 1, keyVersion: 1 }, keys);
+      await pool.query(`INSERT INTO cloud_github_selections(org_id,owner_user_id,selected_method) VALUES($1,$2,$3)
+        ON CONFLICT(org_id,owner_user_id) DO NOTHING`, [orgId, customer.id, method]);
+      await pool.query(`INSERT INTO cloud_github_credentials(id,org_id,owner_user_id,method,generation,github_user_id,github_login,
+        key_version,nonce,ciphertext,auth_tag) VALUES($1,$2,$3,$4,$5,'77','purged',1,$6,$7,$8)`,
+      [id, orgId, customer.id, method, generation, sealed.nonce, sealed.ciphertext, sealed.authTag]);
+      seeded.push(id);
+    };
+    await seed(personal, "github-app");
+    await seed(organizationId, "github-app");
+    await seed(organizationId, "pat");
+    const scheduled = await scheduleAccount(customer);
+    expect(scheduled.response.status).toBe(202);
+    const requestId = scheduled.body.deletion.id;
+    await pool.query(`UPDATE workos_command_outbox SET state = 'succeeded', completed_at = now(), updated_at = now()
+      WHERE user_id = $1 AND operation = 'sessions.revoke_all' AND state = 'queued'`, [customer.id]);
+    await makeDue(requestId);
+    const remaining = async () => (await pool.query(
+      "SELECT 1 FROM cloud_github_credentials WHERE owner_user_id=$1 UNION ALL SELECT 1 FROM cloud_github_selections WHERE owner_user_id=$1",
+      [customer.id])).rowCount;
+    const retired: { ids: string[]; remainingThen: number | null }[] = [];
+    const processor = new DeletionLifecycleProcessor(pool, {
+      workerId: "test-github-purge",
+      logger: { warn: () => undefined, error: () => undefined },
+      retireGithubCredentials: async (rows) => {
+        retired.push({ ids: rows.map((row) => row.id).sort(), remainingThen: await remaining() });
+        throw new Error("GitHub is unreachable");
+      },
+    });
+    expect(await processor.tick(1)).toBe(1);
+    expect(retired).toEqual([]);
+    await succeedPurgeCommand(requestId);
+    expect(await processor.tick(1)).toBe(1);
+    await expect(pool.query(`SELECT state FROM deletion_requests WHERE id = $1`, [requestId]))
+      .resolves.toMatchObject({ rows: [{ state: "purged" }] });
+    expect(await remaining()).toBe(0);
+    expect(retired).toEqual([{ ids: seeded.sort(), remainingThen: 0 }]);
   });
 
   it("keeps organization Personal classification immutable", async () => {

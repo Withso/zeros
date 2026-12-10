@@ -69,8 +69,43 @@ type Snapshot = {
   actor: Actor;
   generation: string;
   rows: Row[];
+  /** The organization still holds its own App row while the account has none, so a read may move it. */
+  leftover?: true;
 };
 type FingerprintRow = Pick<Row,"id" | "method" | "generation" | "github_user_id">;
+/** A credential row as deleted, enough to open its envelope afterwards. */
+export type StoredCloudGithubCredential = Pick<Row, "id" | "org_id" | "owner_user_id" | "method" | "generation" | "version"
+  | "key_version" | "nonce" | "ciphertext" | "auth_tag">;
+/** A stored App row's pair, or null for a PAT or an envelope that no longer opens. */
+export function openStoredGithubApp(row: StoredCloudGithubCredential, keys: CloudAgentCredentialKeys): AppCredential | null {
+  if (row.method !== "github-app") return null;
+  try {
+    const opened = openGithubCredential({ nonce: row.nonce, ciphertext: row.ciphertext, authTag: row.auth_tag }, binding(row), keys);
+    return opened.method === "github-app" ? opened : null;
+  } catch {
+    return null;
+  }
+}
+/** The person's Personal organization, whose App row is the account's GitHub App connection. */
+export const personalOrganizationSql = (person: string) =>
+  `(SELECT po.id FROM organizations po WHERE po.created_by=${person} AND po.is_personal AND po.deleted_at IS NULL)`;
+/** The rows an organization's GitHub methods resolve to. With the account connection, the App
+ * method is the account's row in every organization; an organization's own App row is ignored. */
+export function cloudGithubCredentialRowsSql(alias: string, organization: string, person: string, accountConnection: boolean): string {
+  return accountConnection
+    ? `${alias}.owner_user_id=${person} AND ((${alias}.method<>'github-app' AND ${alias}.org_id=${organization})
+      OR (${alias}.method='github-app' AND ${alias}.org_id=${personalOrganizationSql(person)}))`
+    : `${alias}.org_id=${organization} AND ${alias}.owner_user_id=${person}`;
+}
+/** The row an organization's selected method resolves to, for a join on the selection `s`. */
+export function selectedCloudGithubCredentialSql(alias: string, selection: string, accountConnection: boolean): string {
+  return accountConnection
+    ? `${alias}.owner_user_id=${selection}.owner_user_id AND ${alias}.method=${selection}.selected_method
+      AND ${alias}.org_id=CASE WHEN ${selection}.selected_method='github-app'
+        THEN ${personalOrganizationSql(`${selection}.owner_user_id`)} ELSE ${selection}.org_id END`
+    : `${alias}.org_id=${selection}.org_id AND ${alias}.owner_user_id=${selection}.owner_user_id AND ${alias}.method=${selection}.selected_method`;
+}
+const LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0)) /* lock_purpose='cloud-github-connection' */`;
 const actorColumns = `u.auth_revision::text AS user_revision,o.authorization_revision::text AS org_revision,
   m.authorization_revision::text AS member_revision,m.created_at::text AS member_created,
   s.selected_method,s.generation::text AS selection_generation,m.org_id AS organization_id,m.user_id`;
@@ -109,7 +144,7 @@ const expired = () =>
     "github_authorization_expired",
     "Reconnect your cloud GitHub account to continue.",
   );
-const binding = (row: Row): CloudGithubCredentialBinding => ({
+const binding = (row: StoredCloudGithubCredential): CloudGithubCredentialBinding => ({
   id: row.id,
   organizationId: row.org_id,
   userId: row.owner_user_id,
@@ -118,6 +153,11 @@ const binding = (row: Row): CloudGithubCredentialBinding => ({
   version: row.version,
   keyVersion: row.key_version,
 });
+const ownerScope = (row: Row): CloudGithubConnectionScope => ({ organizationId: row.org_id, userId: row.owner_user_id });
+const sameScope = (scope: CloudGithubConnectionScope, row: Row) =>
+  scope.organizationId.toLowerCase() === row.org_id && scope.userId.toLowerCase() === row.owner_user_id;
+/** A renewal holds the row's lease; a lapsed one is ignored, since an organization's own row no longer renews. */
+const renewing = (row: Row) => !!row.refresh_lease && !(row.refresh_lease_until && row.refresh_lease_until.getTime() <= Date.now());
 type AppCredential = Extract<CloudGithubCredential, { method: "github-app" }>;
 export type CloudGithubRotation = {
   exchange(credential: AppCredential): Promise<AppCredential>;
@@ -187,16 +227,43 @@ const accountMismatch = (login: string, expectedLogin?: string) => new HttpError
  * Reads never borrow Local credentials or another member's installation. */
 export class CloudGithubConnectionStore {
   private readonly refreshes = new Map<string, Promise<void>>();
+  /** `GITHUB_ACCOUNT_CONNECTION_ENABLED`: every organization's App method is the account's connection. */
+  readonly accountConnection: boolean;
+  /** Spends and revokes a removed App pair at GitHub; `CloudGithubConnections` supplies it. */
+  retirePair?: (pair: AppCredential) => Promise<unknown>;
   constructor(
     private readonly pool: pg.Pool,
     private readonly keys: CloudAgentCredentialKeys,
-  ) {}
+    options: { accountConnection?: boolean } = {},
+  ) {
+    this.accountConnection = options.accountConnection === true;
+  }
+
+  /** A device's legacy binding names its exact row, so it reads its own organization's rows. */
+  private resolvesAccount(scope: CredentialScope): boolean {
+    return this.accountConnection && !scope[desktopAppRow];
+  }
+
+  private async accountRows<T extends FingerprintRow>(tx: Tx, columns: string, scope: CloudGithubConnectionScope) {
+    const rows = (await tx.query<T & { account: boolean | null }>(
+      `SELECT ${columns},c.org_id=${personalOrganizationSql("$2")} AS account FROM cloud_github_credentials c
+      WHERE c.owner_user_id=$2 AND (c.org_id=$1 OR (c.method='github-app' AND c.org_id=${personalOrganizationSql("$2")}))
+      ORDER BY c.method`, [scope.organizationId, scope.userId])).rows;
+    const resolved = rows.filter(row => row.method !== "github-app" || row.account).map(({ account: _, ...row }) => row as unknown as T);
+    const leftover = !resolved.some(row => row.method === "github-app") && rows.some(row => row.method === "github-app");
+    return { rows: resolved, ...(leftover ? { leftover: true as const } : {}) };
+  }
 
   private async snapshot(
     tx: Tx,
     scope: CredentialScope,
   ): Promise<Snapshot> {
     const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
+    if (this.resolvesAccount(scope)) {
+      const { rows, leftover } = await this.accountRows<Row>(tx, "c.*", scope);
+      return { scope: { organizationId, userId }, actor, generation: fingerprintOf(organizationId,userId,actor,rows), rows,
+        ...(leftover ? { leftover } : {}) };
+    }
     const rows = (
       await tx.query<Row>(
         "SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method",
@@ -210,7 +277,9 @@ export class CloudGithubConnectionStore {
   /** The snapshot's generation alone: rechecks run around every GitHub call and never need credential material. */
   private async generation(tx: Tx, scope: CredentialScope): Promise<string> {
     const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
-    const rows = (await tx.query<FingerprintRow>(`SELECT id,method,generation,github_user_id
+    const rows = this.resolvesAccount(scope)
+      ? (await this.accountRows<FingerprintRow>(tx, "c.id,c.method,c.generation,c.github_user_id", scope)).rows
+      : (await tx.query<FingerprintRow>(`SELECT id,method,generation,github_user_id
       FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method`, [scope.organizationId, scope.userId])).rows;
     return fingerprintOf(organizationId,userId,actor,rows);
   }
@@ -247,13 +316,19 @@ export class CloudGithubConnectionStore {
       LEFT JOIN cloud_github_selections s ON s.org_id=m.org_id AND s.owner_user_id=m.user_id
       WHERE m.org_id=$1 AND m.user_id=ANY($2::uuid[]) AND u.auth_status='active' AND u.deleted_at IS NULL
         AND o.deleted_at IS NULL AND cloud_organization_enabled(o)`,[organizationId,userIds])).rows;
-    const rows = (await tx.query<FingerprintRow & { owner_user_id: string }>(`SELECT owner_user_id,id,method,generation,github_user_id
+    const rows = (await tx.query<FingerprintRow & { owner_user_id: string }>(this.accountConnection
+      ? `SELECT c.owner_user_id,c.id,c.method,c.generation,c.github_user_id FROM cloud_github_credentials c
+        WHERE c.owner_user_id=ANY($2::uuid[]) AND ((c.method<>'github-app' AND c.org_id=$1)
+          OR (c.method='github-app' AND c.org_id=${personalOrganizationSql("c.owner_user_id")})) ORDER BY c.owner_user_id,c.method`
+      : `SELECT owner_user_id,id,method,generation,github_user_id
       FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=ANY($2::uuid[]) ORDER BY owner_user_id,method`,[organizationId,userIds])).rows;
     const byUser = new Map<string,FingerprintRow[]>();
     for (const row of rows) { const values = byUser.get(row.owner_user_id) ?? []; values.push(row); byUser.set(row.owner_user_id,values); }
     return new Map(actors.map(({ organization_id,user_id,...actor }) => [user_id,fingerprintOf(organization_id,user_id,actor,byUser.get(user_id) ?? [])]));
   }
-  private read(scope: CloudGithubConnectionScope) {
+  private async read(scope: CredentialScope) {
+    const value = await withSystemTx(this.pool, (tx) => this.snapshot(tx, scope));
+    if (!value.leftover || !await this.moveIntoAccount(value.scope.userId)) return value;
     return withSystemTx(this.pool, (tx) => this.snapshot(tx, scope));
   }
   async selectedIdentity(scope: CloudGithubConnectionScope, tx?: Tx) {
@@ -277,7 +352,8 @@ export class CloudGithubConnectionStore {
         c.github_user_id AS selected_id,c.github_login AS selected_login,a.github_user_id,a.github_login,a.git_author_name
       FROM organization_members m JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
       LEFT JOIN cloud_github_selections s ON s.org_id=m.org_id AND s.owner_user_id=m.user_id
-      LEFT JOIN cloud_github_credentials c ON c.org_id=m.org_id AND c.owner_user_id=m.user_id AND c.method=s.selected_method
+      LEFT JOIN cloud_github_credentials c ON ${this.accountConnection ? selectedCloudGithubCredentialSql("c", "s", true)
+        : "c.org_id=m.org_id AND c.owner_user_id=m.user_id AND c.method=s.selected_method"}
       LEFT JOIN github_authorizations a ON a.owner_user_id=m.user_id AND a.app_variant='github.com'
       WHERE m.org_id=$1 AND m.user_id=$2 AND u.auth_status='active' AND u.deleted_at IS NULL
         AND o.deleted_at IS NULL AND cloud_organization_enabled(o)`, [scope.organizationId, scope.userId])).rows[0];
@@ -299,6 +375,7 @@ export class CloudGithubConnectionStore {
     scope: CloudGithubConnectionScope,
     generation: string,
   ): Promise<void> {
+    await this.lockAccountScope(tx, scope);
     await tx.query(
       `SELECT pg_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0)) /* lock_purpose='cloud-github-connection' */`,
       [scope.organizationId, scope.userId],
@@ -343,8 +420,16 @@ export class CloudGithubConnectionStore {
       methods: { "github-app": method("github-app"), pat: method("pat") },
     };
   }
+  /** Another organization reads the account's row, which changes only under Personal's lock: an
+   * organization's lock also holds Personal's, always taken first so the two cannot deadlock. */
+  private async lockAccountScope(tx: Tx, scope: CloudGithubConnectionScope): Promise<void> {
+    const personal = this.accountConnection ? await this.accountScope(tx, scope.userId.toLowerCase()) : null;
+    if (personal && personal.organizationId !== scope.organizationId.toLowerCase())
+      await tx.query(LOCK_SQL, [personal.organizationId, personal.userId]);
+  }
   private locked<T>(scope: CloudGithubConnectionScope, action: (tx: Tx) => Promise<T>): Promise<T> {
     return withSystemTx(this.pool, async (tx) => {
+      await this.lockAccountScope(tx, scope);
       // Short mutation-only lock; no provider I/O occurs while it is held.
       // Canonical UUIDs share the existing JSON lock key across spellings.
       await tx.query(
@@ -363,6 +448,15 @@ export class CloudGithubConnectionStore {
       const value = await this.snapshot(tx, scope);
       if (value.generation !== expected) throw changed();
       return action(tx, value);
+    });
+  }
+  /** A write to one credential row runs under that row's own scope lock. Another organization
+   * reads the account's row, which Personal's lock (and the row's version and lease) guards. */
+  private editRow<T>(scope: CredentialScope, expected: string, row: Row, action: (tx: Tx) => Promise<T>): Promise<T> {
+    if (sameScope(scope, row)) return this.edit(scope, expected, action);
+    return this.locked(ownerScope(row), async (tx) => {
+      if (await this.generation(tx, scope) !== expected) throw changed();
+      return action(tx);
     });
   }
   private async selection(
@@ -480,7 +574,7 @@ export class CloudGithubConnectionStore {
     expected: string,
     method: CloudGithubMethod,
   ): Promise<void> {
-    await this.edit(scope, expected, async (tx, value) => {
+    const leftovers = await this.edit(scope, expected, async (tx, value): Promise<AppCredential[]> => {
       // A Mac-only PAT removal confirms the empty slot under the lock. Preserve
       // the generation for an unrelated App exchange waiting to commit.
       if (method === "pat" && value.actor.selected_method !== "pat" && !value.rows.some(row => row.method === "pat")) {
@@ -489,9 +583,13 @@ export class CloudGithubConnectionStore {
            ON CONFLICT (org_id, owner_user_id) DO UPDATE SET revision=EXCLUDED.revision`,
           [scope.organizationId, scope.userId],
         );
-        return;
+        return [];
       }
-      await tx.query(
+      const account = method === "github-app" && this.accountConnection;
+      const personal = account && (await this.accountScope(tx, value.scope.userId))?.organizationId === value.scope.organizationId;
+      // The account's connection serves every organization: only Personal (or Disconnect
+      // everywhere) removes it, and another organization only stops using it.
+      if (!account || personal) await tx.query(
         "DELETE FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 AND method=$3",
         [scope.organizationId, scope.userId, method],
       );
@@ -502,7 +600,11 @@ export class CloudGithubConnectionStore {
           ? null
           : value.actor.selected_method,
       );
+      if (!personal) return [];
+      await this.bumpAllLogins(tx, value.scope.userId);
+      return this.removeLeftovers(tx, value.scope);
     });
+    await this.retirePairs(leftovers);
   }
   async beginOauth(
     scope: CloudGithubConnectionScope,
@@ -632,7 +734,7 @@ export class CloudGithubConnectionStore {
   ): Promise<CloudGithubCredentialSnapshot> {
     const value = await this.read(scope), { row, material } = this.selectedCredential(value, scope[desktopAppRow]);
     if (failedTokenSha256 === createHash("sha256").update(material.accessToken).digest("hex")) {
-      const marked = await this.edit(scope, value.generation, async tx => (await tx.query(
+      const marked = await this.editRow(scope, value.generation, row, async tx => (await tx.query(
         "UPDATE cloud_github_credentials SET expires_at=LEAST(expires_at,now()),updated_at=now() WHERE id=$1 AND version=$2 RETURNING id",
         [row.id, row.version],
       )).rowCount);
@@ -684,8 +786,10 @@ export class CloudGithubConnectionStore {
         AND u.auth_status='active' AND u.deleted_at IS NULL`, [userId])).rows[0];
     return row ? { organizationId: row.id, userId } : null;
   }
-  async account(userId: string): Promise<GithubAccountRow | null> {
-    return withSystemTx(this.pool, async (tx) => {
+  /** `prefer`: an organization row id to move into the account connection, when it has none,
+   * instead of the newest. */
+  async account(userId: string, prefer?: string): Promise<GithubAccountRow | null> {
+    const read = () => withSystemTx(this.pool, async (tx) => {
       const scope = await this.accountScope(tx, userId);
       if (!scope) return null;
       const row = (await tx.query<Row>(
@@ -696,14 +800,102 @@ export class CloudGithubConnectionStore {
         // Only a held lease that lapsed is uncertain; a cool-down sets refresh_lease_until without one.
         leaseLapsed: !!row.refresh_lease && !!row.refresh_lease_until && row.refresh_lease_until.getTime() <= Date.now() } };
     });
+    const value = await read();
+    if (!value || value.row || !this.accountConnection || !await this.moveIntoAccount(userId, prefer)) return value;
+    return read();
+  }
+  /** Moves an App row this person saved in another organization into the account connection
+   * when it has none, resealed under Personal with its id and generation, so its legacy bindings
+   * and that organization's fingerprint stay the same. The rest stay where they are, unused.
+   * Personal's lock and then the row's own scope lock make it one move. True when the account
+   * now has a connection. */
+  private moveIntoAccount(userId: string, prefer?: string): Promise<boolean> {
+    return withSystemTx(this.pool, async (tx) => {
+      const personal = await this.accountScope(tx, userId);
+      if (!personal) return false;
+      // Reads usually find nothing movable, so only a movable row takes the lock and is read again under it.
+      const seen = await this.moveCandidate(tx, personal, prefer);
+      if (seen === null || seen === "connected") return seen === "connected";
+      await tx.query(LOCK_SQL, [personal.organizationId, userId]);
+      const candidate = await this.moveCandidate(tx, personal, prefer);
+      if (candidate === null || candidate === "connected") return candidate === "connected";
+      // A caller may hold that organization's lock in its own transaction while it reads, so
+      // this never waits for it; a later read moves the row.
+      if (!(await tx.query<{ locked: boolean }>(
+        `SELECT pg_try_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0)) AS locked /* lock_purpose='cloud-github-connection' */`,
+        [candidate.row.org_id, userId])).rows[0]?.locked) return false;
+      const row = (await tx.query<Row>("SELECT * FROM cloud_github_credentials WHERE id=$1 FOR UPDATE", [candidate.row.id])).rows[0];
+      if (!row || row.org_id !== candidate.row.org_id || row.version !== candidate.row.version || renewing(row)) return false;
+      const next = { ...binding(row), organizationId: personal.organizationId, version: row.version + 1, keyVersion: this.keys.currentKeyVersion };
+      const sealed = sealGithubCredential(candidate.material, next, this.keys);
+      await tx.query(
+        "INSERT INTO cloud_github_selections(org_id,owner_user_id) VALUES($1,$2) ON CONFLICT(org_id,owner_user_id) DO NOTHING",
+        [personal.organizationId, userId]);
+      await tx.query(
+        `UPDATE cloud_github_credentials SET org_id=$2,version=$3,key_version=$4,nonce=$5,ciphertext=$6,auth_tag=$7,
+          refresh_lease=NULL,refresh_lease_until=NULL,updated_at=now() WHERE id=$1`,
+        [row.id, personal.organizationId, next.version, next.keyVersion, sealed.nonce, sealed.ciphertext, sealed.authTag]);
+      // Every organization selecting the App now uses this connection, as after a connect.
+      await this.bumpAllLogins(tx, userId);
+      await tx.query(
+        `INSERT INTO github_audit_log(owner_user_id,actor_id,action,subject) VALUES($1,$1,'github.account_connection.saved',$2::jsonb)`,
+        [userId, JSON.stringify({ intent: "move", outcome: "created" })]);
+      return true;
+    });
+  }
+  /** The row a move would take: the preferred or newest App row this person saved in an
+   * organization they still belong to. Nothing moves unless those rows, Personal's PAT and the
+   * PAT of every organization selecting the App all name one GitHub user, so a move never
+   * switches an organization to another account; the person reconnects instead. */
+  private async moveCandidate(tx: Tx, personal: CloudGithubConnectionScope, prefer?: string) {
+    const rows = (await tx.query<Row & { updated_at: Date; app_selected: boolean }>(
+      `SELECT c.*,COALESCE(s.selected_method='github-app',false) AS app_selected FROM cloud_github_credentials c
+      LEFT JOIN cloud_github_selections s ON s.org_id=c.org_id AND s.owner_user_id=c.owner_user_id
+      WHERE c.owner_user_id=$1 AND EXISTS (SELECT 1 FROM organization_members m JOIN organizations o ON o.id=m.org_id
+        WHERE m.org_id=c.org_id AND m.user_id=$1 AND o.deleted_at IS NULL)`, [personal.userId])).rows;
+    if (rows.some(row => row.method === "github-app" && row.org_id === personal.organizationId)) return "connected" as const;
+    const apps = rows.filter(row => row.method === "github-app");
+    const users = new Set([...apps, ...rows.filter(row => row.method === "pat" && (row.org_id === personal.organizationId || row.app_selected))]
+      .map(row => row.github_user_id));
+    if (!apps.length || users.size !== 1) return null;
+    apps.sort((a, b) => Number(b.id === prefer) - Number(a.id === prefer)
+      || b.updated_at.getTime() - a.updated_at.getTime() || (a.id < b.id ? -1 : 1));
+    for (const row of apps) {
+      // A renewal in progress finishes first; a later read moves the row.
+      if (renewing(row)) return null;
+      const material = this.openApp(row);
+      if (material) return { row, material };
+    }
+    return null;
+  }
+  /** The account's connection ended: the App rows this person saved in other organizations end
+   * with it, so no later read moves one back. Personal's lock is held; the rest follow in order. */
+  private async removeLeftovers(tx: Tx, personal: CloudGithubConnectionScope): Promise<AppCredential[]> {
+    const organizations = (await tx.query<{ org_id: string }>(
+      "SELECT DISTINCT org_id FROM cloud_github_credentials WHERE owner_user_id=$1 AND method='github-app' AND org_id<>$2 ORDER BY org_id",
+      [personal.userId, personal.organizationId])).rows;
+    for (const { org_id: organizationId } of organizations) await tx.query(LOCK_SQL, [organizationId, personal.userId]);
+    const removed = (await tx.query<Row>(
+      "DELETE FROM cloud_github_credentials WHERE owner_user_id=$1 AND method='github-app' AND org_id<>$2 RETURNING *",
+      [personal.userId, personal.organizationId])).rows;
+    return removed.flatMap(row => this.openApp(row) ?? []);
+  }
+  /** A desktop now uses the account's connection instead of its organization's own App row, so
+   * that row is removed and its pair retired, as a discarded standalone pair is. */
+  async discardOrganizationApp(scope: CloudGithubConnectionScope, id: string): Promise<void> {
+    const removed = await this.locked(scope, async (tx) => (await tx.query<Row>(
+      `DELETE FROM cloud_github_credentials WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 AND method='github-app'
+        AND org_id<>${personalOrganizationSql("$3")} AND (refresh_lease IS NULL OR refresh_lease_until<=now()) RETURNING *`,
+      [id, scope.organizationId, scope.userId])).rows);
+    await this.retirePairs(removed.flatMap(row => this.openApp(row) ?? []));
+  }
+  /** After commit, and best effort: GitHub may be unreachable. */
+  private async retirePairs(pairs: AppCredential[]): Promise<void> {
+    const retire = this.retirePair;
+    if (retire) await Promise.all(pairs.map(pair => retire(pair).catch(() => false)));
   }
   private openApp(row: Row): AppCredential | null {
-    try {
-      const opened = openGithubCredential({ nonce: row.nonce, ciphertext: row.ciphertext, authTag: row.auth_tag }, binding(row), this.keys);
-      return opened.method === "github-app" ? opened : null;
-    } catch {
-      return null;
-    }
+    return openStoredGithubApp(row, this.keys);
   }
   /** The account row's token with at least `minRemainingMs` left, renewed under the row's lease when needed. */
   accountCredential(scope: CloudGithubConnectionScope, id: string, refresh: RefreshCloudGithub,
@@ -717,7 +909,10 @@ export class CloudGithubConnectionStore {
     input: {
       intent: GithubAccountSaveIntent;
       expectedGithubUserId?: string | null;
-      /** The Personal organization's fingerprint when the caller pinned one. */
+      /** The organization this save comes through (Personal by default). `expected` is its fingerprint,
+       * its PAT must be for the same GitHub user, and only its selection follows `select`. */
+      organizationId?: string;
+      /** The organization's fingerprint when the caller pinned one. */
       expected?: string;
       /** When the browser attempt began: a disconnect since then ends it. */
       startedAt?: Date;
@@ -732,7 +927,11 @@ export class CloudGithubConnectionStore {
     if (!scope) throw new HttpError(404, "not_found", "Organization not found.");
     return this.locked(scope, async (tx) => {
       const value = await this.snapshot(tx, { ...scope, [desktopAppRow]: "account" });
-      if (input.expected !== undefined && value.generation !== input.expected) throw changed();
+      const viaOther = !!input.organizationId && input.organizationId.toLowerCase() !== scope.organizationId;
+      // Personal's lock first, as everywhere that takes both.
+      if (viaOther) await tx.query(LOCK_SQL, [input.organizationId, userId]);
+      const through = viaOther ? await this.snapshot(tx, { organizationId: input.organizationId!, userId }) : value;
+      if (input.expected !== undefined && through.generation !== input.expected) throw changed();
       const row = value.rows.find(item => item.method === "github-app");
       const sameUser = row?.github_user_id === identity.id;
       if (row && input.intent === "adopt") throw new HttpError(409, "github_account_connected", "This account already has a GitHub connection.");
@@ -742,6 +941,7 @@ export class CloudGithubConnectionStore {
         ((input.expectedGithubUserId && input.expectedGithubUserId !== identity.id) || (row && !sameUser)))
         throw accountMismatch(identity.login, row?.github_login);
       assertMethodIdentity(value, "github-app", identity);
+      if (viaOther) assertMethodIdentity(through, "github-app", identity);
       const replaced = row ? this.openApp(row)?.accessToken : undefined;
       const switched = !!row && (input.intent === "switch" || !sameUser);
       const kept = row && !switched ? row : null;
@@ -755,9 +955,10 @@ export class CloudGithubConnectionStore {
         keyVersion: this.keys.currentKeyVersion,
       };
       const envelope = sealGithubCredential(material, seal, this.keys);
-      const selected = value.actor.selected_method;
-      await this.selection(tx, scope, input.select === true ? "github-app"
+      const selected = through.actor.selected_method;
+      await this.selection(tx, through.scope, input.select === true ? "github-app"
         : input.select === "if-unset" ? selected ?? "github-app" : selected);
+      if (viaOther) await this.selection(tx, scope, value.actor.selected_method);
       // Clearing the lease makes a rotation still in flight fail its compare-and-swap
       // and revoke what it minted, instead of overwriting this pair.
       await tx.query(
@@ -859,9 +1060,10 @@ export class CloudGithubConnectionStore {
     refresh: RefreshCloudGithub,
   ): Promise<void> {
     const lease = randomUUID();
-    const claimed = await this.edit(
+    const claimed = await this.editRow(
       scope,
       generation,
+      row,
       async (tx) =>
         (
           await tx.query(
@@ -903,9 +1105,9 @@ export class CloudGithubConnectionStore {
       // Only a definite answer settles the lease. A timeout or lost response may
       // have spent the refresh token, so that lease stays until it lapses.
       if (error instanceof HttpError && error.code === "github_authorization_expired")
-        await this.retire(scope, row, lease, "refresh_refused");
+        await this.retire(row, lease, "refresh_refused");
       else if (error instanceof HttpError && UNSPENT_REFRESH_ERRORS.has(error.code))
-        await this.locked(scope, tx => tx.query(
+        await this.locked(ownerScope(row), tx => tx.query(
           "UPDATE cloud_github_credentials SET refresh_lease=NULL,refresh_lease_until=NULL WHERE id=$1 AND version=$2 AND refresh_lease=$3",
           [row.id, row.version, lease]));
       throw error;
@@ -921,7 +1123,7 @@ export class CloudGithubConnectionStore {
     // selection or OAuth change elsewhere must not discard the only live pair.
     // The lease stays held so no reader receives the token before its account
     // is confirmed.
-    const saved = await this.locked(scope, async (tx) => (await tx.query(
+    const saved = await this.locked(ownerScope(row), async (tx) => (await tx.query(
       `UPDATE cloud_github_credentials SET version=$3,key_version=$4,nonce=$5,ciphertext=$6,auth_tag=$7,
       expires_at=$8,updated_at=now() WHERE id=$1 AND version=$2 AND refresh_lease=$9 RETURNING id`,
       [
@@ -938,7 +1140,7 @@ export class CloudGithubConnectionStore {
     )).rowCount);
     const rotated = { ...row, version: nextBinding.version };
     const release = async () => {
-      if (saved && await this.release(scope, rotated, lease, next)) return;
+      if (saved && await this.release(rotated, lease, next)) return;
       // A disconnect or reconnect replaced the row while GitHub rotated.
       await rotation.revoke?.(next.accessToken).catch(() => {});
       throw changed();
@@ -954,15 +1156,15 @@ export class CloudGithubConnectionStore {
       throw error;
     }
     if (account && account.id !== row.github_user_id) {
-      await this.retire(scope, rotated, lease, "account_changed");
+      await this.retire(rotated, lease, "account_changed");
       await rotation.revoke?.(next.accessToken).catch(() => {});
       throw changed();
     }
     await release();
   }
-  private async release(scope: CloudGithubConnectionScope, row: Row, lease: string, next: AppCredential): Promise<boolean> {
+  private async release(row: Row, lease: string, next: AppCredential): Promise<boolean> {
     const cooldown = next.expiresAt <= Date.now() + RENEW_MARGIN_MS;
-    return !!(await this.locked(scope, async (tx) => (await tx.query(
+    return !!(await this.locked(ownerScope(row), async (tx) => (await tx.query(
       `UPDATE cloud_github_credentials SET refresh_lease=NULL,
         refresh_lease_until=CASE WHEN $4::boolean THEN now()+make_interval(secs => $5) END
       WHERE id=$1 AND version=$2 AND refresh_lease=$3 RETURNING id`,
@@ -970,21 +1172,27 @@ export class CloudGithubConnectionStore {
   }
   /** Removes an App row that can no longer be renewed, as Disconnect would, so
    * every reader is asked to connect again instead of waiting on its lease. */
-  private retire(scope: CloudGithubConnectionScope, row: Row, lease: string,
+  private async retire(row: Row, lease: string,
     reason: "refresh_refused" | "account_changed"): Promise<void> {
-    return this.locked(scope, async (tx) => {
+    const leftovers = await this.locked(ownerScope(row), async (tx): Promise<AppCredential[]> => {
       const removed = await tx.query(
         `DELETE FROM cloud_github_credentials WHERE id=$1 AND version=$2 AND refresh_lease=$3 RETURNING id`,
         [row.id, row.version, lease]);
-      if (!removed.rowCount) return;
+      if (!removed.rowCount) return [];
       const selected = (await tx.query<{ selected_method: CloudGithubMethod | null }>(
         "SELECT selected_method FROM cloud_github_selections WHERE org_id=$1 AND owner_user_id=$2",
         [row.org_id, row.owner_user_id])).rows[0]?.selected_method ?? null;
-      const owner = { organizationId: row.org_id, userId: row.owner_user_id };
+      const owner = ownerScope(row);
       await this.selection(tx, owner, selected === row.method ? null : selected);
       await tx.query(
         `INSERT INTO github_audit_log(owner_user_id,action,subject) VALUES($1,'github.cloud_credential.expired',$2::jsonb)`,
         [row.owner_user_id, JSON.stringify({ organizationId: row.org_id, method: row.method, reason })]);
+      // Every organization was using the account's connection.
+      if (!this.accountConnection || row.method !== "github-app"
+        || (await this.accountScope(tx, row.owner_user_id))?.organizationId !== row.org_id) return [];
+      await this.bumpAllLogins(tx, row.owner_user_id);
+      return this.removeLeftovers(tx, owner);
     });
+    await this.retirePairs(leftovers);
   }
 }

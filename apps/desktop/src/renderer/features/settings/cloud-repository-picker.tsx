@@ -17,7 +17,7 @@ import {
   readSelectedCloudRepositories,
 } from "../../platform/cloud-github-connection";
 import { requestUserSettingsSection } from "./settings-navigation";
-import { cloudGithubHealthCopy } from "./cloud-github-health";
+import { cloudGithubHealthMessage } from "./cloud-github-health";
 
 export type CloudRepositorySelection =
   CloudGithubRepositoryPage["repositories"][number];
@@ -151,13 +151,12 @@ export function CloudRepositoryPicker({
           )}
           {!catalog.loading && !connected && !fixtureConfigurationUnavailable && (
             <p className="text-fg2 text-xs">
-              {
-                cloudGithubHealthCopy[
-                  selectedMethod && catalog.data
-                    ? catalog.data.methods[selectedMethod].health
-                    : "not-connected"
-                ]
-              }
+              {cloudGithubHealthMessage(
+                catalog.data,
+                selectedMethod && catalog.data
+                  ? catalog.data.methods[selectedMethod].health
+                  : "not-connected",
+              )}
             </p>
           )}
           <Button

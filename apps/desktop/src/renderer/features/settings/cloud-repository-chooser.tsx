@@ -14,7 +14,7 @@ import {
   readCloudGithubConnection,
   readSelectedCloudRepositories,
 } from "../../platform/cloud-github-connection";
-import { cloudGithubHealthCopy } from "./cloud-github-health";
+import { cloudGithubHealthMessage } from "./cloud-github-health";
 import { requestUserSettingsSection } from "./settings-navigation";
 import { chooserRows, fullName, repositoryOwners, type ChooserRepository } from "./cloud-repository-chooser-model";
 import { useFocusRefresh } from "./use-focus-refresh";
@@ -128,7 +128,7 @@ export function CloudRepositoryChooser({ userId, organizationId, active, disable
           {!connected ? (
             <div className="border-border2 flex flex-col items-start gap-2 border-t p-3">
               <p className="text-fg2 m-0 text-xs">
-                {connection.loading ? "Loading GitHub connections…" : cloudGithubHealthCopy[summary?.health ?? "not-connected"]}
+                {connection.loading ? "Loading GitHub connections…" : cloudGithubHealthMessage(connection.data, summary?.health ?? "not-connected")}
               </p>
               <Button variant="ghost" onClick={manageConnections}>Manage GitHub connections</Button>
             </div>

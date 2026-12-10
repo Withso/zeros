@@ -13,6 +13,7 @@ import { WorkOSCommandProcessor } from "./workos-command-outbox.js";
 import type { WorkOSManagementProvider } from "./workos-provider.js";
 import { WorkOSEventsReconciler } from "./workos-sync-events.js";
 import { DeletionLifecycleProcessor } from "./deletion-lifecycle.js";
+import type { StoredCloudGithubCredential } from "./cloud/github-connections-store.js";
 
 import { CloudWorkerScheduler, type WorkerWakes } from "./worker-scheduler.js";
 import {
@@ -42,6 +43,8 @@ export type WorkOSSyncRuntimeOptions = {
    * and continue running in that state.
    */
   deletionLifecycleEnabled?: boolean;
+  /** After an account's erasure commits: spends and revokes its cloud GitHub App tokens. */
+  retireGithubCredentials?: (rows: StoredCloudGithubCredential[]) => Promise<void>;
   logger?: SyncLogger;
 };
 
@@ -83,7 +86,8 @@ export function startWorkOSSyncRuntime(options: WorkOSSyncRuntimeOptions): {
   const deletions =
     options.deletionLifecycleEnabled === false
       ? null
-      : new DeletionLifecycleProcessor(options.pool, { logger });
+      : new DeletionLifecycleProcessor(options.pool, { logger,
+          ...(options.retireGithubCredentials ? { retireGithubCredentials: options.retireGithubCredentials } : {}) });
   const work: Record<WorkOSWork, () => Promise<number>> = {
     commands: () => commands.tick(50),
     notifications: () => notifications.tick(4),
