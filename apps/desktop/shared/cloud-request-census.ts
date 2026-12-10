@@ -6,9 +6,10 @@ export type CloudWorkspaceDetailReason =
 
 /** Why a Mac PR lookup went to the control plane (`gh.prSync`) instead of GitHub. Closed names only.
  * `declined`: Electron main declined just now (a token connection, no GitHub App credential here, an inexact reply);
- * `declined_recently`: within the minute after such a decline; `not_readable`: this Mac cannot look here at all (outside
- * Electron, no catalog pin, the bare key of a workspace of several). */
-export type CloudPrLookupReason = "declined" | "declined_recently" | "not_readable";
+ * `declined_recently`: within the minute after such a decline or a GitHub error; `not_readable`: this Mac cannot look here
+ * at all (outside Electron, no catalog pin, the bare key of a workspace of several); `github_error`: this Mac's GitHub
+ * read failed (GITHUB_API_ERROR), so that part was read once through Zeros. */
+export type CloudPrLookupReason = "declined" | "declined_recently" | "not_readable" | "github_error";
 /** A Mac-first cloud PR read (`status`: details and checks; `sources`: a cloud create's branches or open PRs) that went to
  * the control plane instead, with the same reasons. */
 export type CloudPrReadPart = "status" | "commits" | "timeline" | "inline" | "diff" | "sources";
@@ -16,10 +17,10 @@ export type CloudPrReadFallback = `${CloudPrReadPart}.${CloudPrLookupReason}`;
 /** Why Electron main declined a cloud PR read (MAC_READ_UNAVAILABLE). Closed names only. `not_app_connection`: the cloud
  * connection is not a healthy GitHub App connection (a token method, disconnected, or its status refused); `no_pin` /
  * `other_pin`: the workspace document pins no readable repository and branch, or another one than the view's;
- * `no_credential` / `other_account`: this Mac holds no GitHub App credential, or one for another GitHub account;
+ * `no_document`: the workspace document could not be read from the control plane; `no_credential` / `other_account`: this Mac holds no GitHub App credential, or one for another GitHub account;
  * `unauthorized` / `forbidden`: GitHub refused the renewed token, or refused without a backoff; `inexact`: the reply
  * cannot be shown exactly as the control plane would; `changed`: a sign-out, switch or new pin superseded the read. */
-export type CloudPrDeclineReason = "no_session" | "not_app_connection" | "no_pin" | "other_pin" | "no_credential" | "other_account"
+export type CloudPrDeclineReason = "no_session" | "not_app_connection" | "no_pin" | "no_document" | "other_pin" | "no_credential" | "other_account"
   | "unauthorized" | "forbidden" | "inexact" | "changed" | "invalid_request" | "hosted_dev";
 
 /** One of the other control-plane requests main or the renderer sends (device channel, commands, connected Macs, grants,

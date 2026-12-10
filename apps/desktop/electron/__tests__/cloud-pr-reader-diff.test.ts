@@ -56,6 +56,16 @@ describe("a cloud PR's Review diff read on this Mac", () => {
     await expect(reader.diff(request)).rejects.toMatchObject({ code: "MAC_READ_UNAVAILABLE" });
   });
 
+  it("fails a diff whose body stops mid-read, and keeps an empty diff that was read in full", async () => {
+    const broken = () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode("diff --git")); controller.error(new TypeError("terminated")); },
+    }));
+    await expect(harness([{}, {}], broken).reader.diff(request))
+      .rejects.toMatchObject({ code: "GITHUB_API_ERROR", failure: { cause: "fetch", lookup: "diff" } });
+    await expect(harness([{}, {}], () => new Response("")).reader.diff(request))
+      .resolves.toEqual({ headSha: head, baseSha: base, patch: "" });
+  });
+
   it("backs off on GitHub's rate limit rather than reading through Zeros", async () => {
     const { reader } = harness([{}, {}], () => new Response("", { status: 429, headers: { "retry-after": "30" } }));
     await expect(reader.diff(request)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });

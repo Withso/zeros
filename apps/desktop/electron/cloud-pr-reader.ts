@@ -114,17 +114,41 @@ function locate(reply: unknown, request: TargetRequest): { repository: string; g
 }
 
 export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "GITHUB_API_ERROR";
+/** Which of a command's GitHub requests failed (`lookup`), and why, as closed names: the request timed out, the fetch
+ * itself failed, GitHub answered a non-OK `status`, or its reply could not be read. */
+export type CloudPrLookupName = "status" | "discover" | "revision" | "diff" | "sources";
+export type CloudPrFailure = { cause: "timeout" | "fetch" | "status" | "unreadable"; status?: number; lookup: CloudPrLookupName };
 /** Errors the renderer may see: fixed codes and fixed copy. */
 export class CloudPrReadError extends Error {
-  /** `reason`: why a MAC_READ_UNAVAILABLE was declined, for main's census only; never sent to the renderer. */
-  constructor(readonly code: CloudPrReadCode, message: string, readonly reason?: CloudPrDeclineReason) { super(message); this.name = "CloudPrReadError"; }
+  /** `reason`: why a MAC_READ_UNAVAILABLE was declined; `failure`: why a GITHUB_API_ERROR happened. Both for main's
+   * census and log only; never sent to the renderer. */
+  constructor(readonly code: CloudPrReadCode, message: string, readonly reason?: CloudPrDeclineReason,
+    readonly failure?: CloudPrFailure) { super(message); this.name = "CloudPrReadError"; }
 }
 const failure = {
   fallback: (reason: CloudPrDeclineReason = "inexact") =>
     new CloudPrReadError("MAC_READ_UNAVAILABLE", "This pull request is read through Zeros.", reason),
   limited: () => new CloudPrReadError("GITHUB_RATE_LIMITED", "GitHub's rate limit was reached. Pull request status will resume shortly."),
-  unavailable: () => new CloudPrReadError("GITHUB_API_ERROR", "GitHub could not be reached. Try again."),
+  unavailable: (why: CloudPrFailure) => new CloudPrReadError("GITHUB_API_ERROR", "GitHub could not be reached. Try again.", undefined, why),
 };
+/** A fetch or body read that threw: AbortSignal.timeout rejects with a TimeoutError. */
+const thrown = (error: unknown): CloudPrFailure["cause"] => (error as { name?: unknown } | null)?.name === "TimeoutError" ? "timeout" : "fetch";
+
+/** The control-plane reads a failed command stands for, as the renderer names them when it reads through Zeros. */
+const GH_READS: Record<CloudPrPart, string> = { status: "gh.prGet,gh.prChecks", commits: "gh.prCommits", timeline: "gh.prReviews",
+  inline: "gh.prInlineReview" };
+export type CloudPrCommand = "cloud_pr_status" | "cloud_pr_review_diff" | "cloud_pr_discover" | "cloud_source_read";
+/** One main.log line for a read that failed with GITHUB_API_ERROR: closed names and GitHub's status only, never a token,
+ * URL or upstream text. */
+export function describeCloudPrFailure(command: CloudPrCommand, args: unknown, error: unknown): string {
+  const asked = (args as { parts?: unknown } | null)?.parts;
+  const parts = Array.isArray(asked) ? asked.filter((part): part is CloudPrPart => typeof part === "string" && Object.hasOwn(GH_READS, part)) : [];
+  const reads = command === "cloud_pr_status" ? (parts.length ? parts : ["status" as const]).map(part => GH_READS[part]).join(",")
+    : command === "cloud_pr_review_diff" ? "gh.prReviewDiff" : command === "cloud_pr_discover" ? "gh.prSync" : null;
+  const why = error instanceof CloudPrReadError ? error.failure : undefined;
+  return `github_failed command=${command}${reads ? ` reads=${reads}` : ""}` + (why
+    ? ` step=${why.lookup} cause=${why.cause}${why.status !== undefined ? ` status=${why.status}` : ""}` : " cause=other");
+}
 
 const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__typename
   ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
@@ -525,7 +549,7 @@ export function projectCloudPrInlineReview(data: unknown): PrInlineReview {
 
 /** One GraphQL read: its query and variables (beside the repository's owner and name), its reply size limit, and the
  * projection that checks and shapes GitHub's reply. */
-type Lookup<T> = { query: string; variables: Record<string, unknown>; maxBytes: number;
+type Lookup<T> = { name: CloudPrLookupName; query: string; variables: Record<string, unknown>; maxBytes: number;
   /** A REST path under the pinned repository read as a diff, in place of the GraphQL query; `project` gets its text. */
   diffPath?: string;
   project(data: unknown, errors: Array<Record<string, unknown> | null>, held: CloudPrReaderCredential): T };
@@ -748,7 +772,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     ]);
     const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
     if (!githubUserId) throw failure.fallback("not_app_connection");
-    if (!pin) throw failure.fallback("no_pin");
+    if (!pin) throw failure.fallback(doc.ok ? "no_pin" : "no_document");
     // A view for another checkout never receives this one's PR: the caller's pin must be the control plane's.
     if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) throw failure.fallback("other_pin");
     const resolvedPin = JSON.stringify(pin);
@@ -786,7 +810,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         headers: { authorization: `Bearer ${credential.accessToken}`, "content-type": "application/json", "user-agent": "zeros-desktop" },
         body: JSON.stringify({ query: lookup.query, variables: { owner, name, ...lookup.variables } }),
       });
-    } catch { throw failure.unavailable(); }
+    } catch (error) { throw failure.unavailable({ cause: thrown(error), lookup: lookup.name }); }
   };
   const backoff = (response: Response): number | null => {
     const retryAfter = Number(response.headers.get("retry-after"));
@@ -848,14 +872,21 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       block(identity(held), until);
       throw failure.limited();
     }
-    if (!response.ok) { await response.body?.cancel(); throw failure.unavailable(); }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw failure.unavailable({ cause: "status", status: response.status, lookup: lookup.name });
+    }
     // A diff is read only up to its limit, as the control plane reads it.
-    const text = lookup.diffPath ? await boundedText(response, lookup.maxBytes).catch(() => "") : await response.text().catch(() => "");
+    let unread: CloudPrFailure["cause"] = "unreadable";
+    const text = lookup.diffPath ? await boundedText(response, lookup.maxBytes).catch((error: unknown) => {
+      throw failure.unavailable({ cause: thrown(error), lookup: lookup.name });
+    })
+      : await response.text().catch((error: unknown) => { unread = thrown(error); return ""; });
     current();
     if (text === null || text.length > lookup.maxBytes) throw failure.fallback();
     if (lookup.diffPath) return lookup.project(text, [], held);
     let body: { data?: unknown; errors?: unknown };
-    try { body = JSON.parse(text); } catch { throw failure.unavailable(); }
+    try { body = JSON.parse(text); } catch { throw failure.unavailable({ cause: unread, lookup: lookup.name }); }
     const errors = Array.isArray(body.errors) ? body.errors.map(record) : [];
     if (errors.some(error => error?.type === "RATE_LIMITED")) {
       // GitHub's own reset: from the reply's rateLimit, else its headers, else a minute.
@@ -867,7 +898,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   };
   /** One query for every part the views asking together need, checked against the pinned PR. */
   const statusLookup = (request: ReadTarget, prNumber: number, parts: ReadonlySet<CloudPrPart>, generation: string | null): Lookup<CloudPrRead> => ({
-    query: queryFor(parts), variables: { number: prNumber },
+    name: "status", query: queryFor(parts), variables: { number: prNumber },
     // Review's parts carry discussions and diff hunks: the control plane admits up to about 2 MB of them, projected.
     maxBytes: (parts.size === 1 && parts.has("status") ? 1 : 8) * 1024 * 1024,
     project: (data, errors, held) => {
@@ -893,7 +924,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   });
   /** The branch's PRs, read as the cloud connection's account from the pinned repository. */
   const discoverLookup = (request: ReadTarget, baseBranch: string | null): Lookup<CloudPrFound | null> => ({
-    query: DISCOVER_QUERY, variables: { branch: request.branch }, maxBytes: 1024 * 1024,
+    name: "discover", query: DISCOVER_QUERY, variables: { branch: request.branch }, maxBytes: 1024 * 1024,
     project: (data, errors, held) => {
       const viewer = record(record(data)?.viewer), repository = record(record(data)?.repository);
       if (errors.length || String(viewer?.databaseId ?? "") !== request.githubUserId ||
@@ -905,7 +936,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   });
   /** The PR's head and base, only when it is the pinned branch's PR in the pinned repository, as the cloud account sees it. */
   const revisionLookup = (request: ReadTarget, prNumber: number): Lookup<{ headSha: string; baseSha: string }> => ({
-    query: REVISION_QUERY, variables: { number: prNumber }, maxBytes: 64 * 1024,
+    name: "revision", query: REVISION_QUERY, variables: { number: prNumber }, maxBytes: 64 * 1024,
     project: (data, errors, held) => {
       if (errors.length || !data || !sameIdentity(data, { ...request, prNumber }, held)) throw failure.fallback();
       const pr = record(record(record(data)?.repository)?.pullRequest);
@@ -915,11 +946,11 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     },
   });
   const diffLookup = (prNumber: number): Lookup<string> => ({
-    query: "", variables: {}, diffPath: `/pulls/${prNumber}`, maxBytes: MAX_DIFF_BYTES, project: text => String(text),
+    name: "diff", query: "", variables: {}, diffPath: `/pulls/${prNumber}`, maxBytes: MAX_DIFF_BYTES, project: text => String(text),
   });
   /** A cloud create's branches or open PRs, only for exactly the requested repository as the connection's account. */
   const sourcesLookup = (request: ReadTarget, kind: CloudSourceRequest["kind"]): Lookup<CloudSourceBranch[] | CloudSourcePr[]> => ({
-    query: kind === "branches" ? BRANCHES_QUERY : OPEN_PRS_QUERY, variables: {}, maxBytes: 1024 * 1024,
+    name: "sources", query: kind === "branches" ? BRANCHES_QUERY : OPEN_PRS_QUERY, variables: {}, maxBytes: 1024 * 1024,
     project: (data, errors, held) => {
       const viewer = record(record(data)?.viewer), repository = record(record(data)?.repository);
       if (errors.length || String(viewer?.databaseId ?? "") !== request.githubUserId ||

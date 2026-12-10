@@ -438,3 +438,87 @@ describe("one refresh per push", () => {
     expect(failing).toHaveBeenCalledTimes(2);
   });
 });
+
+// R11-2: "Couldn't load the review." on every open of two workspaces, while the control plane's PR routes answered.
+// A GitHub error on this Mac's read now reads that part once through Zeros, as a decline does.
+describe("a GitHub error on this Mac's read", () => {
+  const unavailable = () => Object.assign(new Error("GitHub could not be reached. Try again."), { code: "GITHUB_API_ERROR" });
+  const limited = () => Object.assign(new Error("GitHub's rate limit was reached."), { code: "GITHUB_RATE_LIMITED" });
+  const counted = () => vi.mocked(cloudRequestCensus.prRead).mock.calls.map(([part, reason]) => `${part}.${reason}`);
+  beforeEach(() => { vi.spyOn(cloudRequestCensus, "prRead").mockImplementation(() => {}).mockClear(); });
+
+  it("reads that part once through Zeros, keeps reading it there for a while, and counts why", async () => {
+    f.invoke.mockRejectedValueOnce(unavailable());
+    const server = vi.fn(async () => ({ number: 7, from: "server" }));
+    await expect(readCloudPr(id, "pr", 7, server)).resolves.toEqual({ number: 7, from: "server" });
+    expect(server).toHaveBeenCalledOnce();
+    expect(readCloudPrDirect(id, "pr", 7)).toBeNull();
+    expect(counted()).toEqual(["status.github_error"]);
+  });
+
+  it("shows the error only when the read through Zeros fails too", async () => {
+    f.invoke.mockRejectedValueOnce(unavailable());
+    const failing = vi.fn(async () => { throw Object.assign(new Error("Zeros failed"), { code: "CONTROL_PLANE_UNAVAILABLE" }); });
+    await expect(readCloudPr(id, "commits", 7, failing)).rejects.toMatchObject({ code: "CONTROL_PLANE_UNAVAILABLE" });
+    expect(failing).toHaveBeenCalledOnce();
+  });
+
+  it("a rate limit keeps its own error and never reads through Zeros", async () => {
+    f.invoke.mockRejectedValueOnce(limited());
+    const server = vi.fn(async () => pr);
+    await expect(readCloudPr(id, "pr", 7, server)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("an error under an earlier account or pin starts no read through Zeros", async () => {
+    let fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const server = vi.fn(async () => pr);
+    const late = readCloudPr(id, "pr", 7, server);
+    await Promise.resolve();
+    f.stamp = "s2";
+    fail(unavailable());
+    await expect(late).rejects.toThrow(/changed/);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("keeps the parts main answered and reads only the failed ones through Zeros; a failed rate-limited part stays an error", async () => {
+    const commits = [{ sha: "1".repeat(40) }];
+    f.invoke.mockResolvedValueOnce({ pr, checks, commits, declined: [],
+      failed: { parts: ["timeline"], code: "GITHUB_API_ERROR", message: "GitHub could not be reached. Try again." } });
+    const server = vi.fn(async () => [{ kind: "comment", id: 2, from: "server" }]);
+    const reads = await Promise.all([readCloudPr(id, "pr", 7, server), readCloudPr(id, "commits", 7, server),
+      readCloudPr(id, "timeline", 7, server)]);
+    expect(reads).toEqual([pr, commits, [{ kind: "comment", id: 2, from: "server" }]]);
+    expect(server).toHaveBeenCalledOnce();
+    expect(counted()).toEqual(["timeline.github_error"]);
+    resetCloudPrDirect(); server.mockClear();
+    f.invoke.mockResolvedValueOnce({ pr, checks, declined: [],
+      failed: { parts: ["inline"], code: "GITHUB_RATE_LIMITED", message: "GitHub's rate limit was reached." } });
+    const [status, inline] = await Promise.allSettled([readCloudPr(id, "pr", 7, server), readCloudPr(id, "inline", 7, server)]);
+    expect(status).toEqual({ status: "fulfilled", value: pr });
+    expect(inline).toMatchObject({ status: "rejected", reason: { code: "GITHUB_RATE_LIMITED", message: "GitHub's rate limit was reached." } });
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("leaves a Local workspace's reads to its own engine, untouched", () => {
+    f.route.mockReturnValue(null);
+    f.invoke.mockRejectedValue(unavailable());
+    expect(readCloudPr("/Users/me/repo", "pr", 7, () => null)).toBeNull();
+    expect(readCloudPrReviewDiff("/Users/me/repo", 7, () => null)).toBeNull();
+    expect(f.invoke).not.toHaveBeenCalled();
+    expect(counted()).toEqual([]);
+  });
+
+  it("reads the Review diff once through Zeros after a GitHub error", async () => {
+    const diff = { headSha: "a".repeat(40), baseSha: "b".repeat(40), patch: "" };
+    f.invoke.mockRejectedValueOnce(unavailable());
+    const server = vi.fn(() => Promise.resolve(diff));
+    await expect(readCloudPrReviewDiff(id, 7, server)).resolves.toEqual(diff);
+    expect(server).toHaveBeenCalledOnce();
+    f.invoke.mockRejectedValueOnce(limited());
+    await expect(readCloudPrReviewDiff(id, 8, server)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
+    expect(server).toHaveBeenCalledOnce();
+    expect(counted()).toEqual(["diff.github_error"]);
+  });
+});
