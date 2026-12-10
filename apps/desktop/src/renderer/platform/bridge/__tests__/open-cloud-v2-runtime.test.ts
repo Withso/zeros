@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   status: "stopped",
   operation: "",
+  listeners: new Set<() => void>(),
   connect: vi.fn(async () => { throw new Error("connect should not run"); }),
 }));
 vi.mock("../../cloud-v2", () => ({ connectCloudV2Workspace: mocks.connect }));
@@ -11,7 +12,8 @@ vi.mock("../../../state/cloud-workspace-catalog", () => ({
   cloudCatalogGeneration: () => 1,
   cloudWorkspaceOwnerGeneration: () => 1,
   cloudWorkspaceStopVersion: () => 0,
-  subscribeCloudWorkspaces: () => () => {},
+  subscribeCloudWorkspaces: (listener: () => void) => { mocks.listeners.add(listener); return () => mocks.listeners.delete(listener); },
+  isCloudWorkspaceLifecyclePending: (doc: { status: string } | undefined) => ["stopping", "waking", "provisioning", "setting_up"].includes(doc?.status ?? ""),
   cloudWorkspaceDocument: () => ({ status: mocks.status, capabilities: { canWrite: true }, deletedAt: null }),
   canReadCloudWorkspace: () => !["deleting", "deleted"].includes(mocks.status),
   cloudWorkspaceLifecycleTask: (_target: unknown, operation: string) => mocks.operation === operation ? new Promise(() => {}) : undefined,
@@ -20,7 +22,10 @@ vi.mock("../../../state/cloud-workspace-catalog", () => ({
 import { openCloudV2Runtime } from "../open-cloud-v2-runtime";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
-beforeEach(() => { mocks.status = "stopped"; mocks.operation = ""; mocks.connect.mockClear(); });
+beforeEach(() => { mocks.status = "stopped"; mocks.operation = ""; mocks.connect.mockClear(); mocks.listeners.clear(); });
+/** The catalog's pushed state changes (catalog hint, then its document read). */
+const publish = (status: string) => { mocks.status = status; for (const listener of [...mocks.listeners]) listener(); };
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("opening a cloud v2 workspace", () => {
   it("never starts a stopped VM for a passive warm-up; an explicit open asks for a ticket", async () => {
@@ -43,5 +48,30 @@ describe("opening a cloud v2 workspace", () => {
     const controller = new AbortController(); controller.abort();
     await expect(openCloudV2Runtime(target, { wake: true, signal: controller.signal })).rejects.toThrow();
     expect(mocks.connect).not.toHaveBeenCalled();
+  });
+  it.each(["waking", "provisioning", "setting_up"])("waits with no request while the VM is %s, then dials once when the running state is pushed", async status => {
+    mocks.status = status;
+    const opening = openCloudV2Runtime(target);
+    await settle();
+    publish("setting_up");
+    await settle();
+    // Before: the passive open asked for a ticket at once and held a relay socket to the starting VM.
+    expect(mocks.connect).not.toHaveBeenCalled();
+    publish("ready");
+    await expect(opening).rejects.toThrow("connect should not run");
+    expect(mocks.connect).toHaveBeenCalledOnce();
+  });
+  it("fails locally with no request when a starting or stopping VM ends stopped", async () => {
+    mocks.status = "stopping";
+    const opening = openCloudV2Runtime(target);
+    await settle();
+    publish("stopped");
+    await expect(opening).rejects.toThrow("stopped");
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+  it("an explicit open still asks for its ticket at once while the VM starts", async () => {
+    mocks.status = "waking";
+    await expect(openCloudV2Runtime(target, { wake: true })).rejects.toThrow("connect should not run");
+    expect(mocks.connect).toHaveBeenCalledOnce();
   });
 });

@@ -64,6 +64,21 @@ async function backoffGate(key: string, assertCurrent: () => void, deadline: num
   finally { clearTimeout(timer); waiting.dispose(); }
 }
 
+/** Resolves once the catalog no longer shows a start or stop in progress; the open's deadline still applies. */
+async function untilLifecycleSettled(target: CloudWorkspaceTarget, assertCurrent: () => void, deadline: number, signal?: AbortSignal): Promise<void> {
+  const settled = () => !isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target));
+  if (settled()) return;
+  const waiting = connectionWait(assertCurrent, deadline, signal);
+  let off = () => {};
+  try {
+    await waiting.wait(new Promise<void>(resolve => {
+      off = subscribeCloudWorkspaces(() => { if (settled()) resolve(); });
+      if (settled()) resolve();
+    }));
+    waiting.check();
+  } finally { off(); waiting.dispose(); }
+}
+
 async function ticketTarget(
   target: CloudWorkspaceTarget, sequence: number, wake: boolean,
   assertCurrent: () => void, deadline: number, signal?: AbortSignal, clientInstance?: string,
@@ -149,6 +164,13 @@ export async function openCloudV2Runtime(
     if (options?.wake && !canOpenCloudWorkspace(target)) throw new Error("The cloud workspace is not available for new work");
   };
   assertCurrent();
+  // A passive open never dials a VM the catalog says is starting or stopping: it waits for the pushed state, with no
+  // request, then dials once, or fails here once the VM stopped. An explicit open asks at once (its ticket starts it).
+  if (!options?.wake) {
+    await untilLifecycleSettled(target, assertCurrent, deadline, signal);
+    if (["stopped", "failed"].includes(cloudWorkspaceDocument(target)?.status ?? ""))
+      throw new Error("The cloud workspace is stopped");
+  }
   let sequence = 1;
   let opened = false;
   // Keep one memory-only instance ID to bind this peer's initial and renewal tickets.
