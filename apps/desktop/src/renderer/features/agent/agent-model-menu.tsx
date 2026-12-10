@@ -108,6 +108,7 @@ import type { InitializeResponse } from "../../platform/bridge/agent-events";
 import { acpInventoryChoices, advertisedSessionModels, type SelectSessionOption } from "./session-config-options";
 import { useAcpModelInventory } from "./use-acp-model-inventory";
 import { loadAcpModelInventory } from "./acp-model-inventory-client";
+import { useAccountModels } from "./account-model-cache";
 import { useActiveOrganization } from "../team/team-store";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { providerAuthRevision, subscribeProviderAuth } from "../../platform/provider-auth-state";
@@ -263,7 +264,12 @@ export function AgentModelMenu({
   const owner = organization && !organization.isPersonal ? organization.id : "personal";
   const discoveryScope = JSON.stringify([owner, discoveryCwd]);
   const [discoveryTarget, setDiscoveryTarget] = useState<{ scope: string; agentId: string } | null>(null);
-  const inventoryAgent = discoveryAgents.find(agent => agent.id === (discoveryTarget?.scope === discoveryScope
+  // Antigravity lists the models of the signed-in account from the saved
+  // list (account-model-cache.ts): never loaded or refreshed on open, so the
+  // picker doesn't flicker. Other managed agents load on demand.
+  const accountAgent = discoveryAgents.find(agent => agentFamily(agent.id) === "antigravity") ?? null;
+  const accountModels = useAccountModels(accountAgent?.id ?? null, owner);
+  const inventoryAgent = discoveryAgents.find(agent => agent !== accountAgent && agent.id === (discoveryTarget?.scope === discoveryScope
     ? discoveryTarget.agentId : value?.agentId));
   const inventoryAgentId = inventoryAgent?.id ?? null;
   const selectedInventoryIds = inventoryAgentId ? selectedModelsByAgent?.get(inventoryAgentId) : undefined;
@@ -299,10 +305,11 @@ export function AgentModelMenu({
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
         const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
-        const ownedModels = agent.id === inventoryAgentId ? inventoryModels : undefined;
+        const fromAccount = agent === accountAgent;
+        const ownedModels = fromAccount ? accountModels?.models : agent.id === inventoryAgentId ? inventoryModels : undefined;
         const managedHere = discoveryAvailable && agent.managedAcp;
         const confirmedIds = (managedHere ? selectedModelsByAgent?.get(agent.id) : undefined) ??
-          (ownedModels ? selectedModelIds : catalog?._meta?.selectedModelIds);
+          (ownedModels ? (fromAccount ? accountModels?.selectedModelIds : selectedModelIds) : catalog?._meta?.selectedModelIds);
         const models = liveModel && agent.id === value?.agentId
           ? advertisedSessionModels(liveModel, confirmedIds)
           : managedHere
@@ -331,7 +338,7 @@ export function AgentModelMenu({
         (a, b) => familyOrder(a.family) - familyOrder(b.family),
       );
   }, [organizationLocal, registry, isEnabled, value?.agentId, value?.model, initialize, hasSavedDefault, defaultAgent, defaultFamily, defaultOption,
-    liveModel, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
+    liveModel, accountAgent, accountModels, inventoryAgentId, inventoryModels, selectedModelIds, selectedModelsByAgent, selectedOpenCodeModels, discoveryAvailable]);
 
   const currentManaged = discoveryAgents.some(agent => agent.id === value?.agentId);
   const currentFamily = agentFamily(value?.agentId ?? null) || (liveModel || currentManaged ? value?.agentId ?? "" : "");
@@ -494,13 +501,16 @@ export function AgentModelMenu({
   }, [open]);
   const pageAgent = page > 0 ? pageAgents[page - 1] ?? null : null;
   useEffect(() => {
-    if (pageAgent?.managedAcp && discoveryAvailable) setDiscoveryTarget({ scope: discoveryScope, agentId: pageAgent.id });
-  }, [pageAgent, discoveryAvailable, discoveryScope]);
+    if (pageAgent?.managedAcp && pageAgent !== accountAgent && discoveryAvailable) setDiscoveryTarget({ scope: discoveryScope, agentId: pageAgent.id });
+  }, [pageAgent, accountAgent, discoveryAvailable, discoveryScope]);
   const pageGroup = pageAgent ? groups.find((group) => group.agent.id === pageAgent.id) ?? null : null;
   const pageRows: Row[] = pageGroup
     ? pageGroup.models.map((model) => ({ agent: pageGroup.agent, family: pageGroup.family, model, unavailable: rowUnavailable(pageGroup.agent, model) }))
     : [];
-  const pageLoading = !!pageAgent && pageRows.length === 0 && pageAgent.id === inventoryAgentId && inventoryLoading;
+  // Placeholder rows only before an agent's very first list arrives.
+  const pageLoading = !!pageAgent && pageRows.length === 0 && (pageAgent === accountAgent
+    ? accountModels === null
+    : pageAgent.id === inventoryAgentId && inventoryLoading);
   const turnPage = (step: 1 | -1) => {
     const count = pageAgents.length + 1;
     setPage((current) => (current + step + count) % count);
