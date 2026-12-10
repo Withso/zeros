@@ -64,19 +64,50 @@ async function backoffGate(key: string, assertCurrent: () => void, deadline: num
   finally { clearTimeout(timer); waiting.dispose(); }
 }
 
-/** Resolves once the catalog no longer shows a start or stop in progress; the open's deadline still applies. */
-async function untilLifecycleSettled(target: CloudWorkspaceTarget, assertCurrent: () => void, deadline: number, signal?: AbortSignal): Promise<void> {
-  const settled = () => !isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target));
+/** With no state change seen this long, a waiting passive open reads the catalog itself: a hidden window does not
+ * refresh it, and a lost push waits for the 15-minute safety read. Each read that shows no change doubles the wait, up
+ * to a minute, so one open reads at most four times before its deadline. */
+const SETTLE_READ_MS = 10_000;
+const SETTLE_READ_MAX_MS = 60_000;
+
+/** Resolves once the catalog no longer shows a start or stop in progress, or `dialNow` aborts (an explicit open joined);
+ * the open's deadline still applies. */
+async function untilLifecycleSettled(target: CloudWorkspaceTarget, assertCurrent: () => void, deadline: number,
+  signal?: AbortSignal, dialNow?: AbortSignal): Promise<void> {
+  const settled = () => dialNow?.aborted === true || !isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target));
   if (settled()) return;
   const waiting = connectionWait(assertCurrent, deadline, signal);
-  let off = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined, delay = SETTLE_READ_MS, seen = cloudWorkspaceDocument(target);
+  let changed = () => {};
+  const arm = () => { clearTimeout(timer); timer = setTimeout(read, delay); };
+  const read = () => {
+    const before = seen;
+    void refreshCloudWorkspace(target, "lifecycle").catch(() => {}).finally(() => {
+      if (waiting.signal.aborted || settled()) return;
+      if (seen === before) delay = Math.min(delay * 2, SETTLE_READ_MAX_MS);
+      arm();
+    });
+  };
+  const off = subscribeCloudWorkspaces(() => changed());
   try {
     await waiting.wait(new Promise<void>(resolve => {
-      off = subscribeCloudWorkspaces(() => { if (settled()) resolve(); });
-      if (settled()) resolve();
+      changed = () => {
+        if (settled()) { resolve(); return; }
+        const current = cloudWorkspaceDocument(target);
+        if (current === seen) return;
+        seen = current;
+        delay = SETTLE_READ_MS;
+        arm();
+      };
+      dialNow?.addEventListener("abort", changed);
+      arm();
+      changed();
     }));
     waiting.check();
-  } finally { off(); waiting.dispose(); }
+  } finally {
+    off(); dialNow?.removeEventListener("abort", changed); clearTimeout(timer); waiting.dispose();
+    changed = () => {};
+  }
 }
 
 async function ticketTarget(
@@ -146,7 +177,7 @@ function connected(client: RuntimeClient, signal: AbortSignal): Promise<void> {
 /** Only explicit opens may wake a VM; passive readers use control-plane history while it is stopped. */
 export async function openCloudV2Runtime(
   target: CloudWorkspaceTarget,
-  options?: { signal?: AbortSignal; wake?: boolean },
+  options?: { signal?: AbortSignal; wake?: boolean; dialNow?: AbortSignal },
 ): Promise<CloudPeer> {
   if (!options?.wake && ["stopped", "failed"].includes(cloudWorkspaceDocument(target)?.status ?? ""))
     throw new Error("The cloud workspace is stopped");
@@ -164,10 +195,11 @@ export async function openCloudV2Runtime(
     if (options?.wake && !canOpenCloudWorkspace(target)) throw new Error("The cloud workspace is not available for new work");
   };
   assertCurrent();
-  // A passive open never dials a VM the catalog says is starting or stopping: it waits for the pushed state, with no
-  // request, then dials once, or fails here once the VM stopped. An explicit open asks at once (its ticket starts it).
+  // A passive open never dials a VM the catalog says is starting or stopping: it waits for the pushed state, then dials
+  // once, or fails here once the VM stopped. An explicit open asks at once (its ticket starts it); one that joins this
+  // open ends the wait, so a send never waits behind it.
   if (!options?.wake) {
-    await untilLifecycleSettled(target, assertCurrent, deadline, signal);
+    await untilLifecycleSettled(target, assertCurrent, deadline, signal, options?.dialNow);
     if (["stopped", "failed"].includes(cloudWorkspaceDocument(target)?.status ?? ""))
       throw new Error("The cloud workspace is stopped");
   }
