@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import type { GithubCredentialSummary } from "@zeros/protocol/github-auth";
+import type { GithubAuthSnapshot, GithubCredentialSummary } from "@zeros/protocol/github-auth";
 import {
+  githubAccountState,
+  githubAccountStatusCopy,
   githubAppConnectOptions,
   githubAutomaticSetup,
   githubHealthDetailCopy,
@@ -200,5 +202,48 @@ describe("GitHub health diagnosis", () => {
     [{ health: "unavailable" }, "Couldn’t check this connection. You may be offline."],
   ] as const)("describes %o", (patch, copy) => {
     expect(githubHealthDetailCopy(summary({ method: "github-app", ...patch }))).toBe(copy);
+  });
+});
+
+describe("the account's GitHub App connection", () => {
+  function snapshot(
+    account: GithubAuthSnapshot["account"],
+    selectedMethod: GithubAuthSnapshot["selectedMethod"] = "github-app",
+    appConfigured = true,
+  ): GithubAuthSnapshot {
+    return {
+      selectedMethod,
+      methods: {
+        "gh-cli": summary({ method: "gh-cli", configured: false, health: "not-connected" }),
+        "github-app": summary({ method: "github-app", configured: appConfigured }),
+        pat: summary({ method: "pat", configured: false, health: "not-connected" }),
+      },
+      ...(account ? { account } : {}),
+    };
+  }
+
+  it("has no state where the legacy flow applies", () => {
+    expect(githubAccountState(snapshot(undefined))).toBeNull();
+  });
+
+  it.each([
+    [{ state: "not-connected" }, "github-app", true, "not-connected"],
+    [{ state: "connected" }, "github-app", true, "used"],
+    [{ state: "connected" }, "gh-cli", true, "available"],
+    [{ state: "connected" }, "github-app", false, "available"],
+    [{ state: "reconnect-required" }, "github-app", false, "reconnect"],
+    [{ state: "unavailable" }, "github-app", true, "unavailable"],
+  ] as const)("reads %o with %s selected (App stored: %s) as %s", (account, selected, configured, state) => {
+    expect(githubAccountState(snapshot(account, selected, configured))).toBe(state);
+  });
+
+  it("keeps routine copy short", () => {
+    for (const state of ["available", "reconnect", "unavailable"] as const) {
+      const copy = githubAccountStatusCopy(state);
+      expect(copy).toBeTruthy();
+      expect(copy!.split(" ").length).toBeLessThanOrEqual(6);
+    }
+    expect(githubAccountStatusCopy("used")).toBeNull();
+    expect(githubAccountStatusCopy("not-connected")).toBeNull();
   });
 });

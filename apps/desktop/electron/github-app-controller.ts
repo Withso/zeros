@@ -18,6 +18,9 @@ import {
 
 import {
   GithubAppClientError,
+  githubAccountErrorKind,
+  type GithubAccountIntent,
+  type GithubAccountToken,
   type GithubAppClient,
   type GithubAppFlowKind,
   type SharedGithubTarget,
@@ -26,6 +29,28 @@ import {
 type GithubAppCredential = Extract<GithubCredential, { method: "github-app" }>;
 
 export const GITHUB_APP_TRANSIENT_REFRESH_RETRY_MS = 30_000;
+
+/** The control plane serves an account token with at least this long left, so a cache renews this far ahead. */
+export const GITHUB_ACCOUNT_REFRESH_AHEAD_MS = 10 * 60_000;
+/** A legacy pair is deleted on this Mac only once the control plane stayed out of reach for this long, on at least
+ *  `GITHUB_ACCOUNT_ADOPT_GIVE_UP_DAYS` separate days and `GITHUB_ACCOUNT_ADOPT_GIVE_UP_ATTEMPTS` attempts, so a Mac
+ *  that was simply not used keeps a pair that still works. */
+export const GITHUB_ACCOUNT_ADOPT_GIVE_UP_MS = 7 * 24 * 60 * 60_000;
+export const GITHUB_ACCOUNT_ADOPT_GIVE_UP_DAYS = 3;
+export const GITHUB_ACCOUNT_ADOPT_GIVE_UP_ATTEMPTS = 6;
+
+/** Failed attempts to reach the control plane for one legacy pair. `days` holds distinct UTC day numbers. */
+export interface GithubAdoptAttempts {
+  firstMs: number;
+  count: number;
+  days: number[];
+}
+
+/** The account connection as this Mac last saw it, for Settings. */
+export type GithubAccountStatus = "connected" | "not-connected" | "reconnect-required" | "unavailable";
+
+export type GithubAdoptOutcome =
+  | "none" | "adopted" | "discarded" | "deferred" | "expired" | "pending" | "given-up" | "unsupported";
 
 /** `not_configured` is non-terminal on purpose — a rolled-back or half-deployed
  *  control plane must never delete a credential that still works — but it is not a
@@ -44,6 +69,7 @@ export function refreshRetryDelayMs(reason: GithubAppConnectionErrorReason) {
 
 export type GithubAppConnectionErrorReason =
   | "access_denied"
+  | "account_mismatch"
   | "authorization_expired"
   | "github_unavailable"
   | "handoff_expired"
@@ -55,7 +81,8 @@ export type GithubAppConnectionErrorReason =
   | "storage_failed";
 
 export type PendingConsumeResult =
-  | { status: "consumed"; preserveSelectedMethod?: boolean | undefined; ownerSub?: string | undefined; shared?: SharedGithubTarget }
+  | { status: "consumed"; preserveSelectedMethod?: boolean | undefined; ownerSub?: string | undefined; shared?: SharedGithubTarget;
+      accountIntent?: GithubAccountIntent }
   | {
       status: "missing" | "mismatch" | "expired";
     };
@@ -68,7 +95,8 @@ export interface GithubAppControllerDependencies {
   };
   client: Pick<
     GithubAppClient,
-    "start" | "exchange" | "refresh" | "revoke" | "refreshInstallations"
+    | "start" | "exchange" | "refresh" | "revoke" | "refreshInstallations"
+    | "accountToken" | "reportAccountTokenFailure" | "adoptLegacyPair" | "disconnectAccount" | "selectCloudGithubApp"
   >;
   credentialStore: {
     get(method: "github-app"): Promise<GithubAppCredential | null>;
@@ -82,7 +110,8 @@ export interface GithubAppControllerDependencies {
     next: GithubAppCredential | null,
   ): Promise<boolean>;
   getSession(): Promise<{ accessToken: string; sub: string } | null>;
-  savePending(input: { nonce: string; expiresAtMs: number; preserveSelectedMethod?: boolean; ownerSub?: string; shared?: SharedGithubTarget }): void;
+  savePending(input: { nonce: string; expiresAtMs: number; preserveSelectedMethod?: boolean; ownerSub?: string; shared?: SharedGithubTarget;
+    accountIntent?: GithubAccountIntent }): void;
   consumePending(nonce: string): PendingConsumeResult;
   discardPending(nonce: string): void;
   clearPending(): void;
@@ -100,18 +129,54 @@ export interface GithubAppControllerDependencies {
   emitError(reason: GithubAppConnectionErrorReason): void;
   log?: { warn(line: string): void };
   now?: () => number;
+  onAccountStatus?(owner: string, status: GithubAccountStatus): void;
+  /** Keyed by the legacy pair's refresh-token SHA-256. */
+  adoptAttempts?: {
+    get(key: string): GithubAdoptAttempts | null;
+    set(key: string, record: GithubAdoptAttempts | null): void;
+  };
 }
 
 export class GithubAppFlowError extends Error {
+  public readonly retryAfterMs: number | undefined;
   constructor(
     message: string,
     public readonly reason: GithubAppConnectionErrorReason,
     public readonly terminal = false,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; retryAfterMs?: number },
   ) {
-    super(message, options);
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "GithubAppFlowError";
+    this.retryAfterMs = options?.retryAfterMs;
   }
+}
+
+const NOT_CONFIGURED_MESSAGE =
+  "GitHub App sign-in isn’t available on this Zeros control plane yet. " +
+  "Use gh CLI or a Personal Access Token for now.";
+const UNREACHABLE_MESSAGE = "Zeros couldn’t reach the GitHub connection service. Try again.";
+
+function mapAccountClientError(error: unknown, retryAfterMs?: number): GithubAppFlowError {
+  if (error instanceof GithubAppFlowError) return error;
+  const kind = githubAccountErrorKind(error);
+  const options = { cause: error, ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) };
+  if (kind === "reconnect") {
+    return new GithubAppFlowError("Reconnect GitHub to continue.", "authorization_expired", false, options);
+  }
+  if (kind === "unsupported") return new GithubAppFlowError(NOT_CONFIGURED_MESSAGE, "not_configured", false, options);
+  if (error instanceof GithubAppClientError && error.code === "github_account_mismatch") {
+    return new GithubAppFlowError("That GitHub account isn’t the one connected to Zeros.", "account_mismatch", false, options);
+  }
+  return new GithubAppFlowError(
+    kind === "transient" ? UNREACHABLE_MESSAGE : "GitHub couldn’t complete this connection. Start again from Settings.",
+    kind === "transient" ? "github_unavailable" : "oauth_failed",
+    false,
+    options,
+  );
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 function mappedCallbackError(
@@ -119,6 +184,7 @@ function mappedCallbackError(
 ): GithubAppConnectionErrorReason | null {
   if (!value) return null;
   if (value === "access_denied") return "access_denied";
+  if (value === "github_account_mismatch") return "account_mismatch";
   if (value === "authorization_expired") return "authorization_expired";
   if (value === "github_unavailable") return "github_unavailable";
   return "oauth_failed";
@@ -176,13 +242,7 @@ function mapClientError(error: unknown): GithubAppFlowError {
       error.code === "github_not_configured" ||
       (error.status === 404 && error.code === "not_found")
     ) {
-      return new GithubAppFlowError(
-        "GitHub App sign-in isn’t available on this Zeros control plane yet. " +
-          "Use gh CLI or a Personal Access Token for now.",
-        "not_configured",
-        false,
-        { cause: error },
-      );
+      return new GithubAppFlowError(NOT_CONFIGURED_MESSAGE, "not_configured", false, { cause: error });
     }
     // Never surface the control plane's own wording: it is written for
     // operators ("Not found"), and for an unexpected status it may be an
@@ -196,7 +256,7 @@ function mapClientError(error: unknown): GithubAppFlowError {
       error.code === "network" || error.status >= 500 || error.status === 404;
     return new GithubAppFlowError(
       transport
-        ? "Zeros couldn’t reach the GitHub connection service. Try again."
+        ? UNREACHABLE_MESSAGE
         : "GitHub couldn’t complete this connection. Start again from Settings.",
       transport ? "github_unavailable" : "oauth_failed",
       error.terminal,
@@ -207,6 +267,34 @@ function mapClientError(error: unknown): GithubAppFlowError {
     error instanceof Error ? error.message : "GitHub authorization failed.",
     "oauth_failed",
   );
+}
+
+function accountCache(
+  owner: string,
+  token: GithubAccountToken,
+  previous: GithubAppCredential | null,
+): GithubAppCredential {
+  // Installation counts describe one GitHub user; a switched connection starts without them.
+  const counts = previous && previous.githubUserId === token.githubUserId ? {
+    ...(previous.installationCount !== undefined ? { installationCount: previous.installationCount } : {}),
+    ...(previous.activeInstallationCount !== undefined ? { activeInstallationCount: previous.activeInstallationCount } : {}),
+    ...(previous.repositoryCount !== undefined ? { repositoryCount: previous.repositoryCount } : {}),
+    ...(previous.allRepositories !== undefined ? { allRepositories: previous.allRepositories } : {}),
+  } : {};
+  return {
+    method: "github-app",
+    source: "account",
+    accessToken: token.accessToken,
+    expiresAtMs: token.expiresAtMs,
+    login: token.login,
+    githubUserId: token.githubUserId,
+    connectionId: token.connectionId,
+    ownerSub: owner,
+    variantKey: GITHUB_GIT_HOST,
+    gitHost: GITHUB_GIT_HOST,
+    gitHttpUsername: GITHUB_GIT_HTTP_USERNAME,
+    ...counts,
+  };
 }
 
 function sameRotatingPair(
@@ -239,9 +327,29 @@ export class GithubAppController {
    * state to remove — it has to be observed in memory instead. */
   private cancelEpoch = 0;
   private committingSharedApp = false;
+  private accountFailures = 0;
+  private accountUnchangedRenewals = 0;
+  private accountHeldUntilMs = 0;
+  private accountHeldToken: string | null = null;
 
   constructor(private readonly deps: GithubAppControllerDependencies) {
     this.now = deps.now ?? Date.now;
+  }
+
+  private due(credential: GithubAppCredential): boolean {
+    if (credential.source === "account" && credential.accessToken === this.accountHeldToken && this.now() < this.accountHeldUntilMs) return false;
+    const ahead = credential.source === "account" ? GITHUB_ACCOUNT_REFRESH_AHEAD_MS : 60_000;
+    return credential.expiresAtMs === undefined || credential.expiresAtMs - this.now() < ahead;
+  }
+
+  /** How long an account cache's renewal waits after the control plane last answered with the same token. */
+  accountRenewalHeldMs(credential?: GithubAppCredential | null): number {
+    if (credential && credential.accessToken !== this.accountHeldToken) return 0;
+    return Math.max(0, this.accountHeldUntilMs - this.now());
+  }
+
+  private accountStatus(owner: string, status: GithubAccountStatus): void {
+    this.deps.onAccountStatus?.(owner, status);
   }
 
   async begin(input: {
@@ -250,6 +358,9 @@ export class GithubAppController {
     forceInstall?: boolean;
     preserveSelectedMethod?: boolean;
     shared?: SharedGithubTarget;
+    /** Set only when this Mac uses the account connection; the callback then saves into it. A resolver runs
+     *  after this attempt is registered, so a cancel during it is still observed. */
+    accountIntent?: GithubAccountIntent | (() => Promise<GithubAccountIntent | undefined>);
   }): Promise<GithubAppFlowKind | null> {
     if (!this.cancel()) throw new GithubAppFlowError("The GitHub connection is finishing.", "oauth_failed");
     const epoch = this.cancelEpoch;
@@ -269,13 +380,16 @@ export class GithubAppController {
     // reason vocabulary — otherwise the raw client error (and Electron's IPC
     // wrapper around it) is what the toast renders.
     let started;
+    let accountIntent: GithubAccountIntent | undefined;
     try {
+      accountIntent = typeof input.accountIntent === "function" ? await input.accountIntent() : input.accountIntent;
       started = await this.deps.client.start(session.accessToken, {
         nonce,
         variantKey: "github.com",
         scheme: input.scheme,
         installFlow: input.installFlow,
         forceInstall: input.forceInstall === true,
+        ...(accountIntent ? { intent: accountIntent } : {}),
       });
     } catch (error) {
       throw mapClientError(error);
@@ -292,6 +406,7 @@ export class GithubAppController {
       ownerSub: session.sub,
       ...(input.shared ? { shared: input.shared } : {}),
       ...(input.preserveSelectedMethod ? { preserveSelectedMethod: true } : {}),
+      ...(accountIntent ? { accountIntent } : {}),
     });
     try {
       await this.deps.openExternal(started.authorizeUrl);
@@ -369,24 +484,38 @@ export class GithubAppController {
         committingSharedApp = true;
         this.committingSharedApp = true;
       }
-      const result = await this.deps.client.exchange(
-        session.accessToken,
-        input.nonce,
-        ...(consumed.shared ? [consumed.shared] as const : []),
-      );
-      if (!result.login || !result.variantKey) {
-        throw new GithubAppFlowError(
-          "The GitHub handoff omitted account metadata.",
-          "oauth_failed",
+      let next: GithubAppCredential;
+      if (consumed.accountIntent) {
+        // The callback saved the pair into the account connection and left no handoff to redeem.
+        next = await this.accountCacheAfterCallback(session);
+        if (consumed.shared && !consumed.shared.keepSelection) {
+          try {
+            await this.deps.client.selectCloudGithubApp(session.accessToken, consumed.shared.organizationId);
+          } catch (error) {
+            // This Mac's connection is saved either way; Cloud Settings shows the method it kept.
+            console.warn(`[github-app] Cloud kept its GitHub method: ${error instanceof GithubAppClientError ? error.code : "failed"}`);
+          }
+        }
+      } else {
+        const result = await this.deps.client.exchange(
+          session.accessToken,
+          input.nonce,
+          ...(consumed.shared ? [consumed.shared] as const : []),
         );
+        if (!result.login || !result.variantKey) {
+          throw new GithubAppFlowError(
+            "The GitHub handoff omitted account metadata.",
+            "oauth_failed",
+          );
+        }
+        next = {
+          method: "github-app",
+          ...result,
+          ownerSub: session.sub,
+          gitHost: GITHUB_GIT_HOST,
+          gitHttpUsername: GITHUB_GIT_HTTP_USERNAME,
+        };
       }
-      const next: GithubAppCredential = {
-        method: "github-app",
-        ...result,
-        ownerSub: session.sub,
-        gitHost: GITHUB_GIT_HOST,
-        gitHttpUsername: GITHUB_GIT_HTTP_USERNAME,
-      };
 
       try {
         await this.deps.withCredentialLock(async () => {
@@ -438,14 +567,43 @@ export class GithubAppController {
       const deliveredSession = await this.deps.getSession();
       if (epoch !== this.cancelEpoch || deliveredSession?.sub !== session.sub) return;
       this.deps.emitConnected({
-        login: result.login,
-        installationCount: result.installationCount ?? 0,
+        login: next.login ?? "",
+        installationCount: next.installationCount ?? 0,
       });
     } catch (error) {
-      this.deps.emitError(mapClientError(error).reason);
+      this.deps.emitError(
+        (consumed.accountIntent && !(error instanceof GithubAppFlowError) ? mapAccountClientError(error) : mapClientError(error)).reason,
+      );
     } finally {
       if (committingSharedApp) this.committingSharedApp = false;
     }
+  }
+
+  private async accountCacheAfterCallback(session: { accessToken: string; sub: string }): Promise<GithubAppCredential> {
+    let token: GithubAccountToken;
+    try {
+      token = await this.deps.client.accountToken(session.accessToken);
+    } catch (error) {
+      throw mapAccountClientError(error);
+    }
+    this.accountFailures = 0;
+    this.accountStatus(session.sub, "connected");
+    const next = accountCache(session.sub, token, null);
+    try {
+      const inventory = await this.deps.client.refreshInstallations(session.accessToken, token.accessToken);
+      if (inventory.githubUserId === undefined || inventory.githubUserId === token.githubUserId) {
+        return {
+          ...next,
+          installationCount: inventory.installationCount,
+          activeInstallationCount: inventory.activeInstallationCount,
+          ...(inventory.repositoryCount !== undefined ? { repositoryCount: inventory.repositoryCount } : {}),
+          allRepositories: inventory.allRepositories,
+        };
+      }
+    } catch {
+      // Counts are metadata; Settings' Refresh reads them again.
+    }
+    return next;
   }
 
   /** Return a fresh credential when rotation is needed. Transient failures
@@ -478,10 +636,7 @@ export class GithubAppController {
     }
     // Checked after the session and owner: a replacement for the refused token is this account's to use as is.
     if (input.rejectedAccessToken !== undefined && initial.accessToken !== input.rejectedAccessToken) return initial;
-    const due =
-      initial.expiresAtMs === undefined ||
-      initial.expiresAtMs - this.now() < 60_000;
-    if (!input.force && !due) return initial;
+    if (!input.force && !this.due(initial)) return initial;
 
     const force = input.force ?? false;
     // Single-flight, but only where joining is at least as strong as what the
@@ -548,10 +703,8 @@ export class GithubAppController {
       if (!sameRotatingPair(current, initial)) return current;
       // Compared under the lock: only the refused token itself is reported and renewed.
       if (rejectedAccessToken !== undefined && current.accessToken !== rejectedAccessToken) return current;
-      const due =
-        current.expiresAtMs === undefined ||
-        current.expiresAtMs - this.now() < 60_000;
-      if (!force && !due) return current;
+      if (!force && !this.due(current)) return current;
+      if (current.source === "account") return this.renewAccountCache(current, session, force);
 
       if (!current.refreshToken || !current.refreshBinding) {
         return this.clearTerminalCredential(current, "refresh_token_missing");
@@ -609,9 +762,161 @@ export class GithubAppController {
     });
   }
 
+  /** Runs under the credential lock. */
+  private async renewAccountCache(
+    current: GithubAppCredential,
+    session: { accessToken: string; sub: string },
+    force: boolean,
+  ): Promise<GithubAppCredential | null> {
+    let token: GithubAccountToken;
+    try {
+      // A forced renewal follows a rejection: the control plane rotates only if this is still its current token.
+      token = force
+        ? await this.deps.client.reportAccountTokenFailure(session.accessToken, sha256(current.accessToken))
+        : await this.deps.client.accountToken(session.accessToken);
+    } catch (error) {
+      const kind = githubAccountErrorKind(error);
+      if (kind === "reconnect") {
+        const reason = error instanceof GithubAppClientError ? error.reason : undefined;
+        this.accountStatus(session.sub, reason === "not_connected" ? "not-connected" : "reconnect-required");
+        return this.clearTerminalCredential(current, "reconnect_required");
+      }
+      this.accountStatus(session.sub, "unavailable");
+      const retryAfterMs = kind === "unsupported"
+        ? GITHUB_APP_UNAVAILABLE_REFRESH_RETRY_MS
+        : Math.min(GITHUB_APP_TRANSIENT_REFRESH_RETRY_MS * 2 ** this.accountFailures, GITHUB_APP_UNAVAILABLE_REFRESH_RETRY_MS);
+      this.accountFailures += 1;
+      try {
+        await this.deps.afterTransientRefreshFailure?.(retryAfterMs);
+      } catch {
+        // Scheduling is best-effort; the cached token stays in place.
+      }
+      throw mapAccountClientError(error, retryAfterMs);
+    }
+    this.accountFailures = 0;
+    this.accountStatus(session.sub, "connected");
+    if (!force && token.accessToken === current.accessToken && token.expiresAtMs === current.expiresAtMs) {
+      // The control plane's clock does not consider this token due yet; asking again at once would loop.
+      this.accountHeldUntilMs = this.now() +
+        Math.min(GITHUB_APP_TRANSIENT_REFRESH_RETRY_MS * 2 ** this.accountUnchangedRenewals, GITHUB_APP_UNAVAILABLE_REFRESH_RETRY_MS);
+      this.accountUnchangedRenewals += 1;
+      this.accountHeldToken = current.accessToken;
+      return current;
+    }
+    this.accountUnchangedRenewals = 0;
+    this.accountHeldUntilMs = 0;
+    this.accountHeldToken = null;
+    const next = accountCache(session.sub, token, current);
+    const replaced = await this.deps.compareAndSetCredential(current, next);
+    if (!replaced) {
+      const latest = await this.deps.credentialStore.get("github-app");
+      if (latest && !sameRotatingPair(latest, current)) return latest;
+      throw new GithubAppFlowError("The GitHub credential changed while it was refreshing.", "github_unavailable");
+    }
+    await this.deps.afterCredentialChange(next);
+    return next;
+  }
+
+  /** Put the account connection's token in an empty slot. A legacy pair is left to `refresh()`. */
+  async useAccountConnection(): Promise<GithubAppCredential | null> {
+    if (this.deps.devReference) return null;
+    const existing = await this.deps.credentialStore.get("github-app");
+    if (existing) return this.refresh();
+    const session = await this.deps.getSession();
+    if (!session) throw new GithubAppFlowError("Sign in to Zeros to use the GitHub App.", "signed_out");
+    let token: GithubAccountToken;
+    try {
+      token = await this.deps.client.accountToken(session.accessToken);
+    } catch (error) {
+      const kind = githubAccountErrorKind(error);
+      if (kind === "reconnect") {
+        const reason = error instanceof GithubAppClientError ? error.reason : undefined;
+        this.accountStatus(session.sub, reason === "not_connected" ? "not-connected" : "reconnect-required");
+        return null;
+      }
+      if (kind !== "unsupported") this.accountStatus(session.sub, "unavailable");
+      throw mapAccountClientError(error);
+    }
+    this.accountFailures = 0;
+    this.accountStatus(session.sub, "connected");
+    const next = accountCache(session.sub, token, null);
+    const stored = await this.deps.withCredentialLock(async () => {
+      const current = await this.deps.credentialStore.get("github-app");
+      if (current) return current;
+      if ((await this.deps.getSession())?.sub !== session.sub) {
+        throw new GithubAppFlowError("Your Zeros account changed. Try again.", "signed_out");
+      }
+      await this.deps.credentialStore.set("github-app", next);
+      return next;
+    });
+    if (stored === next) await this.deps.afterCredentialChange(next);
+    return stored;
+  }
+
+  /** Move this account's legacy pair to its account connection, once. */
+  async adoptLegacyConnection(): Promise<GithubAdoptOutcome> {
+    if (this.deps.devReference) return "none";
+    const session = await this.deps.getSession();
+    if (!session) return "none";
+    return this.deps.withCredentialLock(async () => {
+      const current = await this.deps.credentialStore.get("github-app");
+      if (
+        !current || current.source === "account" || !current.refreshToken || !current.refreshBinding ||
+        current.ownerSub !== session.sub || (await this.deps.getSession())?.sub !== session.sub
+      ) {
+        return "none";
+      }
+      const key = sha256(current.refreshToken);
+      let result;
+      try {
+        result = await this.deps.client.adoptLegacyPair(session.accessToken, current.refreshToken, current.refreshBinding);
+      } catch (error) {
+        if (error instanceof GithubAppClientError && error.terminal) {
+          this.deps.adoptAttempts?.set(key, null);
+          await this.clearTerminalCredential(current, "authorization_expired");
+          return "expired";
+        }
+        const kind = githubAccountErrorKind(error);
+        if (kind === "unsupported") {
+          // A rolled-back control plane: earlier failures say nothing about a later deploy.
+          this.deps.adoptAttempts?.set(key, null);
+          return "unsupported";
+        }
+        if (kind !== "transient") return "pending";
+        const now = this.now();
+        const day = Math.floor(now / 86_400_000);
+        const previous = this.deps.adoptAttempts?.get(key) ?? null;
+        const record: GithubAdoptAttempts = previous
+          ? { firstMs: previous.firstMs, count: previous.count + 1,
+            days: previous.days.includes(day) ? previous.days : [...previous.days, day].slice(-GITHUB_ACCOUNT_ADOPT_GIVE_UP_DAYS) }
+          : { firstMs: now, count: 1, days: [day] };
+        if (
+          record.count < GITHUB_ACCOUNT_ADOPT_GIVE_UP_ATTEMPTS || record.days.length < GITHUB_ACCOUNT_ADOPT_GIVE_UP_DAYS ||
+          now - record.firstMs < GITHUB_ACCOUNT_ADOPT_GIVE_UP_MS
+        ) {
+          this.deps.adoptAttempts?.set(key, record);
+          return "pending";
+        }
+        this.deps.adoptAttempts?.set(key, null);
+        await this.clearTerminalCredential(current, "adopt_gave_up");
+        return "given-up";
+      }
+      this.deps.adoptAttempts?.set(key, null);
+      if (result.outcome === "deferred") return "deferred";
+      // Adopted or discarded, the control plane has spent this pair; only its account token is kept here.
+      const next = result.token ? accountCache(session.sub, result.token, current) : null;
+      if (await this.deps.compareAndSetCredential(current, next)) {
+        (this.deps.log ?? console).warn(`[github-app] moved this Mac's connection to the account: ${result.outcome}`);
+        if (next) this.accountStatus(session.sub, "connected");
+        await this.deps.afterCredentialChange(next);
+      }
+      return result.outcome;
+    });
+  }
+
   private async clearTerminalCredential(
     current: GithubAppCredential,
-    reason: GithubAppConnectionErrorReason | "refresh_token_missing" | "refresh_token_expired",
+    reason: GithubAppConnectionErrorReason | "refresh_token_missing" | "refresh_token_expired" | "reconnect_required" | "adopt_gave_up",
   ): Promise<GithubAppCredential | null> {
     const removed = await this.deps.compareAndSetCredential(current, null);
     if (removed) {
@@ -689,11 +994,22 @@ export class GithubAppController {
 
   /** Best-effort remote revoke, then a CAS local removal. A transient control-plane
    *  outage never traps a user in a locally connected state. */
-  async disconnect(owner?: string): Promise<boolean> {
+  async disconnect(owner?: string, scope: "this-mac" | "everywhere" = "this-mac"): Promise<boolean> {
     if (owner && (await this.deps.getSession())?.sub !== owner) return false;
     // Disconnect removes a durable grant too. Discard any reconnect result before clearing the slot.
     this.discardAttempt();
     if(this.deps.devReference)return this.deps.devReference.disconnect();
+    if (scope === "everywhere") {
+      const session = await this.deps.getSession();
+      if (!session || (owner && session.sub !== owner)) return false;
+      // The account connection ends first; a failure leaves this Mac as it was.
+      try {
+        await this.deps.client.disconnectAccount(session.accessToken);
+      } catch (error) {
+        throw mapAccountClientError(error);
+      }
+      this.accountStatus(session.sub, "not-connected");
+    }
     return this.deps.withCredentialLock(async () => {
       const current = await this.deps.credentialStore.get("github-app");
       if (!current) return true;

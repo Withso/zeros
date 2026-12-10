@@ -58,6 +58,42 @@ describe("per-account GitHub App connections", () => {
   });
 });
 
+describe("account-connection caches", () => {
+  const cache = (owner: string, token: string) => JSON.stringify({
+    ...JSON.parse(connection(owner, token)), refreshToken: undefined, source: "account", connectionId: "conn-1",
+  });
+
+  it("drops another account's cache instead of parking it, and still restores a parked legacy pair", () => {
+    const parkedB = JSON.stringify({ version: 1, connections: [JSON.parse(connection("account-b", "token-b"))] });
+    const store = memoryStore({ [GITHUB_APP_ACCOUNT]: cache("account-a", "cache-a"), [GITHUB_APP_PARKED_ACCOUNT]: parkedB });
+    expect(selectGithubAppConnection(store, "account-b")).toBe(true);
+    expect(store.inUse()).toBe("token-b");
+    expect(store.values.has(GITHUB_APP_PARKED_ACCOUNT)).toBe(false);
+
+    const alone = memoryStore({ [GITHUB_APP_ACCOUNT]: cache("account-a", "cache-a") });
+    expect(selectGithubAppConnection(alone, "account-b")).toBe(true);
+    expect(alone.inUse()).toBeNull();
+    expect(alone.values.has(GITHUB_APP_PARKED_ACCOUNT)).toBe(false);
+    expect(selectGithubAppConnection(alone, "account-a")).toBe(false);
+    expect(alone.inUse()).toBeNull();
+  });
+
+  it("drops the cache on sign-out but keeps a legacy pair", () => {
+    const signedOut = memoryStore({ [GITHUB_APP_ACCOUNT]: cache("account-a", "cache-a") });
+    expect(selectGithubAppConnection(signedOut, null)).toBe(true);
+    expect(signedOut.inUse()).toBeNull();
+    const legacy = memoryStore({ [GITHUB_APP_ACCOUNT]: connection("account-a", "token-a") });
+    expect(selectGithubAppConnection(legacy, null)).toBe(false);
+    expect(legacy.inUse()).toBe("token-a");
+  });
+
+  it("keeps this account's cache in place", () => {
+    const store = memoryStore({ [GITHUB_APP_ACCOUNT]: cache("account-a", "cache-a") });
+    expect(selectGithubAppConnection(store, "account-a")).toBe(false);
+    expect(store.inUse()).toBe("cache-a");
+  });
+});
+
 // B9: the launch line that says which state the Local GitHub App connection is in, without a token or an ID.
 describe("describing this Mac's GitHub App slots", () => {
   const parked = (...owners: string[]) => JSON.stringify({ version: 1, connections: owners.map(owner => JSON.parse(connection(owner, `t-${owner}`))) });

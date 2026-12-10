@@ -67,10 +67,106 @@ export class GithubAppClientError extends Error {
     public readonly status: number,
     /** Only a GitHub refresh-token refusal is terminal for the App slot. */
     public readonly terminal: boolean,
+    public readonly reason?: string,
   ) {
     super(message);
     this.name = "GithubAppClientError";
   }
+}
+
+/** The account connection's short-lived token. Its refresh token stays on the control plane. */
+export interface GithubAccountToken {
+  accessToken: string;
+  expiresAtMs: number;
+  login: string;
+  githubUserId: string;
+  connectionId: string;
+}
+
+/** `expired` and `revoked` keep the GitHub user they ended for. */
+export type GithubAccountDisconnectedReason = "not_connected" | "expired" | "revoked" | "switched";
+
+export interface GithubAccountConnection {
+  enabled: boolean;
+  connected: boolean;
+  reason?: GithubAccountDisconnectedReason;
+  login?: string;
+  githubUserId?: string;
+  connectionId?: string;
+}
+
+export type GithubAccountIntent = "connect" | "reconnect" | "switch";
+
+export type GithubAdoptResult =
+  | { outcome: "adopted" | "discarded"; token?: GithubAccountToken }
+  | { outcome: "deferred" };
+
+/**
+ * - `unsupported`: this control plane has no account connection (feature off or an older deploy).
+ * - `reconnect`: the only answer that ends the account connection on this Mac.
+ * - `transient`: keep the current token and try again later.
+ * - `rejected`: any other refusal; also keeps the token.
+ */
+export type GithubAccountErrorKind = "unsupported" | "reconnect" | "transient" | "rejected";
+
+export function githubAccountErrorKind(error: unknown): GithubAccountErrorKind {
+  if (!(error instanceof GithubAppClientError)) return "transient";
+  if (error.status === 404 && (error.code === "github_account_connection_unavailable" || error.code === "not_found")) {
+    return "unsupported";
+  }
+  if (error.status === 409 && error.code === "github_reconnect_required") return "reconnect";
+  if (error.code === "network" || error.status === 429 || error.status === 404 || error.status >= 500) return "transient";
+  return "rejected";
+}
+
+const GITHUB_USER_ID_RE = /^[1-9][0-9]{0,15}$/;
+const CONNECTION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+// The control plane's own login rule, so no token it serves is refused here.
+const GITHUB_LOGIN_RE = /^[A-Za-z0-9_.-]{1,100}$/;
+const ACCOUNT_DISCONNECTED_REASONS = new Set(["not_connected", "expired", "revoked", "switched"]);
+/** Longer than the Mac's 10-minute renewal lead: the control plane renews a token with less than this left, so a
+ *  renewal at the Mac's lead gets a new token even when the two clocks differ by up to a minute. */
+export const GITHUB_ACCOUNT_TOKEN_MIN_REMAINING_MS = 11 * 60_000;
+
+function badResponse(message: string): GithubAppClientError {
+  return new GithubAppClientError(message, "bad_response", 502, false);
+}
+
+function parseAccountToken(raw: unknown, nowMs: number): GithubAccountToken {
+  const body = record(raw);
+  const accessToken = boundedString(body.accessToken, MAX_TOKEN_LENGTH);
+  const expiresAtMs = positiveTimestamp(body.expiresAtMs);
+  const { login, githubUserId, connectionId } = body;
+  if (
+    !accessToken || /[\0\r\n]/.test(accessToken) ||
+    !expiresAtMs || expiresAtMs <= nowMs ||
+    typeof login !== "string" || !GITHUB_LOGIN_RE.test(login) ||
+    typeof githubUserId !== "string" || !GITHUB_USER_ID_RE.test(githubUserId) ||
+    typeof connectionId !== "string" || !CONNECTION_ID_RE.test(connectionId)
+  ) {
+    throw badResponse("The control plane returned an incomplete GitHub token.");
+  }
+  return { accessToken, expiresAtMs, login, githubUserId, connectionId };
+}
+
+function parseAccountConnection(raw: unknown): GithubAccountConnection {
+  const body = record(raw);
+  if (typeof body.enabled !== "boolean" || typeof body.connected !== "boolean") {
+    throw badResponse("The control plane returned an invalid GitHub connection.");
+  }
+  const login = typeof body.login === "string" && GITHUB_LOGIN_RE.test(body.login) ? body.login : undefined;
+  const githubUserId = typeof body.githubUserId === "string" && GITHUB_USER_ID_RE.test(body.githubUserId) ? body.githubUserId : undefined;
+  const connectionId = typeof body.connectionId === "string" && CONNECTION_ID_RE.test(body.connectionId) ? body.connectionId : undefined;
+  const reason = !body.connected && typeof body.reason === "string" && ACCOUNT_DISCONNECTED_REASONS.has(body.reason)
+    ? body.reason as GithubAccountDisconnectedReason : undefined;
+  return {
+    enabled: body.enabled,
+    connected: body.connected,
+    ...(reason ? { reason } : {}),
+    ...(login ? { login } : {}),
+    ...(githubUserId ? { githubUserId } : {}),
+    ...(connectionId ? { connectionId } : {}),
+  };
 }
 
 interface GithubAppClientOptions {
@@ -321,11 +417,16 @@ export class GithubAppClient {
     accessToken: string,
     path: string,
     body: unknown,
+    method: "GET" | "POST" = "POST",
   ): Promise<unknown> {
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method: "POST",
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, method === "GET" ? {
+        method,
+        headers: { authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      } : {
+        method,
         headers: {
           authorization: `Bearer ${accessToken}`,
           "content-type": "application/json",
@@ -349,12 +450,14 @@ export class GithubAppClient {
       const message =
         boundedString(error.message, 500) ??
         "The GitHub connection request failed.";
+      const reason = boundedString(error.reason ?? record(raw).reason, 40);
       throw new GithubAppClientError(
         message,
         code,
         response.status,
         response.status === 401 &&
           code === "github_authorization_expired",
+        ...(reason && /^[a-z_]+$/.test(reason) ? [reason] as const : []),
       );
     }
     return raw;
@@ -370,6 +473,8 @@ export class GithubAppClient {
       /** Bypass account-level reconnect detection after a complete desktop
        * inventory has confirmed that no installation remains. */
       forceInstall?: boolean;
+      /** Only against a control plane with the account connection; the callback then saves into it. */
+      intent?: GithubAccountIntent;
     },
   ): Promise<GithubAppStartResult> {
     const body = record(
@@ -473,6 +578,56 @@ export class GithubAppClient {
       refreshToken,
       refreshBinding,
     });
+  }
+
+  async accountToken(accessToken: string): Promise<GithubAccountToken> {
+    mainCloudRequestCensus.route("github_account_token");
+    return parseAccountToken(await this.request(accessToken, "/v1/github/token", { minRemainingMs: GITHUB_ACCOUNT_TOKEN_MIN_REMAINING_MS }), this.now());
+  }
+
+  /** Rotates only when the hash still names the current token; otherwise answers with the current token. */
+  async reportAccountTokenFailure(accessToken: string, tokenSha256: string): Promise<GithubAccountToken> {
+    if (!/^[a-f0-9]{64}$/.test(tokenSha256)) throw new Error("A rejected GitHub token is reported by its SHA-256");
+    mainCloudRequestCensus.route("github_account_token");
+    return parseAccountToken(
+      await this.request(accessToken, "/v1/github/token/report-failure", { tokenSha256 }),
+      this.now(),
+    );
+  }
+
+  async accountConnection(accessToken: string): Promise<GithubAccountConnection> {
+    return parseAccountConnection(await this.request(accessToken, "/v1/github/connection", undefined, "GET"));
+  }
+
+  async adoptLegacyPair(accessToken: string, refreshToken: string, refreshBinding: string): Promise<GithubAdoptResult> {
+    const body = record(await this.request(accessToken, "/v1/github/token/adopt", { refreshToken, refreshBinding }));
+    if (body.outcome === "deferred") return { outcome: "deferred" };
+    if (body.outcome !== "adopted" && body.outcome !== "discarded") {
+      throw badResponse("The control plane returned an unknown GitHub adoption outcome.");
+    }
+    return {
+      outcome: body.outcome,
+      ...(body.token !== undefined && body.token !== null ? { token: parseAccountToken(body.token, this.now()) } : {}),
+    };
+  }
+
+  async disconnectAccount(accessToken: string): Promise<{ remotelyRevoked: boolean }> {
+    const body = record(await this.request(accessToken, "/v1/github/token/disconnect", { scope: "everywhere" }));
+    if (body.disconnected !== true) throw badResponse("The control plane did not confirm the GitHub disconnect.");
+    return { remotelyRevoked: body.remotelyRevoked === true };
+  }
+
+  /** Cloud's own select action, at the organization's current generation: the account callback changed it. */
+  async selectCloudGithubApp(accessToken: string, organizationId: string): Promise<void> {
+    mainCloudRequestCensus.route("github_connection");
+    const status = record(await this.request(accessToken,
+      `/v1/cloud-v2/github/connection?organizationId=${encodeURIComponent(organizationId)}`, undefined, "GET"));
+    if (status.selectedMethod === "github-app") return;
+    if (typeof status.generation !== "string" || !/^[a-f0-9]{64}$/.test(status.generation)) {
+      throw badResponse("The control plane returned an invalid Cloud GitHub connection.");
+    }
+    await this.request(accessToken, "/v1/cloud-v2/github/connection",
+      { organizationId, expected: status.generation, action: "select", method: "github-app" });
   }
 
   async refreshInstallations(
