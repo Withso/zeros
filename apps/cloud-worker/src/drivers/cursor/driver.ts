@@ -19,7 +19,8 @@ import { retainProviderFailure } from "../../provider-failure";
 import { CursorProcess } from "./host-process";
 import { CursorBackgroundShells } from "./background-shells";
 import { applyCursorCommitCredit } from "./commit-credit";
-import { CURSOR_VERSION, type CursorAgentUsage, type HostEvent } from "./native-types";
+import { nativeFailureFields, turnFailureOf, withTurnFailure } from "../shared/turn-failure-reason";
+import { CURSOR_INTERACTIVE_MESSAGE, CURSOR_VERSION, type CursorAgentUsage, type HostEvent } from "./native-types";
 import { CursorSdkTranslator } from "./translator";
 import { CursorSubagentTranscriptReader } from "./subagent-transcript-reader";
 import { cursorRunUsage, cursorTokenUsage, sumCursorUsage } from "./usage-accounting";
@@ -198,13 +199,14 @@ export class CursorDriver implements Driver {
           cwd: input.cwd, modeId: this.modeId, nativeSessionId: this.nativeSessionId, model: this.model, effort: this.effort, fast: this.fast, ...(this.context ? { context: this.context } : {}),
           ...(this.mcpServers() ? { mcpServers: this.mcpServers() } : {}) });
         if (this.disposed || this.process !== host || result.version !== CURSOR_VERSION || typeof result.nativeSessionId !== "string" || !result.nativeSessionId ||
-            (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId)) throw new Error("Cursor returned a different or closed native session.");
+            (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId))
+          throw withTurnFailure(new Error("Cursor returned a different or closed native session."), { reason: "session_identity_invalid" });
         this.nativeSessionId = result.nativeSessionId;
         driverTiming(this.input, "process_ready");
       } catch (error) {
         if (this.process === host) await this.retireHost();
         else await host.dispose();
-        throw this.error(error);
+        throw this.error(error, false, "session_open_failed");
       }
     })();
     this.opening = opening;
@@ -232,11 +234,12 @@ export class CursorDriver implements Driver {
       turn.poll.unref();
       driverTiming(this.input, "turn_sent");
       const result = await this.process!.request<{ runId: string }>("prompt", { turnId: turn.id, modeId: turn.modeId, content: message, model: turn.model, effort: turn.effort, fast: turn.fast, ...(turn.context ? { context: turn.context } : {}) });
-      if (this.active === turn && (!result.runId || result.runId !== turn.runId)) throw new Error("Cursor returned a different native run.");
+      if (this.active === turn && (!result.runId || result.runId !== turn.runId))
+        throw withTurnFailure(new Error("Cursor returned a different native run."), { reason: "run_identity_invalid" });
     } catch (error) {
       if (this.active === turn) {
         void this.retireHost();
-        await this.settle(turn, error);
+        await this.settle(turn, error, undefined, undefined, "run_start_failed");
       }
     }
   }
@@ -255,14 +258,14 @@ export class CursorDriver implements Driver {
     }
     if (event.kind === "started") {
       if (value.agentId !== this.nativeSessionId || typeof value.runId !== "string" || !value.runId || turn.runId)
-        throw new Error("Invalid Cursor run identity.");
+        throw withTurnFailure(new Error("Invalid Cursor run identity."), { reason: "run_identity_invalid" });
       turn.runId = value.runId; turn.mapper.bindRunIdentity(this.nativeSessionId!, turn.runId);
     } else if (event.kind === "error") {
       void this.retireHost();
-      void this.settle(turn, event.value);
+      void this.settle(turn, event.value, undefined, undefined, event.value === CURSOR_INTERACTIVE_MESSAGE ? "run_interactive_request" : "run_error_event");
     } else if (event.kind === "result") {
       const result = record(value.result);
-      if (!turn.runId || result.id !== turn.runId) throw new Error("Invalid Cursor result identity.");
+      if (!turn.runId || result.id !== turn.runId) throw withTurnFailure(new Error("Invalid Cursor result identity."), { reason: "result_identity_invalid" });
       void this.settle(turn, undefined, result, value.billed);
     } else if (!turn.stopped) {
       if (event.kind === "delta") {
@@ -278,7 +281,8 @@ export class CursorDriver implements Driver {
     if (!turn.observed) { turn.observed = true; driverTiming(this.input, "first_provider_event"); }
   }
 
-  private async settle(turn: Turn, error?: unknown, result: Record<string, unknown> = {}, billed?: unknown): Promise<void> {
+  /** `reason` is the closed class for an `error` that carries no mark of its own. */
+  private async settle(turn: Turn, error?: unknown, result: Record<string, unknown> = {}, billed?: unknown, reason = "run_failed"): Promise<void> {
     if (this.active !== turn || turn.closing) return;
     turn.closing = true; clearInterval(turn.poll); turn.controls.abort();
     let failedUsage: TurnUsage | undefined;
@@ -297,17 +301,18 @@ export class CursorDriver implements Driver {
       if (turn.stopped || status === "cancelled" || turn.mapper.stopReason === "cancelled") {
         turn.resolve({ stopReason: "cancelled", effectiveModel, ...(usage ? { usage } : {}) }); return;
       }
-      if (error) throw this.error(error);
+      if (error) throw this.error(error, false, reason);
       if (result.error || status === "error" || status === "expired" || turn.mapper.sawError)
         throw this.error(result.error ?? turn.mapper.terminalFailure ??
-          { message: "Cursor stopped without reporting an error.", ...(status === "expired" ? { code: "session_expired" } : {}) }, true);
+          { message: "Cursor stopped without reporting an error.", ...(status === "expired" ? { code: "session_expired" } : {}) }, true,
+        status === "expired" ? "run_expired" : status === "error" ? "run_status_error" : result.error ? "run_result_error" : "run_inband_error");
       if (status !== "finished" && !(status === undefined && turn.mapper.sawTerminal))
-        throw new Error("Cursor disconnected before confirming that the turn finished.");
+        throw withTurnFailure(new Error("Cursor disconnected before confirming that the turn finished."), { reason: "run_unconfirmed" });
       turn.mapper.recoverFinalAnswer(result.result);
       turn.resolve({ stopReason: turn.mapper.stopReason, effectiveModel, ...(usage ? { usage } : {}) });
     } catch (failure) {
       // A failed turn keeps the tokens its completed model calls used.
-      const error = this.error(failure);
+      const error = this.error(failure, false, "run_settle_failed");
       turn.reject(failedUsage ? Object.assign(error, { usage: failedUsage }) : error);
     }
     finally {
@@ -329,7 +334,11 @@ export class CursorDriver implements Driver {
     } finally { clearTimeout(timer); }
   }
   private ready(): void { if (!this.input || this.disposed) throw new Error("Cursor driver is not ready."); }
-  private error(error: unknown, terminalStatus = false): Error {
+  /** The failure the worker reports, marked with where it happened: a lower layer's own mark, else `reason`. */
+  private error(error: unknown, terminalStatus = false, reason = "run_failed"): Error {
+    return withTurnFailure(this.failure(error, terminalStatus), turnFailureOf(error) ?? { reason, ...nativeFailureFields(error) });
+  }
+  private failure(error: unknown, terminalStatus: boolean): Error {
     if (error instanceof Error && "rawMessage" in error) return error;
     const blocked = cursorBlockedMcpServers(error);
     if (blocked) {

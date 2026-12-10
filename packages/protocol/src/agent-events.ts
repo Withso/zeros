@@ -807,6 +807,10 @@ export interface ErrorNoticeUpdate {
   /** Classified provider failure, including autonomous work with no prompt
    * receipt. Does not establish turn ownership or automatic recoverability. */
   failureKind?: string;
+  /** Diagnostics only: where a cloud worker's native turn failed, as closed
+   * classes (`reason=<class>[ name=…][ code=…][ status=…][ signal=…][ exit=…][ method=…]`).
+   * Never provider text; not shown, and not a failure classification. */
+  failureReason?: string;
   /** True for transient/retryable notices where the active turn is expected
    *  to continue. These should never be treated as terminal failures. */
   recoverable?: boolean;
