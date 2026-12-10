@@ -86,6 +86,9 @@ export function readPersistedConversationRatio(): number {
   return CONVERSATION_RATIO_DEFAULT;
 }
 
+const ratioCommitListeners = new Set<(ratio: number) => void>();
+const ratioRequestListeners = new Set<(ratio: number) => void>();
+
 /** Store a committed ratio. Returns the clamped value actually stored so
  *  the caller's React state and the DOM can never diverge from it. */
 export function persistConversationRatio(next: number): number {
@@ -95,7 +98,28 @@ export function persistConversationRatio(next: number): number {
   } catch {
     /* persistence is best-effort */
   }
+  for (const listener of [...ratioCommitListeners]) listener(clamped);
   return clamped;
+}
+
+/** Workspace tabs keep the ratio each tab was left at. */
+export function onConversationRatioCommit(listener: (ratio: number) => void): () => void {
+  ratioCommitListeners.add(listener);
+  return () => {
+    ratioCommitListeners.delete(listener);
+  };
+}
+
+/** Ask the mounted chat column to take a tab's saved ratio. */
+export function requestConversationRatio(ratio: number): void {
+  for (const listener of [...ratioRequestListeners]) listener(ratio);
+}
+
+export function onConversationRatioRequest(listener: (ratio: number) => void): () => void {
+  ratioRequestListeners.add(listener);
+  return () => {
+    ratioRequestListeners.delete(listener);
+  };
 }
 
 /** Cancel and synchronously paint a queued seam-resize frame. Pointer-up can

@@ -191,3 +191,14 @@ export async function changeSessionConfigOption(
     if (stillOwnsOption()) getStore().patchSession(chatId, { pendingConfigOption: undefined });
   }
 }
+
+/** A live session lists its models without effort levels; take each model's
+ *  from the account list (Antigravity) when that list has them. */
+export function withAccountEfforts(models: ModelOption[], account: readonly ModelOption[] | undefined): ModelOption[] {
+  if (!account) return models;
+  const levels = new Map(account.map((option) => [option.value, option.effortLevels]));
+  return models.map((option) => {
+    const known = levels.get(option.value);
+    return known?.length && !option.effortLevels?.length ? { ...option, effortLevels: known } : option;
+  });
+}

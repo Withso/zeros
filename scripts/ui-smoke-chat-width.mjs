@@ -15,7 +15,7 @@ export async function runChatWidthSmoke({ page, check, harnessBase }) {
   await page.setViewportSize({ width: 2200, height: 1000 });
   const open = async () => {
     await page.goto(`${harnessBase}/harness-app-sidebar.html?shortcuts&settings`, { waitUntil: "networkidle" });
-    await page.keyboard.press("Meta+Digit1");
+    await page.locator("[data-workspace-id]").first().click();
     await expect(page.locator(".zeros-agent-messages").filter({ visible: true })).toHaveCount(1);
     // The side column off, so the pane is wider than the widest chat.
     await page.getByRole("button", { name: "Hide design panel", exact: true }).click();

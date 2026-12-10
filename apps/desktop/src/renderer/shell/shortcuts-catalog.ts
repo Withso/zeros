@@ -69,7 +69,7 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
       {
         id: "close-window",
         label: "Close window",
-        keys: ["⌘W"],
+        keys: ["⇧⌘W"],
       },
       {
         id: "quit",
@@ -264,15 +264,27 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     shortcuts: [
       {
         id: "create-workspace",
-        label: "Create workspace",
+        label: "New tab (create a workspace)",
         keys: ["⌘N"],
-        keywords: ["new", "page", "composer"],
+        keywords: ["new", "page", "composer", "tab"],
+      },
+      {
+        id: "close-tab",
+        label: "Close tab",
+        keys: ["⌘W"],
+        keywords: ["workspace", "tab"],
       },
       {
         id: "workspace-by-number",
-        label: "Go to workspace 1–9 (first 9 in sidebar order)",
+        label: "Go to tab 1–8, ⌘9 for the last",
         keys: ["⌘1–9"],
-        keywords: ["switch", "number", "sort", "composer"],
+        keywords: ["switch", "tab", "workspace"],
+      },
+      {
+        id: "next-tab",
+        label: "Next or previous tab",
+        keys: ["⌃Tab", "⌃⇧Tab"],
+        keywords: ["switch", "tab", "workspace", "cycle"],
       },
       {
         id: "previous-workspace",

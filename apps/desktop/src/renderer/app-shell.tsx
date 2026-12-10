@@ -69,6 +69,7 @@ import { onFeedbackDialogRequest } from "./shell/feedback-controller";
 import {
   nextWorkbenchColumnState,
   onWorkbenchCollapseRequest,
+  onWorkbenchLayoutRequest,
   onWorkbenchRestoreRequest,
   onWorkbenchRevealRequest,
   persistedWorkbenchCollapsed,
@@ -87,6 +88,8 @@ import { BrowserAgentPictureInPicture } from "./features/browser/browser-agent-p
 import { AppSidebar } from "./shell/app-sidebar";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
 import { ShellFrame } from "./shell/shell-frame";
+import { ShellTabStrip } from "./shell/shell-tab-strip";
+import { recordShellTabWorkbench } from "./shell/shell-tabs-store";
 import { ConversationPane } from "./shell/conversation/conversation-pane";
 import { WorkbenchPane } from "./shell/workbench/workbench-pane";
 import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
@@ -665,6 +668,14 @@ function ShellRouter() {
     () => onWorkbenchRevealRequest(() => updateWorkbenchColumn("reveal")),
     [updateWorkbenchColumn],
   );
+  // Each workspace tab keeps the side column the way it was left.
+  React.useEffect(
+    () => onWorkbenchLayoutRequest((collapsed) => updateWorkbenchColumn(collapsed ? "tab-closed" : "tab-open")),
+    [updateWorkbenchColumn],
+  );
+  React.useEffect(() => {
+    recordShellTabWorkbench(workbenchCollapsed);
+  }, [workbenchCollapsed]);
 
   // ⌥⌘B toggles Workbench.
   React.useEffect(() => {
@@ -928,6 +939,7 @@ function MainShellBody({
       <ShellFrame
         sidebar={<AppSidebar hidden={settingsActive || sidebarCollapsed} />}
         sidebarNavActive={settingsActive}
+        tabStrip={<ShellTabStrip />}
       >
         <div className="text-fg1 relative flex min-h-0 min-w-0 flex-1 overflow-hidden font-sans text-sm antialiased">
           {activePage === "workspace" && workspaceLoading && (

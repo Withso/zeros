@@ -131,6 +131,7 @@ import { ResourceMonitor } from "./resource-monitor";
 import { useAppSidebarResourceSlot, useAppSidebarWidthCss } from "./app-sidebar-width";
 import { useSidebarCollapsed } from "./sidebar-collapsed";
 import { useShellSlots } from "./shell-frame";
+import { connectShellTabs, openNewShellTab } from "./shell-tabs-store";
 import {
   setRepositoryCollapsed,
   useCollapsedRepositories,
@@ -678,6 +679,10 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     workspaces: historyWorkspaces,
     pendingCreates: listedItems.flatMap(item => item.kind === "pending" ? [item.pending] : []),
   }), [listedItems, historyWorkspaces, projects]);
+  // Workspace tabs open destinations the way this sidebar does.
+  useEffect(() => {
+    connectShellTabs({ scope: historyScope, workspaces: navigableWorkspaces, navigator: { dispatch, openWorkspace } });
+  }, [historyScope, navigableWorkspaces, dispatch, openWorkspace]);
 
   // A cold repository switch is allowed to publish its remembered folder
   // before the workspace list settles. Only a completed exact-key snapshot may
@@ -863,10 +868,15 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     }).flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
     [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
   );
+  // ⌘N opens a new tab on Create for the current repository.
+  const handleNewTab = useCallback(
+    () => openNewShellTab(contextProject?.id ?? null),
+    [contextProject?.id],
+  );
   useWorkspaceNavigationHotkeys({
     workspaces: drawnWorkspaces,
     onSelect: handleSelectWorkspace,
-    onCreate: handleCreateWorkspace,
+    onCreate: handleNewTab,
   });
 
   const handlePrefetchWorkspace = useCallback(

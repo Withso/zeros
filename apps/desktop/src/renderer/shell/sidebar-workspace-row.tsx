@@ -98,6 +98,7 @@ import {
 } from "../shared/ui/primitives/context-menu";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { WorkspaceContextMenu } from "../shared/ui/workspace-context-menu";
+import { openWorkspaceInNewShellTab, shellTabForFolder } from "./shell-tabs-store";
 import { usePrIslandKind } from "./pr/pr-island-state-store";
 import { RepositoryIconDialog } from "./repository-icon-dialog";
 import { useAnyRunActionRunning } from "./terminal/run-activity-store";
@@ -441,7 +442,9 @@ export function SidebarWorkspaceRow({
         if (!eventInsideOwnDom(event)) return;
         if (!surfaceActive || archiving) return;
         preview.close();
-        onSelect(workspace);
+        // ⌘-click opens it in a new tab (or goes to its tab).
+        if (event.metaKey) openWorkspaceInNewShellTab(workspace.path);
+        else onSelect(workspace);
       }}
     >
       <Button
@@ -556,6 +559,10 @@ export function SidebarWorkspaceRow({
         onArchive={() => onArchive(workspace)}
         archiveDisabled={archiving || modeSwitching}
         onStop={archiving ? undefined : stopCloud}
+        openInTab={{
+          label: shellTabForFolder(workspace.path) ? "Go to tab" : "Open in new tab",
+          onSelect: () => openWorkspaceInNewShellTab(workspace.path),
+        }}
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>

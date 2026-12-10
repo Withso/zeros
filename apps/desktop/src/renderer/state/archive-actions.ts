@@ -44,6 +44,7 @@ import { trackGitOp } from "../platform/observability/analytics/agent-events";
 import { plainGitFailure } from "../platform/plain-git-failure";
 import { copyToClipboard } from "../shared/lib/clipboard";
 import { toast } from "../shared/ui/primitives/elements";
+import { closeShellTabsForWorkspace } from "../shell/shell-tabs-actions";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
 import { forgetDesignLayerDisclosure } from "../features/design-workspace/state/design-layer-disclosure";
@@ -664,6 +665,9 @@ export async function archiveWorkspaceWithFeedback(
   }
   if (isWorkspaceArchiving(workspace.id)) return;
   archiveFlights.set(workspace.id, { desired: "archived", phase: "archive", dispatch, opts });
+  // Its tab closes first, so the view lands on the neighbouring tab rather
+  // than wherever repointViewIfActive would go. Undo brings both back.
+  if (!opts?.mergedPullRequest) closeArchivedWorkspaceTabs(workspace);
   // The click publishes its complete destination before yielding to I/O. Keep
   // confirmed rows, runtime state, and drafts until the operation finishes.
   unstable_batchedUpdates(() => {
@@ -673,6 +677,20 @@ export async function archiveWorkspaceWithFeedback(
     }
   });
   await runArchive(workspace, dispatch);
+}
+
+function closeArchivedWorkspaceTabs(workspace: Workspace): void {
+  const reopenTabs = closeShellTabsForWorkspace(workspace.path);
+  if (!reopenTabs) return;
+  toast(`Archived "${workspaceDisplayLabel(workspace)}"`, {
+    action: {
+      label: "Undo",
+      onClick: () => {
+        reopenTabs();
+        void restoreWorkspaceWithFeedback(workspace);
+      },
+    },
+  });
 }
 
 async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
