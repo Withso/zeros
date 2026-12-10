@@ -12,12 +12,14 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await expect(pill.locator("[data-model-pill-name]")).toHaveText("Haiku 5.5 ");
   await expect(pill.locator("[data-model-pill-metadata]")).toHaveText("Medium");
   await pill.click();
-  const reasoning = page.getByRole("radiogroup", { name: "Reasoning effort" });
-  await expect(reasoning.getByRole("radio")).toHaveText(["Low", "Medium", "High", "Extra High", "Max"]);
-  await expect(reasoning.getByRole("radio", { name: "Medium", exact: true })).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
+  await page.locator("[data-model-effort-trigger]").click();
+  const reasoning = page.getByRole("group", { name: "Effort" });
+  await expect(reasoning.getByRole("menuitemradio")).toHaveText(["Low", "Medium", "High", "Extra High", "Max"]);
+  await expect(reasoning.getByRole("menuitemradio", { name: "Medium", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-model-fast-switch]")).toHaveCount(0);
   // Searching the agent's name lists its models in catalog order.
-  await page.getByPlaceholder("Search all models").fill("Claude");
+  await page.getByPlaceholder("Search models").fill("Claude");
   const catalog = page.getByRole("listbox");
   await expect(catalog).toBeVisible();
   const names = await catalog.locator("[data-model-name]").allTextContents();
@@ -29,13 +31,14 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
 
   await page.goto(`${modelMenu}?haiku&haikuEfforts=none`);
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await expect(page.getByRole("radiogroup", { name: "Reasoning effort" })).toHaveCount(0);
+  await expect(page.locator("[data-model-effort-trigger]")).toHaveCount(0);
   await expect(page.locator("[data-model-pill-metadata]")).toHaveCount(0);
   check("An exact live empty Haiku effort ladder hides Reasoning and effort metadata", true);
   await page.goto(`${modelMenu}?haiku&haikuEfforts=low,high`);
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await expect(page.getByRole("radio")).toHaveText(["Low", "High"]);
-  await expect(page.getByRole("radio", { name: "High", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.locator("[data-model-effort-trigger]").click();
+  await expect(page.getByRole("menuitemradio")).toHaveText(["Low", "High"]);
+  await expect(page.getByRole("menuitemradio", { name: "High", exact: true })).toHaveAttribute("aria-checked", "true");
   check("A narrower live ladder never invents a Medium choice", true);
 
   await page.goto(transcript);

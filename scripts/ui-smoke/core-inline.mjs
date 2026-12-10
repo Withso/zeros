@@ -541,7 +541,7 @@ export async function runModelMenuSmoke({
     "a model outside favorites is the last row, checked, with no label",
     ((await lastRow.getAttribute("aria-current")) === "true") &&
       (await lastRow.getAttribute("data-model-favorite")) === null &&
-      ((await lastRow.textContent()) ?? "").trim().startsWith("Fable 5"),
+      ((await lastRow.locator("[data-model-name]").textContent()) ?? "").trim() === "Fable 5",
   );
   const selectionsBeforeFavorite = selections();
   await page.locator("[cmdk-item][data-model-favorite]").first().click({ position: { x: 8, y: 8 } });

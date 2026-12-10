@@ -84,7 +84,7 @@ import {
   rememberModelConfiguration,
   modelForNewChat,
 } from "./new-chat-defaults";
-import { MODEL_DOCK_SIZE as FAVORITES_SIZE, setImplicitDefault, useModelDock } from "./model-dock";
+import { FAVORITES_SIZE, useFavorites } from "./model-dock";
 import { startBackgroundSignIn, supportsBackgroundSignIn } from "./background-signin";
 import {
   rememberedModelContext,
@@ -93,6 +93,7 @@ import {
   type ModelConfiguration,
 } from "./model-preferences";
 import { claimShortcutPriority } from "./shortcut-priority";
+import { resolveModelPickerShortcut } from "../../shared/lib/navigation-shortcuts";
 import { useSelectedOpenCodeModels } from "./opencode-model-selection";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
@@ -462,14 +463,9 @@ export function AgentModelMenu({
     onConfigure(configuration);
   };
 
-  // Favorites, resolved against what can run here. Before anything is chosen,
-  // the model new chats start with stands in with the stamp.
-  const dock = useModelDock();
-  const implicitDefaultAgentId = defaultAgent && agentFamily(defaultAgent.id) ? defaultAgent.id : null;
-  useEffect(() => {
-    if (agentsPending || isCloudWorkspace(discoveryCwd ?? null)) return;
-    setImplicitDefault(implicitDefaultAgentId && defaultValue ? { agentId: implicitDefaultAgentId, model: defaultValue } : null);
-  }, [agentsPending, discoveryCwd, implicitDefaultAgentId, defaultValue]);
+  // Favorites, resolved against what can run here. The store seeds and
+  // keeps them; the picker only reads.
+  const dock = useFavorites();
   const favoriteRows = dock.entries.map((entry) => {
     const group = groups.find((candidate) => candidate.agent.id === entry.agentId) ??
       groups.find((candidate) => candidate.family !== "" && candidate.family === agentFamily(entry.agentId));
@@ -576,10 +572,11 @@ export function AgentModelMenu({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const shortcutRef = useRef<(event: KeyboardEvent) => boolean>(() => false);
   shortcutRef.current = (event) => {
-    if (event.ctrlKey && event.metaKey && !event.altKey && !event.shiftKey) {
-      const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
-      if (!digit || Number(digit) > FAVORITES_SIZE) return false;
-      const favorite = favoriteRows[Number(digit) - 1];
+    const shortcut = resolveModelPickerShortcut(event);
+    if (!shortcut) return false;
+    if (shortcut.kind === "model-favorite") {
+      if (shortcut.index >= FAVORITES_SIZE) return false;
+      const favorite = favoriteRows[shortcut.index];
       if (!favorite) return false;
       if (favorite.row && !favorite.row.unavailable) {
         onSelect({ agentId: favorite.row.agent.id, agentName: agentTitle(favorite.row.agent, favorite.row.family), model: favorite.row.model.value });
@@ -588,26 +585,22 @@ export function AgentModelMenu({
       }
       return true;
     }
-    if (!event.metaKey || event.ctrlKey || event.altKey) return false;
-    if (event.code === "Slash" && !event.shiftKey) {
+    if (shortcut.kind === "model-picker") {
       if (open) returnFocusOnCloseRef.current = true;
       onOpenChange(!open);
       return true;
     }
     if (!canConfigureActive || !activeRow || !activeConfiguration) return false;
-    if (event.code === "Slash" && event.shiftKey) {
+    if (shortcut.kind === "model-effort") {
       const levels = effortLevelsForRow(activeRow);
       if (levels.length === 0) return false;
       const index = levels.indexOf(activeConfiguration.effort as (typeof levels)[number]);
       configureActive({ effort: levels[(index + 1) % levels.length] });
       return true;
     }
-    if (event.code === "KeyE" && event.shiftKey) {
-      if (!rowSupportsFast(activeRow)) return false;
-      configureActive({ speed: activeSpeed === "off" ? "fast" : "off" });
-      return true;
-    }
-    return false;
+    if (!rowSupportsFast(activeRow)) return false;
+    configureActive({ speed: activeSpeed === "off" ? "fast" : "off" });
+    return true;
   };
   useEffect(() => {
     if (!dockShortcuts) return;
@@ -892,7 +885,6 @@ function ListItem({
       aria-current={isActive ? "true" : undefined}
       disabled={disabled}
       aria-label={ariaLabel ?? `Select ${label}${metadata.length ? ` ${metadata.join(" ")}` : ""}`}
-      title={title}
       className={cn(
         "group/mi bg-bg3 hover:bg-bg3-hover focus-within:bg-bg3-hover relative mx-1 gap-2",
         MODEL_ROW_HEIGHT,
@@ -902,7 +894,7 @@ function ListItem({
       onSelect={onPick}
     >
       <AgentIcon agentId={agentId} iconUrl={iconUrl} size={14} className="shrink-0" />
-      <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" data-model-row-details>
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden" data-model-row-details title={title}>
         <span data-model-name className="max-w-full shrink-0 truncate text-xs">{label}</span>
         {badge && <span className="text-fg3 text-2xxs">{badge}</span>}
         {metadata.length > 0 && (
