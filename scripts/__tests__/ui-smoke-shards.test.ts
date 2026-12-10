@@ -90,6 +90,8 @@ const originalOrder = [
   "message-hover",
   "agents-tab",
   "customize",
+  "customize-redesign",
+  "customize-redesign-narrow",
   "custom-providers",
   "tools",
   "native-tools",
