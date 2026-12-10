@@ -227,6 +227,8 @@
    *                      popovers, hover cards, toasts, dialogs, toolbars),
    *                      settings groups, tiles and the sent user message
    *   --radius-2xl 18px — the composer family (Create, chat, inline edit)
+   *   --radius-panel 10px — the window's island panel (shell-frame.tsx), set
+   *                      inside the 6px window inset; nothing else uses it
    * Plus rounded-full (circles, capsules, scrollbars, switch) and
    * rounded-none (nested resets). xs/3xl/4xl are reset to `initial` ON
    * PURPOSE, so a class that won't compile beats a sixth radius sneaking in.
@@ -238,6 +240,7 @@
   --radius-lg: 8px;
   --radius-xl: 12px;
   --radius-2xl: 18px;
+  --radius-panel: 10px;
 
   /* ── DURATIONS — three named steps (P8) ──
    * fast 120 for colour, fill and border changes; base 150 for anchored

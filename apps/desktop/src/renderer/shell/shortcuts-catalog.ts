@@ -96,6 +96,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["workbench", "right", "files", "changes", "browser", "terminal"],
       },
       {
+        id: "toggle-sidebar",
+        label: "Toggle sidebar",
+        keys: ["⌘B"],
+        keywords: ["navigation", "left", "panel", "collapse", "hide", "show"],
+      },
+      {
         id: "toggle-right-panel",
         label: "Toggle right panel",
         keys: ["⌥⌘B"],

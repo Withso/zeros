@@ -175,6 +175,7 @@ async function main() {
   const born = newChatBornDefaults(initialAgentId);
   const initialModel = query.has("speed") ? "gpt-6.2-sol" : query.has("context") ? "grok-4.7" : query.has("haiku") ? "claude-haiku-5-5" : born.model;
   let SettingsPage: ComponentType | null = null;
+  let ShellFrame: typeof import("../shell/shell-frame").ShellFrame | null = null;
   const { BridgeContext } = await import("../platform/bridge/use-bridge");
   const { getActiveBridge } = await import("../platform/bridge/active-bridge");
   if (policyCase) {
@@ -198,6 +199,7 @@ async function main() {
         useFavoritesSync(useAgentsSnapshot());
         return <Page />;
       };
+      ShellFrame = (await import("../shell/shell-frame")).ShellFrame;
     }
   }
   const {
@@ -268,7 +270,7 @@ async function main() {
       <AuthContext.Provider value={auth}><ActionsCtx.Provider value={sessions}>
       <TooltipProvider delayDuration={query.has("tooltip-policy") ? undefined : 500} skipDelayDuration={0}>
         <ComposerConcealedContext.Provider value={false}>
-          {SettingsPage ? <div id="default-model-settings" className="bg-bg1 text-fg1 flex h-screen flex-col">{query.has("cursorCredit") ? <BridgeContext.Provider value={getActiveBridge()}><SettingsPage /></BridgeContext.Provider> : <SettingsPage />}</div> :
+          {SettingsPage && ShellFrame ? <div id="default-model-settings" className="bg-bg1 text-fg1 flex h-screen flex-col">{query.has("cursorCredit") ? <BridgeContext.Provider value={getActiveBridge()}><ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame></BridgeContext.Provider> : <ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame>}</div> :
           <div
             data-pane-root
             data-default-model-scenario={policyCase ?? undefined}

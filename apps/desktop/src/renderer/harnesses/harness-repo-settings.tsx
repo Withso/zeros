@@ -31,6 +31,7 @@ import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { setActiveOrganizationSelection } from "../features/team/active-team";
 import type { OrganizationSummary } from "../features/team/control-plane";
 import { SettingsPage } from "../features/settings/settings-page";
+import { ShellFrame } from "../shell/shell-frame";
 import { AddProjectFixtureProvider, type AddProjectActions } from "../shell/add-project-provider";
 import { settingsOwnerKey, writeScopedSettingsSelection } from "../features/settings/settings-scope";
 import { computerKey, computers } from "../features/settings/cloud-computer-store";
@@ -331,7 +332,10 @@ function Harness() {
             {page === "settings" ? (
               <AuthContext.Provider value={auth}>
                 <AddProjectFixtureProvider value={addProject}>
-                  <SettingsPage />
+                  {/* Settings' section nav fills the shell's sidebar column. */}
+                  <ShellFrame sidebar={null} sidebarNavActive>
+                    <SettingsPage />
+                  </ShellFrame>
                 </AddProjectFixtureProvider>
               </AuthContext.Provider>
             ) : (

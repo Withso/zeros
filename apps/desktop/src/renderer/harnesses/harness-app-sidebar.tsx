@@ -494,7 +494,7 @@ if (withBridge) {
 const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
-const { CollapsedSidebarControls } = await import("../shell/sidebar-toggle");
+const { ShellFrame } = await import("../shell/shell-frame");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { useSessionsStore, BLANK } =
   await import("../features/agent/sessions-store");
@@ -866,22 +866,18 @@ function Harness() {
   const folder = useWorkspaceStore((state) => state.lastWorkspaceFolder);
   const repoProject = registered.find((row) => row.id === activeRepoId);
   const { workspace: activeWorkspace } = useActiveWorkspace();
-  // Mirrors MainShellBody: collapse hides the sidebar, floats its controls
-  // over the content's corner, and the corner's owner keeps them clear.
+  // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
-  const controlsVisible = collapsed && page !== "settings";
   return (
-    <div className="bg-bg1 text-fg1 fixed inset-0 flex overflow-hidden font-sans text-sm">
+    <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
-      <AppSidebar hidden={page === "settings" || collapsed} />
+      <ShellFrame
+        sidebar={<AppSidebar hidden={page === "settings" || collapsed} />}
+        sidebarNavActive={page === "settings"}
+      >
       <main
-        className={[
-          "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-          // Mirrors app-shell: the chat strip and the Dashboard header reserve
-          // the corner themselves; only Create still starts below it.
-          controlsVisible && page === "create" ? "mt-10" : "",
-        ].join(" ")}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-harness-page={page}
       >
         {page === "customize" ? (
@@ -908,7 +904,6 @@ function Harness() {
               workspace={activeWorkspace}
               workbenchCollapsed={!WorkbenchPane || workbenchCollapsed}
               onToggleWorkbench={toggleWorkbench}
-              windowControlsInset={collapsed}
             />
             {WorkbenchPane && <WorkbenchPane collapsed={workbenchCollapsed} onToggleWorkbench={toggleWorkbench} />}
           </div>
@@ -923,7 +918,7 @@ function Harness() {
           <div className="p-6">{page}</div>
         )}
       </main>
-      {controlsVisible && <CollapsedSidebarControls />}
+      </ShellFrame>
     </div>
   );
 }
