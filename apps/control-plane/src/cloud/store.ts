@@ -1509,7 +1509,7 @@ export class CloudV2Store {
   async beginWorkerHello(token: string, bootId: string, actingUser = false, runtimeSha256?: string, syncContext = false, recovery = false, bootTimings = false, transaction?: Tx, messageAuthority = false): Promise<CloudV2WorkerSession | null> {
     let authorityMode: "message-authority-v1" | undefined;
     const begin = async (tx: Tx) => {
-      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; recovery_attempt_id: string | null; access_epoch: string; login_revision: string; previous_boot_id: string | null }>(
+      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string; previous_boot_id: string | null }>(
       `WITH prior AS MATERIALIZED (
          SELECT id AS prior_id,worker_boot_id AS previous_boot_id FROM cloud_v2_workspaces w
          WHERE worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS} FOR UPDATE)
@@ -1522,7 +1522,7 @@ export class CloudV2Store {
          worker_boot_id=$2, acting_user_boot_ids=CASE WHEN $3 THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END,
          worker_recovery_boot_id=CASE WHEN $4 THEN $2 ELSE NULL END
        FROM prior WHERE w.id=prior.prior_id AND worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
-       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},execution_mode,recovery_attempt_id,access_epoch::text,login_revision::text,prior.previous_boot_id`, [hashCloudV2Token(token), bootId, actingUser, recovery]);
+       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},execution_mode,execution_transition_id,recovery_attempt_id,access_epoch::text,login_revision::text,prior.previous_boot_id`, [hashCloudV2Token(token), bootId, actingUser, recovery]);
       const current = result.rows[0];
       if (current?.execution_mode === "active") {
         if (!actingUser || !this.prompts.execution) throw new HttpError(409, "worker_update_required", "Update the worker before shared execution");
@@ -1536,8 +1536,10 @@ export class CloudV2Store {
     };
     const { rows } = await (transaction ? begin(transaction) : withSystemTx(this.pool, begin));
     const row = rows[0];
+    // The same fields as workerSession: hello configures from this snapshot of its bound session.
     return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
-      ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}), ...(authorityMode ? { authorityMode } : {}) } : null;
+      ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
+      ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}), ...(authorityMode ? { authorityMode } : {}) } : null;
   }
 
   /** A starting workspace whose worker hello was refused for its runtime: the

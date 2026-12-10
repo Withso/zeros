@@ -230,11 +230,13 @@ async function session(c: Context, deps: CloudV2WorkerRouteDeps, privateBoot = f
   if (!workspace) throw unauthorized();
   return { token, bootId, workspace };
 }
-async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string): Promise<ConfigFrame> {
+/** `current`: the session this request has just read or bound (hello's bind, the config route's own session read), used as
+ * the first attempt's snapshot instead of reading it again. */
+async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2WorkerSession, token: string, bootId: string, features: ReadonlySet<string>, mode: "admission" | "continuation" = "admission", handoff?: string, current?: CloudV2WorkerSession): Promise<ConfigFrame> {
   assertLegacyMaterial(workspace);
   const active = workspace.executionMode === "active";
   if (active && !features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
-  let fence: Promise<CloudV2WorkerSession | null> | undefined = currentSession(deps, token, bootId, handoff);
+  let fence: Promise<CloudV2WorkerSession | null> | undefined = current ? Promise.resolve(current) : currentSession(deps, token, bootId, handoff);
   fence.catch(() => {});
   for (let attempt = 0; attempt < 8; attempt++) {
     const before = await (fence ?? currentSession(deps, token, bootId, handoff));
@@ -562,7 +564,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       return bound;
     });
     const configStarted = Date.now();
-    const config = await configuration(deps, workspace, token, input.bootId, workerFeatures(c));
+    const config = await configuration(deps, workspace, token, input.bootId, workerFeatures(c), "admission", undefined, workspace);
     const configMs = Math.max(0, Date.now() - configStarted);
     const ready = await transaction(async tx => {
       const accepted = await deps.store.acceptWorkerHello(token, input.bootId, {
@@ -819,7 +821,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   });
   app.get(`${CLOUD_V2_WORKER_API}/config`, async c => {
     const auth = await session(c, deps, true);
-    return c.json({ config: await configuration(deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation", c.req.header("x-zeros-runtime-handoff")) });
+    return c.json({ config: await configuration(deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation", c.req.header("x-zeros-runtime-handoff"), auth.workspace) });
   });
   app.post(`${CLOUD_V2_WORKER_API}/mcp/:id/authorization`, async c => {
     const auth = await session(c, deps), input = await body(c, z.object({ force: z.boolean().optional(), contextId: z.uuid().optional() }).strict());
