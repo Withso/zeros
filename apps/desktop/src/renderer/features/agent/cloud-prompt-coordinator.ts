@@ -19,6 +19,11 @@ const POLL_MS = 2_000;
 const LIVE_POLL_MS = 15_000;
 /** While receipts are pushed, a pending prompt's status is still read this often. */
 const SAFETY_MS = 120_000;
+/** The same, once a read on the current stream proved the queue: a gap, a resync, a pause or a new stream already
+ * owes or asks for a read, so this one only covers a receipt lost with no such signal. */
+const PROVEN_SAFETY_MS = 600_000;
+/** Opening a proven chat with an unsettled turn reads at most this often. */
+const FOCUS_READ_MS = 30_000;
 /** An owed read that failed is retried after a growing delay, up to this bound. */
 const REPAIR_RETRY_MAX_MS = 60_000;
 const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus" };
@@ -45,7 +50,8 @@ export class CloudPromptCoordinator {
    * retry: the server cannot announce work that never reached it. */
   private dueAt(job: Job): number {
     if (job.requested || job.owed || job.due === Infinity || job.due <= 0 || job.channel.needsDelivery) return job.due;
-    return this.push(job.channel.owner) ? job.due - POLL_MS + SAFETY_MS : this.live(job.channel.owner) ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
+    return this.push(job.channel.owner) ? job.due - POLL_MS + (this.provenQueueRevision(job.channel) === undefined ? SAFETY_MS : PROVEN_SAFETY_MS)
+      : this.live(job.channel.owner) ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
   }
   owns(channel: CloudPromptChannel): boolean {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
@@ -74,8 +80,10 @@ export class CloudPromptCoordinator {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
     if (!job || job.channel !== channel || !job.current()) return;
     // A chat whose queue the live stream already proves needs no read to be shown: its receipts arrive pushed, and an
-    // unknown, gapped or resynced one owes a read of its own.
-    if (cause === "focus" && this.provenQueueRevision(channel) !== undefined) { cause = undefined; recover = false; }
+    // unknown, gapped or resynced one owes a read of its own. One with an unsettled turn still reads, spaced out, so
+    // opening it recovers a final receipt lost with no such signal.
+    if (cause === "focus" && this.provenQueueRevision(channel) !== undefined &&
+        (!channel.pending || Date.now() - job.readStartedAt < FOCUS_READ_MS)) { cause = undefined; recover = false; }
     job.requested = true; job.recover ||= recover; job.cause ??= cause;
     job.due = this.followUp(job);
     this.schedule(Math.max(0, job.due - Date.now()));
@@ -183,7 +191,10 @@ export class CloudPromptCoordinator {
           for (const waiter of waiters) waiter.resolve();
           if (!commitOnly && cause) {
             job.refreshing = true;
-            await job.channel.refresh(owed === "unknown" ? "cursor" : recover, cause);
+            const includePayload = owed === "unknown" ? "cursor" : recover;
+            // A read already under way (a Stop's confirmation, a Retry) may predate this stream: wait it out, then read.
+            while (job.channel.reading) await job.channel.refresh(includePayload, cause).catch(() => {});
+            await job.channel.refresh(includePayload, cause);
             // Proof only if the stream it started on is still the live one.
             job.provenStream = stream !== undefined && this.stream(job.channel.owner) === stream ? stream : undefined;
           }

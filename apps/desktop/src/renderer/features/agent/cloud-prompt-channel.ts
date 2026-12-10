@@ -255,6 +255,8 @@ export class CloudPromptChannel {
   }
   /** `includePayload` re-reads every receipt with its payload; "cursor" fetches payloads from the routine cursor,
    * for another device's message a pushed receipt named. */
+  /** A status read is under way; refresh() joins it instead of starting one. */
+  get reading(): boolean { return !!this.refreshing; }
   refresh(includePayload: boolean | "cursor" = false, cause: CloudPromptReadCause = "explicit"): Promise<void> {
     if (this.refreshing) return this.refreshing;
     this.refreshing = this.readStatus(includePayload, cause).finally(() => { this.refreshing = undefined; }); return this.refreshing;
