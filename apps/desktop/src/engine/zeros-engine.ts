@@ -252,6 +252,8 @@ import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
 import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
+import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
+import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import {
@@ -401,6 +403,8 @@ interface ActivePromptContext {
   terminalPublished?: boolean;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
   settledPlanRequests?: Map<string, PendingLocalPermission>;
+  /** Captured at dispatch: a crash retires the execution before its failure is published. */
+  providerBinaryPath?: string;
 }
 
 /** Accept only catalog-shaped correlation ids. Reject paths, emails, spaces,
@@ -5310,6 +5314,7 @@ export class ZerosEngine {
             const preambleLine = preamble.report();
             if (preambleLine) console.info(preambleLine);
             const replayAtDispatch = this.sessionLoadResponses.get(msg.sessionId);
+            activePrompt.providerBinaryPath = this.agents.providerBinaryOverridePath(msg.agentId, msg.sessionId) ?? undefined;
             const promptArgs = [msg.agentId, msg.sessionId, providerPrompt, activePrompt.turnId] as const;
             const response: PromptResponse = activePrompt.cancelledByUser
               ? { stopReason: "cancelled" }
@@ -5416,6 +5421,8 @@ export class ZerosEngine {
                     kind: failure?.kind ?? "protocol-error",
                   },
                   ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
+                  ...(activePrompt.providerBinaryPath ? { providerBinary: providerBinaryOverrideInfo(
+                    activePrompt.providerBinaryPath, bundledRuntimeVersion(msg.agentId)) } : {}),
                 },
               };
               this.persistSessionUpdate(msg.sessionId, notification);

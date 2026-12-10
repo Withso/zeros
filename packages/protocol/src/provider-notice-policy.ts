@@ -133,3 +133,53 @@ export function isQuietTranscriptNotice(message: AgentMessage): boolean {
   }
   return false;
 }
+
+/** A Local turn ran the Settings executable path instead of the bundled
+ * runtime. Versions only: the path itself never leaves the engine. */
+export interface ProviderBinaryOverride {
+  source: "override";
+  /** The custom binary's `--version`, when a probe has parsed it. */
+  version?: string;
+  /** The runtime Zeros ships for this provider. */
+  bundledVersion?: string;
+}
+
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/** First `major.minor.patch[-pre]` in `--version` output, or null. */
+export function parseCliVersion(output: string): string | null {
+  return output.match(/\b\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/)?.[0] ?? null;
+}
+
+export function parseProviderBinaryOverride(value: unknown): ProviderBinaryOverride | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.source !== "override") return undefined;
+  const version = typeof record.version === "string" && VERSION.test(record.version) ? record.version : undefined;
+  const bundledVersion = typeof record.bundledVersion === "string" && VERSION.test(record.bundledVersion)
+    ? record.bundledVersion : undefined;
+  return { source: "override", ...(version ? { version } : {}), ...(bundledVersion ? { bundledVersion } : {}) };
+}
+
+/** Only failures a stale runtime can plausibly cause. Timeouts, network
+ * (transport-closed), rate limits and account failures never point at it. */
+const BINARY_FAILURE_KINDS = new Set(["protocol-error", "subprocess-exited"]);
+
+export function providerBinaryMayExplain(kind: string): boolean {
+  return BINARY_FAILURE_KINDS.has(kind);
+}
+
+/** True when `version` is strictly older than `reference` by major.minor.patch;
+ * a pre-release sorts before its release. */
+export function isOlderCliVersion(version: string, reference: string): boolean {
+  const parse = (value: string) => {
+    const [core, pre] = value.split("-", 2) as [string, string | undefined];
+    return { parts: core.split(".").map(part => Number.parseInt(part, 10)), pre: pre !== undefined };
+  };
+  const a = parse(version), b = parse(reference);
+  for (let index = 0; index < 3; index++) {
+    const left = a.parts[index] ?? 0, right = b.parts[index] ?? 0;
+    if (left !== right) return left < right;
+  }
+  return a.pre && !b.pre;
+}

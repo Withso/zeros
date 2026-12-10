@@ -812,6 +812,8 @@ export interface ErrorNoticeUpdate {
   recoverable?: boolean;
   /** Adapter-side error code for click-through/docs, when known. */
   code?: string;
+  /** Local terminal failure of a turn that ran the Settings executable path. */
+  providerBinary?: import("./provider-notice-policy").ProviderBinaryOverride;
   /** Wallclock ms — replay carries the original time; live omits and the
    *  reducer stamps Date.now(). */
   at?: number;

@@ -108,6 +108,7 @@ import {
   type AuthProbe,
 } from "./registry";
 import { removeSessionDir, sessionsRoot } from "./session-paths";
+import { overrideBinaryPath, probeOverrideBinaryVersion } from "./provider-binary-override";
 import { resolveClaudeCli } from "./adapters/claude-sdk/binary-resolver";
 import { resolveCodexBinary } from "./adapters/codex/binary-resolver";
 import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-client";
@@ -4104,6 +4105,22 @@ export class AgentGateway {
       keys,
       ...(spawn.cliBinary ? { cliBinary: spawn.cliBinary } : {}),
     };
+  }
+
+  /** The Settings executable a Local prompt on this execution runs, or null.
+   * Cloud executions have no Local connection source and never an override.
+   * Starts the background `--version` probe; never throws. */
+  providerBinaryOverridePath(agentId: string, sessionId: string): string | null {
+    if ((agentId !== "claude" && agentId !== "codex") ||
+        this.executionToAgent.get(sessionId) !== agentId ||
+        !this.executionConnectionSources.has(sessionId)) return null;
+    try {
+      const binary = overrideBinaryPath(agentId, this.currentProviderConnection(agentId, sessionId, []).cliBinary);
+      if (binary) void probeOverrideBinaryVersion(binary);
+      return binary;
+    } catch {
+      return null;
+    }
   }
 
   constructor(opts: AgentGatewayOptions) {

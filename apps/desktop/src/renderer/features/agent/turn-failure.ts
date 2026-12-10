@@ -6,6 +6,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
+import { isOlderCliVersion, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
@@ -27,6 +28,8 @@ export interface TurnFailure {
   tone?: "neutral";
   /** Claude needs updated Consumer Terms accepted on claude.ai or in its own terminal UI. */
   terms?: "web" | "terminal";
+  /** Local only: the turn ran the provider's Settings executable path. */
+  customBinary?: { provider: "claude" | "codex"; version?: string; bundledVersion?: string };
 }
 
 /** Cursor notice codes whose card is the neutral (grey) notice. */
@@ -200,6 +203,12 @@ export function turnFailureForCard(input: {
   const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
     .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
   const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
+  const binary = notice?.providerBinary;
+  const binaryProvider = provider === "claude" ? "claude" : provider === "codex" ? "codex" : undefined;
+  const customBinary: TurnFailure["customBinary"] = binary && binaryProvider && !cloud && !remedy && !terms && !organizationMessage &&
+    providerBinaryMayExplain(kind)
+    ? { provider: binaryProvider, ...(binary.version ? { version: binary.version } : {}),
+      ...(binary.bundledVersion ? { bundledVersion: binary.bundledVersion } : {}) } : undefined;
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
     invalidKey ? "The provider rejected your API key" : undefined;
   const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
@@ -217,10 +226,27 @@ export function turnFailureForCard(input: {
     ...(retryAt ? { retryAt } : {}),
     ...(neutral ? { tone: "neutral" as const } : {}),
     ...(terms ? { terms } : {}),
+    ...(customBinary ? { customBinary } : {}),
   };
 }
 
 const AGENT_NAMES = { claude: "Claude", codex: "Codex", cursor: "Cursor" } as const;
+
+/** A newer or equal custom binary is not the likely cause, so it goes unmentioned. */
+export function customBinaryNote(failure: TurnFailure, cloudPlacement: boolean): string | null {
+  const binary = failure.customBinary;
+  if (!binary || cloudPlacement || failure.cloud) return null;
+  const name = AGENT_NAMES[binary.provider];
+  if (!binary.version || !binary.bundledVersion) return `This chat used a custom ${name} binary.`;
+  return isOlderCliVersion(binary.version, binary.bundledVersion)
+    ? `This chat used a custom ${name} binary (${binary.version}), older than the bundled ${binary.bundledVersion}.`
+    : null;
+}
+
+export function customBinarySettingsLabel(failure: TurnFailure): string | undefined {
+  return failure.customBinary ? `Open ${AGENT_NAMES[failure.customBinary.provider]} settings` : undefined;
+}
+
 /** What the failure card shows and offers. Creator pays: the Creator's missing login names the Creator (from the workspace
  * document and roster) and offers no connect action, only Retry; no Creator offers Retry only. */
 export function turnFailureDisplay(failure: TurnFailure, creatorName: string | null, canReassign = false, providerName?: string, cloudPlacement = false): {

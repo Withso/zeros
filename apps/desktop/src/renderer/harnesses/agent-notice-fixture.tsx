@@ -38,6 +38,17 @@ const failure = turnFailureForCard({
   turnId: "usage-prompt",
   status: "failed",
 })!;
+const customBinary = turnFailureForCard({
+  events: [{
+    id: "custom-binary", kind: "error_notice", createdAt: 4, severity: "error", recoverable: false,
+    message: "Claude Code process exited with code 1.",
+    turnFailure: { turnId: "binary-prompt", kind: "subprocess-exited" },
+    providerBinary: { source: "override", version: "1.0.10", bundledVersion: "1.0.40" },
+  }],
+  turnId: "binary-prompt",
+  provider: "claude",
+  status: "failed",
+})!;
 const setupFailures = [
   { kind: "verification-required", message: "Claude: Complete organization verification at https://example.com/verify, then retry." },
   { kind: "cloud-credentials-unavailable", message: "Claude: Could not load Bedrock credentials. Refresh your AWS credentials and retry." },
@@ -51,35 +62,47 @@ export function AgentNoticeFixture({ ctx }: { ctx: RendererContext }) {
   const [warmups, setWarmups] = useState(0);
   const [signIns, setSignIns] = useState(0);
   const [setupRetries, setSetupRetries] = useState(0);
+  const [binarySettings, setBinarySettings] = useState<string[]>([]);
   return (
-    <section id="agent-notice-fixture" className="mx-auto w-full max-w-3xl">
-      <TurnFailureCard
-        failure={failure}
-        onRetry={() => {
-          setRetries((count) => count + 1);
-          throw new Error("Retry failed. See https://example.com/support");
-        }}
-        onRetryNewChat={() => setFreshRetries((count) => count + 1)}
-        onRetryNewChatIntent={() => setWarmups((count) => count + 1)}
-      />
-      <EventRowRenderer message={savedWarning} ctx={ctx} />
-      <EventRowRenderer message={verification} ctx={ctx} />
-      <AuthenticationNotice
-        name="Agent"
-        onSignIn={() => setSignIns((count) => count + 1)}
-      />
-      {setupFailures.map((setupFailure) => (
-        <div key={setupFailure.kind} data-setup-failure={setupFailure.kind}>
-          <TurnFailureCard
-            failure={setupFailure}
-            onRetry={() => setSetupRetries((count) => count + 1)}
-            onRetryNewChat={() => setFreshRetries((count) => count + 1)}
-          />
-        </div>
-      ))}
-      <output id="agent-notice-actions" className="sr-only">
-        {JSON.stringify({ retries, freshRetries, warmups, signIns, setupRetries })}
-      </output>
-    </section>
+    <>
+      <section id="agent-notice-fixture" className="mx-auto w-full max-w-3xl">
+        <TurnFailureCard
+          failure={failure}
+          onRetry={() => {
+            setRetries((count) => count + 1);
+            throw new Error("Retry failed. See https://example.com/support");
+          }}
+          onRetryNewChat={() => setFreshRetries((count) => count + 1)}
+          onRetryNewChatIntent={() => setWarmups((count) => count + 1)}
+        />
+        <EventRowRenderer message={savedWarning} ctx={ctx} />
+        <EventRowRenderer message={verification} ctx={ctx} />
+        <AuthenticationNotice
+          name="Agent"
+          onSignIn={() => setSignIns((count) => count + 1)}
+        />
+        {setupFailures.map((setupFailure) => (
+          <div key={setupFailure.kind} data-setup-failure={setupFailure.kind}>
+            <TurnFailureCard
+              failure={setupFailure}
+              onRetry={() => setSetupRetries((count) => count + 1)}
+              onRetryNewChat={() => setFreshRetries((count) => count + 1)}
+            />
+          </div>
+        ))}
+        <output id="agent-notice-actions" className="sr-only">
+          {JSON.stringify({ retries, freshRetries, warmups, signIns, setupRetries })}
+        </output>
+      </section>
+      <section id="custom-binary-failure" className="mx-auto w-full max-w-3xl">
+        <TurnFailureCard
+          failure={customBinary}
+          folder="/fixture/app"
+          onRetry={() => {}}
+          onReconnect={(provider) => setBinarySettings((opened) => [...opened, provider ?? ""])}
+        />
+        <output id="custom-binary-settings" className="sr-only">{binarySettings.join(",")}</output>
+      </section>
+    </>
   );
 }

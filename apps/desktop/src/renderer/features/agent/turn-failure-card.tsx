@@ -7,7 +7,7 @@ import {
   AgentNoticeText,
   agentNoticeAction,
 } from "./agent-notice";
-import { turnFailureDisplay, type TurnFailure } from "./turn-failure";
+import { customBinaryNote, customBinarySettingsLabel, turnFailureDisplay, type TurnFailure } from "./turn-failure";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
@@ -114,6 +114,9 @@ export function TurnFailureCard({
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
   const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
+  const binaryNote = customBinaryNote(failure, isCloudWorkspace(folder));
+  const binaryProvider = binaryNote ? failure.customBinary?.provider : undefined;
+  const binaryAction = !readOnly && binaryProvider && onReconnect ? () => onReconnect(binaryProvider) : undefined;
   // A cloud VM's terminal isn't the person's own Claude sign-in; offer the web.
   const termsAction = readOnly || !failure.terms ? undefined
     : failure.terms === "terminal" && folder && !isCloudWorkspace(folder) ? "terminal" : "web";
@@ -129,7 +132,8 @@ export function TurnFailureCard({
       tone={tone}
       className="my-2 first:mt-0"
     >
-      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || (!readOnly && display.reassign)) && (
+      {binaryNote && <p className="text-fg2 m-0 mt-1 text-xs">{binaryNote}</p>}
+      {(retryAction || newChatAction || reconnectAction || modelAction || termsAction || binaryAction || (!readOnly && display.reassign)) && (
         <div className="mt-1 flex flex-wrap items-center gap-3">
           {termsAction && <Button type="button" variant="ghost" disabled={busy}
             onClick={() => void retry(() => openClaudeTermsReview(termsAction, folder))} className={action}>
@@ -173,6 +177,12 @@ export function TurnFailureCard({
             >
               {reason === "session-expired" ? "Start a new session" : "Retry in new chat"}{" "}
               <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+          {binaryAction && (
+            <Button type="button" variant="ghost" disabled={busy} onClick={binaryAction}
+              className="text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1">
+              {customBinarySettingsLabel(failure)} <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>
           )}
         </div>
