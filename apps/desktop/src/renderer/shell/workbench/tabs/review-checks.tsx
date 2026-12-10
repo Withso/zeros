@@ -13,7 +13,7 @@
 // section re-renders live off the store's fast checks lane, so runs complete
 // in place. Deployments close the tab as cards with their state and Open.
 
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -31,13 +31,14 @@ import type {
 import {
   Badge,
   Button,
+  LIST_ROW_GROUP_FOCUS,
   LIST_ROW_IN_GROUP,
   ListRow,
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { buildFixCheckPrompt } from "../../pr/pr-action-prompts";
-import { bucketChecks, formatDuration } from "./review-model";
+import { bucketChecks, checkOutcome, formatDuration } from "./review-model";
 import {
   CheckGlyph,
   ErrorCallout,
@@ -83,6 +84,18 @@ export function ReviewChecksSection({
     () => new Set(),
   );
   const reasonIdBase = useId();
+  // A check that stops failing forgets it was open, so failing again starts closed.
+  const explainedFailures = (data?.checks ?? [])
+    .filter((c) => c.reason && checkOutcome(c) === "failed")
+    .map((c) => c.name)
+    .join("\n");
+  useEffect(() => {
+    const keep = new Set(explainedFailures.split("\n"));
+    setOpenReasons((prev) => {
+      const next = new Set([...prev].filter((name) => keep.has(name)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [explainedFailures]);
 
   if (loading && !data) return <div className="min-h-24" aria-busy="true" />;
   if (error && !data) return <ErrorCallout text={error} onRetry={onRetry} />;
@@ -104,11 +117,11 @@ export function ReviewChecksSection({
       else next.add(id);
       return next;
     });
-  const toggleReason = (key: string) =>
+  const toggleReason = (name: string) =>
     setOpenReasons((prev) => {
       const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
       return next;
     });
   // Passed is collapsed by default only while something else needs attention;
@@ -128,7 +141,7 @@ export function ReviewChecksSection({
   const row = (c: PrCheck, i: number, failed = false) => {
     const key = `${c.name}-${i}`;
     const reason = failed ? c.reason : undefined;
-    const reasonOpen = !!reason && openReasons.has(key);
+    const reasonOpen = !!reason && openReasons.has(c.name);
     const reasonId = `${reasonIdBase}-${i}`;
     const label = (
       <>
@@ -143,7 +156,7 @@ export function ReviewChecksSection({
         data-review-check={c.name}
         className={cn(
           "group hover:bg-bg1-hover flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-fast ease-out",
-          reason && "has-[[data-list-row-disclosure]:focus-visible]:inset-ring has-[[data-list-row-disclosure]:focus-visible]:inset-ring-accent",
+          reason && LIST_ROW_GROUP_FOCUS,
         )}
       >
         {reason ? (
@@ -153,7 +166,7 @@ export function ReviewChecksSection({
             aria-expanded={reasonOpen}
             aria-controls={reasonOpen ? reasonId : undefined}
             aria-description="Why it failed"
-            onClick={() => toggleReason(key)}
+            onClick={() => toggleReason(c.name)}
             className={cn(LIST_ROW_IN_GROUP, "flex-1 gap-2.5 self-stretch")}
           >
             <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">

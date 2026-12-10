@@ -45,6 +45,23 @@ describe("check run reason", () => {
     expect(reason).not.toMatch(/[<>]/);
   });
 
+  it("drops a long tag's attributes, including one cut off at the end", () => {
+    const image = `<img alt="chart" src="data:image/png;base64,${"A".repeat(2_000)}">`;
+    expect(checkRunReason("failure", { title: `Coverage ${image} dropped`, summary: `See <a href="https://example.test/${"b".repeat(600)}` }))
+      .toBe("Coverage dropped\nSee");
+  });
+
+  it("decodes numeric entities and drops invalid ones", () => {
+    expect(checkRunReason("failure", { title: `it&#39;s &#${0x2713}; &#x1F680; &#0; &#xD800; &#x110000;`, summary: null }))
+      .toBe("it's \u2713 \u{1F680}");
+  });
+
+  it("never cuts a surrogate pair in half", () => {
+    const reason = checkRunReason("failure", { title: null, summary: `${"a".repeat(498)}\u{1F680}${"b".repeat(10)}` })!;
+    expect(reason).toBe(`${"a".repeat(498)}…`);
+    expect(reason).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   it("does not repeat a summary that only restates the title", () => {
     expect(checkRunReason("failure", { title: "Out of minutes", summary: "**Out of minutes**" })).toBe("Out of minutes");
   });

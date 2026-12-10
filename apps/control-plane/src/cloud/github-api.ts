@@ -83,16 +83,19 @@ const EXPLAINED_CONCLUSIONS = new Set(["failure", "cancelled", "timed_out", "sta
 const CHECK_REASON_MAX_LENGTH = 500;
 /** Output summaries can be 64 KiB; only the start can reach the reason. */
 const SCANNED_LENGTH = 8_000;
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", "#39": "'", apos: "'", nbsp: " " };
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " " };
+const codePoint = (value: number) => value > 0 && value <= 0x10ffff && (value < 0xd800 || value > 0xdfff) ? String.fromCodePoint(value) : "";
 
 /** Markdown or HTML from a check run's output as one line of plain text. */
 function plainText(value: string | null | undefined): string {
   if (!value) return "";
   // Entities decode first so decoded angle brackets go with the rest; no `<` or `>` survives, so no tag can.
   return value.slice(0, SCANNED_LENGTH)
-    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, name: string) => ENTITIES[name] ?? "")
+    .replace(/&(?:#(\d{1,7})|#[xX]([0-9A-Fa-f]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g,
+      (_, decimal?: string, hex?: string, name?: string) =>
+        decimal ? codePoint(Number(decimal)) : hex ? codePoint(parseInt(hex, 16)) : ENTITIES[name ?? ""] ?? "")
     .replace(/<!--[\s\S]*?(?:-->|$)/g, " ")
-    .replace(/<\/?[A-Za-z][^<>]{0,500}>/g, " ")
+    .replace(/<\/?[A-Za-z][^<>]*(?:>|$)/g, " ")
     .replace(/[<>]/g, "")
     .split("\n")
     .filter(line => !(/^[\s|:-]+$/.test(line) && line.includes("---")) && !/^\s*(?:[-*_]\s*){3,}$/.test(line)
@@ -119,7 +122,7 @@ function checkRunReason(
   const reason = [title, summary === title ? "" : summary].filter(Boolean).join("\n");
   if (!reason) return undefined;
   if (reason.length <= CHECK_REASON_MAX_LENGTH) return reason;
-  const cut = reason.slice(0, CHECK_REASON_MAX_LENGTH - 1), space = cut.lastIndexOf(" ");
+  const cut = reason.slice(0, CHECK_REASON_MAX_LENGTH - 1).replace(/[\uD800-\uDBFF]$/, ""), space = cut.lastIndexOf(" ");
   return `${(space > CHECK_REASON_MAX_LENGTH - 60 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
