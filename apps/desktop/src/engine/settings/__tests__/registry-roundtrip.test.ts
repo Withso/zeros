@@ -220,3 +220,12 @@ function sortDeep(value: unknown): unknown {
     return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortDeep((value as Record<string, unknown>)[key])]));
   return value;
 }
+
+describe("settings residual row", () => {
+  it("never copies prototype keys out of the residual row", () => {
+    const { doc } = rowsToDoc([[EXTRA_ROW_KEY, '[__proto__]\npolluted = true\n[constructor]\npolluted = true\n']]);
+    expect(Object.hasOwn(doc, "__proto__")).toBe(false);
+    expect(Object.hasOwn(doc, "constructor")).toBe(false);
+    expect((Object.prototype as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});

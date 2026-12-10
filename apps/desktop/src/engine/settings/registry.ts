@@ -293,8 +293,11 @@ export function docToRows(layer: StoredSettingsLayer, doc: RawSettingsDoc): Map<
   return rows;
 }
 
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function mergeResidual(target: Record<string, unknown>, residual: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(residual)) {
+    if (UNSAFE_KEYS.has(key)) continue;
     if (isPlainObject(value) && isPlainObject(target[key])) mergeResidual(target[key], value);
     else if (!Object.hasOwn(target, key)) target[key] = value;
   }
