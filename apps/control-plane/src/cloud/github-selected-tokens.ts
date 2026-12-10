@@ -33,16 +33,23 @@ export const GITHUB_VM_TOKEN_DEADLINE_MS = 120_000;
 /** A held VM credential (github-token-hold-v1/v2) stops being handed out this long before its own expiry, so a clone,
  * push or gh run started on it keeps a live credential for at least this long. */
 export const GITHUB_HELD_TOKEN_MARGIN_MS = 30 * 60_000;
-/** A renewable App pair this close to expiry is renewed before it is held (best effort), so every held grant is at least
- * 15 minutes long: the worker's long-grant refresh point (five minutes before it) applies. */
-export const GITHUB_HELD_TOKEN_RENEW_MS = GITHUB_HELD_TOKEN_MARGIN_MS + 15 * 60_000;
 /** The worker refreshes a grant longer than this five minutes before its deadline, a shorter one ten seconds before. */
-const WORKER_LONG_GRANT_MS = 10 * 60_000;
-/** A held credential's broker deadline: `holdMs` long, ending the margin before the credential's own expiry. A credential
- * too close to its expiry for a long grant (a PAT, a cooling-down pair, a failed early renewal) gets the two-minute one. */
+const WORKER_LONG_GRANT_MS = 10 * 60_000, WORKER_LONG_LEAD_MS = 5 * 60_000;
+/** Every held grant's last hand-out: five minutes (the worker's lead) before it ends the margin before expiry. */
+const HELD_LAST_USE_MS = GITHUB_HELD_TOKEN_MARGIN_MS + WORKER_LONG_LEAD_MS;
+/** A renewable App pair this close to expiry is renewed before it is held (best effort). GitHub retires the old access
+ * token when its pair is refreshed, so renewal waits until every other holder of it (another workspace of the same
+ * person) has stopped handing it out, give or take a minute: HELD_LAST_USE_MS plus one minute. */
+export const GITHUB_HELD_TOKEN_RENEW_MS = HELD_LAST_USE_MS + 60_000;
+/** A held credential's broker deadline: `holdMs` long, ending the margin before the credential's own expiry. Too close
+ * to that for a grant over ten minutes, a short one that ends when held grants stop being handed out, until renewal is
+ * due. Past that (a PAT, a cooling-down pair, a failed early renewal) the two-minute one. */
 export function heldGithubDeadline(expiresAt: number | null | undefined, holdMs: number, now = Date.now()): number {
-  const held = Math.min((expiresAt ?? Infinity) - GITHUB_HELD_TOKEN_MARGIN_MS, now + holdMs);
-  return held - now > WORKER_LONG_GRANT_MS ? held : Math.min(expiresAt ?? Infinity, now + GITHUB_VM_TOKEN_DEADLINE_MS);
+  const ends = expiresAt ?? Infinity, held = Math.min(ends - GITHUB_HELD_TOKEN_MARGIN_MS, now + holdMs);
+  if (held - now > WORKER_LONG_GRANT_MS) return held;
+  const lastUse = ends - HELD_LAST_USE_MS;
+  return lastUse - now >= GITHUB_HELD_TOKEN_RENEW_MS - HELD_LAST_USE_MS ? Math.min(lastUse, now + GITHUB_VM_TOKEN_DEADLINE_MS)
+    : Math.min(ends, now + GITHUB_VM_TOKEN_DEADLINE_MS);
 }
 
 const syncAccessRequired =() => new HttpError(403, "github_access_required", "Your GitHub account needs access to this repository.");
