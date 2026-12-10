@@ -3,6 +3,7 @@
 import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import { joinTerminalHistory, readTerminalHistoryCells } from "../../../shared/terminal-history";
 
@@ -42,6 +43,10 @@ export class TerminalMirror {
       // Match the renderer's proposed-API setting so escape handling agrees.
       allowProposedApi: true,
     });
+    // The renderer measures with Unicode 11 widths; a replayed snapshot's cursor
+    // moves must count wide characters the same way.
+    this.term.loadAddon(new Unicode11Addon() as unknown as ITerminalAddon);
+    this.term.unicode.activeVersion = "11";
     this.keyboard = registerTerminalKeyboard(this.term);
     this.serializer = new SerializeAddon();
     // SerializeAddon supports the headless buffer, but its addon type names the browser Terminal.

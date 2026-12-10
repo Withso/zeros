@@ -34,6 +34,10 @@ the unmodified license text from the Nerd Fonts source tree at `v3.5.1`
 | IEC Power Symbols | Feb 2015 | MIT | `LICENSE.iec-power-symbols` |
 | Weather Icons | 2.0.10 | OFL-1.1 | `OFL.weather-icons` |
 
+Modifications: Nerd Fonts adapted these icons when building the font. It
+rescaled them to the font's cell and moved them to its own code points. Zeros
+changed only the container format, as described above.
+
 The bundled font is named "Symbols Nerd Font Mono" and uses no reserved font
 name. Brand icons remain trademarks of their owners; Zeros shows them only as
 the glyphs a terminal program prints.

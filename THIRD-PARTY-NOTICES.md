@@ -222,7 +222,8 @@ NOTICE also records code derived from Ratatui under MIT.
 
 - **Component:** Symbols Nerd Font Mono from the
   [Nerd Fonts](https://github.com/ryanoasis/nerd-fonts) `v3.5.1` release,
-  converted to WOFF2 without changing its glyphs, metrics or names.
+  converted to WOFF2 without changing its glyphs, metrics or names. Nerd Fonts
+  adapted the upstream icons (rescaled and moved to its own code points).
 - **Use:** the last fallback in the desktop terminal's font stack, for the
   prompt-theme icons no earlier font draws. Vite bundles it into the
   renderer; it is never fetched over the network.

@@ -4144,7 +4144,7 @@ Symbols Nerd Font Mono@3.5.1
   License: MIT AND CC-BY-4.0 AND Apache-2.0 AND OFL-1.1 AND Unlicense
   Surfaces: desktop renderer (bundled font)
   Source: https://github.com/ryanoasis/nerd-fonts
-  License documents: 11aef1cdf2d5, 121194741d4a, 1f61bb7c790c, 272133373064, 3bae6305bcaa, 4f886642f9e8, 544307a58e68, 653da5c0097d, 697cd27dff8a, 7e7170e3cebf, 84a7a98c8214, 88d9b4eb6057, 9d26fdd1a330, b47b15d771c4, cfc7749b96f6, d4d2d888c6a0, de784a808496
+  License documents: 11aef1cdf2d5, 121194741d4a, 1f61bb7c790c, 272133373064, 3bae6305bcaa, 4f886642f9e8, 544307a58e68, 653da5c0097d, 697cd27dff8a, 7e7170e3cebf, 84a7a98c8214, 88d9b4eb6057, 9c1d3dc67bfd, b47b15d771c4, cfc7749b96f6, d4d2d888c6a0, de784a808496
 
 tailwind-merge@3.5.0
   License: MIT
@@ -18500,8 +18500,8 @@ License: Apache-2.0
  can be found in "/usr/share/common-licenses/Apache-2.0".
 
 ================================================================================
-DOCUMENT 9d26fdd1a330
-SHA-256: 9d26fdd1a3301ff7b0aff8b910245fd2b73a3ad9e5fc9eb8254802222dc3b2e5
+DOCUMENT 9c1d3dc67bfd
+SHA-256: 9c1d3dc67bfdd255f2dae1f5241bd0f4759805ae5c795775f3f5b21e8b0fd39b
 Applies to: Symbols Nerd Font Mono@3.5.1
 Source labels: Symbols Nerd Font Mono@3.5.1 — NOTICE.md
 ================================================================================
@@ -18541,6 +18541,10 @@ the unmodified license text from the Nerd Fonts source tree at `v3.5.1`
 | Powerline Symbols | 1.000 | MIT | `LICENSE.powerline-symbols` |
 | IEC Power Symbols | Feb 2015 | MIT | `LICENSE.iec-power-symbols` |
 | Weather Icons | 2.0.10 | OFL-1.1 | `OFL.weather-icons` |
+
+Modifications: Nerd Fonts adapted these icons when building the font. It
+rescaled them to the font's cell and moved them to its own code points. Zeros
+changed only the container format, as described above.
 
 The bundled font is named "Symbols Nerd Font Mono" and uses no reserved font
 name. Brand icons remain trademarks of their owners; Zeros shows them only as

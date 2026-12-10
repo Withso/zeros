@@ -10,6 +10,7 @@ import {
   TERMINAL_FONT_FAMILY,
   TERMINAL_MONO_FONT_FAMILY,
   TERMINAL_SYMBOLS_FONT_FAMILY,
+  loadTerminalFonts,
   remeasureTerminalGlyphs,
 } from "../terminal-glyphs";
 import { TerminalSessionView } from "../terminal-session-view";
@@ -57,16 +58,32 @@ describe("terminal font stack", () => {
     expect(families(TERMINAL_FONT_FAMILY)).toEqual([...families(TERMINAL_MONO_FONT_FAMILY), TERMINAL_SYMBOLS_FONT_FAMILY]);
   });
 
-  it("loads the symbols face from a packaged woff2, preferring a copy the person installed", () => {
+  it("loads the symbols face only from the packaged woff2", () => {
     const face = /@font-face\s*{([^}]*)}/.exec(fontCss)?.[1] ?? "";
     expect(face).toContain(`font-family: "${TERMINAL_SYMBOLS_FONT_FAMILY}"`);
     const src = /src:([^;]+);/.exec(face)?.[1] ?? "";
-    expect(src.trim().startsWith(`local("${TERMINAL_SYMBOLS_FONT_FAMILY}")`)).toBe(true);
+    // An installed v2 copy uses older icon code points, so local() never wins.
+    expect(src).not.toContain("local(");
     const urls = [...src.matchAll(/url\("([^"]+)"\)/g)].map((match) => match[1]);
     expect(urls).toEqual(["./fonts/SymbolsNerdFontMono-Regular.woff2"]);
     expect(existsSync(resolve(dirname(repo("apps/desktop/src/renderer/shell/terminal/terminal-symbols-font.css")), urls[0]))).toBe(true);
     // Icons only: emoji such as U+26A1 keep the system emoji font.
     expect(face).toMatch(/unicode-range:\s*U\+23FB-23FE, U\+2B58, U\+E000-F8FF, U\+F0000-FFFFD;/);
+  });
+
+  it.each([
+    ["arrives during the load", [false, true], false, true],
+    ["was already loaded", [true, true], false, false],
+    ["fails to load", [false, false], true, false],
+  ] as const)("reports the symbols face as arrived only when it %s", async (_case, ready, fail, arrived) => {
+    let checks = 0;
+    const fonts = {
+      check: vi.fn(() => ready[Math.min(checks++, 1)]),
+      load: vi.fn((font: string) => fail && font.includes(TERMINAL_SYMBOLS_FONT_FAMILY) ? Promise.reject(new Error("load")) : Promise.resolve([])),
+    };
+    await expect(loadTerminalFonts(fonts as unknown as FontFaceSet, 12)).resolves.toBe(arrived);
+    expect(fonts.load).toHaveBeenCalledWith(`12px "${TERMINAL_SYMBOLS_FONT_FAMILY}"`, "\uE0B0");
+    expect(fonts.load).toHaveBeenCalledWith('12px "Geist Mono Variable"');
   });
 
   it("clears xterm's per-family glyph widths without changing the family", () => {
@@ -119,26 +136,34 @@ describe("a mounted terminal", () => {
     expect(terminal.buffer.active.getLine(0)?.getCell(2)?.getChars()).toBe("a");
   });
 
-  it("re-measures glyphs once both terminal fonts load", async () => {
+  async function fontFamilySets(readyBefore: boolean) {
     let finish!: () => void;
-    const loaded = new Promise<FontFace[]>((done) => { finish = () => done([]); });
-    const fonts = { check: vi.fn(() => false), load: vi.fn(() => loaded) };
-    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+    let ready = readyBefore;
+    const loaded = new Promise<FontFace[]>((done) => { finish = () => { ready = true; done([]); }; });
+    Object.defineProperty(document, "fonts", { configurable: true, value: { check: () => ready, load: () => loaded } });
     try {
       const terminal = await mount();
-      expect(fonts.load).toHaveBeenCalledWith(`12px "${TERMINAL_SYMBOLS_FONT_FAMILY}"`, "");
-      expect(fonts.load).toHaveBeenCalledWith('12px "Geist Mono Variable"');
       const families: string[] = [];
       const options = terminal.options;
-      const setter = vi.fn((value: string) => families.push(value));
       Object.defineProperty(terminal, "options", { configurable: true, get: () => new Proxy(options, {
-        set: (target, key, value) => { if (key === "fontFamily") setter(value); return Reflect.set(target, key, value); },
+        set: (target, key, value) => { if (key === "fontFamily") families.push(value); return Reflect.set(target, key, value); },
       }) });
       finish();
-      await vi.waitFor(() => expect(families.at(-1)).toBe(TERMINAL_FONT_FAMILY));
-      expect(families).toHaveLength(2);
+      await loaded;
+      await new Promise((done) => setTimeout(done, 0));
+      return families;
     } finally {
       delete (document as { fonts?: unknown }).fonts;
     }
+  }
+
+  it("re-measures glyphs once when the symbols font arrives after mount", async () => {
+    const families = await fontFamilySets(false);
+    expect(families).toHaveLength(2);
+    expect(families.at(-1)).toBe(TERMINAL_FONT_FAMILY);
+  });
+
+  it("leaves glyph widths alone when the symbols font was already loaded", async () => {
+    expect(await fontFamilySets(true)).toEqual([]);
   });
 });
