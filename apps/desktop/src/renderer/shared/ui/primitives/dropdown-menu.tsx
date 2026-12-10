@@ -139,10 +139,15 @@ const DropdownMenuSubContent = React.forwardRef<
 DropdownMenuSubContent.displayName =
   DropdownMenuPrimitive.SubContent.displayName;
 
+const MENU_SCROLL = "overflow-x-hidden overflow-y-auto overscroll-contain";
+
 const DropdownMenuContent = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content>
->(({ className, sideOffset = 4, onCloseAutoFocus, onEscapeKeyDown, onKeyDown, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Content> & {
+    /** Actions pinned below the scrolling rows, still in the menu's arrow-key order. */
+    footer?: React.ReactNode;
+  }
+>(({ className, sideOffset = 4, onCloseAutoFocus, onEscapeKeyDown, onKeyDown, footer, children, ...props }, ref) => {
   const setOpen = React.useContext(DropdownMenuOpenContext);
   const escapeHandlers = useOverlayEscape({
     onEscapeKeyDown,
@@ -200,6 +205,7 @@ const DropdownMenuContent = React.forwardRef<
     [ref],
   );
 
+  const hasRows = React.Children.toArray(children).length > 0;
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
@@ -236,12 +242,31 @@ const DropdownMenuContent = React.forwardRef<
         }}
         className={cn(
           ANCHORED_OVERLAY_MOTION,
-          "bg-bg3 text-fg1 border-border2 z-dropdown min-w-[min(8rem,var(--radix-dropdown-menu-content-available-width))] max-w-(--radix-dropdown-menu-content-available-width) max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto overscroll-contain border shadow-[var(--shadow-dropdown)]",
+          "bg-bg3 text-fg1 border-border2 z-dropdown min-w-[min(8rem,var(--radix-dropdown-menu-content-available-width))] max-w-(--radix-dropdown-menu-content-available-width) max-h-(--radix-dropdown-menu-content-available-height) border shadow-[var(--shadow-dropdown)]",
+          footer ? "flex flex-col overflow-hidden" : MENU_SCROLL,
           MENU_SURFACE_RADIUS,
           MENU_SURFACE_INSET,
           className,
         )}
-      />
+      >
+        {footer ? (
+          <>
+            {hasRows && (
+              <>
+                <div data-slot="dropdown-menu-rows" className={cn("min-h-0", MENU_SCROLL)}>
+                  {children}
+                </div>
+                <DropdownMenuPrimitive.Separator className={cn(MENU_SEPARATOR, "shrink-0")} />
+              </>
+            )}
+            <DropdownMenuPrimitive.Group data-slot="dropdown-menu-footer" className="shrink-0">
+              {footer}
+            </DropdownMenuPrimitive.Group>
+          </>
+        ) : (
+          children
+        )}
+      </DropdownMenuPrimitive.Content>
     </DropdownMenuPrimitive.Portal>
   );
 });

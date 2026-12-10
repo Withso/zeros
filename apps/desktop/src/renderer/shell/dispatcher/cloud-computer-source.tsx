@@ -23,7 +23,7 @@ import {
 } from "../../state/read-caches";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { BaseList, ReadState, SourceIcon } from "./create-from-source";
-import type { DispatcherBase } from "./dispatcher-source";
+import { searchBranches, searchPullRequests, type DispatcherBase } from "./dispatcher-source";
 
 export function computerSourceReadKey(
   owner: string,
@@ -149,17 +149,15 @@ export function CloudComputerSourcePicker({
     if (active && !disabled && readKey) warmComputerSources(readKey);
   };
   const q = query.trim().toLowerCase();
-  const branchRows = computerBranchRows(
+  const branchRows = searchBranches(computerBranchRows(
     branches.data ?? EMPTY_BRANCHES,
     defaultBranch,
-  ).filter((row) => row.name.toLowerCase().includes(q));
+  ), q);
   const supportedPrs = repository
     ? (prs.data ?? []).filter((row) => computerPrSupported(row, repository))
     : [];
   const hiddenForkPrs = (prs.data?.length ?? 0) - supportedPrs.length;
-  const prRows = supportedPrs.filter((row) =>
-    `${row.title} ${row.headBranch} ${row.number}`.toLowerCase().includes(q),
-  );
+  const prRows = searchPullRequests(supportedPrs, q);
   const pick = (base: DispatcherBase) => {
     onChange(
       base.kind === "branch" && base.label === defaultBranch ? null : base,
