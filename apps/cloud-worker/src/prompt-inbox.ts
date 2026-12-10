@@ -165,8 +165,10 @@ export class PromptInbox {
         : outbox.accepted && outbox.dispatchId ? "accepted" : undefined;
       if (!state || outbox.reported === state) continue;
       try {
+        // The current delivery as well as the dispatch: a turn saved for dispatch whose begin never committed has no
+        // dispatch on the control plane, which settles it by this boot's delivery instead (a begun one, by its dispatch).
         await this.call("outcome", { userMessageId: entry.userMessageId,
-          ...(outbox.dispatchId ? { dispatchId: outbox.dispatchId } : { deliveryId: outbox.deliveryId }), state });
+          ...(outbox.dispatchId ? { dispatchId: outbox.dispatchId } : {}), deliveryId: outbox.deliveryId, state });
       } catch (error) {
         // Chat erasure and already-fenced receipts need no further repair. A
         // new boot never invents a new dispatch just to clear an old receipt.
