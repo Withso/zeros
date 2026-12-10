@@ -82,20 +82,20 @@
   },
   "authEvents": {
     "auth.events-minute": {
-      "transactions": 2,
-      "statements": 5
+      "transactions": 1,
+      "statements": 2
     },
     "auth.events-minute(push)": {
       "transactions": 0,
       "statements": 0
     },
     "auth.renewal": {
-      "transactions": 4,
-      "statements": 13
+      "transactions": 3,
+      "statements": 10
     },
     "auth.renewal(resume)": {
-      "transactions": 2,
-      "statements": 5
+      "transactions": 1,
+      "statements": 2
     }
   },
   "accountStream": {
@@ -114,12 +114,12 @@
   },
   "securityTopic": {
     "security.subscribe": {
-      "transactions": 2,
-      "statements": 5
+      "transactions": 1,
+      "statements": 2
     },
     "security.wake": {
-      "transactions": 2,
-      "statements": 5
+      "transactions": 1,
+      "statements": 3
     },
     "security.renewal": {
       "transactions": 0,
