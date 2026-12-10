@@ -227,6 +227,36 @@ it("waits 10 min between safety reads once a read proved the queue on the curren
   await vi.advanceTimersByTimeAsync(122_000); expect(listCalls()).toBe(2);
 });
 
+it("does not take a read started before a reconnect as the new stream's repair or proof", async () => {
+  const runtime = await sent();
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  const list = f.api.list.getMockImplementation()!;
+  // A Retry's read answers with what it saw before the reconnect.
+  f.api.list.mockImplementationOnce(async (...args: [string, boolean]) => { const value = await list(...args); await gate; return value; });
+  const recovered = runtime.recover(chatId, "one"); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  // The turn completes while the connection is down, before the new stream subscribes.
+  rows[0] = { ...rows[0]!, state: "completed" }; revision += 1;
+  f.stream = 2; runtime.observe({ type: "ENGINE_READY" } as any); await vi.advanceTimersByTimeAsync(0);
+  release(); await recovered; await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(2); expect(states().one).toBe("completed");
+});
+
+it("reads a proven chat with an unsettled turn when it comes into view, at most every 30 s; a settled chat stays free", async () => {
+  const runtime = await sent();
+  await vi.advanceTimersByTimeAsync(30_000);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(2_000);
+  expect(listCalls()).toBe(1);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(20_000);
+  expect(listCalls()).toBe(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(2_000);
+  expect(listCalls()).toBe(2);
+  push(runtime, status("one", "completed", revision + 1)); revision += 1; await vi.advanceTimersByTimeAsync(31_000);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(2_000);
+  expect(listCalls()).toBe(2); expect(states().one).toBe("completed");
+});
+
 it("retries an undelivered Send every 2 s under push", async () => {
   const runtime = new CloudPromptRuntime(); cleanup = runtime.start(); await vi.advanceTimersByTimeAsync(0);
   f.api.enqueue.mockRejectedValueOnce(new TypeError("Failed to fetch"));
