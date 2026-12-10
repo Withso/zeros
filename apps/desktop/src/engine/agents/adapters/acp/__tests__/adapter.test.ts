@@ -589,6 +589,20 @@ it("lists each model's own reasoning levels when the provider names its effort o
   ]);
 });
 
+it("starts a chat on its effort and follows a changed effort through the provider's effort option", async () => {
+  const { adapter, opts } = setup({ effortConfigId: "thinking" });
+  const { session } = await adapter.newSession({ ...opts, env: { ZEROS_THINKING_EFFORT: "high" } });
+  const effort = (options: typeof session.configOptions) => options?.find(option => option.id === "thinking")?.currentValue;
+  expect(effort(session.configOptions)).toBe("high");
+  const config = resolveAgentCapabilityPorts(adapter).runtimeConfiguration;
+  await config?.updateConfig?.({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "low" } });
+  const after = await config?.setConfigOption?.({ sessionId: session.sessionId, configId: "citations", value: true });
+  expect(effort(after?.configOptions)).toBe("low");
+  await config?.updateConfig?.({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "ultracode" } });
+  const kept = await config?.setConfigOption?.({ sessionId: session.sessionId, configId: "citations", value: false });
+  expect(effort(kept?.configOptions)).toBe("low");
+});
+
 it("fences custom model discovery before launch and after a connection change", async () => {
   let connection = "initial-revision";
   const models = [{ value: "fixture-model", label: "Fixture model" }];

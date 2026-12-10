@@ -219,6 +219,18 @@ export function createAcpAdapter(
     return slot.opening;
   }
 
+  /** The chat's effort (ZEROS_THINKING_EFFORT) as the provider's own effort
+   *  option, when it names one. Agents reset it on a model switch, so it is
+   *  sent again after each. A level the model lacks, or a busy session, leaves
+   *  the agent's own choice. */
+  async function applyEffort(native: AcpSession, env: Record<string, string> | undefined) {
+    const value = env?.ZEROS_THINKING_EFFORT;
+    if (!provider.effortConfigId || !value) return;
+    const option = native.options.find((o) => o.id === provider.effortConfigId);
+    if (option?.type !== "select" || option.currentValue === value || !option.options.some((o) => o.value === value)) return;
+    await native.setConfig(option.id, value).catch(() => {});
+  }
+
   async function create(
     launch: AcpLaunchContext,
     resumeId?: string,
@@ -240,6 +252,7 @@ export function createAcpAdapter(
     slots.set(id, slot);
     try {
       const native = await live(id);
+      await applyEffort(native, launch.env);
       const session = {
         executionId: id,
         sessionId: id,
@@ -338,7 +351,19 @@ export function createAcpAdapter(
           if (!option)
             throw new Error("This ACP agent did not offer a model option");
           await native.setConfig(option.id, model);
+          await applyEffort(native, requireSlot(sessionId).launch.env);
         },
+        ...(provider.effortConfigId
+          ? {
+              updateConfig: async ({ sessionId, env }: { sessionId: string; env: Record<string, string> }) => {
+                const slot = requireSlot(sessionId);
+                const effort = env.ZEROS_THINKING_EFFORT;
+                if (!effort) return;
+                slot.launch = { ...slot.launch, env: { ...slot.launch.env, ZEROS_THINKING_EFFORT: effort } };
+                await applyEffort(await live(sessionId), slot.launch.env);
+              },
+            }
+          : {}),
         updateCredentials,
       },
     },
