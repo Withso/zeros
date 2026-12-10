@@ -9,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   checkedOutBranch: vi.fn(),
   cloudStatus: vi.fn(),
   availability: vi.fn(),
+  chats: [] as unknown[],
+  sessions: {} as Record<string, unknown>,
+  activity: null as "running" | "waiting" | null,
+  liveTurn: null as "working" | "waiting" | null,
 }));
 
 vi.mock("../conversation/workspace-branch-label", () => ({
@@ -21,23 +25,23 @@ vi.mock("../../state/workbench-availability", () => ({
   useWorkbenchAvailability: mocks.availability,
 }));
 vi.mock("../../features/team/organization-capabilities", () => ({ localWorkShowsEverywhere: () => false }));
-vi.mock("../../features/agent/format-age", () => ({ formatCompactAge: () => null }));
 vi.mock("../../features/agent/sessions-hooks", () => ({ useOptionalAgentSessions: () => null }));
 vi.mock("../../features/agent/sessions-store", () => ({
-  useSessionsStore: (selector: (state: { sessions: Record<string, never> }) => unknown) => selector({ sessions: {} }),
+  useSessionsStore: (selector: (state: { sessions: Record<string, unknown> }) => unknown) => selector({ sessions: mocks.sessions }),
   useAnyChatWorking: () => false,
+  useAnyChatWorkingActivity: () => mocks.activity,
 }));
+vi.mock("../sidebar-cloud-live", () => ({ useCloudLiveTurn: () => mocks.liveTurn }));
 vi.mock("../../features/repositories/use-repository-remote", () => ({ useRepositoryRemote: () => ({ remoteUrl: null }) }));
 vi.mock("../../state/local-main-workspace", () => ({ isLocalMainWorkspace: () => false }));
-vi.mock("../../state/store", () => ({ useWorkspaceStore: (selector: (state: { chats: never[] }) => unknown) => selector({ chats: [] }) }));
+vi.mock("../../state/store", () => ({ useWorkspaceStore: (selector: (state: { chats: unknown[] }) => unknown) => selector({ chats: mocks.chats }) }));
 vi.mock("../pr/pr-island-state-store", () => ({ usePrIslandKind: () => null }));
 vi.mock("../pr/pr-url-match", () => ({ parsePrUrl: () => null }));
 vi.mock("../pr/github-url", () => ({ isGithubDotComRemote: () => false }));
 vi.mock("../pr/use-send-to-active-chat", () => ({ useSendToChat: () => () => false }));
 vi.mock("../pr/use-workspace-has-changes", () => ({ useWorkspaceHasChanges: () => false }));
-vi.mock("../sidebar-workspace-preview", () => ({
-  sidebarPreviewChat: () => null,
-  sidebarPreviewText: () => "",
+vi.mock("../sidebar-workspace-preview", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../sidebar-workspace-preview")>(),
   sidebarWorkspaceDisplayId: () => "w-1",
 }));
 vi.mock("../workspace-glyph", () => ({ workspacePrTone: () => null }));
@@ -79,11 +83,12 @@ function workspace(id: string, path: string, branch: string, organizationId: str
   } as Workspace;
 }
 
-function renderCard(target: Workspace) {
+function renderCard(target: Workspace, activeAt?: number) {
   return createElement(SidebarWorkspaceHoverCard, {
     workspace: target,
     project: null,
-    chatIds: [],
+    chatIds: mocks.chats.map(chat => (chat as { id: string }).id),
+    activeAt,
     changeLines: { additions: 0, deletions: 0 },
     onSelect: () => {},
     onArchive: () => {},
@@ -101,6 +106,10 @@ beforeEach(() => {
   }));
   cloudStatuses.clear();
   connections.clear();
+  mocks.chats = [];
+  mocks.sessions = {};
+  mocks.activity = null;
+  mocks.liveTurn = null;
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -112,8 +121,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function show(target: Workspace) {
-  await act(async () => root.render(renderCard(target)));
+async function show(target: Workspace, activeAt?: number) {
+  await act(async () => root.render(renderCard(target, activeAt)));
 }
 
 describe("sidebar workspace hover branch", () => {
@@ -171,5 +180,66 @@ describe("sidebar workspace hover branch", () => {
       expect(host.textContent).toContain(`live-${branchTarget}`);
       expect(host.textContent).not.toContain(target.branch);
     }
+  });
+});
+
+describe("sidebar workspace hover activity", () => {
+  const rowAt = Date.now() - 29 * 60_000;
+  const untitledAt = Date.now() - 4_000;
+  const unfinished = { id: "call", kind: "tool", toolCallId: "call", title: "Running python3 -m unittest discover",
+    toolKind: "execute", status: "in_progress", createdAt: 2, updatedAt: 2 };
+
+  function seed(path: string) {
+    mocks.chats = [
+      { id: "titled", folder: path, title: "Fix the checks", updatedAt: rowAt },
+      { id: "untitled", folder: path, title: "Untitled", updatedAt: untitledAt },
+    ];
+    const reply = { id: "reply", kind: "text", role: "agent", text: "Ran the suite; 2 tests still fail", createdAt: 1 };
+    mocks.sessions = {
+      titled: { messages: [reply, unfinished] },
+      untitled: { messages: [] },
+    };
+  }
+  const time = () => host.querySelector("time")?.getAttribute("datetime");
+
+  it.each([
+    ["a stopped", () => { cloudStatuses.set(cloudPath, "stopped"); }],
+    ["an idle running", () => { cloudStatuses.set(cloudPath, "ready"); }],
+  ])("shows %s cloud card's last finished work on the row's clock", async (_case, arrange) => {
+    arrange();
+    seed(cloudPath);
+    await show(workspace(cloudPath, cloudPath, "zeros/w-34", "org-1"), rowAt);
+
+    expect(host.textContent).toContain("Fix the checks");
+    expect(host.textContent).toContain("Ran the suite; 2 tests still fail");
+    expect(host.textContent).not.toContain("Running python3");
+    expect(time()).toBe(new Date(rowAt).toISOString());
+  });
+
+  it.each([
+    ["this Mac's turn", () => { mocks.activity = "running"; }],
+    ["another Mac's turn", () => { mocks.liveTurn = "working"; }],
+  ])("keeps a cloud card's live call and newest chat while %s runs", async (_case, arrange) => {
+    cloudStatuses.set(cloudPath, "busy");
+    arrange();
+    seed(cloudPath);
+    mocks.chats = mocks.chats.map(chat => ({ ...chat as object, title: "Fix the checks" }));
+    mocks.sessions = { ...mocks.sessions, untitled: mocks.sessions.titled };
+    await show(workspace(cloudPath, cloudPath, "zeros/w-34", "org-1"), rowAt);
+
+    expect(host.textContent).toContain("Running python3 -m unittest discover");
+    expect(time()).toBe(new Date(untitledAt).toISOString());
+  });
+
+  it.each([
+    ["Personal Local", "/fixture/personal-activity", null],
+    ["organization Local", "/fixture/org-activity", "org-1"],
+  ])("leaves the %s card unchanged", async (_placement, path, organizationId) => {
+    seed(path);
+    mocks.sessions = { ...mocks.sessions, untitled: mocks.sessions.titled };
+    await show(workspace(`${path}-id`, path, "zeros/w-local", organizationId), rowAt);
+
+    expect(host.textContent).toContain("Running python3 -m unittest discover");
+    expect(time()).toBe(new Date(untitledAt).toISOString());
   });
 });
