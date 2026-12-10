@@ -97,6 +97,11 @@ export type CloudV2WorkerRouteDeps = {
   /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. `holdMs`: the
    * broker deadline for a worker that drops a held credential on revocation signals (github-token-hold-v1). */
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string, holdMs?: number): Promise<{ token: string; expiresAt: number }>;
+  /** githubToken's common case (the first repository, no refused credential) in two transactions, each opened by
+   * `session` (the worker's session read): the authority read, and the recheck after GitHub confirmed access. Null, with
+   * nothing granted, when `session` declines or a credential renewal or source verification is due: githubToken
+   * serves it. */
+  githubWorkerToken?(session: (tx: Tx) => Promise<CloudV2WorkerSession | null>, purpose: "git" | "gh", holdMs?: number): Promise<{ token: string; expiresAt: number } | null>;
   /** CLOUD_V2_HISTORY_CADENCE=conductor: config.historyCadence "turn-30s" for workers that advertise history-cadence-v1. */
   historyCadence?: boolean;
   /** CLOUD_V2_HISTORY_GZIP_ENABLED: config.historyGzip for batching workers that advertise history-gzip-v1. */
@@ -836,11 +841,52 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
     return c.json(result);
   });
+  const GithubTokenRequestSchema = z.object({ purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(), contextId: z.uuid().optional(),
+    // workspace-repositories-v1: one of the workspace's repositories; the first without one.
+    repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional() }).strict();
   app.post(`${CLOUD_V2_WORKER_API}/github-token`, async c => {
-    const auth = await session(c, deps);
-    const input = await body(c, z.object({ purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(), contextId: z.uuid().optional(),
-      // workspace-repositories-v1: one of the workspace's repositories; the first without one.
-      repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional() }).strict());
+    const unavailable = (error: unknown, workspace: CloudV2WorkerSession) => {
+      const failure = cloudGithubFailure(error);
+      if (workspace.executionMode === "active" && failure.kind !== "http") throw error;
+      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", { workspaceId: workspace.id.slice(0, 8), ...failure });
+      return c.json({ error: { code: "github_token_unavailable", reason: failure.reason } }, 409);
+    };
+    const holdMs = deps.githubTokenHoldMs && workerFeatures(c).has(GITHUB_TOKEN_HOLD_FEATURE) ? deps.githubTokenHoldMs : undefined;
+    let auth: Awaited<ReturnType<typeof session>> | undefined, input: z.infer<typeof GithubTokenRequestSchema>;
+    if (deps.githubWorkerToken && deps.store.workerSessionIn && smallWorkerBody(c)) {
+      const { token, bootId } = credentials(c);
+      input = await body(c, GithubTokenRequestSchema);
+      if (!input.repository && !input.failedTokenSha256 && !input.contextId) {
+        // The session is read first in the authority read and again in the final recheck, as the route's own reads
+        // before and after githubToken were. A creator-only workspace's session is the only one this serves.
+        let first: CloudV2WorkerSession | undefined, refusal: unknown;
+        const read = async (tx: Tx) => {
+          try {
+            const current = await deps.store.workerSessionIn!(tx, token, bootId);
+            if (first) {
+              if (!sameMaterialAuthority(first, current) || current?.creatorUserId !== first.creatorUserId) throw unauthorized();
+              return current;
+            }
+            if (!current) throw unauthorized();
+            assertLegacyMaterial(current);
+            first = current;
+            return current.executionMode === "active" ? null : current;
+          } catch (error) { refusal = error; throw error; }
+        };
+        try {
+          const granted = await deps.githubWorkerToken(read, input.purpose ?? "git", holdMs);
+          if (granted) return c.json(granted);
+        } catch (error) {
+          if (error === refusal || !first) throw error;
+          return unavailable(error, first);
+        }
+        if (first) auth = { token, bootId, workspace: first };
+      }
+    } else {
+      auth = await session(c, deps);
+      input = await body(c, GithubTokenRequestSchema);
+    }
+    auth ??= await session(c, deps);
     assertLegacyMaterial(auth.workspace);
     let granted: { token: string; expiresAt: number };
     try {
@@ -849,15 +895,11 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         if (deps.continueSource) await deps.continueSource(auth.workspace, auth.workspace);
         else await deps.authorizeSource?.(auth.workspace);
       }
-      const holdMs = deps.githubTokenHoldMs && workerFeatures(c).has(GITHUB_TOKEN_HOLD_FEATURE) ? deps.githubTokenHoldMs : undefined;
       granted = input.repository ? await deps.githubToken(auth.workspace, input.purpose ?? "git", input.failedTokenSha256, input.repository, ...(holdMs ? [holdMs] : []))
         : holdMs ? await deps.githubToken(auth.workspace, input.purpose ?? "git", input.failedTokenSha256, undefined, holdMs)
         : await deps.githubToken(auth.workspace, input.purpose ?? "git", ...(input.failedTokenSha256 ? [input.failedTokenSha256] : []));
     } catch (error) {
-      const failure = cloudGithubFailure(error);
-      if (auth.workspace.executionMode === "active" && failure.kind !== "http") throw error;
-      deps.logger?.warn("[cloud-v2] GitHub credential unavailable", { workspaceId: auth.workspace.id.slice(0, 8), ...failure });
-      return c.json({ error: { code: "github_token_unavailable", reason: failure.reason } }, 409);
+      return unavailable(error, auth.workspace);
     }
     if (!sameMaterialAuthority(auth.workspace, await deps.store.workerSession(auth.token, auth.bootId))) throw unauthorized();
     return c.json(granted);

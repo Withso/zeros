@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeTransactionTiming } from "../request-timing.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 
@@ -165,6 +165,93 @@ suite("environment reload long poll cost (legacy workspace)", () => {
     await f.cp.loginChanges.stop();
     expect(await held(400)).toBe(2);
   }, 30_000);
+});
+
+// A creator workspace's GitHub credential: the session and authority read, then one recheck after GitHub's answers.
+suite("worker GitHub credential (legacy workspace)", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  const features = () => `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},github-token-hold-v1`;
+  const request = () => f.worker("github-token", { purpose: "git" }, { features: features() });
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  beforeEach(async () => {
+    f = await executionFixture(pool, { teamOwnership: true });
+    expect((await f.hello(features())).status).toBe(200);
+    expect((await request()).status).toBe(200);
+  });
+  afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await f?.close(); });
+  /** Runs `change` once GitHub is asked for the branches, after the authority read and before the final recheck. A
+   * change that fails fails the test (its rejection would otherwise surface as a GitHub failure). */
+  let changed: Promise<unknown> | undefined, warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { changed = undefined; warn = vi.spyOn(console, "warn"); });
+  const during = (change: () => Promise<unknown>) => {
+    const answer = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      if (new URL(String(value)).pathname.endsWith("/branches")) {
+        f.fetcher.mockImplementation(answer);
+        changed = change();
+        await changed.catch(() => {});
+      }
+      return answer(value, init);
+    });
+  };
+  /** A 409 refusal's logged cause: the recheck's own error, not a GitHub failure. */
+  const refusedCause = async (response: Response) => {
+    await changed;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "github_token_unavailable" } });
+    return (warn.mock.calls.find(([message]) => message === "[cloud-v2] GitHub credential unavailable")?.[1] as { cause?: string } | undefined)?.cause;
+  };
+  const cost = async () => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(request, summary => { transactions = summary.transactions; });
+    return { transactions, response };
+  };
+
+  it("grants the creator's credential in two transactions, minutes later too", async () => {
+    const first = await cost();
+    expect(first.transactions).toBe(2);
+    expect(await first.response.json()).toMatchObject({ token: `synthetic-${f.creator.id}` });
+    // Minutes later the in-memory source lease has run out while the stored verification is still fresh (the workspace's
+    // other source checks renew it; Run 11's 11-transaction requests). A due verification is the last case below.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 9 * 60_000 });
+    const later = await cost();
+    expect(later.response.status).toBe(200);
+    expect(later.transactions).toBe(2);
+  });
+
+  it("refuses a credential whose GitHub connection changed while GitHub was asked", async () => {
+    during(() => pool.query("UPDATE cloud_github_credentials SET generation=gen_random_uuid() WHERE owner_user_id=$1", [f.creator.id]));
+    expect(await refusedCause((await cost()).response)).toBe("github_authorization_changed");
+  });
+
+  it("refuses a credential whose source denial was recorded while GitHub was asked", async () => {
+    during(() => pool.query("UPDATE cloud_github_source_verifications SET failure_code='github_repository_unavailable',failure_status=404 WHERE owner_user_id=$1", [f.creator.id]));
+    expect(await refusedCause((await cost()).response)).toBe("github_verification_expired");
+  });
+
+  it.each([
+    ["the workspace's access changed", () => pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [f.workspace.id])],
+    ["the creator left the organization", () => pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id])],
+    ["the worker's token was replaced", () => f.cp.store.rotateWorkerToken(f.workspace.id)],
+  ])("refuses the worker when %s while GitHub was asked", async (_name, change) => {
+    during(change);
+    const { response } = await cost();
+    await changed;
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).not.toContain("synthetic-");
+  });
+
+  it("renews a source verification that is due through the source lease and still grants", async () => {
+    await pool.query("UPDATE cloud_github_source_verifications SET verified_at=verified_at-interval '9 minutes' WHERE owner_user_id=$1", [f.creator.id]);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 9 * 60_000 });
+    const { response, transactions } = await cost();
+    expect(response.status).toBe(200);
+    expect(transactions).toBeGreaterThan(2);
+    // The lease renews in the background while the previous verification still admits the request.
+    await expect.poll(async () => (await pool.query("SELECT verified_at > clock_timestamp()-interval '1 minute' AS fresh FROM cloud_github_source_verifications WHERE owner_user_id=$1", [f.creator.id])).rows)
+      .toEqual([{ fresh: true }]);
+  });
 });
 
 suite("worker activity cost (legacy workspace)", () => {
