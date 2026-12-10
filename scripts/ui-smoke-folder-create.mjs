@@ -202,6 +202,58 @@ export async function runCreateProjectSelectionSmoke({ page, check }) {
     await expectSelectionOnly();
   }
   check("Cloning or starting a project from the Create picker selects it without creating a workspace", true);
+
+  await resetCreate();
+  await page.evaluate(async () => {
+    const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
+    const { notifyProjectsChanged } = await import("/apps/desktop/src/renderer/state/use-projects.ts");
+    for (let index = 1; index <= 40; index += 1) {
+      upsertProject({ repoRoot: `/fixture/Project ${String(index).padStart(2, "0")}`, isGitRepository: true });
+    }
+    notifyProjectsChanged();
+  });
+  await projectPicker.click();
+  const menu = page.getByRole("menu");
+  const rows = menu.locator('[data-slot="dropdown-menu-rows"]');
+  const openProject = menu.getByRole("menuitem", { name: "Open project", exact: true });
+  await expect(rows.getByRole("menuitem")).toHaveCount(40);
+  expect(await rows.evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true);
+  for (const action of ["Open project", "Open GitHub project", "Start from scratch"]) {
+    await expect(menu.getByRole("menuitem", { name: action, exact: true })).toBeInViewport({ ratio: 1 });
+  }
+  // The rows reach the surface's inner edges, so their scrollbar sits on the
+  // border. Headless Chromium hides scrollbars, so its slot is not measured here.
+  const inset = await menu.evaluate((node) => {
+    const surface = node.getBoundingClientRect();
+    const rows = node.querySelector('[data-slot="dropdown-menu-rows"]').getBoundingClientRect();
+    return Math.max(Math.abs(rows.left - surface.left - node.clientLeft), Math.abs(surface.right - node.clientLeft - rows.right));
+  });
+  expect(inset).toBeLessThan(1);
+  await openProject.focus();
+  await page.keyboard.press("ArrowUp");
+  const lastRow = rows.getByRole("menuitem").last();
+  await expect(lastRow).toBeFocused();
+  await expect(lastRow).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("ArrowDown");
+  await expect(openProject).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(menu.getByRole("menuitem", { name: "Start from scratch", exact: true })).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(rows.getByRole("menuitem").first()).toBeFocused();
+  await expect(rows.getByRole("menuitem").first()).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await expect(projectPicker).toHaveAttribute("aria-expanded", "false");
+
+  const viewport = page.viewportSize();
+  const triggerBottom = (await projectPicker.boundingBox()).y + (await projectPicker.boundingBox()).height;
+  await page.setViewportSize({ width: viewport.width, height: Math.ceil(triggerBottom) + 80 });
+  await projectPicker.click();
+  const scratch = menu.getByRole("menuitem", { name: "Start from scratch", exact: true });
+  await scratch.scrollIntoViewIfNeeded();
+  await expect(scratch).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Escape");
+  await page.setViewportSize(viewport);
+  check("A long project list keeps Create's add actions visible and reachable by keyboard", true);
 }
 
 export async function runFolderCreateSmoke({ page, check }) {

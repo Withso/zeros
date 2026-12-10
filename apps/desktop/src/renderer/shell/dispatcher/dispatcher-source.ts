@@ -79,3 +79,35 @@ export function localSourceForCloud(
   return key === carried ? null : { base, key };
 }
 
+
+function searchRanked<T>(rows: readonly T[], query: string, rank: (row: T, q: string) => number): readonly T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return rows;
+  return rows
+    .map((row, index) => ({ row, index, rank: rank(row, q) }))
+    .filter(entry => entry.rank >= 0)
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(entry => entry.row);
+}
+
+/** Exact name, then prefix, then substring; list order within each. */
+export function searchBranches<T extends { name: string }>(rows: readonly T[], query: string): readonly T[] {
+  return searchRanked(rows, query, (row, q) => {
+    const name = row.name.toLowerCase();
+    return name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : -1;
+  });
+}
+
+/** Number matches (exact, then prefix) first, then title or head branch. */
+export function searchPullRequests<T extends { number: number; title: string; headBranch: string }>(
+  rows: readonly T[],
+  query: string,
+): readonly T[] {
+  return searchRanked(rows, query, (row, q) => {
+    const number = String(row.number);
+    const digits = q.replace(/^#/, "");
+    if (digits === number) return 0;
+    if (digits && number.startsWith(digits)) return 1;
+    return `${row.title} ${row.headBranch} ${row.number}`.toLowerCase().includes(q) ? 2 : -1;
+  });
+}

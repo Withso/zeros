@@ -93,24 +93,25 @@ export function CloudComputerRepositoryPicker({
         align="start"
         sideOffset={4}
         className="min-w-[220px]"
+        footer={
+          <DropdownMenuItem
+            onSelect={() => {
+              requestUserSettingsSection(manageSection ?? "cloud-computer");
+              dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+            }}
+          >
+            {manage ? <Settings className="text-fg2" strokeWidth={1.5} /> : <Plus className="text-fg2" strokeWidth={1.5} />}
+            <span>{manage ? "Manage repositories" : "Add repository"}</span>
+          </DropdownMenuItem>
+        }
       >
-        {groups.map((group, index) => (
+        {repositories.length > 0 && groups.map((group, index) => (
           <div key={group.label ?? "all"} role="group" aria-label={group.label ?? undefined}>
             {index > 0 && <DropdownMenuSeparator />}
             {group.label && <DropdownMenuLabel>{group.label}</DropdownMenuLabel>}
             {group.rows.map(item)}
           </div>
         ))}
-        {repositories.length > 0 && <DropdownMenuSeparator />}
-        <DropdownMenuItem
-          onSelect={() => {
-            requestUserSettingsSection(manageSection ?? "cloud-computer");
-            dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
-          }}
-        >
-          {manage ? <Settings className="text-fg2" strokeWidth={1.5} /> : <Plus className="text-fg2" strokeWidth={1.5} />}
-          <span>{manage ? "Manage repositories" : "Add repository"}</span>
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
