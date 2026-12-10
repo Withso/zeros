@@ -75,6 +75,8 @@ import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./c
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
+import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
+import { subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -538,6 +540,24 @@ export function AgentSessionsProvider({
   const transcriptRereadsRef = useRef(new TranscriptRereads());
   transcriptNoticedRef.current = transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current,
     chatId => { void reconcileChatMessagesRef.current(chatId).catch(() => {}); });
+  // After a cloud workspace catches up, the transcripts on screen read one at a time; the rest read when opened.
+  const cloudCatchUpRef = useRef<CloudCatchUp | null>(null);
+  useEffect(() => {
+    const catchUp = cloudCatchUpRef.current = new CloudCatchUp({
+      noticed: chatId => transcriptRereadsRef.current.noticed(chatId),
+      owes: chatId => transcriptRereadsRef.current.take(chatId),
+      resident: chatId => getStore().sessions[chatId]?.transcriptState === "resident",
+      visible: () => document.visibilityState !== "hidden",
+      read: chatId => reconcileChatMessagesRef.current(chatId),
+    });
+    const shown = () => catchUp.shown();
+    const offView = subscribeChatsInView(chatIds => catchUp.shown(chatIds));
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+      offView(); document.removeEventListener("visibilitychange", shown); catchUp.stop();
+      if (cloudCatchUpRef.current === catchUp) cloudCatchUpRef.current = null;
+    };
+  }, [getStore]);
   const conversationResetFlightsRef = useRef(new Map<string, Promise<void>>());
   const promptAbortRef = useRef(new Map<string, AbortController>());
   // Exact chat ids owned by the committed 12-view renderer deck. This is
@@ -6132,6 +6152,8 @@ export function AgentSessionsProvider({
     if (!bridge) return;
     const unsub = bridge.on("DB_CHANGED", (raw) => {
       const targets = chatChangeTargets(raw, Object.keys(getStore().sessions));
+      // A cloud notice naming no chat (a wake, reconnect or list re-read) reads only the chats on screen.
+      const catchUp = raw.type === "DB_CHANGED" && isCloudCatchUp(raw);
       for (const id of targets) {
         const cloud = parseCloudScopedId(id);
         if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) continue;
@@ -6140,6 +6162,7 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        if (cloud && catchUp && cloudCatchUpRef.current) { cloudCatchUpRef.current.changed(id); continue; }
         // Counted first: a read in flight may predate this change (or belong to a dropped connection).
         transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current, chat => { void reconcileChatMessages(chat); })(id);
       }
