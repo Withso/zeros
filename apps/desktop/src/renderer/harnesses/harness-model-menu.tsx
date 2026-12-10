@@ -144,6 +144,13 @@ async function main() {
       await loadAgents(async () => agents);
     }
   }
+  if (!policyCase && !query.has("settings")) {
+    // The app seeds favorites from the connected agents; the harness does it here.
+    const { syncConnectedAgents } = await import("../features/agent/model-dock");
+    const { modelsForAgent } = await import("../features/agent/model-catalog");
+    syncConnectedAgents(agents.filter((agent) => agent.authenticated)
+      .map((agent) => ({ id: agent.id, models: modelsForAgent(agent.id, null, agent as BridgeRegistryAgent) })));
+  }
   const liveEfforts = query.get("haikuEfforts");
   const initialize = query.has("context") ? { protocolVersion: 1, _meta: { models: [{
     value: "grok-4.7", label: "Grok", selectable: true,

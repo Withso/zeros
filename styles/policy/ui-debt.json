@@ -116,9 +116,6 @@
       }
     },
     "numeric-z": {
-      "apps/desktop/src/renderer/features/agent/agent-model-menu.tsx": {
-        "z-10": 1
-      },
       "apps/desktop/src/renderer/features/agent/jump-pills.tsx": {
         "z-10": 1
       },
@@ -201,9 +198,6 @@
       },
       "apps/desktop/src/renderer/features/agent-extensions/customize-page.tsx": {
         "button": 1
-      },
-      "apps/desktop/src/renderer/features/agent/agent-model-menu.tsx": {
-        "button": 5
       },
       "apps/desktop/src/renderer/features/agent/chat-provenance.tsx": {
         "button": 1

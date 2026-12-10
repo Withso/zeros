@@ -13,7 +13,7 @@ export async function runSubscriptionSmoke({ page, check }) {
     `${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=claude`,
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
-  const search = page.getByPlaceholder("Search all models");
+  const search = page.getByPlaceholder("Search models");
   const claudeSection = page.locator("[data-model-section-title]").filter({ hasText: /^Claude Code$/ });
   await search.fill("opus");
   await expect(page.getByRole("option")).toHaveCount(0);
@@ -29,15 +29,15 @@ export async function runSubscriptionSmoke({ page, check }) {
     `${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=claude,codex,cursor`,
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page.getByPlaceholder("Search all models").fill("Opus");
+  await page.getByPlaceholder("Search models").fill("Opus");
   await expect(
-    page.getByText("No models match.", { exact: true }),
+    page.getByText("No models match “Opus”", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("option")).toHaveCount(0);
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
   await page.getByRole("button", { name: /^Model:/ }).click();
   for (const query of ["sonnet", "haiku", "fable"]) {
-    await page.getByPlaceholder("Search all models").fill(query);
+    await page.getByPlaceholder("Search models").fill(query);
     await expect(
       page.locator("[data-model-section-title]").filter({ hasText: /^Claude Code$/ }),
     ).toBeVisible();
@@ -770,7 +770,7 @@ export async function runLocalAgentAccessSmoke({ page, check }) {
   const base = new URL(page.url()).origin;
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page.getByPlaceholder("Search all models").fill("Opus");
+  await page.getByPlaceholder("Search models").fill("Opus");
   await expect(page.getByRole("option").first()).toBeVisible();
   await page.evaluate(() => sessionStorage.removeItem("fixture:app-sidebar"));
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?conversation`);
