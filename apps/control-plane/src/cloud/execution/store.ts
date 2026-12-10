@@ -66,7 +66,8 @@ type PromptRow = { user_message_id: string; chat_id: string; creator_user_id: st
   state: CloudV2PromptState; cancel_requested: boolean; payload: CloudV2Prompt | null; delivery_id: string; dispatch_id: string | null;
   worker_boot_id: string; execution_context_id: string | null; execution_parent_context_id: string | null;
   sender_device_id: string | null; sender_registration_id: string | null; sender_binding_generation: string | null };
-type BeginInput = { userMessageId: string; deliveryId: string; dispatchId: string; reuseContextId?: string };
+/** acknowledges: the worker advertised prompt-begin-ack-v1, so its begin also acknowledges a queued delivery of its own. */
+type BeginInput = { userMessageId: string; deliveryId: string; dispatchId: string; reuseContextId?: string; acknowledges?: boolean };
 const linkedMode = (row: PromptRow) => row.payload?.mode === "steer" ? "steer" as const : "follow-up" as const;
 const sameSenderBinding = (context: ExecutionContext, prompt: PromptRow) => context.sender_device_id === prompt.sender_device_id &&
   context.sender_registration_id === prompt.sender_registration_id && context.sender_binding_generation === prompt.sender_binding_generation;
@@ -435,7 +436,8 @@ export class CloudExecutionContexts {
           if (prepared && mode === "prompt") { prepared.context = context; prepared.proof = proof; }
           return this.begun(context, row.state, mode, row.user_message_id);
         }
-        if (row.state !== "inboxed") throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
+        if (row.state !== "inboxed" && !(input.acknowledges && row.state === "queued"))
+          throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
         // Serialize reuse with authority polls before evaluating the queue and the context.
         let active = chat.active_context_id ? await this.context(tx, chat.active_context_id, workspace.id, input.reuseContextId === chat.active_context_id) : null;
         if (active?.state === "retired") {
