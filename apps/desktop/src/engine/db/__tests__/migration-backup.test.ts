@@ -4,6 +4,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { openSqlite } from "../sqlite";
 import { backupBeforeMigrations, migrationBackups } from "../migration-backup";
+import { MIGRATIONS } from "../migrations";
+import { openZerosDb, setZerosDbPathForTesting } from "../database";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -63,5 +65,35 @@ describe("local database copy before migrations", () => {
     fs.writeFileSync(`${file}.pre-migration-v1-20261116T090000000Z.bak`, "occupied");
     expect(backupBeforeMigrations(db, file, 5, now)).toBeNull();
     db.close();
+  });
+
+  it("copies a v49 database before v50 extends its settings table", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-migration-backup-"));
+    dirs.push(dir);
+    const file = path.join(dir, "zeros.db");
+    const old = openSqlite(file);
+    old.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (datetime('now')))");
+    for (const m of MIGRATIONS.filter((m) => m.version <= 49)) {
+      if (m.version !== 22) old.exec(m.up);
+      old.prepare("INSERT INTO schema_migrations (version, name) VALUES (?, ?)").run(m.version, m.name);
+    }
+    old.prepare("INSERT INTO settings (key, value, scope) VALUES ('state-db-migrated', '1', 'local')").run();
+    old.close();
+    try {
+      setZerosDbPathForTesting(file);
+      expect(openZerosDb().prepare("SELECT key, scope, version FROM settings").all()).toEqual([
+        { key: "state-db-migrated", scope: "local", version: 0 },
+      ]);
+    } finally {
+      setZerosDbPathForTesting(null);
+    }
+    const [copy] = migrationBackups(file);
+    expect(path.basename(copy!)).toMatch(/^zeros\.db\.pre-migration-v49-.*\.bak$/);
+    const restored = openSqlite(copy!, { readonly: true });
+    expect(restored.prepare("SELECT key, value, scope FROM settings").all()).toEqual([
+      { key: "state-db-migrated", value: "1", scope: "local" },
+    ]);
+    expect(restored.prepare("SELECT name FROM sqlite_master WHERE name = 'repo_settings'").all()).toEqual([]);
+    restored.close();
   });
 });

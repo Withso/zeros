@@ -1,0 +1,235 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { openZerosDb } from "../db/database";
+import { readSettingsFile, repoLocalSettingsPath, userSettingsPath } from "./files";
+import {
+  assertRegularSettingsPath,
+  isPersonalSettingsFileTracked,
+  personalRepoRoot,
+  personalWorkspaceRoot,
+  readPersonalRepoSettings,
+  readPersonalWorkspaceSettings,
+  workspaceSettingsPath,
+  type PersonalSettingsPath,
+} from "./personal-repo";
+import { cloneSettingsDoc } from "./registry";
+import type { RawSettingsDoc } from "./schema";
+import { withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
+import { workspaceSettingsBackupPath } from "./workspace-settings-backup";
+
+export const USER_SETTINGS_IMPORT_FLAG = "settings_toml_import_complete";
+export const REPO_LOCAL_SETTINGS_IMPORT_FLAG = "repo_local_settings_import_complete";
+/** Per repository or workspace: once set, its file is never read again, so a key deleted in the app is not refilled. */
+export const SCOPE_IMPORTED_MARKER = "_imported";
+
+export type SettingsImportOutcome =
+  | { status: "imported"; source: string }
+  | { status: "empty" }
+  | { status: "already" }
+  | { status: "malformed"; source: string; error: string }
+  | { status: "deferred"; reason: string };
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
+}
+
+/** Fill only what the database lacks; tables merge, every existing value wins. */
+export function fillMissingSettings(current: RawSettingsDoc, incoming: RawSettingsDoc, basePath = ""): RawSettingsDoc {
+  const out = cloneSettingsDoc(current);
+  const source = cloneSettingsDoc(incoming);
+  if (basePath === "design" && (Object.hasOwn(out, "directory") || Object.hasOwn(out, "directory_id"))) {
+    // Path and stable ID are one selection; mixing them would select a different folder.
+    delete source.directory;
+    delete source.directory_id;
+  }
+  for (const [key, value] of Object.entries(source)) {
+    if (!Object.hasOwn(out, key)) {
+      out[key] = value;
+      continue;
+    }
+    if (isPlainObject(out[key]) && isPlainObject(value))
+      out[key] = fillMissingSettings(out[key], value, basePath ? `${basePath}.${key}` : key);
+  }
+  return out;
+}
+
+interface PreparedImport {
+  ref: SettingsLayerRef;
+  outcome: SettingsImportOutcome;
+  doc?: RawSettingsDoc;
+}
+
+function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): SettingsImportOutcome {
+  const { ref, outcome } = prepared;
+  if (outcome.status !== "imported" && outcome.status !== "empty") return outcome;
+  if (tx.getMarker(ref, SCOPE_IMPORTED_MARKER) !== null) return { status: "already" };
+  if (prepared.doc && Object.keys(prepared.doc).length > 0)
+    tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, prepared.doc));
+  tx.setMarker(ref, SCOPE_IMPORTED_MARKER, JSON.stringify(outcome.status === "imported" ? { source: outcome.source } : {}));
+  return outcome;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** One-time fill of the user layer from settings.toml. The file is only read; a malformed file leaves the flag unset so a fixed file imports later. */
+export function importUserSettingsToml(file = userSettingsPath()): SettingsImportOutcome {
+  const read = readSettingsFile(file);
+  return withSettingsTransaction((tx) => {
+    if (tx.getFlag(USER_SETTINGS_IMPORT_FLAG) !== null) return { status: "already" };
+    if (read.error) return { status: "malformed", source: file, error: read.error };
+    if (read.exists) tx.writeLayer({ layer: "user" }, fillMissingSettings(tx.readLayer({ layer: "user" }).doc, read.doc));
+    tx.setFlag(USER_SETTINGS_IMPORT_FLAG, "1");
+    return read.exists ? { status: "imported", source: file } : { status: "empty" };
+  });
+}
+
+function hasMarker(ref: SettingsLayerRef): boolean {
+  return withSettingsTransaction((tx) => tx.getMarker(ref, SCOPE_IMPORTED_MARKER) !== null);
+}
+
+/** Reads the same inputs the resolver reads today, including the retired committed file it folds in, without writing anything back. */
+function prepareRepoLocal(root: string): PreparedImport {
+  const main = personalRepoRoot(root);
+  const ref: SettingsLayerRef = { layer: "repo-local", repoRoot: main };
+  if (!existsSync(main)) return { ref, outcome: { status: "deferred", reason: "folder is missing" } };
+  const file = repoLocalSettingsPath(main);
+  try {
+    assertRegularSettingsPath(main);
+  } catch (error) {
+    return { ref, outcome: { status: "deferred", reason: errorText(error) } };
+  }
+  try {
+    // Today a tracked personal file makes the resolver ignore the layer; it is not personal state to import.
+    if (existsSync(file) && isPersonalSettingsFileTracked(main))
+      return { ref, outcome: { status: "deferred", reason: ".zeros/settings.local.toml is tracked by Git" } };
+  } catch (error) {
+    return { ref, outcome: { status: "deferred", reason: errorText(error) } };
+  }
+  const read = readPersonalRepoSettings(main, false);
+  if (read.error) return { ref, outcome: { status: "malformed", source: file, error: read.error } };
+  if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
+  return { ref, doc: read.doc, outcome: { status: "imported", source: file } };
+}
+
+export interface WorkspaceImportTarget {
+  /** workspaces.id, or the store's path key for an unregistered checkout. */
+  workspaceKey: string;
+  checkout: string;
+  /** Archived workspaces keep their overrides only in the archive backup. */
+  archived?: boolean;
+  /** Registered workspaces whose checkout is gone may have an archive backup. */
+  workspaceId?: string;
+}
+
+function prepareWorkspace(target: WorkspaceImportTarget): PreparedImport {
+  const checkout = personalWorkspaceRoot(target.checkout);
+  const ref: SettingsLayerRef = { layer: "workspace-local", checkout, workspaceKey: target.workspaceKey };
+  if (existsSync(checkout)) {
+    // The main checkout's personal file is the repository layer, imported separately.
+    if (checkout === personalRepoRoot(checkout)) return { ref, outcome: { status: "empty" } };
+    let file: string;
+    try {
+      for (const relative of [".zeros/settings.toml", ".zeros/settings.local.toml"] as const)
+        assertRegularSettingsPath(checkout, relative);
+      file = workspaceSettingsPath(checkout);
+      if (existsSync(file) && isPersonalSettingsFileTracked(checkout, path.relative(checkout, file) as PersonalSettingsPath))
+        return { ref, outcome: { status: "deferred", reason: `${path.relative(checkout, file)} is tracked by Git` } };
+    } catch (error) {
+      return { ref, outcome: { status: "deferred", reason: errorText(error) } };
+    }
+    const read = readPersonalWorkspaceSettings(checkout, false);
+    if (read.error) return { ref, outcome: { status: "malformed", source: file, error: read.error } };
+    if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
+    return { ref, doc: read.doc, outcome: { status: "imported", source: file } };
+  }
+  const backup = target.workspaceId ? workspaceSettingsBackupPath(target.workspaceId) : null;
+  if (backup && existsSync(backup)) {
+    const read = readSettingsFile(backup);
+    if (read.error) return { ref, outcome: { status: "malformed", source: backup, error: read.error } };
+    if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
+    return { ref, doc: read.doc, outcome: { status: "imported", source: backup } };
+  }
+  if (target.archived) return { ref, outcome: { status: "empty" } };
+  return { ref, outcome: { status: "deferred", reason: "checkout is missing" } };
+}
+
+/** Lazy entry point for a repository first opened after the sweep: imports its personal file once. */
+export function importRepoLocalSettingsForRoot(root: string): SettingsImportOutcome {
+  const main = personalRepoRoot(root);
+  if (hasMarker({ layer: "repo-local", repoRoot: main })) return { status: "already" };
+  const prepared = prepareRepoLocal(main);
+  return withSettingsTransaction((tx) => applyPrepared(tx, prepared));
+}
+
+/** Lazy entry point for one workspace checkout. */
+export function importWorkspaceLocalSettings(target: WorkspaceImportTarget): SettingsImportOutcome {
+  const ref: SettingsLayerRef = { layer: "workspace-local", checkout: target.checkout, workspaceKey: target.workspaceKey };
+  if (hasMarker(ref)) return { status: "already" };
+  const prepared = prepareWorkspace(target);
+  return withSettingsTransaction((tx) => applyPrepared(tx, prepared));
+}
+
+export interface SettingsImportSweep {
+  status: "complete" | "incomplete" | "already";
+  repositories: Array<{ root: string; outcome: SettingsImportOutcome }>;
+  workspaces: Array<{ workspaceKey: string; outcome: SettingsImportOutcome }>;
+}
+
+interface WorkspaceRow {
+  id: string;
+  repo_root: string | null;
+  path: string | null;
+  placement: string | null;
+  archived_at: number | null;
+}
+
+/** Every repository and workspace this Mac knows, including hidden repositories and archived workspaces, so no override is left behind. */
+function knownTargets(): { roots: string[]; workspaces: WorkspaceImportTarget[] } {
+  const db = openZerosDb();
+  const repoRoots = (db.prepare("SELECT root_path FROM repos WHERE root_path IS NOT NULL AND root_path <> ''").all() as Array<{
+    root_path: string;
+  }>).map((row) => row.root_path);
+  const rows = db
+    .prepare("SELECT id, repo_root, path, placement, archived_at FROM workspaces")
+    .all() as WorkspaceRow[];
+  // Cloud checkouts live in a VM; their settings never came from this Mac's files.
+  const local = rows.filter((row) => row.placement !== "cloud");
+  const roots = new Set<string>();
+  for (const root of [...repoRoots, ...local.flatMap((row) => [row.repo_root, row.path])]) {
+    if (root) roots.add(personalRepoRoot(root));
+  }
+  const workspaces = local
+    .filter((row): row is WorkspaceRow & { path: string } => Boolean(row.path))
+    .map((row) => ({
+      workspaceKey: row.id,
+      checkout: row.path,
+      workspaceId: row.id,
+      archived: row.archived_at !== null,
+    }));
+  return { roots: [...roots], workspaces };
+}
+
+/** One-time import of every known repository and workspace file. Files are read before the transaction (Git probes); rows, markers and the flag commit together. A malformed file leaves the flag unset; deferred ones import lazily when opened. */
+export function importAllRepoLocalSettings(): SettingsImportSweep {
+  const done = withSettingsTransaction((tx) => tx.getFlag(REPO_LOCAL_SETTINGS_IMPORT_FLAG) !== null);
+  if (done) return { status: "already", repositories: [], workspaces: [] };
+  const targets = knownTargets();
+  const repositories = targets.roots
+    .filter((root) => !hasMarker({ layer: "repo-local", repoRoot: root }))
+    .map((root) => ({ root, prepared: prepareRepoLocal(root) }));
+  const workspaces = targets.workspaces
+    .filter((target) => !hasMarker({ layer: "workspace-local", checkout: target.checkout, workspaceKey: target.workspaceKey }))
+    .map((target) => ({ workspaceKey: target.workspaceKey, prepared: prepareWorkspace(target) }));
+  return withSettingsTransaction((tx) => {
+    const repoOutcomes = repositories.map(({ root, prepared }) => ({ root, outcome: applyPrepared(tx, prepared) }));
+    const workspaceOutcomes = workspaces.map(({ workspaceKey, prepared }) => ({
+      workspaceKey,
+      outcome: applyPrepared(tx, prepared),
+    }));
+    const complete = [...repoOutcomes, ...workspaceOutcomes].every(({ outcome }) => outcome.status !== "malformed");
+    if (complete) tx.setFlag(REPO_LOCAL_SETTINGS_IMPORT_FLAG, "1");
+    return { status: complete ? "complete" : "incomplete", repositories: repoOutcomes, workspaces: workspaceOutcomes };
+  });
+}

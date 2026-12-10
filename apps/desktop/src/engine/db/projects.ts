@@ -49,7 +49,7 @@ interface WorkspaceSeed {
  *  `realpathSync.native` folds symlinks when the folder exists. Missing paths
  *  are tolerated for tests and stale DB rows, which still need stable handling.
  */
-function canonicalRepoRoot(repoRoot: string): string {
+export function canonicalRepoRoot(repoRoot: string): string {
   const resolved = path.resolve(repoRoot);
   try {
     return realpathSync.native(resolved);
@@ -61,7 +61,7 @@ function canonicalRepoRoot(repoRoot: string): string {
 /** Stable, deterministic project id from the repo root (one repo per path).
  *  Stable across restarts so every caller agrees on the same id for the same
  *  canonical repo root. */
-function projectIdForRoot(repoRoot: string): string {
+export function projectIdForRoot(repoRoot: string): string {
   return `proj_${createHash("sha1").update(canonicalRepoRoot(repoRoot)).digest("hex").slice(0, 12)}`;
 }
 

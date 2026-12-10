@@ -9,7 +9,7 @@ import {
   initializeWorkspaceSettings,
 } from "./personal-repo";
 
-function backupPath(workspaceId: string): string {
+export function workspaceSettingsBackupPath(workspaceId: string): string {
   const name = createHash("sha256").update(workspaceId).digest("hex");
   return path.join(zerosDataDir(), "workspace-settings", `${name}.toml`);
 }
@@ -28,7 +28,7 @@ export function backupWorkspaceSettings(
       | ".zeros/settings.local.toml",
   );
   if (existsSync(source))
-    writeSettingsFileRaw(backupPath(workspaceId), readFileSync(source, "utf8"));
+    writeSettingsFileRaw(workspaceSettingsBackupPath(workspaceId), readFileSync(source, "utf8"));
   else removeWorkspaceSettingsBackup(workspaceId);
 }
 
@@ -43,7 +43,7 @@ export function restoreWorkspaceSettings(
       | ".zeros/settings.toml"
       | ".zeros/settings.local.toml",
   );
-  const source = backupPath(workspaceId);
+  const source = workspaceSettingsBackupPath(workspaceId);
   // On resumed restore, leave the published file alone so edits since the first restore survive.
   if (existsSync(source) && !existsSync(target))
     writeSettingsFileRaw(target, readFileSync(source, "utf8"));
@@ -51,5 +51,5 @@ export function restoreWorkspaceSettings(
 }
 
 export function removeWorkspaceSettingsBackup(workspaceId: string): void {
-  rmSync(backupPath(workspaceId), { force: true });
+  rmSync(workspaceSettingsBackupPath(workspaceId), { force: true });
 }

@@ -42,7 +42,7 @@ import {
 export const PERSONAL_SETTINGS_VERSION = 2;
 const LOCAL_FILE = ".zeros/settings.local.toml";
 const WORKSPACE_FILE = ".zeros/settings.toml";
-type PersonalSettingsPath = typeof LOCAL_FILE | typeof WORKSPACE_FILE;
+export type PersonalSettingsPath = typeof LOCAL_FILE | typeof WORKSPACE_FILE;
 
 function git(root: string, args: string[]): string {
   for (let attempt = 0; ; attempt++) {
@@ -223,6 +223,15 @@ export function assertRegularSettingsPath(
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
+}
+
+/** Read-only form of the tracked-file refusal in ensureLocalSettingsIgnored; it never edits Git exclusions. */
+export function isPersonalSettingsFileTracked(
+  root: string,
+  relative: PersonalSettingsPath = LOCAL_FILE,
+): boolean {
+  if (!existsSync(path.join(root, ".git"))) return false;
+  return git(root, ["ls-files", "--", relative]) !== "";
 }
 
 /** Before creating the file, require it to be untracked and effectively ignored; a higher-priority negation is an error. */

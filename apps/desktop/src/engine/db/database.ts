@@ -62,6 +62,10 @@ export function closeZerosDb(): void {
   }
 }
 
+export function isZerosDbSealedForRuntimeHandoff(): boolean {
+  return runtimeHandoffSealed;
+}
+
 /** Call after draining work and flushing durable state. A failed close is not proof that the old engine released the writer. */
 export function sealZerosDbForRuntimeHandoff(): void {
   if (runtimeHandoffSealed) return;

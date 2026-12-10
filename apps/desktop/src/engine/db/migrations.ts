@@ -1780,6 +1780,51 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 50,
+  name: "settings storage for This Mac, repositories and workspaces",
+  up: `
+    -- Existing internal rows keep their scope; SQLite cannot ADD COLUMN with a
+    -- non-constant default, so created_at is backfilled and set by the writer.
+    ALTER TABLE settings ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE settings ADD COLUMN created_at TEXT;
+    ALTER TABLE settings ADD COLUMN deprecated_at TEXT;
+    ALTER TABLE settings ADD COLUMN user_id TEXT;
+    UPDATE settings SET created_at = updated_at WHERE created_at IS NULL;
+
+    -- No FK to repos: settings outlive pruned or hidden repos rows and apply to
+    -- folders that never get one. repo_id uses the repos.id derivation;
+    -- identity_key is reserved for matching a repository by its remote.
+    CREATE TABLE repo_settings (
+      repo_id       TEXT NOT NULL,
+      identity_key  TEXT,
+      root_path     TEXT NOT NULL,
+      key           TEXT NOT NULL,
+      value         TEXT NOT NULL,
+      version       INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      deprecated_at TEXT,
+      PRIMARY KEY (repo_id, key)
+    );
+    CREATE INDEX idx_repo_settings_identity ON repo_settings(identity_key)
+      WHERE identity_key IS NOT NULL;
+
+    -- No FK to workspaces: an unregistered checkout is keyed 'path:<root>'.
+    CREATE TABLE workspace_settings (
+      workspace_key TEXT NOT NULL,
+      root_path     TEXT NOT NULL,
+      key           TEXT NOT NULL,
+      value         TEXT NOT NULL,
+      version       INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      deprecated_at TEXT,
+      PRIMARY KEY (workspace_key, key)
+    );
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/

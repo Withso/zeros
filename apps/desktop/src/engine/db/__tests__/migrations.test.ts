@@ -79,6 +79,40 @@ function tableColumnsForTest(
 }
 
 describe("Zeros DB — migration ladder data safety (forward-only)", () => {
+  it("v50 extends settings without touching internal rows and adds repository and workspace settings", () => {
+    const db = new Database(":memory:");
+    try {
+      applyUpTo(db, 49);
+      const insert = db.prepare("INSERT INTO settings (key, value, scope, updated_at) VALUES (?, ?, 'local', ?)");
+      insert.run("legacy-agent-history-migrated", "1", "2026-01-01 00:00:00");
+      insert.run("state-db-migrated", "1", "2026-01-02 00:00:00");
+      insert.run("code-review.local-human.v1", '{"id":"human"}', "2026-01-03 00:00:00");
+      const before = db.prepare("SELECT key, value, scope, rev, updated_at FROM settings ORDER BY key").all();
+      runMigrations(db);
+      expect(appliedVersions(db).at(-1)).toBe(50);
+      expect(db.prepare("SELECT key, value, scope, rev, updated_at FROM settings ORDER BY key").all()).toEqual(before);
+      expect(db.prepare("SELECT key, version, created_at, deprecated_at, user_id FROM settings ORDER BY key").all()).toEqual([
+        { key: "code-review.local-human.v1", version: 0, created_at: "2026-01-03 00:00:00", deprecated_at: null, user_id: null },
+        { key: "legacy-agent-history-migrated", version: 0, created_at: "2026-01-01 00:00:00", deprecated_at: null, user_id: null },
+        { key: "state-db-migrated", version: 0, created_at: "2026-01-02 00:00:00", deprecated_at: null, user_id: null },
+      ]);
+      expect(tableColumnsForTest(db, "repo_settings")).toEqual(new Set([
+        "repo_id", "identity_key", "root_path", "key", "value", "version", "created_at", "updated_at", "deprecated_at",
+      ]));
+      expect(tableColumnsForTest(db, "workspace_settings")).toEqual(new Set([
+        "workspace_key", "root_path", "key", "value", "version", "created_at", "updated_at", "deprecated_at",
+      ]));
+      // Pruning a repos row must neither fail on nor cascade into its settings.
+      db.prepare("INSERT INTO repos (id, canonical_id, root_path) VALUES ('proj_x', '11111111-1111-4111-8111-111111111111', '/r')").run();
+      db.prepare("INSERT INTO repo_settings (repo_id, root_path, key, value) VALUES ('proj_x', '/r', 'git_remote', 'origin')").run();
+      db.pragma("foreign_keys = ON");
+      db.prepare("DELETE FROM repos WHERE id = 'proj_x'").run();
+      expect(db.prepare("SELECT repo_id, key, value, version FROM repo_settings").all()).toEqual([
+        { repo_id: "proj_x", key: "git_remote", value: "origin", version: 1 },
+      ]);
+    } finally { db.close(); }
+  });
+
   it("upgrades draft Ultrafast to a boolean Fast column and preserves old Fast/Off chats", () => {
     const db = new Database(":memory:");
     try {
