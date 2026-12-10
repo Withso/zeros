@@ -20,6 +20,7 @@ export const antigravityProvider: AcpProviderDescriptor = {
   followUp: "steer",
   mcpSchemaDialect: "re2",
   outputTokens: "includes-thought",
+  effortConfigId: "thought_level",
   authProbe: {
     kind: "any-of",
     probes: [
