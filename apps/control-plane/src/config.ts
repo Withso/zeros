@@ -177,6 +177,8 @@ const GithubEnvSchema = z.object({
   GITHUB_REFRESH_BINDING_CURRENT_KEY_VERSION: z.coerce.number().int().min(1).max(65_535).optional(),
   GITHUB_WEB_BASE_URL: z.string().url().default("https://github.com"),
   GITHUB_API_BASE_URL: z.string().url().default("https://api.github.com"),
+  /** One GitHub App connection per Zeros account, held on the control plane. */
+  GITHUB_ACCOUNT_CONNECTION_ENABLED: z.enum(["true", "false"]).optional(),
   NODE_ENV: z.string().default("development"),
 });
 
@@ -207,6 +209,8 @@ export type GithubBackendConfig = {
   apiBaseUrl: string;
   variantKey: "github.com";
   desktopSchemes: readonly ["zeros", "zeros-alpha", "zeros-dev"];
+  /** The account's GitHub App connection routes and OAuth intents. Off unless set. */
+  accountConnection?: boolean;
 };
 
 export type FeedbackBackendConfig = {
@@ -1119,6 +1123,7 @@ function parseGithubConfig(
     ),
     variantKey: "github.com",
     desktopSchemes: ["zeros", "zeros-alpha", "zeros-dev"],
+    accountConnection: e.GITHUB_ACCOUNT_CONNECTION_ENABLED === "true",
   };
 }
 
