@@ -8,6 +8,7 @@ import "./isolated-editor-drafts";
 import { createRoot } from "react-dom/client";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import type { Workspace } from "../platform/git";
+import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
 import type { SessionsActions } from "../features/agent/sessions-context";
 import type { AuthContextValue } from "../features/auth/auth-context";
 import type { ChatThread } from "../state/store";
@@ -245,7 +246,8 @@ Object.assign(window, {
     const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
     const { setActiveOrganizationSelection } = await import("../features/team/active-team");
     const { controlPlane } = await import("../features/team/control-plane");
-    const { acceptCloudWorkspaceDocument, getCloudProjects, getCloudWorkspaceRows } = await import("../state/cloud-workspace-catalog");
+    const { acceptCloudWorkspaceDocument, cloudWorkspaceDocument, getCloudProjects, getCloudWorkspaceRows } = await import("../state/cloud-workspace-catalog");
+    const { parseCloudWorkspaceKey } = await import("../platform/bridge/cloud-workspace-key");
     if (shortcutHarness) shortcutCloudRows = getCloudWorkspaceRows;
     const { notifyProjectsChanged, setWorkspaceRowsForTesting } = await import("../state/use-projects");
     const organizationId = "11111111-1111-4111-8111-111111111111";
@@ -321,6 +323,10 @@ Object.assign(window, {
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
       useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    }, appSidebarSetCloudStatus: (key: string, status: string) => {
+      const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
+      acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
+        generation: { ...prior.generation, observedState: status } } as CloudWorkspaceDocument);
     } });
     return { organizationId, otherOrganizationId, keys: fixtures.map(fixture => `cloud://${fixture.organizationId}/${fixture.id}`),
       projectIds: getCloudProjects().map(project => project.id) };
