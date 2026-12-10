@@ -296,6 +296,19 @@ Object.assign(window, {
             transcriptState: "resident", messages: shortcutMessages(chat.id) });
         }
       }
+      // Run 11: a stop left cloud-one's last call unfinished, and a fresh
+      // Untitled chat moved cloud-two's newest chat stamp.
+      Object.assign(window, { appSidebarStaleCloudPreview: () => {
+        const [one, two] = cloudChats;
+        const slot = useSessionsStore.getState().sessions[one.id];
+        useSessionsStore.getState().setSession(one.id, { ...BLANK, ...slot, messages: [...(slot?.messages ?? []), {
+          id: `${one.id}-call`, kind: "tool", toolCallId: `${one.id}-call`, toolKind: "execute", status: "in_progress",
+          title: "Running python3 -m unittest discover -s tools/run_checks", createdAt: Date.now() - 50_000, updatedAt: Date.now() - 50_000,
+        }] });
+        const untitled = { ...two, id: `${two.id}-untitled`, title: "Untitled", updatedAt: Date.now() };
+        useWorkspaceStore.setState(state => ({ chats: [...state.chats, untitled] }));
+        return { rowAt: two.updatedAt };
+      } });
     }
     // Mirror the production catalog lifecycle into the shared read cache. The
     // fixture has no authenticated lifecycle controller or live cloud bridge.
