@@ -252,8 +252,10 @@ import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
 import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
+import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
+import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
-import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { isQuietProviderUpdate, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import {
   detectFramework,
   findProjectRoot,
@@ -401,6 +403,8 @@ interface ActivePromptContext {
   terminalPublished?: boolean;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
   settledPlanRequests?: Map<string, PendingLocalPermission>;
+  /** Captured at dispatch: a crash retires the execution before its failure is published. */
+  providerBinaryPath?: string;
 }
 
 /** Accept only catalog-shaped correlation ids. Reject paths, emails, spaces,
@@ -5310,6 +5314,7 @@ export class ZerosEngine {
             const preambleLine = preamble.report();
             if (preambleLine) console.info(preambleLine);
             const replayAtDispatch = this.sessionLoadResponses.get(msg.sessionId);
+            activePrompt.providerBinaryPath = this.agents.providerBinaryOverridePath(msg.agentId, msg.sessionId) ?? undefined;
             const promptArgs = [msg.agentId, msg.sessionId, providerPrompt, activePrompt.turnId] as const;
             const response: PromptResponse = activePrompt.cancelledByUser
               ? { stopReason: "cancelled" }
@@ -5380,16 +5385,26 @@ export class ZerosEngine {
             // Either signal means the user stopped this turn: the turn-scoped
             // flag (a Stop for THIS prompt, from any cancel site) or the
             // session-wide intent recorded while the adapter was running.
-            const wasCancelled =
+            const stopped = () =>
               activePrompt.cancelledByUser === true ||
               this.cancelRequested.has(msg.sessionId);
             // Persist the cause independently of the request socket, so an
             // adopted/reopened chat has the same recovery card. A cancelled or
             // superseded turn must never attach a late error to newer work.
-            if (
-              !wasCancelled && !activePrompt.terminalPublished &&
-              this.activePromptContexts.get(msg.sessionId) === activePrompt
-            ) {
+            const publishesFailure = () =>
+              !stopped() && !activePrompt.terminalPublished &&
+              this.activePromptContexts.get(msg.sessionId) === activePrompt;
+            const runtimeCause = err instanceof AgentFailureError ? err.failure.runtimeCause : undefined;
+            // Bounded by the probe timeout, and only for a published runtime
+            // failure under an override: a startup failure can beat the probe
+            // dispatch started. A Stop during the wait still wins below.
+            const providerBinary = publishesFailure() && activePrompt.providerBinaryPath && runtimeCause &&
+              err instanceof AgentFailureError && providerBinaryMayExplain(err.failure.kind, runtimeCause)
+              ? await providerBinaryOverrideInfo(activePrompt.providerBinaryPath, runtimeCause,
+                bundledRuntimeVersion(msg.agentId)).catch(() => undefined)
+              : undefined;
+            const wasCancelled = stopped();
+            if (publishesFailure()) {
               const failure =
                 err instanceof AgentFailureError ? err.failure : undefined;
               if (failure?.kind === "transport-closed" && !this.stoppingLocalPlans.has(msg.sessionId)) {
@@ -5416,6 +5431,7 @@ export class ZerosEngine {
                     kind: failure?.kind ?? "protocol-error",
                   },
                   ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
+                  ...(providerBinary ? { providerBinary } : {}),
                 },
               };
               this.persistSessionUpdate(msg.sessionId, notification);

@@ -133,3 +133,74 @@ export function isQuietTranscriptNotice(message: AgentMessage): boolean {
   }
   return false;
 }
+
+/** Failure causes a mismatched provider runtime plausibly produces: Claude's
+ * own version/protocol startup reasons, a spawn failure, an unexpected exit, or
+ * the process closing its stream before the turn finished. User, billing,
+ * quota, auth, context and network causes are never runtime causes. */
+export const PROVIDER_BINARY_CAUSES = [
+  "cli_version_too_old",
+  "initialize_not_first",
+  "managed_settings_not_delivered",
+  "initialize_fields_not_delivered",
+  "spawn-failed",
+  "process-exited",
+  "disconnected",
+] as const;
+export type ProviderBinaryCause = (typeof PROVIDER_BINARY_CAUSES)[number];
+
+export function isProviderBinaryCause(value: unknown): value is ProviderBinaryCause {
+  return typeof value === "string" && (PROVIDER_BINARY_CAUSES as readonly string[]).includes(value);
+}
+
+/** A Local turn ran the Settings executable path instead of the bundled
+ * runtime and failed for a runtime cause. Versions only: the path itself never
+ * leaves the engine. */
+export interface ProviderBinaryOverride {
+  source: "override";
+  cause: ProviderBinaryCause;
+  /** The custom binary's `--version`, when a probe has parsed it. */
+  version?: string;
+  /** The runtime Zeros ships for this provider. */
+  bundledVersion?: string;
+}
+
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+/** First `[v]major.minor.patch[-pre]` in `--version` output, or null. */
+export function parseCliVersion(output: string): string | null {
+  return output.match(/(?<![\w.])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?!\.?\d)/)?.[1] ?? null;
+}
+
+export function parseProviderBinaryOverride(value: unknown): ProviderBinaryOverride | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.source !== "override" || !isProviderBinaryCause(record.cause)) return undefined;
+  const version = typeof record.version === "string" && VERSION.test(record.version) ? record.version : undefined;
+  const bundledVersion = typeof record.bundledVersion === "string" && VERSION.test(record.bundledVersion)
+    ? record.bundledVersion : undefined;
+  return { source: "override", cause: record.cause, ...(version ? { version } : {}),
+    ...(bundledVersion ? { bundledVersion } : {}) };
+}
+
+/** The classified kind must agree with the cause: a crash-like closure may be
+ * transport-closed, but timeouts, rate limits and account failures never are. */
+export function providerBinaryMayExplain(kind: string, cause: ProviderBinaryCause): boolean {
+  if (kind === "protocol-error") return true;
+  return kind === "transport-closed" && (cause === "process-exited" || cause === "disconnected");
+}
+
+/** True when `version` is strictly older than `reference` by major.minor.patch;
+ * a pre-release sorts before its release. */
+export function isOlderCliVersion(version: string, reference: string): boolean {
+  const parse = (value: string) => {
+    const [core, pre] = value.split("-", 2) as [string, string | undefined];
+    return { parts: core.split(".").map(part => Number.parseInt(part, 10)), pre: pre !== undefined };
+  };
+  const a = parse(version), b = parse(reference);
+  for (let index = 0; index < 3; index++) {
+    const left = a.parts[index] ?? 0, right = b.parts[index] ?? 0;
+    if (left !== right) return left < right;
+  }
+  return a.pre && !b.pre;
+}

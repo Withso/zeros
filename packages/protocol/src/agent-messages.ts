@@ -4,6 +4,7 @@
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
 import { moderationNotice } from "./codex-chat";
+import { parseProviderBinaryOverride } from "./provider-notice-policy";
 import type {
   AgentMessagePhase,
   ModeSwitchUpdate,
@@ -401,6 +402,7 @@ export interface AgentErrorNoticeMessage {
   recoverable: boolean;
   /** Adapter-side error code for click-through to docs. */
   code?: string;
+  providerBinary?: import("./provider-notice-policy").ProviderBinaryOverride;
   createdAt: number;
 }
 
@@ -1001,6 +1003,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
       if (!n.noticeId || !n.message) return messages;
       const id = `notice-${n.noticeId}`;
       if (messages.some((m) => m.id === id)) return messages;
+      const providerBinary = parseProviderBinaryOverride(n.providerBinary);
       const notice: AgentErrorNoticeMessage = {
         id,
         kind: "error_notice",
@@ -1013,6 +1016,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
         ...(typeof n.failureReason === "string" && FAILURE_REASON.test(n.failureReason) ? { failureReason: n.failureReason } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),
+        ...(providerBinary ? { providerBinary } : {}),
         recoverable: n.recoverable === true,
         code: n.code,
         ...(n.parentToolId ? { parentToolId: n.parentToolId } : {}),
