@@ -30,6 +30,7 @@ import type { Project } from "../state/projects-store";
 import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
 import { findProjectForFolder } from "../state/workspace-resolution";
+import { projectDisplayName } from "../state/project-identity";
 import {
   workspaceTabGroups,
   type WorkspaceListFilter,
@@ -104,6 +105,8 @@ export type SidebarWorkspaceEntry =
       kind: "repository";
       key: string;
       project: Project;
+      /** Set when the header names the repository rather than `project`. */
+      name?: string;
       /** Every row owned by the repository, before collapse is applied. */
       items: SidebarWorkspaceItem[];
       subgroups?: SidebarSubgroup[];
@@ -126,6 +129,9 @@ export type SidebarWorkspaceEntry =
       key: string;
       item: SidebarWorkspaceItem;
     };
+
+export const sidebarRepositoryName = (entry: Extract<SidebarWorkspaceEntry, { kind: "repository" }>): string =>
+  entry.name ?? entry.project.name;
 
 /** The identity a row is selected by: the engine id, or the optimistic
  * create token until that create's real row replaces it. */
@@ -434,7 +440,8 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
         ...orderWorkspaces(members.flatMap(member => workspacesByProject.get(member.id) ?? []))
           .map(workspace => workspaceItem(memberOf.get(workspace.id)!, workspace)),
       ];
-      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, ...finish(items) }];
+      const name = projectDisplayName(head, () => members);
+      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, ...(name !== head.name ? { name } : {}), ...finish(items) }];
     }
     const items = [
       ...(pendingByProject.get(project.id) ?? []).map((pending) =>

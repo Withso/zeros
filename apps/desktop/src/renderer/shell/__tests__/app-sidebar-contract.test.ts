@@ -459,7 +459,7 @@ describe("sidebar repository headers", () => {
     expect(HEADER).not.toMatch(/group-hover\/repo:invisible/);
     expect(HEADER).toContain("<RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />");
     const arrow = HEADER.indexOf("data-sidebar-header-arrow");
-    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${project.name}`}"));
+    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${name}`}"));
     expect(HEADER).toContain("<ChevronDown");
     expect(HEADER).toContain("<ChevronRight");
     expect(HEADER).toContain("aria-expanded={!collapsed}");
@@ -478,7 +478,7 @@ describe("sidebar repository headers", () => {
     expect(HEADER).not.toContain("hidden group-hover/repo:flex");
     const actions = HEADER.slice(HEADER.indexOf("REPOSITORY_HOVER_ACTIONS_CLS,"));
     const plus = actions.indexOf(
-      "aria-label={`Create workspace in ${project.name}`}",
+      "aria-label={`Create workspace in ${name}`}",
     );
     const menuEnd = actions.indexOf("</DropdownMenu>");
     expect(plus).toBeGreaterThan(menuEnd);

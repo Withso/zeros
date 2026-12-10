@@ -169,3 +169,16 @@ export function projectGroupLookup(projects: readonly Project[]): (projectId: st
   }
   return lookup;
 }
+
+/** A Local folder registered without a name of its own is named after its path. */
+const folderNamed = (project: Project) => project.name === project.repoRoot.replace(/\/+$/, "").split("/").pop();
+
+/** What a project's repository is called where its sides read as one: the
+ * default local folder's name, unless that is only its clone folder's name and
+ * the repository is also in the cloud, where the repository's own name wins. */
+export function projectDisplayName(project: Project, projectGroupOf?: ((projectId: string) => readonly Project[] | undefined) | null): string {
+  const group = projectGroupOf?.(project.id);
+  const head = group?.[0] ?? project;
+  const cloud = group?.find(member => isCloudWorkspace(member.repoRoot));
+  return cloud && cloud !== head && folderNamed(head) ? cloud.name : head.name;
+}

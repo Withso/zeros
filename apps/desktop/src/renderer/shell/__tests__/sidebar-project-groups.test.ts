@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 import { projectGroupLookup } from "../../state/project-identity";
-import { buildSidebarWorkspaceEntries, sidebarWorkspaceItems, type SidebarWorkspaceEntry } from "../sidebar-workspace-model";
+import { buildSidebarWorkspaceEntries, sidebarRepositoryName, sidebarWorkspaceItems, type SidebarWorkspaceEntry } from "../sidebar-workspace-model";
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "33333333-3333-4333-8333-333333333333";
@@ -75,5 +75,17 @@ describe("sidebar groups by joined project", () => {
   it("is unchanged without a group lookup", () => {
     const entries = buildSidebarWorkspaceEntries({ filter: "grouped", projects: [localZeros, cloudA], workspaces: [local1, cloud1], pending: [] });
     expect(groups(entries)).toEqual([["project:local-zeros", ["ws-local"]], [`project:${cloudA.id}`, [cloud1.id]]]);
+  });
+
+  it("names a joined group after its repository, not a clone folder named after its path", () => {
+    const clone: Project = { ...localZeros, name: "zz-vlater-batch2-folder", repoRoot: "/repos/zz-vlater-batch2-folder" };
+    const names = (projects: Project[], lookup = true) => (lookup ? build(projects, [cloud1]) : buildSidebarWorkspaceEntries({
+      filter: "grouped", projects, workspaces: [cloud1], pending: [] }))
+      .flatMap(entry => entry.kind === "repository" ? [[entry.project.id, sidebarRepositoryName(entry)]] : []);
+    expect(names([clone, cloudA])).toEqual([["local-zeros", "zeros"]]);
+    // A name the person gave the folder, Local-only groups, and separate groups stay as they were.
+    expect(names([localZeros, cloudA])).toEqual([["local-zeros", "Zeros"]]);
+    expect(names([clone, localNotes])).toEqual([["local-zeros", "zz-vlater-batch2-folder"], ["local-notes", "notes"]]);
+    expect(names([clone, cloudA], false)).toEqual([["local-zeros", "zz-vlater-batch2-folder"], [cloudA.id, "zeros"]]);
   });
 });

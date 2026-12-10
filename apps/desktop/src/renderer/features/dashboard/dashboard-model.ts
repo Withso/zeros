@@ -1,5 +1,6 @@
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
+import { projectDisplayName } from "../../state/project-identity";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import type { ChatThread } from "../../state/store";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -58,7 +59,7 @@ export function dashboardRowBuilder(
     return {
       workspace,
       project,
-      repoName: project?.name ?? workspace.repoSlug,
+      repoName: own ? projectDisplayName(own, projectGroupOf) : workspace.repoSlug,
       title: isLocalMainWorkspace(workspace)
         ? branch
         : titleByFolder.get(workspace.path)?.title || branch,

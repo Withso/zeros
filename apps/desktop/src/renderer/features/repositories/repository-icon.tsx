@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 
 import type { Project } from "../../state/projects-store";
+import { useProjects } from "../../state/use-projects";
 import {
   useResolvedRepositoryIcon,
   type AutomaticRepositoryIcon,
@@ -327,7 +328,8 @@ export function RepositoryIcon({
   project: Project;
   className?: string;
 }) {
-  const resolved = useResolvedRepositoryIcon(project);
+  const { projects } = useProjects();
+  const resolved = useResolvedRepositoryIcon(project, projects);
   return (
     <RepositoryIconGraphic
       choice={resolved.choice}

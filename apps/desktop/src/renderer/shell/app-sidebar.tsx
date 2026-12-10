@@ -1,6 +1,6 @@
 import { bootTimeline } from "../platform/observability/boot-timeline";
 import { useOrganizationProjects } from "../state/use-organization-projects";
-import { projectGroupLookup } from "../state/project-identity";
+import { projectDisplayName, projectGroupLookup } from "../state/project-identity";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // ============================================
 // COMPONENT: AppSidebar
@@ -152,6 +152,7 @@ import {
   rowsShownForPlacements,
   type SidebarWorkspaceEntry,
   sidebarItemSelectionKey,
+  sidebarRepositoryName,
   sidebarScrollTopToReveal,
   sidebarDrawnItems,
   sidebarWorkspaceItems,
@@ -610,7 +611,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
       }
       return {
         grouping: groupingId,
-        items: orderSidebarGroups(heads.map(project => ({ key: project.id, label: project.name, count: counts.get(project.id) ?? 0 })), item => item.key, order),
+        items: orderSidebarGroups(heads.map(project => ({ key: project.id, label: projectDisplayName(project, groupOf), count: counts.get(project.id) ?? 0 })), item => item.key, order),
         hidden: hiddenKeys,
       };
     }
@@ -1054,6 +1055,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
       <React.Fragment key={entry.key}>
         <SidebarRepositoryHeader
           project={entry.project}
+          name={sidebarRepositoryName(entry)}
           count={entry.items.length}
           collapsed={collapsed}
           active={
@@ -1067,7 +1069,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         <div
           id={groupId}
           role="group"
-          aria-label={`${entry.project.name} workspaces`}
+          aria-label={`${sidebarRepositoryName(entry)} workspaces`}
           className="flex flex-col gap-0.5 empty:hidden"
         >
           {/* Section-scoped, like group keys: collapsing a sub-group in one section leaves the others. */}

@@ -8,7 +8,7 @@
 // refreshes cannot overwrite them and large image data never enters repo sync.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { readWorkspaceFile } from "../../platform/files";
 import {
@@ -23,6 +23,8 @@ import {
 import type { Project } from "../../state/projects-store";
 
 const STORAGE_KEY = "repository-icons-v1";
+// When each choice was set, by the same key. Choices set before this existed have none.
+const SET_AT_STORAGE_KEY = "repository-icons-set-at-v1";
 const AUTOMATIC_STORAGE_KEY = "repository-icons-auto-v1";
 
 export const AUTOMATIC_REPOSITORY_ICON_PATHS = [
@@ -114,7 +116,26 @@ function loadChoices(): StoredChoices {
   );
 }
 
+function loadChoiceTimes(): Record<string, number> {
+  const raw = getSetting<unknown>(SET_AT_STORAGE_KEY, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === "number" && Number.isFinite(entry[1]),
+    ),
+  );
+}
+
 const choiceListeners = new Set<(repoRoot: string) => void>();
+let choiceVersion = 0;
+const subscribeChoiceVersion = (listener: () => void) => {
+  choiceListeners.add(listener);
+  return () => {
+    choiceListeners.delete(listener);
+  };
+};
+const readChoiceVersion = () => choiceVersion;
 
 export function getRepositoryIconChoice(
   repoRoot: string,
@@ -128,10 +149,71 @@ export function setRepositoryIconChoice(
 ): void {
   const key = storageKey(repoRoot);
   const choices = loadChoices();
-  if (choice) choices[key] = choice;
-  else delete choices[key];
+  const times = loadChoiceTimes();
+  if (choice) {
+    choices[key] = choice;
+    times[key] = Date.now();
+  } else {
+    delete choices[key];
+    delete times[key];
+  }
   setSetting(STORAGE_KEY, choices);
+  setSetting(SET_AT_STORAGE_KEY, times);
+  choiceVersion += 1;
   for (const listener of choiceListeners) listener(key);
+}
+
+/** One repository's remote in every URL form (SSH or HTTPS, with or without
+ * `.git`, any letter case) as `host/path`; null for a non-network remote. */
+export function normalizeRepositoryOrigin(
+  originUrl: string | null | undefined,
+): string | null {
+  const value = originUrl?.trim();
+  if (!value) return null;
+  let host: string;
+  let path: string;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      host = url.hostname;
+      path = url.pathname;
+    } catch {
+      return null;
+    }
+  } else {
+    const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(value);
+    if (!scp) return null;
+    host = scp[1]!;
+    path = scp[2]!;
+  }
+  path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  if (!host || !/^[^/]+\/./.test(path)) return null;
+  return `${host}/${path}`.toLowerCase();
+}
+
+type IconOwner = Pick<Project, "repoRoot" | "originUrl">;
+
+/** A project's own choice, else the latest one set on another registered
+ * project with the same origin (a cloud repository and its clones on this Mac). */
+export function resolveRepositoryIconChoice(
+  project: IconOwner,
+  projects: readonly IconOwner[],
+): RepositoryIconChoice | null {
+  const choices = loadChoices();
+  const own = choices[storageKey(project.repoRoot)];
+  if (own) return own;
+  const origin = normalizeRepositoryOrigin(project.originUrl);
+  if (!origin) return null;
+  const times = loadChoiceTimes();
+  let latest: { choice: RepositoryIconChoice; setAt: number } | null = null;
+  for (const candidate of projects) {
+    const key = storageKey(candidate.repoRoot);
+    const choice = choices[key];
+    if (!choice || normalizeRepositoryOrigin(candidate.originUrl) !== origin) continue;
+    const setAt = times[key] ?? 0;
+    if (!latest || setAt > latest.setAt) latest = { choice, setAt };
+  }
+  return latest?.choice ?? null;
 }
 
 export function useRepositoryIconChoice(
@@ -716,12 +798,20 @@ export function automaticRepositoryIconStateCountForTests(): number {
 
 export const automaticRepositoryIconStateLimit = MAX_AUTOMATIC_ICON_STATES;
 
-export function useResolvedRepositoryIcon(project: Project): {
+export function useResolvedRepositoryIcon(
+  project: Project,
+  projects: readonly Project[],
+): {
   choice: RepositoryIconChoice | null;
   automatic: AutomaticRepositoryIcon;
   loading: boolean;
 } {
-  const customChoice = useRepositoryIconChoice(project.repoRoot);
+  const version = useSyncExternalStore(subscribeChoiceVersion, readChoiceVersion, readChoiceVersion);
+  const { repoRoot, originUrl } = project;
+  const customChoice = useMemo(() => {
+    void version;
+    return resolveRepositoryIconChoice({ repoRoot, originUrl }, projects);
+  }, [originUrl, projects, repoRoot, version]);
   const choice =
     customChoice ?? (project.isGitRepository === false ? FOLDER_ICON : null);
   const automatic = useAutomaticRepositoryIcon(
