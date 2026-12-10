@@ -199,8 +199,12 @@ import {
 import { getAuthStatus, setTokenStore, parseGitHubRemote } from "./git/github";
 import { seedProviderCredentials } from "./agents/provider-credentials";
 import {
+  agentGitCredentialsMode,
   closeGitCredentialBroker,
   prepareGitCredentialShellEnvironment,
+  setAgentGitCredentials,
+  terminalGitCredentialEnvironment,
+  withoutAgentGitCredentialBroker,
 } from "./git/credential-broker";
 import {
   engineGithubTokenStore,
@@ -7009,6 +7013,14 @@ export class ZerosEngine {
         : msg.cwd
           ? `folder:${path.resolve(msg.cwd)}`
           : "folder:unresolved";
+      if (agentGitCredentialsMode() === "own") {
+        return {
+          cwd: msg.cwd,
+          env: withoutAgentGitCredentialBroker({ ...(agentEnv ?? {}), PATH: pathValue }),
+          workspaceId: msg.workspaceId,
+          cliBinary: msg.cliBinary,
+        };
+      }
       const credentialEnv = await prepareGitCredentialShellEnvironment(
         contextId,
         pathValue,
@@ -9516,11 +9528,10 @@ export class ZerosEngine {
         workspaceId: canonicalWsId,
         workspace: scriptWorkspace,
       });
-      const credentialEnv = await prepareGitCredentialShellEnvironment(
+      const shellEnv = await terminalGitCredentialEnvironment(
         canonicalWsId ? `workspace:${canonicalWsId}` : `folder:${resolvedCwd}`,
-        baseEnv.PATH ?? "",
+        baseEnv,
       );
-      const shellEnv = credentialEnv ? { ...baseEnv, ...credentialEnv.env } : baseEnv;
       env = msg.loginProvider ? shellEnv : await workspacePushEnvironment(resolvedCwd, shellEnv, scriptWorkspace);
     }
     // Local credential and Git config setup is asynchronous too. Avoid spawning at all when
@@ -9930,6 +9941,7 @@ export class ZerosEngine {
       method?: unknown;
       credential?: unknown;
       credentials?: unknown;
+      agentCredentials?: unknown;
       requestId?: unknown;
       data?: unknown;
       availability?: unknown;
@@ -9982,6 +9994,8 @@ export class ZerosEngine {
           ? msg.method
           : null,
       );
+      // A host that predates the field keeps agents on the Zeros method.
+      setAgentGitCredentials(msg.agentCredentials === "own" ? "own" : "zeros");
       this.primeGithubLogin();
       return;
     }

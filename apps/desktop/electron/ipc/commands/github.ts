@@ -21,7 +21,7 @@ import {
   isGitError,
   verifyGithubToken,
 } from "../../../src/engine/git";
-import { githubCredentialStore } from "../../github-auth-runtime";
+import { agentGitCredentials, githubCredentialStore } from "../../github-auth-runtime";
 import { GithubAppClientError, sharedGithubTarget } from "../../github-app-client";
 import { GithubAppFlowError } from "../../github-app-controller";
 import {
@@ -304,6 +304,7 @@ export async function getGithubAuthSnapshot(
       "github-app": app,
       pat,
     },
+    agentCredentials: agentGitCredentials.state(),
   };
   if (rejectedPatToken) {
     const current = await githubCredentialStore.get("pat");
@@ -367,6 +368,14 @@ export const ghMethodSelect: CommandHandler = async (args) => {
   methodSelectionRevision += 1;
   if (method === "pat") rejectedPatToken = null;
   if (credential.method === "github-app") clearGithubAppRejection(credential.accessToken);
+  await pushGithubCredentialToEngine();
+  return getGithubAuthSnapshot(false, args.userId);
+};
+
+/** Let Local agents and terminals on this Mac use the person's own login. */
+export const ghAgentCredentialsUseOwn: CommandHandler = async (args) => {
+  assertAccount(args.userId);
+  agentGitCredentials.useOwnLogin();
   await pushGithubCredentialToEngine();
   return getGithubAuthSnapshot(false, args.userId);
 };

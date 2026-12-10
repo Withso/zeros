@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
 import { IS_PACKAGED } from "./runtime-mode";
 import { channel } from "../src/engine/runtime";
 import { DevGithubConnectionSchema, devGithubReferenceEnabled, type DevGithubConnection } from "./dev-github-reference";
@@ -18,6 +19,8 @@ import {
 
 import { opSettingsResolve, opSettingsWrite } from "../src/engine/settings";
 import { readGhCliCredential, verifyGithubToken, type TokenStore } from "../src/engine/git/github";
+import { findLocalGitExecutable, hasAmbientGitHubCredential } from "../src/engine/git/credential-broker";
+import { createAgentGitCredentialsPolicy } from "./github-agent-credentials";
 import {
   deleteSecret,
   getSecret,
@@ -42,6 +45,7 @@ import { getProductAccountIdForMain } from "./ipc/commands/auth-session";
 interface GithubSettingsTable {
   auth_method?: unknown;
   disconnected_at?: unknown;
+  agent_credentials?: unknown;
 }
 
 function githubSettings(): GithubSettingsTable {
@@ -85,6 +89,36 @@ export const githubCredentialStore = createGithubCredentialStore({
     writeGithubSettings({ disconnected_at: value });
   },
   readGhCliCredential,
+});
+
+async function hasOwnGithubLogin(): Promise<boolean> {
+  const home = process.env.HOME;
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME;
+  const gitBinary = findLocalGitExecutable(process.env.PATH ?? "");
+  const [git, gh] = await Promise.all([
+    gitBinary && home && path.isAbsolute(home)
+      ? hasAmbientGitHubCredential({
+          gitBinary,
+          home,
+          ...(xdgConfigHome && path.isAbsolute(xdgConfigHome) ? { xdgConfigHome } : {}),
+        })
+      : false,
+    readGhCliCredential().then((credential) => credential !== null, () => false),
+  ]);
+  return git || gh;
+}
+
+export const agentGitCredentials = createAgentGitCredentialsPolicy({
+  channel,
+  readSetting() {
+    const value = githubSettings().agent_credentials;
+    return value === "own" || value === "zeros" ? value : null;
+  },
+  writeSetting(mode) {
+    writeGithubSettings({ agent_credentials: mode });
+  },
+  readSelectedMethod,
+  hasOwnLogin: hasOwnGithubLogin,
 });
 
 /** Cross-process compare-and-swap for GitHub's single-use refresh rotation.

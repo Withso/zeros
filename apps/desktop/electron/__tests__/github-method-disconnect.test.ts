@@ -17,9 +17,12 @@ const mocks = vi.hoisted(() => ({
   setFallbackMethod: vi.fn(),
   setSelectedMethod: vi.fn(),
   verifyGithubToken: vi.fn(),
+  agentState: vi.fn(),
+  useOwnLogin: vi.fn(),
 }));
 
 vi.mock("../github-auth-runtime", () => ({
+  agentGitCredentials: { state: mocks.agentState, useOwnLogin: mocks.useOwnLogin },
   githubCredentialStore: {
     clear: mocks.clear,
     get: mocks.get,
@@ -55,6 +58,7 @@ vi.mock("../ipc/commands/auth-session", () => ({
 }));
 
 import {
+  ghAgentCredentialsUseOwn,
   ghAppConnect,
   ghAuthSnapshot,
   ghCredentialClear,
@@ -90,6 +94,7 @@ describe("GitHub method disconnect commit order", () => {
     mocks.pushToEngine.mockResolvedValue(undefined);
     mocks.setFallbackMethod.mockResolvedValue(undefined);
     mocks.setSelectedMethod.mockResolvedValue(undefined);
+    mocks.agentState.mockReturnValue({ mode: "zeros", notice: false });
   });
 
   it("forwards an explicit install recovery request to the App flow", async () => {
@@ -205,6 +210,24 @@ describe("GitHub method disconnect commit order", () => {
     await expect(disconnect).rejects.toThrow("keychain delete failed");
     expect(selectedMethod).toBe("gh-cli");
     expect(mocks.setSelectedMethod).not.toHaveBeenCalledWith("pat");
+  });
+
+  it("shows the agent login notice and switches agents to their own login", async () => {
+    mocks.verifyGithubToken.mockResolvedValue({ login: "octocat" });
+    mocks.agentState.mockReturnValue({ mode: "zeros", notice: true });
+    await expect(ghAuthSnapshot({}, {} as never)).resolves.toMatchObject({
+      agentCredentials: { mode: "zeros", notice: true },
+    });
+
+    mocks.useOwnLogin.mockImplementation(() => {
+      mocks.agentState.mockReturnValue({ mode: "own", notice: false });
+    });
+    await expect(ghAgentCredentialsUseOwn({}, {} as never)).resolves.toMatchObject({
+      agentCredentials: { mode: "own", notice: false },
+    });
+    expect(mocks.useOwnLogin).toHaveBeenCalledOnce();
+    expect(mocks.pushToEngine).toHaveBeenCalledOnce();
+    expect(mocks.useOwnLogin.mock.invocationCallOrder[0]).toBeLessThan(mocks.pushToEngine.mock.invocationCallOrder[0]!);
   });
 });
 

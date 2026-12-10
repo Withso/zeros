@@ -1124,6 +1124,14 @@
         "disconnected_at": {
           "type": "string",
           "description": "ISO timestamp of the last explicit disconnect; prevents implicit credential adoption."
+        },
+        "agent_credentials": {
+          "type": "string",
+          "enum": [
+            "own",
+            "zeros"
+          ],
+          "description": "Whose GitHub login Local agents and terminals use on this Mac: your own Git and GitHub CLI login, or the Zeros method."
         }
       }
     },

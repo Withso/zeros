@@ -167,6 +167,11 @@ const githubSchema = z
       .describe(
         "ISO timestamp of the last explicit disconnect; prevents implicit credential adoption.",
       ),
+    agent_credentials: z
+      .enum(["own", "zeros"])
+      .describe(
+        "Whose GitHub login Local agents and terminals use on this Mac: your own Git and GitHub CLI login, or the Zeros method.",
+      ),
   })
   .partial();
 

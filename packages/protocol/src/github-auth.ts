@@ -87,6 +87,9 @@ export interface GithubCredentialSummary {
 export interface GithubAuthSnapshot {
   selectedMethod: GithubAuthMethod;
   methods: Record<GithubAuthMethod, GithubCredentialSummary>;
+  /** Whose login Local agents and terminals use on this Mac. `notice` marks a
+   * Mac that stayed on the Zeros method because no own login was found. */
+  agentCredentials?: { mode: "own" | "zeros"; notice: boolean };
 }
 
 /** Slot-addressed store. There is deliberately no clear-all operation. */

@@ -22,6 +22,8 @@
 // isolated config dir (e.g. a sandboxed cloud workspace) must do so
 // deliberately, not by accident.
 
+import { withoutAgentGitCredentialBroker } from "../../../git/credential-broker";
+
 /** Env vars that each relocate an agent's config/home root. Overriding any
  *  of them breaks native config pass-through (MCP servers + repo rules). */
 export const CONFIG_ROOT_ENV_VARS = [
@@ -104,7 +106,9 @@ export function completeAgentSpawnEnv(
       (entry): entry is [string, string] => typeof entry[1] === "string",
     ),
   );
-  return preserveAmbientConfigRoots({ ...ambient, ...(overrides ?? {}) });
+  return withoutAgentGitCredentialBroker(
+    preserveAmbientConfigRoots({ ...ambient, ...(overrides ?? {}) }),
+  );
 }
 
 /** Return a copy of `env` with every config-root var forced back to its

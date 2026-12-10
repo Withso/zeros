@@ -14,7 +14,7 @@
 
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { accessSync, constants as fsConstants, realpathSync, statSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -62,10 +62,17 @@ export interface GitCredentialInvocation {
   env: Record<string, string>;
   request: GitCredentialRequest;
   credentialFingerprint: string | null;
-  /** Releases an invocation-scoped ambient credential grant. Provider-backed
-   * invocations read their rotating source lazily and do not need one. */
+  /** Releases an invocation-scoped credential grant. */
   release?(): void;
+  /** Restarts a source-backed grant's lifetime before an authentication retry. */
+  renew?(): void;
 }
+
+/** Whose GitHub login Local agents and terminals use. `zeros` routes them
+ * through the selected Zeros method; `own` leaves them on the person's own
+ * Git and GitHub CLI login, and the broker then serves only engine-issued
+ * grants. */
+export type AgentGitCredentials = "own" | "zeros";
 
 export interface AmbientGitCredentialOptions {
   /** Trusted, absolute Git executable selected before agent admission. */
@@ -82,6 +89,36 @@ export interface GitCredentialShellEnvironment {
 let credentialSource: GitCredentialSource | null = null;
 let broker: GitCredentialBroker | null = null;
 let brokerStart: Promise<GitCredentialBroker> | null = null;
+let agentGitCredentials: AgentGitCredentials = "zeros";
+
+const GRANT_LIFETIME_MS = 5 * 60_000;
+const MAX_ACTIVE_GRANTS = 256;
+
+export function setAgentGitCredentials(mode: AgentGitCredentials): void {
+  agentGitCredentials = mode;
+}
+
+export function agentGitCredentialsMode(): AgentGitCredentials {
+  return agentGitCredentials;
+}
+
+function isCredentialBrokerEnvName(name: string): boolean {
+  return name.startsWith("ZEROS_GIT_AUTH_") || name.startsWith("ZEROS_REAL_");
+}
+
+/** In `own` mode, an agent or terminal environment without broker
+ * coordinates or a shim directory on PATH. Unchanged in `zeros` mode. */
+export function withoutAgentGitCredentialBroker(
+  env: Record<string, string>,
+): Record<string, string> {
+  if (agentGitCredentials !== "own") return env;
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (!isCredentialBrokerEnvName(name)) out[name] = value;
+  }
+  if (out.PATH !== undefined) out.PATH = withoutCredentialShimDirectories(out.PATH);
+  return out;
+}
 
 /** Install the process-local source used by the engine's broker. No credential
  *  is read until Git invokes the helper. */
@@ -195,7 +232,9 @@ export async function prepareGitCredentialInvocation(
     const credentialFingerprint = source.credentialFingerprint
       ? await source.credentialFingerprint(request)
       : null;
-    return activeBroker.invocation(request, credentialFingerprint);
+    return agentGitCredentials === "own"
+      ? activeBroker.sourceGrantInvocation(request, credentialFingerprint)
+      : activeBroker.invocation(request, credentialFingerprint);
   }
   if (!options.ambient) return null;
   const credential = await readAmbientGitCredential(
@@ -222,10 +261,12 @@ export async function refreshGitCredentialAfterAuthenticationFailure(
     return false;
   }
   try {
-    return await source.refreshAfterAuthenticationFailure(
+    const refreshed = await source.refreshAfterAuthenticationFailure(
       invocation.request,
       invocation.credentialFingerprint,
     );
+    if (refreshed) invocation.renew?.();
+    return refreshed;
   } catch {
     return false;
   }
@@ -416,6 +457,33 @@ async function readAmbientGitCredential(
   });
 }
 
+/** Non-interactive check for the person's own GitHub login in their global
+ * and system Git helpers. Runs outside any repository and discards the
+ * credential it reads. */
+export async function hasAmbientGitHubCredential(
+  options: AmbientGitCredentialOptions,
+): Promise<boolean> {
+  let cwd: string | null = null;
+  try {
+    cwd = await mkdtemp(path.join(tmpdir(), "zeros-git-login-"));
+    const credential = await readAmbientGitCredential(
+      {
+        contextId: "probe:own-login",
+        protocol: "https",
+        host: "github.com",
+        authority: "github.com",
+      },
+      options,
+      cwd,
+    );
+    return credential !== null;
+  } catch {
+    return false;
+  } finally {
+    if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /** Prepare a workspace shell/agent PATH shim.
  *
  * The parent shell receives socket coordinates and real binary paths, never a
@@ -464,6 +532,17 @@ export async function prepareGitCredentialShellEnvironment(
   };
 }
 
+/** A Local terminal's environment: the Zeros shims in `zeros` mode, the
+ * person's own login in `own` mode. */
+export async function terminalGitCredentialEnvironment(
+  contextId: string,
+  baseEnv: Record<string, string>,
+): Promise<Record<string, string>> {
+  if (agentGitCredentials === "own") return withoutAgentGitCredentialBroker(baseEnv);
+  const prepared = await prepareGitCredentialShellEnvironment(contextId, baseEnv.PATH ?? "");
+  return prepared ? { ...baseEnv, ...prepared.env } : baseEnv;
+}
+
 export async function closeGitCredentialBroker(): Promise<void> {
   const active =
     broker ?? (brokerStart ? await brokerStart.catch(() => null) : null);
@@ -476,15 +555,86 @@ export async function closeGitCredentialBrokerForTesting(): Promise<void> {
   await closeGitCredentialBroker();
 }
 
-class GitCredentialBroker {
-  private readonly ambientGrants = new Map<
-    string,
-    {
-      request: GitCredentialRequest;
-      credential: GitCredential;
-      expiresAt: number;
+interface CredentialGrant {
+  request: GitCredentialRequest;
+  expiresAt: number;
+  /** Absent for a source-backed grant, which reads the current source when
+   * Git asks so a rotation or the retry after a rejection sees the
+   * replacement. */
+  credential?: GitCredential;
+}
+
+function writeCredential(res: ServerResponse, credential: GitCredential): void {
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.end(
+    [
+      `username=${credential.username}`,
+      `password=${credential.password}`,
+      ...(credential.passwordExpiryUtc !== undefined
+        ? [`password_expiry_utc=${credential.passwordExpiryUtc}`]
+        : []),
+      "",
+    ].join("\n"),
+  );
+}
+
+async function respondFromSource(
+  request: GitCredentialRequest,
+  res: ServerResponse,
+): Promise<void> {
+  const source = credentialSource;
+  if (!source?.supports(request)) {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+  try {
+    const owned = source.shouldHandle
+      ? await source.shouldHandle(request)
+      : false;
+    if (source.shouldHandle && !owned) {
+      res.statusCode = 204;
+      res.end();
+      return;
     }
-  >();
+    const credential = await source.getCredential(request);
+    if (!credential) {
+      if (owned) {
+        // Git's credential protocol recognizes `quit=1` as an instruction
+        // to stop the helper chain. This is the terminal-shim equivalent
+        // of the URL-scoped empty-helper reset used by direct engine Git:
+        // a selected-but-refreshing App/PAT must never borrow a different
+        // account from the user's ambient macOS credential helper.
+        res.setHeader("Content-Type", "text/plain; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store");
+        res.end("quit=1\n");
+      } else {
+        res.statusCode = 204;
+        res.end();
+      }
+      return;
+    }
+    if (
+      !safeCredentialValue(credential.username) ||
+      !safeCredentialValue(credential.password)
+    ) {
+      res.statusCode = 500;
+      res.end();
+      return;
+    }
+    writeCredential(res, credential);
+  } catch {
+    // A source error is intentionally opaque. The exception may contain an
+    // upstream response or credential metadata and must not cross the
+    // same-user helper boundary.
+    res.statusCode = 503;
+    res.end();
+  }
+}
+
+class GitCredentialBroker {
+  private readonly ambientGrants = new Map<string, CredentialGrant>();
 
   private constructor(
     private readonly server: Server,
@@ -537,6 +687,40 @@ class GitCredentialBroker {
     };
   }
 
+  private issueGrant(
+    request: GitCredentialRequest,
+    credential?: GitCredential,
+  ): string {
+    const now = Date.now();
+    for (const [grant, value] of this.ambientGrants) {
+      if (value.expiresAt <= now) this.ambientGrants.delete(grant);
+    }
+    if (this.ambientGrants.size >= MAX_ACTIVE_GRANTS) {
+      throw new Error("too many Git credential grants are active");
+    }
+    const grant = randomBytes(32).toString("hex");
+    this.ambientGrants.set(grant, {
+      request: { ...request },
+      ...(credential ? { credential: { ...credential } } : {}),
+      expiresAt: now + GRANT_LIFETIME_MS,
+    });
+    return grant;
+  }
+
+  sourceGrantInvocation(
+    request: GitCredentialRequest,
+    credentialFingerprint: string | null,
+  ): GitCredentialInvocation {
+    const grant = this.issueGrant(request);
+    return {
+      ...this.invocation(request, credentialFingerprint, grant),
+      renew: () => {
+        const current = this.ambientGrants.get(grant);
+        if (current) current.expiresAt = Date.now() + GRANT_LIFETIME_MS;
+      },
+    };
+  }
+
   grantInvocation(
     request: GitCredentialRequest,
     credential: GitCredential,
@@ -550,20 +734,7 @@ class GitCredentialBroker {
     ) {
       throw new Error("ambient Git credential is invalid");
     }
-    const now = Date.now();
-    for (const [grant, value] of this.ambientGrants) {
-      if (value.expiresAt <= now) this.ambientGrants.delete(grant);
-    }
-    if (this.ambientGrants.size >= 256) {
-      throw new Error("too many ambient Git credential grants are active");
-    }
-    const grant = randomBytes(32).toString("hex");
-    this.ambientGrants.set(grant, {
-      request: { ...request },
-      credential: { ...credential },
-      expiresAt: now + 5 * 60_000,
-    });
-    return this.invocation(request, null, grant);
+    return this.invocation(request, null, this.issueGrant(request, credential));
   }
 
   static async start(): Promise<GitCredentialBroker> {
@@ -610,8 +781,15 @@ class GitCredentialBroker {
       }
       const url = new URL(req.url, "http://localhost");
       if (url.pathname === "/health") {
-        res.statusCode = 204;
         res.setHeader("Cache-Control", "no-store");
+        // A shim in a shell opened before the switch then runs the real Git
+        // with the person's own helpers instead of resetting them.
+        if (agentGitCredentials === "own") {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.end("ambient");
+          return;
+        }
+        res.statusCode = 204;
         res.end();
         return;
       }
@@ -665,80 +843,18 @@ class GitCredentialBroker {
           res.end();
           return;
         }
-        res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        res.setHeader("Cache-Control", "no-store");
-        res.end(
-          [
-            `username=${scoped.credential.username}`,
-            `password=${scoped.credential.password}`,
-            ...(scoped.credential.passwordExpiryUtc !== undefined
-              ? [`password_expiry_utc=${scoped.credential.passwordExpiryUtc}`]
-              : []),
-            "",
-          ].join("\n"),
-        );
+        if (scoped.credential) writeCredential(res, scoped.credential);
+        else await respondFromSource(request, res);
         return;
       }
-      const source = credentialSource;
-      if (!source?.supports(request)) {
-        res.statusCode = 204;
+      // In `own` mode agents and terminals use the person's own login; only
+      // the engine's own Git invocations hold a grant.
+      if (agentGitCredentials === "own") {
+        res.statusCode = 403;
         res.end();
         return;
       }
-
-      try {
-        const owned = source.shouldHandle
-          ? await source.shouldHandle(request)
-          : false;
-        if (source.shouldHandle && !owned) {
-          res.statusCode = 204;
-          res.end();
-          return;
-        }
-        const credential = await source.getCredential(request);
-        if (!credential) {
-          if (owned) {
-            // Git's credential protocol recognizes `quit=1` as an instruction
-            // to stop the helper chain. This is the terminal-shim equivalent
-            // of the URL-scoped empty-helper reset used by direct engine Git:
-            // a selected-but-refreshing App/PAT must never borrow a different
-            // account from the user's ambient macOS credential helper.
-            res.setHeader("Content-Type", "text/plain; charset=utf-8");
-            res.setHeader("Cache-Control", "no-store");
-            res.end("quit=1\n");
-          } else {
-            res.statusCode = 204;
-            res.end();
-          }
-          return;
-        }
-        if (
-          !safeCredentialValue(credential.username) ||
-          !safeCredentialValue(credential.password)
-        ) {
-          res.statusCode = 500;
-          res.end();
-          return;
-        }
-        res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        res.setHeader("Cache-Control", "no-store");
-        res.end(
-          [
-            `username=${credential.username}`,
-            `password=${credential.password}`,
-            ...(credential.passwordExpiryUtc !== undefined
-              ? [`password_expiry_utc=${credential.passwordExpiryUtc}`]
-              : []),
-            "",
-          ].join("\n"),
-        );
-      } catch {
-        // A source error is intentionally opaque. The exception may contain an
-        // upstream response or credential metadata and must not cross the
-        // same-user helper boundary.
-        res.statusCode = 503;
-        res.end();
-      }
+      await respondFromSource(request, res);
     });
     owner = new GitCredentialBroker(
       server,
@@ -924,15 +1040,18 @@ if [ -n "$broker_pid" ]; then
     exec "$real" "$@"
   fi
 fi
+#
+# A broker that answers "ambient" no longer serves agents and terminals: run
+# the real Git with the person's own helpers.
 set +e
-curl --silent --fail \\
+broker_health="$(curl --silent --fail \\
   --connect-timeout 1 \\
   --max-time 2 \\
   --unix-socket "$ZEROS_GIT_AUTH_SOCKET" \\
-  "http://localhost/health" >/dev/null 2>&1
+  "http://localhost/health" 2>/dev/null)"
 broker_status="$?"
 set -e
-if [ "$broker_status" -eq 7 ]; then
+if [ "$broker_status" -eq 7 ] || [ "$broker_health" = "ambient" ]; then
   exec "$real" "$@"
 fi
 
