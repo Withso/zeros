@@ -697,6 +697,91 @@ dbDescribe("GitHub App OAuth handoff", () => {
     expect((await store.status(scope)).selectedMethod).toBe("pat");
   });
 
+  describe("a shared desktop App renewal that fails midway", () => {
+    type Override = (url: string, init?: RequestInit) => Response | undefined;
+    async function sharedDesktop(onTestFinished: (fn: () => void) => void) {
+      const user = await ensureUser(pool, {
+        provider: "workos", providerSubject: randomUUID(),
+        email: `shared-${randomUUID()}@example.test`, displayName: "Personal",
+      });
+      const org = (await pool.query<{ id: string }>(
+        "SELECT id FROM organizations WHERE created_by=$1 AND is_personal", [user.id])).rows[0]!.id;
+      const scope = { organizationId: org, userId: user.id };
+      configureCloudPersonal(pool, true);
+      onTestFinished(() => configureCloudPersonal(pool, false));
+      const store = new CloudGithubConnectionStore(pool, { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 5).toString("base64url") } });
+      await grantTestPro(pool, user.id);
+      const calls: FetchCall[] = [], base = githubFetch(calls), state: { override?: Override } = {};
+      const remote = (async (input: string | URL | Request, init?: RequestInit) => {
+        const answer = state.override?.(String(input), init);
+        if (answer) { calls.push({ url: String(input), init }); return answer; }
+        return base(input, init);
+      }) as typeof fetch;
+      const app = testApp(pool, user, { fetch: remote, cloudGithub: new CloudGithubConnections(store, githubConfig, remote) });
+      const post = (route: string, body: unknown) => app.request(`/v1/github/oauth/${route}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      const nonce = "shared".repeat(8), started = await startFlow(app, nonce, false);
+      expect((await callback(app, started.state)).status).toBe(302);
+      const exchange = await post("exchange", { nonce, shared: { organizationId: org, expected: await store.fingerprint(scope) } });
+      const device = await exchange.json() as Record<string, string>;
+      expect(device).toMatchObject({ shared: true, accessToken: "initial-access-token" });
+      const renew = () => post("refresh", { refreshToken: device.refreshToken, refreshBinding: device.refreshBinding,
+        rejectedTokenHash: createHash("sha256").update("initial-access-token").digest("hex") });
+      const row = async () => (await pool.query<{ version: number; refresh_lease: string | null }>(
+        "SELECT version,refresh_lease FROM cloud_github_credentials WHERE org_id=$1 AND method='github-app'", [org])).rows;
+      const exchanges = () => calls.filter(call => call.url.endsWith("/login/oauth/access_token")
+        && new URLSearchParams(String(call.init?.body ?? "")).get("grant_type") === "refresh_token").length;
+      return { user, store, scope, state, renew, row, exchanges };
+    }
+    const isRefresh = (url: string, init?: RequestInit) => url.endsWith("/login/oauth/access_token")
+      && new URLSearchParams(String(init?.body ?? "")).get("grant_type") === "refresh_token";
+
+    it("releases the lease after GitHub refuses the exchange, and the next request renews", async ({ onTestFinished }) => {
+      const desktop = await sharedDesktop(onTestFinished);
+      desktop.state.override = (url, init) => isRefresh(url, init) ? Response.json({ error: "incorrect_client_credentials" }) : undefined;
+      const refused = await desktop.renew();
+      expect(refused.status).toBe(503);
+      expect(await refused.json()).toMatchObject({ error: { code: "github_oauth_failed" } });
+      expect(await desktop.row()).toEqual([{ version: 1, refresh_lease: null }]);
+      desktop.state.override = undefined;
+      const renewed = await desktop.renew();
+      expect(renewed.status).toBe(200);
+      expect(await renewed.json()).toMatchObject({ accessToken: "rotated-access-token" });
+      expect(await desktop.row()).toEqual([{ version: 2, refresh_lease: null }]);
+      expect(desktop.exchanges()).toBe(2);
+    });
+
+    it("removes the connection when GitHub refuses its refresh token, and the next request does not wait", async ({ onTestFinished }) => {
+      const desktop = await sharedDesktop(onTestFinished);
+      desktop.state.override = (url, init) => isRefresh(url, init) ? Response.json({ error: "bad_refresh_token" }) : undefined;
+      const refused = await desktop.renew();
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toMatchObject({ error: { code: "github_authorization_expired" } });
+      expect(await desktop.row()).toEqual([]);
+      expect((await pool.query("SELECT action FROM github_audit_log WHERE owner_user_id=$1 AND action='github.cloud_credential.expired'",
+        [desktop.user.id])).rowCount).toBe(1);
+      const next = await desktop.renew();
+      expect(next.status).toBe(409);
+      expect(await next.json()).toMatchObject({ error: { code: "github_connection_required" } });
+      expect(desktop.exchanges()).toBe(1);
+    });
+
+    it("keeps the rotated pair when the account read fails, and the next request returns it", async ({ onTestFinished }) => {
+      const desktop = await sharedDesktop(onTestFinished);
+      let userReads = 0;
+      desktop.state.override = url => url.endsWith("/user") && userReads++ === 0 ? new Response(null, { status: 503 }) : undefined;
+      const failed = await desktop.renew();
+      expect(failed.status).toBe(503);
+      expect(await desktop.row()).toEqual([{ version: 2, refresh_lease: null }]);
+      const next = await desktop.renew();
+      expect(next.status).toBe(200);
+      expect(await next.json()).toMatchObject({ accessToken: "rotated-access-token", expiresAtMs: expect.any(Number) });
+      expect(await desktop.row()).toEqual([{ version: 2, refresh_lease: null }]);
+      expect(desktop.exchanges()).toBe(1);
+    });
+  });
+
   it("keeps Cloud's selected method when a shared exchange asks to", async ({ onTestFinished }) => {
     const user = await ensureUser(pool, {
       provider: "workos", providerSubject: randomUUID(),

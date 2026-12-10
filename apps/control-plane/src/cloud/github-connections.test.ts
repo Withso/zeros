@@ -89,7 +89,7 @@ describe("selected cloud GitHub credentials", () => {
     f.fetcher.mockResolvedValueOnce(new Response(null, { status: 401 }));
     expect((await f.service.access(scope)).material.accessToken).toBe("synthetic-fresh-user");
     expect(f.store.credential).toHaveBeenCalledTimes(2);
-    expect(f.store.credential).toHaveBeenLastCalledWith(scope, expect.any(Function), createHash("sha256").update(f.snapshot.material.accessToken).digest("hex"));
+    expect(f.store.credential).toHaveBeenLastCalledWith(scope, expect.objectContaining({ exchange: expect.any(Function) }), createHash("sha256").update(f.snapshot.material.accessToken).digest("hex"));
     expect(f.fetcher).toHaveBeenCalledTimes(2);
   });
   it("passes on the profile photo only when it is a plain https URL", async () => {
@@ -429,7 +429,7 @@ describe("cloud source lists through the selected cloud connection", () => {
       branches: [{ name: "feature", isDefault: false }, { name: "main", isDefault: true }] });
     expect(paths(fetcher)).toEqual(["/repos/owner/project", "/repositories/42/branches?per_page=100"]);
     expect(fetcher.mock.calls.every(([, init]) => new Headers(init?.headers).get("authorization") === "Bearer synthetic-app-token")).toBe(true);
-    expect(store.credential).toHaveBeenCalledExactlyOnceWith(who, expect.any(Function), undefined);
+    expect(store.credential).toHaveBeenCalledExactlyOnceWith(who, expect.objectContaining({ exchange: expect.any(Function) }), undefined);
     expect(store.save).not.toHaveBeenCalled();
   });
 

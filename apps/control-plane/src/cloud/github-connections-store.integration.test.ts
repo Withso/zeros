@@ -16,6 +16,7 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { withSystemTx } from "../db.js";
 import { CloudGithubConnectionStore } from "./github-connections-store.js";
 import { HttpError } from "../authz.js";
+import type { GithubBackendConfig } from "../config.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 database("cloud GitHub connection ownership and rotation", () => {
@@ -500,6 +501,156 @@ database("cloud GitHub connection ownership and rotation", () => {
       false,
     );
   });
+  describe("a rotation that fails midway", () => {
+    const config = {
+      appId: 99,
+      clientId: "test-client",
+      clientSecret: "synthetic-client-secret",
+      apiBaseUrl: "https://api.github.test",
+      webBaseUrl: "https://github.test",
+    } as GithubBackendConfig;
+    const rotated = { access_token: "synthetic-rotated-access", expires_in: 28_800,
+      refresh_token: "synthetic-rotated-refresh", refresh_token_expires_in: 15_897_600 };
+    type Handler = (path: string, init?: RequestInit) => Promise<Response> | Response;
+    function connections(handler: Handler) {
+      const github = vi.fn(async (url: unknown, init?: RequestInit) => handler(new URL(String(url)).pathname, init));
+      const paths = () => github.mock.calls.map(([url, init]) => `${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
+      return { service: new CloudGithubConnections(store, config, github), github, paths };
+    }
+    const stored = async () => (await pool.query<{ version: number; refresh_lease: string | null }>(
+      "SELECT version,refresh_lease FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 AND method='github-app'",
+      [organizationId, userId])).rows;
+    const due = async () => store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() - 1 });
+
+    it("releases the refresh lease when GitHub refuses the exchange, so the next read can renew", async () => {
+      await due();
+      let refuse = true;
+      const { service, paths } = connections(path => path === "/login/oauth/access_token"
+        ? refuse ? Response.json({ error: "incorrect_client_credentials" }) : Response.json(rotated)
+        : Response.json({ id: Number(identity.id), login: identity.login }));
+      await expect(service.access(scope())).rejects.toMatchObject({ code: "github_oauth_failed" });
+      expect(await stored()).toEqual([{ version: 1, refresh_lease: null }]);
+      refuse = false;
+      expect((await service.access(scope())).material.accessToken).toBe(rotated.access_token);
+      expect(paths().filter(path => path.endsWith("/access_token"))).toHaveLength(2);
+    });
+
+    it("removes a connection whose refresh token GitHub refuses, so callers are asked to reconnect", async () => {
+      await due();
+      const { service, paths } = connections(path => path === "/login/oauth/access_token"
+        ? Response.json({ error: "bad_refresh_token" })
+        : Response.json({ id: Number(identity.id), login: identity.login }));
+      await expect(service.access(scope())).rejects.toMatchObject({ status: 401, code: "github_authorization_expired" });
+      expect(await stored()).toEqual([]);
+      const audit = await pool.query("SELECT action,subject FROM github_audit_log WHERE owner_user_id=$1", [userId]);
+      expect(audit.rows).toEqual([{ action: "github.cloud_credential.expired",
+        subject: { organizationId, method: "github-app", reason: "refresh_refused" } }]);
+      const status = await store.status(scope());
+      expect(status.selectedMethod).toBeNull();
+      expect(status.methods["github-app"].configured).toBe(false);
+      await expect(service.access(scope())).rejects.toMatchObject({ code: "github_connection_required" });
+      expect(paths().filter(path => path.endsWith("/access_token"))).toHaveLength(1);
+    });
+
+    it("keeps the rotated pair when the identity read after rotation fails", async () => {
+      await due();
+      let userFails = true;
+      const { service, paths } = connections(path => {
+        if (path === "/login/oauth/access_token") return Response.json(rotated);
+        if (userFails) { userFails = false; return new Response(null, { status: 503 }); }
+        return Response.json({ id: Number(identity.id), login: identity.login });
+      });
+      await expect(service.access(scope())).rejects.toMatchObject({ status: 503 });
+      expect(await stored()).toEqual([{ version: 2, refresh_lease: null }]);
+      expect((await service.access(scope())).material).toMatchObject({
+        accessToken: rotated.access_token, refreshToken: rotated.refresh_token });
+      expect(paths().filter(path => path.endsWith("/access_token"))).toHaveLength(1);
+    });
+
+    it("withholds a rotated token from other readers until its account is confirmed", async () => {
+      await due();
+      let confirm!: (account: typeof identity) => void;
+      const rotation = {
+        exchange: vi.fn(async () => ({ ...app, accessToken: "synthetic-unconfirmed-access" })),
+        identify: vi.fn(() => new Promise<typeof identity>(resolve => { confirm = resolve; })),
+        revoke: vi.fn(async () => {}),
+      };
+      const first = store.credential(scope(), rotation).then(value => ({ value }), error => ({ error }));
+      await vi.waitFor(() => expect(rotation.identify).toHaveBeenCalledOnce());
+      expect((await new CloudGithubConnectionStore(pool, keys).statusCredential(scope())).credential).toBeNull();
+      const other = new CloudGithubConnectionStore(pool, keys);
+      const reads = vi.spyOn(other as unknown as { read: (value: ReturnType<typeof scope>) => Promise<unknown> }, "read");
+      let settled = false;
+      const joined = other.credential(scope(), rotation).then(value => ({ value }), error => ({ error }))
+        .finally(() => { settled = true; });
+      try {
+        await vi.waitFor(() => expect(reads.mock.calls.length).toBeGreaterThanOrEqual(2));
+        await reads.mock.results[1]!.value;
+        expect(settled).toBe(false);
+      } finally { confirm({ id: "456", login: "different-user" }); }
+      expect(await first).toMatchObject({ error: { code: "github_authorization_changed" } });
+      expect(await joined).not.toHaveProperty("value");
+      expect(rotation.exchange).toHaveBeenCalledOnce();
+      expect(rotation.revoke).toHaveBeenCalledExactlyOnceWith("synthetic-unconfirmed-access");
+      expect(await stored()).toEqual([]);
+    });
+
+    it("serves a rotated pair that expires within a minute without rotating again on the next read", async () => {
+      await due();
+      const { service, paths } = connections(path => path === "/login/oauth/access_token"
+        ? Response.json({ ...rotated, expires_in: 30 })
+        : Response.json({ id: Number(identity.id), login: identity.login }));
+      const exchanges = () => paths().filter(path => path.endsWith("/access_token")).length;
+      expect((await service.access(scope())).material.accessToken).toBe(rotated.access_token);
+      expect((await service.access(scope())).material.accessToken).toBe(rotated.access_token);
+      expect(exchanges()).toBe(1);
+      await pool.query("UPDATE cloud_github_credentials SET refresh_lease_until=clock_timestamp()-interval '1 second' WHERE org_id=$1", [organizationId]);
+      expect((await service.access(scope())).material.accessToken).toBe(rotated.access_token);
+      expect(exchanges()).toBe(2);
+    });
+
+    it("keeps the rotated pair when an OAuth attempt changes the connection generation mid-refresh", async () => {
+      await due();
+      let finish!: (value: typeof app) => void;
+      const refresh = vi.fn(() => new Promise<typeof app>(resolve => { finish = resolve; }));
+      const pending = store.credential(scope(), refresh);
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      await store.beginOauth(scope(), await store.fingerprint(scope()), "zcg_synthetic-midway-state", "v".repeat(43));
+      finish({ ...app, accessToken: "synthetic-rotated-midway", refreshToken: "synthetic-rotated-midway-refresh" });
+      await expect(pending).rejects.toMatchObject({ code: "github_authorization_changed" });
+      expect(await stored()).toEqual([{ version: 2, refresh_lease: null }]);
+      expect((await store.credential(scope(), refresh)).material).toMatchObject({
+        accessToken: "synthetic-rotated-midway", refreshToken: "synthetic-rotated-midway-refresh" });
+      expect(refresh).toHaveBeenCalledOnce();
+    });
+
+    it("revokes only the new access token when a disconnect wins the race", async () => {
+      await due();
+      const { service, github, paths } = connections(async (path, init) => {
+        if (path === "/login/oauth/access_token") {
+          await store.disconnect(scope(), await store.fingerprint(scope()), "github-app");
+          return Response.json(rotated);
+        }
+        if (init?.method === "DELETE") return new Response(null, { status: 204 });
+        return Response.json({ id: Number(identity.id), login: identity.login });
+      });
+      await expect(service.access(scope())).rejects.toMatchObject({ code: "github_authorization_changed" });
+      expect(paths()).toEqual(["POST /login/oauth/access_token", "DELETE /applications/test-client/token"]);
+      expect(JSON.parse(String(github.mock.calls[1]![1]!.body))).toEqual({ access_token: rotated.access_token });
+      expect(await stored()).toEqual([]);
+    });
+
+    it("removes and revokes a rotated pair that belongs to a different GitHub account", async () => {
+      await due();
+      const { service, paths } = connections((path, init) => path === "/login/oauth/access_token"
+        ? Response.json(rotated)
+        : init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ id: 456, login: "different-user" }));
+      await expect(service.access(scope())).rejects.toMatchObject({ code: "github_authorization_changed" });
+      expect(paths()).toEqual(["POST /login/oauth/access_token", "GET /user", "DELETE /applications/test-client/token"]);
+      expect(await stored()).toEqual([]);
+    });
+  });
+
   it("rejects a token envelope copied to a different organization or connection", async () => {
     await save();
     await pool.query(

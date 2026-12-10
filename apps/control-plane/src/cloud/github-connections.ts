@@ -4,7 +4,7 @@ import { devConnectionsEnabled } from "../dev-connections/config.js";
 import { HttpError } from "../authz.js";
 import type { GithubBackendConfig } from "../config.js";
 import type { Tx } from "../db.js";
-import { exchangeGithubToken } from "../github.js";
+import { exchangeGithubToken, revokeGithubAccessToken } from "../github.js";
 import { GithubTemporaryError, isGithubTemporary } from "../github-availability.js";
 import type { RepositoryRequest } from "../github-repository-authority.js";
 import { CloudGithubApi } from "./github-api.js";
@@ -24,6 +24,7 @@ import {
   type CloudGithubConnectionScope,
   type CloudGithubAccount,
   type CloudGithubCredentialSnapshot,
+  type CloudGithubRotation,
 } from "./github-connections-store.js";
 import {
   CloudGithubCredentialSchema,
@@ -152,10 +153,15 @@ export class CloudGithubConnections {
     this.profiles.remember(token, value);
     return value;
   }
-  private async refresh(
-    credential: AppCredential,
-    account: CloudGithubAccount,
-  ): Promise<AppCredential> {
+  /** The store saves the exchanged pair before it reads the new token's identity. */
+  private readonly rotation: CloudGithubRotation = {
+    exchange: credential => this.exchange(credential),
+    identify: accessToken => this.identity(accessToken, async () => {}),
+    revoke: async accessToken => {
+      if (this.config) await revokeGithubAccessToken(this.fetchImpl, this.config, accessToken);
+    },
+  };
+  private async exchange(credential: AppCredential): Promise<AppCredential> {
     const config = this.requireApp();
     const bundle = await exchangeGithubToken(
       this.fetchImpl,
@@ -168,8 +174,6 @@ export class CloudGithubConnections {
       }),
       Date.now(),
     );
-    const identity = await this.identity(bundle.accessToken, async () => {});
-    if (identity.id !== account.id) throw changed();
     return {
       method: "github-app",
       accessToken: bundle.accessToken,
@@ -180,7 +184,7 @@ export class CloudGithubConnections {
   }
   async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string,
     options: { refresh?: false; initial?: CloudGithubCredentialSnapshot } = {}) {
-    const refresh = (credential: AppCredential, account: CloudGithubAccount) => this.refresh(credential, account);
+    const refresh = this.rotation;
     let snapshot = options.initial ?? await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
@@ -207,7 +211,7 @@ export class CloudGithubConnections {
   }
   /** Only an authenticated desktop holding the signed grant for this row can renew it. */
   async deviceAppCredential(scope: CloudGithubConnectionScope, credentialId: string, rejectedTokenHash?: string) {
-    const snapshot = await this.store.deviceAppCredential(scope, credentialId, (material, account) => this.refresh(material, account), rejectedTokenHash);
+    const snapshot = await this.store.deviceAppCredential(scope, credentialId, this.rotation, rejectedTokenHash);
     if (snapshot.material.method !== "github-app") throw changed();
     return snapshot.material;
   }
@@ -500,7 +504,7 @@ export class CloudGithubConnections {
     const key = JSON.stringify([scope.organizationId, scope.userId]), until = this.sourceBackoff.get(key) ?? 0;
     if (until > Date.now()) throw new GithubTemporaryError("github_rate_limited", until - Date.now());
     const read = async (failedTokenSha256?: string): Promise<CloudGithubSourceBranches | CloudGithubSourcePullRequests> => {
-      const snapshot = await this.store.credential(scope, (credential, account) => this.refresh(credential, account), failedTokenSha256);
+      const snapshot = await this.store.credential(scope, this.rotation, failedTokenSha256);
       const authority = coalescedAuthorityCheck(() => snapshot.assertCurrent());
       // Conditional reads: an unchanged list answers 304, which GitHub does not count against the token's rate limit.
       const http = new CloudGithubHttp({ apiBaseUrl: this.config?.apiBaseUrl ?? "https://api.github.com",
