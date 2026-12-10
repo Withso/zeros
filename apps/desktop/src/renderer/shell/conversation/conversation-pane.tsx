@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ConversationPaneLayout } from "./pane-layout";
 import { TerminalDeck } from "./terminal-deck";
 import { ChatDeck } from "./chat-deck";
@@ -12,6 +12,7 @@ import {
   WORKBENCH_MIN_PX,
   clampConversationRatio,
   flushPendingConversationRatioPaint,
+  onConversationRatioRequest,
   persistConversationRatio,
   readPersistedConversationRatio,
 } from "./pane-sizing";
@@ -102,6 +103,11 @@ function useConversationRatio(sectionRef: React.RefObject<HTMLElement | null>) {
       String(clamped),
     );
   }, []);
+
+  // A workspace tab restores the ratio it was left at.
+  useEffect(() => onConversationRatioRequest((next) => {
+    if (next !== readPersistedConversationRatio()) persist(next);
+  }), [persist]);
 
   return { ratio, persist };
 }
