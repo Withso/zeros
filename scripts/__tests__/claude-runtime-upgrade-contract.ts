@@ -1,5 +1,5 @@
 import type { ModelUsage, SDKPermissionDenial } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentOutput, ProjectsOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
+import type { AgentOutput, BashInput, ProjectsOutput, ReadMcpResourceDirOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import type { SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
 import { applyUpdate, type AgentMessage, type AgentToolMessage } from "@zeros/protocol/agent-messages";
 import { describe, expect, it } from "vitest";
@@ -100,6 +100,39 @@ export function claudeRuntimeUpgradeContract(create: (emit: (event: SessionNotif
       expect(usage).toMatchObject({ inputTokens: 90, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 20, totalCostUsd: 1.25 });
       expect(translator.feed(frame)).toBe(false);
       expect(translator.turnUsage).toEqual(usage);
+    });
+  });
+
+  describe("Claude SDK 0.3.341 additive fields", () => {
+    const run = (id: string, name: string, input: Record<string, unknown>, text: string, output: unknown) => {
+      const { translator, tools } = setup();
+      translator.feed({ type: "assistant", uuid: `${id}-start`, message: { role: "assistant", content: [
+        { type: "tool_use", id, name, input },
+      ] } });
+      translator.feed({ type: "user", uuid: `${id}-end`, message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: id, content: text },
+      ] }, tool_use_result: output });
+      expect(tools()).toHaveLength(1);
+      return tools()[0];
+    };
+
+    it("keeps a sandboxed Bash command's requested hosts in its input", () => {
+      const input = { command: "pnpm install", description: "Install", allowed_domains: ["registry.npmjs.org"] } satisfies BashInput;
+      const row = run("bash", "Bash", input, "done", { stdout: "done", stderr: "", interrupted: false });
+      expect(row).toMatchObject({ status: "completed", rawInput: { command: "pnpm install", allowed_domains: ["registry.npmjs.org"] } });
+    });
+
+    it.each([undefined, 12])("keeps an MCP directory listing readable with leftOut=%s", leftOut => {
+      const output = { resources: [{ uri: "fixture://docs/a", name: "a" }], ...(leftOut ? { leftOut } : {}) } satisfies ReadMcpResourceDirOutput;
+      const row = run("dir", "ReadMcpResourceDir", { server: "fixture", uri: "fixture://docs" }, "a", output);
+      expect(row).toMatchObject({ status: "completed", content: [{ type: "content", content: { type: "text", text: "a" } }] });
+    });
+
+    it("keeps Projects output readable with update dates", () => {
+      const output = { method: "project_read", path: "notes.md", content: "Notes", created_at: null,
+        updated_at: "2026-12-01T00:00:00Z", dates_notice: "Dates are approximate." } satisfies ProjectsOutput;
+      const row = run("read", "Projects", { method: "project_read", path: "notes.md" }, "Notes", output);
+      expect(row).toMatchObject({ status: "completed", content: [{ type: "content", content: { type: "text", text: "Notes" } }] });
     });
   });
 
