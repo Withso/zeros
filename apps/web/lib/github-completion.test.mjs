@@ -45,6 +45,17 @@ describe("GitHub browser completion handoff", () => {
     });
   });
 
+  it("tells the desktop a reconnect signed in as another GitHub account", () => {
+    const parsed = parseGithubCompletionFragment(
+      `#scheme=zeros-alpha&nonce=${NONCE}&error=github_account_mismatch`,
+      GITHUB_COMPLETION_SCHEMES,
+      GITHUB_COMPLETION_ERRORS,
+    );
+
+    assert.equal(parsed.kind, "error");
+    assert.equal(parsed.deepLink, `zeros-alpha://github/connected#nonce=${NONCE}&error=github_account_mismatch`);
+  });
+
   it("rejects foreign schemes, malformed nonces, and invented errors", () => {
     for (const fragment of [
       `#scheme=javascript&nonce=${NONCE}`,

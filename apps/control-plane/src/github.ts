@@ -22,7 +22,8 @@ import type { GithubBackendConfig } from "./config.js";
 import { withSystemTx, withUserTx, type Tx } from "./db.js";
 import { HttpError, requireOrganizationMembership } from "./authz.js";
 import { GithubCloudUserAccess } from "./github-user-access.js";
-import type { CloudGithubConnections } from "./cloud/github-connections.js";
+import { retireGithubPair, type CloudGithubConnections } from "./cloud/github-connections.js";
+import { GithubReconnectRequired, syncGithubAuthorization, type GithubAccountIntent } from "./cloud/github-connections-store.js";
 import { GithubRepositoryAuthority } from "./github-repository-authority.js";
 export { mintGithubInstallationToken } from "./github-installation-tokens.js";
 import { createGithubAppJwt } from "./github-app-jwt.js";
@@ -85,6 +86,31 @@ const CloudInstallationTokenBodySchema = z
     access: z.enum(["read", "write"]).default("read"),
   })
   .strict();
+
+/** A desktop renews its cached account token this far ahead of expiry. */
+const ACCOUNT_TOKEN_MIN_REMAINING_MS = 10 * 60_000;
+// Strict response schemas: an account-mode answer never carries a refresh token or binding.
+const AccountTokenSchema = z.object({
+  accessToken: z.string().min(1).max(4096),
+  expiresAtMs: z.number().int().positive(),
+  login: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/),
+  githubUserId: z.string().regex(/^[1-9][0-9]{0,15}$/),
+  connectionId: z.string().uuid(),
+}).strict();
+const AccountConnectionSchema = z.object({
+  enabled: z.literal(true),
+  connected: z.boolean(),
+  login: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).optional(),
+  githubUserId: z.string().regex(/^[1-9][0-9]{0,15}$/).optional(),
+  connectionId: z.string().uuid().optional(),
+  refreshExpiresAt: z.number().int().positive().optional(),
+  reason: z.enum(["not_connected", "expired", "revoked"]).optional(),
+}).strict();
+const AccountAdoptSchema = z.object({
+  outcome: z.enum(["adopted", "discarded", "deferred"]),
+  token: AccountTokenSchema.optional(),
+}).strict();
+const AccountDisconnectSchema = z.object({ disconnected: z.literal(true), remotelyRevoked: z.boolean() }).strict();
 
 type FetchLike = typeof fetch;
 
@@ -169,6 +195,9 @@ interface PendingOauthState {
   app_variant: string;
   flow_kind: "oauth" | "install";
   pkce_verifier: string | null;
+  account_intent: GithubAccountIntent | null;
+  expected_github_user_id: string | null;
+  created_at: Date;
 }
 
 export type GithubOauthFlowKind = "oauth" | "install";
@@ -796,10 +825,11 @@ async function persistAuthorization(
     installationsComplete: boolean;
     nowMs: number;
     referenceBindingId?: string;
+    /** With the account connection, a same-user connect keeps every other device's binding. */
+    keepSameUserGrant: boolean;
   },
 ): Promise<void> {
-  const grantGeneration = randomUUID();
-  await tx.query(
+  const grantGeneration = (await tx.query<{ grant_generation: string }>(
     `INSERT INTO github_authorizations (
        owner_user_id, app_variant, github_login, github_user_id, git_author_name, last_verified_at, grant_generation
      ) VALUES ($1, $2, $3, $4, $5, now(), $6)
@@ -808,11 +838,14 @@ async function persistAuthorization(
        github_login = EXCLUDED.github_login,
        github_user_id = EXCLUDED.github_user_id,
        git_author_name = EXCLUDED.git_author_name,
-       grant_generation = EXCLUDED.grant_generation,
+       grant_generation = CASE WHEN $7::boolean AND github_authorizations.github_user_id = EXCLUDED.github_user_id
+         THEN github_authorizations.grant_generation ELSE EXCLUDED.grant_generation END,
        last_verified_at = now(),
-       updated_at = now()`,
-    [input.pending.owner_user_id, input.pending.app_variant, input.login, input.githubUserId, input.gitName, grantGeneration],
-  );
+       updated_at = now()
+     RETURNING grant_generation`,
+    [input.pending.owner_user_id, input.pending.app_variant, input.login, input.githubUserId, input.gitName, randomUUID(),
+      input.keepSameUserGrant],
+  )).rows[0]!.grant_generation;
   await persistInstallations(tx, {
     ownerUserId: input.pending.owner_user_id, appVariant: input.pending.app_variant,
     installations: input.installations, complete: input.installationsComplete,
@@ -1048,7 +1081,7 @@ export function createGithubPublicRoutes(
         `DELETE FROM github_oauth_states
          WHERE state_hash = $1 AND expires_at > now()
          RETURNING owner_user_id, client_nonce, scheme, app_variant,
-                   flow_kind, pkce_verifier`,
+                   flow_kind, pkce_verifier, account_intent, expected_github_user_id, created_at`,
         [sha256(state)],
       );
       return result.rows[0] ?? null;
@@ -1119,6 +1152,33 @@ export function createGithubPublicRoutes(
           }`,
         );
       }
+      const account = pending.account_intent && config.accountConnection ? dependencies.cloudGithub : undefined;
+      if (account && pending.account_intent) {
+        // The pair goes straight into the account connection; the desktop's deep link
+        // only asks for a token, so no handoff carries a refresh token.
+        const installations = installationSnapshot;
+        try {
+          await account.saveAccount(pending.owner_user_id,
+            { intent: pending.account_intent, expectedGithubUserId: pending.expected_github_user_id,
+              startedAt: pending.created_at, select: "if-unset" },
+            { id: githubUserId, login },
+            { method: "github-app", accessToken: bundle.accessToken, refreshToken: bundle.refreshToken,
+              expiresAt: bundle.expiresAtMs, refreshExpiresAt: bundle.refreshTokenExpiresAtMs },
+            async (tx, saved) => {
+              await syncGithubAuthorization(tx, pending.owner_user_id, { id: githubUserId, login, name: gitName }, saved.outcome === "switched");
+              await persistInstallations(tx, { ownerUserId: pending.owner_user_id, appVariant: pending.app_variant,
+                installations: installations.installations, complete: installations.complete || saved.outcome === "switched" });
+            });
+        } catch (error) {
+          if (error instanceof HttpError && error.code === "github_account_mismatch")
+            return c.redirect(githubCompletionUrl(config.completionPageUrl, pending, "github_account_mismatch"), 302);
+          // A disconnect since this attempt began ended it: the desktop starts again.
+          if (error instanceof HttpError && error.code === "github_authorization_changed")
+            return c.redirect(githubCompletionUrl(config.completionPageUrl, pending, "authorization_expired"), 302);
+          throw error;
+        }
+        return c.redirect(githubCompletionUrl(config.completionPageUrl, pending), 302);
+      }
       const dev=devConnectionRuntime(pool);
       const reference=dev?await dev.connectGithub(pending.owner_user_id,{kind:'github-app',accessToken:bundle.accessToken,refreshToken:bundle.refreshToken,
         expiresAt:Math.floor(bundle.expiresAtMs/1000),refreshExpiresAt:Math.floor(bundle.refreshTokenExpiresAtMs/1000),accountId:githubUserId,appId:String(config.appId),clientId:config.clientId}):null;
@@ -1133,6 +1193,7 @@ export function createGithubPublicRoutes(
           installationsComplete: installationSnapshot.complete,
           // Start the desktop handoff window after the GitHub round trips.
           nowMs: now(),
+          keepSameUserGrant: config.accountConnection === true && !dev,
         });
       });
       return c.redirect(
@@ -1319,6 +1380,12 @@ export function createGithubRoutes(
           "Unsupported desktop callback scheme.",
         );
       }
+      // Only a control plane with the account connection honours an intent; older
+      // behaviour ignores the field, as it ignores any unknown one.
+      const accountIntent = config.accountConnection && dependencies.cloudGithub && !dev && body.intent !== undefined
+        ? parse(z.enum(["connect", "reconnect", "switch"]), body.intent) : null;
+      const expectedAccount = accountIntent === "reconnect"
+        ? (await dependencies.cloudGithub!.store.account(user.id))?.row?.githubUserId ?? null : null;
       const forceInstallRequested = body.forceInstall === true;
       const installRequested =
         forceInstallRequested || body.installFlow !== false;
@@ -1362,11 +1429,14 @@ export function createGithubRoutes(
              AND (expires_at <= now() OR client_nonce = $2)`,
           [user.id, nonce],
         );
+        const expectedGithubUserId = accountIntent === "reconnect" ? expectedAccount ?? (await tx.query<{ github_user_id: string | null }>(
+          "SELECT github_user_id FROM github_authorizations WHERE owner_user_id=$1 AND app_variant=$2",
+          [user.id, variant])).rows[0]?.github_user_id ?? null : null;
         await tx.query(
           `INSERT INTO github_oauth_states (
              state_hash, owner_user_id, client_nonce, scheme, app_variant,
-             flow_kind, pkce_verifier, expires_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+             flow_kind, pkce_verifier, expires_at, account_intent, expected_github_user_id
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [
             sha256(state),
             user.id,
@@ -1376,6 +1446,8 @@ export function createGithubRoutes(
             resolvedFlowKind,
             verifier,
             expiresAt,
+            accountIntent,
+            expectedGithubUserId,
           ],
         );
         return resolvedFlowKind;
@@ -1494,17 +1566,18 @@ export function createGithubRoutes(
           keepSelection: z.literal(true).optional() }).strict(), body.shared);
         if (!dependencies.cloudGithub) throw new HttpError(503, "github_not_configured", "Cloud GitHub is unavailable.");
         const identity = await githubUser(fetchImpl, config, accessToken);
-        const credentialId = await dependencies.cloudGithub.store.save(
-          { organizationId: shared.organizationId, userId: user.id },
-          shared.expected,
-          { id: identity.githubUserId, login: identity.login },
-          {
-            method: "github-app", accessToken, refreshToken,
-            expiresAt: expiresAtMs, refreshExpiresAt: refreshTokenExpiresAtMs,
-          },
-          tx => assertLiveAuthorization(tx, grant, true),
-          shared.keepSelection ? { select: false } : {},
-        );
+        const account = config.accountConnection ? await dependencies.cloudGithub.store.account(user.id) : null;
+        const material = { method: "github-app" as const, accessToken, refreshToken,
+          expiresAt: expiresAtMs, refreshExpiresAt: refreshTokenExpiresAtMs };
+        const live = (tx: Tx) => assertLiveAuthorization(tx, grant, true);
+        // Personal's App row is the account connection: a same-user exchange replaces its
+        // pair in place, so every earlier binding to the row keeps working.
+        const credentialId = account && account.scope.organizationId === shared.organizationId.toLowerCase()
+          ? (await dependencies.cloudGithub.saveAccount(user.id,
+            { intent: "legacy", expected: shared.expected, select: !shared.keepSelection },
+            { id: identity.githubUserId, login: identity.login }, material, live)).id
+          : await dependencies.cloudGithub.store.save({ organizationId: shared.organizationId, userId: user.id }, shared.expected,
+            { id: identity.githubUserId, login: identity.login }, material, live, shared.keepSelection ? { select: false } : {});
         sharedApp = { organizationId: shared.organizationId, credentialId };
         // The rotating GitHub refresh token has one writer. The Mac holds a random
         // proof of possession bound to the saved row and the Zeros account.
@@ -1564,7 +1637,13 @@ export function createGithubRoutes(
         if (!dependencies.cloudGithub) throw new HttpError(503, "github_not_configured", "Cloud GitHub is unavailable.");
         const scope = { organizationId: binding.sharedApp.organizationId, userId: user.id };
         const rejected = body.rejectedTokenHash === undefined ? undefined : parse(z.string().regex(/^[a-f0-9]{64}$/), body.rejectedTokenHash);
-        const app = await dependencies.cloudGithub.deviceAppCredential(scope, binding.sharedApp.credentialId, rejected);
+        const account = config.accountConnection ? await dependencies.cloudGithub.store.account(user.id) : null;
+        const personal = account?.scope.organizationId === binding.sharedApp.organizationId.toLowerCase();
+        const ended = () => new HttpError(401, "github_authorization_expired", "This GitHub connection ended. Connect the GitHub App again.");
+        if (personal && account.row?.id !== binding.sharedApp.credentialId) throw ended();
+        const app = await dependencies.cloudGithub.deviceAppCredential(scope, binding.sharedApp.credentialId, rejected).catch((error: unknown) => {
+          throw personal && error instanceof HttpError && error.code === "github_connection_required" ? ended() : error;
+        });
         await withUserTx(pool, user.id, tx => assertLiveAuthorization(tx, binding));
         return c.json({ accessToken: app.accessToken, expiresAtMs: app.expiresAt, refreshToken,
           refreshTokenExpiresAtMs: app.refreshExpiresAt, refreshBinding: createRefreshBinding(config, {
@@ -1650,6 +1729,9 @@ export function createGithubRoutes(
         nowMs: now(),
       });
 
+      // The account connection outlives one desktop's legacy disconnect.
+      const accountHeld = config.accountConnection && dependencies.cloudGithub
+        ? !!(await dependencies.cloudGithub.store.account(user.id))?.row : false;
       // A retry or second device must not revoke or audit an already-disconnected grant again.
       const stillConnected = await withUserTx(pool, user.id, async (tx) => {
         const live = await tx.query(
@@ -1665,9 +1747,31 @@ export function createGithubRoutes(
 
       let remotelyRevoked = false;
       let remoteFailure: string | null = null;
-      // The desktop proof and the organization's saved credential have separate
-      // lifetimes. Only revoke a provider token held exclusively by the desktop.
-      if (!binding.sharedApp) {
+      if (accountHeld) {
+        // The account keeps its GitHub grant and its row. Only the legacy liveness row
+        // gets a new generation, before GitHub is asked anything, so every legacy proof
+        // and binding ends here even when GitHub is unreachable. Account-mode desktops
+        // read the account row and are unaffected.
+        await withUserTx(pool, user.id, async (tx) => {
+          const rotated = await tx.query(
+            `UPDATE github_authorizations SET grant_generation = gen_random_uuid(), updated_at = now()
+             WHERE owner_user_id = $1 AND app_variant = $2 AND grant_generation = $3 RETURNING owner_user_id`,
+            [user.id, config.variantKey, binding.grantGeneration],
+          );
+          if (rotated.rowCount !== 1) return;
+          await tx.query(
+            `INSERT INTO github_audit_log (owner_user_id, actor_id, action, subject)
+             VALUES ($1, $1, 'github.authorization.revoked', $2::jsonb)`,
+            [user.id, JSON.stringify({ appVariant: config.variantKey, accountConnection: true })],
+          );
+        });
+        // This desktop's own pair is also spent at GitHub (never the grant); a shared
+        // pair belongs to the account connection and stays.
+        if (!binding.sharedApp) {
+          remotelyRevoked = await retireGithubPair(fetchImpl, config, { accessToken, refreshToken });
+          if (!remotelyRevoked) remoteFailure = "github_refused";
+        }
+      } else if (!binding.sharedApp) {
         try {
           remotelyRevoked = await revokeGithubAccessToken(fetchImpl, config, accessToken);
           if (!remotelyRevoked) remoteFailure = "github_refused";
@@ -1679,7 +1783,7 @@ export function createGithubRoutes(
       // Local metadata describes the Zeros-side connection, so remove it even
       // when GitHub is offline. The desktop also deletes its encrypted pair;
       // remote revocation remains best-effort and the access token is bounded.
-      await withUserTx(pool, user.id, async (tx) => {
+      if (!accountHeld) await withUserTx(pool, user.id, async (tx) => {
         const removed = await tx.query(
           `DELETE FROM github_authorizations
            WHERE owner_user_id = $1 AND app_variant = $2 AND grant_generation = $3 RETURNING owner_user_id`,
@@ -1717,6 +1821,79 @@ export function createGithubRoutes(
     },
   );
 
+  const accountService = config.accountConnection ? dependencies.cloudGithub : undefined;
+  const accountRoute = (handler: (c: Context, service: CloudGithubConnections, userId: string) => Promise<Response>) =>
+    async (c: Context) => {
+      c.header("Cache-Control", "no-store");
+      if (!accountService)
+        return c.json({ error: { code: "github_account_connection_unavailable", message: "This control plane has no account GitHub connection." } }, 404);
+      if (dev) return c.json({ error: { code: "dev_connection_connect_once", message: "Connect once into the Dev broker" } }, 409);
+      try {
+        return await handler(c, accountService, c.get("user").id);
+      } catch (error) {
+        if (error instanceof GithubReconnectRequired)
+          return c.json({ error: { code: error.code, message: error.message, reason: error.reason } }, 409);
+        throw error;
+      }
+    };
+  const accountBody = async (c: Context) => c.req.json().catch(() => ({}));
+  const accountBodyLimit = bodyLimit({ maxSize: 16_384, onError: c => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ error: { code: "payload_too_large", message: "Request is too large." } }, 413);
+  } });
+  app.post("/v1/github/token", accountBodyLimit, rateLimit("github-account-token", 60, 60_000), accountRoute(async (c, service, userId) => {
+    const body = parse(z.object({ minRemainingMs: z.number().int().min(60_000).max(60 * 60_000).optional() }).strict(), await accountBody(c));
+    return c.json(AccountTokenSchema.parse(await service.accountToken(userId,
+      { minRemainingMs: body.minRemainingMs ?? ACCOUNT_TOKEN_MIN_REMAINING_MS })));
+  }));
+  app.post("/v1/github/token/report-failure", accountBodyLimit, rateLimit("github-account-token-failure", 10, 10 * 60_000),
+    accountRoute(async (c, service, userId) => {
+      const body = parse(z.object({ tokenSha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict(), await accountBody(c));
+      return c.json(AccountTokenSchema.parse(await service.accountToken(userId,
+        { minRemainingMs: ACCOUNT_TOKEN_MIN_REMAINING_MS, rejected: body.tokenSha256 })));
+    }));
+  app.get("/v1/github/connection", rateLimit("github-account-connection", 60, 60_000), accountRoute(async (c, service, userId) =>
+    c.json(AccountConnectionSchema.parse(await service.accountConnection(userId)))));
+  app.post("/v1/github/token/disconnect", accountBodyLimit, rateLimit("github-account-disconnect", 10, 10 * 60_000), accountRoute(async (c, service, userId) => {
+    parse(z.object({ scope: z.literal("everywhere") }).strict(), await accountBody(c));
+    return c.json(AccountDisconnectSchema.parse(await service.disconnectAccount(userId, async (tx) => {
+      await tx.query("DELETE FROM github_authorizations WHERE owner_user_id=$1 AND app_variant=$2", [userId, config.variantKey]);
+      await tx.query("DELETE FROM github_installations WHERE owner_user_id=$1 AND app_variant=$2", [userId, config.variantKey]);
+      await tx.query("DELETE FROM github_oauth_states WHERE owner_user_id=$1", [userId]);
+    })));
+  }));
+  app.post("/v1/github/token/adopt", accountBodyLimit, rateLimit("github-account-adopt", 10, 10 * 60_000), accountRoute(async (c, service, userId) => {
+    const body = parse(z.object({ refreshToken: TokenSchema, refreshBinding: RefreshBindingSchema }).strict(), await accountBody(c));
+    const ended = () => new HttpError(401, "github_authorization_expired", "This GitHub connection ended. Connect the GitHub App again.");
+    let binding: RefreshBindingPayload;
+    try {
+      binding = assertRefreshBinding(config, body.refreshBinding,
+        { ownerUserId: userId, appVariant: config.variantKey, refreshToken: body.refreshToken, nowMs: now() });
+    } catch {
+      // A binding that no longer verifies can never renew, so the desktop may delete its pair.
+      throw ended();
+    }
+    const known = await withUserTx(pool, userId, async (tx) => {
+      await assertLiveAuthorization(tx, { ownerUserId: userId, appVariant: config.variantKey, grantGeneration: binding.grantGeneration });
+      const row = (await tx.query<{ github_user_id: string | null; github_login: string }>(
+        "SELECT github_user_id,github_login FROM github_authorizations WHERE owner_user_id=$1 AND app_variant=$2",
+        [userId, config.variantKey])).rows[0];
+      return row?.github_user_id ? { id: row.github_user_id, login: row.github_login } : null;
+    });
+    if (binding.sharedApp) {
+      const account = await service.store.account(userId);
+      // Another organization's row moves into the account connection in a later release.
+      if (!account || account.scope.organizationId !== binding.sharedApp.organizationId.toLowerCase())
+        return c.json(AccountAdoptSchema.parse({ outcome: "deferred" }));
+      if (account.row?.id !== binding.sharedApp.credentialId) throw ended();
+      const token = await service.accountToken(userId).catch((error: unknown) => {
+        throw error instanceof GithubReconnectRequired ? ended() : error;
+      });
+      return c.json(AccountAdoptSchema.parse({ outcome: "adopted", token }));
+    }
+    return c.json(AccountAdoptSchema.parse(await service.adoptAccountPair(userId, body.refreshToken, known,
+      tx => assertLiveAuthorization(tx, { ownerUserId: userId, appVariant: config.variantKey, grantGeneration: binding.grantGeneration }, true))));
+  }));
 
   app.post(
     "/v1/github/installations/refresh",

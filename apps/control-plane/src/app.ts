@@ -388,7 +388,7 @@ export function createApp(
   const previewRouter = previewGithubRouter(config, app, !!devGithubChooser);
   if (config.github) {
     app.route("/", createGithubPublicRoutes(pool, config.github, cloudGithub
-      ? { cloudCallback: (state,code,denied,setupAction) => cloudGithub.callback(state,code,denied,setupAction) } : {},
+      ? { cloudGithub, cloudCallback: (state,code,denied,setupAction) => cloudGithub.callback(state,code,denied,setupAction) } : {},
       previewRouter));
   } else {
     if (previewRouter) mountPreviewGithubReceivers(app, previewRouter);
