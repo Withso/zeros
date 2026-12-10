@@ -6510,7 +6510,7 @@
       "provider": "claude",
       "fingerprint": "20f91d54ec280068c1967f3bf8b7e6ab4b3fc5e8b1be69fcd31f560d4f289cd3",
       "disposition": "implemented",
-      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, …>, so each new event needed an explicit classification; both are SDK-owned.",
+      "rationale": "HookEvent adds Interrupt and PreSkillShellCommand. The coverage record is typed Record<HookEvent, \u2026>, so each new event needed an explicit classification; both are SDK-owned.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude/__tests__/sdk-event-coverage.test.ts"
       ]
