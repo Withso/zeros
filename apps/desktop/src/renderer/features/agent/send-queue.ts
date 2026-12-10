@@ -17,15 +17,23 @@ export function queuedMessagesInSendOrder(
   return next.some((message, i) => message !== messages[i]) ? next : messages;
 }
 
+/** Why a chat's follow-ups stopped flowing. Persisted with the Local queue,
+ * so values are a compatibility contract. */
+export const QUEUE_PAUSE_REASONS = ["stop", "reload", "reconnect", "send-failed", "turn-failed", "unconfirmed"] as const;
+export type QueuePauseReason = (typeof QUEUE_PAUSE_REASONS)[number];
+export function isQueuePauseReason(value: unknown): value is QueuePauseReason {
+  return (QUEUE_PAUSE_REASONS as readonly unknown[]).includes(value);
+}
+
 /** Chat-owned follow-ups. Stop pauses dispatch without changing payloads or
  * order. An explicit send resumes it; editing and delivery callbacks do not. */
 export class SendQueue<T extends { bubbleId: string }> extends Map<
   string,
   T[]
 > {
-  private readonly paused = new Set<string>();
+  private readonly paused = new Map<string, QueuePauseReason | undefined>();
   private readonly sending = new Map<string, Set<string>>();
-  /** Called after a chat's entries or in-flight claims change, so a durable
+  /** Called after a chat's entries, in-flight claims or pause change, so a durable
    * copy can follow the queue without every caller remembering to save. */
   onChange?: (chatId: string) => void;
 
@@ -35,11 +43,18 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
     return this;
   }
 
-  pause(chatId: string): void {
-    this.paused.add(chatId);
+  pause(chatId: string, reason?: QueuePauseReason): void {
+    if (this.paused.has(chatId) && this.paused.get(chatId) === reason) return;
+    this.paused.set(chatId, reason);
+    this.onChange?.(chatId);
   }
   resume(chatId: string): boolean {
-    return this.paused.delete(chatId);
+    if (!this.paused.delete(chatId)) return false;
+    this.onChange?.(chatId);
+    return true;
+  }
+  pauseReason(chatId: string): QueuePauseReason | undefined {
+    return this.paused.get(chatId);
   }
   isPaused(chatId: string): boolean {
     return this.paused.has(chatId);

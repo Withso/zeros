@@ -5,6 +5,7 @@ import type {
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
 import type { ContentBlock } from "../../platform/bridge/agent-events";
+import { isQueuePauseReason, type QueuePauseReason } from "./send-queue";
 
 /** One Local follow-up still waiting in a chat's send queue. Only the payload
  * the send pipeline needs is kept; callbacks and in-flight sends never are, so
@@ -87,15 +88,22 @@ interface Row {
   chatId: string;
   entries: LocalQueuedPrompt[];
   updatedAt: number;
+  /** Absent in rows saved before pause reasons, and while the queue flows. */
+  pauseReason?: QueuePauseReason;
+}
+
+export interface LocalQueueSnapshot {
+  entries: LocalQueuedPrompt[];
+  pauseReason?: QueuePauseReason;
 }
 
 /** Local queued follow-ups kept outside renderer memory, so quitting or
  * reloading Zeros does not discard them. Cloud chats keep their own server
  * queue and durable prompt journal; they are never written here. */
 export interface LocalQueueJournal {
-  read(chatId: string): Promise<LocalQueuedPrompt[]>;
+  read(chatId: string): Promise<LocalQueueSnapshot>;
   /** Replaces the chat's saved queue; an empty list removes it. */
-  write(chatId: string, entries: LocalQueuedPrompt[]): Promise<void>;
+  write(chatId: string, entries: LocalQueuedPrompt[], pauseReason?: QueuePauseReason): Promise<void>;
 }
 
 const RETAIN_MS = 30 * 24 * 60 * 60_000;
@@ -135,9 +143,14 @@ function validEntry(value: unknown): value is LocalQueuedPrompt {
 
 /** A row past its retention is gone even before a later write prunes it, so
  * reading it can never bring it back with a fresh age. */
-function entriesOf(row: Row | undefined, now = Date.now()): LocalQueuedPrompt[] {
-  if (!row || typeof row.updatedAt !== "number" || now - row.updatedAt > RETAIN_MS) return [];
-  return Array.isArray(row.entries) ? row.entries.filter(validEntry) : [];
+function snapshotOf(row: Row | undefined, now = Date.now()): LocalQueueSnapshot {
+  if (!row || typeof row.updatedAt !== "number" || now - row.updatedAt > RETAIN_MS) return { entries: [] };
+  const entries = Array.isArray(row.entries) ? row.entries.filter(validEntry) : [];
+  return entries.length && isQueuePauseReason(row.pauseReason) ? { entries, pauseReason: row.pauseReason } : { entries };
+}
+
+function rowOf(chatId: string, entries: LocalQueuedPrompt[], pauseReason: QueuePauseReason | undefined, updatedAt: number): Row {
+  return { chatId, entries, updatedAt, ...(pauseReason ? { pauseReason } : {}) };
 }
 
 /** Each chat's writes apply in call order, so a slow earlier write cannot
@@ -146,10 +159,10 @@ export function serialized(journal: LocalQueueJournal): LocalQueueJournal {
   const tails = new Map<string, Promise<void>>();
   return {
     read: (chatId) => journal.read(chatId),
-    write: (chatId, entries) => {
+    write: (chatId, entries, pauseReason) => {
       const run = (tails.get(chatId) ?? Promise.resolve())
         .catch(() => {})
-        .then(() => journal.write(chatId, entries));
+        .then(() => journal.write(chatId, entries, pauseReason));
       tails.set(chatId, run);
       void run.finally(() => {
         if (tails.get(chatId) === run) tails.delete(chatId);
@@ -193,11 +206,11 @@ export function createIndexedDbLocalQueueJournal(
   };
   return serialized({
     read: (chatId) =>
-      run<LocalQueuedPrompt[]>("readonly", (store, done) => {
+      run<LocalQueueSnapshot>("readonly", (store, done) => {
         const request = store.get(chatId);
-        request.onsuccess = () => done(entriesOf(request.result as Row | undefined));
+        request.onsuccess = () => done(snapshotOf(request.result as Row | undefined));
       }),
-    write: (chatId, entries) =>
+    write: (chatId, entries, pauseReason) =>
       run<void>("readwrite", (store, done) => {
         if (entries.length === 0) {
           store.delete(chatId);
@@ -205,7 +218,7 @@ export function createIndexedDbLocalQueueJournal(
           return;
         }
         const now = Date.now();
-        store.put({ chatId, entries, updatedAt: now } satisfies Row);
+        store.put(rowOf(chatId, entries, pauseReason, now));
         const all = store.getAll();
         all.onsuccess = () => {
           for (const doomed of prune(all.result as Row[], now))
@@ -218,17 +231,16 @@ export function createIndexedDbLocalQueueJournal(
 
 export function createMemoryLocalQueueJournal(): LocalQueueJournal {
   const rows = new Map<string, Row>();
-  const copy = (entries: LocalQueuedPrompt[]) =>
-    JSON.parse(JSON.stringify(entries)) as LocalQueuedPrompt[];
+  const copy = <T>(value: T) => JSON.parse(JSON.stringify(value)) as T;
   return serialized({
-    read: async (chatId) => copy(entriesOf(rows.get(chatId))),
-    write: async (chatId, entries) => {
+    read: async (chatId) => copy(snapshotOf(rows.get(chatId))),
+    write: async (chatId, entries, pauseReason) => {
       if (entries.length === 0) {
         rows.delete(chatId);
         return;
       }
       const now = Date.now();
-      rows.set(chatId, { chatId, entries: copy(entries), updatedAt: now });
+      rows.set(chatId, rowOf(chatId, copy(entries), pauseReason, now));
       for (const doomed of prune([...rows.values()], now))
         if (doomed !== chatId) rows.delete(doomed);
     },
