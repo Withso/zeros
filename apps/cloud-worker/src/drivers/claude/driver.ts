@@ -298,11 +298,12 @@ export class ClaudeDriver implements Driver {
       env: this.childEnvironment(session),
       permissionMode: claudePermissionMode(this.modeId),
       ...(fullAccessQuestions ? { permissionPromptToolName: "stdio" } : {}),
-      // Not yet askWhenAutoModeCannotCheck: this worker's Claude pin predates
-      // it. Plan can still apply Auto mode's check, so opt in with the pin.
       ...(this.modeId === "bypass" ? { allowDangerouslySkipPermissions: true } : {
         canUseTool: (name, input, options) => process && this.process === process
           ? this.canUseTool(process, name, input, options) : Promise.resolve({ behavior: "deny", message: "This turn ended." }),
+        // Plan may apply Auto mode's check. Claude runs an unchecked call the
+        // callback allows, so ask only when the chat's creator answers prompts.
+        ...(session.onPermission ? { askWhenAutoModeCannotCheck: true } : {}),
       }),
       includePartialMessages: true, persistSession: true, settingSources: ["user", "project", "local"],
       systemPrompt: { type: "preset", preset: "claude_code", append: CLOUD_MACHINE_INSTRUCTIONS },

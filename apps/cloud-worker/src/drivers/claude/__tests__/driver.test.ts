@@ -348,12 +348,16 @@ it("shows a call Auto mode couldn't check as an explicit Approve once gate witho
   } finally { query.push(result(sent.uuid)); await turn; }
 });
 
-it("keeps Claude's refusal for unchecked Auto mode calls until the worker's Claude pin supports asking", async () => {
+it.each([
+  { modeId: "plan", person: true, asks: true },
+  { modeId: "plan", person: false, asks: false },
+  { modeId: "bypass", person: true, asks: false },
+])("asks about unchecked Auto mode calls only through a person's permission channel: %j", async ({ modeId, person, asks }) => {
   const { driver, queries } = setup();
-  await driver.open({ ...input, modeId: "plan", onPermission: vi.fn(async () => ({ outcome: { outcome: "cancelled" as const } })) });
+  await driver.open({ ...input, modeId, ...(person ? { onPermission: vi.fn(async () => ({ outcome: { outcome: "cancelled" as const } })) } : {}) });
   const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
-  expect(query.args.options.canUseTool).toBeTypeOf("function");
-  expect(query.args.options).not.toHaveProperty("askWhenAutoModeCannotCheck");
+  expect(query.args.options.canUseTool).toBeTypeOf(modeId === "plan" ? "function" : "undefined");
+  expect(query.args.options.askWhenAutoModeCannotCheck).toBe(asks ? true : undefined);
   query.push(result(sent.uuid)); await turn;
 });
 
