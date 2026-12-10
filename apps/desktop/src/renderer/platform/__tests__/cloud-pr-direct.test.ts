@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null, checkout: "1",
-  head: null as string | null, writes: 0,
+  head: null as string | null, writes: 0, refs: 0,
   /** Replaces the stamp from the Nth lookup on, to change the lifetime between two steps of one read. */
   changeAt: Infinity, lookups: 0, generation: "a".repeat(64) }));
 vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
 vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
-  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: f.checkout, generation: f.generation }) }));
+  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: f.checkout, generation: f.generation }),
+  cloudPrRefVersion: () => f.refs }));
 vi.mock("../cloud-github-pr-writes", () => ({ cloudGithubPrWriteVersion: () => f.writes }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin, cloudGithubPrHead: () => f.head }));
 import { discoverCloudPr, readCloudPr, readCloudPrDirect, readCloudPrReviewDiff, resetCloudPrDirect } from "../cloud-pr-direct";
@@ -24,7 +25,7 @@ beforeEach(() => {
   f.invoke.mockReset(); f.route.mockReset(); f.pin.mockReset();
   f.route.mockReturnValue({ target });
   f.pin.mockReturnValue(pinned);
-  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64); f.checkout = "1"; f.head = null; f.writes = 0;
+  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64); f.checkout = "1"; f.head = null; f.writes = 0; f.refs = 0;
   vi.useRealTimers();
 });
 
@@ -355,13 +356,28 @@ describe("one refresh per push", () => {
     return vi.fn(async (part: string) => part === "pr" ? atHead(f.head ?? H1) : part === "checks" ? checks : []);
   };
 
-  it("the push's ref notice, catalog hint and document re-read, seconds apart, read the PR once", async () => {
+  it("signals that move only the catalog (its document re-reads), seconds apart, read the PR once", async () => {
     const server = declinedServer();
     f.head = H1;
     await refresh(server);
     expect(server).toHaveBeenCalledTimes(4);
     for (const checkout of ["2", "3"]) { f.checkout = checkout; await refresh(server); }
     expect(server).toHaveBeenCalledTimes(4);
+  });
+
+  // R11-3: an agent commits (Review reads) and pushes seconds later; the push's ref notice arrives before the
+  // catalog's head moves, so the read from before the push was reused and Review showed the old commits.
+  it("a ref notice after the settled read reads again, though the catalog's head has not moved yet", async () => {
+    const server = declinedServer();
+    f.head = H1;
+    await refresh(server);
+    f.refs = 1; f.checkout = "2";
+    await refresh(server);
+    expect(server).toHaveBeenCalledTimes(8);
+    // A later signal of the same push that moves only the catalog shares the read made after the notice.
+    f.checkout = "3";
+    await refresh(server);
+    expect(server).toHaveBeenCalledTimes(8);
   });
 
   it("the same holds for reads this Mac makes itself, and every surface shares them", async () => {

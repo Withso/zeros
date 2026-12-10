@@ -5,7 +5,7 @@ vi.mock("../cloud-github-pr", () => ({ requestCloudGithubPrFor: f.server, clearC
   noteCloudGithubConnectionGeneration: () => {}, requestCloudGithubPr: vi.fn(), cloudGithubPrAuthority: () => undefined,
   cloudGithubPrScope: () => "scope",
   cloudGithubPrRoute: () => ({ target: { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" } }),
-  cloudPrDisplayStamp: () => "s1", cloudPrChangeMarkers: () => ({ connection: "s1", checkout: "1" }) }));
+  cloudPrDisplayStamp: () => "s1", cloudPrChangeMarkers: () => ({ connection: "s1", checkout: "1" }), cloudPrRefVersion: () => 0 }));
 vi.mock("../cloud-github-pr-capability", async (original) => ({ ...(await original<typeof import("../cloud-github-pr-capability")>()), cloudGithubPrPin: () => ({ repository: "withso/project", repositoryId: "4242", branch: "feature" }) }));
 import { ghPrCommits, ghPrReviews } from "../git";
 import { getPrInlineReview } from "../github-review";

@@ -527,7 +527,36 @@ describe("github.prRead (direct-github-v1)", () => {
     answer(socket, {});
     await pending;
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(f.logs.find(line => line.startsWith("direct="))).toMatch(/ github=1$/);
+    expect(f.logs.find(line => line.startsWith("direct="))).toMatch(/ github=1 hops=vm:1\/0\/0$/);
+  });
+
+  // R11-3: where a cloud PR read spends its time (the VM, the control-plane document re-read, the Mac's GitHub query)
+  // was not in any log.
+  it("times each hop of a cloud PR read in the census line: count, average and longest milliseconds", async () => {
+    const f = fixture({ capabilities: [DIRECT_GITHUB_CAPABILITY] });
+    const socket = await opened(f);
+    const answered = f.reads.github(W, params);
+    await vi.advanceTimersByTimeAsync(1_200);
+    answer(socket, {});
+    await answered;
+    const silent = f.reads.github(W, params, 8_000);
+    await vi.advanceTimersByTimeAsync(8_000);
+    await silent;
+    f.reads.hop("document", 400);
+    f.reads.hop("github", 3_000);
+    f.reads.hop("github", 14_800);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.logs.find(line => line.startsWith("direct="))).toMatch(
+      / github=1 hops=vm:1\/1200\/1200,vm_miss:1\/8000\/8000,document:1\/400\/400,github:2\/8900\/14800$/);
+  });
+
+  it("a VM read never sent (an older worker) is not timed", async () => {
+    const f = fixture();
+    await opened(f);
+    await expect(f.reads.github(W, params)).resolves.toBeNull();
+    f.reads.hop("github", 15_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.logs.filter(line => line.startsWith("direct="))).toEqual([expect.stringMatching(/ hops=github:1\/15000\/15000$/)]);
   });
 });
 

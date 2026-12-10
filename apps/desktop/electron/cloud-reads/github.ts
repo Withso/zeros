@@ -1,9 +1,12 @@
 import { directGithubPrUnanswered, type DirectGithubPrPart, type DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
 import { CloudPrStatusRequestSchema, type CloudPrPart } from "../cloud-pr-reader";
+import type { CloudPrHop } from "./direct";
 
 /** What `github.prRead` needs from main's read sockets (DirectReads.github). */
 export interface DirectGithubSource {
   github(workspaceId: string, params: DirectGithubPrReadParams): Promise<{ result: unknown } | null>;
+  /** The read sockets' census of PR read hops (DirectReads.hop). */
+  hop?(name: CloudPrHop, ms: number): void;
 }
 /** A `cloud_pr_status` reply: the parts answered, those the renderer reads through the control plane, and those this
  * Mac's read failed for beside the VM's answer (`failed`: their error's fixed code and copy). */
@@ -15,6 +18,10 @@ let source: DirectGithubSource | null = null;
 export function provideDirectGithub(next: DirectGithubSource): () => void {
   source = next;
   return () => { if (source === next) source = null; };
+}
+/** This Mac's own hops of a PR read (the control-plane document read, the GitHub query), for the `[cloud-reads]` census. */
+export function recordCloudPrHop(name: "document" | "github", ms: number): void {
+  source?.hop?.(name, ms);
 }
 
 const object = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value);
