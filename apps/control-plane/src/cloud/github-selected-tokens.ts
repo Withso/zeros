@@ -30,16 +30,19 @@ const installations = z.object({
 
 /** A VM credential's broker deadline for a worker that does not hold one (no github-token-hold-v1). */
 export const GITHUB_VM_TOKEN_DEADLINE_MS = 120_000;
-/** A held VM credential (github-token-hold-v1/v2) stops being handed out this long before its own expiry, so a clone,
- * push or gh run started on it keeps a live credential for at least this long. */
-export const GITHUB_HELD_TOKEN_MARGIN_MS = 30 * 60_000;
+/** A held VM credential's (github-token-hold-v1/v2) deadline ends this long before the credential's own expiry. Git, gh
+ * and Git LFS authenticate each HTTP request, and a rejected token is erased and reported, so a hand-out needs only to
+ * outlive its request, not a whole clone. */
+export const GITHUB_HELD_TOKEN_MARGIN_MS = 5 * 60_000;
 /** The worker refreshes a grant longer than this five minutes before its deadline, a shorter one ten seconds before. */
 const WORKER_LONG_GRANT_MS = 10 * 60_000, WORKER_LONG_LEAD_MS = 5 * 60_000;
-/** Every held grant's last hand-out: five minutes (the worker's lead) before it ends the margin before expiry. */
+/** Every held grant's last hand-out, ten minutes before expiry: five minutes (the worker's lead) before it ends the
+ * margin before expiry. The Mac's account token also stops being handed out ten minutes before expiry. */
 const HELD_LAST_USE_MS = GITHUB_HELD_TOKEN_MARGIN_MS + WORKER_LONG_LEAD_MS;
 /** A renewable App pair this close to expiry is renewed before it is held (best effort). GitHub retires the old access
  * token when its pair is refreshed, so renewal waits until every other holder of it (another workspace of the same
- * person) has stopped handing it out, give or take a minute: HELD_LAST_USE_MS plus one minute. */
+ * person, or that person's Mac, which asks for eleven minutes) has stopped handing it out, give or take a minute:
+ * HELD_LAST_USE_MS plus one minute. */
 export const GITHUB_HELD_TOKEN_RENEW_MS = HELD_LAST_USE_MS + 60_000;
 /** A held credential's broker deadline: `holdMs` long, ending the margin before the credential's own expiry. Too close
  * to that for a grant over ten minutes, a short one that ends when held grants stop being handed out, until renewal is

@@ -15,8 +15,8 @@ const unavailable = () => githubAuthenticationError();
 const MAX_ATTEMPTS = 8;
 /** github-token-hold-v1/v2: a grant longer than ten minutes is refreshed five minutes before its expiresAt. The control
  * plane places that deadline (15 minutes for v1; for v2 about two hours, as Conductor holds an eight-hour token) at
- * least half an hour before the credential's own expiry, so a long clone or push started on it keeps a live credential.
- * A shorter grant (an older control plane's two-minute broker deadline) keeps the ten seconds it always had. */
+ * at least five minutes before the credential's own expiry, so a hand-out has ten minutes of it left. Git, gh and Git LFS
+ * authenticate each HTTP request, and a rejected token is erased and reported, so that outlives any request. A shorter grant (an older control plane's two-minute broker deadline) keeps the ten seconds it always had. */
 const HOLD_MARGIN_MS = 300_000, SHORT_MARGIN_MS = 10_000;
 const CONTEXT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface Pending {

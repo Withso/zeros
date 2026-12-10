@@ -86,6 +86,21 @@ d("a submodule's token", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it("holds a holding worker's read-only token as asked, ending five minutes before its one-hour expiry", async () => {
+    const gh = github(), w = await workspace(), release = async () => {};
+    const before = Date.now();
+    const v1 = await workspaceRepositoryToken(pool, gh.token, w, "acme/lib", "git", release, undefined, 15 * 60_000);
+    expect(v1.expiresAt).toBeGreaterThanOrEqual(before + 15 * 60_000);
+    expect(v1.expiresAt).toBeLessThanOrEqual(Date.now() + 15 * 60_000);
+    const v2 = await workspaceRepositoryToken(pool, gh.token, w, "acme/lib", "git", release, undefined, 2 * 60 * 60_000);
+    expect(v2.expiresAt).toBeGreaterThanOrEqual(before + 55 * 60_000);
+    expect(v2.expiresAt).toBeLessThanOrEqual(Date.now() + 55 * 60_000);
+    // Still read only, for that one repository.
+    expect(gh.issued.filter((_, index) => index % 2)).toEqual([
+      { repository_ids: [501], permissions: { metadata: "read", contents: "read" } },
+      { repository_ids: [501], permissions: { metadata: "read", contents: "read" } }]);
+  });
+
   it("refuses gh, a submodule it doesn't fetch, another workspace's, and a personal access token, minting nothing", async () => {
     const gh = github(), w = await workspace(), other = await workspace(), release = async () => {};
     await pool.query("DELETE FROM cloud_v2_workspace_submodules WHERE workspace_id=$1", [w.id]);

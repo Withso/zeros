@@ -168,7 +168,7 @@ describe("cloud Git and gh actors", () => {
     }
     expect(f.issued).toEqual([]);
   });
-  it("holds a VM credential for a hold-capable worker as asked, ending half an hour before the credential's own expiry", async () => {
+  it("holds a VM credential for a hold-capable worker as asked, ending five minutes before the credential's own expiry", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
     try {
       const at = Date.now(), long = 2 * 60 * 60_000, v1 = 15 * 60_000;
@@ -179,17 +179,18 @@ describe("cloud Git and gh actors", () => {
         expect((await f.token(scope, target, "user", "git", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + long);
         expect((await f.token(scope, target, "user", "git", async () => {}, undefined, undefined, v1)).expiresAt).toBe(at + v1);
         if (method === "github-app") {
-          // Later in its life it is held until half an hour before it expires, so a long clone or push started on it lives.
+          // Later in its life it is held until five minutes before it expires; the worker stops handing it out at ten.
           (f.snapshot.material as { expiresAt: number }).expiresAt = at + 100 * 60_000;
-          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 70 * 60_000);
-          // Too close to expiry for a long grant, a short one that ends when every held grant of this token has stopped
-          // being handed out (35 minutes before expiry), so its early renewal (GitHub then retires it) strands nobody.
-          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 40 * 60_000;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 95 * 60_000);
+          // Too close to expiry for a long grant, a short one that ends when every holder of this token (held grants
+          // and the Mac) has stopped handing it out (ten minutes before expiry), so its early renewal (GitHub then
+          // retires it) strands nobody.
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 15 * 60_000;
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
-          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 36.5 * 60_000;
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 11.5 * 60_000;
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 90_000);
           // Past the renewal point without a renewal (a cooling-down pair or a failed early renewal): the two-minute deadline.
-          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 35 * 60_000;
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 10.5 * 60_000;
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
           (f.snapshot.material as { expiresAt: number }).expiresAt = at + 60_000;
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 60_000);
@@ -201,16 +202,26 @@ describe("cloud Git and gh actors", () => {
   });
   it("stops every holder handing out a token, within a minute, before an early renewal can retire it at GitHub", () => {
     // GitHub: once a refresh token is used, the old user access token no longer works. Another workspace of the same
-    // person may hold it; the worker hands a grant out until five minutes (over ten-minute grants) or ten seconds before.
-    const ends = 1_800_000_000_000 + 8 * 60 * 60_000;
-    for (const holdMs of [2 * 60 * 60_000, 15 * 60_000]) {
-      for (let now = ends - 8 * 60 * 60_000; now < ends - GITHUB_HELD_TOKEN_RENEW_MS; now += 5_000) {
-        const deadline = heldGithubDeadline(ends, holdMs, now);
-        const lastUse = deadline - (deadline - now > 10 * 60_000 ? 5 * 60_000 : 10_000);
-        expect(deadline - now).toBeGreaterThanOrEqual(60_000);
-        expect(lastUse).toBeLessThanOrEqual(ends - GITHUB_HELD_TOKEN_RENEW_MS + 60_000);
-        // A clone or push started on it has at least 35 minutes of the token left.
-        expect(ends - lastUse).toBeGreaterThanOrEqual(35 * 60_000);
+    // person may hold it (the worker hands a grant out until five minutes, over ten-minute grants, or ten seconds
+    // before its deadline), and so may that person's Mac, which shares the account row: it hands its account token out
+    // until ten minutes before expiry and asks for eleven (github-app-controller/github-app-client).
+    const ends = 1_800_000_000_000 + 8 * 60 * 60_000, macStops = 10 * 60_000, macAsks = 11 * 60_000;
+    // The earliest any holder renews: a held grant here, or the Mac's own request.
+    const renewal = ends - Math.max(GITHUB_HELD_TOKEN_RENEW_MS, macAsks);
+    expect(GITHUB_HELD_TOKEN_RENEW_MS).toBe(macAsks);
+    const holders: Record<string, (now: number) => number | null> = {
+      "2 h": now => { const deadline = heldGithubDeadline(ends, 2 * 60 * 60_000, now); return deadline - (deadline - now > 10 * 60_000 ? 5 * 60_000 : 10_000); },
+      "15 min": now => { const deadline = heldGithubDeadline(ends, 15 * 60_000, now); return deadline - (deadline - now > 10 * 60_000 ? 5 * 60_000 : 10_000); },
+      Mac: now => ends - now > macStops ? ends - macStops : null,
+    };
+    for (const [holder, lastUseFrom] of Object.entries(holders)) {
+      for (let now = ends - 8 * 60 * 60_000; now < renewal; now += 5_000) {
+        const lastUse = lastUseFrom(now);
+        if (lastUse === null) continue;
+        expect(lastUse - now, holder).toBeGreaterThanOrEqual(50_000);
+        expect(lastUse, holder).toBeLessThanOrEqual(renewal + 60_000);
+        // Every hand-out has at least ten minutes of the token left, as the Mac's own token does.
+        expect(ends - lastUse, holder).toBeGreaterThanOrEqual(10 * 60_000);
       }
     }
   });
@@ -219,7 +230,7 @@ describe("cloud Git and gh actors", () => {
     const connections = new CloudGithubConnections({ credential } as unknown as CloudGithubConnectionStore, config, f.fetcher);
     const token = createSelectedCloudGithubTokens({ query: vi.fn() } as unknown as pg.Pool, connections, f.fetcher);
     await token(scope, target, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000);
-    expect(credential).toHaveBeenLastCalledWith(scope, expect.anything(), undefined, undefined, 36 * 60_000);
+    expect(credential).toHaveBeenLastCalledWith(scope, expect.anything(), undefined, undefined, 11 * 60_000);
     await token(scope, target, "user", "git");
     expect(credential).toHaveBeenLastCalledWith(scope, expect.anything(), undefined);
   });
