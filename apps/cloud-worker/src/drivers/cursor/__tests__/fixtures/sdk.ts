@@ -37,7 +37,7 @@ export class Agent {
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
       backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number; cliConfig?: boolean;
-      reconnect?: number;
+      reconnect?: number; streamError?: boolean; killed?: boolean;
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -80,11 +80,13 @@ export class Agent {
     return { id,
       stream: async function* () {
         if (fixture.eof) process.exit(0);
+        if (fixture.killed) process.kill(process.pid, "SIGKILL");
         for (const frame of fixture.frames ?? []) {
           if (stopped) break;
           if (frame.kind === "message") yield frame.value; else await callbacks(frame);
         }
         if (fixture.rateLimited === "stream") throw rateLimited();
+        if (fixture.streamError) throw new Error("Synthetic stream failure");
         if (fixture.hang) { yield { type: "assistant", message: { content: [{ type: "text", text: "Ready" }] } }; await done; }
       },
       wait: async () => {

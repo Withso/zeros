@@ -3,6 +3,7 @@ import type { DriverMcpServers } from "../../mcp/gateway";
 import type { CursorModelRecord, CursorModelSelection } from "./model-selection";
 
 export const CURSOR_VERSION = "1.5.5";
+export const CURSOR_INTERACTIVE_MESSAGE = "Cursor requested interactive input, which is unavailable in cloud workspaces.";
 export type { AgentUsage as CursorAgentUsage } from "@cursor/sdk";
 export interface NativeResult { id: string; status: string; result?: string; error?: { message?: string; code?: string }; model?: { id: string }; usage?: unknown }
 export interface NativeRun {
