@@ -310,6 +310,7 @@ export default defineConfig(({ command, mode }) => ({
     include: [
       "@xterm/xterm",
       "@xterm/addon-fit",
+      "@xterm/addon-unicode11",
       // @pierre/trees ships its React surface as a subpath export
       // (`@pierre/trees/react`). The dep pre-scan above is scoped to
       // index.html via `entries`, and Vite's dev server doesn't
