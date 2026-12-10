@@ -9251,6 +9251,98 @@
         "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadRealtimeStartParams.ts",
         "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json"
       ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "c87bbd871a7334f044d2c6d48b77f6bf88870c64772570370328bae573ed4cda",
+      "disposition": "generated-only",
+      "rationale": "The server notification union adds thread/sample/textDelta, sent only for a thread/sample request with stream set. Zeros never sends thread/sample on Local or cloud, so it is classified forwarded and cannot change a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/ServerNotification.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "9fe16fa309deee0857d9c1d8c73263d3eb522823f14eb37cc4644545aebdd152",
+      "disposition": "generated-only",
+      "rationale": "The server notification union adds thread/sample/textDelta, sent only for a thread/sample request with stream set. Zeros never sends thread/sample on Local or cloud, so it is classified forwarded and cannot change a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/ServerNotification.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "61772ca142a787355009b00f4618b9e48d8c3377b07359e520c420815b9eddfc",
+      "disposition": "generated-only",
+      "rationale": "Regenerated the aggregate protocol schema from the 0.175.0 binary. The individual declarations record the reviewed sample streaming, spend-control unit, rate-limit provider and local-session policy changes.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/generated/codex_app_server_protocol.schemas.json"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "5cc277025773ead9be702431bb167cb93da07ff411fd4c251c95b430b736eba0",
+      "disposition": "implemented",
+      "rationale": "Managed requirements add allowLocal. When it is false, Local Codex chats, resumes and forks and cloud Codex sessions stop before any thread request with the organization-policy message; absent or true keeps today's behavior.",
+      "evidence": [
+        "packages/protocol/src/agent-modes.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/cloud-worker/src/drivers/codex/driver.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/__tests__/app-server-adapter-requirements.test.ts",
+        "apps/cloud-worker/src/drivers/codex/__tests__/requirements.test.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "8e23f745b5aa9ac0f727bad796ba30faece30ef202db207275715e44b694e47e",
+      "disposition": "generated-only",
+      "rationale": "Account rate-limit reads accept an optional threadId to select a loaded thread's provider. Zeros reads account-wide limits for the default provider and omits it, which keeps the previous request.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/app-server-adapter.ts",
+        "apps/desktop/electron/provider-subscription-drivers.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "e7768933b34b67fb9fbbf445d7f048f7ea53e009ecec47175e53bf09cd7bc190",
+      "disposition": "preserved-generically",
+      "rationale": "Spend-control snapshots gain a unit (credit or usd) and an unlimited limit. Zeros keeps individualLimit as an opaque diagnostic and only acts on spendControlReached; no limit, used or remainingPercent value is displayed or compared.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/provider-diagnostics.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/SpendControlLimitSnapshot.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "71f969f55d3e099304316a35e11e8430fc3ac7b6b3f41a92f2b6639afce466de",
+      "disposition": "preserved-generically",
+      "rationale": "Spend-control snapshots gain a unit (credit or usd) and an unlimited limit. Zeros keeps individualLimit as an opaque diagnostic and only acts on spendControlReached; no limit, used or remainingPercent value is displayed or compared.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/provider-diagnostics.ts",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/SpendControlUnit.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "442b3be38aa93cd633a38a4f7fadf385ce884639917fc5bb6eb6036ab90ba8b9",
+      "disposition": "generated-only",
+      "rationale": "thread/sample gains an optional stream flag. The request is classified generated-only; no Local or cloud caller sends it.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadSampleParams.ts"
+      ]
+    },
+    {
+      "provider": "codex",
+      "fingerprint": "b73e9da86474be757c95827c9bc3f118df09912058fead569354156146f5bfe9",
+      "disposition": "generated-only",
+      "rationale": "The server notification union adds thread/sample/textDelta, sent only for a thread/sample request with stream set. Zeros never sends thread/sample on Local or cloud, so it is classified forwarded and cannot change a transcript.",
+      "evidence": [
+        "apps/desktop/src/engine/agents/adapters/codex/protocol-coverage.json",
+        "apps/desktop/src/engine/agents/adapters/codex/generated/v2/ThreadSampleTextDeltaNotification.ts"
+      ]
     }
   ]
 }
