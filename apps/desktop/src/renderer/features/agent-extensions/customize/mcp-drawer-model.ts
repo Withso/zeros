@@ -1,4 +1,5 @@
 import { asString, endpointSummary, transportOf, type RawServer } from "../mcp-server-model";
+import { availableToLabel, type McpAvailability } from "./customize-view-model";
 
 const TRANSPORT_LABEL = { stdio: "STDIO", http: "Streamable HTTP", sse: "Legacy SSE" } as const;
 
@@ -9,9 +10,14 @@ export interface McpDrawerFact {
   mono?: boolean;
 }
 
-/** The read-only Metadata section, from data the list already holds. Local
- * settings servers are available on this computer only. */
-export function mcpServerMetadata(server: RawServer, source: string): McpDrawerFact[] {
+/** The read-only Metadata section, from data the list already holds. Without
+ * an availability the server is a local settings server on this computer. */
+export function mcpServerMetadata(
+  server: RawServer,
+  source: string,
+  availability: McpAvailability = { storage: "local" },
+  organizationName: string | null = null,
+): McpDrawerFact[] {
   const transport = transportOf(server);
   return [
     { label: "Source", value: source },
@@ -19,7 +25,7 @@ export function mcpServerMetadata(server: RawServer, source: string): McpDrawerF
     transport === "stdio"
       ? { label: "Command", value: endpointSummary(server), mono: true }
       : { label: "URL", value: endpointSummary(server), mono: true },
-    { label: "Available to", value: "This computer" },
+    { label: "Available to", value: availableToLabel(availability, organizationName) },
     { label: "Identifier", value: asString(server.name) || "(unnamed)", mono: true },
   ];
 }

@@ -20,6 +20,7 @@ const fixture = vi.hoisted(() => {
     doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
     composed: new Map<string, ComposedMcpServerWire[] | Error>(),
     resolveComposed: vi.fn(),
+    auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
   };
 });
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge }));
@@ -33,8 +34,10 @@ vi.mock("../../settings/use-settings", async (original) => ({
   useSettingsLayer: () => ({ layer: { doc: fixture.doc }, loading: false, error: null }),
 }));
 vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
+vi.mock("../../auth/use-auth", () => ({ useAuth: () => fixture.auth }));
 
 const { CustomizeRedesign } = await import("../customize/customize-redesign");
+const { removeSetting, setSetting } = await import("../../../platform/settings");
 
 const CLOUD_B: Identity = {
   kind: "cloud", organizationId: "org-b", workspaceId: "ws-b", generation: 1, authorityEpoch: 1, engineInstanceId: "engine-b",
@@ -150,5 +153,25 @@ describe("the Customize redesign", () => {
     });
     expect(dialog()).not.toBeNull();
     outside.remove();
+  });
+
+  it("signed out, Myself asks to sign in while This computer keeps working", async () => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting("customize:view:local", "user");
+    try {
+      await render();
+      expect(host.querySelector("[data-customize-signed-out]")).not.toBeNull();
+      expect(rowButton("docs")).toBeUndefined();
+      const signIn = [...host.querySelectorAll("button")].find((button) => button.textContent === "Sign in")!;
+      await act(async () => signIn.click());
+      expect(fixture.auth.startBrowserSignIn).toHaveBeenCalled();
+    } finally {
+      removeSetting("customize:view:local");
+    }
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render();
+    expect(host.querySelector("[data-customize-signed-out]")).toBeNull();
+    expect(rowButton("docs")).toBeDefined();
   });
 });

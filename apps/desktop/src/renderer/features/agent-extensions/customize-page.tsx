@@ -338,9 +338,11 @@ function LocalCustomizePage({
 export function CustomizePage({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const organization = useActiveOrganization();
   const { me } = useTeams();
+  // The redesign owns every owner behind its flag; each account and
+  // organization gets a fresh instance so no state crosses owners.
+  if (isFeatureEnabled("customize-redesign"))
+    return <CustomizeRedesign key={`${getOrganizationStoreGeneration()}:${me?.user.id ?? ""}:${organization?.id ?? "local"}`} surfaceActive={surfaceActive} />;
   return organization && !organization.isPersonal
     ? <OrganizationMcpPage key={`${getOrganizationStoreGeneration()}:${me?.user.id}:${organization.id}`} organization={organization} surfaceActive={surfaceActive} />
-    : isFeatureEnabled("customize-redesign")
-      ? <CustomizeRedesign surfaceActive={surfaceActive} />
-      : <LocalCustomizePage surfaceActive={surfaceActive} />;
+    : <LocalCustomizePage surfaceActive={surfaceActive} />;
 }

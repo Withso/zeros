@@ -47,7 +47,8 @@ interface ImportResult {
   secrets: McpSecretChanges;
 }
 
-function importToSettings(srv: DiscoveredMcpServerWire, credentialId: string = crypto.randomUUID()): ImportResult {
+/** One discovered server as a settings entry plus its write-only secrets. */
+export function importToSettings(srv: DiscoveredMcpServerWire, credentialId: string = crypto.randomUUID()): ImportResult {
   const oauth = srv.transport !== "stdio" ? srv.oauth : undefined;
   const draft = secureDraftFromServer({
     ...srv,

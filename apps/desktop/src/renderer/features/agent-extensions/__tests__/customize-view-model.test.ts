@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  availableToLabel,
+  customizeViewKey,
+  customizeViewOwner,
+  findDuplicateAddress,
+  isCloudView,
+  mcpAddress,
+  pruneViewOwners,
+  rememberViewOwner,
+  resolveCustomizeView,
+  rowNeedsAttention,
+  viewLabel,
+  viewsNeedingAttention,
+  type CustomizeViewContext,
+} from "../customize/customize-view-model";
+
+const context = (over: Partial<CustomizeViewContext> = {}): CustomizeViewContext => ({
+  localRepoIds: new Set(["p1"]),
+  localReposConfirmed: true,
+  githubRepos: new Set(["acme/app"]),
+  ...over,
+});
+
+describe("Customize view ids", () => {
+  it("are keyed per organization, with the device owner as local", () => {
+    expect(customizeViewOwner(null)).toBe("local");
+    expect(customizeViewOwner({ id: "org-a", isPersonal: true })).toBe("local");
+    expect(customizeViewOwner({ id: "org-a", isPersonal: false })).toBe("org-a");
+    expect(customizeViewKey("org-a")).toBe("customize:view:org-a");
+    expect(isCloudView("local")).toBe(false);
+    expect(isCloudView("repo:p1")).toBe(false);
+    expect(isCloudView("user")).toBe(true);
+    expect(isCloudView("gh:acme/app")).toBe(true);
+  });
+
+  it("restores valid views and prunes stale repositories to This computer", () => {
+    for (const view of ["local", "user", "org", "repo:p1", "gh:acme/app", "gh:Acme/App"])
+      expect(resolveCustomizeView(view, context())).toEqual({ view, prune: false });
+    expect(resolveCustomizeView("repo:gone", context())).toEqual({ view: "local", prune: true });
+    expect(resolveCustomizeView("gh:acme/gone", context())).toEqual({ view: "local", prune: true });
+    expect(resolveCustomizeView("bogus", context())).toEqual({ view: "local", prune: true });
+    expect(resolveCustomizeView(42, context())).toEqual({ view: "local", prune: true });
+    expect(resolveCustomizeView(null, context())).toEqual({ view: "local", prune: false });
+  });
+
+  it("keeps an unconfirmed repository instead of snapping away while lists load", () => {
+    expect(resolveCustomizeView("repo:p2", context({ localRepoIds: new Set(), localReposConfirmed: false })))
+      .toEqual({ view: "repo:p2", prune: false });
+    expect(resolveCustomizeView("gh:acme/new", context({ githubRepos: null }))).toEqual({ view: "gh:acme/new", prune: false });
+  });
+
+  it("remembers each organization's view across A → B → A and bounds the owners", () => {
+    const store = new Map<string, unknown>();
+    const remember = (owner: string, view: string) => {
+      store.set(customizeViewKey(owner), view);
+      const next = rememberViewOwner(store.get("owners"), owner, 2);
+      store.set("owners", next.owners);
+      for (const evicted of next.evicted) store.delete(customizeViewKey(evicted));
+    };
+    remember("org-a", "org");
+    remember("org-b", "user");
+    expect(resolveCustomizeView(store.get(customizeViewKey("org-a")), context()).view).toBe("org");
+    expect(resolveCustomizeView(store.get(customizeViewKey("org-b")), context()).view).toBe("user");
+    remember("org-a", "gh:acme/app");
+    expect(resolveCustomizeView(store.get(customizeViewKey("org-a")), context()).view).toBe("gh:acme/app");
+    expect(store.get("owners")).toEqual(["org-b", "org-a"]);
+    remember("local", "local");
+    expect(store.has(customizeViewKey("org-b"))).toBe(false);
+    expect(store.get("owners")).toEqual(["org-a", "local"]);
+  });
+
+  it("prunes owners that are no longer organizations, never the device owner", () => {
+    expect(pruneViewOwners(["local", "org-a", "org-b"], new Set(["org-b"]))).toEqual({ owners: ["local", "org-b"], evicted: ["org-a"] });
+    expect(pruneViewOwners(["org-a"], null)).toEqual({ owners: ["org-a"], evicted: [] });
+    expect(pruneViewOwners("junk", new Set())).toEqual({ owners: [], evicted: [] });
+  });
+});
+
+describe("Needs attention", () => {
+  it("counts enabled servers that need sign-in or failed", () => {
+    expect(rowNeedsAttention({ server: {}, tone: "warning" })).toBe(true);
+    expect(rowNeedsAttention({ server: {}, tone: "error" })).toBe(true);
+    expect(rowNeedsAttention({ server: {}, tone: "neutral" })).toBe(false);
+    expect(rowNeedsAttention({ server: {}, tone: "success" })).toBe(false);
+    expect(rowNeedsAttention({ server: { enabled: false }, tone: "error" })).toBe(false);
+  });
+
+  it("marks every view a row is listed in", () => {
+    const views = viewsNeedingAttention([
+      { views: ["user", "gh:acme/app"], server: {}, tone: "warning" },
+      { views: ["org"], server: {}, tone: "success" },
+      { views: ["local"], server: { enabled: false }, tone: "error" },
+    ]);
+    expect([...views].sort()).toEqual(["gh:acme/app", "user"]);
+  });
+});
+
+describe("D37: the same address in another view", () => {
+  it("compares URLs without case, trailing slash or default port, and commands with arguments", () => {
+    expect(mcpAddress({ transport: "http", url: "https://MCP.Example.com:443/mcp/" })).toBe(mcpAddress({ transport: "http", url: "https://mcp.example.com/mcp" }));
+    expect(mcpAddress({ transport: "http", url: "https://mcp.example.com/a" })).not.toBe(mcpAddress({ transport: "http", url: "https://mcp.example.com/b" }));
+    expect(mcpAddress({ command: "npx", args: ["-y", "server"] })).toBe("cmd:npx -y server");
+    expect(mcpAddress({ transport: "http", url: "" })).toBe("");
+  });
+
+  it("finds a server with that address in another view only", () => {
+    const entries = [
+      { view: "local" as const, viewLabel: "This computer", server: { name: "docs", transport: "http", url: "https://docs.example/mcp" } },
+      { view: "user" as const, viewLabel: "Myself", server: { name: "files", command: "npx", args: ["files"] } },
+    ];
+    expect(findDuplicateAddress({ transport: "http", url: "https://docs.example/mcp/" }, entries, "user")?.viewLabel).toBe("This computer");
+    expect(findDuplicateAddress({ transport: "http", url: "https://docs.example/mcp" }, entries, "local")).toBeNull();
+    expect(findDuplicateAddress({ command: "npx", args: ["files"] }, entries, "org")?.server.name).toBe("files");
+    expect(findDuplicateAddress({ transport: "http", url: "https://other.example/mcp" }, entries, "org")).toBeNull();
+  });
+});
+
+describe("Labels", () => {
+  it("says who and where a server is available to", () => {
+    expect(availableToLabel({ storage: "local" }, "Acme")).toBe("This computer");
+    expect(availableToLabel({ storage: "found" }, "Acme")).toBe("This computer");
+    expect(availableToLabel({ storage: "repo-local", repositoryName: "app" }, "Acme")).toBe("This computer · app");
+    expect(availableToLabel({ storage: "cloud", owner: "user", repository: null }, "Acme")).toBe("You · Myself in Acme");
+    expect(availableToLabel({ storage: "cloud", owner: "organization", repository: null }, "Acme")).toBe("Everyone in Acme");
+    expect(availableToLabel({ storage: "cloud", owner: "organization", repository: "acme/app" }, "Acme")).toBe("Everyone in Acme · acme/app");
+  });
+
+  it("names views", () => {
+    expect(viewLabel("local", { organization: "Acme" })).toBe("This computer");
+    expect(viewLabel("user", { organization: "Acme" })).toBe("Myself");
+    expect(viewLabel("org", { organization: "Acme" })).toBe("Acme");
+    expect(viewLabel("gh:acme/app", { organization: "Acme" })).toBe("acme/app");
+    expect(viewLabel("repo:p1", { organization: null, repository: "App" })).toBe("App");
+  });
+});

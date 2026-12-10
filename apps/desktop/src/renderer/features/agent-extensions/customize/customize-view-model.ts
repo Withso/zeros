@@ -1,0 +1,173 @@
+// ──────────────────────────────────────────────────────────
+// Customize redesign: the view model (no React, unit-tested)
+// ──────────────────────────────────────────────────────────
+//
+// "Install MCPs for [This computer | Myself | <Org> | Repositories ›]". Each
+// view is one storage owner:
+//   local          This computer: the user settings layer on this Mac.
+//   user           Myself: control-plane servers owned by me in the org.
+//   org            <Org>: control-plane servers owned by the organization.
+//   repo:<id>      A repository on this computer (its personal local layer).
+//   gh:<owner/n>   An organization repository from the GitHub catalog.
+// The last view is remembered per organization and validated like
+// decodeCustomizeScope: a removed repository falls back to This computer.
+
+import { asString, transportOf, type RawServer } from "../mcp-server-model";
+
+export type CustomizeViewId = "local" | "user" | "org" | `repo:${string}` | `gh:${string}`;
+
+export const CUSTOMIZE_VIEW_KEY_PREFIX = "customize:view:";
+/** The owners that have a remembered view, oldest first (bounded). */
+export const CUSTOMIZE_VIEW_OWNERS_KEY = "customize:view-owners";
+export const CUSTOMIZE_VIEW_OWNERS_MAX = 16;
+/** The device Personal owner; organizations use their id. */
+export const LOCAL_VIEW_OWNER = "local";
+
+export function customizeViewOwner(organization: { id: string; isPersonal: boolean } | null | undefined): string {
+  return !organization || organization.isPersonal ? LOCAL_VIEW_OWNER : organization.id;
+}
+
+export function customizeViewKey(owner: string): string {
+  return `${CUSTOMIZE_VIEW_KEY_PREFIX}${owner}`;
+}
+
+export function isCloudView(view: CustomizeViewId): boolean {
+  return view === "user" || view === "org" || view.startsWith("gh:");
+}
+
+export function localRepoOfView(view: CustomizeViewId): string | null {
+  return view.startsWith("repo:") ? view.slice("repo:".length) : null;
+}
+
+export function githubRepoOfView(view: CustomizeViewId): string | null {
+  return view.startsWith("gh:") ? view.slice("gh:".length) : null;
+}
+
+export interface CustomizeViewContext {
+  /** Live project ids on this computer. */
+  localRepoIds: ReadonlySet<string>;
+  /** False while the project list may still be hydrating (empty at boot). */
+  localReposConfirmed: boolean;
+  /** Organization repositories (lowercased `owner/name`), or null until the
+   * catalog has been read for this organization. */
+  githubRepos: ReadonlySet<string> | null;
+}
+
+/** The view a stored value restores to, and whether the stored value is
+ * stale and should be written back. Unknown repositories stay selected while
+ * their list is unconfirmed so a slow catalog never snaps the page away. */
+export function resolveCustomizeView(raw: unknown, context: CustomizeViewContext): { view: CustomizeViewId; prune: boolean } {
+  if (raw === "local" || raw === "user" || raw === "org") return { view: raw, prune: false };
+  if (typeof raw === "string" && raw.startsWith("repo:") && raw.length > "repo:".length) {
+    const id = raw.slice("repo:".length);
+    if (context.localRepoIds.has(id)) return { view: raw as CustomizeViewId, prune: false };
+    return context.localReposConfirmed ? { view: "local", prune: true } : { view: raw as CustomizeViewId, prune: false };
+  }
+  if (typeof raw === "string" && /^gh:[^/\s]+\/[^/\s]+$/.test(raw)) {
+    if (!context.githubRepos) return { view: raw as CustomizeViewId, prune: false };
+    return context.githubRepos.has(raw.slice(3).toLowerCase())
+      ? { view: raw as CustomizeViewId, prune: false }
+      : { view: "local", prune: true };
+  }
+  return { view: "local", prune: raw !== null && raw !== undefined };
+}
+
+function ownerList(raw: unknown): string[] {
+  return Array.isArray(raw) ? [...new Set(raw.filter((value): value is string => typeof value === "string" && value.length > 0))] : [];
+}
+
+/** Records an owner as most recent. Owners past the bound are evicted; their
+ * stored view is removed by the caller. */
+export function rememberViewOwner(raw: unknown, owner: string, max = CUSTOMIZE_VIEW_OWNERS_MAX): { owners: string[]; evicted: string[] } {
+  const owners = [...ownerList(raw).filter((value) => value !== owner), owner];
+  const evicted = owners.length > max ? owners.splice(0, owners.length - max) : [];
+  return { owners, evicted };
+}
+
+/** Drops owners that are no longer organizations of this account. The device
+ * owner is always live. Null `live` (not yet confirmed) prunes nothing. */
+export function pruneViewOwners(raw: unknown, live: ReadonlySet<string> | null): { owners: string[]; evicted: string[] } {
+  const owners = ownerList(raw);
+  if (!live) return { owners, evicted: [] };
+  const kept = owners.filter((owner) => owner === LOCAL_VIEW_OWNER || live.has(owner));
+  return { owners: kept, evicted: owners.filter((owner) => !kept.includes(owner)) };
+}
+
+// ── Rows and attention ───────────────────────────────────
+
+export type McpRowTone = "neutral" | "success" | "warning" | "error";
+
+/** One amber dot for anything that needs the person: an enabled server that
+ * needs sign-in or failed (D32). A switched-off server needs nothing. */
+export function rowNeedsAttention(row: { server: RawServer; tone: McpRowTone }): boolean {
+  return row.server.enabled !== false && (row.tone === "warning" || row.tone === "error");
+}
+
+/** The views with something needing attention, for the picker's dots. */
+export function viewsNeedingAttention(rows: readonly { views: readonly CustomizeViewId[]; server: RawServer; tone: McpRowTone }[]): Set<CustomizeViewId> {
+  const views = new Set<CustomizeViewId>();
+  for (const row of rows) if (rowNeedsAttention(row)) for (const view of row.views) views.add(view);
+  return views;
+}
+
+// ── D37: the same address in another view ────────────────
+
+/** A comparable address: a URL without case, default port or trailing slash,
+ * or a command with its arguments. Empty when there is nothing to compare. */
+export function mcpAddress(server: RawServer): string {
+  if (transportOf(server) !== "stdio") {
+    const raw = asString(server.url).trim();
+    if (!raw) return "";
+    try {
+      const url = new URL(raw);
+      const path = url.pathname.replace(/\/+$/, "");
+      return `url:${url.protocol}//${url.host.toLowerCase()}${path}${url.search}`;
+    } catch {
+      return `url:${raw.toLowerCase()}`;
+    }
+  }
+  const command = asString(server.command).trim();
+  if (!command) return "";
+  const args = Array.isArray(server.args) ? server.args.filter((arg): arg is string => typeof arg === "string") : [];
+  return `cmd:${[command, ...args].map((part) => part.trim()).filter(Boolean).join(" ")}`;
+}
+
+export interface McpAddressEntry {
+  view: CustomizeViewId;
+  /** The view's label, as the warning names it. */
+  viewLabel: string;
+  server: RawServer;
+}
+
+/** The first server in another view with the same address, if any (D37). */
+export function findDuplicateAddress(candidate: RawServer, entries: readonly McpAddressEntry[], target: CustomizeViewId): McpAddressEntry | null {
+  const address = mcpAddress(candidate);
+  if (!address) return null;
+  return entries.find((entry) => entry.view !== target && mcpAddress(entry.server) === address) ?? null;
+}
+
+// ── Labels ───────────────────────────────────────────────
+
+export interface McpAvailability {
+  storage: "local" | "repo-local" | "inherited" | "found" | "cloud";
+  owner?: "organization" | "user";
+  repository?: string | null;
+  /** A local repository's display name. */
+  repositoryName?: string;
+}
+
+/** Metadata › Available to: who and where a server runs. */
+export function availableToLabel(row: McpAvailability, organizationName: string | null): string {
+  const org = organizationName ?? "your organization";
+  if (row.storage === "repo-local") return `This computer · ${row.repositoryName ?? "this repository"}`;
+  if (row.storage !== "cloud") return "This computer";
+  const where = row.repository ? ` · ${row.repository}` : "";
+  return row.owner === "organization" ? `Everyone in ${org}${where}` : `You · Myself in ${org}${where}`;
+}
+
+export function viewLabel(view: CustomizeViewId, names: { organization: string | null; repository?: string }): string {
+  if (view === "local") return "This computer";
+  if (view === "user") return "Myself";
+  if (view === "org") return names.organization ?? "Organization";
+  return names.repository ?? (githubRepoOfView(view) ?? "Repository");
+}

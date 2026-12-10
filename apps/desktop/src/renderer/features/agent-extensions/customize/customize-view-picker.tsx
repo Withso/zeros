@@ -1,0 +1,132 @@
+// "Install MCPs for [view] in <Org>": This computer, Myself, the organization
+// and a searchable Repositories submenu. A view needing attention carries one
+// amber dot beside its label (D24, D32): no count, and a spoken label.
+
+import { useState } from "react";
+import { Check, ChevronDownIcon } from "lucide-react";
+
+import { cn } from "../../../shared/ui/cn";
+import { Button } from "../../../shared/ui/primitives/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "../../../shared/ui/primitives/dropdown-menu";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../../../shared/ui/primitives/command";
+import type { Project } from "../../../state/projects-store";
+import { RepositoryIcon } from "../../repositories/repository-icon";
+import type { CustomizeViewId } from "./customize-view-model";
+
+/** The one attention mark: an amber dot with an accessible name. */
+export function AttentionDot({ className }: { className?: string }) {
+  return (
+    <span data-attention-dot="" className={cn("inline-flex shrink-0 items-center", className)}>
+      <span aria-hidden="true" className="bg-yellow-text size-1.5 rounded-full" />
+      <span className="sr-only">Needs attention</span>
+    </span>
+  );
+}
+
+export function CustomizeViewPicker({ view, label, organizationName, localRepos, githubRepos, githubError, attention, onChange, onWarmRepositories }: {
+  view: CustomizeViewId;
+  label: string;
+  /** The organization view's name, or null when no organization has a cloud. */
+  organizationName: string | null;
+  localRepos: readonly Project[];
+  /** Organization repositories, undefined until read. */
+  githubRepos: readonly { value: string; label: string }[] | undefined;
+  githubError?: string | null;
+  attention: ReadonlySet<CustomizeViewId>;
+  onChange: (view: CustomizeViewId) => void;
+  /** Pointer or focus on Repositories: read the catalog ahead of the click. */
+  onWarmRepositories: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const repoAttention = [...attention].some((id) => id.startsWith("gh:") || id.startsWith("repo:"));
+  const otherAttention = [...attention].some((id) => id !== view);
+  const choose = (next: CustomizeViewId) => { onChange(next); setOpen(false); setQuery(""); };
+  const top: { id: CustomizeViewId; label: string }[] = [
+    { id: "local", label: "This computer" },
+    { id: "user", label: "Myself" },
+    ...(organizationName ? [{ id: "org" as const, label: organizationName }] : []),
+  ];
+  return (
+    <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="secondary" size="compact" aria-label={`Install MCPs for ${label}`} className="max-w-60 gap-1.5">
+          <span className="min-w-0 truncate">{label}</span>
+          {otherAttention ? <AttentionDot /> : null}
+          <ChevronDownIcon aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <DropdownMenuRadioGroup value={view} onValueChange={(next) => choose(next as CustomizeViewId)}>
+          {top.map((item) => (
+            <DropdownMenuRadioItem key={item.id} value={item.id} className="gap-2">
+              <span className="min-w-0 truncate">{item.label}</span>
+              {attention.has(item.id) ? <AttentionDot /> : null}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger className="gap-2" onPointerEnter={onWarmRepositories} onFocus={onWarmRepositories}>
+            <span className="min-w-0 truncate">Repositories</span>
+            {repoAttention ? <AttentionDot /> : null}
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent className="w-72 p-0">
+            <Command
+              loop
+              // The menu would take letters for typeahead and arrows for its
+              // own rows; the search owns them here.
+              onKeyDown={(event) => { if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation(); }}
+            >
+              <CommandInput value={query} onValueChange={setQuery} placeholder="Search repositories" aria-label="Search repositories" />
+              <CommandList>
+                <CommandEmpty>{githubError && !localRepos.length ? githubError : "No repositories match."}</CommandEmpty>
+                {localRepos.length ? (
+                  <CommandGroup heading="On this computer">
+                    {localRepos.map((project) => {
+                      const id = `repo:${project.id}` as const;
+                      return (
+                        <CommandItem key={id} value={`${project.name} ${project.repoSlug} ${id}`} onSelect={() => choose(id)} className="gap-2">
+                          <span className="bg-bg2-hover inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm" aria-hidden="true">
+                            <RepositoryIcon project={project} className="size-full rounded-sm" />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                          {attention.has(id) ? <AttentionDot /> : null}
+                          {view === id ? <Check className="text-fg1 size-3.5" aria-label="Current" /> : null}
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                ) : null}
+                {githubRepos?.length ? (
+                  <CommandGroup heading={organizationName ? `${organizationName} on GitHub` : "On GitHub"}>
+                    {githubRepos.map((repo) => {
+                      const id = `gh:${repo.value}` as const;
+                      return (
+                        <CommandItem key={id} value={`${repo.label} ${id}`} onSelect={() => choose(id)} className="gap-2">
+                          <span className="min-w-0 flex-1 truncate">{repo.label}</span>
+                          {attention.has(id) ? <AttentionDot /> : null}
+                          {view === id ? <Check className="text-fg1 size-3.5" aria-label="Current" /> : null}
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                ) : null}
+              </CommandList>
+            </Command>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
