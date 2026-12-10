@@ -6,7 +6,7 @@
 // ============================================
 
 import type { Workspace } from "../platform/git";
-import { projectGroupLookup } from "../state/project-identity";
+import { projectDisplayName, projectGroupLookup } from "../state/project-identity";
 import type { Project } from "../state/projects-store";
 import type {
   SidebarExtraGrouping,
@@ -89,7 +89,7 @@ export function sidebarProjectionArgs(ctx: SidebarProjectionContext) {
           subGroup: (item: SidebarWorkspaceItem): SidebarSubgroupKey => {
             if (thenBy !== "repository") return groupOf(thenBy, item);
             const project = repositoryOf(item.project);
-            return { key: project.id, label: project.name, order: projectRank.get(project.id) ?? projects.length, project };
+            return { key: project.id, label: projectDisplayName(project, headOf), order: projectRank.get(project.id) ?? projects.length, project };
           },
         }
       : {}),

@@ -53,6 +53,7 @@ import {
 import { canOpenPathLocally } from "../../platform/app";
 import { OpenAppIcon } from "../../features/agent/open-app-icon";
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
+import { useProjectDisplayName } from "../../state/use-project-display-name";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 
 // Transparent and borderless on the column's bg1; h-10 aligns this toolbar with
@@ -433,6 +434,7 @@ export function ConversationHeader({
   // Reactive, so the "Open in" dropdown appears once a late preload bridge lands;
   // called before the early return (rules of hooks).
   const nativeReady = useNativeRuntime().ready;
+  const projectName = useProjectDisplayName(project);
 
   // Empty state — no active chat, or chat folder isn't in a tracked
   // project. The top bar still renders so the chrome doesn't jump
@@ -465,9 +467,9 @@ export function ConversationHeader({
     <div data-tauri-drag-region className={TOPBAR_CLS}>
       <div className={BREADCRUMB_CLS}>
         <span className={PROJECT_ICON_CLS} aria-hidden="true">
-          <RepositoryIcon project={project} className="size-full rounded-sm" />
+          <RepositoryIcon project={project} name={projectName ?? project.name} className="size-full rounded-sm" />
         </span>
-        <span className={PROJECT_NAME_CLS}>{project.name}</span>
+        <span className={PROJECT_NAME_CLS}>{projectName ?? project.name}</span>
         <span className={SEP_CLS} aria-hidden="true">
           ›
         </span>
