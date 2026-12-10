@@ -878,7 +878,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     }
     // A diff is read only up to its limit, as the control plane reads it.
     let unread: CloudPrFailure["cause"] = "unreadable";
-    const text = lookup.diffPath ? await boundedText(response, lookup.maxBytes).catch(() => "")
+    const text = lookup.diffPath ? await boundedText(response, lookup.maxBytes).catch((error: unknown) => {
+      throw failure.unavailable({ cause: thrown(error), lookup: lookup.name });
+    })
       : await response.text().catch((error: unknown) => { unread = thrown(error); return ""; });
     current();
     if (text === null || text.length > lookup.maxBytes) throw failure.fallback();

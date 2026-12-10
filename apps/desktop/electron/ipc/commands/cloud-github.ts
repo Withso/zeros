@@ -61,7 +61,7 @@ function readOnMac<T, D>(command: CloudPrCommand, args: unknown, read: (reader: 
       mainCloudRequestCensus.prDecline(error.reason ?? "inexact");
       return declined;
     }
-    // Which read failed and its closed cause, for main.log; the renderer reads that part through Zeros once.
+    // Which read failed and its closed cause, for main.log; a PR part or the Review diff is then read through Zeros once.
     if (!(error instanceof CloudPrReadError) || error.code === "GITHUB_API_ERROR")
       console.warn(`[cloud-pr] ${describeCloudPrFailure(command, args, error)}`);
     if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
