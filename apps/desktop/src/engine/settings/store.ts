@@ -27,6 +27,21 @@ export class SettingsStoreError extends Error {
 
 /** User-layer rows share the settings table with internal flags (scope 'local'); only these rows belong to the layer. */
 const USER_SCOPE = "mac";
+/** Stands in for a value held in a credential vault; the only value an `env` row may carry. */
+export const SECRET_VALUE_MARKER = "${zeros.secret}";
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
+}
+
+/** Secrets never enter zeros.db: MCP servers carry literal env and header values, and env values belong in the vault. */
+function assertNoSecretSettings(doc: RawSettingsDoc): void {
+  const servers = isPlainObject(doc.mcp) ? doc.mcp.servers : undefined;
+  if (servers !== undefined && servers !== null) throw new Error("MCP servers are not stored in settings rows");
+  if (doc.env === undefined || doc.env === null) return;
+  const literal = !isPlainObject(doc.env) || Object.values(doc.env).some((value) => value !== null && value !== undefined && value !== SECRET_VALUE_MARKER);
+  if (literal) throw new Error("environment values are stored in the vault, not in settings rows");
+}
 
 interface Scope {
   table: "settings" | "repo_settings" | "workspace_settings";
@@ -64,26 +79,34 @@ function scopeFor(ref: SettingsLayerRef): Scope {
   }
 }
 
-function selectRows(db: Database.Database, scope: Scope): Array<{ key: string; value: string }> {
+interface StoredRow {
+  key: string;
+  value: string;
+  updated_at: string;
+}
+
+function selectRows(db: Database.Database, scope: Scope): StoredRow[] {
   if (scope.table === "settings")
     return db
-      .prepare("SELECT key, value FROM settings WHERE scope = ? AND user_id IS NULL AND deprecated_at IS NULL")
-      .all(USER_SCOPE) as Array<{ key: string; value: string }>;
+      .prepare("SELECT key, value, updated_at FROM settings WHERE scope = ? AND user_id IS NULL AND deprecated_at IS NULL")
+      .all(USER_SCOPE) as StoredRow[];
   const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
   return db
-    .prepare(`SELECT key, value FROM ${scope.table} WHERE ${column} = ? AND deprecated_at IS NULL`)
-    .all(scope.id) as Array<{ key: string; value: string }>;
+    .prepare(`SELECT key, value, updated_at FROM ${scope.table} WHERE ${column} = ? AND deprecated_at IS NULL`)
+    .all(scope.id) as StoredRow[];
 }
 
 function upsertRow(db: Database.Database, scope: Scope, key: string, value: string): void {
   if (scope.table === "settings") {
-    db.prepare(
+    const { changes } = db.prepare(
       `INSERT INTO settings (key, value, scope, version, created_at, updated_at)
        VALUES (?, ?, ?, 1, datetime('now'), datetime('now'))
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, version = settings.version + 1,
          updated_at = excluded.updated_at, deprecated_at = NULL
        WHERE settings.scope = excluded.scope AND settings.user_id IS NULL`,
     ).run(key, value, USER_SCOPE);
+    // The conflict guard skips a row owned by an internal flag or another user; never drop the write silently.
+    if (changes === 0) throw new Error(`settings key ${key} is held by another row`);
     return;
   }
   const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
@@ -104,18 +127,24 @@ function deleteRow(db: Database.Database, scope: Scope, key: string): void {
   db.prepare(`DELETE FROM ${scope.table} WHERE ${column} = ? AND key = ?`).run(scope.id, key);
 }
 
-function layerRows(db: Database.Database, scope: Scope): Map<string, string> {
-  const rows = new Map<string, string>();
+interface LayerRows {
+  values: Map<string, string>;
+  updatedAt: Map<string, string>;
+}
+
+function layerRows(db: Database.Database, scope: Scope): LayerRows {
+  const rows: LayerRows = { values: new Map(), updatedAt: new Map() };
   for (const row of selectRows(db, scope)) {
     if (row.key.startsWith(INTERNAL_ROW_PREFIX) && !isManagedRowKey(row.key)) continue;
-    rows.set(row.key, row.value);
+    rows.values.set(row.key, row.value);
+    rows.updatedAt.set(row.key, row.updated_at);
   }
   return rows;
 }
 
-function assemble(rows: Map<string, string>): StoredSettingsRead {
-  const { doc, warnings } = rowsToDoc(rows);
-  return { doc, exists: rows.size > 0, ...(warnings.length ? { warnings } : {}) };
+function assemble(rows: LayerRows): StoredSettingsRead {
+  const { doc, warnings } = rowsToDoc(rows.values, rows.updatedAt);
+  return { doc, exists: rows.values.size > 0, ...(warnings.length ? { warnings } : {}) };
 }
 
 function copyRead(read: StoredSettingsRead): StoredSettingsRead {
@@ -128,6 +157,8 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>();
+/** Layers the innermost open transaction changed; nested transactions hand theirs to the outer one on success. */
+let openChanges: Map<string, SettingsLayerRef> | null = null;
 let generation = 0;
 const listeners = new Set<(refs: SettingsLayerRef[]) => void>();
 
@@ -156,6 +187,8 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
     return { doc: {}, exists: false, error: "settings are unavailable while the engine hands off its database" };
   }
   const db = openZerosDb();
+  // Inside a transaction the rows may still roll back, and the cache would hide its own writes.
+  if (openChanges || db.inTransaction) return assemble(layerRows(db, scope));
   if (cached && cached.db === db) return copyRead(cached.read);
   const read = assemble(layerRows(db, scope));
   cache.set(scope.cacheKey, { db, read });
@@ -180,8 +213,9 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
   const tx: SettingsTransaction = {
     readLayer: (ref) => assemble(layerRows(db, scopeFor(ref))),
     writeLayer(ref, doc) {
+      assertNoSecretSettings(doc);
       const scope = scopeFor(ref);
-      const current = layerRows(db, scope);
+      const current = layerRows(db, scope).values;
       const next = docToRows(ref.layer, doc);
       let dirty = false;
       for (const [key, value] of next) {
@@ -226,9 +260,25 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
            updated_at = excluded.updated_at
          WHERE settings.scope = 'local' AND settings.value IS NOT excluded.value`,
       ).run(key, value);
+      if (tx.getFlag(key) !== value) throw new Error(`flag ${key} is held by a settings row`);
     },
   };
-  const result = db.transaction(() => work(tx))();
+  const outer = openChanges;
+  openChanges = changed;
+  let result: T;
+  try {
+    result = db.transaction(() => work(tx))();
+  } catch (error) {
+    for (const key of changed.keys()) cache.delete(key);
+    throw error;
+  } finally {
+    openChanges = outer;
+  }
+  // A nested transaction is a savepoint: nothing is committed or announced until the outermost one commits.
+  if (outer) {
+    for (const [key, ref] of changed) outer.set(key, ref);
+    return result;
+  }
   if (changed.size > 0) {
     generation += 1;
     for (const key of changed.keys()) cache.delete(key);

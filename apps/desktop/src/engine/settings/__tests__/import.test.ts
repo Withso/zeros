@@ -228,6 +228,60 @@ describe("workspace settings import", () => {
       scripts: { archive: "cleanup" },
     });
   });
+  it("reads an archived workspace's backup when a folder without its own .git is left at the checkout path", () => {
+    const repo = makeRepo("repo");
+    writeFileSync(path.join(repo, ".zeros/settings.local.toml"), '[scripts]\nsetup = "repo"\n');
+    const leftover = path.join(repo, ".worktrees/archived");
+    mkdirSync(leftover, { recursive: true });
+    const backup = workspaceSettingsBackupPath("ws-archived");
+    mkdirSync(path.dirname(backup), { recursive: true });
+    writeFileSync(backup, '[scripts]\narchive = "cleanup"\n');
+    expect(
+      importWorkspaceLocalSettings({ workspaceKey: "ws-archived", checkout: leftover, workspaceId: "ws-archived", archived: true }),
+    ).toEqual({ status: "imported", source: backup });
+    expect(readSettingsLayer({ layer: "workspace-local", checkout: leftover, workspaceKey: "ws-archived" }).doc).toEqual({
+      scripts: { archive: "cleanup" },
+    });
+  });
+});
+
+describe("secrets stay out of zeros.db", () => {
+  const server =
+    '[[mcp.servers]]\nname = "remote"\ntransport = "http"\nurl = "https://example.invalid/mcp"\nheaders = { Authorization = "Bearer literal-header" }\n' +
+    '[[mcp.servers]]\nname = "local"\ntransport = "stdio"\ncommand = "tool"\nenv = { TOOL_TOKEN = "literal-server-env" }\n';
+
+  function storedText(): string {
+    const db = openZerosDb();
+    return JSON.stringify(["settings", "repo_settings", "workspace_settings"].map((table) => db.prepare(`SELECT * FROM ${table}`).all()));
+  }
+
+  it("leaves MCP servers and literal env values in the files, importing only vault markers", () => {
+    const file = path.join(userDir, "settings.toml");
+    writeFileSync(file, `[git]\nremote = "file"\n[env]\nAPI_KEY = "literal-env"\nVAULTED = "\${zeros.secret}"\n${server}`);
+    const before = snapshot(file);
+    expect(importUserSettingsToml()).toEqual({ status: "imported", source: file });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { remote: "file" }, env: { VAULTED: "${zeros.secret}" } });
+
+    const repo = makeRepo("repo");
+    writeFileSync(path.join(repo, ".zeros/settings.local.toml"), `[scripts]\nsetup = "make"\n[env]\nAPI_KEY = "literal-env"\n${server}`);
+    expect(importRepoLocalSettingsForRoot(repo)).toMatchObject({ status: "imported" });
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: repo }).doc).toEqual({ scripts: { setup: "make" } });
+
+    const worktree = path.join(root, "wt");
+    git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
+    mkdirSync(path.join(worktree, ".zeros"), { recursive: true });
+    writeFileSync(path.join(worktree, ".zeros/settings.toml"), server);
+    expect(importWorkspaceLocalSettings({ workspaceKey: "ws-1", checkout: worktree, workspaceId: "ws-1" })).toMatchObject({
+      status: "imported",
+    });
+    expect(readSettingsLayer({ layer: "workspace-local", checkout: worktree, workspaceKey: "ws-1" }).exists).toBe(false);
+
+    const stored = storedText();
+    for (const literal of ["literal-header", "literal-env", "literal-server-env", "Authorization"])
+      expect(stored).not.toContain(literal);
+    // The source file is untouched, so the later MCP and vault import can still read it under its own marker.
+    expect(snapshot(file)).toEqual(before);
+  });
 });
 
 describe("one-time sweep of every known repository and workspace", () => {

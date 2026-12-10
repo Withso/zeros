@@ -68,9 +68,9 @@ describe("settings store", () => {
   });
 
   it("patches with bridge semantics: tables merge and null deletes", () => {
-    writeSettingsLayer(user, { git: { remote: "origin", base_branch: "main" }, env: { A: "1" } });
-    patchSettingsLayer(user, { git: { base_branch: null }, env: { B: "2" } });
-    expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "origin" }, env: { A: "1", B: "2" } });
+    writeSettingsLayer(user, { git: { remote: "origin", base_branch: "main" }, scripts: { setup: "a" } });
+    patchSettingsLayer(user, { git: { base_branch: null }, scripts: { run: "b" } });
+    expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "origin" }, scripts: { setup: "a", run: "b" } });
   });
 
   it("never touches internal rows that share the settings table", () => {
@@ -156,5 +156,99 @@ describe("settings store", () => {
     expect(() => writeSettingsLayer(user, {})).toThrow(expect.objectContaining({ code: "SETTINGS_UNAVAILABLE" }));
     resumeZerosDbAfterRuntimeHandoff();
     expect(readSettingsLayer(user).doc).toEqual({ git: { base_branch: "develop" } });
+  });
+
+  it("refuses MCP servers and literal environment values in any layer, keeping vault markers", () => {
+    const repo: SettingsLayerRef = { layer: "repo-local", repoRoot: path.join(dir, "repo") };
+    const server = { name: "s", transport: "http", url: "https://example.invalid/mcp", headers: { Authorization: "Bearer literal-header" } };
+    expect(() => writeSettingsLayer(user, { mcp: { servers: [server] } })).toThrow(/MCP servers/);
+    expect(() => writeSettingsLayer(repo, { mcp: { servers: [server] } })).toThrow(/MCP servers/);
+    expect(() => writeSettingsLayer(user, { env: { API_KEY: "literal-env" } })).toThrow(/vault/);
+    expect(() => patchSettingsLayer(repo, { env: { API_KEY: "literal-env" } })).toThrow(/vault/);
+    writeSettingsLayer(user, { env: { API_KEY: "${zeros.secret}" } });
+    expect(readSettingsLayer(user).doc).toEqual({ env: { API_KEY: "${zeros.secret}" } });
+    const stored = JSON.stringify([rows("settings"), rows("repo_settings")]);
+    expect(stored).not.toContain("literal-header");
+    expect(stored).not.toContain("literal-env");
+  });
+
+  it("throws instead of silently skipping a user row whose key is held by an internal flag", () => {
+    openZerosDb().prepare("INSERT INTO settings (key, value, scope) VALUES ('git_remote', 'flag', 'local')").run();
+    expect(() => writeSettingsLayer(user, { git: { remote: "origin" } })).toThrow(/git_remote/);
+    expect(() => withSettingsTransaction((tx) => tx.setFlag("git_remote", "other"))).not.toThrow();
+    openZerosDb().prepare("INSERT INTO settings (key, value, scope) VALUES ('git_base_branch', 'main', 'mac')").run();
+    expect(() => withSettingsTransaction((tx) => tx.setFlag("git_base_branch", "1"))).toThrow(/git_base_branch/);
+    expect(rows("settings").map((row) => [row.key, row.value, row.scope])).toEqual([
+      ["git_base_branch", "main", "mac"],
+      ["git_remote", "other", "local"],
+    ]);
+  });
+
+  it("never caches a value read inside a transaction that rolls back", () => {
+    writeSettingsLayer(user, { git: { remote: "origin" } });
+    readSettingsLayer(user);
+    expect(() =>
+      withSettingsTransaction((tx) => {
+        tx.writeLayer(user, { git: { remote: "rolled-back" } });
+        // Reads inside the transaction see its own writes, not the committed cache.
+        expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "rolled-back" } });
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+    expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "origin" } });
+  });
+
+  it("announces nested changes only when the outermost transaction commits", () => {
+    const seen: SettingsLayerRef[][] = [];
+    onSettingsCommit((refs) => seen.push(refs));
+    const before = settingsStoreGeneration();
+    expect(() =>
+      withSettingsTransaction(() => {
+        writeSettingsLayer(user, { git: { remote: "inner" } });
+        expect(seen).toEqual([]);
+        expect(settingsStoreGeneration()).toBe(before);
+        throw new Error("outer fails");
+      }),
+    ).toThrow("outer fails");
+    expect(seen).toEqual([]);
+    expect(readSettingsLayer(user).exists).toBe(false);
+
+    const repo: SettingsLayerRef = { layer: "repo-local", repoRoot: path.join(dir, "repo") };
+    withSettingsTransaction((tx) => {
+      writeSettingsLayer(user, { git: { remote: "inner" } });
+      // A failed inner transaction rolls back to its savepoint and announces nothing.
+      expect(() =>
+        withSettingsTransaction((inner) => {
+          inner.writeLayer(repo, { scripts: { setup: "make" } });
+          throw new Error("inner fails");
+        }),
+      ).toThrow("inner fails");
+      expect(seen).toEqual([]);
+      tx.writeLayer(user, { git: { remote: "outer" } });
+    });
+    expect(seen).toEqual([[user]]);
+    expect(settingsStoreGeneration()).toBe(before + 1);
+    expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "outer" } });
+    expect(readSettingsLayer(repo).exists).toBe(false);
+  });
+
+  it("lets a residual value an older build wrote win over the stale typed row it could not see", () => {
+    const db = openZerosDb();
+    const insert = db.prepare("INSERT INTO settings (key, value, scope, version, updated_at) VALUES (?, ?, 'mac', 1, ?)");
+    insert.run("git_remote", "typed", "2026-01-01 00:00:00");
+    insert.run("_extra", JSON.stringify({ toml: '[git]\nremote = "older-build-edit"\n' }), "2026-01-02 00:00:00");
+    expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "older-build-edit" } });
+    // The next write folds the residual value back into its typed row.
+    patchSettingsLayer(user, { scripts: { setup: "make" } });
+    expect(rows("settings").map((row) => [row.key, row.value])).toEqual([
+      ["git_remote", "older-build-edit"],
+      ["scripts_setup", "make"],
+    ]);
+
+    resetSettingsStoreForTesting();
+    db.prepare("DELETE FROM settings").run();
+    insert.run("git_remote", "typed", "2026-01-03 00:00:00");
+    insert.run("_extra", JSON.stringify({ toml: '[git]\nremote = "stale"\n' }), "2026-01-02 00:00:00");
+    expect(readSettingsLayer(user).doc).toEqual({ git: { remote: "typed" } });
   });
 });

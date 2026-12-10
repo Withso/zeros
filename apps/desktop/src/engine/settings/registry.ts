@@ -305,8 +305,14 @@ export interface RowsToDocResult {
   warnings: string[];
 }
 
-/** A row that cannot be placed is reported, never thrown, so one bad row cannot hide a layer. */
-export function rowsToDoc(rows: Iterable<readonly [key: string, value: string]>): RowsToDocResult {
+/**
+ * A row that cannot be placed is reported, never thrown, so one bad row cannot hide a layer.
+ * `updatedAt` lets a residual value written by an older build that did not know the key win over the stale typed row.
+ */
+export function rowsToDoc(
+  rows: Iterable<readonly [key: string, value: string]>,
+  updatedAt?: ReadonlyMap<string, string>,
+): RowsToDocResult {
   const doc: RawSettingsDoc = {};
   const warnings: string[] = [];
   let residual: RawSettingsDoc | null = null;
@@ -346,6 +352,18 @@ export function rowsToDoc(rows: Iterable<readonly [key: string, value: string]>)
       warnings.push(`unregistered settings are unreadable and were ignored (${(error as Error).message})`);
     }
   }
-  if (residual) mergeResidual(doc, residual);
+  if (residual) {
+    const extraAt = updatedAt?.get(EXTRA_ROW_KEY);
+    for (const entry of SETTINGS_REGISTRY) {
+      const typedAt = updatedAt?.get(entry.key);
+      if (extraAt === undefined || typedAt === undefined || typedAt >= extraAt) continue;
+      const newer = readPath(residual, entry.path);
+      if (newer === undefined || readPath(doc, entry.path) === undefined) continue;
+      // The typed value was placed, so every parent table on its path exists.
+      const parent = readPath(doc, entry.path.slice(0, -1)) as Record<string, unknown>;
+      parent[entry.path[entry.path.length - 1]!] = newer;
+    }
+    mergeResidual(doc, residual);
+  }
   return { doc, warnings };
 }

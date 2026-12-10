@@ -14,12 +14,12 @@ import {
 } from "./personal-repo";
 import { cloneSettingsDoc } from "./registry";
 import type { RawSettingsDoc } from "./schema";
-import { withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
+import { SECRET_VALUE_MARKER, withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
 import { workspaceSettingsBackupPath } from "./workspace-settings-backup";
 
 export const USER_SETTINGS_IMPORT_FLAG = "settings_toml_import_complete";
 export const REPO_LOCAL_SETTINGS_IMPORT_FLAG = "repo_local_settings_import_complete";
-/** Per repository or workspace: once set, its file is never read again, so a key deleted in the app is not refilled. */
+/** Per repository or workspace: once set, this import never reads its file again, so a key deleted in the app is not refilled. */
 export const SCOPE_IMPORTED_MARKER = "_imported";
 
 export type SettingsImportOutcome =
@@ -53,6 +53,27 @@ export function fillMissingSettings(current: RawSettingsDoc, incoming: RawSettin
   return out;
 }
 
+/**
+ * Secrets never enter zeros.db. MCP servers carry literal env and header values and move to their own tables later,
+ * and the env vault lives in the app's Keychain, which the engine cannot write; so this import leaves `mcp.servers`
+ * and literal `env` values in their files (read-only here) for that later import, and copies only vault markers.
+ */
+export function withoutSecretSettings(doc: RawSettingsDoc): RawSettingsDoc {
+  const out = cloneSettingsDoc(doc);
+  if (isPlainObject(out.mcp) && Object.hasOwn(out.mcp, "servers")) {
+    delete out.mcp.servers;
+    if (Object.keys(out.mcp).length === 0) delete out.mcp;
+  }
+  if (Object.hasOwn(out, "env")) {
+    const markers = isPlainObject(out.env)
+      ? Object.fromEntries(Object.entries(out.env).filter(([, value]) => value === SECRET_VALUE_MARKER))
+      : {};
+    if (Object.keys(markers).length > 0) out.env = markers;
+    else delete out.env;
+  }
+  return out;
+}
+
 interface PreparedImport {
   ref: SettingsLayerRef;
   outcome: SettingsImportOutcome;
@@ -63,8 +84,8 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
   const { ref, outcome } = prepared;
   if (outcome.status !== "imported" && outcome.status !== "empty") return outcome;
   if (tx.getMarker(ref, SCOPE_IMPORTED_MARKER) !== null) return { status: "already" };
-  if (prepared.doc && Object.keys(prepared.doc).length > 0)
-    tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, prepared.doc));
+  const doc = prepared.doc ? withoutSecretSettings(prepared.doc) : {};
+  if (Object.keys(doc).length > 0) tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, doc));
   tx.setMarker(ref, SCOPE_IMPORTED_MARKER, JSON.stringify(outcome.status === "imported" ? { source: outcome.source } : {}));
   return outcome;
 }
@@ -79,7 +100,8 @@ export function importUserSettingsToml(file = userSettingsPath()): SettingsImpor
   return withSettingsTransaction((tx) => {
     if (tx.getFlag(USER_SETTINGS_IMPORT_FLAG) !== null) return { status: "already" };
     if (read.error) return { status: "malformed", source: file, error: read.error };
-    if (read.exists) tx.writeLayer({ layer: "user" }, fillMissingSettings(tx.readLayer({ layer: "user" }).doc, read.doc));
+    if (read.exists)
+      tx.writeLayer({ layer: "user" }, fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(read.doc)));
     tx.setFlag(USER_SETTINGS_IMPORT_FLAG, "1");
     return read.exists ? { status: "imported", source: file } : { status: "empty" };
   });
@@ -123,10 +145,23 @@ export interface WorkspaceImportTarget {
   workspaceId?: string;
 }
 
+function prepareBackup(ref: SettingsLayerRef, backup: string): PreparedImport {
+  const read = readSettingsFile(backup);
+  if (read.error) return { ref, outcome: { status: "malformed", source: backup, error: read.error } };
+  if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
+  return { ref, doc: read.doc, outcome: { status: "imported", source: backup } };
+}
+
 function prepareWorkspace(target: WorkspaceImportTarget): PreparedImport {
-  const checkout = personalWorkspaceRoot(target.checkout);
+  const backupPath = target.workspaceId ? workspaceSettingsBackupPath(target.workspaceId) : null;
+  const backup = backupPath && existsSync(backupPath) ? backupPath : null;
+  // A folder left behind without its own .git would resolve to an enclosing checkout, often the main one.
+  const ownCheckout = existsSync(path.join(target.checkout, ".git"));
+  const checkout = ownCheckout ? personalWorkspaceRoot(target.checkout) : target.checkout;
   const ref: SettingsLayerRef = { layer: "workspace-local", checkout, workspaceKey: target.workspaceKey };
-  if (existsSync(checkout)) {
+  // Archiving copies the overrides into the backup, which stays authoritative until a restore republishes it.
+  if (target.archived && backup) return prepareBackup(ref, backup);
+  if (ownCheckout) {
     // The main checkout's personal file is the repository layer, imported separately.
     if (checkout === personalRepoRoot(checkout)) return { ref, outcome: { status: "empty" } };
     let file: string;
@@ -144,15 +179,9 @@ function prepareWorkspace(target: WorkspaceImportTarget): PreparedImport {
     if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
     return { ref, doc: read.doc, outcome: { status: "imported", source: file } };
   }
-  const backup = target.workspaceId ? workspaceSettingsBackupPath(target.workspaceId) : null;
-  if (backup && existsSync(backup)) {
-    const read = readSettingsFile(backup);
-    if (read.error) return { ref, outcome: { status: "malformed", source: backup, error: read.error } };
-    if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
-    return { ref, doc: read.doc, outcome: { status: "imported", source: backup } };
-  }
+  if (backup) return prepareBackup(ref, backup);
   if (target.archived) return { ref, outcome: { status: "empty" } };
-  return { ref, outcome: { status: "deferred", reason: "checkout is missing" } };
+  return { ref, outcome: { status: "deferred", reason: existsSync(target.checkout) ? "checkout has no .git" : "checkout is missing" } };
 }
 
 /** Lazy entry point for a repository first opened after the sweep: imports its personal file once. */
