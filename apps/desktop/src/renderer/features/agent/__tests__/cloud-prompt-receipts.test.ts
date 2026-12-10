@@ -211,9 +211,20 @@ it("runs one more read when a repair is owed while a read is in flight", async (
 
 it("replaces the 15 s poll with a 120 s safety read while a receipt is pending, and returns to it without push", async () => {
   await sent();
+  // A new stream: the queue is not yet proven on it.
+  f.stream = 2;
   await vi.advanceTimersByTimeAsync(118_000); expect(listCalls()).toBe(0);
   await vi.advanceTimersByTimeAsync(4_000); expect(listCalls()).toBe(1);
   f.push = false; await vi.advanceTimersByTimeAsync(16_000); expect(listCalls()).toBe(2);
+});
+
+it("waits 10 min between safety reads once a read proved the queue on the current stream, and 120 s again on a new one", async () => {
+  await sent();
+  await vi.advanceTimersByTimeAsync(590_000); expect(listCalls()).toBe(0);
+  await vi.advanceTimersByTimeAsync(12_000); expect(listCalls()).toBe(1);
+  f.stream = 2;
+  await vi.advanceTimersByTimeAsync(122_000); expect(listCalls()).toBe(2);
+  await vi.advanceTimersByTimeAsync(122_000); expect(listCalls()).toBe(2);
 });
 
 it("retries an undelivered Send every 2 s under push", async () => {
@@ -263,8 +274,10 @@ it("owes the reconnect read for the conversation on screen under push, retrying 
   expect(listCalls()).toBe(1);
   await vi.advanceTimersByTimeAsync(2_100);
   expect(listCalls()).toBeGreaterThanOrEqual(2); expect(states().other).toBe("queued");
-  // The other Mac's queued prompt is now pending here: only its 120 s safety read follows.
+  // The other Mac's queued prompt is now pending here, and the read proved its queue: only the 10 min safety read follows.
   const reads = listCalls(); await vi.advanceTimersByTimeAsync(122_000);
+  expect(listCalls()).toBe(reads);
+  await vi.advanceTimersByTimeAsync(480_000);
   expect(listCalls()).toBe(reads + 1);
 });
 
