@@ -105,7 +105,7 @@ const byRoot: Record<string, Call> = {
   ghPublishRepo: id => git.ghPublishRepo({ repoRoot: id, name: "n" }),
 };
 /** Take no workspace: the account's GitHub connection, or a repository named outright. */
-const noWorkspace = new Set(["ghAuthSnapshot", "ghMethodSelect", "ghPatConnect", "ghPatRestore", "ghAppConnect", "ghAppCancel",
+const noWorkspace = new Set(["ghAuthSnapshot", "ghAgentCredentialsUseOwn", "ghMethodSelect", "ghPatConnect", "ghPatRestore", "ghAppConnect", "ghAppCancel",
   "ghMethodDisconnect", "ghListOwners", "ghCheckRepoName", "ghBranchList", "gitErrorDescription"]);
 
 function sent() {

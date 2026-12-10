@@ -47,6 +47,7 @@ import {
 import { toast } from "../../shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
+  ghAgentCredentialsUseOwn,
   ghAppCancel,
   ghAuthSnapshot,
   ghMethodDisconnect,
@@ -651,6 +652,13 @@ export function GitHubSection({
       toast.error("Couldn’t stop using GitHub on this Mac", { description: errorMessage(error) });
     } finally { setBusyMethod(null); }
   };
+  const [usingOwnLogin, setUsingOwnLogin] = useState(false);
+  const switchToOwnLogin = async () => {
+    setUsingOwnLogin(true);
+    try { ghAuthStatusCache.setData(authKey, await ghAgentCredentialsUseOwn(accountId)); }
+    catch (error) { toast.error("Couldn’t switch agents to your own login", { description: errorMessage(error) }); }
+    finally { setUsingOwnLogin(false); }
+  };
   const clearCloud = async () => {
     setBusyMethod("github-app");
     try { await shared.change({ action: "deselect" }); invalidateCloud(); }
@@ -663,6 +671,14 @@ export function GitHubSection({
 
   return (
     <>
+      {snapshot.agentCredentials?.notice && (
+        <SettingsGroup aria-label="Agent Git login">
+          <SettingsRow label="Agent Git login" hint="Agents use your Zeros GitHub method">
+            <Button size="compact" loading={usingOwnLogin} disabled={!hasConfirmedSnapshot || busyMethod !== null}
+              onClick={() => void switchToOwnLogin()}>Use my own login</Button>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
       {workspaceIdentity && !firstRun && (
         <SettingsGroup title="Workspace identity">
           <GithubWorkspaceMethod place="local" methods={localMethods}

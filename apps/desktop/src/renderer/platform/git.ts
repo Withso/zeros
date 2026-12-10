@@ -1843,6 +1843,12 @@ export async function ghMethodSelect(
   return nativeInvoke("gh_method_select", { method, ...(userId ? { userId } : {}) });
 }
 
+export async function ghAgentCredentialsUseOwn(
+  userId?: string,
+): Promise<GithubAuthSnapshot> {
+  return nativeInvoke("gh_agent_credentials_use_own", userId ? { userId } : {});
+}
+
 export async function ghPatConnect(token: string, userId?: string): Promise<{
   login: string;
   snapshot: GithubAuthSnapshot;

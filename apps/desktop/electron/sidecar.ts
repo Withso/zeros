@@ -31,7 +31,8 @@ import {
   zerosStateRoot,
 } from "../src/engine/db/paths";
 import { secretsFilePath, getSecret, setSecret } from "./secret-store";
-import { githubCredentialStore, hostedDevGithubReferencesEnabled } from "./github-auth-runtime";
+import { agentGitCredentials, githubCredentialStore, hostedDevGithubReferencesEnabled } from "./github-auth-runtime";
+import type { AgentGitCredentials } from "./github-agent-credentials";
 import { requestCloudGithub } from "./cloud-github-client";
 import { getProductAccountIdForMain, getValidSessionForMain, onMainAuthSessionChanged } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
@@ -1693,12 +1694,22 @@ export async function pushGithubCredentialToEngine(): Promise<void> {
     credential,
     IS_LOCAL_DEVELOPMENT ? null : getProductAccountIdForMain(),
   );
+  let agentCredentials: AgentGitCredentials = "zeros";
+  try {
+    agentCredentials = agentGitCredentials.current();
+    // The one-time migration probes for an own login; agents stay on the
+    // Zeros method until it records a choice, then this push repeats.
+    agentGitCredentials.migrate()?.then(() => pushGithubCredentialToEngine()).catch(() => {});
+  } catch {
+    agentCredentials = "zeros";
+  }
   try {
     child.stdin.write(
       `${JSON.stringify({
         type: "host.githubCredential",
         method: selectedMethod,
         credential: engineCredential,
+        agentCredentials,
       })}\n`,
     );
   } catch {

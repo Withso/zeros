@@ -128,6 +128,7 @@ describe("sanitizeLayer", () => {
       github: {
         auth_method: "github-app",
         disconnected_at: "2026-07-29T20:00:00.000Z",
+        agent_credentials: "own",
       },
       providers: {
         claude: { auth: "api-key", executable_path: "/usr/local/bin/claude" },
@@ -456,6 +457,12 @@ describe("sanitizeLayer", () => {
     });
     expect(r.warnings).toHaveLength(1);
     expect(r.warnings[0]).toContain("github.auth_method");
+  });
+
+  it("drops an unknown agent login choice", () => {
+    const r = sanitizeLayer({ github: { agent_credentials: "borrowed", auth_method: "pat" } }, "user");
+    expect(r.doc).toEqual({ github: { auth_method: "pat" } });
+    expect(r.warnings[0]).toContain("github.agent_credentials");
   });
 
   it("repo-local layer rejects user-only models, approvals and providers", () => {

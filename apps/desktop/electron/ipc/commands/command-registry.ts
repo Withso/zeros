@@ -99,6 +99,7 @@ import {
 // GitHub PR ops moved onto the engine bridge (single-writer). Only the AUTH ops
 // (safeStorage-only, never the DB) + the token courier stay in Electron main.
 import {
+  ghAgentCredentialsUseOwn,
   ghAppCancel,
   ghAppConnect,
   ghAuthSnapshot,
@@ -303,6 +304,7 @@ export function registerAllCommands(): void {
   setCommand("gh_pat_restore", withNativeErrors(ghPatRestore));
   setCommand("gh_method_disconnect", withNativeErrors(ghMethodDisconnect));
   setCommand("gh_credential_clear", withNativeErrors(ghCredentialClear));
+  setCommand("gh_agent_credentials_use_own", withNativeErrors(ghAgentCredentialsUseOwn));
   // GitHub PR ops (create/update/markReady/get/list/merge/checks/commits/
   // reviews/comment), cross-tool interop (git_list_all_branches,
   // workspace_create_from_branch), the background-rename hook
