@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mergeMcpSecrets, materializeMcp, selectMcpEntries, SECRET_REF, newOAuthBinding, sameOAuthIdentity } from "./model.js";
+import { McpConfigSchema, mergeMcpSecrets, materializeMcp, selectMcpEntries, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+  reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS } from "./model.js";
 
 describe("organization MCP configuration", () => {
   it("seals every new variable/header and retains only explicit same-row references", () => {
@@ -63,5 +64,89 @@ describe("organization MCP configuration", () => {
     const oauth = McpConfigSchema.parse({ ...config, auth: "oauth" });
     expect(sameOAuthIdentity({ config: oauth, secrets: {} }, { config: McpConfigSchema.parse({ ...oauth, oauth_client_mode: "auto", oauth_scopes: [] }), secrets: {} })).toBe(true);
     expect(sameOAuthIdentity({ config, secrets: {} }, { config: oauth, secrets: {} })).toBe(false);
+  });
+
+  describe("tool permissions", () => {
+    const remote = { name: "tool", transport: "http" as const, url: "https://example.test/mcp" };
+    const parse = (value: unknown) => McpConfigSchema.parse(value);
+
+    it("accepts strict Off, Ask and Allow permissions on every transport and configurations without them", () => {
+      const tool_permissions = { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { search: "allow", write: "ask", drop: "off" } };
+      for (const config of [{ name: "s", transport: "stdio", command: "server" }, remote, { ...remote, transport: "sse" }]) {
+        expect(McpConfigSchema.safeParse(config).success).toBe(true);
+        expect(McpConfigSchema.safeParse({ ...config, tool_permissions }).success).toBe(true);
+        for (const invalid of [{}, { v: 2 }, { v: 1, tools: { a: "deny" } }, { v: 1, tools: { "": "off" } }, { v: 1, extra: true },
+          { v: 1, defaults: { writes: "ask" } }, { v: 1, tools: Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`t${i}`, "off"])) },
+          { v: 1, tools: { ["x".repeat(257)]: "off" } }])
+          expect(McpConfigSchema.safeParse({ ...config, tool_permissions: invalid }).success).toBe(false);
+      }
+    });
+
+    it("converts stored disabled tools on read without granting or removing anything", () => {
+      const legacy = parse({ ...remote, disabled_tools: ["write", "write", "drop"] });
+      expect(toolPermissionsOf(legacy)).toEqual({ v: 1, tools: { write: "off", drop: "off" } });
+      expect(withToolPermissions(legacy)).toEqual({ ...legacy, tool_permissions: { v: 1, tools: { write: "off", drop: "off" } } });
+      expect(withToolPermissions(parse(remote))).toEqual({ ...remote, tool_permissions: { v: 1 } });
+      expect(toolPermissionsOf(parse({ name: "s", transport: "stdio", command: "server" }))).toEqual({ v: 1 });
+      expect(unpromptedOffTools({ v: 1, tools: { search: "allow", write: "ask", drop: "off" } })).toEqual(["write", "drop"]);
+    });
+
+    it("stores Ask as Off in disabled tools and writes tool permissions only when a tool is Ask", () => {
+      // A plain save of a legacy row stores exactly what older releases stored.
+      const legacy = parse({ ...remote, disabled_tools: ["drop"] });
+      expect(reconcileToolPermissions(parse(withToolPermissions(legacy)), legacy)).toEqual(legacy);
+      expect(reconcileToolPermissions(legacy, legacy)).toEqual(legacy);
+      expect(reconcileToolPermissions(parse(remote))).toEqual(remote);
+      // Allow is implicit and never stored.
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, defaults: { read_only: "allow" }, tools: { a: "allow", drop: "off" } } })))
+        .toEqual({ ...remote, disabled_tools: ["drop"] });
+      // Ask is the only reason the key is written, and it stays listed as Off for older readers.
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, tools: { write: "ask", drop: "off", read: "allow" } } })))
+        .toEqual({ ...remote, tool_permissions: { v: 1, tools: { write: "ask", drop: "off" } }, disabled_tools: ["write", "drop"] });
+    });
+
+    it("keeps Off rules when a new writer sends tool permissions without disabled tools", () => {
+      const stored = reconcileToolPermissions(parse({ ...remote, disabled_tools: ["drop", "old"] }));
+      const next = reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, tools: { drop: "off", old: "off", write: "ask" } } }), stored);
+      expect(next).toEqual({ ...remote, tool_permissions: { v: 1, tools: { drop: "off", old: "off", write: "ask" } }, disabled_tools: ["drop", "old", "write"] });
+      // Changed permissions are authoritative: a stale disabled tools list cannot turn an Allow into Off, or drop an Off.
+      expect(reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, tools: { drop: "off", write: "allow" } }, disabled_tools: ["write"] }), next))
+        .toEqual({ ...remote, disabled_tools: ["drop"] });
+    });
+
+    it("treats a disabled tools edit from an older editor as Off changes", () => {
+      const stored = reconcileToolPermissions(parse({ ...remote, tool_permissions: { v: 1, tools: { write: "ask", drop: "off" } } }));
+      const view = withToolPermissions(stored);
+      // Unchanged round-trip, carrying permissions forward or dropping them.
+      expect(reconcileToolPermissions(parse(view), stored)).toEqual(stored);
+      const { tool_permissions: _dropped, ...older } = view;
+      expect(reconcileToolPermissions(parse(older), stored)).toEqual(stored);
+      // Newly listed becomes Off; an Ask tool the editor shows as disabled and re-enables becomes Allow.
+      expect(reconcileToolPermissions(parse({ ...view, disabled_tools: ["drop", "new"] }), stored)).toEqual({ ...remote, disabled_tools: ["drop", "new"] });
+      expect(reconcileToolPermissions(parse({ ...view, disabled_tools: ["write", "drop", "new"] }), stored))
+        .toEqual({ ...remote, tool_permissions: { v: 1, tools: { write: "ask", drop: "off", new: "off" } }, disabled_tools: ["write", "drop", "new"] });
+      // An empty list is omitted by older editors.
+      const { disabled_tools: _omitted, ...cleared } = view;
+      expect(reconcileToolPermissions(parse(cleared), stored)).toEqual(remote);
+    });
+
+    it("rejects tool rules no consumer enforces yet", () => {
+      const stdio = { name: "s", transport: "stdio" as const, command: "server" };
+      for (const config of [{ ...remote, tool_permissions: { v: 1, defaults: { changes: "ask" } } }, { ...remote, tool_permissions: { v: 1, defaults: { read_only: "off" } } },
+        { ...stdio, tool_permissions: { v: 1, tools: { drop: "ask" } } }, { ...stdio, tool_permissions: { v: 1, tools: { drop: "off" } } }])
+        expect(() => reconcileToolPermissions(parse(config))).toThrow(expect.objectContaining({ status: 422, code: "mcp_tool_permission_unsupported" }));
+      expect(reconcileToolPermissions(parse({ ...stdio, tool_permissions: { v: 1, defaults: { changes: "allow" }, tools: { a: "allow" } } }))).toEqual(stdio);
+    });
+
+    it("drops a legacy __proto__ entry and names the tool limit", () => {
+      const legacy = parse({ ...remote, disabled_tools: ["__proto__", "drop"] });
+      expect(toolPermissionsOf(legacy)).toEqual({ v: 1, tools: { drop: "off" } });
+      expect(reconcileToolPermissions(legacy, legacy)).toEqual({ ...remote, disabled_tools: ["drop"] });
+      // Allow rules are never stored, so an older editor's merge stays within the limit.
+      const many = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}${i}`);
+      const full = parse({ ...remote, tool_permissions: { v: 1, tools: Object.fromEntries(many("a", 1024).map(tool => [tool, "allow"])) } });
+      expect(reconcileToolPermissions(parse({ ...remote, disabled_tools: many("b", 1024) }), full).disabled_tools).toHaveLength(1024);
+      expect(McpConfigSchema.safeParse({ ...remote, disabled_tools: many("b", 1025) }).error?.issues[0]?.message).toBe(TOO_MANY_MCP_TOOLS);
+    });
   });
 });
