@@ -34,6 +34,10 @@
     "mac.send": 2,
     "worker.prompts/begin": 1
   },
+  "creatorGithubToken": {
+    "worker.github-token(repeat)": 2,
+    "worker.github-token(later)": 2
+  },
   "idle": {
     "device.presence-minute(snapshot)": {
       "transactions": 1,

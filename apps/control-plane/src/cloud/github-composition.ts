@@ -21,7 +21,7 @@ import type { CloudV2Computers } from "./computer.js";
 import { z } from "zod";
 import { setupSelectionUnavailable, workspaceSetupBuild } from "./setup-selection.js";
 import { withSystemTx } from "../db.js";
-import { cloudGithubRequestContext } from "./github-request-context.js";
+import { cloudGithubRequestContext, type CloudGithubRequestFence } from "./github-request-context.js";
 import { createCloudGithubWorkerConfig } from "./github-worker-config.js";
 import { createCloudGithubCatalog } from "./github-catalog.js";
 import { cacheRepositoryIdentities } from "./repository-identity-cache.js";
@@ -286,6 +286,16 @@ export function createCloudGithubServices(
       holdMs,
     );
   };
+  /** workspaceToken's common case for a worker, in two transactions that `fence` (its session) opens: the authority
+   * read and the recheck after GitHub confirmed access. Null when a renewal or source verification is due, which
+   * workspaceToken's own path performs. */
+  const workerToken = async (fence: CloudGithubRequestFence, purpose: "git" | "gh", holdMs?: number) => {
+    const opened = await open.current(fence, { checkout: false });
+    if (!opened) return null;
+    const { context: value, access: grant } = opened;
+    return token({ organizationId: value.organizationId, userId: value.creatorUserId },
+      { repository: value.repository, repositoryId: value.repositoryId }, "user", purpose, () => grant.assertCurrent(), undefined, grant, holdMs);
+  };
   const checkedBranchHead = async (access: Awaited<ReturnType<CloudGithubConnections["access"]>>,
     repositoryId: string, branch: string, getDefaultBranch?: () => string | Promise<string>): Promise<RemoteBranchHead> => {
     try {
@@ -371,6 +381,7 @@ export function createCloudGithubServices(
     workerConfiguration,
     token,
     workspaceToken,
+    workerToken,
     resolveRepository,
     resolveRecentRepository,
     workspaceSetup,

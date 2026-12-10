@@ -6,6 +6,7 @@ import {
   type GithubRepositoryActor,
 } from "../github-repository-authority.js";
 import { revokeGithubInstallationToken } from "../github-installation-tokens.js";
+import type { CloudGithubApi } from "./github-api.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import type { CloudGithubConnectionScope } from "./github-connections-store.js";
 import {
@@ -43,26 +44,32 @@ export function createSelectedCloudGithubTokens(
     purpose: "git" | "gh" | "computer" | "sync" = "git",
     beforeRelease: () => Promise<void> = async () => {},
     failedTokenSha256?: string,
-    prepared?: Awaited<ReturnType<CloudGithubConnections["access"]>>,
+    prepared?: Awaited<ReturnType<CloudGithubConnections["access"]>> & { probe?<T>(work: (api: CloudGithubApi) => Promise<T>): Promise<T> },
     /** A VM credential's broker deadline: two minutes, or longer for a worker that drops it on revocation signals. */
     holdMs = 120_000,
   ) => {
     if (purpose === "sync" && (access !== "read" || !target.repositoryId)) throw syncAccessRequired();
-    const grant = prepared ?? await connections.access(scope, failedTokenSha256),
-      repository = await grant.api.repository(target);
-    if (access === "write" && !repository.canPush)
-      throw new HttpError(
-        403,
-        "github_cloud_write_denied",
-        "Your GitHub account needs write access to this repository.",
+    const grant: NonNullable<typeof prepared> = prepared ?? await connections.access(scope, failedTokenSha256);
+    const checkAccess = async (api: CloudGithubApi) => {
+      const repository = await api.repository(target);
+      if (access === "write" && !repository.canPush)
+        throw new HttpError(
+          403,
+          "github_cloud_write_denied",
+          "Your GitHub account needs write access to this repository.",
+        );
+      await api.http.json(
+        `/repositories/${repository.repositoryId}/branches?per_page=1`,
+        z.array(z.unknown()).max(1),
       );
+      return repository;
+    };
+    const userCredential = grant.material.method === "pat" || purpose !== "computer" && purpose !== "sync";
+    // The user's own credential is released, never these reads: one authority check after them covers the release.
+    const repository = userCredential && grant.probe ? await grant.probe(checkAccess) : await checkAccess(grant.api);
     const [owner, name] = repository.repository.split("/") as [string, string];
-    await grant.api.http.json(
-      `/repositories/${repository.repositoryId}/branches?per_page=1`,
-      z.array(z.unknown()).max(1),
-    );
     if (purpose === "sync" && (grant.material.method === "pat" || !connections.config)) throw syncAccessRequired();
-    if (grant.material.method === "pat" || purpose !== "computer" && purpose !== "sync") {
+    if (userCredential) {
       await beforeRelease();
       await grant.assertCurrent();
       // This is a broker cache deadline, not a claimed GitHub token lifetime.
