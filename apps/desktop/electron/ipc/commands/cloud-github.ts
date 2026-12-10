@@ -1,7 +1,7 @@
 import { hostedDevGithubReferencesEnabled } from "../../github-auth-runtime";
 import { restoreDevGithubBinding } from "../../github-app-flow";
 import { requestCloudGithub } from "../../cloud-github-client";
-import { CloudPrReadError, createCloudPrReader, type CloudPrPart } from "../../cloud-pr-reader";
+import { CloudPrReadError, createCloudPrReader, describeCloudPrFailure, type CloudPrCommand, type CloudPrPart } from "../../cloud-pr-reader";
 import { NativeCommandError } from "@zeros/protocol/native-error";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../github-app-flow";
@@ -49,7 +49,8 @@ function cloudPrReader() {
 }
 // A read this Mac declines is answered as a reply, because Electron logs every rejected invoke as an error and the
 // renderer reads it through Zeros as expected.
-function readOnMac<T, D>(read: (reader: ReturnType<typeof createCloudPrReader>) => Promise<T>, declined: D): Promise<T | D> {
+function readOnMac<T, D>(command: CloudPrCommand, args: unknown, read: (reader: ReturnType<typeof createCloudPrReader>) => Promise<T>,
+  declined: D): Promise<T | D> {
   if (!cloudWorkspaceDesktopCapabilityEnabled())
     throw new Error("Cloud pull requests are unavailable in this build.");
   // Hosted Dev references read through Zeros.
@@ -60,22 +61,28 @@ function readOnMac<T, D>(read: (reader: ReturnType<typeof createCloudPrReader>) 
       mainCloudRequestCensus.prDecline(error.reason ?? "inexact");
       return declined;
     }
+    // Which read failed and its closed cause, for main.log; the renderer reads that part through Zeros once.
+    if (!(error instanceof CloudPrReadError) || error.code === "GITHUB_API_ERROR")
+      console.warn(`[cloud-pr] ${describeCloudPrFailure(command, args, error)}`);
     if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
     throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
   });
 }
 const readStatusOnMac = (args: unknown) =>
-  readOnMac(reader => reader.read(args), { declined: ["status", "commits", "timeline", "inline"] satisfies CloudPrPart[] });
+  readOnMac("cloud_pr_status", args, reader => reader.read(args), { declined: ["status", "commits", "timeline", "inline"] satisfies CloudPrPart[] });
 /** The workspace's VM answers first when its read socket offers it; whatever it leaves reads as before. Hosted Dev
  * references keep reading through Zeros. */
 export const cloudPrStatus: CommandHandler = (args) =>
   !cloudWorkspaceDesktopCapabilityEnabled() || hostedDevGithubReferencesEnabled() ? readStatusOnMac(args) : readCloudPrStatus(args, readStatusOnMac);
 /** The PR for a cloud workspace repository's branch, found on this Mac as the control plane's lookup would. */
-export const cloudPrDiscover: CommandHandler = (args) => readOnMac(reader => reader.discover(args), { declined: true } as const);
+export const cloudPrDiscover: CommandHandler = (args) =>
+  readOnMac("cloud_pr_discover", args, reader => reader.discover(args), { declined: true } as const);
 /** A cloud PR's published Review diff, read on this Mac as the control plane's `gh.prReviewDiff` would. */
-export const cloudPrReviewDiff: CommandHandler = (args) => readOnMac(reader => reader.diff(args), { declined: true } as const);
+export const cloudPrReviewDiff: CommandHandler = (args) =>
+  readOnMac("cloud_pr_review_diff", args, reader => reader.diff(args), { declined: true } as const);
 /** A cloud create's branches or open PRs, read on this Mac as the organization's cloud GitHub connection account. */
-export const cloudSourceRead: CommandHandler = (args) => readOnMac(reader => reader.sources(args), { declined: true } as const);
+export const cloudSourceRead: CommandHandler = (args) =>
+  readOnMac("cloud_source_read", args, reader => reader.sources(args), { declined: true } as const);
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

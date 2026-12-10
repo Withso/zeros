@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { AUTHORITY_TTL_MS, createCloudPrReader, projectCloudPrStatus, type CloudPrReaderCredential } from "../cloud-pr-reader";
+import { AUTHORITY_TTL_MS, CloudPrReadError, createCloudPrReader, describeCloudPrFailure, projectCloudPrStatus,
+  type CloudPrReaderCredential } from "../cloud-pr-reader";
 
 const organizationId = "11111111-1111-4111-8111-111111111111", workspaceId = "22222222-2222-4222-8222-222222222222";
 const request = { organizationId, workspaceId, prNumber: 56 };
@@ -725,5 +726,50 @@ describe("cloud create sources read on the Mac", () => {
     expect(await code(missing.reader.sources(sources("branches")))).toBe("MAC_READ_UNAVAILABLE");
     for (const bad of [{ ...sources("branches"), repository: "../x" }, { ...sources("branches"), kind: "tags" }, { ...sources("prs"), extra: 1 }])
       expect(await code(harness().reader.sources(bad))).toBe("MAC_READ_UNAVAILABLE");
+  });
+});
+
+// R11-2: every failed GitHub read reached the renderer as one code with no cause. The error keeps a closed cause class
+// for main's log; the code and copy the renderer sees are unchanged.
+describe("why a GitHub read on this Mac failed", () => {
+  const failure = (promise: Promise<unknown>) => promise.then(() => "ok", (error: { code?: string; failure?: unknown }) =>
+    ({ code: error.code, failure: error.failure }));
+
+  it("names the cause of a GITHUB_API_ERROR: a timeout, a failed fetch, GitHub's status, or an unreadable reply", async () => {
+    const timedOut = harness();
+    timedOut.githubFetch.mockRejectedValue(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    expect(await failure(timedOut.reader.read(request))).toEqual({ code: "GITHUB_API_ERROR", failure: { cause: "timeout", lookup: "status" } });
+    const offline = harness();
+    offline.githubFetch.mockRejectedValue(new TypeError("fetch failed"));
+    expect(await failure(offline.reader.read(request))).toEqual({ code: "GITHUB_API_ERROR", failure: { cause: "fetch", lookup: "status" } });
+    const upstream = harness();
+    upstream.githubFetch.mockResolvedValue(new Response("ghu_leak upstream text", { status: 502 }));
+    expect(await failure(upstream.reader.read(request))).toEqual({ code: "GITHUB_API_ERROR",
+      failure: { cause: "status", status: 502, lookup: "status" } });
+    const garbled = harness();
+    garbled.githubFetch.mockResolvedValue(new Response("<html>", { status: 200 }));
+    expect(await failure(garbled.reader.read(request))).toEqual({ code: "GITHUB_API_ERROR", failure: { cause: "unreadable", lookup: "status" } });
+  });
+
+  it("names a control-plane document read that failed apart from a document that pins nothing", async () => {
+    const down = harness();
+    down.controlPlane.mockImplementation(async (path: string) => {
+      if (path.startsWith("/v1/cloud-v2/github/connection")) return connection();
+      throw new Error("Control plane unavailable");
+    });
+    const read = await down.reader.read(request).then(() => "ok", (error: { code?: string; reason?: string }) => `${error.code}:${error.reason}`);
+    expect(read).toBe("MAC_READ_UNAVAILABLE:no_document");
+  });
+
+  it("describes a failure for main's log with closed names only: the gh read, its parts, step and cause", () => {
+    const error = new CloudPrReadError("GITHUB_API_ERROR", "GitHub could not be reached. Try again.", undefined,
+      { cause: "status", status: 502, lookup: "status" });
+    expect(describeCloudPrFailure("cloud_pr_status", { ...request, parts: ["status", "inline"] }, error))
+      .toBe("github_failed command=cloud_pr_status reads=gh.prGet,gh.prChecks,gh.prInlineReview step=status cause=status status=502");
+    expect(describeCloudPrFailure("cloud_pr_review_diff", request, new CloudPrReadError("GITHUB_API_ERROR", "x", undefined,
+      { cause: "timeout", lookup: "diff" }))).toBe("github_failed command=cloud_pr_review_diff reads=gh.prReviewDiff step=diff cause=timeout");
+    // Anything else (no cause recorded, an unexpected error) is `other`; nothing from the error or request text is copied.
+    expect(describeCloudPrFailure("cloud_pr_status", { ...request, parts: ["ghu_x"] }, new Error("ghu_leak https://x.test/?token=1")))
+      .toBe("github_failed command=cloud_pr_status reads=gh.prGet,gh.prChecks cause=other");
   });
 });

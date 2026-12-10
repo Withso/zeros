@@ -5,7 +5,8 @@
 // The renderer only names the workspace, repository folder and PR. Main decides from its own evidence (the workspace
 // document and the cloud connection status it reads from the control plane) which repository, branch and GitHub
 // account the read may use, and checks GitHub's reply against them. Main answers MAC_READ_UNAVAILABLE for anything
-// it cannot show exactly as the cloud connection would; `readCloudPr` then reads through the control plane.
+// it cannot show exactly as the cloud connection would; `readCloudPr` then reads through the control plane, as it does
+// once when main's GitHub read fails (GITHUB_API_ERROR). A rate limit keeps its own error.
 
 import { isElectron, nativeInvoke } from "./runtime";
 import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
@@ -21,7 +22,7 @@ import { cloudRequestCensus } from "./cloud-request-census";
 type Values = { pr: PR; checks: PrChecksResult; commits: PrCommitSummary[]; timeline: PrTimelineItem[]; inline: PrInlineReview };
 type Part = keyof Values;
 type WirePart = "status" | "commits" | "timeline" | "inline";
-type Direct = Partial<Values> & { declined?: unknown };
+type Direct = Partial<Values> & { declined?: unknown; failed?: unknown };
 type Waiter = { part: Part; resolve(value: unknown): void; reject(error: unknown): void };
 /** `parts`: what main is asked for; views asking before it is sent add theirs, so a refresh is one read. */
 type Batch = { waiters: Waiter[]; parts: Set<WirePart>; sent: boolean };
@@ -33,6 +34,14 @@ const declined = new Map<string, number>();
 const wirePart = (part: Part): WirePart => part === "pr" || part === "checks" ? "status" : part;
 const changed = () => new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
 const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
+const githubFailed = (error: unknown) => (error as { code?: unknown } | null)?.code === "GITHUB_API_ERROR";
+/** Main's own read of the parts the VM left failed: those parts fail with its fixed code and copy. */
+function failedParts(reply: Direct): { parts: unknown[]; error(): Error } | null {
+  const failed = reply.failed as { parts?: unknown; code?: unknown; message?: unknown } | null | undefined;
+  if (!failed || !Array.isArray(failed.parts) || typeof failed.code !== "string") return null;
+  const { code, message } = failed;
+  return { parts: failed.parts, error: () => Object.assign(new Error(typeof message === "string" ? message : ""), { code }) };
+}
 const declinedReply = () => Object.assign(new Error("This pull request is read through Zeros."), { code: "MAC_READ_UNAVAILABLE" });
 const remember = (key: string, part: WirePart) => {
   declined.set(JSON.stringify([key, part]), Date.now() + DECLINED_MS);
@@ -178,7 +187,14 @@ export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, 
         settle();
         if (!current()) { for (const each of batch.waiters) each.reject(changed()); return; }
         const reply: Direct = result && typeof result === "object" ? result : {};
+        const failed = failedParts(reply);
         for (const each of batch.waiters) {
+          if (failed?.parts.includes(wirePart(each.part))) {
+            const error = failed.error();
+            if (githubFailed(error)) remember(key, wirePart(each.part));
+            each.reject(error);
+            continue;
+          }
           const value = answered(reply, each.part);
           // A part main declines is read through the control plane, for a while, under this lifetime.
           if (value === undefined) { remember(key, wirePart(each.part)); each.reject(declinedReply()); }
@@ -189,15 +205,17 @@ export function readCloudPrDirect<P extends Part>(workspaceId: string, part: P, 
         // A refusal under an earlier account, connection generation or pin neither starts a control-plane read now nor
         // is remembered for the current lifetime.
         if (!current()) { for (const each of batch.waiters) each.reject(changed()); return; }
-        if (declinedByMain(error)) for (const asked of batch.parts) remember(key, asked);
+        // A GitHub error is read through the control plane for a while too, as a decline is.
+        if (declinedByMain(error) || githubFailed(error)) for (const asked of batch.parts) remember(key, asked);
         for (const each of batch.waiters) each.reject(error);
       });
     });
   });
 }
 
-/** Read on this Mac when it can; otherwise, or when main declines, through `server`. A declined read falls back only
- * under the account, connection generation and catalog pin lifetime it started in, checked as the fallback starts. */
+/** Read on this Mac when it can; otherwise, when main declines, or once when its GitHub read fails, through `server`.
+ * A read falls back only under the account, connection generation and catalog pin lifetime it started in, checked as
+ * the fallback starts. */
 export function readCloudPr<T>(workspaceId: string, part: Part, prNumber: number,
   server: () => Promise<T> | null): Promise<T> | null {
   return reused(workspaceId, prNumber, part, () => readCloudPrOnce(workspaceId, part, prNumber, server));
@@ -209,16 +227,17 @@ function readCloudPrOnce<T>(workspaceId: string, part: Part, prNumber: number,
   let reason: "declined_recently" | "not_readable" = "not_readable";
   const direct = readCloudPrDirect(workspaceId, part, prNumber, why => { reason = why; }) as Promise<T> | null;
   // Counted only where a control-plane read starts: the census names why these still reach Zeros.
-  const throughZeros = (why: "declined" | typeof reason) => {
+  const throughZeros = (why: "declined" | "github_error" | typeof reason) => {
     const read = server();
     if (read) cloudRequestCensus.prRead(wirePart(part), why);
     return read;
   };
   if (!direct) return throughZeros(reason);
   return direct.catch(error => {
-    if (!declinedByMain(error)) throw error;
+    const why = declinedByMain(error) ? "declined" : githubFailed(error) ? "github_error" : null;
+    if (!why) throw error;
     if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
-    return throughZeros("declined") ?? Promise.reject(error);
+    return throughZeros(why) ?? Promise.reject(error);
   });
 }
 
@@ -242,25 +261,26 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
   if (!body || !lifetime) return unreadable();
   const key = JSON.stringify([lifetime.key, workspaceId, body, "diff"]);
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
-  const throughZeros = (why: "declined" | "declined_recently") => {
+  const throughZeros = (why: "declined" | "declined_recently" | "github_error") => {
     if (!current()) return Promise.reject(changed());
     const read = server();
     if (read) cloudRequestCensus.prRead("diff", why);
     return read ?? Promise.reject(declinedReply());
   };
   if ((declined.get(key) ?? 0) > Date.now()) return throughZeros("declined_recently");
-  const fallBack = () => {
+  const fallBack = (why: "declined" | "github_error") => {
     declined.set(key, Date.now() + DECLINED_MS);
     while (declined.size > 256) declined.delete(declined.keys().next().value!);
-    return throughZeros("declined");
+    return throughZeros(why);
   };
   return nativeInvoke<T | { declined: true }>("cloud_pr_review_diff", { ...body, hint: lifetime.markers }).then(reply => {
     if (!current()) throw changed();
-    return reply && typeof reply === "object" && "declined" in reply ? fallBack() : reply as T;
+    return reply && typeof reply === "object" && "declined" in reply ? fallBack("declined") : reply as T;
   }, (error: unknown) => {
     if (!current()) throw changed();
-    if (!declinedByMain(error)) throw error;
-    return fallBack();
+    if (declinedByMain(error)) return fallBack("declined");
+    if (githubFailed(error)) return fallBack("github_error");
+    throw error;
   });
 }
 
