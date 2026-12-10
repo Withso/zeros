@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import type pg from "pg";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PostgresSecurityEventBroker, SecurityEventPublisher, waitForSecurityEventWake, SECURITY_STREAM_SCOPE_CHANNEL, securityEventScope } from "./security-events.js";
+import { PostgresSecurityEventBroker, PUBLISHER_READER_GRACE_MS, SecurityEventPublisher, waitForSecurityEventWake, SECURITY_STREAM_SCOPE_CHANNEL, securityEventScope } from "./security-events.js";
 
 function fixture(query = vi.fn(async (_sql: string) => ({ rows: [] }))) {
   const client = Object.assign(new EventEmitter(), { query, release: vi.fn() });
@@ -36,7 +36,10 @@ it("keeps an empty security outbox quiet for sixty seconds and wakes on a change
     expect(query.mock.calls.length).toBeGreaterThan(initial);
     pending = true;
     publisher.notify();
-    await vi.advanceTimersByTimeAsync(0);
+    // Readers in this process get the grace to publish it first; none did, so the publisher does.
+    await vi.advanceTimersByTimeAsync(PUBLISHER_READER_GRACE_MS - 1);
+    expect(pending).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
     expect(pending).toBe(false);
   } finally { await stop(); }
 });
