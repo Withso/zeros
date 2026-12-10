@@ -189,11 +189,12 @@ const mcpValues = z.record(z.string().min(1).max(256), z.string().max(16384))
 // Zod 3's uuid() accepts versions/variants rejected by the shared Zod 4 wire.
 export const McpUuidSchema = z.string().regex(/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i);
 const mcpToolMode = z.enum(["off", "ask", "allow"]);
+export const TOO_MANY_MCP_TOOLS = "Too many MCP tools";
 export const McpToolPermissionsSchema = z.object({
   v: z.literal(1),
   defaults: z.object({ read_only: mcpToolMode.optional(), changes: mcpToolMode.optional() }).strict().optional(),
   tools: z.record(z.string().min(1).max(256).refine(name => name !== "__proto__"), mcpToolMode)
-    .refine(value => Object.keys(value).length <= 1024, "Too many MCP tools").optional(),
+    .refine(value => Object.keys(value).length <= 1024, TOO_MANY_MCP_TOOLS).optional(),
 }).strict();
 export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
 const mcpIdentity = { id: McpUuidSchema, name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };

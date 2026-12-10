@@ -6,7 +6,7 @@ import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  materializeMcp, mergeMcpSecrets, newOAuthBinding, offTools, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, toolPermissionsOf,
+  materializeMcp, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
@@ -133,6 +133,7 @@ export class McpStore {
   async put(organizationId: string, userId: string, id: string, raw: unknown, githubPlacement: "local" | "cloud" = "local"): Promise<McpExtension> {
     organizationId = uuid(organizationId); userId = uuid(userId); id = uuid(id);
     const parsed = McpWriteSchema.safeParse(raw);
+    if (!parsed.success && parsed.error.issues.some(issue => issue.message === TOO_MANY_MCP_TOOLS)) throw tooManyMcpTools();
     if (!parsed.success) throw new HttpError(422, "invalid_mcp_config", "Invalid MCP configuration");
     const input = parsed.data;
     await this.requireMember(organizationId, userId);
@@ -261,7 +262,11 @@ export class McpStore {
     if (config.transport === "stdio") return { id: row.id, name: config.name, transport: "stdio", command: config.command,
       ...(config.args ? { args: config.args } : {}), ...(config.cwd ? { cwd: config.cwd } : {}),
       ...(config.env ? { env: config.env } : {}), ...(config.listen_url ? { listen_url: config.listen_url } : {}), ...toolPermissions };
-    const disabled = delivery.toolPermissions ? offTools(permissions) : unpromptedOffTools(permissions);
+    // Stored `disabled_tools` already lists Off and Ask tools; a consumer that
+    // can prompt receives Ask through `tool_permissions` instead.
+    const ask = new Set(Object.entries(permissions.tools ?? {}).filter(([, mode]) => mode === "ask").map(([tool]) => tool));
+    const disabled = [...new Set([...config.disabled_tools ?? [], ...unpromptedOffTools(permissions)])]
+      .filter(tool => !delivery.toolPermissions || !ask.has(tool));
     return { id: row.id, name: config.name, transport: config.transport, url: config.url, auth: config.auth ?? "none",
       ...(config.headers ? { headers: config.headers } : {}), ...(disabled.length ? { disabled_tools: disabled } : {}), ...toolPermissions };
   }

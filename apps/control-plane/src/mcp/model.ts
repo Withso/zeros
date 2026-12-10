@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
-import { McpToolPermissionsSchema, McpUuidSchema, type McpToolPermissions } from "../cloud/contract.js";
+import { McpToolPermissionsSchema, McpUuidSchema, TOO_MANY_MCP_TOOLS, type McpToolPermissions } from "../cloud/contract.js";
+
+export { TOO_MANY_MCP_TOOLS };
 
 export const SECRET_REF = "${zeros.secret}";
 const text = z.string().max(16384).refine(value => !value.includes("\0"));
@@ -33,7 +35,7 @@ const remote = {
   oauth_client_mode: z.enum(["auto", "metadata", "dynamic", "custom"]).optional(),
   oauth_client_id: z.string().trim().min(1).max(4096).optional(),
   oauth_scopes: z.array(z.string().regex(/^[\x21\x23-\x5b\x5d-\x7e]+$/).max(512)).max(64).optional(),
-  disabled_tools: z.array(z.string().min(1).max(256)).max(1024).optional(),
+  disabled_tools: z.array(z.string().min(1).max(256)).max(1024, TOO_MANY_MCP_TOOLS).optional(),
 };
 export const McpConfigSchema = z.discriminatedUnion("transport", [
   z.object({ ...common, transport: z.literal("stdio"), command: z.string().trim().min(1).max(4096).refine(value => !value.includes("\0")),
@@ -136,45 +138,76 @@ export function sameOAuthIdentity(left: OAuthIdentity, right: OAuthIdentity): bo
   } finally { leftBytes.fill(0); rightBytes?.fill(0); }
 }
 
-/** Explicit Off entries: the `disabled_tools` stored and returned to editors. */
+/** Explicit Off entries. */
 export function offTools(permissions: McpToolPermissions): string[] {
   return Object.entries(permissions.tools ?? {}).filter(([, mode]) => mode === "off").map(([tool]) => tool);
 }
-/** Consumers that cannot prompt receive Ask as Off, never as Allow. Group
- * defaults need the live tool list, so they are not projected here. */
+/** Consumers that cannot prompt receive Ask as Off, never as Allow. This is
+ * also the stored and editor-visible `disabled_tools`. */
 export function unpromptedOffTools(permissions: McpToolPermissions): string[] {
   return Object.entries(permissions.tools ?? {}).filter(([, mode]) => mode !== "allow").map(([tool]) => tool);
 }
-/** Rows written before tool permissions convert on read, never by an UPDATE:
- * any `organization_extensions` UPDATE ends active cloud turns. A row without
- * defaults allows every tool that is not explicitly listed. */
+const unsupported = () => new HttpError(422, "mcp_tool_permission_unsupported",
+  "MCP tool defaults and stdio tool rules other than Allow are not supported yet");
+export const tooManyMcpTools = () => new HttpError(422, "mcp_too_many_tools", "An MCP configuration can set at most 1024 tool rules");
+const permissionsFrom = (tools: Iterable<[string, "off" | "ask" | "allow"]>): McpToolPermissions => {
+  const kept = [...tools].filter(([tool, mode]) => mode !== "allow" && tool !== "__proto__");
+  if (kept.length > 1024) throw tooManyMcpTools();
+  return kept.length ? { v: 1, tools: Object.fromEntries(kept) } : { v: 1 };
+};
+/** No consumer enforces group defaults or stdio tool rules yet (cloud workers
+ * filter only remote `disabled_tools`), so storing anything but Allow there
+ * would fail open. Allow is the implicit mode, so it is never stored. */
+function supportedToolPermissions(config: McpConfig, permissions: McpToolPermissions): McpToolPermissions {
+  if (Object.values(permissions.defaults ?? {}).some(mode => mode !== "allow")) throw unsupported();
+  if (config.transport === "stdio" && Object.values(permissions.tools ?? {}).some(mode => mode !== "allow")) throw unsupported();
+  return permissionsFrom(Object.entries(permissions.tools ?? {}));
+}
+/** Rows without `tool_permissions` convert on read, never by an UPDATE: any
+ * `organization_extensions` UPDATE ends active cloud turns. Every tool not
+ * listed is allowed. */
 export function toolPermissionsOf(config: McpConfig): McpToolPermissions {
   if (config.tool_permissions) return config.tool_permissions;
-  const disabled = config.transport === "stdio" ? [] : config.disabled_tools ?? [];
-  return disabled.length ? { v: 1, tools: Object.fromEntries(disabled.map(tool => [tool, "off" as const])) } : { v: 1 };
+  return permissionsFrom(config.transport === "stdio" ? [] : (config.disabled_tools ?? []).map(tool => [tool, "off"]));
 }
-/** `tool_permissions` is authoritative and `disabled_tools` is its projection. */
-export function withToolPermissions(config: McpConfig, permissions = toolPermissionsOf(config)): McpConfig {
-  if (config.transport === "stdio") return { ...config, tool_permissions: permissions };
-  const { disabled_tools: _disabled, ...rest } = config, disabled = offTools(permissions);
-  return { ...rest, tool_permissions: permissions, ...(disabled.length ? { disabled_tools: disabled } : {}) };
+/** Editor view of a stored row: `tool_permissions` (converted for older rows)
+ * beside the stored `disabled_tools`, which lists Off and Ask tools. */
+export function withToolPermissions(config: McpConfig): McpConfig {
+  return { ...config, tool_permissions: toolPermissionsOf(config) };
 }
-/** An editor that predates tool permissions carries `tool_permissions`
- * forward unchanged (or omits it) and edits only `disabled_tools`, omitting an
- * empty list. A difference from the projection is that edit: a newly listed
- * tool becomes Off; an Off tool no longer listed loses its entry. Writers of
- * `tool_permissions` therefore also send its `disabled_tools` projection. */
+const samePermissions = (left: McpToolPermissions, right: McpToolPermissions) => {
+  const entries = (value: McpToolPermissions) => JSON.stringify([value.v, Object.entries(value.defaults ?? {}).sort(),
+    "defaults" in value, Object.entries(value.tools ?? {}).sort()]);
+  return entries(left) === entries(right);
+};
+/** Stored form, safe for a control plane or runtime that predates tool
+ * permissions: `disabled_tools` always lists every tool that is Off or Ask, so
+ * code that reads only it fails closed. `tool_permissions` is written only
+ * when it says more than that list, that is when some tool is Ask, so a plain
+ * save stores exactly what older releases stored.
+ *
+ * Incoming `tool_permissions` is authoritative when it differs from the
+ * stored permissions; `disabled_tools` is then ignored. When it is absent or
+ * equal, the writer is an older editor that carried it forward (or dropped
+ * it) and edited only `disabled_tools`, omitting an empty list: a newly listed
+ * tool becomes Off and an Off or Ask tool no longer listed loses its rule. */
 export function reconcileToolPermissions(config: McpConfig, previous?: McpConfig): McpConfig {
-  const base = config.tool_permissions ?? (previous ? toolPermissionsOf(previous) : { v: 1 as const });
-  if (config.transport === "stdio") return withToolPermissions(config, base);
-  const tools = new Map(Object.entries(base.tools ?? {}));
-  const listed = new Set(config.disabled_tools ?? []), projected = new Set(offTools(base));
-  for (const tool of listed) if (!projected.has(tool)) tools.set(tool, "off");
-  for (const tool of projected) if (!listed.has(tool)) tools.delete(tool);
-  const permissions = McpToolPermissionsSchema.safeParse({ v: 1, ...(base.defaults ? { defaults: base.defaults } : {}),
-    ...(tools.size ? { tools: Object.fromEntries(tools) } : {}) });
-  if (!permissions.success) throw invalid();
-  return withToolPermissions(config, permissions.data);
+  const stored = previous ? toolPermissionsOf(previous) : { v: 1 as const };
+  const { tool_permissions: incoming, ...rest } = config;
+  let permissions: McpToolPermissions;
+  if (incoming && !samePermissions(incoming, stored)) permissions = supportedToolPermissions(config, incoming);
+  else if (config.transport === "stdio") permissions = { v: 1 };
+  else {
+    const tools = new Map(Object.entries(stored.tools ?? {}));
+    const listed = new Set(config.disabled_tools ?? []), projected = new Set(unpromptedOffTools(stored));
+    for (const tool of listed) if (!projected.has(tool)) tools.set(tool, "off");
+    for (const tool of projected) if (!listed.has(tool)) tools.delete(tool);
+    permissions = permissionsFrom(tools);
+  }
+  if (rest.transport === "stdio") return rest;
+  const { disabled_tools: _disabled, ...remote } = rest, disabled = unpromptedOffTools(permissions);
+  const hasAsk = Object.values(permissions.tools ?? {}).includes("ask");
+  return { ...remote, ...(hasAsk ? { tool_permissions: permissions } : {}), ...(disabled.length ? { disabled_tools: disabled } : {}) };
 }
 
 export function selectMcpEntries<T extends { id: string; ownerUserId: string | null; repository: string | null; config: McpConfig }>(

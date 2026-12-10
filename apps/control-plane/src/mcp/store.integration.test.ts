@@ -253,33 +253,40 @@ d("organization MCP store", () => {
     }
   });
 
-  it("keeps tool permissions authoritative through an older editor's round-trip and never sends them to current runtimes", async () => {
+  it("stores tool rules older releases can read, keeps them through an older editor's round-trip and never sends them to current runtimes", async () => {
     const remote = { name: "tools-http", transport: "http" as const, url: "https://tools.example.test/mcp" };
     const id = randomUUID();
+    const row = async () => (await pool.query<{ config: Record<string, unknown>; revision: number; updated_at: Date }>(
+      "SELECT config,revision,updated_at FROM organization_extensions WHERE id=$1", [id])).rows[0]!;
+    // A plain save stores exactly what older releases stored.
     await store.put(org, admin, id, { ...input("organization"), config: { ...remote, disabled_tools: ["drop"] } });
-    // A row saved before tool permissions: converted on read, never rewritten in place.
-    await pool.query("UPDATE organization_extensions SET config=config-'tool_permissions' WHERE id=$1", [id]);
-    const stored = (await pool.query<{ config: object; revision: number; updated_at: Date }>("SELECT config,revision,updated_at FROM organization_extensions WHERE id=$1", [id])).rows[0]!;
-    const listed = (await store.list(org, member)).find(row => row.id === id)!;
+    const stored = await row();
+    expect(stored.config).toEqual({ ...remote, disabled_tools: ["drop"] });
+    // Converted on read, never rewritten in place.
+    const listed = (await store.list(org, member)).find(entry => entry.id === id)!;
     expect(listed.config).toEqual({ ...remote, tool_permissions: { v: 1, tools: { drop: "off" } }, disabled_tools: ["drop"] });
     expect(await store.resolve(org, member, "org/repo")).toEqual([{ id, ...remote, auth: "none", disabled_tools: ["drop"] }]);
-    expect((await pool.query("SELECT config,revision,updated_at FROM organization_extensions WHERE id=$1", [id])).rows[0]).toEqual(stored);
+    expect(await row()).toEqual(stored);
+    // An older editor's unchanged round-trip, carrying the converted permissions, still stores no new key.
+    const plain = await store.put(org, admin, id, { ...input("organization"), expectedRevision: listed.revision, config: listed.config });
+    expect((await row()).config).toEqual({ ...remote, disabled_tools: ["drop"] });
 
-    const permissions = { v: 1, defaults: { read_only: "allow", changes: "ask" }, tools: { drop: "off", write: "ask", read: "allow" } } as const;
-    const saved = await store.put(org, admin, id, { ...input("organization"), expectedRevision: listed.revision,
-      config: { ...remote, tool_permissions: permissions, disabled_tools: ["drop"] } });
-    expect(saved.config).toEqual({ ...remote, tool_permissions: permissions, disabled_tools: ["drop"] });
+    // A new writer that omits disabled_tools keeps its Off rules; Ask is stored as Off too.
+    const permissions = { v: 1, tools: { drop: "off", write: "ask", read: "allow" } } as const;
+    const saved = await store.put(org, admin, id, { ...input("organization"), expectedRevision: plain.revision, config: { ...remote, tool_permissions: permissions } });
+    const names = (list?: unknown) => [...(list as string[])].sort();
+    expect(saved.config.tool_permissions).toEqual({ v: 1, tools: { drop: "off", write: "ask" } });
+    expect(names(saved.config.disabled_tools)).toEqual(["drop", "write"]);
+    expect(names((await row()).config.disabled_tools)).toEqual(["drop", "write"]);
     // An older editor carries tool_permissions forward and edits only disabled_tools.
     const edited = await store.put(org, admin, id, { ...input("organization"), expectedRevision: saved.revision,
-      config: { ...saved.config, disabled_tools: ["read"] } });
-    expect(edited.config).toEqual({ ...remote, tool_permissions: { ...permissions, tools: { write: "ask", read: "off" } }, disabled_tools: ["read"] });
-    // One that drops unknown keys keeps the stored permissions it cannot see.
+      config: { ...saved.config, disabled_tools: ["write", "read"] } });
+    expect(edited.config.tool_permissions).toEqual({ v: 1, tools: { write: "ask", read: "off" } });
+    // One that drops unknown keys keeps the stored rules it cannot see.
     const { tool_permissions: _unknown, ...older } = edited.config as typeof edited.config & { tool_permissions?: unknown };
-    const dropped = await store.put(org, admin, id, { ...input("organization"), expectedRevision: edited.revision, config: { ...older, disabled_tools: ["read", "new"] } });
-    // jsonb orders object keys, so projections compare as sets.
-    const names = (list?: unknown) => [...(list as string[])].sort();
-    expect(dropped.config.tool_permissions).toEqual({ ...permissions, tools: { write: "ask", read: "off", new: "off" } });
-    expect(names(dropped.config.disabled_tools)).toEqual(["new", "read"]);
+    const dropped = await store.put(org, admin, id, { ...input("organization"), expectedRevision: edited.revision, config: { ...older, disabled_tools: ["write", "read", "new"] } });
+    expect(dropped.config.tool_permissions).toEqual({ v: 1, tools: { write: "ask", read: "off", new: "off" } });
+    expect(names(dropped.config.disabled_tools)).toEqual(["new", "read", "write"]);
 
     // Ask fails closed for consumers that cannot prompt; the full permissions
     // only go to a caller that opts in.
@@ -290,11 +297,18 @@ d("organization MCP store", () => {
     expect(negotiated).toMatchObject({ id, tool_permissions: dropped.config.tool_permissions });
     expect(names(negotiated!.transport === "stdio" ? [] : negotiated!.disabled_tools)).toEqual(["new", "read"]);
 
-    const stdio = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "ask" } } } });
-    expect(stdio.config).toMatchObject({ tool_permissions: { v: 1, tools: { drop: "ask" } } });
+    // Rules no consumer enforces yet are refused instead of stored.
+    for (const rejected of [{ ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "ask" } } },
+      { ...remote, name: "tools-defaults", tool_permissions: { v: 1, defaults: { changes: "ask" } } }])
+      await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: rejected }))
+        .rejects.toMatchObject({ status: 422, code: "mcp_tool_permission_unsupported" });
+    const stdio = await store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...config, name: "tools-stdio", tool_permissions: { v: 1, tools: { drop: "allow" } } } });
+    expect(stdio.config).toMatchObject({ tool_permissions: { v: 1 } });
     const servers = await store.resolve(org, member, "org/repo");
     expect(servers.find(server => server.id === stdio.id)).not.toHaveProperty("tool_permissions");
     await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...remote, name: "bad", tool_permissions: { v: 1, tools: { a: "deny" } } } }))
-      .rejects.toMatchObject({ status: 422 });
+      .rejects.toMatchObject({ status: 422, code: "invalid_mcp_config" });
+    await expect(store.put(org, admin, randomUUID(), { ...input("organization"), config: { ...remote, name: "many",
+      disabled_tools: Array.from({ length: 1025 }, (_, i) => `t${i}`) } })).rejects.toMatchObject({ status: 422, code: "mcp_too_many_tools" });
   });
 });
