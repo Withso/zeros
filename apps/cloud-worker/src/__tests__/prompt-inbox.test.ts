@@ -259,6 +259,27 @@ it("never replays a possibly consumed turn after restart", async () => {
   first.driver.complete();
 });
 
+it("settles a turn saved for dispatch but never begun with its dispatch and its current delivery after restart", async () => {
+  const relay = new PullRelay(), item = delivery();
+  // The begin never answers: the process stops with its dispatch intent saved.
+  relay.onBegin = (_body, signal) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+  relay.enqueue({ prompts: [item], stops: [] });
+  const first = await setup({ relay });
+  await until(async () => (await persisted(first.directory))[0]?.inbox[0]?.outbox?.dispatchId).toBeTruthy();
+  const dispatchId = (await persisted(first.directory))[0].inbox[0].outbox.dispatchId;
+  const copy = await mkdtemp(join(tmpdir(), "zeros-outbox-unbegun-")); directories.push(copy);
+  await cp(join(first.directory, "sessions"), join(copy, "sessions"), { recursive: true });
+  // The new boot is offered the same message again under a new delivery.
+  const next = new PullRelay(), current = randomUUID();
+  next.enqueue({ prompts: [{ ...item, deliveryId: current }], stops: [] });
+  const recovered = await setup({ directory: copy, relay: next });
+  await until(() => next.calls.some(call => call.op === "outcome" && call.body.deliveryId === current)).toBe(true);
+  expect(next.calls.find(call => call.op === "outcome" && call.body.deliveryId === current)!.body)
+    .toEqual({ userMessageId: item.receipt.userMessageId, dispatchId, deliveryId: current, state: "interrupted" });
+  expect(next.calls.some(call => call.op === "begin")).toBe(false);
+  expect(recovered.driver.prompts).toHaveLength(0);
+});
+
 it("resumes an inbox saved before its ACK was received, using the same message id", async () => {
   const relay = new PullRelay(), ack = defer<unknown>(), item = delivery();
   relay.onAck = () => ack.promise;
