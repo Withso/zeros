@@ -181,3 +181,30 @@ suite("worker activity cost (legacy workspace)", () => {
     expect(transactions).toBe(1);
   });
 });
+
+// A wake's registration: hello (bind, configuration, acceptance) and a later configuration read.
+suite("worker boot transaction costs", () => {
+  let pool: pg.Pool, f: ExecutionFixture | undefined;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  afterEach(async () => { await f?.close(); f = undefined; });
+  const cost = async (run: () => Promise<Response>) => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(run, summary => { transactions = summary.transactions; });
+    expect(response.status, await response.clone().text()).toBe(200);
+    return transactions;
+  };
+
+  it.each([
+    { mode: "legacy", hello: 11, config: 8 },
+    { mode: "active", hello: 7, config: 3 },
+  ])("registers a $mode boot without reading its session twice", async ({ mode, hello, config }) => {
+    const fixture = f = await executionFixture(pool, { teamOwnership: true });
+    await fixture.login(fixture.creator, "codex");
+    if (mode === "active") await fixture.activate();
+    const features = mode === "active" ? fixture.features : fixture.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+    expect(await cost(() => fixture.worker("hello", { protocol: 2, bootId: fixture.boot, runtimeSha256: "b".repeat(64) }, { features }))).toBe(hello);
+    if (mode === "active") expect((await fixture.worker("execution-leases/boot-clean", { retirementId: randomUUID(), processes: 0, legacyMaterial: "none" }, { features })).ok).toBe(true);
+    expect(await cost(() => fixture.worker("config", undefined, { features, method: "GET" }))).toBe(config);
+  });
+});

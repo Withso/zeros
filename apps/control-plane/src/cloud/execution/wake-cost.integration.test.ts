@@ -74,9 +74,9 @@ database("execution wake request costs", () => {
     if (computer) expect(config.workspace.setup).toBe("echo fixture-ready");
     expect(totals.transactions).toBeLessThanOrEqual(8);
     expect(totals.queries).toBeLessThanOrEqual(40);
-    // Exactly main's count at 7173b7ed: cloud submodules (C4) read nothing of their own here (their plan rides in
-    // workerRepositories' statement), so a workspace without any costs hello nothing more.
-    expect(totals.queries).toBe(current ? 39 : 36);
+    // Cloud submodules (C4) read nothing of their own here (their plan rides in workerRepositories' statement), so a
+    // workspace without any costs hello nothing more; hello configures from the session it just bound (no second read).
+    expect(totals.queries).toBe(current ? 38 : 35);
   });
 
   it.each([false, true])("delivers clean-worker bootstrap material in at most two transactions and twenty calls (environment: %s)", async environment => {

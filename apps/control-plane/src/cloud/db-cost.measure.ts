@@ -198,6 +198,22 @@ suite("database cost measurement", () => {
     } finally { await f.close(); }
   }, 120_000);
 
+  // A wake's boot calls (Run 11: hello, config and environment-reload were ~37 transactions per wake).
+  for (const active of [false, true]) it(`one worker boot (${active ? "active" : "legacy"})`, async () => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    try {
+      await f.login(f.creator, "codex");
+      if (active) await f.activate();
+      const features = `${f.features},history-replace-v1,history-digest-v1,chat-edit-v1,history-batch-v1,turn-events-v1,message-authority-v1,push-signals-v1,workspace-environment-reload-v1,boot-timings-v1,runtime-update-v1`;
+      const p = `boot.${active ? "active" : "legacy"}.`;
+      await per(f, `${p}worker.hello`, () => f.worker("hello", { protocol: 2, bootId: f.boot, runtimeSha256: "b".repeat(64) }, { features }));
+      if (active) await f.worker("execution-leases/boot-clean", { retirementId: randomUUID(), processes: 0, legacyMaterial: "none" }, { features });
+      await per(f, `${p}worker.config`, () => f.worker("config", undefined, { features, method: "GET" }));
+      await per(f, `${p}worker.activity`, () => f.worker("activity", { idle: true }, { features }));
+      await per(f, `${p}worker.environment-reload`, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
+    } finally { await f.close(); }
+  }, 120_000);
+
   it("account event streams: idle minute and one catalog notice, by number of open streams", async () => {
     const f = await executionFixture(pool, { teamOwnership: true });
     const broker = new PostgresSecurityEventBroker(pool);

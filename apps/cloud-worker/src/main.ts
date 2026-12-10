@@ -44,7 +44,7 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
     onStatus: status => {
       log(status);
       if (status === "connected" && !connected) { connected = true; log(`boot connected ${uptime()}`); setImmediate(persistCompileCache); }
-      if (["unauthorized", "stopped", "protocol-error"].includes(status)) void stop(status === "protocol-error" ? 1 : 0);
+      if (["unauthorized", "stopped", "protocol-error", "boot-failed"].includes(status)) void stop(status === "protocol-error" || status === "boot-failed" ? 1 : 0);
     },
   });
   mkdirSync(directory, { recursive: true, mode: 0o700 });
