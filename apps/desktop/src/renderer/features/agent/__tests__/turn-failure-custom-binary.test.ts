@@ -13,8 +13,8 @@ const cloudFolder = `cloud://${organization}/22222222-2222-4222-8222-22222222222
 
 function failed(
   providerBinary: ProviderBinaryOverride | undefined,
-  kind = "subprocess-exited",
-  message = "The agent process exited unexpectedly.",
+  kind = "protocol-error",
+  message = "Claude Code process exited with code 1",
 ): AgentMessage[] {
   return applyUpdate([], { sessionId: "execution", update: {
     sessionUpdate: "error_notice", noticeId: "turn-failure", severity: "error", recoverable: false,
@@ -22,7 +22,7 @@ function failed(
   } });
 }
 
-const older: ProviderBinaryOverride = { source: "override", version: "1.0.10", bundledVersion: "1.0.40" };
+const older: ProviderBinaryOverride = { source: "override", cause: "process-exited", version: "1.0.10", bundledVersion: "1.0.40" };
 
 let root: Root, container: HTMLDivElement;
 const reconnect = vi.fn();
@@ -53,9 +53,11 @@ const button = (label: string) => [...container.querySelectorAll("button")]
 describe("custom provider binary on the failure card", () => {
   it.each([
     ["claude", "Claude", older],
-    ["codex", "Codex", { source: "override", version: "0.170.0", bundledVersion: "0.175.0" } as const],
+    ["codex", "Codex", { source: "override", cause: "process-exited", version: "0.170.0", bundledVersion: "0.175.0" } as const],
   ] as const)("says an older %s binary ran the chat and opens its settings", async (provider, name, binary) => {
-    const text = await render(failed(binary), provider);
+    // A Codex crash mid-turn is classified transport-closed.
+    const text = await render(provider === "codex"
+      ? failed(binary, "transport-closed", "Codex disconnected — reconnecting…") : failed(binary), provider);
     expect(text).toContain(
       `This chat used a custom ${name} binary (${binary.version}), older than the bundled ${binary.bundledVersion}.`);
     expect(button("Retry")).toBeDefined();
@@ -70,8 +72,8 @@ describe("custom provider binary on the failure card", () => {
   });
 
   it.each([
-    ["unknown", { source: "override", bundledVersion: "1.0.40" }],
-    ["incomparable", { source: "override", version: "1.0.10" }],
+    ["unknown", { source: "override", cause: "cli_version_too_old", bundledVersion: "1.0.40" }],
+    ["incomparable", { source: "override", cause: "cli_version_too_old", version: "1.0.10" }],
   ] as const)("uses the plain wording when the comparison is %s", async (_, binary) => {
     const text = await render(failed(binary), "claude");
     expect(text).toContain("This chat used a custom Claude binary.");
@@ -80,16 +82,24 @@ describe("custom provider binary on the failure card", () => {
   });
 
   it.each([
-    ["timeout", "The agent did not respond in time."],
-    ["transport-closed", "fetch failed: ECONNRESET"],
-    ["rate-limited", "Claude rate limit: try again later."],
-    ["auth-required", "Not logged in. Please run /login."],
-    ["verification-required", "Claude requires verification."],
-  ])("never blames the binary for a %s failure", async (kind, message) => {
-    const events = failed(older, kind, message);
+    ["timeout", "process-exited", "The agent did not respond in time."],
+    ["transport-closed", "cli_version_too_old", "Claude network failure: fetch failed: ECONNRESET"],
+    ["rate-limited", "process-exited", "Claude rate limit: try again later."],
+    ["auth-required", "process-exited", "Not logged in. Please run /login."],
+    ["verification-required", "process-exited", "Claude requires verification."],
+  ] as const)("never blames the binary for a %s failure", async (kind, cause, message) => {
+    const events = failed({ ...older, cause }, kind, message);
     expect(customBinaryNote(turnFailureForCard({ events, turnId, provider: "claude", status: "failed" })!, false)).toBeNull();
     const text = await render(events, "claude");
     expect(text).not.toContain("custom Claude binary");
+  });
+
+  it("ignores a malformed persisted override instead of throwing", async () => {
+    const events = failed(undefined);
+    const row = { ...events[0], providerBinary: { source: "override", cause: "process-exited", version: 10 } } as unknown as AgentMessage;
+    expect(await render([row], "claude")).toContain("This chat used a custom Claude binary.");
+    const unknownCause = { ...events[0], providerBinary: { source: "override", cause: "billing_error", version: "1.0.10" } } as unknown as AgentMessage;
+    expect(await render([unknownCause], "claude")).not.toContain("custom");
   });
 
   it("never shows it for Cursor, which ignores the executable path", async () => {

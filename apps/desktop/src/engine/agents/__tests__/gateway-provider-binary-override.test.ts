@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentGateway } from "../gateway";
-import { resetOverrideBinaryVersionsForTests } from "../provider-binary-override";
+import { clearVersionCache } from "../probes";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 
 let dir: string;
@@ -15,7 +15,7 @@ type Internals = {
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "zeros-gateway-binary-"));
-  resetOverrideBinaryVersionsForTests();
+  clearVersionCache();
   gateway = new AgentGateway({
     projectRoot: dir,
     executionBoundary: testExecutionBoundary(),

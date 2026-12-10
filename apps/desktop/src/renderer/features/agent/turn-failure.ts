@@ -6,7 +6,7 @@ import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
-import { isOlderCliVersion, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
+import { isOlderCliVersion, parseProviderBinaryOverride, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
@@ -203,10 +203,10 @@ export function turnFailureForCard(input: {
   const retryAt = [notice?.retryAt, input.fallback?.retryAt, cloud?.source === "provider" ? cloud.retryAt : undefined]
     .find((value): value is number => Number.isSafeInteger(value) && (value as number) > 0);
   const neutral = provider === "cursor" && (kind === "rate-limited" || NEUTRAL_CURSOR_CODES.has(notice?.code ?? ""));
-  const binary = notice?.providerBinary;
+  const binary = parseProviderBinaryOverride(notice?.providerBinary);
   const binaryProvider = provider === "claude" ? "claude" : provider === "codex" ? "codex" : undefined;
   const customBinary: TurnFailure["customBinary"] = binary && binaryProvider && !cloud && !remedy && !terms && !organizationMessage &&
-    providerBinaryMayExplain(kind)
+    providerBinaryMayExplain(kind, binary.cause)
     ? { provider: binaryProvider, ...(binary.version ? { version: binary.version } : {}),
       ...(binary.bundledVersion ? { bundledVersion: binary.bundledVersion } : {}) } : undefined;
   const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :

@@ -108,7 +108,7 @@ import {
   type AuthProbe,
 } from "./registry";
 import { removeSessionDir, sessionsRoot } from "./session-paths";
-import { overrideBinaryPath, probeOverrideBinaryVersion } from "./provider-binary-override";
+import { disposeOverrideVersionProbes, overrideBinaryPath, probeOverrideBinaryVersion } from "./provider-binary-override";
 import { resolveClaudeCli } from "./adapters/claude-sdk/binary-resolver";
 import { resolveCodexBinary } from "./adapters/codex/binary-resolver";
 import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-client";
@@ -4111,12 +4111,12 @@ export class AgentGateway {
    * Cloud executions have no Local connection source and never an override.
    * Starts the background `--version` probe; never throws. */
   providerBinaryOverridePath(agentId: string, sessionId: string): string | null {
+    const source = this.executionConnectionSources.get(sessionId);
     if ((agentId !== "claude" && agentId !== "codex") ||
-        this.executionToAgent.get(sessionId) !== agentId ||
-        !this.executionConnectionSources.has(sessionId)) return null;
+        this.executionToAgent.get(sessionId) !== agentId || !source) return null;
     try {
       const binary = overrideBinaryPath(agentId, this.currentProviderConnection(agentId, sessionId, []).cliBinary);
-      if (binary) void probeOverrideBinaryVersion(binary);
+      if (binary) void probeOverrideBinaryVersion(binary, { pathValue: source.env.PATH });
       return binary;
     } catch {
       return null;
@@ -7243,6 +7243,7 @@ export class AgentGateway {
 
   async dispose(): Promise<void> {
     this.providerDevice.dispose();
+    disposeOverrideVersionProbes();
     this.disposed = true;
     // Prevent a canary killed by intentional shutdown from publishing a late
     // Design-protection failure into a renderer whose execution is closing.

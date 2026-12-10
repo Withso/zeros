@@ -37,6 +37,7 @@ import type {
   StopReason,
   TurnUsage,
 } from "@zeros/protocol/agent-events";
+import type { ProviderBinaryCause } from "@zeros/protocol/provider-notice-policy";
 import type { ExecutionId, ProviderBinding } from "@zeros/protocol/identities";
 import type {
   AccountDetails,
@@ -108,6 +109,9 @@ export interface AgentFailure {
   advice?: string;
   /** Epoch ms when a provider rate limit resets, when the provider said. */
   retryAt?: number;
+  /** Set only where the adapter has evidence the provider runtime itself
+   * failed, so an override binary can be named without guessing from `kind`. */
+  runtimeCause?: ProviderBinaryCause;
   exit?: {
     code: number | null;
     signal: string | null;

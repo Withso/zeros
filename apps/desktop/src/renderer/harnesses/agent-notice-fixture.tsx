@@ -41,9 +41,9 @@ const failure = turnFailureForCard({
 const customBinary = turnFailureForCard({
   events: [{
     id: "custom-binary", kind: "error_notice", createdAt: 4, severity: "error", recoverable: false,
-    message: "Claude Code process exited with code 1.",
-    turnFailure: { turnId: "binary-prompt", kind: "subprocess-exited" },
-    providerBinary: { source: "override", version: "1.0.10", bundledVersion: "1.0.40" },
+    message: "Claude could not start. Update the configured Claude runtime or Zeros to a supported version, then retry.",
+    turnFailure: { turnId: "binary-prompt", kind: "protocol-error" },
+    providerBinary: { source: "override", cause: "cli_version_too_old", version: "1.0.10", bundledVersion: "1.0.40" },
   }],
   turnId: "binary-prompt",
   provider: "claude",

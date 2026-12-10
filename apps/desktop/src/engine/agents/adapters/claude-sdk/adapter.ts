@@ -2577,6 +2577,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                   "Claude disconnected before confirming that the turn finished.",
                 stage: "prompt",
                 agentId: this.agentId,
+                // The CLI ended its stream without a result or an error.
+                runtimeCause: "disconnected",
               }),
             );
           }

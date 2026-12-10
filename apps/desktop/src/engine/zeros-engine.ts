@@ -255,7 +255,7 @@ import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
 import { providerBinaryOverrideInfo } from "./agents/provider-binary-override";
 import { bundledRuntimeVersion } from "./agents/registry";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
-import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { isQuietProviderUpdate, providerBinaryMayExplain } from "@zeros/protocol/provider-notice-policy";
 import {
   detectFramework,
   findProjectRoot,
@@ -5382,6 +5382,14 @@ export class ZerosEngine {
               }),
             );
           } catch (err) {
+            const runtimeCause = err instanceof AgentFailureError ? err.failure.runtimeCause : undefined;
+            // Bounded by the probe timeout, and only for an override's runtime
+            // failure: a startup failure can beat the probe dispatch started.
+            const providerBinary = activePrompt.providerBinaryPath && runtimeCause &&
+              err instanceof AgentFailureError && providerBinaryMayExplain(err.failure.kind, runtimeCause)
+              ? await providerBinaryOverrideInfo(activePrompt.providerBinaryPath, runtimeCause,
+                bundledRuntimeVersion(msg.agentId)).catch(() => undefined)
+              : undefined;
             // Either signal means the user stopped this turn: the turn-scoped
             // flag (a Stop for THIS prompt, from any cancel site) or the
             // session-wide intent recorded while the adapter was running.
@@ -5421,8 +5429,7 @@ export class ZerosEngine {
                     kind: failure?.kind ?? "protocol-error",
                   },
                   ...(failure?.retryAt ? { retryAt: failure.retryAt } : {}),
-                  ...(activePrompt.providerBinaryPath ? { providerBinary: providerBinaryOverrideInfo(
-                    activePrompt.providerBinaryPath, bundledRuntimeVersion(msg.agentId)) } : {}),
+                  ...(providerBinary ? { providerBinary } : {}),
                 },
               };
               this.persistSessionUpdate(msg.sessionId, notification);
