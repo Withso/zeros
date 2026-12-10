@@ -8,7 +8,7 @@
 // refreshes cannot overwrite them and large image data never enters repo sync.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { readWorkspaceFile } from "../../platform/files";
 import {
@@ -133,6 +133,9 @@ function loadKeyedTimes(storage: string): Record<string, number> {
 
 const choiceListeners = new Set<(repoRoot: string) => void>();
 let choiceVersion = 0;
+type IconOwner = Pick<Project, "repoRoot" | "repoSlug" | "originUrl">;
+// Published by the app shell, so icon surfaces need no project-registry import.
+let registeredProjects: readonly IconOwner[] = [];
 const subscribeChoiceVersion = (listener: () => void) => {
   choiceListeners.add(listener);
   return () => {
@@ -179,7 +182,17 @@ export function setRepositoryIconChoice(
   writeChoice(repoRoot, choice, false);
 }
 
-type IconOwner = Pick<Project, "repoRoot" | "repoSlug" | "originUrl">;
+/** The registry a cloud repository may borrow a Local clone's icon from. */
+export function publishRepositoryIconProjects(projects: readonly IconOwner[]): void {
+  if (projects === registeredProjects) return;
+  registeredProjects = projects;
+  choiceVersion += 1;
+  for (const listener of choiceListeners) listener("");
+}
+
+export function usePublishRepositoryIconProjects(projects: readonly IconOwner[]): void {
+  useLayoutEffect(() => publishRepositoryIconProjects(projects), [projects]);
+}
 
 const isCloudIconOwner = (project: IconOwner) =>
   isCloudWorkspace(project.repoRoot) || isCloudOwnedSlug(project.repoSlug);
@@ -255,17 +268,14 @@ function selectRepositoryIcon(
  * choice set on a Local clone of the same repository. Local clones never share. */
 export function resolveRepositoryIcon(
   project: IconOwner,
-  projects: readonly IconOwner[],
+  projects: readonly IconOwner[] = registeredProjects,
 ): RepositoryIconSelection {
   return selectRepositoryIcon(project, projects, choiceVersion);
 }
 
-export function useRepositoryIconSelection(
-  project: IconOwner,
-  projects: readonly IconOwner[],
-): RepositoryIconSelection {
+export function useRepositoryIconSelection(project: IconOwner): RepositoryIconSelection {
   const version = useSyncExternalStore(subscribeChoiceVersion, readChoiceVersion, readChoiceVersion);
-  return selectRepositoryIcon(project, projects, version);
+  return selectRepositoryIcon(project, registeredProjects, version);
 }
 
 export type RepositoryIconReader = (
@@ -828,15 +838,12 @@ export function automaticRepositoryIconStateCountForTests(): number {
 
 export const automaticRepositoryIconStateLimit = MAX_AUTOMATIC_ICON_STATES;
 
-export function useResolvedRepositoryIcon(
-  project: Project,
-  projects: readonly Project[],
-): {
+export function useResolvedRepositoryIcon(project: Project): {
   choice: RepositoryIconChoice | null;
   automatic: AutomaticRepositoryIcon;
   loading: boolean;
 } {
-  const customChoice = useRepositoryIconSelection(project, projects).choice;
+  const customChoice = useRepositoryIconSelection(project).choice;
   const choice =
     customChoice ?? (project.isGitRepository === false ? FOLDER_ICON : null);
   const automatic = useAutomaticRepositoryIcon(

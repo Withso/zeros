@@ -24,7 +24,7 @@ vi.mock("../sidebar-cloud-mark", () => ({
 vi.mock("../../state/workbench-availability", () => ({
   useWorkbenchAvailability: mocks.availability,
 }));
-vi.mock("../../features/team/organization-capabilities", () => ({ localWorkShowsEverywhere: () => false, filterProjectsForOrganization: <T,>(projects: T[]) => projects }));
+vi.mock("../../features/team/organization-capabilities", () => ({ localWorkShowsEverywhere: () => false }));
 vi.mock("../../features/agent/sessions-hooks", () => ({ useOptionalAgentSessions: () => null }));
 vi.mock("../../features/agent/sessions-store", () => ({
   useSessionsStore: (selector: (state: { sessions: Record<string, unknown> }) => unknown) => selector({ sessions: mocks.sessions }),

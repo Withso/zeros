@@ -10,7 +10,6 @@ import {
   useRepositoryIconSelection,
   type RepositoryIconChoice,
 } from "../features/repositories/repository-icons";
-import { useProjects } from "../state/use-projects";
 import { cn } from "../shared/ui/cn";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
@@ -116,8 +115,7 @@ export function RepositoryIconDialog({
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const iconListRef = useRef<HTMLDivElement | null>(null);
-  const { projects } = useProjects();
-  const { choice, inherited } = useRepositoryIconSelection(project, projects);
+  const { choice, inherited } = useRepositoryIconSelection(project);
   const plainFolder = project.isGitRepository === false;
   const automatic = useAutomaticRepositoryIcon(
     project.repoRoot,

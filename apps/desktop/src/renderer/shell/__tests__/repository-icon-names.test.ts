@@ -3,11 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../../state/projects-store";
 
-const registry = vi.hoisted(() => ({ projects: [] as Project[] }));
 const { passthrough } = vi.hoisted(() => ({
   passthrough: ({ children }: { children?: ReactNode }) => children ?? null,
 }));
-vi.mock("../../state/use-projects", () => ({ useProjects: () => ({ projects: registry.projects, refresh: () => {} }) }));
 vi.mock("../../shared/ui/primitives/dialog", () => ({
   Dialog: passthrough, DialogContent: passthrough, DialogBody: passthrough, DialogFooter: passthrough,
   DialogDescription: passthrough, DialogHeader: passthrough, DialogTitle: passthrough,
@@ -18,7 +16,7 @@ vi.mock("../../shared/ui/primitives/tabs", () => ({
 vi.mock("../../shared/ui/primitives/tooltip", () => ({ Tooltip: passthrough }));
 
 import { RepositoryIcon } from "../../features/repositories/repository-icon";
-import { setRepositoryIconChoice } from "../../features/repositories/repository-icons";
+import { publishRepositoryIconProjects, setRepositoryIconChoice } from "../../features/repositories/repository-icons";
 import { RepositoryIconDialog } from "../repository-icon-dialog";
 
 class MemStorage {
@@ -41,7 +39,7 @@ const cloud: Project = { id: "cloud-repository:11111111-1111-4111-8111-111111111
 describe("repository icons name what their label names", () => {
   beforeEach(() => {
     (globalThis as { localStorage?: Storage }).localStorage = new MemStorage() as unknown as Storage;
-    registry.projects = [clone, cloud];
+    publishRepositoryIconProjects([clone, cloud]);
   });
   afterEach(() => {
     delete (globalThis as { localStorage?: Storage }).localStorage;
@@ -58,7 +56,7 @@ describe("repository icons name what their label names", () => {
     expect(header()).toContain("🚀");
     setRepositoryIconChoice(clone.repoRoot, { kind: "emoji", value: "🛰️" });
     expect(header()).toContain("🛰️");
-    registry.projects = [cloud];
+    publishRepositoryIconProjects([cloud]);
     expect(header()).not.toContain("🛰️");
   });
 

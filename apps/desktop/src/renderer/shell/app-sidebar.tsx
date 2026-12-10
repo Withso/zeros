@@ -1,6 +1,7 @@
 import { bootTimeline } from "../platform/observability/boot-timeline";
 import { useOrganizationProjects } from "../state/use-organization-projects";
 import { projectDisplayName, projectGroupLookup } from "../state/project-identity";
+import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 // ============================================
 // COMPONENT: AppSidebar
@@ -1098,6 +1099,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         key={item.key}
         workspace={item.workspace}
         project={item.project}
+        repositoryName={unifiedPlacements && isCloudWorkspace(item.project.repoRoot)
+          ? projectDisplayName(item.project, projectGroupLookup(projects)) : undefined}
         grouped={grouped}
         active={active}
         surfaceActive={!hidden}

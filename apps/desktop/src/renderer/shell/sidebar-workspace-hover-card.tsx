@@ -14,7 +14,6 @@ import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
 import { useWorkspaceStore } from "../state/store";
-import { useProjectDisplayName } from "../state/use-project-display-name";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
 import { useWorkbenchAvailability } from "../state/workbench-availability";
 import { resolveCardActionKind } from "../shared/lib/workspace-card-action";
@@ -40,6 +39,7 @@ import { pullRequestTarget, workspaceRepositories } from "../state/workspace-rep
 export function SidebarWorkspaceHoverCard({
   workspace,
   project,
+  repositoryName,
   chatIds,
   changeLines,
   activeAt,
@@ -49,6 +49,8 @@ export function SidebarWorkspaceHoverCard({
 }: {
   workspace: Workspace;
   project: Project | null;
+  /** A cloud row's repository, as its sidebar header names it. */
+  repositoryName?: string;
   chatIds: readonly string[];
   changeLines: ChangeLineCounts;
   activeAt?: number;
@@ -96,7 +98,7 @@ export function SidebarWorkspaceHoverCard({
   const action = folder ? null : resolveCardActionKind(workspace, hasChanges, github);
   const chatTitle = chat?.title.trim();
   const title = chatTitle && chatTitle !== "Untitled" ? chatTitle : workspaceLabel(workspace);
-  const repoName = useProjectDisplayName(project) ?? workspace.repoSlug;
+  const repoName = repositoryName ?? project?.name ?? workspace.repoSlug;
   const at = settledCloud
     ? workspaceUpdatedAt(workspace, activeAt)
     : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, chat?.updatedAt ?? 0);

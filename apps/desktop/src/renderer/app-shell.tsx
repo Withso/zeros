@@ -104,7 +104,7 @@ import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
 import { RepoPage } from "./features/repositories/repo-page";
-import { useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
+import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
 import { onProjectChanged } from "./platform/app";
 import {
   loadStickyDefaults,
@@ -840,6 +840,7 @@ function MainShellBody({
   const prSyncWorkspace = workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null;
   const { projects } = useProjects();
   useWarmAutomaticRepositoryIcons(projects);
+  usePublishRepositoryIconProjects(projects);
   // ⌘T opens a chat; ⌘⇧T opens a terminal-agent tab when that feature is
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);
