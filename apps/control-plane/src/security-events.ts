@@ -24,8 +24,29 @@ const SAFETY_READ_MS = 10 * 60_000;
 const PROOF_WAKE_SPREAD_MS = 5_000;
 const TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKEW_MS = 10_000;
 const MAX_CURSOR = Number.MAX_SAFE_INTEGER;
-const activePublications=new WeakMap<pg.Pool,Promise<number>>();
-const trailingPublications=new WeakMap<pg.Pool,Promise<number>>();
+/** Rows one publication assigns at most; a full batch leaves more for the next. */
+const PUBLICATION_LIMIT = 1000;
+/** `delayMs`: the publisher's next deadline, read in the same transaction when its caller asked (undefined otherwise). */
+type Publication = { published: number; delayMs?: number | null };
+const activePublications=new WeakMap<pg.Pool,Promise<Publication>>();
+const trailingPublications=new WeakMap<pg.Pool,Promise<Publication>>();
+/** Per database, when (performance.now()) the latest committed publication, or reader that found nothing pending,
+ * began: every event whose notification this process heard before then is published. A process's API and worker pools
+ * share one database, so a stream on either covers the publisher. A pool without a connection string counts alone. */
+const publishedThrough=new Map<string,number>();
+const publishedThroughPool=new WeakMap<pg.Pool,number>();
+function markPublished(pool:pg.Pool,startedAt:number):void {
+  const database=pool.options?.connectionString;
+  if(startedAt<=publishedAt(pool))return;
+  if(database)publishedThrough.set(database,startedAt); else publishedThroughPool.set(pool,startedAt);
+}
+function publishedAt(pool:pg.Pool):number {
+  const database=pool.options?.connectionString;
+  return (database?publishedThrough.get(database):publishedThroughPool.get(pool))??Number.NEGATIVE_INFINITY;
+}
+function publishedSince(pool:pg.Pool,heardAt:number):boolean {
+  return publishedAt(pool)>=heardAt;
+}
 
 /** Commit order belongs to publication, not to identity allocation. Publishers
  * only lock committed outbox rows and this short publication mutex, never users
@@ -34,42 +55,56 @@ const trailingPublications=new WeakMap<pg.Pool,Promise<number>>();
  * in flight may have chosen its batch before the caller's row committed, so a
  * joining caller waits for it and then shares one trailing publication. */
 export function publishPendingSecurityEvents(pool:pg.Pool):Promise<number> {
+  return publication(pool).then(result=>result.published);
+}
+function publication(pool:pg.Pool,deadline=false):Promise<Publication> {
   const active=activePublications.get(pool);
-  if(!active)return startPublication(pool);
+  if(!active)return startPublication(pool,deadline);
   let trailing=trailingPublications.get(pool);
   if(!trailing){
-    trailing=active.catch(()=>0).then(()=>{
+    trailing=active.catch(()=>undefined).then(()=>{
       trailingPublications.delete(pool);
-      return activePublications.get(pool)??startPublication(pool);
+      return activePublications.get(pool)??startPublication(pool,deadline);
     });
     trailingPublications.set(pool,trailing);
   }
   return trailing;
 }
-function startPublication(pool:pg.Pool):Promise<number> {
-  const publication=publishSecurityEvents(pool).finally(()=>{ if(activePublications.get(pool)===publication)activePublications.delete(pool); });
+function startPublication(pool:pg.Pool,deadline:boolean):Promise<Publication> {
+  const publication=publishSecurityEvents(pool,deadline).finally(()=>{ if(activePublications.get(pool)===publication)activePublications.delete(pool); });
   activePublications.set(pool,publication);return publication;
 }
 
-async function publishSecurityEvents(pool: pg.Pool): Promise<number> {
-  return withSystemTx(pool, async (tx) => {
-    await tx.query("SELECT pg_advisory_xact_lock(1936024437, 1702258030) /*lock_purpose='security-event-publish'*/");
+const PUBLICATION_LOCK = "pg_advisory_xact_lock(1936024437, 1702258030) /*lock_purpose='security-event-publish'*/";
+/** Runs under the publication lock, as a statement of its own: its snapshot then sees every earlier publication. */
+const ASSIGN_DELIVERY_SQL = `WITH pending AS MATERIALIZED (
+    SELECT sequence FROM security_events
+    WHERE delivery_sequence IS NULL AND expires_at > now()
+    ORDER BY expires_at, sequence LIMIT ${PUBLICATION_LIMIT} FOR UPDATE SKIP LOCKED
+  ), assigned AS MATERIALIZED (
+    SELECT sequence, nextval('security_event_delivery_sequence') AS cursor
+    FROM pending ORDER BY sequence
+  )
+  UPDATE security_events e SET delivery_sequence = assigned.cursor
+  FROM assigned WHERE e.sequence = assigned.sequence`;
+
+/** `deadline`: also read the publisher's next deadline after its work, so its scheduler needs no read of its own. */
+async function publishSecurityEvents(pool: pg.Pool, deadline: boolean): Promise<Publication> {
+  let assignedFrom = 0;
+  const result = await withSystemTx(pool, async (tx) => {
+    await tx.query(`SELECT ${PUBLICATION_LOCK}`);
     await tx.query(`WITH expired AS (
       SELECT sequence FROM security_events WHERE expires_at <= now()
       ORDER BY expires_at, sequence LIMIT 1000 FOR UPDATE SKIP LOCKED
     ) DELETE FROM security_events e USING expired WHERE e.sequence = expired.sequence`);
-    const result = await tx.query(`WITH pending AS MATERIALIZED (
-        SELECT sequence FROM security_events
-        WHERE delivery_sequence IS NULL AND expires_at > now()
-        ORDER BY expires_at, sequence LIMIT 1000 FOR UPDATE SKIP LOCKED
-      ), assigned AS MATERIALIZED (
-        SELECT sequence, nextval('security_event_delivery_sequence') AS cursor
-        FROM pending ORDER BY sequence
-      )
-      UPDATE security_events e SET delivery_sequence = assigned.cursor
-      FROM assigned WHERE e.sequence = assigned.sequence`);
-    return result.rowCount ?? 0;
+    assignedFrom = performance.now();
+    const assigned = (await tx.query(ASSIGN_DELIVERY_SQL)).rowCount ?? 0;
+    if (!deadline) return { published: assigned };
+    const delay = (await tx.query<{ delay_ms: string | null }>(SECURITY_EVENT_DELAY_SQL)).rows[0]?.delay_ms;
+    return { published: assigned, delayMs: delay == null ? null : Number(delay) };
   });
+  if (result.published < PUBLICATION_LIMIT) markPublished(pool, assignedFrom);
+  return result;
 }
 
 /** Publication and erasure cleanup progress even with no connected clients.
@@ -87,24 +122,67 @@ export const SECURITY_EVENT_DELAY_SQL = `SELECT CASE
   ELSE extract(epoch FROM ((SELECT min(expires_at) FROM security_events WHERE delivery_sequence IS NOT NULL) - now()))*1000
 END AS delay_ms`;
 
+/** How long a notified publisher leaves a new event to this process's readers. Each reader publishes in its own read
+ * transaction (readSecurityEventBatch), so an account stream woken by the same commit usually publishes it first and
+ * the publisher then runs no transaction. Nothing waits on the publisher: no reader reads without publishing. */
+export const PUBLISHER_READER_GRACE_MS = 1_000;
+
 export class SecurityEventPublisher {
   private readonly scheduler: CloudWorkerScheduler;
   private stopped = false;
-  constructor(pool: pg.Pool, logger: Pick<Console, "error"> = console, options: { intervalMs?: number; wakes?: WorkerWakes } = {}) {
+  private readonly graceMs: number;
+  private grace: NodeJS.Timeout | undefined;
+  private heardAt = Number.NEGATIVE_INFINITY;
+  /** The next deadline as the last publication read it, or 0 for a notification no reader covered: the scheduler's next
+   * read takes it instead of a transaction. A run clears it first, so a failed run never leaves a stale one. */
+  private known: number | null | undefined;
+  constructor(private readonly pool: pg.Pool, logger: Pick<Console, "error"> = console,
+    options: { intervalMs?: number; wakes?: WorkerWakes; readerGraceMs?: number } = {}) {
+    this.graceMs = options.readerGraceMs ?? PUBLISHER_READER_GRACE_MS;
     this.scheduler = new CloudWorkerScheduler(options.intervalMs ?? 60_000, async () => {
-      for (let batch = 0; batch < 20 && !this.stopped; batch++) if (!await publishPendingSecurityEvents(pool)) break;
-    }, () => logger.error("[security-events] publication failed"), () => withSystemTx(pool, async tx => {
-      const row = (await tx.query<{ delay_ms: string | null }>(SECURITY_EVENT_DELAY_SQL)).rows[0];
-      return row?.delay_ms == null ? null : Number(row.delay_ms);
-    }, { consistentRead: true }),
+      this.known = undefined;
+      try {
+        for (let batch = 0; batch < 20 && !this.stopped; batch++) {
+          // A publication it joined may not have read the deadline: then the scheduler reads it.
+          const result = await publication(pool, true);
+          this.known = result.delayMs;
+          if (result.published < PUBLICATION_LIMIT) break;
+        }
+      } catch (error) { this.known = undefined; throw error; }
+    }, () => logger.error("[security-events] publication failed"), async () => {
+      const known = this.known;
+      this.known = undefined;
+      if (known !== undefined) return known;
+      return withSystemTx(pool, async tx => {
+        const row = (await tx.query<{ delay_ms: string | null }>(SECURITY_EVENT_DELAY_SQL)).rows[0];
+        return row?.delay_ms == null ? null : Number(row.delay_ms);
+      }, { consistentRead: true });
+    },
     { readBeforeRun: true, ...(options.wakes ? { wakes: options.wakes } : {}) });
   }
 
-  notify(): void { this.scheduler.notify(); }
+  /** An event committed (or an expiry moved): after the grace, publish unless a publication or reader that began since
+   * covered it. A covered event's expiry waits for the next periodic deadline read; no feed serves an expired event. */
+  notify(): void {
+    if (this.stopped) return;
+    this.heardAt = performance.now();
+    if (this.graceMs <= 0) { this.due(); return; }
+    if (this.grace) return;
+    this.grace = setTimeout(() => {
+      this.grace = undefined;
+      if (!this.stopped && !publishedSince(this.pool, this.heardAt)) this.due();
+    }, this.graceMs);
+    this.grace.unref();
+  }
+
+  private due(): void {
+    this.known = 0;
+    this.scheduler.notify();
+  }
 
   start(): () => Promise<void> {
     this.scheduler.start();
-    return async () => { this.stopped = true; await this.scheduler.stop(); };
+    return async () => { this.stopped = true; clearTimeout(this.grace); this.grace = undefined; await this.scheduler.stop(); };
   }
 }
 
@@ -265,81 +343,80 @@ export async function getSecuritySnapshot(
   }, { consistentRead: true });
 }
 
-export async function listSecurityEvents(
-  pool: pg.Pool,
-  user: AuthedUser,
-  after: number,
-  options: { publish?: boolean; onAuthority?: (live:boolean)=>void;
-    /** AUTH_EVENTS_CATALOG_SCOPE (0307): withhold another person's pin hints, and keep an upstream-only hint's
-     * `detail: false`. Without it, every member reads every catalog hint and the payload is the pre-0307 shape. */
-    catalogScope?: boolean;
-    /** The stream's wake scope, read in the same snapshot: the person's organizations and the time left on the provider
-     * session by the database clock (against the transaction start, as the authority check reads it). */
-    onScope?: (scope: { organizations: readonly string[]; sessionLeftMs: number | null }) => void } = {},
-): Promise<SecurityEventWire[]> {
-  if (options.publish !== false) await publishPendingSecurityEvents(pool);
-  return withSystemTx(pool, async (tx) => {
-    let live: boolean;
-    if (options.onScope) {
-      const row = (await tx.query<{ live: boolean; organizations: string[]; session_left_ms: number | null }>(`SELECT ${SECURITY_STREAM_AUTHORITY} AS live,
-        coalesce((SELECT array_agg(om.org_id::text) FROM organization_members om WHERE om.user_id=$1),'{}') AS organizations,
-        (SELECT extract(epoch FROM (session.provider_session_expires_at-now()))*1000 FROM auth_sessions session
-          WHERE session.provider='workos' AND session.provider_session_id=$5 AND session.user_id=$1) AS session_left_ms`,
-      securityStreamParameters(user))).rows[0];
-      live = row?.live === true;
-      options.onScope({ organizations: row?.organizations ?? [], sessionLeftMs: row?.session_left_ms == null ? null : Number(row.session_left_ms) });
-    } else live = await securityStreamAuthority(tx,user);
-    options.onAuthority?.(live);
-    const events = await tx.query<{
-      sequence: string | number;
-      kind: SecurityEventWire["kind"];
-      org_id: string | null;
-      workspace_id: string | null;
-      account_revision: string | number | null;
-      authorization_revision: string | number | null;
-      data_revision: string | number | null;
-      payload: Record<string, unknown>;
-      created_at: Date;
-    }>(
-      `SELECT e.delivery_sequence AS sequence, e.kind, e.org_id, e.workspace_id, e.account_revision,
-              e.authorization_revision, e.data_revision,
-              CASE WHEN $6::boolean THEN e.payload ELSE e.payload - 'detail' END AS payload,
-              e.created_at
-       FROM security_events e
-       WHERE e.delivery_sequence > $1 AND e.expires_at > now()
-         AND e.kind::text <> 'capability.epochs_changed'
-         AND NOT ($6::boolean AND e.kind='organization.data_changed' AND e.workspace_id IS NULL
-           AND e.payload->>'resource'='cloud_workspace' AND e.user_id IS NOT NULL AND e.user_id <> $2)
-         AND ($5::boolean OR (e.kind='account.revoked' AND e.user_id=$2)
-           OR (e.kind='session.revoked' AND $3::text IS NOT NULL AND e.provider_session_id=$3))
-         AND (
-           (e.workspace_id IS NOT NULL AND e.user_id=$2)
-           OR (e.workspace_id IS NULL AND (
-           (
-             e.kind = 'session.revoked'
-             AND $3::text IS NOT NULL
-             AND e.provider_session_id = $3
-           )
-           OR (
-             e.kind <> 'session.revoked'
-             AND (
-               e.user_id = $2
-               OR ($3::text IS NOT NULL AND e.provider_session_id = $3)
-               OR (
-                 e.org_id IS NOT NULL AND EXISTS (
-                   SELECT 1 FROM organization_members om
-                   WHERE om.org_id = e.org_id AND om.user_id = $2
-                 )
-               )
-             )
-           )
-           ))
-         )
-       ORDER BY e.delivery_sequence
-       LIMIT $4`,
-      [after, user.id, user.authentication.sessionId, EVENT_PAGE_SIZE, live, options.catalogScope === true],
-    );
-    return events.rows.map((event) => ({
+/** One statement, so one snapshot under any isolation: the stream's authority and wake scope (the person's
+ * organizations, and the provider session's time left by the database clock against the transaction start, as the
+ * authority check reads it), then the page of events after the cursor that this authority may read. Parameters:
+ * securityStreamParameters ($1–$6), the cursor ($7), the page size ($8) and catalogScope ($9). */
+const SECURITY_EVENT_READ_SQL = `WITH authority AS MATERIALIZED (
+    SELECT ${SECURITY_STREAM_AUTHORITY} AS live,
+      coalesce((SELECT array_agg(om.org_id::text) FROM organization_members om WHERE om.user_id=$1),'{}') AS organizations,
+      (SELECT extract(epoch FROM (session.provider_session_expires_at-now()))*1000 FROM auth_sessions session
+        WHERE session.provider='workos' AND session.provider_session_id=$5 AND session.user_id=$1) AS session_left_ms
+  )
+  SELECT authority.live, authority.organizations, authority.session_left_ms, page.*
+  FROM authority LEFT JOIN LATERAL (
+    SELECT e.delivery_sequence AS sequence, e.kind, e.org_id, e.workspace_id, e.account_revision,
+           e.authorization_revision, e.data_revision,
+           CASE WHEN $9::boolean THEN e.payload ELSE e.payload - 'detail' END AS payload,
+           e.created_at
+    FROM security_events e
+    WHERE e.delivery_sequence > $7 AND e.expires_at > now()
+      AND e.kind::text <> 'capability.epochs_changed'
+      AND NOT ($9::boolean AND e.kind='organization.data_changed' AND e.workspace_id IS NULL
+        AND e.payload->>'resource'='cloud_workspace' AND e.user_id IS NOT NULL AND e.user_id <> $1)
+      AND (authority.live OR (e.kind='account.revoked' AND e.user_id=$1)
+        OR (e.kind='session.revoked' AND $5::text IS NOT NULL AND e.provider_session_id=$5))
+      AND (
+        (e.workspace_id IS NOT NULL AND e.user_id=$1)
+        OR (e.workspace_id IS NULL AND (
+        (
+          e.kind = 'session.revoked'
+          AND $5::text IS NOT NULL
+          AND e.provider_session_id = $5
+        )
+        OR (
+          e.kind <> 'session.revoked'
+          AND (
+            e.user_id = $1
+            OR ($5::text IS NOT NULL AND e.provider_session_id = $5)
+            OR (
+              e.org_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM organization_members om
+                WHERE om.org_id = e.org_id AND om.user_id = $1
+              )
+            )
+          )
+        )
+        ))
+      )
+    ORDER BY e.delivery_sequence
+    LIMIT $8
+  ) page ON true
+  ORDER BY page.sequence`;
+
+type SecurityEventRead = { live: boolean; organizations: readonly string[]; sessionLeftMs: number | null; events: SecurityEventWire[] };
+
+async function readSecurityEvents(tx: Tx, user: AuthedUser, after: number, catalogScope: boolean): Promise<SecurityEventRead> {
+  const rows = (await tx.query<{
+    live: boolean;
+    organizations: string[];
+    session_left_ms: number | null;
+    sequence: string | number | null;
+    kind: SecurityEventWire["kind"];
+    org_id: string | null;
+    workspace_id: string | null;
+    account_revision: string | number | null;
+    authorization_revision: string | number | null;
+    data_revision: string | number | null;
+    payload: Record<string, unknown>;
+    created_at: Date;
+  }>(SECURITY_EVENT_READ_SQL, [...securityStreamParameters(user), after, EVENT_PAGE_SIZE, catalogScope])).rows;
+  const first = rows[0];
+  return {
+    live: first?.live === true,
+    organizations: first?.organizations ?? [],
+    sessionLeftMs: first?.session_left_ms == null ? null : Number(first.session_left_ms),
+    events: rows.filter(event => event.sequence !== null).map((event) => ({
       sequence: Number(event.sequence),
       kind: event.kind,
       organizationId: event.org_id,
@@ -354,8 +431,61 @@ export async function listSecurityEvents(
         event.data_revision === null ? null : Number(event.data_revision),
       payload: event.payload,
       createdAt: event.created_at.toISOString(),
-    }));
-  }, {consistentRead:true});
+    })),
+  };
+}
+
+export async function listSecurityEvents(
+  pool: pg.Pool,
+  user: AuthedUser,
+  after: number,
+  options: { publish?: boolean; onAuthority?: (live:boolean)=>void;
+    /** AUTH_EVENTS_CATALOG_SCOPE (0307): withhold another person's pin hints, and keep an upstream-only hint's
+     * `detail: false`. Without it, every member reads every catalog hint and the payload is the pre-0307 shape. */
+    catalogScope?: boolean;
+    /** The stream's wake scope, read in the same snapshot: the person's organizations and the time left on the provider
+     * session by the database clock (against the transaction start, as the authority check reads it). */
+    onScope?: (scope: { organizations: readonly string[]; sessionLeftMs: number | null }) => void } = {},
+): Promise<SecurityEventWire[]> {
+  if (options.publish !== false) await publishPendingSecurityEvents(pool);
+  const read = await withSystemTx(pool, tx => readSecurityEvents(tx, user, after, options.catalogScope === true), {consistentRead:true});
+  options.onScope?.({ organizations: read.organizations, sessionLeftMs: read.sessionLeftMs });
+  options.onAuthority?.(read.live);
+  return read.events;
+}
+
+type SecurityEventBatch = (SecurityEventRead & { published: number }) | { published: number; ended: true };
+
+/**
+ * A stream's batch, usually in one transaction: publish what is pending, then read. With something pending it tries
+ * the publication lock and assigns cursors in a later statement, so under READ COMMITTED the read (later still) sees
+ * every earlier publication and its own: a gap-free prefix of the delivery order. With nothing pending it reads that
+ * committed prefix unlocked. While another publication holds the lock it waits for none: it commits, joins this pool's
+ * shared publication (one waiting connection per pool, as before) and reads in a transaction of its own, so a lock wait
+ * never holds a stream's connection nor ages the read's clock. Past `ended` it reads nothing.
+ */
+export async function readSecurityEventBatch(pool: pg.Pool, user: AuthedUser, after: number,
+  options: { catalogScope: boolean; ended?: () => boolean }): Promise<SecurityEventBatch> {
+  // Taken just before the statement whose snapshot settles what is published: a notification heard earlier is covered.
+  let checkedFrom = 0;
+  const result = await withSystemTx(pool, async (tx): Promise<SecurityEventBatch | { contended: true }> => {
+    checkedFrom = performance.now();
+    const pending = (await tx.query<{ locked: boolean }>(`SELECT pg_try_advisory_xact_lock(1936024437, 1702258030) AS locked
+      /*lock_purpose='security-event-publish'*/ FROM (SELECT 1) one
+      WHERE EXISTS (SELECT 1 FROM security_events WHERE delivery_sequence IS NULL AND expires_at > now())`)).rows[0];
+    if (pending && !pending.locked) return { contended: true };
+    if (pending) checkedFrom = performance.now();
+    const published = pending ? (await tx.query(ASSIGN_DELIVERY_SQL)).rowCount ?? 0 : 0;
+    if (options.ended?.()) return { published, ended: true };
+    return { ...await readSecurityEvents(tx, user, after, options.catalogScope), published };
+  });
+  if ("contended" in result) {
+    const published = await publishPendingSecurityEvents(pool);
+    if (options.ended?.()) return { published, ended: true };
+    return { ...await withSystemTx(pool, tx => readSecurityEvents(tx, user, after, options.catalogScope), { consistentRead: true }), published };
+  }
+  if (result.published < PUBLICATION_LIMIT) markPublished(pool, checkedFrom);
+  return result;
 }
 
 type Wake = () => void;
@@ -640,12 +770,13 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
     lastRead = beforeReplay;
     let authorityLive=true, within: SecurityStreamScope | undefined, sessionWait = Number.POSITIVE_INFINITY;
     const batch = async () => {
-      const published = await publishPendingSecurityEvents(pool);
-      if (ended()) return { published, events: [] as SecurityEventWire[] };
-      return { published, events: await listSecurityEvents(pool, user, after, { publish: false, catalogScope: run.catalogScope, onAuthority:live=>{authorityLive=live;},
-        // Only a positive time left caps the wait: otherwise the database has already judged the session.
-        onScope: scope => { within = { organizations: new Set(scope.organizations), user: user.id };
-          sessionWait = scope.sessionLeftMs !== null && scope.sessionLeftMs > 0 ? scope.sessionLeftMs : Number.POSITIVE_INFINITY; } }) };
+      const read = await readSecurityEventBatch(pool, user, after, { catalogScope: run.catalogScope, ended });
+      if ("ended" in read) return { published: read.published, events: [] as SecurityEventWire[] };
+      authorityLive = read.live;
+      within = { organizations: new Set(read.organizations), user: user.id };
+      // Only a positive time left caps the wait: otherwise the database has already judged the session.
+      sessionWait = read.sessionLeftMs !== null && read.sessionLeftMs > 0 ? read.sessionLeftMs : Number.POSITIVE_INFINITY;
+      return { published: read.published, events: read.events };
     };
     const { published, events } = await (run.read ? run.read(batch) : batch());
     if (ended()) continue;
@@ -665,7 +796,7 @@ async function replaySecurityEvents(pool: pg.Pool, broker: PostgresSecurityEvent
       if (!events.some(event=>event.kind==='session.revoked'||event.kind==='account.revoked')) await run.revoked();
       return "revoked";
     }
-    if (events.length === EVENT_PAGE_SIZE || published === 1000) continue;
+    if (events.length === EVENT_PAGE_SIZE || published === PUBLICATION_LIMIT) continue;
     if (!broker.healthy()) {
       if (run.recover && await run.recover()) continue;
       return run.signal.aborted ? "stopped" : "unhealthy";

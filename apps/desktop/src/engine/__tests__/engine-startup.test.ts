@@ -15,7 +15,7 @@ const maintenance = vi.hoisted(() => ({
 
 vi.mock("../pty/node-pty-spawn", () => ({ createNodePtyShell: vi.fn(), createTerminalMirror: vi.fn(), disposePtyHost: vi.fn() }));
 vi.mock("../agents/adapters/cursor-sdk/host/host-client", () => ({ disposeCursorHost: vi.fn() }));
-vi.mock("../git/credential-broker", () => ({ closeGitCredentialBroker: vi.fn(), prepareGitCredentialShellEnvironment: vi.fn(), setGitCredentialSource: vi.fn() }));
+vi.mock("../git/credential-broker", () => ({ agentGitCredentialsMode: () => "zeros", closeGitCredentialBroker: vi.fn(), prepareGitCredentialShellEnvironment: vi.fn(), setAgentGitCredentials: vi.fn(), setGitCredentialSource: vi.fn(), terminalGitCredentialEnvironment: vi.fn(), withoutAgentGitCredentialBroker: (env: Record<string, string>) => env }));
 vi.mock("../settings/files", async original => ({ ...await original<object>(), seedUserSettingsFromLegacyRoot: vi.fn() }));
 vi.mock("../settings/watch", () => ({ startSettingsWatcher: () => ({ stop: vi.fn() }) }));
 vi.mock("../git/watch", () => ({ startGitWatcher: () => ({ stop: vi.fn() }), onWorktreeContentChange: () => () => {} }));

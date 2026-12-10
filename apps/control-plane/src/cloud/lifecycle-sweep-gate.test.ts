@@ -21,7 +21,7 @@ function setup(due: () => Promise<CloudV2SweepDue>, claimed: (CloudV2LifecycleWo
     idleSince: vi.fn(async () => []),
     claimPending: vi.fn(async (_limit: number, _lease: number, exclude: readonly string[] = [], states: readonly string[] = []) =>
       claimed.filter(row => states.includes(row.state) && !exclude.includes(row.id))),
-    nextLifecycleDue: vi.fn(async (): Promise<number | null> => null),
+    nextLifecycleDue: vi.fn(async (_claimable?: { states: readonly string[]; excludeIds: readonly string[] }): Promise<number | null> => null),
     leasesDue: vi.fn(async () => []),
     healCandidates: vi.fn(async () => []), healDue: vi.fn(async () => false), healFailed: vi.fn(async () => false),
     transition: vi.fn(async () => null),
@@ -86,7 +86,7 @@ describe("lifecycle sweep gate", () => {
     } finally { await stop(); }
   });
 
-  it("reads no deadline after a probed sweep that found none, and reads it as before when the probe found one or lifecycle work ran", async () => {
+  it("takes the deadline from the probe after a sweep that admitted no lifecycle work, and reads it after one that did", async () => {
     vi.useFakeTimers();
     let due = NONE, next: number | null | undefined = null;
     const f = setup(async () => due, [], () => next);
@@ -97,35 +97,39 @@ describe("lifecycle sweep gate", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.counts().probe).toBe(1);
       expect(f.store.nextLifecycleDue).toHaveBeenCalledOnce();
-      // A deadline the probe found is read again after the sweep: another replica may have shortened it without a notice.
+      // A deadline the probe found is its statement's own read: the next sweep comes then.
       next = 20_000;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(f.counts().probe).toBe(2);
-      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(2);
-      // A sweep that admitted lifecycle work reads the deadline after it, as before.
-      due = { ...NONE, lifecycle: true }; next = null;
-      await vi.advanceTimersByTimeAsync(60_000);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(20_000);
       expect(f.counts().probe).toBe(3);
-      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(3);
+      // A sweep that admitted lifecycle work reads the deadline after it: its claims moved deadlines.
+      due = { ...NONE, lifecycle: true }; next = null;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(f.counts().probe).toBe(4);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(2);
       // A probe whose deadline term could not be evaluated falls back to the read.
       due = NONE; next = undefined;
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(f.counts().probe).toBe(4);
-      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(4);
+      expect(f.counts().probe).toBe(5);
+      expect(f.store.nextLifecycleDue).toHaveBeenCalledTimes(3);
     } finally { await stop(); }
   });
 
-  it.each([10_000, 5_000])("sweeps at a retry another replica deferred to %i ms without a notice, though the probe saw a later deadline", async (deferred) => {
+  it.each([10_000, 5_000])("sweeps at a retry another replica deferred to %i ms without a notice, read by the next probe", async (deferred) => {
     vi.useFakeTimers();
-    const f = setup(async () => NONE, [], () => 50_000);
+    let next = 50_000;
+    const f = setup(async () => NONE, [], () => next);
+    f.store.nextLifecycleDue.mockResolvedValue(50_000);
     const stop = f.lifecycle.start();
     try {
       await vi.advanceTimersByTimeAsync(2_000);
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(50_000);
       expect(f.counts().probe).toBe(1);
       // Replica B records a shorter retry and shuts down; no state changes, so no notice.
-      f.store.nextLifecycleDue.mockResolvedValue(deferred);
-      await vi.advanceTimersByTimeAsync(60_000);
+      next = deferred;
+      await vi.advanceTimersByTimeAsync(50_000);
       expect(f.counts().probe).toBe(2);
       await vi.advanceTimersByTimeAsync(deferred - 1);
       expect(f.counts().probe).toBe(2);
@@ -227,24 +231,34 @@ describe("lifecycle sweep gate", () => {
   it("does not count an empty heal probe as the minute's scan while every slot is busy", async () => {
     vi.useFakeTimers();
     let due = NONE;
-    const f = setup(async () => due);
+    const claimed: (CloudV2LifecycleWorkspace & { attempts: number })[] = [];
+    const f = setup(async () => due, claimed);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    (f.lifecycle as unknown as { step: () => Promise<void> }).step = () => held;
     const stop = f.lifecycle.start();
-    const inFlight = (f.lifecycle as unknown as { inFlight: Map<string, Promise<void>> }).inFlight;
     try {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(f.store.healCandidates).toHaveBeenCalledOnce();
       // Slots full when the heal scan's minute comes round, with nothing to heal.
       await vi.advanceTimersByTimeAsync(59_000);
-      for (const id of ["a", "b", "c", "d"]) inFlight.set(id, new Promise(() => {}));
+      claimed.push(...["a", "b", "c", "d"].map(id => ({ ...stopping(), id, state: "starting" as const })));
+      due = { ...NONE, lifecycle: true };
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(0);
+      claimed.length = 0; due = NONE;
       await vi.advanceTimersByTimeAsync(1_500);
-      expect(f.counts().probe).toBeGreaterThanOrEqual(1);
+      // A notice sweeps with every slot busy.
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.counts().probe).toBe(2);
       // A workspace becomes eligible, then the slots clear: the next sweep scans it.
       due = { ...NONE, heal: true };
       await vi.advanceTimersByTimeAsync(1_000);
-      inFlight.clear();
+      release();
       await vi.advanceTimersByTimeAsync(4_000);
       expect(f.store.healCandidates).toHaveBeenCalledTimes(2);
-    } finally { inFlight.clear(); await stop(); }
+    } finally { release(); await stop(); }
   });
 
   it("does not count an empty lease probe as the minute's scan while a renewal is in flight", async () => {
@@ -359,66 +373,321 @@ describe("lifecycle sweep gate", () => {
       } finally { await stop(); }
     });
 
-    // A begun turn is no provider stop suspect: a probe that found none does not stand for this scan.
-    it("scans once a minute whatever the probe found, however often the sweep runs, and logs each stop once", async () => {
-      vi.useFakeTimers();
+    const stops = (warn: ReturnType<typeof vi.fn>) => warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop");
+    /** A silent candidate always found, a probe that finds nobody home, and sweeps every 2 s. */
+    function silent(absent = vi.fn(async (_id: string) => true), extra: Partial<Record<string, unknown>> = {}) {
       const warn = vi.fn();
-      const f = setup(async () => NONE, [], () => 2_000, { silentWorkerStop: true, logger: { warn } });
+      const f = setup(async () => NONE, [], () => 2_000, { silentWorkerStop: true, silentWorkerAbsent: absent, logger: { warn }, ...extra });
       f.store.nextLifecycleDue.mockResolvedValue(2_000);
+      f.store.silentWorkers.mockImplementation(async () => [{ id, silentSince: new Date(Date.now() - 21 * 60_000).toISOString(), pending: "turn" }]);
+      return { ...f, warn, absent };
+    }
+
+    // A control-plane or database outage loses healthy workers' busy reports: a process that has not swept cleanly
+    // for the whole deadline cannot tell their silence from a dead worker's.
+    it("stops nothing until the process has swept for the deadline without a failure, then scans once a minute", async () => {
+      vi.useFakeTimers();
+      const f = silent();
       const stop = f.lifecycle.start();
       try {
-        // The first sweep is a full pass: it scans, finds nothing.
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(19 * 60_000 + 50_000);
+        expect(f.counts().probe).toBeGreaterThan(100);
+        expect(f.store.silentWorkers).not.toHaveBeenCalled();
+        expect(f.absent).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(20_000);
         expect(f.store.silentWorkers).toHaveBeenCalledOnce();
-        await vi.advanceTimersByTimeAsync(50_000);
-        expect(f.counts().probe).toBeGreaterThan(10);
-        expect(f.store.silentWorkers).toHaveBeenCalledOnce();
-        const silentSince = new Date(Date.now() - 21 * 60_000).toISOString();
-        f.store.silentWorkers.mockResolvedValue([{ id, silentSince, pending: "turn" }]);
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(f.store.silentWorkers).toHaveBeenCalledTimes(2);
-        const [before, limit] = f.store.silentWorkers.mock.calls[1]!;
+        const [before, limit] = f.store.silentWorkers.mock.calls[0]!;
         expect(Date.now() - before.getTime()).toBeGreaterThanOrEqual(20 * 60_000);
         expect(limit).toBeLessThanOrEqual(4);
+        expect(f.absent).toHaveBeenCalledExactlyOnceWith(id);
         expect(f.store.stopSilentWorker).toHaveBeenCalledExactlyOnceWith(id, before);
-        expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toEqual([["[cloud-v2] silent worker stop",
+        expect(stops(f.warn)).toEqual([["[cloud-v2] silent worker stop",
           { workspaceId: id.slice(0, 8), reason: "worker_silent", pending: "turn", silentSeconds: expect.any(Number) }]]);
-        // A stop the recheck refused is not logged.
+        // Once a minute, however often the sweep runs; a stop the recheck refused is not logged.
         f.store.stopSilentWorker.mockResolvedValue(false);
         await vi.advanceTimersByTimeAsync(60_000);
+        expect(f.store.silentWorkers).toHaveBeenCalledTimes(2);
         expect(f.store.stopSilentWorker).toHaveBeenCalledTimes(2);
-        expect(warn.mock.calls.filter(([line]) => line === "[cloud-v2] silent worker stop")).toHaveLength(1);
+        expect(stops(f.warn)).toHaveLength(1);
       } finally { await stop(); }
+    });
+
+    it.each([
+      ["a failed sweep probe", (f: ReturnType<typeof silent>) => { f.sweepProbe.read.mockRejectedValueOnce(new Error("db down")); }],
+      ["a failed sweep", (f: ReturnType<typeof silent>) => { f.store.idleSince.mockRejectedValueOnce(new Error("db down")); f.lifecycle.wake(); }],
+      ["a failed scan", (f: ReturnType<typeof silent>) => { f.store.silentWorkers.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "db_unavailable" })); }],
+      ["a pause in sweeping", () => { vi.setSystemTime(Date.now() + 5 * 60_000); }],
+    ])("restarts the clock after %s", async (_name, fail) => {
+      vi.useFakeTimers();
+      const f = silent();
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(21 * 60_000);
+        const stopped = f.store.stopSilentWorker.mock.calls.length;
+        expect(stopped).toBeGreaterThan(0);
+        fail(f);
+        await vi.advanceTimersByTimeAsync(19 * 60_000);
+        expect(f.store.stopSilentWorker).toHaveBeenCalledTimes(stopped);
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(f.store.stopSilentWorker.mock.calls.length).toBeGreaterThan(stopped);
+      } finally { await stop(); }
+    });
+
+    it("does not stop a workspace whose worker answers the probe, nor probe it again for ten minutes", async () => {
+      vi.useFakeTimers();
+      const f = silent(vi.fn(async (_id: string) => false));
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(21 * 60_000);
+        expect(f.absent).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(9 * 60_000);
+        expect(f.store.silentWorkers.mock.calls.length).toBeGreaterThan(5);
+        expect(f.absent).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(f.absent).toHaveBeenCalledTimes(2);
+        expect(f.store.stopSilentWorker).not.toHaveBeenCalled();
+        expect(stops(f.warn)).toEqual([]);
+      } finally { await stop(); }
+    });
+
+    it("stops nothing without the probe, and a failing probe stops nothing", async () => {
+      vi.useFakeTimers();
+      for (const f of [silent(vi.fn(async (_id: string) => true), { silentWorkerAbsent: undefined }), silent(vi.fn(async (_id: string): Promise<boolean> => { throw new Error("boom"); }))]) {
+        const stop = f.lifecycle.start();
+        try {
+          await vi.advanceTimersByTimeAsync(25 * 60_000);
+          expect(f.store.stopSilentWorker).not.toHaveBeenCalled();
+        } finally { await stop(); }
+      }
+    });
+
+    it("probes candidates beside the sweep, never holding it, one scan at a time", async () => {
+      vi.useFakeTimers();
+      // A probe takes as long as two slow refusals.
+      const f = silent(vi.fn(async (_id: string) => { await new Promise(resolve => setTimeout(resolve, 90_000)); return true; }));
+      const stop = f.lifecycle.start();
+      try {
+        await vi.advanceTimersByTimeAsync(20 * 60_000 + 10_000);
+        expect(f.absent).toHaveBeenCalledOnce();
+        const probes = f.counts().probe;
+        await vi.advanceTimersByTimeAsync(70_000);
+        expect(f.counts().probe - probes).toBeGreaterThan(20);
+        expect(f.store.silentWorkers).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(f.store.stopSilentWorker).toHaveBeenCalledOnce();
+      } finally { const stopped = stop(); await vi.advanceTimersByTimeAsync(90_000); await stopped; }
     });
 
     it("keeps the rest of the pass when the scan fails", async () => {
       vi.useFakeTimers();
-      const warn = vi.fn();
-      const f = setup(async () => NONE, [], () => null, { silentWorkerStop: true, logger: { warn } });
-      f.store.silentWorkers.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "db_unavailable" }));
+      const f = silent();
+      f.store.silentWorkers.mockRejectedValue(Object.assign(new Error("down"), { code: "db_unavailable" }));
       const stop = f.lifecycle.start();
       try {
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(f.counts()).toEqual({ probe: 0, ...FULL });
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining("silent worker scan failed"));
+        await vi.advanceTimersByTimeAsync(21 * 60_000);
+        expect(f.store.silentWorkers).toHaveBeenCalled();
+        expect(f.warn).toHaveBeenCalledWith(expect.stringContaining("silent worker scan failed"));
+        expect(f.counts().probe).toBeGreaterThan(100);
       } finally { await stop(); }
     });
   });
 
-  it("keeps lifecycle admission ungated while a step is in flight", async () => {
+  it("gates lifecycle admission by the probe while a step is in flight, and sweeps when it ends", async () => {
     vi.useFakeTimers();
     const claimed = [stopping()];
-    const f = setup(async () => NONE, claimed);
+    const f = setup(async () => NONE, claimed, () => 120_000);
+    f.store.nextLifecycleDue.mockResolvedValue(120_000);
     const stop = f.lifecycle.start();
     try {
       await vi.advanceTimersByTimeAsync(2_000);
       claimed.length = 0;
       expect(f.counts().claims).toBe(2);
-      // The stop step waits on its worker; the next sweeps still admit.
-      await vi.advanceTimersByTimeAsync(4_000);
-      expect(f.counts().claims).toBeGreaterThanOrEqual(4);
-      expect(f.counts().idle).toBeGreaterThanOrEqual(2);
+      // The stop step waits on its worker: no sweep until its claim's deadline, bounded by the idle minute.
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(f.counts()).toMatchObject({ probe: 0, claims: 2, idle: 1 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.counts()).toMatchObject({ probe: 1, claims: 2, idle: 1 });
       f.release(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(f.counts()).toMatchObject({ probe: 2, claims: 2, idle: 1 });
     } finally { f.release(true); await stop(); }
+  });
+});
+
+describe("lifecycle sweeps around starts", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const LEASE = 120_000, STEP = 20_000, HELLO = 3_000, HELLO_POLL = 30_000;
+
+  /** Lifecycle rows as the database holds them, each due at `dueAt` (a claim leases it, as claimPending does). A step holds
+   * its slot for STEP (Boat resume, runtime install, token delivery) and defers for the worker's hello, which arrives HELLO
+   * later and takes the row out of the lifecycle states (no notice). Counts each statement the sweep sends. */
+  function starts() {
+    const rows = new Map<string, { state: "starting" | "stopping"; dueAt: number }>();
+    const claimable = (states: readonly string[] = ["creating", "starting", "stopping", "deleting"], exclude: readonly string[] = []) =>
+      [...rows].filter(([id, row]) => row.dueAt <= Date.now() && states.includes(row.state) && !exclude.includes(id));
+    const nextMs = (claimable?: { states: readonly string[]; excludeIds: readonly string[] }) => {
+      const due = [...rows].filter(([id, row]) => !claimable || claimable.states.includes(row.state) && !claimable.excludeIds.includes(id)).map(([, row]) => row.dueAt);
+      return due.length ? Math.max(0, Math.min(...due) - Date.now()) : null;
+    };
+    const f = setup(async () => ({ ...NONE, lifecycle: claimable().length > 0 }), [], () => nextMs());
+    f.store.nextLifecycleDue.mockImplementation(async (claimable?: { states: readonly string[]; excludeIds: readonly string[] }) => nextMs(claimable));
+    f.store.claimPending.mockImplementation(async (limit: number, _lease: number, exclude: readonly string[] = [], states: readonly string[] = []) =>
+      claimable(states, exclude).slice(0, limit).map(([id, row]) => {
+        row.dueAt = Date.now() + LEASE;
+        return { ...stopping(), id, state: row.state, boatSandboxId: `bx_${id}`, attempts: 1 };
+      }));
+    (f.lifecycle as unknown as { step: (workspace: { id: string }) => Promise<void> }).step = async workspace => {
+      await new Promise(resolve => setTimeout(resolve, STEP));
+      // As store.defer and the hello, only while the row is still starting.
+      const row = rows.get(workspace.id);
+      if (row?.state !== "starting") return;
+      row.dueAt = Date.now() + HELLO_POLL;
+      setTimeout(() => { if (rows.get(workspace.id)?.state === "starting") rows.delete(workspace.id); }, HELLO);
+    };
+    const statements = () => {
+      const { probe, activations, runtime, wake, idle, claims } = f.counts();
+      return { probe, admissions: idle, statements: probe + activations + runtime + wake + idle + claims + f.store.nextLifecycleDue.mock.calls.length };
+    };
+    /** The person's start: the row enters 'starting' and its notice wakes the lifecycle. */
+    const start = (id: string) => { rows.set(id, { state: "starting", dueAt: Date.now() }); f.lifecycle.notice(); };
+    return { ...f, rows, start, statements };
+  }
+
+  /** Shutdown waits for steps in flight, whose time is fake. */
+  async function drained(stop: () => Promise<void>) {
+    const stopped = stop();
+    await vi.advanceTimersByTimeAsync(STEP);
+    await stopped;
+  }
+
+  /** Started, past the first full pass and settled on the idle minute. */
+  async function idle(f: ReturnType<typeof starts>) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    return f.statements();
+  }
+  type Spent = ReturnType<ReturnType<typeof starts>["statements"]>;
+  const delta = (after: Spent, before: Spent) =>
+    ({ probe: after.probe - before.probe, admissions: after.admissions - before.admissions, statements: after.statements - before.statements });
+
+  it("sweeps a start at its notice, its step's end and its deadline, never on a fast cadence while the step runs", async () => {
+    vi.useFakeTimers();
+    const f = starts();
+    const stop = f.lifecycle.start();
+    try {
+      const before = await idle(f);
+      f.start("w1");
+      await vi.advanceTimersByTimeAsync(0);
+      // The notice's probed sweep admits the start: probe, activations, handoffs, prompt wakes, idle stop, two claims, deadline.
+      expect(delta(f.statements(), before)).toEqual({ probe: 1, admissions: 1, statements: 8 });
+      await vi.advanceTimersByTimeAsync(STEP - 1);
+      expect(delta(f.statements(), before)).toEqual({ probe: 1, admissions: 1, statements: 8 });
+      // The step's end: one probe, which also reads the deferred row's deadline.
+      await vi.advanceTimersByTimeAsync(1 + 2_000);
+      expect(delta(f.statements(), before)).toEqual({ probe: 2, admissions: 1, statements: 9 });
+      // The hello took the row out of the lifecycle states; its deadline's sweep finds nothing.
+      await vi.advanceTimersByTimeAsync(HELLO_POLL);
+      expect(f.rows.size).toBe(0);
+      expect(delta(f.statements(), before)).toEqual({ probe: 3, admissions: 1, statements: 10 });
+    } finally { await drained(stop); }
+  });
+
+  it("sweeps five overlapping starts at most ten statements each", async () => {
+    vi.useFakeTimers();
+    const f = starts();
+    const stop = f.lifecycle.start();
+    try {
+      const before = await idle(f);
+      for (const id of ["w1", "w2", "w3", "w4", "w5"]) {
+        f.start(id);
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+      await vi.advanceTimersByTimeAsync(STEP + HELLO_POLL);
+      expect(f.rows.size).toBe(0);
+      const spent = delta(f.statements(), before);
+      expect(spent.admissions).toBe(5);
+      expect(spent.statements).toBeLessThanOrEqual(5 * 10);
+      expect(spent.probe).toBeLessThanOrEqual(5 * 3);
+    } finally { await drained(stop); }
+  });
+
+  it("admits a start queued behind full slots when a step ends", async () => {
+    vi.useFakeTimers();
+    const f = starts();
+    const stop = f.lifecycle.start();
+    try {
+      await idle(f);
+      for (const id of ["w1", "w2", "w3", "w4", "w5"]) f.rows.set(id, { state: "starting", dueAt: Date.now() });
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.rows.get("w5")!.dueAt).toBeLessThanOrEqual(Date.now());
+      // Queued behind this process's busy slots, the fifth is not polled: only activations' deadlines count.
+      expect(f.store.nextLifecycleDue).toHaveBeenLastCalledWith({ states: [], excludeIds: ["w1", "w2", "w3", "w4"] });
+      // The first four steps end together: one sweep admits the fifth.
+      await vi.advanceTimersByTimeAsync(STEP + 2_000);
+      expect(f.rows.get("w5")!.dueAt).toBeGreaterThan(Date.now());
+      expect(f.counts().idle).toBe(3);
+    } finally { await drained(stop); }
+  });
+
+  it("does not poll a stop that arrives for a row whose start step is in flight here; the step's end claims it", async () => {
+    vi.useFakeTimers();
+    const f = starts();
+    const stop = f.lifecycle.start();
+    try {
+      const before = await idle(f);
+      f.start("w1");
+      await vi.advanceTimersByTimeAsync(5_000);
+      // The person stops it mid-step: the row enters 'stopping', due now, and its notice wakes the lifecycle.
+      f.rows.set("w1", { state: "stopping", dueAt: Date.now() });
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.store.nextLifecycleDue).toHaveBeenLastCalledWith({ states: ["creating", "starting", "deleting", "stopping"], excludeIds: ["w1"] });
+      await vi.advanceTimersByTimeAsync(STEP - 5_000 - 1);
+      expect(delta(f.statements(), before)).toMatchObject({ probe: 2, admissions: 2 });
+      await vi.advanceTimersByTimeAsync(1 + 2_000);
+      expect(delta(f.statements(), before)).toMatchObject({ probe: 3, admissions: 3 });
+      expect(f.rows.get("w1")?.dueAt).toBeGreaterThan(Date.now());
+    } finally { await drained(stop); }
+  });
+
+  it("finds a wake that waited for a stop when the stop step ends", async () => {
+    vi.useFakeTimers();
+    let wakeDue = false;
+    const f = starts();
+    f.sweepProbe.read.mockImplementation(async () => ({ due: { ...NONE, lifecycle: wakeDue || [...f.rows.values()].some(row => row.dueAt <= Date.now()) },
+      lifecycleNextMs: f.rows.size ? 0 : null }));
+    const stop = f.lifecycle.start();
+    try {
+      await idle(f);
+      f.rows.set("w1", { state: "stopping", dueAt: Date.now() });
+      (f.lifecycle as unknown as { step: () => Promise<void> }).step = async () => {
+        await new Promise(resolve => setTimeout(resolve, STEP));
+        // Stopped: a message queued meanwhile now asks for a wake, with no notice.
+        f.rows.delete("w1"); wakeDue = true;
+      };
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(0);
+      const woken = f.counts().wake;
+      await vi.advanceTimersByTimeAsync(STEP + 2_000);
+      expect(f.counts().wake).toBe(woken + 1);
+    } finally { await drained(stop); }
+  });
+
+  it("probes on a notice and sweeps every category once on a reconnect", async () => {
+    vi.useFakeTimers();
+    const f = starts();
+    const stop = f.lifecycle.start();
+    try {
+      const before = await idle(f);
+      f.lifecycle.notice();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(delta(f.statements(), before)).toMatchObject({ probe: 1, admissions: 0 });
+      expect(f.builds.tick).toHaveBeenLastCalledWith({ candidates: false, bases: false, sharedBase: false, observedAt: expect.any(Number) });
+      f.lifecycle.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(delta(f.statements(), before)).toMatchObject({ probe: 1, admissions: 1 });
+      expect(f.builds.tick).toHaveBeenLastCalledWith();
+    } finally { await drained(stop); }
   });
 });

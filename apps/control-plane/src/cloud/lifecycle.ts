@@ -18,7 +18,7 @@ import { pruneCloudRepositories } from "./source-authority.js";
 import type { PendingSourceOutcome } from "./pending-create.js";
 import type { CloudV2ReadyCopyForks } from "./ready-copies.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointReuse, CloudV2CheckpointRetry, CloudV2CheckpointScope, CloudV2Store, CloudV2Workspace,
-  CloudV2LifecycleWorkspace, CloudV2RestoreCreate } from "./store.js";
+  CloudV2LifecycleWorkspace, CloudV2RestoreCreate, CloudV2WorkspaceState } from "./store.js";
 import { CLOUD_V2_WORKER_PORT, type CloudV2WorkerTiming, type CloudV2WorkerBootTiming } from "./contract.js";
 import type { WorkspaceCheckouts, WorkspaceSubmoduleCheckout } from "./workspace-repositories.js";
 import { ALL_SWEEP_DUE, anyRow, type CloudV2SweepDue, type CloudV2SweepProbe } from "./sweep-probe.js";
@@ -90,6 +90,10 @@ export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
  * (CLOUD_INPUT_TIMEOUT_MS) ends it, five minutes inside this deadline. */
 export const CLOUD_V2_SILENT_WORKER_MS = 20 * 60_000;
 const SILENT_WORKER_BATCH = 4;
+/** A worker that answered the probe is left alone this long: it is alive, whatever its reports say. */
+const SILENT_WORKER_ANSWERED_MS = 10 * 60_000;
+/** Sweeps further apart than this (a stalled process) restart the clean-sweep clock, as a failed sweep does. */
+const SWEEP_PAUSE_MS = 3 * 60_000;
 /** A failed stop checkpoint is retried on a fork of the stopped VM: first
  * after whatever failed has had time to pass, then less often. */
 const RETRY_FIRST_MS = 10 * 60_000;
@@ -282,8 +286,10 @@ export type CloudV2LifecycleDeps = {
   healFailed?: boolean;
   /** CLOUD_V2_SILENT_WORKER_STOP_ENABLED: stops a running workspace whose worker went silent with a message waiting
    * or a turn begun (store.ts cloudV2SilentWorkers) as the idle stop does, so the next wake boots a fresh worker. Needs the store's
-   * silentWorkers and stopSilentWorker. */
+   * silentWorkers and stopSilentWorker, and silentWorkerAbsent: without it nothing is stopped. */
   silentWorkerStop?: boolean;
+  /** Whether nobody is home at a silent candidate's live worker route (silent-worker-probe.ts); false skips the stop. */
+  silentWorkerAbsent?: (workspaceId: string) => Promise<boolean>;
   /** CLOUD_V2_RETENTION_ENABLED, with checkpoints configured: a stop probes instead of
    * uploading, and a smaller backup is taken later on a fork. Off, nothing here changes. */
   retention?: boolean;
@@ -451,6 +457,7 @@ export class CloudV2Lifecycle {
       await this.building;
       await this.copying;
       await this.cleaning;
+      await this.silentScan;
       await recoveryStopped;
     };
   }
@@ -461,24 +468,43 @@ export class CloudV2Lifecycle {
   private stopped = false;
   private sweeping = false;
   private woken = false;
-  /** A notice or the first sweep: the next timer sweep runs every category. */
+  /** The first sweep or a reconnect: the next timer sweep runs every category. */
   private fullRequested = true;
+  /** A step ended during the sweep: the next one follows within the interval. */
+  private settledDuringSweep = false;
+  private timerAt: number | null = null;
   private lastFullSweep = -Infinity;
-  /** The probe found no lifecycle work and no lifecycle deadline. */
-  private probedEmpty = false;
+  /** The probe found no lifecycle work, so the lifecycle deadline it read (ms from `at`; null: none) stands for the sweep. */
+  private probedNext: { ms: number | null; at: number } | null = null;
 
-  /** A lifecycle row changed: sweep now rather than at the next deadline. */
+  /** Notices may have been lost (a reconnect): sweep every category now. */
   wake(): void {
     if (!this.started || this.stopped) return;
     this.fullRequested = true;
+    this.notice();
+  }
+
+  /** A lifecycle row changed: sweep now, probing which categories are due, rather than at the next deadline. */
+  notice(): void {
+    if (!this.started || this.stopped) return;
     if (this.sweeping) this.woken = true;
     else this.schedule(0);
+  }
+
+  /** A step ended: its slot is free and its row may have moved, so a probed sweep follows within the interval
+   * (coalescing steps that end together) and finds queued work, a wake after a stop and the row's new deadline. */
+  private settled(): void {
+    if (!this.started || this.stopped) return;
+    if (this.sweeping) { this.settledDuringSweep = true; return; }
+    if (this.timer && this.timerAt !== null && this.timerAt <= Date.now() + this.intervalMs) return;
+    this.schedule(this.intervalMs);
   }
 
   private schedule(ms: number): void {
     if (this.stopped) return;
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.timer = null; void this.sweep(); }, ms);
+    this.timerAt = Date.now() + ms;
+    this.timer = setTimeout(() => { this.timer = null; this.timerAt = null; void this.sweep(); }, ms);
     this.timer.unref();
   }
 
@@ -493,25 +519,36 @@ export class CloudV2Lifecycle {
       this.deps.logger?.warn(`[cloud-v2] lifecycle poll failed (${errorCode(error)})`);
     } finally { this.sweeping = false; }
     if (this.woken) { this.woken = false; next = 0; }
+    if (this.settledDuringSweep) { this.settledDuringSweep = false; next = Math.min(next, this.intervalMs); }
     this.schedule(next);
   }
 
-  /** Work in progress keeps the fast cadence; otherwise the next due deferral,
-   * bounded by the idle sweep, decides. */
+  /** A background task in progress keeps the fast cadence; otherwise the next due deferral, bounded by the idle sweep,
+   * decides. A step in flight does not: its row's claim is a deadline, and its end sweeps (settled). */
   private async nextSweep(running: ReadonlySet<Promise<void> | null>): Promise<number> {
-    const probedEmpty = this.probedEmpty;
-    this.probedEmpty = false;
+    const probed = this.probedNext;
+    this.probedNext = null;
     const background = [this.building, this.copying, this.cleaning, this.retrying, this.renewing, this.maintaining, this.archiving, this.healing].filter(task => task !== null && !running.has(task));
     if (background.length) {
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([Promise.allSettled(background), new Promise(resolve => { timer = setTimeout(resolve, BACKGROUND_SETTLE_MS); })]);
       clearTimeout(timer);
     }
-    if (this.inFlight.size || this.building || this.copying || this.cleaning || this.retrying || this.renewing || this.maintaining || this.archiving || this.healing) return this.intervalMs;
+    if (this.building || this.copying || this.cleaning || this.retrying || this.renewing || this.maintaining || this.archiving || this.healing) return this.intervalMs;
     // With no row in a lifecycle state, any new deadline arrives with a state change and its notice. A deadline that
-    // exists can be shortened by another replica's defer with no notice, so it is read again.
-    const due = probedEmpty ? null : await this.deps.store.nextLifecycleDue();
+    // exists can be shortened by another replica's defer with no notice, so every sweep reads it: in the probe's own
+    // statement when the sweep admitted no lifecycle work, otherwise after the admission that may have moved it. That
+    // read counts only rows this process could claim: its own steps' rows, and rows queued behind its busy slots, are
+    // swept again when a step ends (settled).
+    const due = !probed ? await this.deps.store.nextLifecycleDue(this.claimable()) : probed.ms === null ? null : Math.max(0, probed.ms - (Date.now() - probed.at));
     return due === null ? IDLE_SWEEP_MS : Math.min(IDLE_SWEEP_MS, Math.max(this.intervalMs, due));
+  }
+
+  /** The states and rows a claim could take now, given the slots in use. */
+  private claimable(): { states: CloudV2WorkspaceState[]; excludeIds: string[] } {
+    const states: CloudV2WorkspaceState[] = this.inFlight.size >= CONCURRENCY ? []
+      : ["creating", "starting", "deleting", ...this.stopping.size < STOPPING_SLOTS ? ["stopping" as const] : []];
+    return { states, excludeIds: [...this.inFlight.keys()] };
   }
 
   private building: Promise<void> | null = null;
@@ -521,6 +558,12 @@ export class CloudV2Lifecycle {
   private renewing: Promise<void> | null = null;
   private lastLeaseScan = -Infinity;
   private lastSilentWorkerScan = -Infinity;
+  private silentScan: Promise<void> | null = null;
+  /** Workspaces whose worker answered the silent-worker probe, until when they are left alone. */
+  private readonly answered = new Map<string, number>();
+  /** When this process's current run of clean sweeps began: its first sweep, or the last failed or late one. */
+  private cleanSince: number | null = null;
+  private lastSweepAt: number | null = null;
   private retrying: Promise<void> | null = null;
   private maintaining: Promise<void> | null = null;
   private nextMaintenanceScan = -Infinity;
@@ -537,6 +580,7 @@ export class CloudV2Lifecycle {
 
   async tick(): Promise<void> {
     await this.poll();
+    await this.silentScan;
     await Promise.all(this.inFlight.values());
     await this.retrying;
     await this.maintaining;
@@ -548,30 +592,33 @@ export class CloudV2Lifecycle {
     return this.running ??= this.admit(scheduled).finally(() => { this.running = null; });
   }
 
-  /** A timer sweep asks the probe which categories have due work. A notice, the
-   * periodic full pass, a probe failure or a step in flight runs them all. */
+  /** A timer sweep asks the probe which categories have due work, as does a notice's. The first sweep, a reconnect, the
+   * periodic full pass or a probe failure runs them all. */
   private async due(now: number, scheduled: boolean): Promise<CloudV2SweepDue> {
     const probe = this.deps.sweepProbe;
     const full = !scheduled || !probe || this.fullRequested || now - this.lastFullSweep >= FULL_SWEEP_MS;
-    // Cleared before the probe's await, so a notice arriving during it makes the next sweep full.
+    // Cleared before the probe's await, so a reconnect arriving during it makes the next sweep full.
     if (scheduled) this.fullRequested = false;
-    this.probedEmpty = false;
+    this.probedNext = null;
     if (!full) {
       try {
+        const at = Date.now();
         const { due, lifecycleNextMs } = await probe.read(new Date(now));
-        const lifecycle = due.lifecycle || this.inFlight.size > 0;
-        this.probedEmpty = !lifecycle && lifecycleNextMs === null;
-        return { ...due, lifecycle };
-      } catch (error) { this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
+        // A probe without the deadline term (undefined) leaves it to the read after the sweep.
+        if (!due.lifecycle && lifecycleNextMs !== undefined) this.probedNext = { ms: lifecycleNextMs, at };
+        return due;
+      } catch (error) { this.cleanSince = now; this.deps.logger?.warn(`[cloud-v2] sweep probe failed (${errorCode(error)})`); }
     }
     return ALL_DUE;
   }
 
   private async admit(scheduled: boolean): Promise<void> {
     const now = this.deps.now?.() ?? Date.now();
+    if (this.cleanSince === null || this.lastSweepAt !== null && now - this.lastSweepAt > SWEEP_PAUSE_MS) this.cleanSince = now;
+    this.lastSweepAt = now;
     const due = await this.due(now, scheduled);
     // A pass that fails leaves the next sweep full; only a full pass that completes moves the fallback.
-    try { await this.admitDue(now, due); } catch (error) { this.fullRequested = true; throw error; }
+    try { await this.admitDue(now, due); } catch (error) { this.fullRequested = true; this.cleanSince = now; throw error; }
     if (due === ALL_DUE) this.lastFullSweep = now;
   }
 
@@ -609,10 +656,16 @@ export class CloudV2Lifecycle {
     }
     // Pending work holds the idle stop open, and a worker that died leaves nothing else to act on it. A begun turn is
     // no provider stop suspect, so this runs once a minute whatever the probe found: one bounded statement, where a
-    // probe term would run on every sweep (every 2 s while lifecycle work is in flight).
-    if (this.deps.silentWorkerStop && now - this.lastSilentWorkerScan >= MAINTENANCE_SCAN_MS) {
+    // probe term would run on every sweep. An outage of this process or its database loses healthy workers' busy
+    // reports too, so it waits until this process has swept cleanly for the whole deadline. Its candidates' routes are
+    // dialed beside the sweep, never holding it.
+    if (this.deps.silentWorkerStop && this.deps.silentWorkerAbsent && !this.silentScan && now - this.lastSilentWorkerScan >= MAINTENANCE_SCAN_MS
+        && this.cleanSince !== null && now - this.cleanSince >= CLOUD_V2_SILENT_WORKER_MS) {
       this.lastSilentWorkerScan = now;
-      await this.stopSilentWorkers(now).catch(error => this.deps.logger?.warn(`[cloud-v2] silent worker scan failed (${errorCode(error)})`));
+      this.silentScan = this.stopSilentWorkers(now, this.deps.silentWorkerAbsent).catch(error => {
+        this.cleanSince = this.deps.now?.() ?? Date.now();
+        this.deps.logger?.warn(`[cloud-v2] silent worker scan failed (${errorCode(error)})`);
+      }).finally(() => { this.silentScan = null; });
     }
     // A probe that found no lease or heal work stands for that minute's scan, as a scan that found nothing does: a woken
     // pass inside the minute skips it. It counts only where the scan itself could have run.
@@ -684,20 +737,29 @@ export class CloudV2Lifecycle {
       const step = this.runStep(workspace, now)
         // A failed retry write must not escape an unobserved background promise.
         .catch(error => this.deps.logger?.warn(`[cloud-v2] lifecycle retry failed (${errorCode(error)})`))
-        .finally(() => { this.inFlight.delete(workspace.id); this.stopping.delete(workspace.id); });
+        .finally(() => { this.inFlight.delete(workspace.id); this.stopping.delete(workspace.id); this.settled(); });
       this.inFlight.set(workspace.id, step);
     }
   }
 
-  private async stopSilentWorkers(now: number): Promise<void> {
+  /** The database finds the rare silent candidates; each (at most a batch, dialed together) is stopped only when its
+   * route clearly has nobody home, then rechecked against the database under the row lock. */
+  private async stopSilentWorkers(now: number, absent: (workspaceId: string) => Promise<boolean>): Promise<void> {
     const store = this.deps.store;
-    if (!store.silentWorkers || !store.stopSilentWorker) return;
+    const { silentWorkers, stopSilentWorker } = store;
+    if (!silentWorkers || !stopSilentWorker) return;
+    for (const [id, until] of this.answered) if (until <= now) this.answered.delete(id);
     const before = new Date(now - CLOUD_V2_SILENT_WORKER_MS);
-    for (const candidate of await store.silentWorkers(before, SILENT_WORKER_BATCH)) {
-      if (!await store.stopSilentWorker(candidate.id, before)) continue;
+    const candidates = (await silentWorkers.call(store, before, SILENT_WORKER_BATCH)).filter(candidate => !this.answered.has(candidate.id));
+    await Promise.all(candidates.map(async candidate => {
+      if (!await absent(candidate.id).catch(() => false)) {
+        if (this.answered.size < 1024) this.answered.set(candidate.id, now + SILENT_WORKER_ANSWERED_MS);
+        return;
+      }
+      if (this.stopped || !await stopSilentWorker.call(store, candidate.id, before)) return;
       this.deps.logger?.warn("[cloud-v2] silent worker stop", { workspaceId: candidate.id.slice(0, 8), reason: "worker_silent",
         pending: candidate.pending, silentSeconds: Math.max(0, Math.round((now - Date.parse(candidate.silentSince)) / 1000)) });
-    }
+    }));
   }
 
   private async renewLeases(now: number): Promise<void> {

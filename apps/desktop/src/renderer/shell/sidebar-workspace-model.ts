@@ -30,6 +30,7 @@ import type { Project } from "../state/projects-store";
 import type { SidebarWorkspaceSort } from "../state/sidebar-list-preferences";
 import { selectLiveVisible } from "../state/live-workspace-selectors";
 import { findProjectForFolder } from "../state/workspace-resolution";
+import { projectDisplayName } from "../state/project-identity";
 import {
   workspaceTabGroups,
   type WorkspaceListFilter,
@@ -104,6 +105,8 @@ export type SidebarWorkspaceEntry =
       kind: "repository";
       key: string;
       project: Project;
+      /** What the header calls the repository (see projectDisplayName). */
+      name: string;
       /** Every row owned by the repository, before collapse is applied. */
       items: SidebarWorkspaceItem[];
       subgroups?: SidebarSubgroup[];
@@ -434,7 +437,7 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
         ...orderWorkspaces(members.flatMap(member => workspacesByProject.get(member.id) ?? []))
           .map(workspace => workspaceItem(memberOf.get(workspace.id)!, workspace)),
       ];
-      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, ...finish(items) }];
+      return [{ kind: "repository" as const, key: `project:${head.id}`, project: head, name: projectDisplayName(head, projectGroupOf), ...finish(items) }];
     }
     const items = [
       ...(pendingByProject.get(project.id) ?? []).map((pending) =>
@@ -459,6 +462,7 @@ function buildEntries(args: Parameters<typeof buildSidebarWorkspaceEntries>[0]):
         kind: "repository" as const,
         key: `project:${project.id}`,
         project,
+        name: projectDisplayName(project, projectGroupOf),
         ...finish(items),
       },
     ];

@@ -666,9 +666,11 @@ describe("cloud composer readiness queue", () => {
     expect(first?.id).toEqual(expect.any(String));
     const row = h.queue.get("chat")![0];
     expect(h.queue.isPaused("chat")).toBe(true);
+    expect(h.store.sessions.chat).toMatchObject({ queuePaused: true, queuePauseReason: "send-failed", cloudSendWait: { state: "failed" } });
     h.prepare.mockResolvedValue(undefined);
     Object.assign(h.store.sessions.chat, { status: "ready", sessionId: "admitted" });
     h.provider.actions.retryCloudQueuedPrompt("chat", row, 1, h.store.sessions.chat.cwd);
+    expect(h.store.sessions.chat.queuePauseReason).toBeUndefined();
     await vi.advanceTimersByTimeAsync(0);
     const retry = h.prepare.mock.calls[1]?.[1];
     expect(retry?.id).toEqual(expect.any(String));

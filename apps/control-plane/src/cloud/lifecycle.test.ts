@@ -1168,17 +1168,21 @@ describe("cloud v2 lifecycle", () => {
     } finally { await stop(); vi.useRealTimers(); }
   });
 
-  it("continues interval admission while a step waits and drains it on shutdown", async () => {
+  it("sweeps a waiting step's deadline rather than an interval, and drains it on shutdown", async () => {
     vi.useFakeTimers();
     const claimed = [workspace("stopping", { boatSandboxId: "bx_stop1" })];
     const f = setup(claimed);
+    vi.mocked(f.store.nextLifecycleDue).mockResolvedValue(5_000);
     let release!: (value: boolean) => void;
     vi.mocked(f.stopWorker).mockImplementation(() => new Promise(resolve => { release = resolve; }));
     const stop = f.lifecycle.start();
     let stopped: Promise<void> | undefined;
     try {
       await vi.advanceTimersByTimeAsync(4_000);
-      // Two polls, each claiming creates first and then a stop slot.
+      // One poll, claiming creates first and then a stop slot; the step in flight polls nothing.
+      expect(f.store.claimPending).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(3_000);
+      // A deadline (another row's retry) sweeps on time.
       expect(f.store.claimPending).toHaveBeenCalledTimes(4);
       expect(f.stopWorker).toHaveBeenCalledTimes(1);
       let drained = false;

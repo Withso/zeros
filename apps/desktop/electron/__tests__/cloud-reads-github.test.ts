@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DirectGithubPrReadParams } from "@zeros/protocol/cloud-v2-reads";
-import { provideDirectGithub, readCloudPrStatus, type CloudPrStatusReply } from "../cloud-reads/github";
+import { NativeCommandError } from "@zeros/protocol/native-error";
+import { provideDirectGithub, readCloudPrStatus, recordCloudPrHop, type CloudPrStatusReply } from "../cloud-reads/github";
 
 const ORG = "11111111-1111-4111-8111-111111111111", W = "22222222-2222-4222-8222-222222222222";
 const expected = { repositoryId: "42", branch: "feature/a" };
@@ -85,10 +86,22 @@ describe("readCloudPrStatus", () => {
     expect(reply).toEqual({ declined: ["timeline"], pr: vm.pr, checks: vm.checks, inline: onMac.inline });
   });
 
-  it("an error on the earlier path, a rate limit included, stays an error and is not declined to the control plane", async () => {
+  // R11-2: one failed Mac read of the rest rejected the whole reply, dropping the parts the VM had answered.
+  it.each(["GITHUB_API_ERROR", "GITHUB_RATE_LIMITED"])("%s on the earlier path keeps the VM's parts; the rest carries the error and is not declined", async code => {
     source({ target, pull, ...vm, declined: ["timeline"] });
-    const limited = Object.assign(new Error("GitHub rate limit"), { code: "GITHUB_RATE_LIMITED" });
-    await expect(readCloudPrStatus(args({ parts: ["status", "timeline"] }), vi.fn(async () => { throw limited; }))).rejects.toBe(limited);
+    const failed = new NativeCommandError("GitHub could not be reached. Try again.", code);
+    const reply = await readCloudPrStatus(args({ parts: ["status", "timeline", "inline"] }), vi.fn(async () => { throw failed; }));
+    expect(reply).toEqual({ declined: [], pr: vm.pr, checks: vm.checks,
+      failed: { parts: ["timeline", "inline"], code, message: "GitHub could not be reached. Try again." } });
+  });
+
+  it("an error without a code on the earlier path, or with every part left to it, stays an error", async () => {
+    source({ target, pull, ...vm, declined: ["timeline"] });
+    const broken = new Error("unexpected");
+    await expect(readCloudPrStatus(args({ parts: ["status", "timeline"] }), vi.fn(async () => { throw broken; }))).rejects.toBe(broken);
+    source(null);
+    const limited = new NativeCommandError("GitHub's rate limit was reached.", "GITHUB_RATE_LIMITED");
+    await expect(readCloudPrStatus(args(), vi.fn(async () => { throw limited; }))).rejects.toBe(limited);
   });
 
   it.each([
@@ -126,6 +139,16 @@ describe("readCloudPrStatus", () => {
     const mac = before();
     await readCloudPrStatus(args(), mac);
     expect(mac).toHaveBeenCalledWith(args());
+  });
+
+  it("passes the Mac path's hop timings to the read sockets' census, and drops them once withdrawn", () => {
+    const hop = vi.fn();
+    withdraw = provideDirectGithub({ github: vi.fn(async () => null), hop });
+    recordCloudPrHop("document", 420);
+    expect(hop).toHaveBeenCalledExactlyOnceWith("document", 420);
+    withdraw();
+    recordCloudPrHop("github", 1);
+    expect(hop).toHaveBeenCalledOnce();
   });
 
   it("withdrawn sockets (disposed) are not asked again", async () => {

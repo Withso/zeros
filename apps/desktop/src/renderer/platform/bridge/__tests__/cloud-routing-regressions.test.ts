@@ -8,6 +8,7 @@ vi.mock("../../cloud-github-pr", async () => {
     requestCloudGithubPr: cloudGithub.request,
     cloudGithubPrRoute,
     cloudPrDisplayStamp: () => null,
+    cloudPrRefVersion: () => 0,
     requestCloudGithubPrFor: (id: unknown, op: string, input: Record<string, unknown> = {}) => {
       const scope = cloudGithubPrRoute(id);
       return scope ? (cloudGithub.request as (...args: unknown[]) => Promise<unknown>)(scope.target, op, input) : null;

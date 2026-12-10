@@ -97,14 +97,13 @@ import {
   dashboardRowBuilder,
   dashboardRowsForArchive,
   dashboardPendingLabel,
+  dashboardPendingRepository,
   filterDashboardRows,
   filterDashboardRowsBy,
   filterDashboardPending,
   type DashboardRow as BoardRow,
 } from "./dashboard-model";
 import { PrPill } from "../../shell/pr/pr-pill";
-import { useSidebarCollapsed } from "../../shell/sidebar-collapsed";
-import { COLLAPSED_CONTROLS_RESERVE_CLS } from "../../shell/sidebar-toggle";
 import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
 import { usePrMergeDenied } from "../../platform/pr-merge-access";
 import { workspacePrTone } from "../../shell/workspace-glyph";
@@ -179,7 +178,6 @@ const CARD_ACTIONS_CLS = "mt-2 flex min-h-4 items-center gap-2";
 const CARD_END_CLS = "text-fg3 ml-auto flex items-center gap-2 text-3xxs leading-4 tabular-nums";
 
 export function DashboardPage() {
-  const sidebarCollapsed = useSidebarCollapsed();
   const { projects } = useOrganizationProjects();
   const chats = useChats();
   const { workspaces: liveWorkspaces, loading } = useLiveWorkspaces();
@@ -354,10 +352,13 @@ export function DashboardPage() {
     () => new Map(projects.map((project) => [project.repoSlug, project])),
     [projects],
   );
+  const projectGroupOf = useMemo(
+    () => (localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined),
+    [projects],
+  );
   const toRow = useMemo(
-    () => dashboardRowBuilder(projects, chats, activity,
-      localWorkShowsEverywhere() ? projectGroupLookup(projects) : undefined),
-    [projects, chats, activity],
+    () => dashboardRowBuilder(projects, chats, activity, projectGroupOf),
+    [projects, chats, activity, projectGroupOf],
   );
   const rows = useMemo(() => workspaces.map(toRow), [workspaces, toRow]);
   // In-flight optimistic creates as board placeholders, deduped against the real
@@ -474,21 +475,9 @@ export function DashboardPage() {
   return (
     <div className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden">
       <div
-        className={cn(
-          "flex shrink-0 items-center gap-3 px-6 pt-4 pb-3",
-          // With the sidebar collapsed its controls float in this corner: the
-          // title row centres on their 40px band and the toolbar stays put.
-          sidebarCollapsed && "mb-3 h-10 py-0 pl-0",
-        )}
+        className="flex shrink-0 items-center gap-3 px-6 pt-4 pb-3"
         data-tauri-drag-region
       >
-        {sidebarCollapsed && (
-          <span
-            className={COLLAPSED_CONTROLS_RESERVE_CLS}
-            aria-hidden="true"
-            data-window-controls-reserve=""
-          />
-        )}
         <h1 className="text-fg1 text-base font-medium">Dashboard</h1>
         {/* The title carries no visible count; filtering still announces it. */}
         {(count > 0 || !loadingVisibleWorkspaces) && (
@@ -621,12 +610,7 @@ export function DashboardPage() {
                         <PendingDashboardCard
                           key={pending.token}
                           label={dashboardPendingLabel(pending)}
-                          repoName={
-                            projectBySlug.get(pending.repoSlug)?.name ??
-                            pending.repository?.name ??
-                            pending.repoSlug
-                          }
-                          project={projectBySlug.get(pending.repoSlug) ?? null}
+                          {...dashboardPendingRepository(pending, projectBySlug, projectGroupOf)}
                           showRepoChip={showRepoChip}
                         />
                       ))}

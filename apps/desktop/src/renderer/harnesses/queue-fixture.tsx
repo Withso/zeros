@@ -113,6 +113,7 @@ export function QueueFixture({
           }
           streaming={session.status === "streaming"}
           paused={session.queuePaused}
+          pauseReason={session.queuePauseReason}
           waiting={cloudWaitFixture && session.cloudSendWait?.state === "waiting"}
           notSent={cloudWaitFixture && session.cloudSendWait?.state === "failed"}
           agentName={provider}

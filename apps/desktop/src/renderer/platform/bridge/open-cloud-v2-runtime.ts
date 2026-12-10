@@ -64,6 +64,52 @@ async function backoffGate(key: string, assertCurrent: () => void, deadline: num
   finally { clearTimeout(timer); waiting.dispose(); }
 }
 
+/** With no state change seen this long, a waiting open reads the catalog itself: a hidden window does not refresh it,
+ * and a lost push waits for the 15-minute safety read. Each read that shows the same state doubles the wait, up to a
+ * minute, so one open reads at most four times per state before its deadline. Pushes within a state (setup progress)
+ * do not shorten it. */
+const SETTLE_READ_MS = 10_000;
+const SETTLE_READ_MAX_MS = 60_000;
+
+/** Resolves once `waiting` is false for the catalog's state (re-checked on each push, on `recheck` aborting and after
+ * each read); the open's deadline still applies. */
+async function untilSettled(target: CloudWorkspaceTarget, waiting: () => boolean, assertCurrent: () => void,
+  deadline: number, signal?: AbortSignal, recheck?: AbortSignal): Promise<void> {
+  if (!waiting()) return;
+  const wait = connectionWait(assertCurrent, deadline, signal);
+  let timer: ReturnType<typeof setTimeout> | undefined, delay = SETTLE_READ_MS, done = false;
+  let status = cloudWorkspaceDocument(target)?.status, changed = () => {};
+  const arm = () => { clearTimeout(timer); timer = setTimeout(read, delay); };
+  const read = () => {
+    const before = status;
+    void refreshCloudWorkspace(target, "lifecycle").catch(() => {}).finally(() => {
+      // A read still out when the wait ended must not start another.
+      if (done || !waiting()) return;
+      if (status === before) delay = Math.min(delay * 2, SETTLE_READ_MAX_MS);
+      arm();
+    });
+  };
+  const off = subscribeCloudWorkspaces(() => changed());
+  try {
+    await wait.wait(new Promise<void>(resolve => {
+      changed = () => {
+        if (!waiting()) { resolve(); return; }
+        const current = cloudWorkspaceDocument(target)?.status;
+        if (current === status) return;
+        status = current;
+        delay = SETTLE_READ_MS;
+        arm();
+      };
+      recheck?.addEventListener("abort", changed);
+      arm();
+    }));
+    wait.check();
+  } finally {
+    done = true;
+    off(); recheck?.removeEventListener("abort", changed); clearTimeout(timer); wait.dispose();
+  }
+}
+
 async function ticketTarget(
   target: CloudWorkspaceTarget, sequence: number, wake: boolean,
   assertCurrent: () => void, deadline: number, signal?: AbortSignal, clientInstance?: string,
@@ -131,7 +177,7 @@ function connected(client: RuntimeClient, signal: AbortSignal): Promise<void> {
 /** Only explicit opens may wake a VM; passive readers use control-plane history while it is stopped. */
 export async function openCloudV2Runtime(
   target: CloudWorkspaceTarget,
-  options?: { signal?: AbortSignal; wake?: boolean },
+  options?: { signal?: AbortSignal; wake?: boolean; dialNow?: AbortSignal },
 ): Promise<CloudPeer> {
   if (!options?.wake && ["stopped", "failed"].includes(cloudWorkspaceDocument(target)?.status ?? ""))
     throw new Error("The cloud workspace is stopped");
@@ -141,14 +187,33 @@ export async function openCloudV2Runtime(
   const account = cloudCatalogGeneration();
   const owner = cloudWorkspaceOwnerGeneration(target);
   const stop = cloudWorkspaceStopVersion(target);
+  const status = () => cloudWorkspaceDocument(target)?.status;
+  let afterStop = false;
   const assertCurrent = () => {
     if (signal.aborted) throw new Error("Cloud connection cancelled");
     if (account !== cloudCatalogGeneration()) throw new Error("Cloud account changed while connecting");
     if (owner === undefined || owner !== cloudWorkspaceOwnerGeneration(target)) throw new Error("Cloud workspace owner changed while connecting");
     if (stop !== cloudWorkspaceStopVersion(target)) throw new Error("Cloud workspace was stopped while connecting");
-    if (options?.wake && !canOpenCloudWorkspace(target)) throw new Error("The cloud workspace is not available for new work");
+    if (options?.wake && !canOpenCloudWorkspace(target, afterStop)) throw new Error("The cloud workspace is not available for new work");
   };
+  if (options?.wake && status() === "stopping" && canOpenCloudWorkspace(target, true)) {
+    // The control plane refuses any connection while the VM stops, and an idle stop still takes input made during its
+    // final capture: wait for it to end, then wake. A Stop asked on this Mac still wins (stop version, stop task).
+    afterStop = true;
+    try { await untilSettled(target, () => status() === "stopping", assertCurrent, deadline, signal); }
+    finally { afterStop = false; }
+  }
   assertCurrent();
+  // A passive open never dials a VM the catalog says is starting or stopping: it waits for the pushed state, then dials
+  // once, or fails here once the VM stopped. An explicit open asks at once (its ticket starts it). One that joins this
+  // open ends the wait while the VM starts; during a stop both wait, so the join never dials into a refusal.
+  if (!options?.wake) {
+    const dialNow = options?.dialNow;
+    await untilSettled(target, () => isCloudWorkspaceLifecyclePending(cloudWorkspaceDocument(target)) &&
+      !(dialNow?.aborted && status() !== "stopping"), assertCurrent, deadline, signal, dialNow);
+    if (["stopped", "failed"].includes(status() ?? ""))
+      throw new Error("The cloud workspace is stopped");
+  }
   let sequence = 1;
   let opened = false;
   // Keep one memory-only instance ID to bind this peer's initial and renewal tickets.

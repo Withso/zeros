@@ -10,10 +10,9 @@ const shell = "apps/desktop/src/renderer/shell/";
 
 describe("native window header wiring", () => {
   it.each([
-    ["app-sidebar.tsx", /<div\s[^>]*className="flex h-10 shrink-0 items-center gap-1 pr-3"[^>]*>/],
-    ["sidebar-toggle.tsx", /<div\s[^>]*data-collapsed-sidebar-controls=""[^>]*>/],
+    ["shell-frame.tsx", /<div\s[^>]*data-title-bar=""[^>]*>/],
+    ["app-sidebar.tsx", /<div\s[^>]*data-window-controls=""[^>]*>/],
     ["conversation/conversation-header.tsx", /<div\s[^>]*className=\{TOPBAR_CLS\}[^>]*>/g],
-    ["../features/settings/settings-page.tsx", /<div\s[^>]*className="flex h-10 shrink-0 items-center justify-between pr-3"[^>]*>/],
   ])("uses native regions in %s, including headers mounted after loading", (path, pattern) => {
     const text = source(shell + path);
     const headers = text.match(pattern);

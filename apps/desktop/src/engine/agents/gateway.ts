@@ -108,6 +108,7 @@ import {
   type AuthProbe,
 } from "./registry";
 import { removeSessionDir, sessionsRoot } from "./session-paths";
+import { disposeOverrideVersionProbes, overrideBinaryPath, probeOverrideBinaryVersion } from "./provider-binary-override";
 import { resolveClaudeCli } from "./adapters/claude-sdk/binary-resolver";
 import { resolveCodexBinary } from "./adapters/codex/binary-resolver";
 import { resolveCursorHostExecutable } from "./adapters/cursor-sdk/host/host-client";
@@ -4106,6 +4107,24 @@ export class AgentGateway {
     };
   }
 
+  /** The Settings executable a Local prompt on this execution runs, or null.
+   * Cloud executions have no Local connection source and never an override.
+   * Starts the background `--version` probe; never throws. */
+  providerBinaryOverridePath(agentId: string, sessionId: string): string | null {
+    const source = this.executionConnectionSources.get(sessionId);
+    // A Local renderer couriers the Settings path with every spawn; without
+    // one this skips the settings read on every prompt.
+    if ((agentId !== "claude" && agentId !== "codex") ||
+        this.executionToAgent.get(sessionId) !== agentId || !source?.cliBinary?.trim()) return null;
+    try {
+      const binary = overrideBinaryPath(agentId, this.currentProviderConnection(agentId, sessionId, []).cliBinary);
+      if (binary) void probeOverrideBinaryVersion(binary, { pathValue: source.env.PATH });
+      return binary;
+    } catch {
+      return null;
+    }
+  }
+
   constructor(opts: AgentGatewayOptions) {
     this.projectRoot = opts.projectRoot;
     this.events = opts.events;
@@ -7226,6 +7245,7 @@ export class AgentGateway {
 
   async dispose(): Promise<void> {
     this.providerDevice.dispose();
+    disposeOverrideVersionProbes();
     this.disposed = true;
     // Prevent a canary killed by intentional shutdown from publishing a late
     // Design-protection failure into a renderer whose execution is closing.

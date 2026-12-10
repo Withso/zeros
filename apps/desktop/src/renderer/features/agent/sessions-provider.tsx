@@ -7,7 +7,7 @@ import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPr
 // in sessions-store.ts, whose selectors keep one chat's stream from
 // re-rendering another's components.
 
-import { queuedMessagesInSendOrder, SendQueue } from "./send-queue";
+import { queuedMessagesInSendOrder, SendQueue, type QueuePauseReason } from "./send-queue";
 import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
@@ -75,6 +75,8 @@ import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./c
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "./transcript-rereads";
+import { CloudCatchUp, isCloudCatchUp } from "./cloud-catch-up";
+import { subscribeChatsInView } from "./chat-unread";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -538,6 +540,25 @@ export function AgentSessionsProvider({
   const transcriptRereadsRef = useRef(new TranscriptRereads());
   transcriptNoticedRef.current = transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current,
     chatId => { void reconcileChatMessagesRef.current(chatId).catch(() => {}); });
+  // After a cloud workspace catches up, the transcripts on screen read one at a time; the rest read when opened.
+  const cloudCatchUpRef = useRef<CloudCatchUp | null>(null);
+  useEffect(() => {
+    const catchUp = cloudCatchUpRef.current = new CloudCatchUp({
+      noticed: chatId => transcriptRereadsRef.current.noticed(chatId),
+      owes: chatId => transcriptRereadsRef.current.take(chatId),
+      resident: chatId => getStore().sessions[chatId]?.transcriptState === "resident",
+      visible: () => document.visibilityState !== "hidden",
+      read: chatId => reconcileChatMessagesRef.current(chatId),
+      readEnded: chatId => transcriptRereadsRef.current.readEnded(chatId),
+    });
+    const shown = () => catchUp.shown();
+    const offView = subscribeChatsInView(chatIds => catchUp.shown(chatIds));
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+      offView(); document.removeEventListener("visibilitychange", shown); catchUp.stop();
+      if (cloudCatchUpRef.current === catchUp) cloudCatchUpRef.current = null;
+    };
+  }, [getStore]);
   const conversationResetFlightsRef = useRef(new Map<string, Promise<void>>());
   const promptAbortRef = useRef(new Map<string, AbortController>());
   // Exact chat ids owned by the committed 12-view renderer deck. This is
@@ -1374,7 +1395,7 @@ export function AgentSessionsProvider({
     remove: entry => {
       const slot = getStore().sessions[chatId];
       if (slot) getStore().patchSession(chatId, { messages: slot.messages.filter(message => message.id !== entry.bubbleId ||
-        message.kind !== "text" || !message.queued), cloudSendWait: undefined, queuePaused: false });
+        message.kind !== "text" || !message.queued), cloudSendWait: undefined, queuePaused: false, queuePauseReason: undefined });
     },
   }), [cloudPrompts, getStore]);
 
@@ -1384,18 +1405,20 @@ export function AgentSessionsProvider({
   }), [cloudPrompts, migrateCloudSends]);
 
   const pauseQueue = useCallback(
-    (chatId: string) => {
-      sendQueueRef.current.pause(chatId);
-      if (getStore().sessions[chatId])
-        getStore().patchSession(chatId, { queuePaused: true });
+    (chatId: string, reason: QueuePauseReason) => {
+      sendQueueRef.current.pause(chatId, reason);
+      const slot = getStore().sessions[chatId];
+      if (slot && (!slot.queuePaused || slot.queuePauseReason !== reason))
+        getStore().patchSession(chatId, { queuePaused: true, queuePauseReason: reason });
     },
     [getStore],
   );
   const resumeQueue = useCallback(
     (chatId: string) => {
       const resumed = sendQueueRef.current.resume(chatId);
-      if (getStore().sessions[chatId]?.queuePaused)
-        getStore().patchSession(chatId, { queuePaused: false });
+      const slot = getStore().sessions[chatId];
+      if (slot?.queuePaused || slot?.queuePauseReason)
+        getStore().patchSession(chatId, { queuePaused: false, queuePauseReason: undefined });
       return resumed;
     },
     [getStore],
@@ -1417,7 +1440,9 @@ export function AgentSessionsProvider({
     const entries = (queue.get(chatId) ?? [])
       .filter(entry => !entry.cloud && !entry.steerRequest)
       .map(entry => localQueuedPrompt(entry, messages));
-    void localQueueJournal().write(chatId, entries).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
+    // The uncertain steer is never saved, so a restored queue holds nothing unconfirmed.
+    const reason = queue.pauseReason(chatId);
+    void localQueueJournal().write(chatId, entries, reason === "unconfirmed" ? "reload" : reason).catch(() => { /* The in-memory queue still sends; only restart recovery is lost. */ });
   }, [getStore, isLocalQueueChat]);
   useEffect(() => {
     const queue = sendQueueRef.current;
@@ -1433,10 +1458,10 @@ export function AgentSessionsProvider({
   }, [saveLocalQueue]);
   /** Bring back a Local chat's saved follow-ups once its history is resident.
    * They return paused, in the queue card, so nothing is sent until the user
-   * chooses Send now. */
+   * chooses Send now. A queue that was still flowing reads as paused by the reload. */
   const restoreLocalQueue = useCallback(async (chatId: string) => {
     if (localQueueReadRef.current.has(chatId) || !isLocalQueueChat(chatId)) return;
-    let saved: Awaited<ReturnType<ReturnType<typeof localQueueJournal>["read"]>> = [];
+    let saved: Awaited<ReturnType<ReturnType<typeof localQueueJournal>["read"]>> = { entries: [] };
     try { saved = await localQueueJournal().read(chatId); } catch { return; }
     if (localQueueReadRef.current.has(chatId)) return;
     const slot = getStore().sessions[chatId];
@@ -1444,11 +1469,11 @@ export function AgentSessionsProvider({
     localQueueReadRef.current.add(chatId);
     const queued = sendQueueRef.current.get(chatId) ?? [];
     const known = new Set([...queued.map(entry => entry.bubbleId), ...slot.messages.map(message => message.id)]);
-    const { entries, bubbles } = restoredLocalQueue(chatId, saved, known);
+    const { entries, bubbles } = restoredLocalQueue(chatId, saved.entries, known);
     if (entries.length === 0) { saveLocalQueue(chatId); return; }
     getStore().patchSession(chatId, { messages: [...slot.messages, ...bubbles] });
     sendQueueRef.current.set(chatId, [...queued, ...entries]);
-    pauseQueue(chatId);
+    pauseQueue(chatId, sendQueueRef.current.pauseReason(chatId) ?? saved.pauseReason ?? "reload");
   }, [getStore, isLocalQueueChat, pauseQueue, saveLocalQueue]);
   const restoreLocalQueueRef = useRef(restoreLocalQueue);
   restoreLocalQueueRef.current = restoreLocalQueue;
@@ -1794,7 +1819,7 @@ export function AgentSessionsProvider({
             entry.prepared = false;
             beginCloudSendWaitRef.current?.(chatId);
           } else {
-            pauseQueue(chatId);
+            pauseQueue(chatId, "send-failed");
             toast.error("Queued message wasn't sent", {
               description: error instanceof Error ? error.message : String(error),
             });
@@ -3155,7 +3180,7 @@ export function AgentSessionsProvider({
           // permission to rebuild its provider and dispatch that prompt again.
           cloudTerminalFailure = failure;
           if (turnProducedOutputRef.current.get(chatId)) promptInterruptedAfterOutput = failure;
-          pauseQueue(chatId);
+          pauseQueue(chatId, "turn-failed");
           getStore().patchSession(chatId, { status: failure.kind === "auth-required" ? "auth-required" : "failed",
             error: failure.message, failure, activeTurnStartedAt: null });
           return true;
@@ -4154,7 +4179,7 @@ export function AgentSessionsProvider({
               return getStore().sessions[chatId]?.transcriptDirty === false;
             },
           });
-          if (!applied && ownsRecovery()) pauseQueue(chatId);
+          if (!applied && ownsRecovery()) pauseQueue(chatId, "reconnect");
           ownsTerminalSlot = ownsPromptTurn();
         }
         if (!ownsTerminalSlot) {
@@ -4357,7 +4382,7 @@ export function AgentSessionsProvider({
         getStore().patchSession(chatId, { cloudSendWait: undefined }); drainNextQueued(chatId);
       },
       failed: error => {
-        pauseQueue(chatId);
+        pauseQueue(chatId, "send-failed");
         const agentId = getStore().sessions[chatId]?.agentId;
         const model = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.model ?? null;
         const head = sendQueueRef.current.get(chatId)?.[0];
@@ -4414,7 +4439,7 @@ export function AgentSessionsProvider({
         // No prompt was dispatched. Stop pauses delivery; only explicit Remove
         // owns deletion. Keep the exact rich payload for an explicit Retry and
         // fence every late preparation before it can flush.
-        pauseQueue(chatId);
+        pauseQueue(chatId, "stop");
         getStore().patchSession(chatId, { activeTurnStartedAt: null,
           cloudSendWait: { state: "failed", turnId: pendingSendId, message: "Stopped before sending. Retry when you're ready." } });
         const head = sendQueueRef.current.get(chatId)!.find(entry => entry.bubbleId === pendingSendId)!;
@@ -4429,7 +4454,7 @@ export function AgentSessionsProvider({
       getStore().setPendingLocalTurn(chatId, null);
       // Stop pauses follow-ups, including messages whose steering receipt is
       // still pending. Keep their original payloads/order so they remain editable.
-      pauseQueue(chatId);
+      pauseQueue(chatId, "stop");
       const pendingQ = sendQueueRef.current.get(chatId);
       const stoppedSlot = getStore().sessions[chatId];
       if (pendingQ?.length && stoppedSlot) {
@@ -5429,7 +5454,7 @@ export function AgentSessionsProvider({
               ? { ...message, attachments: entry.args[4], segments: entry.args[5] }
               : message) });
         } catch {
-          if (ownsPreparation()) pauseQueue(chatId);
+          if (ownsPreparation()) pauseQueue(chatId, "send-failed");
           return false;
         } finally {
           sendQueueRef.current.release(chatId, messageId);
@@ -5489,7 +5514,7 @@ export function AgentSessionsProvider({
               cancelledSince(cancelGenerationsRef.current, chatId, generation)) return false;
         } catch (error) {
           if (ownsEntry() && !stoppedLocalSteer()) {
-            pauseQueue(chatId);
+            pauseQueue(chatId, "send-failed");
             toast.error("Queued message wasn't sent", {
               description: error instanceof Error ? error.message : String(error),
             });
@@ -5577,7 +5602,7 @@ export function AgentSessionsProvider({
           // receipt retry says nothing about the original delivery, so retain
           // its identity and uncertainty across access/admission failures.
           if (!retryingReceipt) delete entry.steerRequest;
-          if (!stoppedLocalSteer()) pauseQueue(chatId);
+          if (!stoppedLocalSteer()) pauseQueue(chatId, entry.steerRequest ? "unconfirmed" : "send-failed");
           return false;
         }
         delete entry.steerRequest;
@@ -5596,7 +5621,7 @@ export function AgentSessionsProvider({
           outcome === "interrupted" &&
           !cancelledSince(cancelGenerationsRef.current, chatId, generation)
         ) {
-          pauseQueue(chatId);
+          pauseQueue(chatId, "unconfirmed");
           toast.error("Couldn’t confirm message delivery", {
             description:
               "The instruction remains in this conversation. Review it before sending again.",
@@ -5608,7 +5633,7 @@ export function AgentSessionsProvider({
       } catch {
         // The engine may still be delivering. Keep the request identity and
         // pause instead of turning an unknown acknowledgement into a duplicate.
-        if (ownsEntry() && !stoppedLocalSteer()) pauseQueue(chatId);
+        if (ownsEntry() && !stoppedLocalSteer()) pauseQueue(chatId, entry.steerRequest ? "unconfirmed" : "send-failed");
         return false;
       } finally {
         if (ownsEntry()) {
@@ -6132,6 +6157,8 @@ export function AgentSessionsProvider({
     if (!bridge) return;
     const unsub = bridge.on("DB_CHANGED", (raw) => {
       const targets = chatChangeTargets(raw, Object.keys(getStore().sessions));
+      // A cloud notice naming no chat (a wake, reconnect or list re-read) reads only the chats on screen.
+      const catchUp = raw.type === "DB_CHANGED" && isCloudCatchUp(raw);
       for (const id of targets) {
         const cloud = parseCloudScopedId(id);
         if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) continue;
@@ -6140,6 +6167,7 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        if (cloud && catchUp && cloudCatchUpRef.current) { cloudCatchUpRef.current.changed(id); continue; }
         // Counted first: a read in flight may predate this change (or belong to a dropped connection).
         transcriptNoticeReader(transcriptRereadsRef.current, reconcileInFlightRef.current, chat => { void reconcileChatMessages(chat); })(id);
       }

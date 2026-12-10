@@ -417,6 +417,25 @@ describe("workspace runtime routing", () => {
     expect(open.mock.calls[1][1]?.wake).toBe(true);
     client.dispose();
   });
+  it("ends a passive open's lifecycle wait as soon as an explicit open joins it", async () => {
+    let fail!: (reason: Error) => void;
+    const passive = new Promise<CloudPeer>((_resolve, reject) => { fail = reject; });
+    const peer = fakePeer(a);
+    const open = vi.fn<WorkspaceRuntimeOptions["open"]>().mockReturnValueOnce(passive).mockResolvedValue(peer.peer);
+    const client = new WorkspaceRuntimeClient({ open, workspaces: () => [] });
+    const warming = client.warmWorkspace(a, { intent: true });
+    const failed = expect(warming).rejects.toThrow(/not running/);
+    const dialNow = open.mock.calls[0][1]?.dialNow;
+    expect(dialNow?.aborted).toBe(false);
+    const explicit = client.openWorkspace(a);
+    // Before: the send waited until the passive open's wait for a stop or start ended (up to its 3-minute deadline).
+    await vi.waitFor(() => expect(dialNow?.aborted).toBe(true));
+    fail(new Error("workspace not running")); await failed; await explicit;
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls[1][1]).toMatchObject({ wake: true });
+    expect(open.mock.calls[1][1]?.dialNow).toBeUndefined();
+    client.dispose();
+  });
   it("does not retry a rejected wake because a previous account had a passive attachment", async () => {
     const old = deferred<CloudPeer>(), oldPeer = fakePeer(a);
     let identity = "account:1";

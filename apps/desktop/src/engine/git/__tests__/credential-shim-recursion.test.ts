@@ -38,6 +38,7 @@ describe("credential shim executable resolution", () => {
   afterEach(async () => {
     outerBroker.setGitCredentialSourceForTesting(null);
     innerBroker?.setGitCredentialSourceForTesting(null);
+    innerBroker?.setAgentGitCredentials("zeros");
     await outerBroker.closeGitCredentialBrokerForTesting();
     await innerBroker?.closeGitCredentialBrokerForTesting();
     await rm(directory, { recursive: true, force: true });
@@ -176,6 +177,20 @@ describe("credential shim executable resolution", () => {
     expect(credential.stdout).toBe("protocol=https\nhost=github.com\nusername=fixture\npassword=fixture-only\n");
     expect(await readFile(path.join(directory, "git-spawns"), "utf8")).toBe("invoked\ninvoked\n");
     expect(prepared.ZEROS_GIT_AUTH_BROKER_PID).toBe(String(process.pid));
+  });
+
+  it("executes real Git once with the person's own helper after agents switch to their own login", async () => {
+    const prepared = (await innerBroker.prepareGitCredentialShellEnvironment("inner", `${binaryDirectory}${path.delimiter}${process.env.PATH ?? ""}`))!.env;
+    innerBroker.setAgentGitCredentials("own");
+    const helper = path.join(directory, "own-helper");
+    await writeFile(helper, "#!/bin/sh\nprintf 'username=own\\npassword=own-login\\n'\n", { mode: 0o700 });
+    await writeFile(path.join(directory, ".gitconfig"), `[credential]\n\thelper = ${helper}\n`);
+    const shim = path.join(prepared.PATH!.split(path.delimiter)[0]!, "git");
+    const credential = await runFile(shim, ["credential", "fill"], {
+      env: invocationEnvironment(prepared), input: "protocol=https\nhost=github.com\n\n", timeoutMs: 2_000,
+    });
+    expect(credential.stdout).toBe("protocol=https\nhost=github.com\nusername=own\npassword=own-login\n");
+    expect(await readFile(path.join(directory, "git-spawns"), "utf8")).toBe("invoked\n");
   });
 
   it.each([22, 28])(

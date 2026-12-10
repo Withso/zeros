@@ -24,10 +24,10 @@ import { KeepAwakeSetting } from "./keep-awake-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
 import { TerminalHistorySetting } from "./terminal-history-setting";
 
+import { createPortal } from "react-dom";
 import React, {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -108,7 +108,8 @@ import {
 import { computerUseSectionOpen } from "./computer-use-settings";
 import { SimulatorsPanel } from "./simulators-panel";
 import { TerminalAgentsSection } from "./terminal-agents-section";
-import { AllModelsSection, ModelDockSection, type ProviderModels } from "./models-dock";
+import { AllModelsSection, FavoritesSection } from "./models-dock";
+import { useConnectedAgentModels } from "../agent/connected-agent-models";
 import { AgentIcon } from "../agent/agent-icon";
 import { GitDefaultsSection } from "./git-defaults-section";
 import { useExperimentalFeature } from "./experimental-features";
@@ -140,7 +141,7 @@ import { useSharedGithub } from "./use-shared-github";
 import { prefetchGithubAuthSnapshot } from "./github-auth-prefetch";
 import { JoinTeamDialog } from "../team/join-team-dialog";
 import { OrganizationSwitcher } from "../team/organization-switcher";
-import { TRAFFIC_LIGHT_RESERVE_CLS } from "../../shell/sidebar-toggle";
+import { useShellSlots } from "../../shell/shell-frame";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
 import { WorkspaceApiAccessSetting } from "./workspace-api-access-setting";
@@ -164,7 +165,7 @@ import {
 } from "./account-authentication-provider";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { ensureSettingsTomlMigrated } from "./migrate-legacy";
-import { requestProviderSettings, subscribeUserSettingsSection } from "./settings-navigation";
+import { subscribeUserSettingsSection } from "./settings-navigation";
 import {
   SETTINGS_CARD_LIST_CLS,
   SettingsGroup,
@@ -176,14 +177,10 @@ import {
 import { GithubIdentityHint, connectionCount } from "./github-provider-hint";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { useAgentSessions } from "../agent/sessions-hooks";
-import { useEnabledAgents } from "../agent/enabled-agents";
 import { loadAgents } from "../agent/agents-cache";
 import { useWorkspaceAgents } from "../agent/workspace-agent-registry";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { isSelectableAgent } from "../agent/agent-runnable";
-import { agentFamily, effectiveFavoriteModel, modelsForAgent } from "../agent/model-catalog";
-import { setImplicitDefault } from "../agent/model-dock";
-import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
+import { agentFamily } from "../agent/model-catalog";
 import { mirrorModelsToSettings, useDefaultPlanMode } from "../agent/new-chat-defaults";
 import { ClaudeProviderSettings } from "./claude-provider-settings";
 import { CursorProviderSettings } from "./cursor-provider-settings";
@@ -496,6 +493,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
   const dispatch = useWorkspaceDispatch();
   const pageActive = useActivePage() === "settings";
+  const { sidebarNav } = useShellSlots();
   const { projects } = useOrganizationProjects();
   const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
@@ -759,15 +757,13 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   return (
     <div
       ref={pageSurfaceRef}
-      className="bg-bg1-raised flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
+      className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <div className="flex min-h-0 shrink-0 basis-[256px] flex-col">
-          <div
-            data-tauri-drag-region
-            className="flex h-10 shrink-0 items-center justify-between pr-3"
-          >
-            <div className={TRAFFIC_LIGHT_RESERVE_CLS} aria-hidden="true" />
+      {/* The section nav fills the app sidebar's column (shell-frame.tsx), so
+          it shares the sidebar's width, seam and collapse. */}
+      {sidebarNav && createPortal(
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-settings-nav="">
+          <div data-tauri-drag-region className="flex h-10 shrink-0 items-center px-3">
             <Button
               variant="ghost"
               size="compact"
@@ -861,9 +857,11 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
               </>
             )}
           </nav>
-        </div>
-
-        <div className="border-border1 bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l">
+        </div>,
+        sidebarNav,
+      )}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
           {/* Use native macOS overlay scrollbars; the padding keeps the column cap content-only. */}
           <div
@@ -1466,8 +1464,6 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const [resetMemoryOpen, setResetMemoryOpen] = useState(false);
   const workspaceFolder = useWorkspaceStore(selectActiveFolder);
   const agents = useWorkspaceAgents(workspaceFolder, surfaceActive);
-  const { isEnabled } = useEnabledAgents();
-  const { agentId: defaultAgentId } = useDefaultAgent();
 
   useEffect(() => {
     if (!surfaceActive) setResetMemoryOpen(false);
@@ -1562,30 +1558,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
       setCodexMemoryBusy(false);
     }
   };
-  // Before anything is chosen, new chats start on the first connected
-  // provider's model; the Dock shows that with the stamp.
-  const implicitAgentId = pickDefaultAgentId(agents ?? [], defaultAgentId);
-  const implicitModel = implicitAgentId ? effectiveFavoriteModel(implicitAgentId) : null;
-  useLayoutEffect(() => {
-    setImplicitDefault(implicitAgentId && implicitModel ? { agentId: implicitAgentId, model: implicitModel } : null);
-  }, [implicitAgentId, implicitModel]);
-
-  // One column per provider in All models. A provider that isn't connected
-  // here keeps its column with a Set up action instead of models.
-  const providers: ProviderModels[] = (agents ?? [])
-    .filter((a) => agentFamily(a.id) !== "")
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((agent) => ({
-      agent,
-      models: isEnabled(agent.id, agent.beta) && isSelectableAgent(agent)
-        ? modelsForAgent(agent.id, null, agent)
-        : null,
-    }));
+  // One card per connected agent, in the default order.
+  const { connected: providers } = useConnectedAgentModels(agents);
 
   return (
     <div className="flex flex-col gap-8">
-      <ModelDockSection providers={providers} />
-      <AllModelsSection providers={providers} onSetUp={requestProviderSettings} />
+      <FavoritesSection providers={providers} />
+      <AllModelsSection providers={providers} />
 
       <SettingsSection title="New chats">
         <SettingsList className={MODELS_SECTION_CLS}>

@@ -4,6 +4,7 @@
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
 import { moderationNotice } from "./codex-chat";
+import { parseProviderBinaryOverride } from "./provider-notice-policy";
 import type {
   AgentMessagePhase,
   ModeSwitchUpdate,
@@ -395,10 +396,13 @@ export interface AgentErrorNoticeMessage {
   turnFailure?: { turnId: string; kind: string };
   retryAt?: number;
   failureKind?: string;
+  /** Diagnostics only; see ErrorNoticeUpdate.failureReason. */
+  failureReason?: string;
   /** True while the provider is retrying automatically within the live turn. */
   recoverable: boolean;
   /** Adapter-side error code for click-through to docs. */
   code?: string;
+  providerBinary?: import("./provider-notice-policy").ProviderBinaryOverride;
   createdAt: number;
 }
 
@@ -442,6 +446,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const isString = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+/** ErrorNoticeUpdate.failureReason: closed classes only, so a notice never carries provider text through it. A stored
+ * row is not rejected for it: that would turn the person's failure notice into an unknown row. */
+const FAILURE_REASON = /^reason=[a-z][a-z0-9_]{0,63}(?: (?:name|native_code|status|signal|exit|method)=[A-Za-z0-9_.:-]{1,64}){0,6}$/;
 const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
 const optionalNumbers = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isNumber(value[key]));
 const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
@@ -556,7 +563,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
     case "subagent": return isString(message.subagentId) && isString(message.parentToolId) &&
       isString(message.marker) && ["start", "end"].includes(message.marker) && optionalStrings(message, ["description", "summary"]);
     case "error_notice": return isString(message.message) && isString(message.severity) && ["warning", "error"].includes(message.severity) &&
-      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind", "rawMessage"]);
+      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind", "failureReason", "rawMessage"]);
     case "unknown": return Object.hasOwn(message, "rawPayload") &&
       (message.userTurn == null || isRecord(message.userTurn) && optionalStrings(message.userTurn, ["steeredTurnId"]));
     // Local caches historically kept future/legacy kinds for registry fallback.
@@ -996,6 +1003,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
       if (!n.noticeId || !n.message) return messages;
       const id = `notice-${n.noticeId}`;
       if (messages.some((m) => m.id === id)) return messages;
+      const providerBinary = parseProviderBinaryOverride(n.providerBinary);
       const notice: AgentErrorNoticeMessage = {
         id,
         kind: "error_notice",
@@ -1006,7 +1014,9 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
         ...(n.turnFailure ? { turnFailure: n.turnFailure } : {}),
         ...(Number.isSafeInteger(n.retryAt) && n.retryAt! > 0 ? { retryAt: n.retryAt } : {}),
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
+        ...(typeof n.failureReason === "string" && FAILURE_REASON.test(n.failureReason) ? { failureReason: n.failureReason } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),
+        ...(providerBinary ? { providerBinary } : {}),
         recoverable: n.recoverable === true,
         code: n.code,
         ...(n.parentToolId ? { parentToolId: n.parentToolId } : {}),

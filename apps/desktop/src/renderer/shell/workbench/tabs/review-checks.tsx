@@ -7,23 +7,38 @@
 // Failed → Expected → Running → Passed groups (failures first — they're why
 // you're here); a check the base branch requires carries Required, and a
 // required check that hasn't reported waits in Expected. A failed row's Add to
-// chat drops a fix-it brief (buildFixCheckPrompt) into the active composer.
+// chat drops a fix-it brief (buildFixCheckPrompt) into the active composer; one
+// whose run output says why it failed opens to show that reason.
 // Durations come from the check-run timing the engine forwards, and the
 // section re-renders live off the store's fast checks lane, so runs complete
 // in place. Deployments close the tab as cards with their state and Open.
 
-import React, { useState } from "react";
-import { ArrowUpRight, CircleDashed, Globe, RotateCw } from "lucide-react";
+import React, { useEffect, useId, useState } from "react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  CircleDashed,
+  Globe,
+  RotateCw,
+} from "lucide-react";
 
 import type {
   PrChecksResult,
   PrCheck,
   PrDeployment,
 } from "../../../platform/git";
-import { Badge, Button, Tooltip } from "@/renderer/shared/ui/primitives";
+import {
+  Badge,
+  Button,
+  LIST_ROW_GROUP_FOCUS,
+  LIST_ROW_IN_GROUP,
+  ListRow,
+  Tooltip,
+} from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
 import { buildFixCheckPrompt } from "../../pr/pr-action-prompts";
-import { bucketChecks, formatDuration } from "./review-model";
+import { bucketChecks, checkOutcome, formatDuration } from "./review-model";
 import {
   CheckGlyph,
   ErrorCallout,
@@ -65,6 +80,22 @@ export function ReviewChecksSection({
   const [closedGroups, setClosedGroups] = useState<Set<string>>(
     () => new Set(),
   );
+  const [openReasons, setOpenReasons] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const reasonIdBase = useId();
+  // A check that stops failing forgets it was open, so failing again starts closed.
+  const explainedFailures = (data?.checks ?? [])
+    .filter((c) => c.reason && checkOutcome(c) === "failed")
+    .map((c) => c.name)
+    .join("\n");
+  useEffect(() => {
+    const keep = new Set(explainedFailures.split("\n"));
+    setOpenReasons((prev) => {
+      const next = new Set([...prev].filter((name) => keep.has(name)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [explainedFailures]);
 
   if (loading && !data) return <div className="min-h-24" aria-busy="true" />;
   if (error && !data) return <ErrorCallout text={error} onRetry={onRetry} />;
@@ -86,6 +117,13 @@ export function ReviewChecksSection({
       else next.add(id);
       return next;
     });
+  const toggleReason = (name: string) =>
+    setOpenReasons((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
   // Passed is collapsed by default only while something else needs attention;
   // a required check that hasn't reported still blocks the merge.
   const passedDefaultClosed =
@@ -100,40 +138,99 @@ export function ReviewChecksSection({
       detailsUrl: checks[0]?.detailsUrl ?? null,
     });
 
-  const row = (c: PrCheck, i: number, failed = false) => (
-    <div
-      key={`${c.name}-${i}`}
-      data-review-check={c.name}
-      className="group hover:bg-bg1-hover flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-fast ease-out"
-    >
-      <CheckGlyph check={c} />
-      <span className="text-fg1 min-w-0 truncate text-xs">{c.name}</span>
-      {c.required ? <Badge variant="neutral">Required</Badge> : null}
-      <span className="flex-1" />
-      {failed && (
-        <Button
-          variant="ghost"
-          size="compact"
-          className="text-fg2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-          onClick={() => onAddToChat(fixPrompt([c]))}
-        >
-          Add to chat
-        </Button>
-      )}
-      <span className="text-fg3 text-3xxs shrink-0 leading-4 tabular-nums">
-        {checkDuration(c)}
-      </span>
-      {c.detailsUrl && (
-        <Tooltip label="Open logs">
-          <IconButton asChild size="compact" label="Open logs" className="text-fg3 shrink-0">
-            <a href={c.detailsUrl} target="_blank" rel="noreferrer">
-              <ArrowUpRight aria-hidden />
-            </a>
-          </IconButton>
-        </Tooltip>
-      )}
-    </div>
-  );
+  const row = (c: PrCheck, i: number, failed = false) => {
+    const key = `${c.name}-${i}`;
+    const reason = failed ? c.reason : undefined;
+    const reasonOpen = !!reason && openReasons.has(c.name);
+    const reasonId = `${reasonIdBase}-${i}`;
+    const label = (
+      <>
+        <span className="text-fg1 min-w-0 truncate text-xs">{c.name}</span>
+        {c.required ? <Badge variant="neutral">Required</Badge> : null}
+      </>
+    );
+    const Chevron = reasonOpen ? ChevronDown : ChevronRight;
+    const line = (
+      <div
+        key={key}
+        data-review-check={c.name}
+        className={cn(
+          "group hover:bg-bg1-hover flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2.5 transition-colors duration-fast ease-out",
+          reason && LIST_ROW_GROUP_FOCUS,
+        )}
+      >
+        {reason ? (
+          <ListRow
+            data-list-row-disclosure=""
+            data-review-check-disclosure=""
+            aria-expanded={reasonOpen}
+            aria-controls={reasonOpen ? reasonId : undefined}
+            aria-description="Why it failed"
+            onClick={() => toggleReason(c.name)}
+            className={cn(LIST_ROW_IN_GROUP, "flex-1 gap-2.5 self-stretch")}
+          >
+            <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center">
+              <span className="inline-flex group-hover:invisible group-has-[[data-list-row-disclosure]:focus-visible]:invisible">
+                <CheckGlyph check={c} />
+              </span>
+              <Chevron
+                aria-hidden
+                data-review-check-chevron=""
+                className="text-fg2 absolute inset-0 hidden size-3.5 group-hover:block group-has-[[data-list-row-disclosure]:focus-visible]:block"
+              />
+            </span>
+            {label}
+          </ListRow>
+        ) : (
+          <>
+            <CheckGlyph check={c} />
+            {label}
+            <span className="flex-1" />
+          </>
+        )}
+        {failed && (
+          <Button
+            variant="ghost"
+            size="compact"
+            className="text-fg2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            onClick={() => onAddToChat(fixPrompt([c]))}
+          >
+            Add to chat
+          </Button>
+        )}
+        <span className="text-fg3 text-3xxs shrink-0 leading-4 tabular-nums">
+          {checkDuration(c)}
+        </span>
+        {c.detailsUrl && (
+          <Tooltip label="Open logs">
+            <IconButton asChild size="compact" label="Open logs" className="text-fg3 shrink-0">
+              <a href={c.detailsUrl} target="_blank" rel="noreferrer">
+                <ArrowUpRight aria-hidden />
+              </a>
+            </IconButton>
+          </Tooltip>
+        )}
+      </div>
+    );
+    if (!reason) return line;
+    return (
+      <div key={key} className="flex min-w-0 flex-col">
+        {line}
+        {reasonOpen && (
+          <div className="flex min-w-0 gap-2.5 px-2.5 pb-2">
+            <span aria-hidden className="size-3.5 shrink-0" />
+            <p
+              id={reasonId}
+              data-review-check-reason=""
+              className="text-fg2 m-0 min-w-0 text-xs break-words whitespace-pre-line"
+            >
+              {reason}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const rerun =
     onRerunFailed && buckets.failed.some((c) => c.rerunnable) ? onRerunFailed : undefined;

@@ -106,3 +106,36 @@ describe("GitHub auth model", () => {
     ).toMatchObject({ refreshBinding });
   });
 });
+
+describe("account-mode GitHub App cache", () => {
+  const cache = {
+    method: "github-app",
+    accessToken: "ghu_cache",
+    source: "account",
+    connectionId: "6f1c9a52-6a1e-4f4e-9a55-0a3b4c5d6e7f",
+    ownerSub: "account-one",
+    expiresAtMs: 2_000_000,
+    login: "octocat",
+    githubUserId: "583231",
+  } as const;
+
+  it("keeps the account source and connection id", () => {
+    expect(sanitizeGithubCredential(cache)).toMatchObject({ source: "account", connectionId: cache.connectionId });
+  });
+
+  it("never keeps a refresh token or binding on an account cache", () => {
+    const sanitized = sanitizeGithubCredential({
+      ...cache,
+      refreshToken: "ghr_secret",
+      refreshBinding: `zghrb_v1.${"a".repeat(43)}.${"b".repeat(43)}`,
+      refreshTokenExpiresAtMs: 9_000_000,
+    });
+    expect(sanitized).toMatchObject({ source: "account", accessToken: "ghu_cache" });
+    expect(JSON.stringify(sanitized)).not.toMatch(/ghr_secret|zghrb_v1|refreshTokenExpiresAtMs/);
+  });
+
+  it("rejects an unknown source or a malformed connection id", () => {
+    expect(sanitizeGithubCredential({ ...cache, source: "legacy" })).toBeNull();
+    expect(sanitizeGithubCredential({ ...cache, connectionId: "bad id\n" })).toBeNull();
+  });
+});

@@ -3,6 +3,7 @@ import { act, createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { ComposerConcealedContext, ModelPill } from "../composer-pills";
+import { saveAccountModels } from "../account-model-cache";
 import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
 
 const discovery = vi.hoisted(() => vi.fn(async () => ({ models: [
@@ -45,14 +46,18 @@ describe("pre-chat ACP catalog entry point", () => {
       }
       const render = (destination: Destination = {}) => act(async () => root.render(createElement(Composer, destination)));
       const visibleLabel = () => host.querySelector("[data-model-pill-name]")?.textContent?.trim();
+      // Antigravity's account list comes from the saved cache; opening the
+      // picker never loads it again.
+      saveAccountModels("antigravity", "personal", await discovery());
+      discovery.mockClear();
       await render();
       expect(discovery).not.toHaveBeenCalled();
       const trigger = host.querySelector<HTMLElement>("[data-model-pill-label]")?.closest("button");
       expect(trigger).toBeTruthy();
       await act(async () => trigger!.click());
-      expect(discovery).toHaveBeenCalledExactlyOnceWith({ agentId: "antigravity", owner: "personal", workspaceId: discoveryCwd });
+      expect(discovery).not.toHaveBeenCalled();
 
-      const input = document.querySelector<HTMLInputElement>('input[placeholder="Search all models"]');
+      const input = document.querySelector<HTMLInputElement>('input[placeholder="Search models"]');
       expect(input).toBeTruthy();
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Hydrogen");
@@ -83,7 +88,7 @@ describe("pre-chat ACP catalog entry point", () => {
       expect(visibleLabel()).toBe("gemini-4-hydrogen");
       await render();
       expect(visibleLabel()).toBe("Gemini 4 Hydrogen");
-      expect(discovery).toHaveBeenCalledOnce();
+      expect(discovery).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
       host.remove();

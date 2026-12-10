@@ -364,6 +364,7 @@ const { ConversationPane } =
   await import("../shell/conversation/conversation-pane");
 const { AddProjectProvider } = await import("../shell/add-project-provider");
 const { AppSidebar } = await import("../shell/app-sidebar");
+const { HarnessSidebarColumn } = await import("./harness-sidebar-column");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { workspaceIsReadOnly } = await import("../state/workspace-history");
 const { RepoWorkspacesList } =
@@ -372,6 +373,7 @@ const { useSessionsStore, BLANK } =
   await import("../features/agent/sessions-store");
 const { DashboardPage } = await import("../features/dashboard/dashboard-page");
 const { SettingsPage } = await import("../features/settings/settings-page");
+const { ShellFrame } = await import("../shell/shell-frame");
 const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
 const { Toaster } = await import("../shared/ui/primitives/elements/toast");
 const { Button } = await import("../shared/ui/primitives/button");
@@ -471,7 +473,7 @@ function HistoryRoute() {
   const { workspace } = useActiveWorkspace();
   return (
     <div className="flex min-h-0 flex-1">
-      <AppSidebar />
+      <HarnessSidebarColumn><AppSidebar /></HarnessSidebarColumn>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {workspace && !workspaceIsReadOnly(workspace) && (
           <div data-testid="restored-workspace">Workspace ready</div>
@@ -518,7 +520,7 @@ function Harness() {
                 >
                   <DashboardPage />
                 </div>
-                {activePage === "settings" && <SettingsPage />}
+                {activePage === "settings" && <ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame>}
                 {activePage === "repo" && <RepoWorkspacesList project={repo} />}
                 {activePage === "workspace" && <HistoryRoute />}
               </main>

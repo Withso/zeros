@@ -224,4 +224,26 @@ export async function runAgentNoticesSmoke({ page, check }) {
     }
   }
   check("Claude, Codex and Cursor keep one failure card outside expanded activity after settlement and reload, retaining failed tool details", true);
+
+  const binaryCard = page.locator("#custom-binary-failure [data-turn-failure-card]");
+  const binaryNote = binaryCard.getByText(
+    "This chat used a custom Claude binary (1.0.10), older than the bundled 1.0.40.",
+    { exact: true },
+  );
+  await expect(binaryNote).toBeVisible();
+  await expect(binaryCard.getByRole("button")).toHaveCount(2);
+  const binarySettings = binaryCard.getByRole("button", { name: "Open Claude settings" });
+  await binarySettings.focus();
+  await binarySettings.press("Enter");
+  await expect(page.locator("#custom-binary-settings")).toHaveText("claude");
+  const quietBinary = await binaryNote.evaluate((element) => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--fg2)";
+    element.appendChild(probe);
+    const expected = getComputedStyle(probe).color;
+    probe.remove();
+    const card = element.closest("[data-turn-failure-card]");
+    return getComputedStyle(element).color === expected && card.scrollWidth <= card.clientWidth;
+  });
+  check("An older custom binary adds one quiet line and a keyboard-reachable provider Settings action", quietBinary);
 }

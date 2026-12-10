@@ -53,7 +53,7 @@ export function DashboardRepositoryIcon({
       aria-hidden="true"
     >
       {project ? (
-        <RepositoryIcon project={project} className="size-full" />
+        <RepositoryIcon project={project} name={name} className="size-full" />
       ) : (
         projectInitial(name)
       )}

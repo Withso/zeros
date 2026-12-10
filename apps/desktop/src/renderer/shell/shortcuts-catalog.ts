@@ -96,6 +96,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["workbench", "right", "files", "changes", "browser", "terminal"],
       },
       {
+        id: "toggle-sidebar",
+        label: "Toggle sidebar",
+        keys: ["⌘B"],
+        keywords: ["navigation", "left", "panel", "collapse", "hide", "show"],
+      },
+      {
         id: "toggle-right-panel",
         label: "Toggle right panel",
         keys: ["⌥⌘B"],
@@ -185,10 +191,28 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["jump", "scroll", "down"],
       },
       {
-        id: "switch-dock-model",
-        label: "Switch to a Dock model (in composer)",
-        keys: ["⌃⌘1–5"],
-        keywords: ["model", "dock", "picker", "switch", "number"],
+        id: "open-model-picker",
+        label: "Open the model picker (in composer)",
+        keys: ["⌘/"],
+        keywords: ["model", "picker", "favorites", "switch"],
+      },
+      {
+        id: "switch-favorite-model",
+        label: "Switch to a favorite model (in composer)",
+        keys: ["⌃⌘1–7"],
+        keywords: ["model", "favorites", "picker", "switch", "number"],
+      },
+      {
+        id: "cycle-model-effort",
+        label: "Cycle the model's effort (in composer)",
+        keys: ["⇧⌘/"],
+        keywords: ["model", "effort", "reasoning", "thinking"],
+      },
+      {
+        id: "toggle-model-fast",
+        label: "Toggle Fast mode (in composer)",
+        keys: ["⇧⌘E"],
+        keywords: ["model", "fast", "speed"],
       },
       {
         id: "composer-line-boundary",

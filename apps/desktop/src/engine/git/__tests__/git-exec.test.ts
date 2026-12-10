@@ -34,9 +34,13 @@ import {
 } from "../git-exec";
 import {
   closeGitCredentialBrokerForTesting,
+  hasAmbientGitHubCredential,
   prepareGitCredentialInvocation,
   prepareGitCredentialShellEnvironment,
+  refreshGitCredentialAfterAuthenticationFailure,
+  setAgentGitCredentials,
   setGitCredentialSourceForTesting,
+  withoutAgentGitCredentialBroker,
 } from "../credential-broker";
 import { cloneRepo } from "../init-clone";
 
@@ -532,6 +536,7 @@ describe("runGit — transient lock retry", () => {
   afterEach(async () => {
     delete process.env.ZEROS_TEST_GIT_SSH_COMMAND;
     setGitCredentialSourceForTesting(null);
+    setAgentGitCredentials("zeros");
     await closeGitCredentialBrokerForTesting();
     try {
       await rm(dir, { recursive: true, force: true });
@@ -1854,6 +1859,46 @@ describe("runGit — transient lock retry", () => {
     }
   });
 
+  it("authenticates Zeros' own Git through a grant and retries after a rejection when agents use their own login", async () => {
+    const remoteRoot = path.join(dir, "http-own-login-root");
+    const bareRemote = path.join(remoteRoot, "remote.git");
+    await mkdir(remoteRoot, { recursive: true });
+    await execFileAsync("git", ["init", "-q", "--bare", bareRemote]);
+    await execFileAsync("git", ["--git-dir", bareRemote, "config", "http.receivepack", "true"]);
+    const server = await startAuthenticatedGitServer({ projectRoot: remoteRoot, password: "rotated-secret" });
+    await execFileAsync("git", ["remote", "add", "origin", server.url], { cwd: repo });
+
+    let token = "rejected-secret";
+    const refresh = vi.fn(async () => {
+      token = "rotated-secret";
+      return true;
+    });
+    setGitCredentialSourceForTesting({
+      supports({ protocol, host }) {
+        return protocol === "http" && host === "127.0.0.1";
+      },
+      async getCredential() {
+        return { username: "x-access-token", password: token };
+      },
+      async credentialFingerprint() {
+        return token;
+      },
+      refreshAfterAuthenticationFailure: refresh,
+    });
+    setAgentGitCredentials("own");
+
+    try {
+      await expect(
+        runGit(repo, ["push", "-u", "origin", "main"], { timeoutMs: 10_000 }),
+      ).resolves.toMatchObject({ stdout: expect.any(String) });
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(server.observed).toContainEqual({ username: "x-access-token", password: "rejected-secret" });
+      expect(server.observed).toContainEqual({ username: "x-access-token", password: "rotated-secret" });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("finds the remote after network options that take separate values", async () => {
     const remoteRoot = path.join(dir, "http-options-root");
     const bareRemote = path.join(remoteRoot, "remote.git");
@@ -2048,6 +2093,7 @@ describe("workspace git/gh credential shims", () => {
 
   afterEach(async () => {
     setGitCredentialSourceForTesting(null);
+    setAgentGitCredentials("zeros");
     await closeGitCredentialBrokerForTesting();
     await rm(dir, { recursive: true, force: true });
   });
@@ -2416,5 +2462,159 @@ describe("workspace git/gh credential shims", () => {
     });
     const disconnected = await runFile(ghShim, ["auth", "status"], { env });
     expect(disconnected.stdout).toBe("token=\nargs=auth status\n");
+  });
+
+  describe("when agents use their own login", () => {
+    const source = (token: () => string) => ({
+      supports({ protocol, host }: { protocol: string; host: string }) {
+        return protocol === "https" && host === "github.com";
+      },
+      async shouldHandle() {
+        return true;
+      },
+      async getCredential() {
+        return { username: "x-access-token", password: token() };
+      },
+    });
+
+    it("refuses an agent or terminal request that carries no grant", async () => {
+      setGitCredentialSourceForTesting(source(() => "zeros-selected-secret"));
+      // A shell opened before the switch still holds the broker coordinates.
+      const prepared = await prepareGitCredentialShellEnvironment("workspace:test", process.env.PATH ?? "");
+      setAgentGitCredentials("own");
+      const env = { ...process.env, ...prepared!.env };
+
+      await expect(
+        runFile(prepared!.env.ZEROS_GIT_AUTH_HELPER, ["get"], { env, input: "protocol=https\nhost=github.com\n\n" }),
+      ).rejects.toSatisfy((error: unknown) => !JSON.stringify(error).includes("zeros-selected-secret"));
+
+      const fakeGh = path.join(dir, "real-gh");
+      await writeFile(fakeGh, '#!/bin/sh\nprintf \'token=%s\\n\' "${GH_TOKEN-}"\n');
+      await chmod(fakeGh, 0o700);
+      const ghShim = path.join(prepared!.env.PATH.split(path.delimiter)[0]!, "gh");
+      const ghEnv: Record<string, string | undefined> = { ...env, ZEROS_REAL_GH_PATH: fakeGh };
+      delete ghEnv.GH_TOKEN;
+      expect((await runFile(ghShim, ["pr", "status"], { env: ghEnv })).stdout).toBe("token=\n");
+    });
+
+    it("runs the real Git with the person's own helper in a shell opened before the switch", async () => {
+      setGitCredentialSourceForTesting(source(() => "zeros-selected-secret"));
+      const prepared = await prepareGitCredentialShellEnvironment("workspace:test", process.env.PATH ?? "");
+      setAgentGitCredentials("own");
+      const ownHelper = path.join(dir, "own-helper");
+      await writeFile(ownHelper, "#!/bin/sh\nprintf 'username=own-user\\npassword=own-login\\n'\n");
+      await chmod(ownHelper, 0o700);
+      await writeFile(path.join(dir, ".gitconfig"), `[credential]\n\thelper = ${ownHelper}\n`);
+      const env = {
+        ...process.env,
+        ...prepared!.env,
+        HOME: dir,
+        XDG_CONFIG_HOME: dir,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_TERMINAL_PROMPT: "0",
+      };
+      const gitShim = path.join(prepared!.env.PATH.split(path.delimiter)[0]!, "git");
+
+      const result = await runFile(gitShim, ["credential", "fill"], { env, input: "protocol=https\nhost=github.com\n\n" });
+      expect(result.stdout).toContain("password=own-login");
+      expect(result.stdout).not.toContain("zeros-selected-secret");
+    });
+
+    it("serves the engine's grant from the current source until it is released", async () => {
+      let token = "first-grant-secret";
+      setGitCredentialSourceForTesting(source(() => token));
+      setAgentGitCredentials("own");
+      const invocation = await prepareGitCredentialInvocation({
+        contextId: "workspace:grant",
+        protocol: "https",
+        host: "github.com",
+        authority: "github.com",
+      });
+      expect(invocation!.env.ZEROS_GIT_AUTH_GRANT).toMatch(/^[0-9a-f]{64}$/);
+      expect(Object.values(invocation!.env).join("\n")).not.toContain(token);
+      const env = { ...process.env, ...invocation!.env };
+      const prompt = "Password for 'https://x-access-token@github.com': ";
+      expect((await runFile(invocation!.env.GIT_ASKPASS, [prompt], { env })).stdout.trim()).toBe("first-grant-secret");
+
+      token = "rotated-grant-secret";
+      expect((await runFile(invocation!.env.GIT_ASKPASS, [prompt], { env })).stdout.trim()).toBe("rotated-grant-secret");
+
+      const withoutGrant: Record<string, string | undefined> = { ...env };
+      delete withoutGrant.ZEROS_GIT_AUTH_GRANT;
+      await expect(runFile(invocation!.env.GIT_ASKPASS, [prompt], { env: withoutGrant }))
+        .rejects.toSatisfy((error: unknown) => !JSON.stringify(error).includes("rotated-grant-secret"));
+
+      invocation!.release?.();
+      await expect(runFile(invocation!.env.GIT_ASKPASS, [prompt], { env }))
+        .rejects.toSatisfy((error: unknown) => !JSON.stringify(error).includes("rotated-grant-secret"));
+    });
+
+    it("renews a grant before the retry after a rejected credential", async () => {
+      let token = "expiring-grant-secret";
+      setGitCredentialSourceForTesting({
+        ...source(() => token),
+        async credentialFingerprint() {
+          return token;
+        },
+        async refreshAfterAuthenticationFailure() {
+          token = "renewed-grant-secret";
+          return true;
+        },
+      });
+      setAgentGitCredentials("own");
+      const startedAt = Date.now();
+      const now = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+      try {
+        const invocation = await prepareGitCredentialInvocation({
+          contextId: "workspace:renew",
+          protocol: "https",
+          host: "github.com",
+          authority: "github.com",
+        });
+        now.mockReturnValue(startedAt + 4 * 60_000);
+        expect(await refreshGitCredentialAfterAuthenticationFailure(invocation!)).toBe(true);
+        now.mockReturnValue(startedAt + 6 * 60_000);
+        const env = { ...process.env, ...invocation!.env };
+        const prompt = "Password for 'https://x-access-token@github.com': ";
+        expect((await runFile(invocation!.env.GIT_ASKPASS, [prompt], { env })).stdout.trim()).toBe("renewed-grant-secret");
+        now.mockReturnValue(startedAt + 10 * 60_000);
+        await expect(runFile(invocation!.env.GIT_ASKPASS, [prompt], { env })).rejects.toBeDefined();
+      } finally {
+        now.mockRestore();
+      }
+    });
+
+    it("finds the person's own GitHub login without prompting", async () => {
+      // Keep a runner's system-wide helper out of the fixture.
+      const gitBinary = path.join(dir, "git-without-system-config");
+      await writeFile(gitBinary, `#!/bin/sh\nGIT_CONFIG_NOSYSTEM=1 exec '${(await execFileAsync("which", ["git"])).stdout.trim()}' "$@"\n`);
+      await chmod(gitBinary, 0o700);
+      const none = path.join(dir, "no-login-home");
+      const own = path.join(dir, "own-login-home");
+      await mkdir(none, { recursive: true });
+      await mkdir(own, { recursive: true });
+      const helper = path.join(dir, "probe-helper");
+      await writeFile(helper, "#!/bin/sh\n[ \"${1:-}\" = get ] || exit 0\nprintf 'username=own\\npassword=own-login\\n'\n");
+      await chmod(helper, 0o700);
+      await writeFile(path.join(own, ".gitconfig"), `[credential]\n\thelper = ${helper}\n`);
+      const startedAt = Date.now();
+      await expect(hasAmbientGitHubCredential({ gitBinary, home: none })).resolves.toBe(false);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      await expect(hasAmbientGitHubCredential({ gitBinary, home: own })).resolves.toBe(true);
+    });
+
+    it("keeps broker variables and shim directories out of agent environments", async () => {
+      setGitCredentialSourceForTesting(source(() => "unused"));
+      const prepared = await prepareGitCredentialShellEnvironment("workspace:test", process.env.PATH ?? "");
+      const inherited = { ...prepared!.env, ZEROS_GIT_AUTH_GRANT: "a".repeat(64), HOME: dir };
+
+      expect(withoutAgentGitCredentialBroker(inherited)).toBe(inherited);
+      setAgentGitCredentials("own");
+      const own = withoutAgentGitCredentialBroker(inherited);
+      expect(Object.keys(own).filter((name) => /^ZEROS_(GIT_AUTH|REAL)_/.test(name))).toEqual([]);
+      expect(own.PATH.split(path.delimiter).some((entry) => path.basename(entry).startsWith("zeros-git-auth-"))).toBe(false);
+      expect(own.PATH).toBe(prepared!.env.PATH.split(path.delimiter).slice(1).join(path.delimiter));
+      expect(own.HOME).toBe(dir);
+    });
   });
 });

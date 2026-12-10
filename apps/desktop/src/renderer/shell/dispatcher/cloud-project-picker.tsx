@@ -42,7 +42,14 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
           <ChevronDown size={12} className="text-fg2 opacity-70" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" sideOffset={4} className="min-w-[240px]">
+      <DropdownMenuContent align="start" sideOffset={4} className="min-w-[240px]" footer={<>
+        {onNewProject && (
+          <DropdownMenuItem onSelect={onNewProject}><Plus className="text-fg2" strokeWidth={1.5} /><span>New project</span></DropdownMenuItem>
+        )}
+        <DropdownMenuItem onSelect={() => { requestUserSettingsSection("cloud-computer"); dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }); }}>
+          <Settings className="text-fg2" strokeWidth={1.5} /><span>Manage projects</span>
+        </DropdownMenuItem>
+      </>}>
         {cloudProjectGroups(projects.projects, organizationName, personal).map((group, index) => (
           <div key={group.label} role="group" aria-label={group.label}>
             {index > 0 && <DropdownMenuSeparator />}
@@ -57,13 +64,6 @@ export function CloudProjectPicker({ projects, selected, rememberedId, organizat
             ))}
           </div>
         ))}
-        <DropdownMenuSeparator />
-        {onNewProject && (
-          <DropdownMenuItem onSelect={onNewProject}><Plus className="text-fg2" strokeWidth={1.5} /><span>New project</span></DropdownMenuItem>
-        )}
-        <DropdownMenuItem onSelect={() => { requestUserSettingsSection("cloud-computer"); dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" }); }}>
-          <Settings className="text-fg2" strokeWidth={1.5} /><span>Manage projects</span>
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

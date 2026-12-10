@@ -32,6 +32,7 @@ import { gitIdentityEnvironment } from "./sharing/identity";
 import { unexportedLine, unexportedSummary, type PersonalEnvironments, type Unexported } from "./sharing/personal-env";
 import { retireContext } from "./sharing/retire";
 import { ClosedFailure, classOf, errorCode, failingAs, failureLine, tagged } from "./sharing/closed-failure";
+import { turnFailureFields, turnFailureOf, type TurnFailureDiagnostics } from "./drivers/shared/turn-failure-reason";
 import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "./activity";
 
 /** Where an activated turn stopped (journal only); a step's own class (no_person, personal_env_failed, context_not_live,
@@ -88,7 +89,7 @@ export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string;
 type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
-const VERSIONS = { codex: "0.174.0", claude: "0.3.337", cursor: "1.5.5" };
+const VERSIONS = { codex: "0.175.0", claude: "0.3.337", cursor: "1.5.5" };
 const NAMES = { codex: "Codex", claude: "Claude", cursor: "Cursor" };
 const MODEL_ENV = { codex: "OPENAI_MODEL", claude: "ANTHROPIC_MODEL", cursor: "CURSOR_MODEL" };
 const initialized = (agentId: CloudV2Agent): InitializeResponse => ({
@@ -1291,6 +1292,7 @@ export class Agents {
           await this.turnState(route, entry, "running");
         }
         let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined, failedUsage: PromptResponse["usage"];
+        let failedAt: TurnFailureDiagnostics | undefined;
         // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
@@ -1457,7 +1459,10 @@ export class Agents {
           const raw = error instanceof Error && "rawMessage" in error ? error.rawMessage : undefined;
           // Only provider drivers can identify which detail came from a native failure.
           if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
-          if (stage) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage, errorCode(error))));
+          // Where a driver says the native turn failed (closed classes), for the notice and the journal.
+          failedAt = turnFailureOf(error);
+          const where = failedAt ? ` ${turnFailureFields(failedAt)}` : "";
+          if (stage || failedAt) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage ?? "prompt_failed", errorCode(error))) + where);
         }
         finally { route.nativeRunning = false; }
         const endedAt = Date.now();
@@ -1475,7 +1480,7 @@ export class Agents {
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
                 severity: "error", message: error ?? failure.message, ...(failure.providerCode ? { code: failure.providerCode } : {}),
-                ...(failure.cloud ? { cloud: failure.cloud } : {}),
+                ...(failure.cloud ? { cloud: failure.cloud } : {}), ...(failedAt ? { failureReason: turnFailureFields(failedAt) } : {}),
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,

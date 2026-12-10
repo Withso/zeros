@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
 import type { SessionNotification } from "@zeros/protocol/agent-events";
 import { CursorDriver } from "../driver";
+import { turnFailureOf } from "../../shared/turn-failure-reason";
 import { ApplicationEnvironment } from "../../../credentials/application-environment";
 import { fixtureHost, prompt, text } from "./fixture-host";
 
@@ -262,4 +263,52 @@ it("does not create a VM Cursor config when the app sent no choice", async () =>
   await driver.open({ sessionId: "execution", cwd: directory, apiKey: "fixture-cursor" });
   await driver.prompt(prompt({ cliConfig: true }));
   expect(output).toBe("missing");
+});
+
+it.each([
+  ["host exit", { eof: true }, { reason: "host_exited", exitCode: 0 }],
+  ["host kill", { killed: true }, { reason: expect.stringMatching(/^host_(?:exited|disconnected)$/), signal: "SIGKILL" }],
+  ["stream error", { streamError: true }, { reason: "run_error_event" }],
+  ["classified stream error", { rateLimited: "stream" }, { reason: "run_error_event", name: "RateLimitError", code: "resource_exhausted", status: 429 }],
+  ["send rejection", { rateLimited: "send" }, { reason: "host_request_failed", method: "prompt", name: "RateLimitError", status: 429 }],
+  ["status error", { result: { status: "error" } }, { reason: "run_status_error" }],
+  ["expired run", { result: { status: "expired" } }, { reason: "run_expired" }],
+  ["result error", { result: { status: "finished", error: { message: "Native failure" } } }, { reason: "run_result_error" }],
+  ["unconfirmed run", { result: { status: "running" } }, { reason: "run_unconfirmed" }],
+  ["interactive request", { frames: [{ kind: "message", value: { type: "tool_call", name: "askQuestion", status: "running" } }] }, { reason: "run_interactive_request" }],
+])("marks a failed turn's %s with a closed reason and no provider text", async (_name, fixture, expected) => {
+  const f = await setup();
+  const failure = await f.driver.prompt(prompt(fixture)).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(turnFailureOf(failure)).toEqual(expect.objectContaining(expected));
+  expect(JSON.stringify(turnFailureOf(failure))).not.toMatch(/Synthetic|Native failure|Too many|fixture-cursor/);
+});
+
+/** The live host's IPC channel, closed once the host disconnects (private; the test only reads it). */
+const hostConnected = (driver: CursorDriver) => (driver as unknown as { process?: { child: { connected: boolean } } }).process?.child.connected;
+
+it("keeps a disconnected host's own failure when a control arrives before its exit is known", async () => {
+  const f = await setup();
+  const running = f.driver.prompt(prompt({ frames: [{ kind: "delta", value: { type: "text-delta", text: "Ready" } }], disconnect: "turn" }))
+    .catch((error: unknown) => error);
+  await expect.poll(f.last).toBe("Ready");
+  await expect.poll(() => hostConnected(f.driver)).toBe(false);
+  expect(await f.driver.steer(text("follow up"))).toBe("interrupted");
+  expect(turnFailureOf(await running)).toEqual({ reason: "host_disconnected" });
+});
+
+it("starts a new host for a prompt sent while the idle host is disconnecting", async () => {
+  const f = await setup();
+  await expect(f.driver.prompt(prompt({ disconnect: "idle" }))).resolves.toMatchObject({ stopReason: "end_turn" });
+  await expect.poll(() => hostConnected(f.driver)).toBe(false);
+  await expect(f.driver.prompt(prompt({ inspect: true }))).resolves.toMatchObject({ stopReason: "end_turn" });
+  expect(JSON.parse(f.last()!)).toMatchObject({ sends: 1, resumed: true });
+});
+
+it("names a throwing event consumer instead of reporting only an invalid host frame", async () => {
+  const f = await setup();
+  f.driver.onEvent(() => { throw new TypeError("Synthetic consumer failure"); });
+  const failure = await f.driver.prompt(prompt({ frames: [{ kind: "delta", value: { type: "text-delta", text: "Hello" } }] })).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(Error);
+  expect(turnFailureOf(failure)).toEqual({ reason: "host_event_failed", name: "TypeError" });
 });

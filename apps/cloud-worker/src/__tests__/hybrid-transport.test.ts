@@ -20,11 +20,13 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
 async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) => void; heartbeatPhase?: number; config?: Record<string, unknown>; batch?: boolean;
   eventResult?: (event: any) => unknown; batchStatus?: (body: any, encoding: string | null) => number | undefined; activityStatus?: (body: any) => number | undefined;
-  waitingConfirmed?: (body: any) => boolean } = {}) {
+  waitingConfirmed?: (body: any) => boolean;
+  /** The control plane is unreachable: every route answers 503 (the request is still recorded, with `down`). */
+  down?: () => boolean; retryMaxMs?: number } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "hybrid-transport-")), tokenFile = join(directory, "token");
   let expected = "synthetic-worker-token", revision = "0", failHistory = false, lostReply = false;
   await writeFile(tokenFile, expected, { mode: 0o600 });
-  const requests: Array<{ path: string; body: any; authorized: boolean; encoding?: string; bytes?: number }> = [], incoming: any[] = [];
+  const requests: Array<{ path: string; body: any; authorized: boolean; encoding?: string; bytes?: number; down?: boolean }> = [], incoming: any[] = [];
   const keys = generateKeyPairSync("ed25519");
   const publicKeys = [keys.publicKey.export({ type: "spki", format: "pem" }).toString()];
   const start = InboundBridge.prototype.start;
@@ -39,6 +41,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
     const body = raw === null ? null : JSON.parse(raw);
     requests.push({ path, body, authorized: new Headers(init?.headers).get("authorization") === `Bearer ${expected}`, ...(encoding ? { encoding } : {}),
       ...(path === "batch" ? { bytes: typeof init!.body === "string" ? Buffer.byteLength(init!.body) : (init!.body as Uint8Array).byteLength } : {}) });
+    if (options.down?.()) { requests.at(-1)!.down = true; return new Response(null, { status: 503 }); }
     if (path === "hello") await options.hello;
     if (path === "hello" || path === "config") return Response.json({ config: { ...config, ...options.config, loginRevision: revision } });
     if (path === "activity" && options.activityStatus?.(body)) return new Response(null, { status: options.activityStatus(body)! });
@@ -62,7 +65,7 @@ async function fixture(options: { hello?: Promise<void>; onFrame?: (frame: any) 
   });
   const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64),
     // The first safety heartbeat is a full minute away: no test sees an unplanned activity.
-    tokenFile, publicKeys, port: 0, fetch: fetcher, retryBaseMs: 10, retryMaxMs: 20, heartbeatPhase: options.heartbeatPhase ?? Date.now() });
+    tokenFile, publicKeys, port: 0, fetch: fetcher, retryBaseMs: 10, retryMaxMs: options.retryMaxMs ?? 20, heartbeatPhase: options.heartbeatPhase ?? Date.now() });
   transport.start({ open: async () => {}, close: () => {}, frame: async frame => { incoming.push(frame); options.onFrame?.(frame); } });
   cleanups.push(async () => { await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
   await expect.poll(() => options.hello ? requests.length > 0 : incoming.some(frame => frame.t === "config")).toBe(true);
@@ -199,6 +202,52 @@ it("R1 push-signals-v1: once accepted, the safety pulse runs every 5 min (no 1-m
     await expect.poll(() => pulses.length).toBe(count); await socketBoundary(socket);
   }
   expect(pulses.slice(2).map((at, index) => at - pulses[index + 1]!)).toEqual(Array(2).fill(300_000));
+});
+
+// A control-plane outage loses a busy worker's reports; the control plane's silent-worker stop reads their absence. The
+// first busy report after reconnecting must not wait for the next 5-minute pulse, nor behind reports that failed.
+it("reports busy at once on reconnecting after an outage, whatever reports failed during it", async () => {
+  let down = false;
+  const f = await fixture({ down: () => down, retryMaxMs: 30_000 });
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  f.transport.setPushSignals(true);
+  const busy = () => f.requests.filter(request => request.path === "activity" && request.body.idle === false);
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(() => busy().length).toBe(1);
+  down = true;
+  // The 5-minute busy pulse fails, then its retries; the worker's own busy repeat during the outage fails too.
+  await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
+  await f.transport.send({ t: "idle", idle: false });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(busy().filter(request => request.down).length).toBeGreaterThanOrEqual(1);
+  down = false;
+  const before = f.requests.length;
+  for (let waited = 0; waited < 31 && !f.requests.slice(before).some(request => request.path === "config"); waited++) await vi.advanceTimersByTimeAsync(1_000);
+  const reconnected = f.requests.findIndex((request, index) => index >= before && request.path === "config");
+  expect(reconnected).toBeGreaterThanOrEqual(before);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(f.requests.slice(reconnected + 1).filter(request => request.path === "activity" && !request.down).map(request => request.body))
+    .toEqual([{ idle: false }]);
+});
+
+it("reports nothing extra on reconnecting while idle", async () => {
+  let down = false;
+  const f = await fixture({ down: () => down, retryMaxMs: 30_000 });
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  f.transport.setPushSignals(true);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(() => f.requests.some(request => request.path === "activity")).toBe(true);
+  down = true;
+  await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
+  down = false;
+  const before = f.requests.length;
+  for (let waited = 0; waited < 31 && !f.requests.slice(before).some(request => request.path === "config"); waited++) await vi.advanceTimersByTimeAsync(1_000);
+  const reconnected = f.requests.findIndex((request, index) => index >= before && request.path === "config");
+  expect(reconnected).toBeGreaterThanOrEqual(before);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(f.requests.slice(reconnected + 1).filter(request => request.path === "activity")).toEqual([]);
 });
 
 it("falls back to authenticated HTTPS after losing the activity ACK socket", async () => {
@@ -505,7 +554,7 @@ it("ignores an older control plane that rejects a newer timing phase", async () 
 });
 it("advertises outbox support without changing the strict hello body, and rereads credentials on pull", async () => {
   const f = await fixture();
-  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1");
+  expect(new Headers(vi.mocked(f.fetcher).mock.calls[0]![1]?.headers).get("x-zeros-worker-features")).toBe("repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1");
   expect(Object.keys(f.requests[0]!.body).sort()).toEqual(["bootId", "protocol", "runtimeSha256"]);
   await f.rotate();
   vi.mocked(f.fetcher).mockImplementationOnce(async (_url, init) => {

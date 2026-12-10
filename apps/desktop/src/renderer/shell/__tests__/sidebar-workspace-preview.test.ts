@@ -28,6 +28,16 @@ describe("sidebar workspace preview identity", () => {
     expect(sidebarPreviewChat(workspace, ids, rows)).toBe(latest);
   });
 
+  it("skips Untitled chats only when the caller settles a cloud card", () => {
+    const workspace = { id: "workspace", path: cloud, organizationId: "org" } as Workspace;
+    const titled = chat("titled", cloud, 10, { title: "Fix the checks" });
+    const rows = [titled, chat("untitled", cloud, 30, { title: "Untitled" }), chat("blank", cloud, 20, { title: "" })];
+    const ids = ["titled", "untitled", "blank"];
+    expect(sidebarPreviewChat(workspace, ids, rows)?.id).toBe("untitled");
+    expect(sidebarPreviewChat(workspace, ids, rows, { skipUntitled: true })).toBe(titled);
+    expect(sidebarPreviewChat(workspace, ["untitled"], rows, { skipUntitled: true })).toBeNull();
+  });
+
   it("shows the workspace part of a cloud identity, never its owner or VM path", () => {
     expect(sidebarWorkspaceDisplayId({ id: cloud, path: cloud } as Workspace)).toBe("22222222");
     expect(sidebarWorkspaceDisplayId({ id: "W-234", path: "/local" } as Workspace)).toBe("W-234");
@@ -54,6 +64,16 @@ describe("latest activity preview", () => {
     expect(sidebarPreviewText([text("Checking"), tool])).toBe("Run workspace tests");
     expect(sidebarPreviewText([text("Checking"), { ...tool, title: "Bash", rawInput: undefined }])).toBe("Checking");
     expect(sidebarPreviewText([tool, { id: "failure", kind: "error_notice", message: "Could not finish the check", severity: "error", recoverable: false, createdAt: 3 }])).toBe("Could not finish the check");
+  });
+
+  it("skips unfinished tool calls once the caller knows no turn is running", () => {
+    const tool: AgentMessage = { id: "tool", kind: "tool", toolCallId: "tool", title: "Running python3 -m unittest discover", toolKind: "execute", status: "in_progress", createdAt: 2, updatedAt: 2 };
+    const messages = [text("Ran the suite"), tool, { ...tool, id: "queued", toolCallId: "queued", status: "pending" as const }];
+    expect(sidebarPreviewText(messages)).toBe("Running python3 -m unittest discover");
+    expect(sidebarPreviewText(messages, { settled: true })).toBe("Ran the suite");
+    expect(sidebarPreviewText([text("Ran the suite"), { ...tool, status: "completed" }], { settled: true }))
+      .toBe("Running python3 -m unittest discover");
+    expect(sidebarPreviewText([tool], { settled: true })).toBe("");
   });
 
   it("does not replace useful activity with native sleep bookkeeping", () => {

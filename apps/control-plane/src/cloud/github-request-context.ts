@@ -11,6 +11,11 @@ import type { CloudGithubActions } from "./github-actions.js";
 import type { PostgresGithubVerificationStore } from "./github-verification-store.js";
 
 const expired = () => new HttpError(503, "github_verification_expired", "Repository verification took too long. Try again.");
+const authorityChanged = () => new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
+
+/** The caller's own authority (a worker session), read as the first statement of the opening read and of every recheck.
+ * It names the workspace and person the request acts for; null on the opening read declines the one-transaction open. */
+export type CloudGithubRequestFence = (tx: Tx) => Promise<{ workspaceId: string; userId: string } | null>;
 
 /** Every boundary observes live database authority. Only the decrypted user
  * credential and its admitted source deadline belong to this one request. */
@@ -23,9 +28,10 @@ export function cloudGithubRequestContext(deps: {
   authorize(workspaceId: string, userId: string): Promise<void>;
   fetch: typeof fetch;
 }) {
-  /** `repository`: one of a workspace of several's repositories; the first without one. */
-  return async (workspaceId: string, userId: string, options = { checkout: true }, repository?: string) => {
+  /** `recheck`: the caller's fence, first in every recheck (the opening read is the caller's own). */
+  const request = (workspaceId: string, userId: string, options: { checkout: boolean }, repository?: string, recheck?: (tx: Tx) => Promise<void>) => {
     const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string }) => {
+      if (expected && recheck) await recheck(tx);
       // Credential callers retain the source-retirement refusal even when a
       // deleted checkout no longer has readable PR metadata.
       const tokenAdmission = expected && !options.checkout
@@ -49,16 +55,11 @@ export function cloudGithubRequestContext(deps: {
       await deps.actions.assertCurrent(workspaceId, tx);
       return { context, scope, credential, admission };
     };
+    return { read, bind: (initial: Awaited<ReturnType<typeof read>>) => bind(read, workspaceId, initial) };
+  };
+  type Read = ReturnType<typeof request>["read"];
 
-    let initial = await withSystemTx(deps.pool, tx => read(tx));
-    if (!initial.credential) {
-      await deps.connections.access(initial.scope);
-      initial = await withSystemTx(deps.pool, tx => read(tx));
-    }
-    if (!initial.admission) {
-      await deps.authorize(workspaceId, userId);
-      initial = await withSystemTx(deps.pool, tx => read(tx));
-    }
+  const bind = (read: Read, workspaceId: string, initial: Awaited<ReturnType<Read>>) => {
     if (!initial.credential || !initial.admission || Date.now() >= initial.admission.until) throw expired();
     const { context, credential, admission } = initial;
     const authority = coalescedAuthorityCheck(async (transaction?: Tx) => {
@@ -74,16 +75,59 @@ export function cloudGithubRequestContext(deps: {
       if (Date.now() >= admission.until) throw expired();
       await authority.assertCurrent(transaction);
     };
+    const http = { apiBaseUrl: deps.connections.config?.apiBaseUrl ?? "https://api.github.com",
+      token: credential.material.accessToken, exchanged: authority.exchanged, fetch: deps.fetch,
+      cacheScope: JSON.stringify([context.organizationId, context.actorUserId ?? context.creatorUserId, workspaceId, context.revision, credential.generation]) };
     // Connection save/refresh verified this immutable account ID. The exact
     // fingerprint's source observation supplies permission, not another /user.
     const access = {
       ...credential,
       login: credential.identity.login,
       assertCurrent,
-      api: new CloudGithubApi({ apiBaseUrl: deps.connections.config?.apiBaseUrl ?? "https://api.github.com",
-        token: credential.material.accessToken, assertCurrent, exchanged: authority.exchanged, fetch: deps.fetch,
-        cacheScope: JSON.stringify([context.organizationId, context.actorUserId ?? context.creatorUserId, workspaceId, context.revision, credential.generation]) }),
+      api: new CloudGithubApi({ ...http, assertCurrent }),
+      /** GitHub requests that only gate a release, whose responses are never released themselves (a credential's access
+       * probe): no check around each exchange, then one after the last, which also covers a release right after it. */
+      probe: async <T>(work: (api: CloudGithubApi) => Promise<T>): Promise<T> => {
+        const result = await work(new CloudGithubApi({ ...http, assertCurrent: async () => { if (Date.now() >= admission.until) throw expired(); } }));
+        await assertCurrent();
+        return result;
+      },
     };
     return { context, access };
   };
+
+  /** `repository`: one of a workspace of several's repositories; the first without one. */
+  const open = async (workspaceId: string, userId: string, options = { checkout: true }, repository?: string) => {
+    const { read, bind } = request(workspaceId, userId, options, repository);
+    let initial = await withSystemTx(deps.pool, tx => read(tx));
+    if (!initial.credential) {
+      await deps.connections.access(initial.scope);
+      initial = await withSystemTx(deps.pool, tx => read(tx));
+    }
+    if (!initial.admission) {
+      await deps.authorize(workspaceId, userId);
+      initial = await withSystemTx(deps.pool, tx => read(tx));
+    }
+    return bind(initial);
+  };
+
+  /** open() in one transaction that `fence` opens, as it opens every recheck. Null, granting nothing, when the fence
+   * declines or the request needs work outside a transaction now or soon: a credential renewal, or a source
+   * verification that is missing, failed or due for renewal (open() and the source lease do that work). */
+  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }) => {
+    let subject: { workspaceId: string; userId: string } | null = null;
+    const recheck = async (tx: Tx) => {
+      const again = await fence(tx);
+      if (again?.workspaceId !== subject!.workspaceId || again.userId !== subject!.userId) throw authorityChanged();
+    };
+    const opened = await withSystemTx(deps.pool, async tx => {
+      subject = await fence(tx);
+      if (!subject) return null;
+      const started = request(subject.workspaceId, subject.userId, options, undefined, recheck);
+      return { started, initial: await started.read(tx) };
+    });
+    if (!opened || !opened.initial.credential || !opened.initial.admission || Date.now() >= opened.initial.admission.refreshAt) return null;
+    return opened.started.bind(opened.initial);
+  };
+  return Object.assign(open, { current });
 }

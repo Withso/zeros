@@ -19,6 +19,7 @@ import { useWorkbenchAvailability } from "../../state/workbench-availability";
 import { useCloudWorkspaceResources } from "../../platform/cloud-workspace-resources";
 import { ConnectedMacs } from "./connected-macs";
 import { useWorkspaceMacs } from "./use-workspace-macs";
+import { cloudWorkspaceCanStop, cloudWorkspaceRunsAsViewer as runsAsViewer, toastCloudLifecycleFailure, type CloudLifecycleChange as LifecycleChange } from "../cloud-workspace-stop";
 import { useMyUserId } from "../../platform/team-sharing-state";
 import { renameSharedCloudWorkspace } from "../../state/team-sharing-actions";
 import { memberName, useOrganizationRoster } from "../../state/organization-roster";
@@ -36,7 +37,6 @@ const formatBytes = (bytes: number) => `${(bytes / 2 ** 30).toFixed(bytes < 10 *
 const formatPercent = (value: number) => `${Math.round(value)}% used`;
 const DISK_WARNING = "Disk almost full";
 const isDiskAlmostFull = (resources: CloudWorkspaceResources | null) => resources !== null && resources.disk.usedPercent >= 90;
-type LifecycleChange = "wake" | "stop" | "restart" | "recover";
 const SETUP_LABELS = { running: "Running", succeeded: "Succeeded", failed: "Failed", interrupted: "Interrupted" } as const;
 function setupLabel(setup: NonNullable<CloudWorkspaceDocument["setup"]>): string {
   return setup.state === "failed" && setup.reason === "timed_out" ? "Failed · timed out" : SETUP_LABELS[setup.state];
@@ -138,7 +138,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
           {changing ? "Starting…" : "Start workspace"}
         </Button>
       )}
-      {(workspace.capabilities.canManage || runsAsViewer(workspace)) && running && (
+      {cloudWorkspaceCanStop(workspace) && (
         <Button variant="secondary" className="mt-3" disabled={changing} onClick={() => onChange("stop")}>
           {changing ? "Stopping…" : "Stop workspace"}
         </Button>
@@ -151,11 +151,8 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
 export const cloudStartOperation = (workspace: CloudWorkspaceDocument): "wake" | "recover" =>
   workspace.status === "failed" && workspace.capabilities.recoverable === true ? "recover" : "wake";
 
-/** The viewer runs this workspace's lifecycle as themself: its Creator, or a member of an activated (team writing) workspace that executes for them. */
 /** The control plane refuses a sync grant for several repositories (sync_unsupported); the person reads why where they would turn it on. */
 export const SEVERAL_REPOSITORIES_SYNC_UNAVAILABLE = "Syncing to this Mac is not available for projects with several repositories yet.";
-const runsAsViewer = (workspace: CloudWorkspaceDocument) => !workspace.sharing?.readOnly &&
-  (workspace.capabilities.canManage || workspace.sharing?.teamWriting === true);
 
 /** A cloud workspace's name and cloud in its header, opening its details.
  * Everything else is the Local workspace UI. The header owns the document's
@@ -201,12 +198,10 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   const macs = useWorkspaceMacs(target && allowed && !reader ? target.workspaceId : null, shown,
     workspace ? { repository: workspace.repository.name, workspace: workspaceNumberName(workspace) ?? workspace.name } : undefined);
   if (!target || !allowed) return <WorkspaceIdentityLabel name={name} title={title} placement="cloud" />;
-  const failures: Record<LifecycleChange, string> = { wake: "Couldn't start cloud workspace", stop: "Couldn't stop cloud workspace",
-    restart: "Couldn't restart cloud workspace", recover: "Couldn't start cloud workspace" };
   const change = (operation: LifecycleChange) => {
     setChanging(true);
     void manageCloudWorkspace(target, operation)
-      .catch(error => toast.error(failures[operation], { description: error instanceof Error ? error.message : "Try again." }))
+      .catch(error => toastCloudLifecycleFailure(operation, error))
       .finally(() => setChanging(false));
   };
   return (

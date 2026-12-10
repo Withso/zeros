@@ -373,8 +373,12 @@ export class CloudV2PromptOutbox {
       return { chatId, epoch };
   }
 
-  /** `session` runs first in the pull's own transaction (the route's worker-session read, folded in). */
-  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits: "new" | "due" }, session?: (tx: Tx) => Promise<void>): Promise<CloudV2PromptPullReply> {
+  /** `session` runs first in the pull's own transaction (the route's worker-session read, folded in).
+   * `settle`: also report `settled`, true when this read found nothing and nothing it read can become deliverable without a
+   * prompt notification: a held list (no lease expiry), a running workspace with no handoff or recovery hold, and no
+   * unacknowledged chat edit (a due one is offered again after 30 s, without a notification). */
+  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits?: "new" | "due"; settle?: boolean },
+    session?: (tx: Tx) => Promise<void>): Promise<CloudV2PromptPullReply & { settled?: boolean }> {
     return withSystemTx(this.pool, async tx => {
       await session?.(tx);
       const workspace = await this.worker(tx, token, bootId), id = workspace.id;
@@ -415,7 +419,10 @@ export class CloudV2PromptOutbox {
         [id, workspace.access_epoch, bootId, this.limits.readBytes, held ?? null, this.limits.leaseMs, workspace.execution_mode === "active"]);
       const reply = result.rows[0]!;
       const mode = options?.chatEdits === "due" || reply.prompts.length || reply.stops.length ? "due" : "new";
-      return { ...reply, ...(options ? { chatEdits: await offerCloudChatEdits(tx, id, bootId, mode) } : {}) };
+      const chatEdits = options?.chatEdits ? await offerCloudChatEdits(tx, id, bootId, mode) : undefined;
+      const settled = !!options?.settle && held !== undefined && !reply.prompts.length && !reply.stops.length && !chatEdits?.length &&
+        !(options.chatEdits && (await tx.query("SELECT 1 FROM cloud_v2_chat_edits WHERE workspace_id=$1 AND version>acknowledged_version LIMIT 1", [id])).rowCount);
+      return { ...reply, ...(chatEdits ? { chatEdits } : {}), ...(settled ? { settled } : {}) };
     });
   }
 
@@ -436,9 +443,10 @@ export class CloudV2PromptOutbox {
     });
   }
 
-  /** refuseActive: throw ExecutionActive, before any write, when the locked workspace is in active execution mode. */
+  /** refuseActive: throw ExecutionActive, before any write, when the locked workspace is in active execution mode.
+   * acknowledges: the worker advertised prompt-begin-ack-v1, so this begin also acknowledges a queued delivery of its own. */
   async begin(token: string, bootId: string, input: { userMessageId: string; deliveryId: string; dispatchId: string },
-    options?: { refuseActive?: boolean }): Promise<{ dispatch: boolean; state: CloudV2PromptState }> {
+    options?: { refuseActive?: boolean; acknowledges?: boolean }): Promise<{ dispatch: boolean; state: CloudV2PromptState }> {
     return withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, token, bootId, input.userMessageId);
       if (options?.refuseActive && workspace.execution_mode === "active") throw new ExecutionActive();
@@ -454,7 +462,8 @@ export class CloudV2PromptOutbox {
         if (row.dispatch_id !== input.dispatchId) throw conflict();
         return { dispatch: true, state: row.state };
       }
-      if (row.state !== "inboxed") throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
+      if (row.state !== "inboxed" && !(options?.acknowledges && row.state === "queued"))
+        throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,begun_at=coalesce(begun_at,clock_timestamp()),updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.dispatchId]);
       return { dispatch: true, state: "dispatching" };

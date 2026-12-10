@@ -1,6 +1,6 @@
 import React, { useRef, type MouseEvent, type ReactNode } from "react";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { BellOff, BellRing, Check, Link, Pin, PinOff, RotateCw, ShieldCheck, UserRoundCog } from "lucide-react";
+import { BellOff, BellRing, Check, CircleStop, Link, Pin, PinOff, RotateCw, ShieldCheck, UserRoundCog } from "lucide-react";
 import { ArchiveIcon } from "./archive-icon";
 import { openReassignDialog } from "../../platform/reassign-dialog-signal";
 import { useCloudFolderSharedDocument } from "../../state/cloud-workspace-creators";
@@ -45,6 +45,8 @@ export interface WorkspaceContextMenuProps {
   /** Optional placement-owned lifecycle action; Local callers omit it. */
   onRestart?: () => void;
   restartDisabledReason?: string;
+  /** Optional placement-owned Stop; only a running cloud row passes it. */
+  onStop?: () => void;
   /** The right-click target — wrapped as the menu trigger via `asChild`. */
   children: ReactNode;
   /** Top-bar tabs anchor their context menu to the trigger's bottom-left rather
@@ -73,6 +75,7 @@ export function WorkspaceContextMenu({
   archiveDisabled = false,
   onRestart,
   restartDisabledReason,
+  onStop,
   children,
   placement = "pointer",
 }: WorkspaceContextMenuProps) {
@@ -221,17 +224,25 @@ export function WorkspaceContextMenu({
           </ContextMenuItem>
         )}
 
-        {!folderWorkspace && !reader && onRestart && (
+        {!folderWorkspace && !reader && (onRestart || onStop) && (
           <>
             <ContextMenuSeparator />
-            <Tooltip label={restartDisabledReason}>
-              <div>
-                <ContextMenuItem onSelect={onRestart} disabled={!!restartDisabledReason}>
-                  <RotateCw />
-                  <span>Restart workspace</span>
-                </ContextMenuItem>
-              </div>
-            </Tooltip>
+            {onRestart && (
+              <Tooltip label={restartDisabledReason}>
+                <div>
+                  <ContextMenuItem onSelect={onRestart} disabled={!!restartDisabledReason}>
+                    <RotateCw />
+                    <span>Restart workspace</span>
+                  </ContextMenuItem>
+                </div>
+              </Tooltip>
+            )}
+            {onStop && (
+              <ContextMenuItem onSelect={onStop}>
+                <CircleStop />
+                <span>Stop workspace</span>
+              </ContextMenuItem>
+            )}
           </>
         )}
 

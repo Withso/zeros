@@ -30,9 +30,12 @@ import {
 } from "../shell/workbench/tab-status";
 import {
   TAB_TYPE_META,
+  type ReviewSubtab,
   type WorkbenchTab,
   type WorkbenchTabType,
 } from "../shell/workbench/tab-model";
+import type { PrCommitSummary } from "../platform/git";
+import { invalidateWorkspacePrRefs } from "../shell/pr/pr-ref-version";
 import { workbenchStatusKey } from "../shell/workbench/tab-status-model";
 import { FileViewer } from "../shell/workbench/tabs/file-viewer";
 import { ChangesScopeMenu } from "../shell/workbench/tabs/changes-scope-menu";
@@ -224,6 +227,9 @@ class FixtureBridge extends WorkspaceRuntimeClient {
 }
 const bridge = new FixtureBridge();
 setActiveBridge(bridge);
+/** Review's commit list, and GitHub's answer after a push while it is held. */
+let reviewCommits: PrCommitSummary[] = [];
+let pushedCommits: { promise: Promise<PrCommitSummary[]>; resolve(list: PrCommitSummary[]): void } | null = null;
 const provider: ReviewProvider = {
   family: "github",
   cacheKey: "github:status-fixture",
@@ -259,7 +265,7 @@ const provider: ReviewProvider = {
     failed: 0,
     pending: 0,
   }),
-  getCommits: async () => [],
+  getCommits: async () => pushedCommits?.promise ?? reviewCommits,
   getTimeline: async () => [],
   addComment: async () => ({ id: 1, url: "" }),
   merge: async () => ({ sha: "fixture" }),
@@ -274,6 +280,7 @@ let config: {
   active: boolean;
   copies: number;
   surface: "contract" | "feature";
+  sub?: ReviewSubtab;
 } = {
   type: "files",
   folder: cloudWorkspaceKey(targets.a),
@@ -419,7 +426,7 @@ function FeatureBody({ folder, tab }: { folder: string; tab: WorkbenchTab }) {
         prUrl={null}
         repoSlug="example/fixture"
         refreshKey={revision}
-        sub="description"
+        sub={config.sub ?? "description"}
         active={config.active}
         onSubChange={() => {}}
         agentWorking={false}
@@ -572,6 +579,23 @@ const fixture = {
   release() {
     holdReads = false;
     for (const resolve of pendingReads.splice(0)) resolve();
+  },
+  /** Review's commits, newest first. */
+  commits(list: PrCommitSummary[]) {
+    reviewCommits = list;
+  },
+  /** A push: the workspace's ref notice, then Review's read, whose commits GitHub holds until `land`. */
+  push() {
+    let resolve!: (list: PrCommitSummary[]) => void;
+    const promise = new Promise<PrCommitSummary[]>((done) => { resolve = done; });
+    pushedCommits = { promise, resolve };
+    invalidateWorkspacePrRefs([config.folder]);
+    void prefetchReviewLiveData(provider, config.folder, 42, { force: true });
+  },
+  land(list: PrCommitSummary[]) {
+    reviewCommits = list;
+    pushedCommits?.resolve(list);
+    pushedCommits = null;
   },
   async refreshFeature() {
     const id = config.folder;

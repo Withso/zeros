@@ -14,6 +14,7 @@ import { ArrowUpRight, Copy } from "lucide-react";
 
 import type { PrCommitSummary } from "../../../platform/git";
 import { IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import {
   commitAuthorsLabel,
   groupCommitsByRecency,
@@ -37,10 +38,14 @@ export function ReviewCommitsSection({
   onRetry,
   chats,
   onOpenChat,
+  incoming = false,
 }: {
   commits: PrCommitSummary[] | null;
   loading: boolean;
   error: string | null;
+  /** A newer commit may be on its way (cloud, after a push): one placeholder row tops the newest group. Counts move
+   *  with real rows only. */
+  incoming?: boolean;
   /** The pull request's page; a commit opens beneath it. */
   prUrl: string | null;
   onRetry: () => void;
@@ -60,13 +65,14 @@ export function ReviewCommitsSection({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {groups.map((g) => (
+      {groups.map((g, index) => (
         <section key={g.label} aria-label={g.label} className="flex min-w-0 flex-col">
           <div className="flex h-8 items-center gap-1.5 text-xs">
             <span className="text-fg2">{g.label}</span>
             <span className="text-fg3 tabular-nums">{g.commits.length}</span>
           </div>
           <div className="-mx-2.5 flex min-w-0 flex-col">
+            {incoming && index === 0 && <IncomingCommitRow />}
             {g.commits.map((c) => (
               <CommitRow
                 key={c.sha}
@@ -79,6 +85,21 @@ export function ReviewCommitsSection({
           </div>
         </section>
       ))}
+    </div>
+  );
+}
+
+/** A commit row's final geometry with no text: the avatar, the message and byline lines (each a `text-xs` line box,
+ *  as the message and the byline's line counts are), and the SHA chip. */
+function IncomingCommitRow() {
+  return (
+    <div data-review-commit-incoming="" aria-busy="true" className="flex min-h-13 min-w-0 items-center gap-2.5 px-2.5 py-2">
+      <SkeletonLine className="size-5 rounded-full" />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-xs">
+        <span className="flex h-lh items-center"><SkeletonLine className="w-56 max-w-full" /></span>
+        <span className="flex h-lh items-center"><SkeletonLine className="w-36 max-w-full" /></span>
+      </span>
+      <SkeletonLine className="h-5 w-15 rounded-sm" />
     </div>
   );
 }

@@ -146,4 +146,21 @@ export async function runWorkspaceHoverCards({ page, check, harnessBase, capture
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.keyboard.press("Escape");
   check("The preview remains inside a constrained viewport", true);
+
+  await page.mouse.move(1000, 700);
+  await expect(previews).toHaveCount(0);
+  const { rowAt } = await page.evaluate(() => window.appSidebarStaleCloudPreview());
+  const stopped = await open(cloud.keys[0]);
+  await expect(stopped).toContainText("Saved progress for cloud-one activity.");
+  await expect(stopped).not.toContainText("Running python3");
+  if (capture) await capture(page, "stale-call");
+  await page.keyboard.press("Escape");
+  await page.mouse.move(1000, 700);
+  const untitled = await open(cloud.keys[1]);
+  await expect(untitled).toContainText("cloud-two activity");
+  await expect(untitled).toContainText("Saved progress for cloud-two activity.");
+  await expect(untitled.locator("time")).toHaveAttribute("datetime", new Date(rowAt).toISOString());
+  await expect(untitled.locator("time")).not.toHaveText(/^now$|s ago$/);
+  if (capture) await capture(page, "untitled-clock");
+  check("A sleeping cloud card skips its unfinished call and Untitled chat and keeps the row's clock", true);
 }

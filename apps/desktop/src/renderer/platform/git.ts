@@ -1843,6 +1843,12 @@ export async function ghMethodSelect(
   return nativeInvoke("gh_method_select", { method, ...(userId ? { userId } : {}) });
 }
 
+export async function ghAgentCredentialsUseOwn(
+  userId?: string,
+): Promise<GithubAuthSnapshot> {
+  return nativeInvoke("gh_agent_credentials_use_own", userId ? { userId } : {});
+}
+
 export async function ghPatConnect(token: string, userId?: string): Promise<{
   login: string;
   snapshot: GithubAuthSnapshot;
@@ -1862,12 +1868,18 @@ export async function ghAppConnect(options?: {
   forceInstall?: boolean;
   preserveSelectedMethod?: boolean;
   shared?: { userId: string; organizationId: string; expected: string; keepSelection?: true };
+  /** Connect a different GitHub user to the Zeros account. */
+  switchAccount?: boolean;
+  /** `shared` is the account's Personal Cloud, whose App row is the account connection. */
+  personalCloud?: boolean;
 }): Promise<{ flowKind: "oauth" | "install" } | null> {
   return nativeInvoke("gh_app_connect", {
     installFlow: options?.installFlow !== false,
     forceInstall: options?.forceInstall === true,
     ...(options?.preserveSelectedMethod ? { preserveSelectedMethod: true } : {}),
     ...(options?.shared ? { shared: options.shared } : {}),
+    ...(options?.switchAccount ? { switchAccount: true } : {}),
+    ...(options?.shared && options.personalCloud ? { personalCloud: true } : {}),
   });
 }
 
@@ -1875,12 +1887,12 @@ export async function ghAppCancel(): Promise<boolean> {
   return (await nativeInvoke<boolean | null>("gh_app_cancel", {})) !== false;
 }
 
-export async function ghMethodDisconnect(method: GithubAuthMethod, userId?: string): Promise<{
+export async function ghMethodDisconnect(method: GithubAuthMethod, userId?: string, scope?: "this-mac" | "everywhere"): Promise<{
   snapshot: GithubAuthSnapshot;
   undoId?: string;
   undoExpiresAtMs?: number;
 }> {
-  return nativeInvoke("gh_method_disconnect", { method, ...(userId ? { userId } : {}) });
+  return nativeInvoke("gh_method_disconnect", { method, ...(userId ? { userId } : {}), ...(scope ? { scope } : {}) });
 }
 
 export interface GithubAppConnectedPayload {
@@ -1891,6 +1903,7 @@ export interface GithubAppConnectedPayload {
 /** Match main's GithubAppConnectionErrorReason for both github-app-error events and gh_app_connect rejections. */
 const GITHUB_APP_ERROR_REASONS = [
   "access_denied",
+  "account_mismatch",
   "authorization_expired",
   "github_unavailable",
   "handoff_expired",
@@ -2150,6 +2163,8 @@ export interface PrCheck {
   /** Omitted means branch requirements are unknown, not false. */
   required?: boolean;
   rerunnable?: boolean;
+  /** Plain text from a failed run's output; absent for other runs and older engines. */
+  reason?: string;
 }
 
 export interface PrDeployment {

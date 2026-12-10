@@ -5,6 +5,7 @@ export const GITHUB_COMPLETION_SCHEMES = Object.freeze([...SCHEMES]);
 export const GITHUB_COMPLETION_ERRORS = Object.freeze([
   "access_denied",
   "authorization_expired",
+  "github_account_mismatch",
   "github_unavailable",
   "handoff_expired",
   "invalid_callback",

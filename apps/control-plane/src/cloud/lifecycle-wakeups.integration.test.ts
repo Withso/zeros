@@ -54,6 +54,27 @@ suite("cloud lifecycle wake-ups", () => {
     expect(await store.nextLifecycleDue()).toBeNull();
   });
 
+  it("counts only the rows a caller could claim when asked", async () => {
+    // The workspace is creating and due now.
+    expect(await store.nextLifecycleDue({ states: ["creating"], excludeIds: [] })).toBe(0);
+    // This process's own step holds it, or it has no slot for creates: nothing it could claim is pending.
+    expect(await store.nextLifecycleDue({ states: ["creating"], excludeIds: [workspace.id] })).toBeNull();
+    expect(await store.nextLifecycleDue({ states: [], excludeIds: [] })).toBeNull();
+    expect(await store.nextLifecycleDue({ states: ["stopping"], excludeIds: [] })).toBeNull();
+    await store.defer(workspace.id, "creating", 30_000);
+    const deferred = await store.nextLifecycleDue({ states: ["creating", "starting", "stopping", "deleting"], excludeIds: [] });
+    expect(deferred).toBeGreaterThan(25_000);
+    expect(deferred).toBeLessThanOrEqual(30_000);
+    // Activations count whatever the caller could claim.
+    await pool.query(`INSERT INTO cloud_v2_execution_activations (id, workspace_id, org_id, phase, request_hash, reason_hash, prepared_snapshot,
+        runtime_sha256, target_fingerprint, started_at, deadline_at, next_attempt_at, access_epoch, stop_generation)
+      VALUES ($1, $2, $3, 'booting', $4, $4, '{}', $5, $6, now(), now() + interval '1 hour', clock_timestamp() + interval '10 seconds', 1, 0)`,
+      [randomUUID(), workspace.id, workspace.organizationId, Buffer.alloc(32, 1), "b".repeat(64), "a".repeat(16)]);
+    const activation = await store.nextLifecycleDue({ states: [], excludeIds: [workspace.id] });
+    expect(activation).toBeGreaterThan(5_000);
+    expect(activation).toBeLessThanOrEqual(10_000);
+  });
+
   it("wakes the lifecycle for prompt wake requests and Computer build changes", async () => {
     const { rows } = await pool.query<{ table: string; name: string }>(
       `SELECT c.relname AS table, t.tgname AS name FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid

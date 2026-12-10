@@ -55,6 +55,8 @@ for (const agent of agents) {
   if (disconnected.includes(agent.id)) agent.authenticated = false;
   if (policyConnections !== undefined) agent.authenticated = policyConnections.split(",").includes(agent.id);
 }
+// Each default-policy load starts with no favorites, like a fresh install.
+if (policyCase) localStorage.removeItem("zeros-model-dock");
 localStorage.setItem(
   "zeros.agent.registrySnapshot",
   // A cloud actor's grants deliberately differ from this device's connections.
@@ -142,6 +144,13 @@ async function main() {
       await loadAgents(async () => agents);
     }
   }
+  if (!policyCase && !query.has("settings")) {
+    // The app seeds favorites from the connected agents; the harness does it here.
+    const { syncConnectedAgents } = await import("../features/agent/model-dock");
+    const { modelsForAgent } = await import("../features/agent/model-catalog");
+    syncConnectedAgents(agents.filter((agent) => agent.authenticated)
+      .map((agent) => ({ id: agent.id, models: modelsForAgent(agent.id, null, agent as BridgeRegistryAgent) })));
+  }
   const liveEfforts = query.get("haikuEfforts");
   const initialize = query.has("context") ? { protocolVersion: 1, _meta: { models: [{
     value: "grok-4.7", label: "Grok", selectable: true,
@@ -166,6 +175,7 @@ async function main() {
   const born = newChatBornDefaults(initialAgentId);
   const initialModel = query.has("speed") ? "gpt-6.2-sol" : query.has("context") ? "grok-4.7" : query.has("haiku") ? "claude-haiku-5-5" : born.model;
   let SettingsPage: ComponentType | null = null;
+  let ShellFrame: typeof import("../shell/shell-frame").ShellFrame | null = null;
   const { BridgeContext } = await import("../platform/bridge/use-bridge");
   const { getActiveBridge } = await import("../platform/bridge/active-bridge");
   if (policyCase) {
@@ -181,7 +191,15 @@ async function main() {
       setActiveOrganizationSelection(null, false);
       const { requestUserSettingsSection } = await import("../features/settings/settings-navigation");
       requestUserSettingsSection("models");
-      SettingsPage = (await import("../features/settings/settings-page")).SettingsPage;
+      const Page = (await import("../features/settings/settings-page")).SettingsPage;
+      const { useFavoritesSync } = await import("../features/agent/connected-agent-models");
+      const { useAgentsSnapshot } = await import("../features/agent/agents-cache");
+      // The app shell keeps favorites in step with connected agents.
+      SettingsPage = function SettingsWithFavoritesSync() {
+        useFavoritesSync(useAgentsSnapshot());
+        return <Page />;
+      };
+      ShellFrame = (await import("../shell/shell-frame")).ShellFrame;
     }
   }
   const {
@@ -252,7 +270,7 @@ async function main() {
       <AuthContext.Provider value={auth}><ActionsCtx.Provider value={sessions}>
       <TooltipProvider delayDuration={query.has("tooltip-policy") ? undefined : 500} skipDelayDuration={0}>
         <ComposerConcealedContext.Provider value={false}>
-          {SettingsPage ? <div id="default-model-settings" className="bg-bg1 text-fg1 flex h-screen flex-col">{query.has("cursorCredit") ? <BridgeContext.Provider value={getActiveBridge()}><SettingsPage /></BridgeContext.Provider> : <SettingsPage />}</div> :
+          {SettingsPage && ShellFrame ? <div id="default-model-settings" className="bg-bg1 text-fg1 flex h-screen flex-col">{query.has("cursorCredit") ? <BridgeContext.Provider value={getActiveBridge()}><ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame></BridgeContext.Provider> : <ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame>}</div> :
           <div
             data-pane-root
             data-default-model-scenario={policyCase ?? undefined}

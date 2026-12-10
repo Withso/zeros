@@ -9,6 +9,7 @@ import {
   type SettingsSectionAvailability,
 } from "../features/settings/settings-section-availability";
 import type { Project } from "../state/projects-store";
+import { projectDisplayName } from "../state/project-identity";
 import type { ChatThread } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { workspaceIsReadOnly } from "../state/workspace-history";
@@ -431,9 +432,9 @@ export function workspacePaletteEntries(
         : "Workspaces",
       detail: [
         workspaceNumberName(workspace),
-        ((project) => (project && projectGroupOf?.(project.id)?.[0]) || project)(
+        ((project) => project && projectDisplayName(projectGroupOf?.(project.id)?.[0] ?? project, projectGroupOf))(
           projects.find((project) => project.repoSlug === workspace.repoSlug),
-        )?.name ?? workspace.repoSlug,
+        ) ?? workspace.repoSlug,
         isCloudWorkspace(workspace.path) ? "Cloud" : localWorkShowsEverywhere() ? "This Mac" : "Local",
         workspace.present === false
           ? "Folder missing"

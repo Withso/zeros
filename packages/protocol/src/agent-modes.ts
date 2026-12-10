@@ -107,6 +107,16 @@ export interface CodexPolicyRequirements {
   allowedApprovalsReviewers?: readonly unknown[] | null;
   /** `autoReview.requiredOnModels`: models whose approvals managed policy reviews automatically. */
   autoReviewRequiredOnModels?: readonly unknown[] | null;
+  /** `allowLocal`: false when managed policy disallows local Codex sessions. */
+  allowLocal?: boolean | null;
+}
+
+export const CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE =
+  "Your organization's Codex policy does not allow local Codex sessions. Ask your administrator to allow them, or choose another agent.";
+
+/** Codex defaults `allowLocal` to true, including when an older server omits it. */
+export function codexLocalSessionsAllowed(requirements: CodexPolicyRequirements | null | undefined): boolean {
+  return requirements?.allowLocal !== false;
 }
 
 const CODEX_REVIEWERS = ["user", "auto_review", "guardian_subagent"] as const;

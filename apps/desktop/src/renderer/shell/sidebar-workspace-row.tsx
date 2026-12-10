@@ -49,6 +49,7 @@ import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
   prMarkGroups,
@@ -251,6 +252,8 @@ export interface SidebarWorkspaceRowProps {
   compact?: boolean;
   /** Adds the project name as a third line (never in Compact). */
   showProjectName?: boolean;
+  /** A cloud row's repository, as its sidebar header names it. */
+  repositoryName?: string;
   /** Child-workspace nesting depth (0 for a top-level row). */
   depth?: number;
   /** A child of a workspace in the same project: its lead carries the loader or a dot. */
@@ -284,6 +287,7 @@ export function SidebarWorkspaceRow({
   onOpenSettings,
   compact = false,
   showProjectName = false,
+  repositoryName,
   depth = 0,
   sameProjectAsParent = false,
   repositoryLead = false,
@@ -322,6 +326,7 @@ export function SidebarWorkspaceRow({
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
   const cloudRow = isCloudWorkspace(workspace.path);
   const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
+  const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
   const rowStatus = sidebarRowStatus({
     archiving,
     setupFailed: setupFailureShown(workspace, setupAcknowledged),
@@ -350,7 +355,7 @@ export function SidebarWorkspaceRow({
   const parentToggle = childCount > 0 && onToggleChildren && !archiving;
   // A parent's lead sits inside its child toggle; AppSidebar's list-level
   // status region announces its changes (sidebar-status-announcer.ts).
-  const projectName = showProjectName && twoLine ? (workspace.project?.name ?? project?.name ?? null) : null;
+  const projectName = showProjectName && twoLine ? (workspace.project?.name ?? repositoryName ?? project?.name ?? null) : null;
   // unified-workspaces lists Local and cloud rows together. Compact rows carry
   // the placement beside the name; two-line rows on line 2.
   const placementMark = compact && localWorkShowsEverywhere();
@@ -550,6 +555,7 @@ export function SidebarWorkspaceRow({
         workspace={workspace}
         onArchive={() => onArchive(workspace)}
         archiveDisabled={archiving || modeSwitching}
+        onStop={archiving ? undefined : stopCloud}
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>
@@ -580,6 +586,7 @@ export function SidebarWorkspaceRow({
           <SidebarWorkspaceHoverCard
             workspace={workspace}
             project={project}
+            repositoryName={repositoryName}
             chatIds={chatIds}
             changeLines={changeLines}
             activeAt={activeAt}

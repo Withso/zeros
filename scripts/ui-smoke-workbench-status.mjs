@@ -774,6 +774,57 @@ export async function runWorkbenchStatusSmoke({ page, check, harnessBase }) {
   }
   check("review: a refused GitHub connection names its condition and opens GitHub settings for Local, organization-local and cloud", true);
 
+  // R11-3: while GitHub's read after a push is in flight, cloud Commits shows
+  // one placeholder row at a commit row's height on top of the older rows.
+  // Counts move with the real row only; nothing above the list moves. Local
+  // Review is unchanged.
+  await page.setViewportSize({ width: 760, height: 550 });
+  for (const workspace of ["a", "local"]) {
+    await page.goto(`${harnessBase}/harness-workbench-status.html`);
+    await page.waitForFunction(() => !!window.workbenchStatusFixture);
+    await page.evaluate((workspace) => {
+      const fixture = window.workbenchStatusFixture;
+      const commit = (sha, message, minutes) => ({ sha: sha.repeat(40), abbreviatedSha: sha.repeat(7), message,
+        authorName: "Zeros Agent", authorLogin: null, authorAvatarUrl: null, date: Date.now() - minutes * 60_000,
+        coAuthors: [], additions: 4, deletions: 1, changedFiles: 1 });
+      window.incomingCommits = { older: [commit("c", "B14: cache parsed config between runs", 3),
+        commit("b", "B12: add retry to the flaky upload test", 17), commit("a", "B9: split the report writer", 41)],
+        pushed: commit("d", "A11: handle empty config sections", 1) };
+      fixture.commits(window.incomingCommits.older);
+      fixture.render("review", { workspace, target: `incoming-${workspace}`, surface: "feature", sub: "commits" });
+    }, workspace);
+    const rows = page.locator("[data-review-commit]");
+    const incoming = page.locator("[data-review-commit-incoming]");
+    const commitsTab = page.locator("[data-workbench-toolbar]").getByRole("tab", { name: /Commits/ });
+    const today = page.getByRole("region", { name: "Today" }).locator(".tabular-nums").first();
+    await expect(rows).toHaveCount(3);
+    await expect(commitsTab).toContainText("3");
+    const header = await today.boundingBox();
+    const rowHeight = (await rows.first().boundingBox()).height;
+    await page.evaluate(() => window.workbenchStatusFixture.push());
+    if (workspace === "a") {
+      await expect(incoming).toHaveCount(1);
+      await expect(incoming).toHaveAttribute("aria-busy", "true");
+      await expect(incoming).toHaveText("");
+      expect((await incoming.boundingBox()).height).toBe(rowHeight);
+      expect(await today.boundingBox()).toEqual(header);
+      await expect(rows).toHaveCount(3);
+      await expect(today).toHaveText("3");
+      await expect(commitsTab).toContainText("3");
+      await screenshot("review", "commit-incoming");
+    } else {
+      await page.clock.runFor(100);
+      await expect(incoming).toHaveCount(0);
+    }
+    await page.evaluate(() => window.workbenchStatusFixture.land([window.incomingCommits.pushed, ...window.incomingCommits.older]));
+    await expect(rows).toHaveCount(4);
+    await expect(incoming).toHaveCount(0);
+    await expect(today).toHaveText("4");
+    await expect(commitsTab).toContainText("4");
+  }
+  await page.setViewportSize({ width: 460, height: 650 });
+  check("review: a cloud push shows one placeholder commit row until GitHub answers; Local unchanged", true);
+
   // The real iframe source owns content confirmation, rather than admission.
   await page.goto(`${harnessBase}/harness-workbench-status.html`);
   await page.waitForFunction(() => !!window.workbenchStatusFixture);

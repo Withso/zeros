@@ -998,6 +998,15 @@ describe("a workspace of several repositories", () => {
     expect(cloudRepositoryLayout(target)).toBeUndefined();
   });
 
+  it("names a header after its repository without projects, and after the project the person named for several repositories", () => {
+    // Ready copies off: no project; one repository.
+    acceptCloudWorkspaceDocument({ ...doc(1), repository: { ...doc(1).repository, owner: "Withso", name: "zeros-dev-fixture" } });
+    expect(getCloudProjects().map(group => group.name)).toEqual(["zeros-dev-fixture"]);
+    clearCloudWorkspaceCatalog();
+    acceptCloudWorkspaceDocument(several(3, "Fixture App"));
+    expect(getCloudProjects().map(group => group.name)).toEqual(["Fixture App"]);
+  });
+
   it("reads a malformed repository list as one repository, never as a misplaced folder", () => {
     const bad = several(1);
     bad.repositories![1] = { ...bad.repositories![1]!, checkoutPath: "/home/user/elsewhere/web" };

@@ -53,6 +53,27 @@ export function resolveNavigationShortcut(event: NavigationKey): NavigationShort
   return null;
 }
 
+export type ModelPickerShortcut =
+  | { kind: "model-picker" }
+  | { kind: "model-effort" }
+  | { kind: "model-fast" }
+  | { kind: "model-favorite"; index: number };
+
+/** The composer's model picker keys, kept here beside the navigation keys so
+ * the two never collide: ⌘/ opens the picker, ⇧⌘/ cycles effort, ⇧⌘E toggles
+ * Fast, ⌃⌘1–9 pick a favorite (the picker uses 1–7). ⌥⌘/ stays the shortcuts
+ * palette. */
+export function resolveModelPickerShortcut(event: NavigationKey): ModelPickerShortcut | null {
+  if (event.isComposing || !event.metaKey || event.altKey) return null;
+  if (event.ctrlKey) {
+    if (event.shiftKey || !/^Digit[1-9]$/.test(event.code)) return null;
+    return { kind: "model-favorite", index: Number(event.code.slice(-1)) - 1 };
+  }
+  if (event.code === "Slash") return { kind: event.shiftKey ? "model-effort" : "model-picker" };
+  if (event.code === "KeyE" && event.shiftKey) return { kind: "model-fast" };
+  return null;
+}
+
 /** Tabs wrap like the existing roving tab strip. Workspace lists stop at
  * their ends. With no selected row, Down starts first and Up starts last. */
 export function adjacentNavigationIndex(

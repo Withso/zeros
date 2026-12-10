@@ -320,8 +320,8 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
       return { short, topic, reads: topic.reads() };
     };
 
-    // A reread is two transactions, each on its own connection: the publication and the read.
-    it.each([[true, 0], [false, 2]])("with the flag %s, runs %i transactions at a token change the socket verified with nothing woken", async (on, extra) => {
+    // A reread is one transaction: the publication of anything pending and the read.
+    it.each([[true, 0], [false, 1]])("with the flag %s, runs %i transactions at a token change the socket verified with nothing woken", async (on, extra) => {
       const { short, topic, reads } = await proven(on);
       topic.renew(renewed(short));
       await sleep(3_000);
@@ -405,7 +405,7 @@ database("the account stream's security topic (AUTH_EVENTS_TOPIC)", () => {
       // Renewed before its first token's end (about 3 s in): a quiet renewal, then the safety read 6 s after the first read.
       topic.renew({ ...short, authentication: { ...short.authentication, tokenExpiresAt: Math.floor(Date.now() / 1000) + 60 } });
       await sleep(7_000);
-      expect(topic.reads() - reads).toBe(2);
+      expect(topic.reads() - reads).toBe(1);
       expect(topic.ends).toEqual([]);
     }, 20_000);
 

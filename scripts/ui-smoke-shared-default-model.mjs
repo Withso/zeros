@@ -8,6 +8,16 @@ const states = [
   { id: "remembered", agent: "Claude Code", model: "claude-opus-5-5[1m]", name: "Opus 5.5", effort: "High" },
 ];
 
+// Starter models (Opus 5.5, GPT-6.2 Sol, Grok 4.7) follow Claude → Codex →
+// Cursor; a saved default moves only when its agent is not connected here.
+// A cloud workspace's Settings keep this Mac's connections, all three here.
+function settledDefault(placement, state) {
+  const opus = { name: "Opus 5.5", model: "claude-opus-5-5[1m]" };
+  const sol = { name: "GPT-6.2 Sol", model: "gpt-6.2-sol" };
+  if (placement === "cloud") return state.id === "saved" ? { name: state.name, model: state.model } : opus;
+  return { claude: opus, codex: sol, cursor: { name: "Grok 4.7", model: "grok-4.7" }, saved: sol, remembered: opus }[state.id];
+}
+
 export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   const harness = `${harnessBase}/harness-model-menu.html`;
   await runModelSpeedSmoke(page, harness);
@@ -27,25 +37,26 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
       check("Cloud provider priority uses actor grants instead of the device's three connections", authenticated.filter(agent => agent.authenticated).map(agent => agent.id).join() === "codex");
     }
     await pill.click();
-    if (state.id === "saved") await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveCount(0);
-    else await expect(page.getByRole("slider", { name: /Fast mode/ })).toHaveAttribute("aria-valuetext", "Off");
-    // The default seeds the Dock; a signed-out provider's model stays, dimmed.
-    const dockButton = page.getByRole("group", { name: "Dock" }).getByRole("button", { name: new RegExp(`^${state.name.replace(".", "\\.")}`) });
-    await expect(dockButton).toHaveCount(1);
-    if (state.id === "saved") await expect(dockButton).toHaveAttribute("aria-disabled", "true");
-    else await expect(dockButton).not.toHaveAttribute("aria-disabled", "true");
+    if (state.id === "saved") await expect(page.locator("[data-model-fast-switch]")).toHaveCount(0);
+    else await expect(page.locator("[data-model-fast-switch]")).toHaveAttribute("aria-checked", "false");
+    // A favorite never shows as signed out or dimmed: clicking it opens sign-in.
+    await expect(page.locator('[cmdk-item][data-model-favorite][aria-disabled="true"]')).toHaveCount(0);
     const selection = await page.evaluate(() => globalThis.defaultPolicyFixture.selection());
     check(`${placement}/${theme}/${state.id} preserves explicit versus implicit preference`, state.id === "saved"
       ? selection?.model === state.model : selection === null);
-    check(`${placement}/${theme}/${state.id} new-chat pill and the Dock agree`, true);
+    check(`${placement}/${theme}/${state.id} new-chat pill and the picker agree`, true);
 
+    // The app shell saves the default once agents are known: the first
+    // connected agent's starter on this Mac, kept while its agent stays connected.
     await page.goto(`${harness}?${query}&settings`);
     const settings = page.locator("#default-model-settings");
-    const dock = settings.getByRole("list", { name: "Dock" });
-    await expect(dock.getByRole("button", { name: `${state.name}, default`, exact: true })).toBeVisible();
+    const favorites = settings.getByRole("list", { name: "Favorites" });
+    const settled = settledDefault(placement, state);
+    await expect(favorites.getByRole("button", { name: `${settled.name}, default`, exact: true })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(dock.getByText("Default", { exact: true })).toHaveCount(1);
-    check(`${placement}/${theme}/${state.id} Settings uses the same effective default`, true);
+    await expect(favorites.getByText("Default", { exact: true })).toHaveCount(1);
+    await expect.poll(() => page.evaluate(() => globalThis.defaultPolicyFixture.selection()?.model ?? null)).toBe(settled.model);
+    check(`${placement}/${theme}/${state.id} Settings saves the starter default of a connected agent`, true);
   }
 
   await runCursorCreditSmoke({ page, harness, check });
@@ -53,7 +64,7 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local`);
   await expect(page.locator("[data-model-pill-label]")).toHaveText("Opus 5.5 Medium");
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local&settings`);
-  await expect(page.getByRole("list", { name: "Dock" }).getByRole("button", { name: "Opus 5.5, default", exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Favorites" }).getByRole("button", { name: "Opus 5.5, default", exact: true })).toBeVisible();
   check("An organization-owned Local workspace follows the same birth policy", true);
 }
 
@@ -67,7 +78,7 @@ export async function runUnavailableModelSmoke({ page, harnessBase, check }) {
       await expect(page.getByRole("radio")).toHaveCount(0);
       const availabilityFilter = page.getByRole("button", { name: "Show available models", exact: true });
       await expect(availabilityFilter).toHaveCount(0);
-      const search = page.getByPlaceholder("Search all models");
+      const search = page.getByPlaceholder("Search models");
       await search.fill("grok 4.7");
       const row = page.getByRole("option", { name: /Grok 4\.7/ });
       await expect(row).toHaveAttribute("aria-disabled", "true");
@@ -93,43 +104,19 @@ async function runModelSpeedSmoke(page, harness) {
     await page.goto(`${harness}?speed&owner=${owner}`);
     const pill = page.getByRole("button", { name: /^Model:/ });
     await pill.click();
-    const slider = page.getByRole("slider", { name: "Fast mode for gpt-6.2-sol" });
-    await expect(slider).toHaveAttribute("aria-valuetext", "Off");
-    await page.locator('label[for]').filter({ hasText: /^Fast$/ }).click();
-    await expect(slider).toHaveAttribute("aria-valuetext", "Fast");
-    await slider.press("End");
-    await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
-    await expect(pill.locator("[data-model-pill-metadata] svg")).toHaveCount(2);
-    await slider.click();
-    await expect(slider).toHaveAttribute("aria-valuetext", "Off");
-    const box = await slider.boundingBox();
-    await page.mouse.move(box.x + 4, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 5 });
-    await page.mouse.up();
-    await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
-    for (const [key, expected] of [["ArrowDown", "Fast"], ["ArrowUp", "Ultrafast"], ["PageDown", "Off"], ["PageUp", "Ultrafast"]]) {
-      await slider.press(key);
-      await expect(slider).toHaveAttribute("aria-valuetext", expected);
+    // A model with Ultrafast turns the Fast switch into a three-way submenu.
+    const speed = page.getByRole("button", { name: "Fast mode for gpt-6.2-sol" })
+      .or(page.locator("[data-model-fast-trigger]"));
+    await expect(speed).toHaveText(/Fast.*Off/);
+    for (const [choice, shown, bolts] of [["Fast", "On", 1], ["Ultrafast", "Ultrafast", 2], ["Off", "Off", 0]]) {
+      await speed.click();
+      const speeds = page.getByRole("group", { name: "Speed" });
+      await speeds.getByRole("menuitemradio", { name: choice, exact: true }).click();
+      await expect(speeds).toHaveCount(0);
+      await expect(speed).toHaveText(new RegExp(`Fast.*${shown}`));
+      await expect(pill.locator("[data-model-pill-metadata] svg")).toHaveCount(bolts);
     }
-    // Lose capture without a click, then activate using the keyboard.
-    for (const key of ["Enter", "Space"]) {
-      await slider.evaluate(button => button.addEventListener("click", event => event.stopImmediatePropagation(), { capture: true, once: true }));
-      await page.mouse.move(box.x + 4, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width - 4, box.y + box.height / 2, { steps: 3 });
-      await page.mouse.up();
-      await slider.press(key);
-      await expect(slider).toHaveAttribute("aria-valuetext", "Off");
-      await slider.press("End");
-    }
-    await slider.press("ArrowLeft");
-    await expect(slider).toHaveAttribute("aria-valuetext", "Fast");
-    await slider.press("ArrowRight");
-    await expect(slider).toHaveAttribute("aria-valuetext", "Ultrafast");
-    await slider.press("Home");
-    await expect(slider).toHaveAttribute("aria-valuetext", "Off");
-    await page.getByPlaceholder("Search all models").fill("Daybreak");
+    await page.getByPlaceholder("Search models").fill("Daybreak");
     await expect(page.getByRole("option", { name: /Daybreak Red/ })).toHaveCount(owner === "organization" ? 1 : 0);
   }
 }

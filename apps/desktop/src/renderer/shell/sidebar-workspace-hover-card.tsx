@@ -9,7 +9,7 @@ import { REPOSITORY_ICON_CHIP_CLS, RepositoryIcon } from "../features/repositori
 import { useRepositoryRemote } from "../features/repositories/use-repository-remote";
 import { formatCompactAge } from "../features/agent/format-age";
 import { useOptionalAgentSessions } from "../features/agent/sessions-hooks";
-import { useSessionsStore, useAnyChatWorking } from "../features/agent/sessions-store";
+import { useSessionsStore, useAnyChatWorking, useAnyChatWorkingActivity } from "../features/agent/sessions-store";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
@@ -26,6 +26,8 @@ import { AGENT_WORKING_REASON } from "./pr/use-agent-working";
 import { buildActionPrompt, promptActionBubble } from "./pr/pr-action-prompts";
 import { sidebarPreviewChat, sidebarPreviewText, sidebarWorkspaceDisplayId } from "./sidebar-workspace-preview";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudLiveTurn } from "./sidebar-cloud-live";
+import { workspaceUpdatedAt } from "./sidebar-view-model";
 import { useCheckedOutBranch } from "./conversation/workspace-branch-label";
 import { workspaceLabel } from "./workspace-tabs";
 import { isGithubDotComRemote } from "./pr/github-url";
@@ -37,6 +39,7 @@ import { pullRequestTarget, workspaceRepositories } from "../state/workspace-rep
 export function SidebarWorkspaceHoverCard({
   workspace,
   project,
+  repositoryName,
   chatIds,
   changeLines,
   activeAt,
@@ -46,6 +49,8 @@ export function SidebarWorkspaceHoverCard({
 }: {
   workspace: Workspace;
   project: Project | null;
+  /** A cloud row's repository, as its sidebar header names it. */
+  repositoryName?: string;
   chatIds: readonly string[];
   changeLines: ChangeLineCounts;
   activeAt?: number;
@@ -53,17 +58,22 @@ export function SidebarWorkspaceHoverCard({
   onArchive: () => void;
   onMenuOpenChange: (open: boolean) => void;
 }) {
-  const chat = useWorkspaceStore(state => sidebarPreviewChat(workspace, chatIds, state.chats));
+  const cloud = isCloudWorkspace(workspace.path);
+  // The row's running turn, including another Mac's. Without one, a cloud
+  // card shows what its row shows: settled work on the row's clock.
+  const activity = useAnyChatWorkingActivity(chatIds);
+  const liveTurn = useCloudLiveTurn(workspace.path);
+  const settledCloud = cloud && activity === null && liveTurn !== "working";
+  const chat = useWorkspaceStore(state => sidebarPreviewChat(workspace, chatIds, state.chats, { skipUntitled: settledCloud }));
   const chatId = chat?.id;
   const sessions = useOptionalAgentSessions();
   const preview = useSessionsStore(state => {
     const slot = chat ? state.sessions[chat.id] : undefined;
-    return slot ? sidebarPreviewText(slot.messages) : "";
+    return slot ? sidebarPreviewText(slot.messages, { settled: settledCloud }) : "";
   });
   useEffect(() => {
     if (chatId && sessions) void sessions.hydrateChat(chatId).catch(() => {});
   }, [chatId, sessions]);
-  const cloud = isCloudWorkspace(workspace.path);
   const cloudStatus = useCloudWorkspaceStatus(cloud ? workspace.path : null);
   const cloudRunning = cloudStatus === "ready" || cloudStatus === "busy";
   const { availability } = useWorkbenchAvailability(workspace.path, cloud && cloudRunning);
@@ -88,8 +98,10 @@ export function SidebarWorkspaceHoverCard({
   const action = folder ? null : resolveCardActionKind(workspace, hasChanges, github);
   const chatTitle = chat?.title.trim();
   const title = chatTitle && chatTitle !== "Untitled" ? chatTitle : workspaceLabel(workspace);
-  const repoName = project?.name ?? workspace.repoSlug;
-  const at = Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, chat?.updatedAt ?? 0);
+  const repoName = repositoryName ?? project?.name ?? workspace.repoSlug;
+  const at = settledCloud
+    ? workspaceUpdatedAt(workspace, activeAt)
+    : Math.max(workspace.createdAt, workspace.lastActiveAt ?? 0, activeAt ?? 0, chat?.updatedAt ?? 0);
   const age = formatCompactAge(at);
   const prUrl = workspace.prUrl && parsePrUrl(workspace.prUrl)?.number === workspace.prNumber
     ? workspace.prUrl : null;
@@ -133,7 +145,7 @@ export function SidebarWorkspaceHoverCard({
         )}
         <span className="ml-auto flex min-w-0 items-center gap-1.5" title={repoName}>
           {cloud && !unified && <Cloud className="size-3.5 shrink-0" aria-label="Cloud workspace" />}
-          {project && <RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />}
+          {project && <RepositoryIcon project={project} name={repoName} className={REPOSITORY_ICON_CHIP_CLS} />}
           <span className="truncate">{repoName}</span>
         </span>
       </div>

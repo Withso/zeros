@@ -315,6 +315,7 @@ const commandTable: Record<string, CommandHandler> = {
   gh_pat_restore: notImpl("gh_pat_restore", 3.7),
   gh_method_disconnect: notImpl("gh_method_disconnect", 3.7),
   gh_credential_clear: notImpl("gh_credential_clear", 3.7),
+  gh_agent_credentials_use_own: notImpl("gh_agent_credentials_use_own", 3.7),
 
   // ── Custom window chrome (drag + zoom via JS, not CSS drag region) ─
   // See apps/desktop/electron/ipc/commands/window.ts for the rationale (macOS

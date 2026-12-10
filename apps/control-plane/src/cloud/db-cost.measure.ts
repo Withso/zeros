@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 import { cloudV2SharedBaseName } from "./resource-names.js";
 import { Hono } from "hono";
@@ -198,6 +198,22 @@ suite("database cost measurement", () => {
     } finally { await f.close(); }
   }, 120_000);
 
+  // A wake's boot calls (Run 11: hello, config and environment-reload were ~37 transactions per wake).
+  for (const active of [false, true]) it(`one worker boot (${active ? "active" : "legacy"})`, async () => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    try {
+      await f.login(f.creator, "codex");
+      if (active) await f.activate();
+      const features = `${f.features},history-replace-v1,history-digest-v1,chat-edit-v1,history-batch-v1,turn-events-v1,message-authority-v1,push-signals-v1,workspace-environment-reload-v1,boot-timings-v1,runtime-update-v1`;
+      const p = `boot.${active ? "active" : "legacy"}.`;
+      await per(f, `${p}worker.hello`, () => f.worker("hello", { protocol: 2, bootId: f.boot, runtimeSha256: "b".repeat(64) }, { features }));
+      if (active) await f.worker("execution-leases/boot-clean", { retirementId: randomUUID(), processes: 0, legacyMaterial: "none" }, { features });
+      await per(f, `${p}worker.config`, () => f.worker("config", undefined, { features, method: "GET" }));
+      await per(f, `${p}worker.activity`, () => f.worker("activity", { idle: true }, { features }));
+      await per(f, `${p}worker.environment-reload`, () => f.worker("environment-reload", { known: [], waitMs: 0 }, { features }));
+    } finally { await f.close(); }
+  }, 120_000);
+
   it("account event streams: idle minute and one catalog notice, by number of open streams", async () => {
     const f = await executionFixture(pool, { teamOwnership: true });
     const broker = new PostgresSecurityEventBroker(pool);
@@ -310,6 +326,65 @@ suite("database cost measurement", () => {
       await f.close();
     }
   }, windowMs + 120_000);
+
+  // A wake as the sweep sees it: the start's notice, a step that holds its slot for STEP_MS (Boat resume, runtime install,
+  // token delivery) and defers for the worker's hello, the hello, and the 30 s deadline after it. The step, the hello and
+  // the person's start run in their own scopes; what the scenario counts is the control plane's sweeping around them.
+  const STEP_MS = Number(process.env.DB_COST_WAKE_STEP_MS ?? 20_000);
+  for (const wakes of [1, 5]) it(`${wakes} overlapping workspace wake${wakes > 1 ? "s" : ""}`, async () => {
+    const f = await executionFixture(pool, { lifecycle: true, relay: true, teamOwnership: true, readyCopies: true, sharedBase: true });
+    const stops: Array<() => unknown> = [];
+    const name = `wake.${wakes}`;
+    try {
+      const base = randomUUID();
+      await pool.query(`INSERT INTO cloud_v2_computer_builds (id, org_id, version, recipe, state, reason, created_by, base_only, source_targets,
+          source_policy_version, snapshot_id, started_at, finished_at)
+        VALUES ($1, $2, 1, '{}', 'succeeded', 'manual', $3, true, '[]', 3, 'cv2-measure-base', now(), now())`, [base, f.organizationId, f.creator.id]);
+      await pool.query(`INSERT INTO cloud_v2_computers (org_id, active_build_id, snapshot_name) VALUES ($1, $2, 'cv2-measure-base')
+        ON CONFLICT (org_id) DO UPDATE SET active_build_id=excluded.active_build_id, snapshot_name=excluded.snapshot_name`, [f.organizationId, base]);
+      await pool.query(`INSERT INTO cloud_v2_shared_bases (name, channel, runtime_sha256, rebuild, state, build_id, heartbeat_at, ready_at, finished_at)
+        VALUES ($1, 'alpha', $2, 0, 'ready', $3, now(), now(), now())`, [cloudV2SharedBaseName("alpha", "b".repeat(64)), "b".repeat(64), randomUUID()]);
+      const ids = [f.workspace.id];
+      for (let i = 1; i < wakes; i++) ids.push((await f.store.createWorkspace({ id: randomUUID(), organizationId: f.organizationId, creatorUserId: f.creator.id,
+        name: `Wake ${i}`, repository: "example/project", sourceRepositoryId: "42", branch: `wake-${i}`, baseBranch: "main", computerBuildId: null })).id);
+      await pool.query("UPDATE cloud_v2_workspaces SET state='stopped', boat_sandbox_id='bx_' || substr(md5(id::text), 1, 12), lease_renewed_at=now() WHERE id = ANY($1)", [ids]);
+      const lifecycle = f.cp.lifecycle!;
+      const helloed: Promise<unknown>[] = [];
+      (lifecycle as unknown as { step: (workspace: { id: string; state: string }) => Promise<void> }).step = workspace => scope.run(`${name}.step`, async () => {
+        if (workspace.state !== "starting") throw new Error(`unexpected ${workspace.state} step`);
+        await delay(STEP_MS);
+        await f.store.defer(workspace.id, "starting", 30_000);
+        helloed.push(scope.run(`${name}.hello`, async () => { await delay(3_000); await f.store.acceptWorkerHello(await f.store.rotateWorkerToken(workspace.id), randomUUID()); }));
+      });
+      ambient = `${name}.warmup`;
+      stops.push(lifecycle.start(), f.cp.startLocalCommands(), f.cp.startAuthority());
+      await delay(15_000);
+      ambient = name;
+      const started = Date.now();
+      for (const [index, id] of ids.entries()) {
+        if (index) await delay(5_000);
+        await scope.run(`${name}.user`, () => f.store.transition(id, ["stopped"], "starting"));
+      }
+      await vi.waitFor(() => expect(helloed).toHaveLength(wakes), { timeout: STEP_MS + 60_000, interval: 500 });
+      await Promise.all(helloed);
+      await delay(35_000);
+      const windowMs = Date.now() - started;
+      ambient = `${name}.end`;
+      const states = (await pool.query<{ state: string }>("SELECT state FROM cloud_v2_workspaces WHERE id = ANY($1)", [ids])).rows.map(row => row.state);
+      expect(states).toEqual(ids.map(() => "running"));
+      const counted = entries.filter(entry => entry.scenario === name && entry.kind !== "stmt");
+      const bySource: Record<string, number> = {};
+      for (const entry of counted) bySource[sourceOf(entry)] = (bySource[sourceOf(entry)] ?? 0) + 1;
+      const sweep = counted.filter(entry => ["lifecycle", "builder", "sharedBase", "readyCopies"].includes(sourceOf(entry))).length;
+      results[name] = { wakes, windowMs, stepMs: STEP_MS, sweepTransactions: sweep, perWake: Math.round(sweep / wakes * 10) / 10, bySource,
+        probes: counted.filter(entry => /CloudV2SweepProbe\.(due|read)/.test(entry.site)).length, ...summary(name) };
+      // Each start sweeps at its notice, its step's end and its deadline: never on a fast cadence while its step runs.
+      expect(sweep / wakes).toBeLessThanOrEqual(10);
+    } finally {
+      for (const stop of stops) await stop();
+      await f.close();
+    }
+  }, STEP_MS + 240_000);
 
   it("the sweep probe removes the idle candidate scans and leaves a woken sweep as it was", () => {
     for (const name of ["idle.nothing-running", "idle.running-workspace"]) {

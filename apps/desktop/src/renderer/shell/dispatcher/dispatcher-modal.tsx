@@ -4,16 +4,8 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 
 import { useCreateOpenFocus } from "./create-open-focus";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Cloud, FolderOpen, Laptop, Plus } from "lucide-react";
+import { Cloud, Laptop } from "lucide-react";
 
-import { Button, GithubIcon } from "../../shared/ui";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "../../shared/ui/primitives/dropdown-menu";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Tabs, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
@@ -53,6 +45,7 @@ import { cloudCreateRequest } from "./cloud-create-request";
 import { cloudCreateFailureToastId, getCloudCreateRecovery, registerVisibleCreateDraft, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { CloudComputerRepositoryPicker } from "./cloud-computer-repository-picker";
+import { LocalProjectPicker } from "./local-project-picker";
 import { useGithubLevels } from "../../features/settings/cloud-github-levels";
 import { CloudComputerSourcePicker, computerBranchBase, computerSourceReadKey, warmComputerSources } from "./cloud-computer-source";
 import { CloudProjectPicker, CloudProjectRepositoriesMenu } from "./cloud-project-picker";
@@ -114,7 +107,6 @@ import { AuthContext } from "../../features/auth/auth-context";
 import { CloudWorkspacePausedNotice, useOrganizationCloudPaused } from "../../features/team/cloud-workspace-pause";
 import { CreateStartBanners } from "./create-start-banners";
 import { useNativeRuntime } from "../../platform/runtime";
-import { RepositoryIcon } from "../../features/repositories/repository-icon";
 import { CONTROL_PLANE_URL } from "../../features/team/control-plane";
 import { createComposerDraftKey, createComposerDraftOwner, createComposerDrafts } from "../../state/create-composer-drafts";
 import type { ComposerAttachment } from "../../features/agent/composer-attachments";
@@ -790,75 +782,20 @@ function ActiveDispatcherPage({
                 if (active && cloud.computerOwner) warmComputerSources(computerSourceReadKey(cloud.computerOwner, repository));
                 cloud.warmRepositoryAccess(repository);
               }}
-            /> : (
-            <DropdownMenu
+            /> : <LocalProjectPicker
+              projects={projects}
+              selected={selectedProject}
               open={active && projectMenuOpen}
               onOpenChange={setProjectMenuOpen}
-            >
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  aria-label="Choose project"
-                  disabled={busy}
-                  className="text-fg2 h-7 min-w-0 gap-1.5 px-2 text-sm font-normal hover:bg-transparent"
-                >
-                  <span className="max-w-[180px] truncate">
-                    {selectedProject?.name ?? "Choose project"}
-                  </span>
-                  <ChevronDown size={12} className="text-fg2 opacity-70" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                sideOffset={4}
-                className="min-w-[220px]"
-              >
-                {projects.length === 0 && (
-                  <DropdownMenuItem disabled>No projects yet</DropdownMenuItem>
-                )}
-                {projects.map((p) => (
-                  <DropdownMenuItem
-                    key={p.id}
-                    data-selected={p.id === selectedProjectId || undefined}
-                    onPointerEnter={() => warmCreateSourceProject(p)}
-                    onFocus={() => warmCreateSourceProject(p)}
-                    onSelect={() => selectProject(p.id)}
-                  >
-                    <span className="bg-bg2-hover inline-flex size-3.5 items-center justify-center rounded-sm text-xs">
-                      <RepositoryIcon
-                        project={p}
-                        className="size-full rounded-sm"
-                      />
-                    </span>
-                    <span className="truncate">{p.name}</span>
-                  </DropdownMenuItem>
-                ))}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => onOpenProject({ onSelect: selectAddedProject })}
-                >
-                  <FolderOpen className="text-fg2" strokeWidth={1.5} />
-                  <span>Open project</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() =>
-                    onOpenGithubProject({ onSelect: selectAddedProject, ...(unified ? { placement: "local" as const } : {}) })
-                  }
-                >
-                  <GithubIcon className="text-fg2" strokeWidth={1.5} />
-                  <span>Open GitHub project</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onSelect={() => onQuickStart({ onSelect: selectAddedProject })}
-                >
-                  <Plus className="text-fg2" strokeWidth={1.5} />
-                  <span>Start from scratch</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            )}
+              disabled={busy}
+              onSelect={selectProject}
+              warm={warmCreateSourceProject}
+              onOpenProject={() => onOpenProject({ onSelect: selectAddedProject })}
+              onOpenGithubProject={() =>
+                onOpenGithubProject({ onSelect: selectAddedProject, ...(unified ? { placement: "local" as const } : {}) })
+              }
+              onQuickStart={() => onQuickStart({ onSelect: selectAddedProject })}
+            />}
 
             {/* Source selection is metadata until Create is pressed. */}
             {cloud.computerMode && severalRepositories ? <CloudProjectRepositoriesMenu

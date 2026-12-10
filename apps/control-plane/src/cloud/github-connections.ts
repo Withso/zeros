@@ -4,7 +4,7 @@ import { devConnectionsEnabled } from "../dev-connections/config.js";
 import { HttpError } from "../authz.js";
 import type { GithubBackendConfig } from "../config.js";
 import type { Tx } from "../db.js";
-import { exchangeGithubToken } from "../github.js";
+import { exchangeGithubToken, revokeGithubAccessToken } from "../github.js";
 import { GithubTemporaryError, isGithubTemporary } from "../github-availability.js";
 import type { RepositoryRequest } from "../github-repository-authority.js";
 import { CloudGithubApi } from "./github-api.js";
@@ -24,6 +24,11 @@ import {
   type CloudGithubConnectionScope,
   type CloudGithubAccount,
   type CloudGithubCredentialSnapshot,
+  type CloudGithubRotation,
+  type GithubAccountSaveIntent,
+  type GithubAccountSaveResult,
+  GithubReconnectRequired,
+  syncGithubAuthorization,
 } from "./github-connections-store.js";
 import {
   CloudGithubCredentialSchema,
@@ -86,6 +91,36 @@ export type CloudGithubConnectionHealth =
   | "sso-required"
   | "rate-limited"
   | "unavailable";
+
+/** GitHub cannot revoke a refresh token on its own, so it is spent once and both
+ * access tokens are revoked. The grant itself is never revoked. */
+export async function retireGithubPair(fetchImpl: typeof fetch, config: GithubBackendConfig | null,
+  material: { accessToken: string; refreshToken: string }): Promise<boolean> {
+  if (!config) return false;
+  let minted: string | undefined;
+  try {
+    minted = (await exchangeGithubToken(fetchImpl, config, new URLSearchParams({
+      client_id: config.clientId, client_secret: config.clientSecret, grant_type: "refresh_token", refresh_token: material.refreshToken,
+    }), Date.now())).accessToken;
+  } catch { /* Already spent, expired or unreachable. */ }
+  const revoked = await Promise.all([material.accessToken, ...(minted ? [minted] : [])].map(async token => {
+    try {
+      return await revokeGithubAccessToken(fetchImpl, config, token);
+    } catch {
+      return false;
+    }
+  }));
+  return !!minted && revoked.every(Boolean);
+}
+
+/** The account connection's short-lived token; its refresh token never leaves the control plane. */
+export type GithubAccountToken = {
+  accessToken: string;
+  expiresAtMs: number;
+  login: string;
+  githubUserId: string;
+  connectionId: string;
+};
 
 /** Direct user-token requests let GitHub enforce the intersection of the human,
  * App/PAT permissions, SSO, and repository selection. Installation tokens are
@@ -152,10 +187,15 @@ export class CloudGithubConnections {
     this.profiles.remember(token, value);
     return value;
   }
-  private async refresh(
-    credential: AppCredential,
-    account: CloudGithubAccount,
-  ): Promise<AppCredential> {
+  /** The store saves the exchanged pair before it reads the new token's identity. */
+  private readonly rotation: CloudGithubRotation = {
+    exchange: credential => this.exchange(credential),
+    identify: accessToken => this.identity(accessToken, async () => {}),
+    revoke: async accessToken => {
+      if (this.config) await revokeGithubAccessToken(this.fetchImpl, this.config, accessToken);
+    },
+  };
+  private async exchange(credential: AppCredential): Promise<AppCredential> {
     const config = this.requireApp();
     const bundle = await exchangeGithubToken(
       this.fetchImpl,
@@ -168,8 +208,6 @@ export class CloudGithubConnections {
       }),
       Date.now(),
     );
-    const identity = await this.identity(bundle.accessToken, async () => {});
-    if (identity.id !== account.id) throw changed();
     return {
       method: "github-app",
       accessToken: bundle.accessToken,
@@ -180,7 +218,7 @@ export class CloudGithubConnections {
   }
   async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string,
     options: { refresh?: false; initial?: CloudGithubCredentialSnapshot } = {}) {
-    const refresh = (credential: AppCredential, account: CloudGithubAccount) => this.refresh(credential, account);
+    const refresh = this.rotation;
     let snapshot = options.initial ?? await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
@@ -207,7 +245,7 @@ export class CloudGithubConnections {
   }
   /** Only an authenticated desktop holding the signed grant for this row can renew it. */
   async deviceAppCredential(scope: CloudGithubConnectionScope, credentialId: string, rejectedTokenHash?: string) {
-    const snapshot = await this.store.deviceAppCredential(scope, credentialId, (material, account) => this.refresh(material, account), rejectedTokenHash);
+    const snapshot = await this.store.deviceAppCredential(scope, credentialId, this.rotation, rejectedTokenHash);
     if (snapshot.material.method !== "github-app") throw changed();
     return snapshot.material;
   }
@@ -302,11 +340,13 @@ export class CloudGithubConnections {
     const config = this.requireApp(),
       state = `zcg_${randomBytes(32).toString("base64url")}`,
       verifier = `${install ? INSTALL_ATTEMPT : ""}${randomBytes(32).toString("base64url")}`;
+    const account = await this.personalIntent(scope);
     const generation = await this.store.beginOauth(
       scope,
       expected,
       state,
       verifier,
+      ...(account ? [account] as const : []),
     );
     if (install) {
       const url = new URL(`/apps/${encodeURIComponent(config.appSlug)}/installations/new`, config.webBaseUrl);
@@ -360,13 +400,18 @@ export class CloudGithubConnections {
       const identity = await this.identity(bundle.accessToken, () =>
         this.store.assertCurrent(pending.scope, pending.expected),
       );
-      await this.store.save(pending.scope, pending.expected, identity, {
+      const material: AppCredential = {
         method: "github-app",
         accessToken: bundle.accessToken,
         refreshToken: bundle.refreshToken,
         expiresAt: bundle.expiresAtMs,
         refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
-      });
+      };
+      if (pending.account && config.accountConnection)
+        await this.saveAccount(pending.scope.userId, { ...pending.account, expected: pending.expected, select: true }, identity, material,
+          (tx, saved) => syncGithubAuthorization(tx, pending.scope.userId, identity, saved.outcome === "switched"));
+      else await this.store.save(pending.scope, pending.expected, identity, material,
+        tx => this.store.assertNotDisconnectedSince(tx, pending.scope.userId, pending.startedAt));
       return "connected";
     } catch (error) {
       // Consumed state cannot complete later. Retire only this attempt so the
@@ -378,6 +423,139 @@ export class CloudGithubConnections {
       }
       throw error;
     }
+  }
+  /** Personal Cloud's App row is the account connection, so its browser attempts carry an intent. */
+  private async personalIntent(scope: CloudGithubConnectionScope) {
+    if (!this.config?.accountConnection) return undefined;
+    const account = await this.store.account(scope.userId);
+    if (!account || account.scope.organizationId !== scope.organizationId.toLowerCase()) return undefined;
+    return account.row
+      ? { intent: "reconnect" as const, expectedGithubUserId: account.row.githubUserId }
+      : { intent: "connect" as const, expectedGithubUserId: null };
+  }
+  private async revokeQuietly(accessToken: string): Promise<boolean> {
+    if (!this.config) return false;
+    try {
+      return await revokeGithubAccessToken(this.fetchImpl, this.config, accessToken);
+    } catch {
+      return false;
+    }
+  }
+  /** Saves a pair GitHub has just minted into the account connection. A pair that cannot
+   * be saved is revoked; a replaced access token is revoked after commit. */
+  async saveAccount(
+    userId: string,
+    input: { intent: GithubAccountSaveIntent; expectedGithubUserId?: string | null; expected?: string; startedAt?: Date; select: boolean | "if-unset" },
+    identity: CloudGithubAccount,
+    material: AppCredential,
+    inTransaction?: (tx: Tx, result: GithubAccountSaveResult) => Promise<void>,
+  ): Promise<GithubAccountSaveResult> {
+    let result: GithubAccountSaveResult;
+    try {
+      result = await this.store.saveAccount(userId, input, identity, material, inTransaction);
+    } catch (error) {
+      await this.revokeQuietly(material.accessToken);
+      throw error;
+    }
+    if (result.replacedAccessToken) await this.revokeQuietly(result.replacedAccessToken);
+    return result;
+  }
+  /** The account connection's token with at least `minRemainingMs` left. `rejected` renews
+   * only when it is the SHA-256 of the current token. */
+  async accountToken(userId: string, options: { minRemainingMs?: number; rejected?: string } = {}, retried = false): Promise<GithubAccountToken> {
+    const account = await this.store.account(userId);
+    if (!account) throw new HttpError(404, "not_found", "Organization not found.");
+    if (!account.row) throw new GithubReconnectRequired(await this.store.accountMissingReason(account.scope));
+    try {
+      const snapshot = await this.store.accountCredential(account.scope, account.row.id, this.rotation, options);
+      if (snapshot.material.method !== "github-app") throw changed();
+      return {
+        accessToken: snapshot.material.accessToken,
+        expiresAtMs: snapshot.material.expiresAt,
+        login: snapshot.identity.login,
+        githubUserId: snapshot.identity.id,
+        connectionId: account.row.id,
+      };
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      // A reconnect, switch or disconnect replaced the row while this read ran.
+      if (!retried && (error.code === "github_authorization_changed" || error.code === "github_connection_required"))
+        return this.accountToken(userId, options, true);
+      // A lapsed lease may have spent the refresh token at GitHub; it is never replayed, so only a reconnect recovers.
+      if (error.code === "github_refresh_uncertain") throw new GithubReconnectRequired("expired");
+      if (!["github_authorization_changed", "github_connection_required", "github_authorization_expired"].includes(error.code)) throw error;
+      const current = await this.store.account(userId);
+      if (!current?.row) throw new GithubReconnectRequired(await this.store.accountMissingReason(account.scope));
+      if (!current.row.material || current.row.material.refreshExpiresAt <= Date.now() + 60_000) throw new GithubReconnectRequired("expired");
+      // The saved pair is still renewable, for example when only the identity read after a rotation failed.
+      throw new HttpError(503, "github_unavailable", "GitHub is temporarily unavailable.");
+    }
+  }
+  async accountConnection(userId: string) {
+    const account = await this.store.account(userId);
+    if (!account) throw new HttpError(404, "not_found", "Organization not found.");
+    const row = account.row;
+    if (row?.material && !row.leaseLapsed && row.material.refreshExpiresAt > Date.now() + 60_000)
+      return { enabled: true as const, connected: true, login: row.login, githubUserId: row.githubUserId, connectionId: row.id,
+        refreshExpiresAt: row.material.refreshExpiresAt };
+    if (row) return { enabled: true as const, connected: false, reason: "expired" as const, login: row.login, githubUserId: row.githubUserId };
+    return { enabled: true as const, connected: false, reason: await this.store.accountMissingReason(account.scope) };
+  }
+  /** A desktop's own legacy pair. With no connection it becomes the connection; otherwise it is
+   * spent and its new access token revoked, so the account keeps one rotating token. */
+  async adoptAccountPair(userId: string, refreshToken: string, known: CloudGithubAccount | null,
+    /** Rechecks the pair's grant under the connection lock, so a disconnect that committed
+     * during the exchange cannot be undone by this save. */
+    live: (tx: Tx) => Promise<void>)
+    : Promise<{ outcome: "adopted" | "discarded"; token?: GithubAccountToken }> {
+    const config = this.requireApp();
+    const account = await this.store.account(userId);
+    if (!account) throw new HttpError(404, "not_found", "Organization not found.");
+    const bundle = await exchangeGithubToken(this.fetchImpl, config, new URLSearchParams({
+      client_id: config.clientId, client_secret: config.clientSecret, grant_type: "refresh_token", refresh_token: refreshToken,
+    }), Date.now());
+    const material: AppCredential = { method: "github-app", accessToken: bundle.accessToken, refreshToken: bundle.refreshToken,
+      expiresAt: bundle.expiresAtMs, refreshExpiresAt: bundle.refreshTokenExpiresAtMs };
+    // A pair that does not become the connection is spent at GitHub, not only revoked.
+    const retire = () => this.retireAtGithub(material).catch(() => false);
+    const discarded = async () => {
+      const token = await this.accountToken(userId).catch(() => undefined);
+      return { outcome: "discarded" as const, ...(token ? { token } : {}) };
+    };
+    if (account.row) {
+      await retire();
+      return discarded();
+    }
+    let identity = known;
+    if (!identity) {
+      try {
+        identity = await this.identity(bundle.accessToken, async () => {});
+      } catch (error) {
+        await retire();
+        throw error;
+      }
+    }
+    let saved: GithubAccountSaveResult;
+    try {
+      // Adopt never replaces a row, so nothing else needs revoking after commit.
+      saved = await this.store.saveAccount(userId, { intent: "adopt", select: "if-unset" }, identity, material, live);
+    } catch (error) {
+      await retire();
+      // Another desktop's adopt won.
+      if (error instanceof HttpError && error.code === "github_account_connected") return discarded();
+      throw error;
+    }
+    return { outcome: "adopted", token: { accessToken: material.accessToken, expiresAtMs: material.expiresAt,
+      login: identity.login, githubUserId: identity.id, connectionId: saved.id } };
+  }
+  /** Commits first; GitHub is asked afterwards, and never to revoke the grant. */
+  async disconnectAccount(userId: string, inTransaction: (tx: Tx) => Promise<void>) {
+    const removed = await this.store.disconnectAccount(userId, inTransaction);
+    const retired = await Promise.all(removed.map(material => this.retireAtGithub(material)));
+    return { disconnected: true as const, remotelyRevoked: retired.length > 0 && retired.every(Boolean) };
+  }
+  private retireAtGithub(material: { accessToken: string; refreshToken: string }): Promise<boolean> {
+    return retireGithubPair(this.fetchImpl, this.config, material);
   }
   async status(scope: CloudGithubConnectionScope) {
     const { status, credential } = await this.store.statusCredential(scope);
@@ -500,7 +678,7 @@ export class CloudGithubConnections {
     const key = JSON.stringify([scope.organizationId, scope.userId]), until = this.sourceBackoff.get(key) ?? 0;
     if (until > Date.now()) throw new GithubTemporaryError("github_rate_limited", until - Date.now());
     const read = async (failedTokenSha256?: string): Promise<CloudGithubSourceBranches | CloudGithubSourcePullRequests> => {
-      const snapshot = await this.store.credential(scope, (credential, account) => this.refresh(credential, account), failedTokenSha256);
+      const snapshot = await this.store.credential(scope, this.rotation, failedTokenSha256);
       const authority = coalescedAuthorityCheck(() => snapshot.assertCurrent());
       // Conditional reads: an unchanged list answers 304, which GitHub does not count against the token's rate limit.
       const http = new CloudGithubHttp({ apiBaseUrl: this.config?.apiBaseUrl ?? "https://api.github.com",

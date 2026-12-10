@@ -8,6 +8,7 @@ import "./isolated-editor-drafts";
 import { createRoot } from "react-dom/client";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import type { Workspace } from "../platform/git";
+import type { CloudWorkspaceDocument } from "../platform/cloud-workspaces";
 import type { SessionsActions } from "../features/agent/sessions-context";
 import type { AuthContextValue } from "../features/auth/auth-context";
 import type { ChatThread } from "../state/store";
@@ -245,7 +246,8 @@ Object.assign(window, {
     const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
     const { setActiveOrganizationSelection } = await import("../features/team/active-team");
     const { controlPlane } = await import("../features/team/control-plane");
-    const { acceptCloudWorkspaceDocument, getCloudProjects, getCloudWorkspaceRows } = await import("../state/cloud-workspace-catalog");
+    const { acceptCloudWorkspaceDocument, cloudWorkspaceDocument, getCloudProjects, getCloudWorkspaceRows } = await import("../state/cloud-workspace-catalog");
+    const { parseCloudWorkspaceKey } = await import("../platform/bridge/cloud-workspace-key");
     if (shortcutHarness) shortcutCloudRows = getCloudWorkspaceRows;
     const { notifyProjectsChanged, setWorkspaceRowsForTesting } = await import("../state/use-projects");
     const organizationId = "11111111-1111-4111-8111-111111111111";
@@ -296,6 +298,19 @@ Object.assign(window, {
             transcriptState: "resident", messages: shortcutMessages(chat.id) });
         }
       }
+      // Run 11: a stop left cloud-one's last call unfinished, and a fresh
+      // Untitled chat moved cloud-two's newest chat stamp.
+      Object.assign(window, { appSidebarStaleCloudPreview: () => {
+        const [one, two] = cloudChats;
+        const slot = useSessionsStore.getState().sessions[one.id];
+        useSessionsStore.getState().setSession(one.id, { ...BLANK, ...slot, messages: [...(slot?.messages ?? []), {
+          id: `${one.id}-call`, kind: "tool", toolCallId: `${one.id}-call`, toolKind: "execute", status: "in_progress",
+          title: "Running python3 -m unittest discover -s tools/run_checks", createdAt: Date.now() - 50_000, updatedAt: Date.now() - 50_000,
+        }] });
+        const untitled = { ...two, id: `${two.id}-untitled`, title: "Untitled", updatedAt: Date.now() };
+        useWorkspaceStore.setState(state => ({ chats: [...state.chats, untitled] }));
+        return { rowAt: two.updatedAt };
+      } });
     }
     // Mirror the production catalog lifecycle into the shared read cache. The
     // fixture has no authenticated lifecycle controller or live cloud bridge.
@@ -308,6 +323,10 @@ Object.assign(window, {
     Object.assign(window, { appSidebarSelectOwner: (id: string | null) => {
       setActiveOrganizationSelection(id, id === null);
       useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    }, appSidebarSetCloudStatus: (key: string, status: string) => {
+      const prior = cloudWorkspaceDocument(parseCloudWorkspaceKey(key)!)!;
+      acceptCloudWorkspaceDocument({ ...prior, status, version: prior.version + 1, updatedAt: new Date().toISOString(),
+        generation: { ...prior.generation, observedState: status } } as CloudWorkspaceDocument);
     } });
     return { organizationId, otherOrganizationId, keys: fixtures.map(fixture => `cloud://${fixture.organizationId}/${fixture.id}`),
       projectIds: getCloudProjects().map(project => project.id) };
@@ -475,7 +494,7 @@ if (withBridge) {
 const { useWorkspaceStore } = await import("../state/store");
 const { AppSidebar } = await import("../shell/app-sidebar");
 const { useSidebarCollapsed } = await import("../shell/sidebar-collapsed");
-const { CollapsedSidebarControls } = await import("../shell/sidebar-toggle");
+const { ShellFrame } = await import("../shell/shell-frame");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { useSessionsStore, BLANK } =
   await import("../features/agent/sessions-store");
@@ -847,22 +866,18 @@ function Harness() {
   const folder = useWorkspaceStore((state) => state.lastWorkspaceFolder);
   const repoProject = registered.find((row) => row.id === activeRepoId);
   const { workspace: activeWorkspace } = useActiveWorkspace();
-  // Mirrors MainShellBody: collapse hides the sidebar, floats its controls
-  // over the content's corner, and the corner's owner keeps them clear.
+  // Mirrors MainShellBody: the title bar, sidebar column and island panel.
   const collapsed = useSidebarCollapsed();
-  const controlsVisible = collapsed && page !== "settings";
   return (
-    <div className="bg-bg1 text-fg1 fixed inset-0 flex overflow-hidden font-sans text-sm">
+    <div className="bg-nav-bg text-fg1 fixed inset-0 flex flex-col overflow-hidden font-sans text-sm">
       <Toaster />
       {shortcutHarness && <ShortcutReference />}
-      <AppSidebar hidden={page === "settings" || collapsed} />
+      <ShellFrame
+        sidebar={<AppSidebar hidden={page === "settings" || collapsed} />}
+        sidebarNavActive={page === "settings"}
+      >
       <main
-        className={[
-          "relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-          // Mirrors app-shell: the chat strip and the Dashboard header reserve
-          // the corner themselves; only Create still starts below it.
-          controlsVisible && page === "create" ? "mt-10" : "",
-        ].join(" ")}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         data-harness-page={page}
       >
         {page === "customize" ? (
@@ -889,7 +904,6 @@ function Harness() {
               workspace={activeWorkspace}
               workbenchCollapsed={!WorkbenchPane || workbenchCollapsed}
               onToggleWorkbench={toggleWorkbench}
-              windowControlsInset={collapsed}
             />
             {WorkbenchPane && <WorkbenchPane collapsed={workbenchCollapsed} onToggleWorkbench={toggleWorkbench} />}
           </div>
@@ -904,7 +918,7 @@ function Harness() {
           <div className="p-6">{page}</div>
         )}
       </main>
-      {controlsVisible && <CollapsedSidebarControls />}
+      </ShellFrame>
     </div>
   );
 }

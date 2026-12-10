@@ -11,8 +11,12 @@ vi.mock("../agents/adapters/cursor-sdk/host/host-client", () => ({
 }));
 
 vi.mock("../git/credential-broker", () => ({
+  agentGitCredentialsMode: () => "zeros",
   closeGitCredentialBroker: vi.fn(async () => undefined),
   prepareGitCredentialShellEnvironment: vi.fn(),
+  setAgentGitCredentials: vi.fn(),
+  terminalGitCredentialEnvironment: vi.fn(),
+  withoutAgentGitCredentialBroker: (env: Record<string, string>) => env,
 }));
 
 import { ZerosEngine } from "../zeros-engine";

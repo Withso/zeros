@@ -119,4 +119,67 @@ describe("pull request checks", () => {
     await act(async () => settle());
     expect(rerunButton()!.disabled).toBe(false);
   });
+
+  describe("why a check failed", () => {
+    const disclosure = (name: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-review-check="${name}"] button[aria-expanded]`);
+    const reasonText = () => host.querySelector("[data-review-check-reason]");
+
+    it("keeps the reason collapsed until the row's disclosure opens it, and closes it again", async () => {
+      await render(result([check("deploy", "startup_failure", { reason: "No runner matches the label gpu.", required: true })]));
+      const button = disclosure("deploy")!;
+      expect(button.tagName).toBe("BUTTON");
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(button.textContent).toContain("deploy");
+      expect(reasonText()).toBeNull();
+
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(reasonText()?.textContent).toBe("No runner matches the label gpu.");
+      expect(button.getAttribute("aria-controls")).toBe(reasonText()?.id);
+
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(reasonText()).toBeNull();
+    });
+
+    it("puts a decorative chevron in the X's slot inside the disclosure, right while closed and down while open", async () => {
+      await render(result([check("test", "failure", { reason: "3 tests failed" })]));
+      const button = disclosure("test")!;
+      const chevron = () => button.querySelector("[data-review-check-chevron]")!;
+      const cross = button.querySelector(".lucide-circle-x")!;
+      expect(chevron().getAttribute("aria-hidden")).toBe("true");
+      expect(chevron().parentElement).toBe(cross.parentElement!.parentElement);
+      expect(chevron().classList.contains("lucide-chevron-right")).toBe(true);
+      expect(button.getAttribute("type")).toBe("button");
+      expect(button.hasAttribute("data-list-row-disclosure")).toBe(true);
+      await act(async () => button.click());
+      expect(chevron().classList.contains("lucide-chevron-down")).toBe(true);
+    });
+
+    it("starts closed again when a check fails again after passing", async () => {
+      await render(result([check("test", "failure", { reason: "3 tests failed" })]));
+      await act(async () => disclosure("test")!.click());
+      expect(reasonText()).not.toBeNull();
+      await render(result([check("test", "success")]));
+      await render(result([check("test", "failure", { reason: "1 test failed" })]));
+      expect(disclosure("test")!.getAttribute("aria-expanded")).toBe("false");
+      expect(reasonText()).toBeNull();
+    });
+
+    it("keeps a check open across refreshes while it keeps failing", async () => {
+      await render(result([check("test", "failure", { reason: "3 tests failed" }), check("lint", "failure")]));
+      await act(async () => disclosure("test")!.click());
+      await render(result([check("lint", "failure"), check("test", "failure", { reason: "2 tests failed" })]));
+      expect(reasonText()?.textContent).toBe("2 tests failed");
+    });
+
+    it("leaves rows without a reason, and passing rows, as they were", async () => {
+      await render(result([check("lint", "failure"), check("build", "success", { reason: "Ignored" })]));
+      expect(host.querySelector("button[aria-expanded][data-list-row-disclosure]")).toBeNull();
+      expect(host.querySelector("[data-review-check-chevron]")).toBeNull();
+      const row = host.querySelector('[data-review-check="lint"]')!;
+      expect(row.firstElementChild?.classList.contains("lucide-circle-x")).toBe(true);
+    });
+  });
 });

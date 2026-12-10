@@ -17,9 +17,23 @@ export class TranscriptRereads {
   private readonly settled = new Map<string, number>();
   private readonly attempts = new Map<string, number>();
   private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAfter: number; run: () => void }>();
+  private readonly readEnds = new Map<string, () => void>();
   private disposed = false;
 
   noticed(chatId: string): void { this.noticedCount.set(chatId, (this.noticedCount.get(chatId) ?? 0) + 1); }
+
+  /** Resolves when the chat's current or next read ends, before any reread it chains (or when the chat is forgotten). One
+   * waiter per chat: a later call releases the earlier one. */
+  readEnded(chatId: string): Promise<void> {
+    this.endRead(chatId);
+    return new Promise(resolve => this.readEnds.set(chatId, resolve));
+  }
+
+  private endRead(chatId: string): void {
+    const end = this.readEnds.get(chatId);
+    this.readEnds.delete(chatId);
+    end?.();
+  }
 
   /** A read is starting: the count it can show. */
   started(chatId: string): number { return this.noticedCount.get(chatId) ?? 0; }
@@ -29,6 +43,7 @@ export class TranscriptRereads {
     this.attempts.delete(chatId);
     clearTimeout(this.timers.get(chatId)?.timer);
     this.timers.delete(chatId);
+    this.endRead(chatId);
   }
 
   /** A change noticed after the last successful read began is still owed a read. */
@@ -56,6 +71,7 @@ export class TranscriptRereads {
 
   /** Schedules the next paced retry. */
   failed(chatId: string, retry: () => void, retryAfterMs = 0): void {
+    this.endRead(chatId);
     if (this.disposed || this.timers.has(chatId)) return;
     const attempt = (this.attempts.get(chatId) ?? 0) + 1;
     this.attempts.set(chatId, attempt);
@@ -72,11 +88,13 @@ export class TranscriptRereads {
   forget(chatId: string): void {
     clearTimeout(this.timers.get(chatId)?.timer);
     for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.delete(chatId);
+    this.endRead(chatId);
   }
 
   clear(): void {
     for (const { timer } of this.timers.values()) clearTimeout(timer);
     for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.clear();
+    for (const chatId of [...this.readEnds.keys()]) this.endRead(chatId);
   }
 
   /** The provider retired: nothing more is scheduled. */

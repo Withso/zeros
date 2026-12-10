@@ -86,6 +86,8 @@ const PHANTOM_CLICK_WINDOW_MS = 250;
 
 export interface SidebarRepositoryHeaderProps {
   project: Project;
+  /** The repository's name when it differs from `project`'s. */
+  name?: string;
   /** Workspaces listed under the header. */
   count: number;
   /** The group's rows are folded away (its active row stays visible). */
@@ -103,6 +105,7 @@ export interface SidebarRepositoryHeaderProps {
 
 export function SidebarRepositoryHeader({
   project,
+  name = project.name,
   count,
   collapsed,
   active,
@@ -156,7 +159,7 @@ export function SidebarRepositoryHeader({
               className={REPOSITORY_TOGGLE_CLS}
               aria-expanded={!collapsed}
               aria-controls={groupId}
-              aria-label={`${project.name}, ${count}`}
+              aria-label={`${name}, ${count}`}
               onClick={() => {
                 const closedAt = contextMenuClosedAtRef.current;
                 contextMenuClosedAtRef.current = 0;
@@ -174,12 +177,12 @@ export function SidebarRepositoryHeader({
                 aria-hidden="true"
               >
                 {opening ? (
-                  <ZerosSpinner size={14} label={`Opening ${project.name}`} />
+                  <ZerosSpinner size={14} label={`Opening ${name}`} />
                 ) : (
-                  <RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />
+                  <RepositoryIcon project={project} name={name} className={REPOSITORY_ICON_CHIP_CLS} />
                 )}
               </span>
-              <span className="min-w-0 truncate">{project.name}</span>
+              <span className="min-w-0 truncate">{name}</span>
               <span className="text-fg3 shrink-0 font-normal tabular-nums">{count}</span>
             </span>
             {/* Settings, ⋯ and + appear before the arrow on a fade of the
@@ -198,7 +201,7 @@ export function SidebarRepositoryHeader({
                 <button
                   type="button"
                   className={SIDEBAR_ROW_ACTION_CLS}
-                  aria-label={`${project.name} settings`}
+                  aria-label={`${name} settings`}
                   onClick={openRepositoryPage}
                 >
                   <Settings strokeWidth={1.5} />
@@ -208,7 +211,7 @@ export function SidebarRepositoryHeader({
                     <button
                       type="button"
                       className={SIDEBAR_ROW_ACTION_CLS}
-                      aria-label={`More actions for ${project.name}`}
+                      aria-label={`More actions for ${name}`}
                       onPointerEnter={() => warmCreateSourceProject(project)}
                       onFocus={() => warmCreateSourceProject(project)}
                     >
@@ -273,7 +276,7 @@ export function SidebarRepositoryHeader({
                 <button
                   type="button"
                   className={SIDEBAR_ROW_ACTION_CLS}
-                  aria-label={`Create workspace in ${project.name}`}
+                  aria-label={`Create workspace in ${name}`}
                   onPointerEnter={() => warmCreateSourceProject(project)}
                   onFocus={() => warmCreateSourceProject(project)}
                   onClick={openCreate}
@@ -302,6 +305,7 @@ export function SidebarRepositoryHeader({
       </ContextMenu>
       <RepositoryIconDialog
         project={project}
+        name={name}
         open={iconDialogOpen}
         onOpenChange={setIconDialogOpen}
       />

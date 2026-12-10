@@ -1,6 +1,6 @@
 import { cursorSdkMode, cursorAutoReview } from "@zeros/protocol/agent-events";
 import type { HostErrorDetail, HostEvent, NativeAgent, NativeRun, NativeSDK, OpenParams, PromptParams } from "./native-types";
-import { CURSOR_VERSION } from "./native-types";
+import { CURSOR_INTERACTIVE_MESSAGE, CURSOR_VERSION } from "./native-types";
 import { CursorModelCatalog, type CursorModelRecord } from "./model-selection";
 
 interface Turn { id: string; run?: NativeRun; cancelled: boolean; accepting: boolean; steers: number; cancel?: Promise<void>; done: Promise<void>; finish(): void }
@@ -10,7 +10,7 @@ function isQuestion(value: unknown, depth = 0): boolean {
   return [row.type, row.name].some(name => typeof name === "string" && /^(?:askQuestion|askQuestionToolCall)$/.test(name)) ||
     (depth < 4 && [row.toolCall, row.taskUpdate, row.message].some(child => child && isQuestion(child, depth + 1)));
 }
-const interactiveError = () => new Error("Cursor requested interactive input, which is unavailable in cloud workspaces.");
+const interactiveError = () => new Error(CURSOR_INTERACTIVE_MESSAGE);
 const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
 
 /** The SDK's typed error fields (rate limit, blocked MCP servers), bounded. */

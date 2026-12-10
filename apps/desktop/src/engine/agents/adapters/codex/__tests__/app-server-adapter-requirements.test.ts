@@ -180,3 +180,28 @@ describe("Codex managed requirements", () => {
     expect(session.modes?.availableModes.map((mode) => mode.id)).toEqual(["ask", "auto-edit", "full-access", "read-only"]);
   });
 });
+
+describe("Codex managed local sessions", () => {
+  const localBlocked = (): ConfigRequirementsReadResponse => {
+    const response = managed(null, null);
+    return { ...response, requirements: { ...response.requirements!, allowLocal: false } };
+  };
+
+  it.each(["new", "resume"] as const)("refuses a %s chat with the organization policy when local sessions are disallowed", async (kind) => {
+    native.requirements = localBlocked();
+    const codex = adapter();
+    const opened = kind === "new"
+      ? codex.newSession({ cwd: "/tmp/proj", env: env("ask") })
+      : codex.loadSession({ sessionId: "thread-old", cwd: "/tmp/proj", env: env("ask") });
+    await expect(opened).rejects.toThrow(/organization's Codex policy does not allow local Codex sessions/);
+    expect(native.startThread).not.toHaveBeenCalled();
+    expect(native.request.mock.calls.some(([method]) => method === "thread/resume" || method === "thread/start")).toBe(false);
+  });
+
+  it("starts normally when managed policy allows local sessions", async () => {
+    const response = managed(null, null);
+    native.requirements = { ...response, requirements: { ...response.requirements!, allowLocal: true } };
+    await adapter().newSession({ cwd: "/tmp/proj", env: env("ask") });
+    expect(native.startThread).toHaveBeenCalledOnce();
+  });
+});

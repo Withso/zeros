@@ -123,11 +123,12 @@ export const cloudV2LeasesDue = (before: SqlFragment) => sql`FROM cloud_v2_works
 /** Recoverable failed workspaces that failed before `before` and nothing else holds (CloudV2Store.healCandidates). */
 export const cloudV2HealCandidates = (before: SqlFragment) => sql`FROM cloud_v2_workspaces w WHERE ${CLOUD_V2_HEALABLE_FAILURE_W} AND updated_at < ${before}
          AND maintenance_attempt IS NULL AND recovery_attempt_id IS NULL AND execution_transition_id IS NULL`;
-/** Milliseconds until the next lifecycle step or activation is due, as a scalar subquery (CloudV2Store.nextLifecycleDue
- * and the sweep probe's statement). */
-export const CLOUD_V2_LIFECYCLE_NEXT_DUE_MS = sql`(SELECT (extract(epoch FROM min(due) - clock_timestamp()) * 1000)::float8 FROM (
-  SELECT coalesce(next_attempt_at,clock_timestamp()) AS due FROM cloud_v2_workspaces WHERE state IN ('creating','starting','stopping','deleting')
+/** Milliseconds until the next lifecycle step (among the workspace rows `claimable` admits) or activation is due, as a
+ * scalar subquery (CloudV2Store.nextLifecycleDue and the sweep probe's statement). */
+const cloudV2LifecycleNextDueMs = (claimable: SqlFragment) => sql`(SELECT (extract(epoch FROM min(due) - clock_timestamp()) * 1000)::float8 FROM (
+  SELECT coalesce(next_attempt_at,clock_timestamp()) AS due FROM cloud_v2_workspaces WHERE state IN ('creating','starting','stopping','deleting') AND ${claimable}
   UNION ALL SELECT next_attempt_at FROM cloud_v2_execution_activations WHERE phase IN ('draining','authorizing','booting')) pending)`;
+export const CLOUD_V2_LIFECYCLE_NEXT_DUE_MS = cloudV2LifecycleNextDueMs(sql`true`);
 /** Lifecycle rows a claim may lease now (CloudV2Store.claimPending). */
 export const cloudV2ClaimableWorkspaces = (states: SqlFragment, excludeIds: SqlFragment) => sql`FROM cloud_v2_workspaces
   WHERE state IN ('creating','starting','stopping','deleting') AND state = ANY(${states})
@@ -1509,7 +1510,7 @@ export class CloudV2Store {
   async beginWorkerHello(token: string, bootId: string, actingUser = false, runtimeSha256?: string, syncContext = false, recovery = false, bootTimings = false, transaction?: Tx, messageAuthority = false): Promise<CloudV2WorkerSession | null> {
     let authorityMode: "message-authority-v1" | undefined;
     const begin = async (tx: Tx) => {
-      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; recovery_attempt_id: string | null; access_epoch: string; login_revision: string; previous_boot_id: string | null }>(
+      const result = await tx.query<Row & { execution_mode: "legacy" | "prepared" | "active"; execution_transition_id: string | null; recovery_attempt_id: string | null; access_epoch: string; login_revision: string; previous_boot_id: string | null }>(
       `WITH prior AS MATERIALIZED (
          SELECT id AS prior_id,worker_boot_id AS previous_boot_id FROM cloud_v2_workspaces w
          WHERE worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS} FOR UPDATE)
@@ -1522,7 +1523,7 @@ export class CloudV2Store {
          worker_boot_id=$2, acting_user_boot_ids=CASE WHEN $3 THEN ARRAY[$2::uuid] ELSE '{}'::uuid[] END,
          worker_recovery_boot_id=CASE WHEN $4 THEN $2 ELSE NULL END
        FROM prior WHERE w.id=prior.prior_id AND worker_token_hash=$1 AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}
-       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},execution_mode,recovery_attempt_id,access_epoch::text,login_revision::text,prior.previous_boot_id`, [hashCloudV2Token(token), bootId, actingUser, recovery]);
+       RETURNING ${COLUMNS.replace(/\b(\w+)\b/g, "w.$1")},execution_mode,execution_transition_id,recovery_attempt_id,access_epoch::text,login_revision::text,prior.previous_boot_id`, [hashCloudV2Token(token), bootId, actingUser, recovery]);
       const current = result.rows[0];
       if (current?.execution_mode === "active") {
         if (!actingUser || !this.prompts.execution) throw new HttpError(409, "worker_update_required", "Update the worker before shared execution");
@@ -1536,8 +1537,10 @@ export class CloudV2Store {
     };
     const { rows } = await (transaction ? begin(transaction) : withSystemTx(this.pool, begin));
     const row = rows[0];
+    // The same fields as workerSession: hello configures from this snapshot of its bound session.
     return row ? { ...workspace(row), accessEpoch: row.access_epoch, loginRevision: row.login_revision, executionMode: row.execution_mode,
-      ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}), ...(authorityMode ? { authorityMode } : {}) } : null;
+      ...(row.recovery_attempt_id ? { recoveryAttemptId: row.recovery_attempt_id } : {}),
+      ...(row.execution_transition_id ? { executionTransitionId: row.execution_transition_id } : {}), ...(authorityMode ? { authorityMode } : {}) } : null;
   }
 
   /** A starting workspace whose worker hello was refused for its runtime: the
@@ -1800,11 +1803,11 @@ export class CloudV2Store {
   }
 
   /** Running workspaces whose worker went silent with work pending since before `before`, longest silent first:
-   * `pending` is a turn when one was begun, else a message. */
+   * `pending` is a turn when a silent turn matched (the same term as the selection), else a message. */
   async silentWorkers(before: Date, limit = 4): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; silent_since: Date; turn: boolean }>(
       `SELECT w.id,greatest(coalesce(w.active_at,w.updated_at),coalesce(w.running_at,w.updated_at)) AS silent_since,
-         EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id AND p.state IN ('dispatching','accepted')) AS turn
+         ${SILENT_TURN(sql`$1`).text} AS turn
        ${cloudV2SilentWorkers(sql`$1`).text} ORDER BY silent_since LIMIT $2`, [before, limit]));
     return rows.map(row => ({ id: row.id, silentSince: row.silent_since.toISOString(), pending: row.turn ? "turn" : "message" }));
   }
@@ -1891,10 +1894,13 @@ export class CloudV2Store {
   }
 
   /** Milliseconds until a lifecycle row next becomes claimable, by the
-   * database clock that claims use; null when no row is in a lifecycle state. */
-  async nextLifecycleDue(): Promise<number | null> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ due_in_ms: number | null }>(
-      `SELECT ${CLOUD_V2_LIFECYCLE_NEXT_DUE_MS.text} AS due_in_ms`));
+   * database clock that claims use; null when no row is in a lifecycle state.
+   * A caller may count only the rows it could claim: in `states`, not in `excludeIds`. Activations always count. */
+  async nextLifecycleDue(claimable?: { states: readonly CloudV2WorkspaceState[]; excludeIds: readonly string[] }): Promise<number | null> {
+    const { rows } = await withSystemTx(this.pool, tx => claimable
+      ? tx.query<{ due_in_ms: number | null }>(`SELECT ${cloudV2LifecycleNextDueMs(sql`state = ANY($1::text[]) AND NOT (id = ANY($2::uuid[]))`).text} AS due_in_ms`,
+        [claimable.states, claimable.excludeIds])
+      : tx.query<{ due_in_ms: number | null }>(`SELECT ${CLOUD_V2_LIFECYCLE_NEXT_DUE_MS.text} AS due_in_ms`));
     const due = rows[0]?.due_in_ms ?? null;
     return due === null ? null : Math.max(0, due);
   }

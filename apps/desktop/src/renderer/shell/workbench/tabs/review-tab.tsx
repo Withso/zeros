@@ -816,6 +816,7 @@ export function ReviewView({
               onRetry={() => void refresh()}
               chats={commitChats}
               onOpenChat={openChat}
+              incoming={snap.commitsIncoming}
             />
           </div>
         )}

@@ -19,6 +19,13 @@ export const Cursor = { models: { list: async () => [
   ] }] },
 ] } };
 
+/** Closes this host's IPC channel but stays alive for a while, as a dying host does before its exit is known. */
+function lingerDisconnected(): void {
+  process.removeAllListeners("disconnect");
+  process.disconnect!();
+  setTimeout(() => process.exit(0), 1_500);
+}
+
 /** Offline SDK double behind the real child host and IPC protocol. No test
  * hooks enter the shipped host; esbuild aliases this module in tests only. */
 export class Agent {
@@ -37,7 +44,7 @@ export class Agent {
       inspect?: boolean; applicationEnvironment?: boolean; hang?: boolean; sendHang?: boolean; sendDelay?: number;
       waitHang?: boolean; eof?: boolean; authError?: boolean; steer?: SteerAckOutcome; outputFailure?: boolean;
       backgroundShell?: boolean; ambientPid?: number; rateLimited?: "send" | "stream"; blockMcp?: string; mcpNames?: boolean; stderr?: number; cliConfig?: boolean;
-      reconnect?: number;
+      reconnect?: number; streamError?: boolean; killed?: boolean; disconnect?: "turn" | "idle";
     };
     const id = `run-${++this.sends}`;
     this.billed = fixture.billed;
@@ -80,15 +87,19 @@ export class Agent {
     return { id,
       stream: async function* () {
         if (fixture.eof) process.exit(0);
+        if (fixture.killed) process.kill(process.pid, "SIGKILL");
         for (const frame of fixture.frames ?? []) {
           if (stopped) break;
           if (frame.kind === "message") yield frame.value; else await callbacks(frame);
         }
         if (fixture.rateLimited === "stream") throw rateLimited();
+        if (fixture.streamError) throw new Error("Synthetic stream failure");
+        if (fixture.disconnect === "turn") { lingerDisconnected(); await done; }
         if (fixture.hang) { yield { type: "assistant", message: { content: [{ type: "text", text: "Ready" }] } }; await done; }
       },
       wait: async () => {
         if (fixture.waitHang) await new Promise(() => {});
+        if (fixture.disconnect === "idle") setTimeout(lingerDisconnected, 50);
         if (fixture.outputFailure) {
           const send = process.send!.bind(process);
           process.send = ((frame: Serializable, callback: (error: Error | null) => void) => {

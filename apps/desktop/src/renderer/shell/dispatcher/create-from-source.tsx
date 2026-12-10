@@ -55,6 +55,8 @@ import { RepositoryIcon } from "../../features/repositories/repository-icon";
 import {
   branchBase,
   defaultDispatcherBase,
+  searchBranches,
+  searchPullRequests,
   type DispatcherBase,
 } from "./dispatcher-source";
 
@@ -285,14 +287,12 @@ export function CreateFromSource({
     setOpen(false);
   };
   const q = query.trim().toLowerCase();
-  const localRows = branches.filter((b) => b.name.toLowerCase().includes(q));
+  const localRows = searchBranches(branches, query);
   const remoteRows =
     catalog?.branchSource === "remote"
-      ? catalog.branches.filter((b) => b.name.toLowerCase().includes(q))
+      ? searchBranches(catalog.branches, query)
       : [];
-  const prs = (prsRead.data ?? NO_PRS).filter((p) =>
-    `${p.title} ${p.headBranch} ${p.number}`.toLowerCase().includes(q),
-  );
+  const prs = searchPullRequests(prsRead.data ?? NO_PRS, query);
   const refreshing = branchesRead.refreshing || remoteRead.refreshing || prsRead.refreshing;
   const refresh = () => {
     branchesRead.refresh();

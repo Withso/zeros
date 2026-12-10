@@ -497,6 +497,17 @@ describe("applyUpdate — question tool-call identity + stamp durability", () =>
 });
 
 describe("applyUpdate — error_notice rows", () => {
+  it("keeps a closed failure reason and drops one that could carry provider text", () => {
+    const notice = (noticeId: string, failureReason: string) => ({ sessionId: "s", update: { sessionUpdate: "error_notice", noticeId,
+      severity: "error", recoverable: false, message: "The agent could not complete this request.", failureReason } }) as SessionNotification;
+    const [closed] = applyUpdate([], notice("closed", "reason=host_exited signal=SIGKILL exit=0 method=prompt"));
+    expect(closed).toMatchObject({ failureReason: "reason=host_exited signal=SIGKILL exit=0 method=prompt" });
+    const [native] = applyUpdate([], notice("native", "reason=run_error_event name=ConnectError native_code=resource_exhausted status=429"));
+    expect(native).toMatchObject({ failureReason: "reason=run_error_event name=ConnectError native_code=resource_exhausted status=429" });
+    for (const [id, value] of [["text", "reason=run_error_event detail=secret words"], ["free", "Connection reset by peer"], ["upper", "reason=Host"],
+      ["worker code", "reason=run_error_event code=resource_exhausted"]])
+      expect(applyUpdate([], notice(id, value))[0]).not.toHaveProperty("failureReason");
+  });
   it("retains autonomous failure classification across persistence and replay", () => {
     const notification = {
       sessionId: "s",

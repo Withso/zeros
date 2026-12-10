@@ -47,6 +47,7 @@ import {
 import { toast } from "../../shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
+  ghAgentCredentialsUseOwn,
   ghAppCancel,
   ghAuthSnapshot,
   ghMethodDisconnect,
@@ -69,8 +70,11 @@ import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useNativeRuntime } from "../../platform/runtime";
 import { InlineLoginTerminal } from "./inline-login-terminal";
 import {
+  githubAccountState,
+  githubAccountStatusCopy,
   githubAppConnectOptions,
   githubAutomaticSetup,
+  type GithubAccountState,
   githubHealthDetailCopy,
   githubHealthNeedsAttention,
   githubMethodDescription,
@@ -198,6 +202,19 @@ function HealthDetail({ summary }: { summary: GithubCredentialSummary }) {
   );
 }
 
+function AccountStatus({ state, hasToken }: { state: GithubAccountState; hasToken: boolean }) {
+  const copy = githubAccountStatusCopy(state, hasToken);
+  if (copy === null) return null;
+  return (
+    <div className="text-fg2 flex min-h-8 items-center gap-2 text-xs leading-4.5">
+      {state === "available" ? null : (
+        <TriangleAlert className="text-yellow-text size-4 shrink-0" aria-hidden="true" />
+      )}
+      <span>{copy}</span>
+    </div>
+  );
+}
+
 export function GitHubSection({
   surfaceActive = true,
   title = "GitHub",
@@ -235,6 +252,7 @@ export function GitHubSection({
   // Disconnect and Cancel can leave gh-cli selected but unconfigured; do not reopen automatic setup.
   const [autoSetupDismissed, setAutoSetupDismissed] = useState(false);
   const [disconnectAppOpen, setDisconnectAppOpen] = useState(false);
+  const [disconnectingScope, setDisconnectingScope] = useState<"this-mac" | "everywhere" | null>(null);
   const disconnectCancelRef = useRef<HTMLButtonElement>(null);
   const disconnectAppTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -247,6 +265,7 @@ export function GitHubSection({
   );
   const hasConfirmedSnapshot = connection.data !== undefined;
   const snapshot = connection.data ?? EMPTY_SNAPSHOT;
+  const accountState = githubAccountState(snapshot);
   const confirmedCloudMethod = shared.read.readError ? null : shared.read.data?.selectedMethod;
 
   const refreshSnapshot = useCallback(
@@ -287,8 +306,33 @@ export function GitHubSection({
     [accountId, authKey],
   );
 
+  // The account is connected but this Mac has no token for it yet: selecting fetches one, no browser.
+  const selectAccountOnMac = useCallback(async () => {
+    setBusyMethod("github-app");
+    setTerminalOpen(false);
+    setSetup(null);
+    try {
+      ghAuthStatusCache.setData(authKey, await ghMethodSelect("github-app", accountId));
+      if (snapshot.selectedMethod !== "github-app") {
+        trackGithubMethodSelected({
+          method: "github-app",
+          previousMethod: snapshot.selectedMethod,
+          hadOtherCredential: hasOtherCredential(snapshot, "github-app"),
+        });
+      }
+    } catch (error) {
+      toast.error(`Couldn’t use ${githubMethodLabel("github-app")}`, { description: errorMessage(error) });
+    } finally {
+      setBusyMethod(null);
+    }
+  }, [snapshot, authKey, accountId]);
+
   const selectMethod = useCallback(
     async (method: GithubAuthMethod, target: GithubPlace | "shared" = "shared") => {
+      if (method === "github-app" && target !== "cloud" && accountState === "available") {
+        await selectAccountOnMac();
+        return;
+      }
       const status = snapshot.methods[method];
       const cloudMethod = owner && method !== "gh-cli" ? shared.read.data?.methods[method] : undefined;
       const configured = target === "cloud" ? cloudMethod?.configured
@@ -326,7 +370,7 @@ export function GitHubSection({
         setBusyMethod(null);
       }
     },
-    [snapshot, owner, shared, authKey, accountId],
+    [snapshot, owner, shared, authKey, accountId, accountState, selectAccountOnMac],
   );
 
   const finishCliTerminal = useCallback(async () => {
@@ -422,10 +466,11 @@ export function GitHubSection({
 
   const connectApp = useCallback(async (options?: {
     forceInstall?: boolean;
+    switchAccount?: boolean;
   }) => {
     const attempt = appAttemptRef.current;
-    // Open setup before the install request so start failures stay visible inline.
-    if (options?.forceInstall) setSetup({ method: "github-app", place: "shared" });
+    // Open setup before the request so start failures stay visible inline.
+    if (options?.forceInstall || options?.switchAccount) setSetup({ method: "github-app", place: "shared" });
     setBusyMethod("github-app");
     setAppError(null);
     const app = snapshot.methods["github-app"];
@@ -438,15 +483,18 @@ export function GitHubSection({
       entryPoint: "settings",
     });
     try {
-      const target = options?.forceInstall ? "shared" : place;
+      const target = options?.forceInstall || options?.switchAccount ? "shared" : place;
       // A control plane with workspace selection saves Cloud's App from the same grant without
       // selecting it; older ones need the in-memory Cloud PAT restore.
       const keepCloud = target === "local" && !!owner && shared.read.data?.workspaceSelection === true;
+      const sharedTarget = keepCloud ? { shared: { ...shared.target(), keepSelection: true as const } }
+        : owner && (target !== "local" || confirmedCloudMethod) ? { shared: shared.target() } : {};
       const started = await connectSettingsGithubApp({
         ...connectOptions,
         ...(target === "cloud" ? { preserveSelectedMethod: true } : {}),
-        ...(keepCloud ? { shared: { ...shared.target(), keepSelection: true as const } }
-          : owner && (target !== "local" || confirmedCloudMethod) ? { shared: shared.target() } : {}),
+        ...sharedTarget,
+        ...(options?.switchAccount ? { switchAccount: true } : {}),
+        ...("shared" in sharedTarget && personalCloud ? { personalCloud: true } : {}),
       }, !keepCloud && target === "local" && confirmedCloudMethod === "pat");
       if (attempt !== appAttemptRef.current || !started) return;
       if (started.flowKind === "install") {
@@ -475,7 +523,7 @@ export function GitHubSection({
     } finally {
       setBusyMethod(null);
     }
-  }, [snapshot.methods, owner, shared, place, confirmedCloudMethod]);
+  }, [snapshot.methods, owner, shared, place, confirmedCloudMethod, personalCloud]);
 
   const cancelApp = useCallback(async () => {
     const attempt = appAttemptRef.current;
@@ -566,20 +614,34 @@ export function GitHubSection({
   }, [authKey]);
 
   const removeMethod = useCallback(
-    async (method: GithubAuthMethod) => {
+    async (method: GithubAuthMethod, scope?: "this-mac" | "everywhere") => {
       setBusyMethod(method);
       try {
         // Even an empty App row may have a shared exchange in flight against this generation.
-        if (owner && method === "github-app")
+        // Disconnecting the account's connection from this Mac alone leaves Cloud as it is.
+        if (owner && method === "github-app" && !scope)
           await shared.change({ action: "disconnect", method });
-        const result = await ghMethodDisconnect(method, accountId);
+        const result = scope ? await ghMethodDisconnect(method, accountId, scope) : await ghMethodDisconnect(method, accountId);
+        // The account disconnect ends Personal's Cloud App with it; another organization keeps its own row. It runs
+        // second so a failed account disconnect leaves Cloud untouched.
+        if (owner && method === "github-app" && scope === "everywhere" && !personalCloud) {
+          try {
+            await shared.change({ action: "disconnect", method });
+          } catch (error) {
+            ghAuthStatusCache.setData(authKey, result.snapshot);
+            toast.error(`Disconnected from your Zeros account. ${owner.name} still has its GitHub App.`, {
+              description: errorMessage(error),
+            });
+            return;
+          }
+        }
         ghAuthStatusCache.setData(authKey, result.snapshot);
         setSetup(current => current?.method === method ? null : current);
         if (method === "gh-cli") setTerminalOpen(false);
         if (method === "github-app") setAppWaiting(false);
         if (method === "gh-cli") setAutoSetupDismissed(true);
         if (method === "github-app") {
-          toast.info("GitHub App disconnected", {
+          toast.info(scope === "everywhere" ? "GitHub App disconnected everywhere" : "GitHub App disconnected", {
             description: "gh CLI auth is now selected.",
           });
         } else if (method === "pat") {
@@ -624,8 +686,17 @@ export function GitHubSection({
         setDisconnectAppOpen(false);
       }
     },
-    [restorePat, owner, shared, authKey, accountId],
+    [restorePat, owner, shared, authKey, accountId, personalCloud],
   );
+
+  const disconnectAccountApp = async (scope: "this-mac" | "everywhere") => {
+    setDisconnectingScope(scope);
+    try {
+      await removeMethod("github-app", scope);
+    } finally {
+      setDisconnectingScope(null);
+    }
+  };
 
   const automaticSetup = useMemo(() => {
     return githubAutomaticSetup(snapshot, hasConfirmedSnapshot);
@@ -651,6 +722,13 @@ export function GitHubSection({
       toast.error("Couldn’t stop using GitHub on this Mac", { description: errorMessage(error) });
     } finally { setBusyMethod(null); }
   };
+  const [usingOwnLogin, setUsingOwnLogin] = useState(false);
+  const switchToOwnLogin = async () => {
+    setUsingOwnLogin(true);
+    try { ghAuthStatusCache.setData(authKey, await ghAgentCredentialsUseOwn(accountId)); }
+    catch (error) { toast.error("Couldn’t switch agents to your own login", { description: errorMessage(error) }); }
+    finally { setUsingOwnLogin(false); }
+  };
   const clearCloud = async () => {
     setBusyMethod("github-app");
     try { await shared.change({ action: "deselect" }); invalidateCloud(); }
@@ -663,6 +741,14 @@ export function GitHubSection({
 
   return (
     <>
+      {snapshot.agentCredentials?.notice && (
+        <SettingsGroup aria-label="Agent Git login">
+          <SettingsRow label="Agent Git login" hint="Agents use your Zeros GitHub method">
+            <Button size="compact" loading={usingOwnLogin} disabled={!hasConfirmedSnapshot || busyMethod !== null}
+              onClick={() => void switchToOwnLogin()}>Use my own login</Button>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
       {workspaceIdentity && !firstRun && (
         <SettingsGroup title="Workspace identity">
           <GithubWorkspaceMethod place="local" methods={localMethods}
@@ -720,7 +806,32 @@ export function GitHubSection({
                     </Button>
                   ) : null}
 
-                  {summary.configured || cloudMethod?.configured ? (
+                  {method === "github-app" && accountState === "available" ? (
+                    <Button
+                      type="button"
+                      {...(workspaceIdentity ? { size: "compact" as const } : {})}
+                      loading={busyMethod === "github-app"}
+                      disabled={!hasConfirmedSnapshot || (busyMethod !== null && busyMethod !== "github-app") || appWaiting}
+                      onClick={() => void selectAccountOnMac()}
+                    >
+                      Use on this Mac
+                    </Button>
+                  ) : null}
+                  {/* A saved App this Mac does not use keeps its menu beside "Use on this Mac". */}
+                  {method === "github-app" && accountState === "available" && !summary.configured && !cloudMethod?.configured ? null
+                  : method === "github-app" && accountState === "reconnect" && !settingUp ? (
+                    <Button
+                      type="button"
+                      {...(workspaceIdentity ? { size: "compact" as const } : {})}
+                      disabled={!hasConfirmedSnapshot || busyMethod !== null || appWaiting}
+                      onClick={() => {
+                        setSetup({ method: "github-app", place: "shared" });
+                        void connectApp();
+                      }}
+                    >
+                      Reconnect
+                    </Button>
+                  ) : summary.configured || cloudMethod?.configured ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <IconButton
@@ -765,14 +876,20 @@ export function GitHubSection({
                             <RefreshCw /> Check connection
                           </DropdownMenuItem>
                         )}
-                        <DropdownMenuItem
-                          onSelect={() => {
-                            setSetup({ method, place: "shared" });
-                            setTerminalOpen(method === "gh-cli");
-                          }}
-                        >
-                          <RefreshCw /> Reconnect / replace
-                        </DropdownMenuItem>
+                        {method === "github-app" && accountState ? (
+                          <DropdownMenuItem onSelect={() => void connectApp({ switchAccount: true })}>
+                            <RefreshCw /> Switch GitHub account
+                          </DropdownMenuItem>
+                        ) : (
+                          <DropdownMenuItem
+                            onSelect={() => {
+                              setSetup({ method, place: "shared" });
+                              setTerminalOpen(method === "gh-cli");
+                            }}
+                          >
+                            <RefreshCw /> Reconnect / replace
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuSeparator />
                         <DropdownMenuItem
                           className="text-red-text focus:text-red-text"
@@ -1009,6 +1126,11 @@ export function GitHubSection({
                       </div>
                     )}
                   </div>
+                ) : method === "github-app" && accountState && githubAccountStatusCopy(accountState, summary.configured) ? (
+                  <div className={detailCls}>
+                    <AccountStatus state={accountState} hasToken={summary.configured} />
+                    {selected && summary.configured && <HealthDetail summary={summary} />}
+                  </div>
                 ) : selected && !(workspaceIdentity && summary.health === "connected") &&
                   // An unavailable probe can be unconfigured but still needs a diagnosis.
                   (summary.configured || summary.health !== "not-connected") ? (
@@ -1060,7 +1182,9 @@ export function GitHubSection({
             if (workspaceIdentity) {
               const hint = method === "gh-cli"
                 ? summary.login ? `@${summary.login} on this Mac` : "Local only"
-                : summary.login ? `@${summary.login}` : cloudMethod?.login ? `@${cloudMethod.login}` : "Not connected";
+                : summary.login ? `@${summary.login}` : cloudMethod?.login ? `@${cloudMethod.login}`
+                : method === "github-app" && snapshot.account?.login && accountState !== "not-connected" ? `@${snapshot.account.login}`
+                : "Not connected";
               return <React.Fragment key={method}>
                 <SettingsRow label={workspaceMethodNames[method]} hint={hint} leading={<MethodIcon method={method} />}>
                   {actions}
@@ -1183,7 +1307,10 @@ export function GitHubSection({
           <DialogHeader>
             <DialogTitle>Disconnect GitHub App?</DialogTitle>
             <DialogDescription>
-              {owner ? `Disconnect the GitHub App on this Mac and in ${owner.name}. ` : "Zeros will use gh CLI instead. "}The app stays installed on GitHub.
+              {accountState
+                ? "This Mac switches to gh CLI. Everywhere also disconnects your other Macs and Cloud. "
+                : owner ? `Disconnect the GitHub App on this Mac and in ${owner.name}. ` : "Zeros will use gh CLI instead. "}
+              The app stays installed on GitHub.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -1195,14 +1322,37 @@ export function GitHubSection({
             >
               Cancel
             </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              loading={busyMethod === "github-app"}
-              onClick={() => void removeMethod("github-app")}
-            >
-              Disconnect
-            </Button>
+            {accountState ? (
+              <>
+                <Button
+                  type="button"
+                  variant="destructive-secondary"
+                  loading={disconnectingScope === "this-mac"}
+                  disabled={busyMethod === "github-app"}
+                  onClick={() => void disconnectAccountApp("this-mac")}
+                >
+                  This Mac
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  loading={disconnectingScope === "everywhere"}
+                  disabled={busyMethod === "github-app"}
+                  onClick={() => void disconnectAccountApp("everywhere")}
+                >
+                  Everywhere
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                variant="destructive"
+                loading={busyMethod === "github-app"}
+                onClick={() => void removeMethod("github-app")}
+              >
+                Disconnect
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -53,6 +53,8 @@ import {
   loadAgents,
 } from "./features/agent/agents-cache";
 import { migrateDefaultModelSelection } from "./features/agent/model-favorites";
+import { useFavoritesSync } from "./features/agent/connected-agent-models";
+import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
@@ -84,7 +86,7 @@ import { KeepAwakeController } from "./features/settings/keep-awake-controller";
 import { BrowserAgentPictureInPicture } from "./features/browser/browser-agent-picture-in-picture";
 import { AppSidebar } from "./shell/app-sidebar";
 import { useSidebarCollapsed } from "./shell/sidebar-collapsed";
-import { CollapsedSidebarControls } from "./shell/sidebar-toggle";
+import { ShellFrame } from "./shell/shell-frame";
 import { ConversationPane } from "./shell/conversation/conversation-pane";
 import { WorkbenchPane } from "./shell/workbench/workbench-pane";
 import { useWorkspacePrSync } from "./shell/pr/use-workspace-pr-sync";
@@ -104,7 +106,7 @@ import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
 import { RepoPage } from "./features/repositories/repo-page";
-import { useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
+import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
 import { onProjectChanged } from "./platform/app";
 import {
   loadStickyDefaults,
@@ -573,6 +575,8 @@ function ReloadOnProjectChange() {
   useEffect(() => {
     migrateDefaultModelSelection();
   }, []);
+  // Starter favorites and the Default stamp follow which agents are connected.
+  useFavoritesSync(useAgentsSnapshot());
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -604,12 +608,10 @@ function ReloadOnProjectChange() {
 
 const WORKBENCH_COLLAPSED_KEY = "column-3-collapsed"; // gitleaks:allow — localStorage key name
 
-// Main routes are the app sidebar followed by the two-column body (or a Home
-// page). Settings replaces the sidebar with its own section nav.
+// The window's ground is the sidebar's colour: the title bar and sidebar sit
+// on it, and the page sits in the island panel (shell/shell-frame.tsx).
 const APP_ROOT_CLS =
-  "fixed inset-0 flex flex-col overflow-hidden bg-bg1 font-sans text-sm text-fg1";
-const APP_BODY_CLS =
-  "flex flex-1 flex-row min-h-0 min-w-0 overflow-hidden bg-bg1";
+  "fixed inset-0 flex flex-col overflow-hidden bg-nav-bg font-sans text-sm text-fg1";
 
 function ShellRouter() {
   // Courier the team settings layer into the engine (on connect, every
@@ -740,8 +742,8 @@ function ShellRouter() {
 
   // Every route flows through MainShellBody so the app sidebar is the one
   // constant across the workspace view and the Home sub-pages (Dashboard /
-  // Customize / repository pages / Create). Settings takes the sidebar's place
-  // with its own section nav and a Back row.
+  // Customize / repository pages / Create). Settings fills the sidebar's
+  // column with its own section nav and a Back row.
   return (
     <div className={APP_ROOT_CLS}>
       <BrowserSessionController
@@ -840,6 +842,7 @@ function MainShellBody({
   const prSyncWorkspace = workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null;
   const { projects } = useProjects();
   useWarmAutomaticRepositoryIcons(projects);
+  usePublishRepositoryIconProjects(projects);
   // ⌘T opens a chat; ⌘⇧T opens a terminal-agent tab when that feature is
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);
@@ -907,18 +910,14 @@ function MainShellBody({
     !workspaceLoading &&
     !showWelcome &&
     (workspaceShellRetainedRef.current || activePage === "workspace");
-  // Collapsing the sidebar leaves the traffic lights and its panel-left toggle
-  // floating over the content's top-left corner; the surface that owns that
-  // corner keeps it clear. Settings always replaces the sidebar with its own
-  // section nav and title band, so neither applies there.
+  // Settings fills the sidebar column with its own section nav.
   const sidebarCollapsed = useSidebarCollapsed();
   const settingsActive = activeHomePageId === "settings";
-  const collapsedControlsVisible = sidebarCollapsed && !settingsActive;
 
   return (
     <div
       ref={shellSurfaceRef}
-      className="relative flex min-h-0 min-w-0 flex-1 flex-row"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <GitRefreshCoordinator />
       <WorkspacePrSync workspace={prSyncWorkspace} />
@@ -926,9 +925,11 @@ function MainShellBody({
           (project sync, run activity, workspace validation). Collapsing it or
           opening Settings (which shows its own section nav in its place) only
           hides it. */}
-      <AppSidebar hidden={settingsActive || sidebarCollapsed} />
-      <div className={APP_BODY_CLS}>
-        <div className="text-fg1 bg-bg1 relative flex min-h-0 min-w-0 flex-1 overflow-hidden font-sans text-sm antialiased">
+      <ShellFrame
+        sidebar={<AppSidebar hidden={settingsActive || sidebarCollapsed} />}
+        sidebarNavActive={settingsActive}
+      >
+        <div className="text-fg1 relative flex min-h-0 min-w-0 flex-1 overflow-hidden font-sans text-sm antialiased">
           {activePage === "workspace" && workspaceLoading && (
             <div className="flex-1" aria-label="Loading workspace" aria-busy="true" />
           )}
@@ -954,7 +955,6 @@ function MainShellBody({
                     workbenchCollapsed={workbenchCollapsed}
                     onToggleWorkbench={toggleWorkbench}
                     workspace={activeWorkspace}
-                    windowControlsInset={sidebarCollapsed}
                   />
                   {workspaceToolsAvailable && <WorkbenchPane
                     onToggleWorkbench={toggleWorkbench}
@@ -980,14 +980,7 @@ function MainShellBody({
               {/* Dropdowns opened inside this column stay inside it (popover-boundary.ts). */}
               <div
                 {...popoverBoundaryProps}
-                className={[
-                  "relative flex min-h-0 min-w-0 flex-1 overflow-hidden",
-                  // The Dashboard header reserves the collapsed controls'
-                  // corner in its own row; Customize and repository pages
-                  // already start below it. The Create page's column still
-                  // starts below the controls.
-                  collapsedControlsVisible && activeHomePageId === "create" ? "mt-10" : "",
-                ].join(" ")}
+                className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
               >
                 {homePageIdsToRender.includes("dashboard") && (
                   <div
@@ -1074,8 +1067,7 @@ function MainShellBody({
             </div>
           )}
         </div>
-      </div>
-      {collapsedControlsVisible && <CollapsedSidebarControls />}
+      </ShellFrame>
     </div>
   );
 }
