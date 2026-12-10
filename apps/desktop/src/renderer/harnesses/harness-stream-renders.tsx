@@ -20,6 +20,7 @@ import { ChatTabs } from "../shell/conversation/chat-tabs";
 import { WorkspaceHeader } from "../shell/conversation/workspace-header";
 import { WorkbenchPane } from "../shell/workbench/workbench-pane";
 import { AppSidebar } from "../shell/app-sidebar";
+import { HarnessSidebarColumn } from "./harness-sidebar-column";
 import { AddProjectProvider } from "../shell/add-project-provider";
 import { TooltipProvider } from "../shared/ui/primitives";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
@@ -174,7 +175,7 @@ function Harness() {
           <AddProjectProvider>
             <main className="bg-bg1 text-fg1 flex h-screen">
               <Profiler id="sidebar" onRender={countCommit}>
-                <AppSidebar />
+                <HarnessSidebarColumn><AppSidebar /></HarnessSidebarColumn>
               </Profiler>
               <section className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <Profiler id="header" onRender={countCommit}>

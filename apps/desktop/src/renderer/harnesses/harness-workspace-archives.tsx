@@ -364,6 +364,7 @@ const { ConversationPane } =
   await import("../shell/conversation/conversation-pane");
 const { AddProjectProvider } = await import("../shell/add-project-provider");
 const { AppSidebar } = await import("../shell/app-sidebar");
+const { HarnessSidebarColumn } = await import("./harness-sidebar-column");
 const { useActiveWorkspace } = await import("../state/use-active-workspace");
 const { workspaceIsReadOnly } = await import("../state/workspace-history");
 const { RepoWorkspacesList } =
@@ -471,7 +472,7 @@ function HistoryRoute() {
   const { workspace } = useActiveWorkspace();
   return (
     <div className="flex min-h-0 flex-1">
-      <AppSidebar />
+      <HarnessSidebarColumn><AppSidebar /></HarnessSidebarColumn>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {workspace && !workspaceIsReadOnly(workspace) && (
           <div data-testid="restored-workspace">Workspace ready</div>

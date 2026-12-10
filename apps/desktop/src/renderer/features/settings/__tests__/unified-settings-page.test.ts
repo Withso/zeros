@@ -162,7 +162,7 @@ function render() {
   root = createRoot(container);
   // The section nav portals into the sidebar column the shell frame owns.
   act(() => root!.render(createElement(TooltipProvider, null,
-    createElement(ShellFrame, { sidebar: null, sidebarNavActive: true }, createElement(SettingsPage)))));
+    createElement(ShellFrame, { sidebar: null, sidebarNavActive: true, children: createElement(SettingsPage) }))));
   return container;
 }
 const heading = () => [...container.querySelectorAll("h1")].find(h => !h.closest('[aria-hidden="true"]'))?.textContent;
