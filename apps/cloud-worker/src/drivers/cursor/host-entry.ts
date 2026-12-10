@@ -1,12 +1,11 @@
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { Agent, Cursor } from "@cursor/sdk";
-import { CursorHost, hostErrorDetail } from "./host";
+import { CursorHost, dropAmbientCursorCredentials, hostErrorDetail } from "./host";
 import { nativeCursorSdk } from "./local-model-catalog";
 import { CURSOR_VERSION, type HostEvent, type HostRequest, type HostResponse, type OpenParams, type PromptParams } from "./native-types";
 
-// SDK 1.5.1 prefers GROK_BUILD_API_KEY over the login this host was given.
-for (const name of Object.keys(process.env)) if (/^GROK_BUILD_/i.test(name)) delete process.env[name];
+dropAmbientCursorCredentials(process.env);
 const require = createRequire(import.meta.url);
 const manifest = join(dirname(require.resolve("@cursor/sdk")), "../../package.json");
 if (require(manifest).version !== CURSOR_VERSION || !process.send || !process.env.CURSOR_API_KEY) throw new Error("Invalid Cursor host runtime.");

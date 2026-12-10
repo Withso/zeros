@@ -109,6 +109,9 @@ const Agent = {
             grok: process.env.GROK_BUILD_API_KEY ?? null,
             grokLower: process.env.grok_build_other ?? null,
             cursor: process.env.CURSOR_API_KEY ?? null,
+            ambient: ["CURSOR_API_KEY_FILE", "CURSOR_SERVICE_ACCOUNT_KEY", "CURSOR_AGENT_SOCKET"].filter(
+              (name) => name in process.env,
+            ),
             diagnosticLogs,
           }),
           close() {},

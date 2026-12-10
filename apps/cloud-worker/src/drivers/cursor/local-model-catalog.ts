@@ -3,7 +3,7 @@ import type { NativeAgent, NativeRun, NativeSDK, NativeSend } from "./native-typ
 
 // @cursor/sdk validates `model` inside Agent.create/resume, and again in every
 // send, against GET /v1/models, even though the host read the same catalog a
-// moment earlier. Re-read in 1.5.5: it still reads
+// moment earlier. Re-read in 1.5.6: it still reads
 // CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON before that request (create/resume now
 // stop waiting after 10s and defer the check to the first send). Local's
 // cursor-host.cjs applies the same rules; both are pinned against the real SDK.
