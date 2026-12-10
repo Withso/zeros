@@ -8,6 +8,16 @@ const states = [
   { id: "remembered", agent: "Claude Code", model: "claude-opus-5-5[1m]", name: "Opus 5.5", effort: "High" },
 ];
 
+// Starter models (Opus 5.5, GPT-6.2 Sol, Grok 4.7) follow Claude → Codex →
+// Cursor; a saved default moves only when its agent is not connected here.
+// A cloud workspace's Settings keep this Mac's connections, all three here.
+function settledDefault(placement, state) {
+  const opus = { name: "Opus 5.5", model: "claude-opus-5-5[1m]" };
+  const sol = { name: "GPT-6.2 Sol", model: "gpt-6.2-sol" };
+  if (placement === "cloud") return state.id === "saved" ? { name: state.name, model: state.model } : opus;
+  return { claude: opus, codex: sol, cursor: { name: "Grok 4.7", model: "grok-4.7" }, saved: sol, remembered: opus }[state.id];
+}
+
 export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   const harness = `${harnessBase}/harness-model-menu.html`;
   await runModelSpeedSmoke(page, harness);
@@ -39,13 +49,17 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
       ? selection?.model === state.model : selection === null);
     check(`${placement}/${theme}/${state.id} new-chat pill and the Dock agree`, true);
 
+    // The app shell saves the default once agents are known: the first
+    // connected agent's starter on this Mac, kept while its agent stays connected.
     await page.goto(`${harness}?${query}&settings`);
     const settings = page.locator("#default-model-settings");
-    const dock = settings.getByRole("list", { name: "Dock" });
-    await expect(dock.getByRole("button", { name: `${state.name}, default`, exact: true })).toBeVisible();
+    const favorites = settings.getByRole("list", { name: "Favorites" });
+    const settled = settledDefault(placement, state);
+    await expect(favorites.getByRole("button", { name: `${settled.name}, default`, exact: true })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(dock.getByText("Default", { exact: true })).toHaveCount(1);
-    check(`${placement}/${theme}/${state.id} Settings uses the same effective default`, true);
+    await expect(favorites.getByText("Default", { exact: true })).toHaveCount(1);
+    await expect.poll(() => page.evaluate(() => globalThis.defaultPolicyFixture.selection()?.model ?? null)).toBe(settled.model);
+    check(`${placement}/${theme}/${state.id} Settings saves the starter default of a connected agent`, true);
   }
 
   await runCursorCreditSmoke({ page, harness, check });
@@ -53,7 +67,7 @@ export async function runSharedDefaultModelSmoke({ page, harnessBase, check }) {
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local`);
   await expect(page.locator("[data-model-pill-label]")).toHaveText("Opus 5.5 Medium");
   await page.goto(`${harness}?defaults=claude&owner=organization&placement=local&settings`);
-  await expect(page.getByRole("list", { name: "Dock" }).getByRole("button", { name: "Opus 5.5, default", exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Favorites" }).getByRole("button", { name: "Opus 5.5, default", exact: true })).toBeVisible();
   check("An organization-owned Local workspace follows the same birth policy", true);
 }
 

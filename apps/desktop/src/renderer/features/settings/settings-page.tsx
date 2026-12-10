@@ -27,7 +27,6 @@ import { TerminalHistorySetting } from "./terminal-history-setting";
 import React, {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -108,7 +107,8 @@ import {
 import { computerUseSectionOpen } from "./computer-use-settings";
 import { SimulatorsPanel } from "./simulators-panel";
 import { TerminalAgentsSection } from "./terminal-agents-section";
-import { AllModelsSection, ModelDockSection, type ProviderModels } from "./models-dock";
+import { AllModelsSection, FavoritesSection } from "./models-dock";
+import { useConnectedAgentModels } from "../agent/connected-agent-models";
 import { AgentIcon } from "../agent/agent-icon";
 import { GitDefaultsSection } from "./git-defaults-section";
 import { useExperimentalFeature } from "./experimental-features";
@@ -164,7 +164,7 @@ import {
 } from "./account-authentication-provider";
 import { useBridge, useBridgeStatus } from "../../platform/bridge/use-bridge";
 import { ensureSettingsTomlMigrated } from "./migrate-legacy";
-import { requestProviderSettings, subscribeUserSettingsSection } from "./settings-navigation";
+import { subscribeUserSettingsSection } from "./settings-navigation";
 import {
   SETTINGS_CARD_LIST_CLS,
   SettingsGroup,
@@ -176,14 +176,10 @@ import {
 import { GithubIdentityHint, connectionCount } from "./github-provider-hint";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { useAgentSessions } from "../agent/sessions-hooks";
-import { useEnabledAgents } from "../agent/enabled-agents";
 import { loadAgents } from "../agent/agents-cache";
 import { useWorkspaceAgents } from "../agent/workspace-agent-registry";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { isSelectableAgent } from "../agent/agent-runnable";
-import { agentFamily, effectiveFavoriteModel, modelsForAgent } from "../agent/model-catalog";
-import { setImplicitDefault } from "../agent/model-dock";
-import { useDefaultAgent, pickDefaultAgentId } from "./default-agent";
+import { agentFamily } from "../agent/model-catalog";
 import { mirrorModelsToSettings, useDefaultPlanMode } from "../agent/new-chat-defaults";
 import { ClaudeProviderSettings } from "./claude-provider-settings";
 import { CursorProviderSettings } from "./cursor-provider-settings";
@@ -1466,8 +1462,6 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
   const [resetMemoryOpen, setResetMemoryOpen] = useState(false);
   const workspaceFolder = useWorkspaceStore(selectActiveFolder);
   const agents = useWorkspaceAgents(workspaceFolder, surfaceActive);
-  const { isEnabled } = useEnabledAgents();
-  const { agentId: defaultAgentId } = useDefaultAgent();
 
   useEffect(() => {
     if (!surfaceActive) setResetMemoryOpen(false);
@@ -1562,30 +1556,13 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
       setCodexMemoryBusy(false);
     }
   };
-  // Before anything is chosen, new chats start on the first connected
-  // provider's model; the Dock shows that with the stamp.
-  const implicitAgentId = pickDefaultAgentId(agents ?? [], defaultAgentId);
-  const implicitModel = implicitAgentId ? effectiveFavoriteModel(implicitAgentId) : null;
-  useLayoutEffect(() => {
-    setImplicitDefault(implicitAgentId && implicitModel ? { agentId: implicitAgentId, model: implicitModel } : null);
-  }, [implicitAgentId, implicitModel]);
-
-  // One column per provider in All models. A provider that isn't connected
-  // here keeps its column with a Set up action instead of models.
-  const providers: ProviderModels[] = (agents ?? [])
-    .filter((a) => agentFamily(a.id) !== "")
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((agent) => ({
-      agent,
-      models: isEnabled(agent.id, agent.beta) && isSelectableAgent(agent)
-        ? modelsForAgent(agent.id, null, agent)
-        : null,
-    }));
+  // One card per connected agent, in the default order.
+  const { connected: providers } = useConnectedAgentModels(agents);
 
   return (
     <div className="flex flex-col gap-8">
-      <ModelDockSection providers={providers} />
-      <AllModelsSection providers={providers} onSetUp={requestProviderSettings} />
+      <FavoritesSection providers={providers} />
+      <AllModelsSection providers={providers} />
 
       <SettingsSection title="New chats">
         <SettingsList className={MODELS_SECTION_CLS}>
