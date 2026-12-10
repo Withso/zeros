@@ -21,6 +21,7 @@ import {
   useActiveRepoId,
   useCreateWorkspaceProjectId,
   useWorkspaceDispatch,
+  selectActiveFolder,
   useWorkspaceStore,
   type ChatThread,
 } from "./state/store";
@@ -53,6 +54,8 @@ import {
   loadAgents,
 } from "./features/agent/agents-cache";
 import { migrateDefaultModelSelection } from "./features/agent/model-favorites";
+import { useFavoritesSync } from "./features/agent/connected-agent-models";
+import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
@@ -573,6 +576,8 @@ function ReloadOnProjectChange() {
   useEffect(() => {
     migrateDefaultModelSelection();
   }, []);
+  // Starter favorites and the Default stamp follow which agents are connected.
+  useFavoritesSync(useAgentsSnapshot(), useWorkspaceStore(selectActiveFolder));
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;

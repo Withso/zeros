@@ -102,16 +102,21 @@ function defaultEntry(): DockEntry | null {
   return model ? { agentId: selection.agentId, model } : null;
 }
 
+/** What new chats start with before the app-level sync has saved a default:
+ *  the picker reports it so the stamp shows from the first frame. */
+let implicitDefault: DockEntry | null = null;
+
 function readStored(): Stored {
   const saved = sanitize(getSetting<unknown>(MODEL_DOCK_KEY, null));
   if (saved) return saved;
-  const seed = defaultEntry();
+  const seed = defaultEntry() ?? implicitDefault;
   return { entries: seed ? [seed] : [], seeded: [] };
 }
 
 function defaultIndexOf(entries: readonly DockEntry[]): number {
   const selection = getFavoriteSelection();
-  if (!selection) return -1;
+  const implicit = implicitDefault;
+  if (!selection) return implicit ? entries.findIndex((e) => sameEntry(e, implicit)) : -1;
   const model = favoriteDockModel(selection.agentId);
   return entries.findIndex((e) => agentFamily(e.agentId) === selection.agentId && e.model === model);
 }
@@ -295,8 +300,14 @@ export const subscribeModelDock = subscribeFavorites;
 export const addToDock = addFavorite;
 export const removeFromDock = removeFavorite;
 export const moveInDock = moveFavorite;
-/** @deprecated The store now keeps the default itself (syncConnectedAgents). */
-export function setImplicitDefault(_entry: DockEntry | null): void {}
+/** @deprecated The app-level syncConnectedAgents saves the default; this only
+ *  shows a stand-in stamp until it has run. */
+export function setImplicitDefault(entry: DockEntry | null): void {
+  const next = entry && canBeDefault(entry) ? entry : null;
+  if (next === implicitDefault || (next && implicitDefault && sameEntry(next, implicitDefault))) return;
+  implicitDefault = next;
+  refresh();
+}
 
 // The stamp follows the default selection wherever it is set.
 subscribeFavoriteSelection(refresh);
