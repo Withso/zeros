@@ -58,7 +58,7 @@ export interface CloudPeer {
   generation?: number;
 }
 export interface WorkspaceRuntimeOptions {
-  open: (target: CloudWorkspaceTarget, options?: { signal: AbortSignal; wake?: boolean; reason?: "interaction"; wakeIntent?: CloudWorkspaceWakeIntent }) => Promise<CloudPeer>;
+  open: (target: CloudWorkspaceTarget, options?: { signal: AbortSignal; wake?: boolean; reason?: "interaction"; wakeIntent?: CloudWorkspaceWakeIntent; dialNow?: AbortSignal }) => Promise<CloudPeer>;
   /** Account/catalog epoch and generation; never a credential or admission. */
   identity?: (target: CloudWorkspaceTarget) => string;
   /** The control plane refused a connection because the workspace is not running (its catalog row is stale). */
@@ -219,6 +219,8 @@ interface OpeningPeer {
   wake: boolean;
   consumers: number;
   owner?: WakeOwner;
+  /** A passive open's: an explicit open that joins it aborts this, ending its wait for a start or stop to finish. */
+  dialNow?: AbortController;
 }
 /** How long background reads stop asking for a workspace the control plane said is not running. */
 const NOT_RUNNING_HOLD_MS = 30_000;
@@ -1308,7 +1310,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     let identity = this.identity(target);
     const owner = wake ? intentOwner ?? this.routing.wakeOwner?.(target) : undefined;
     const pending = this.opening.get(key);
-    if (pending && (pending.identity === identity || pending.wake && this.continuesWake(target, pending.owner))) return pending.promise;
+    if (pending && (pending.identity === identity || pending.wake && this.continuesWake(target, pending.owner))) {
+      if (wake) pending.dialNow?.abort();
+      return pending.promise;
+    }
     if (pending) {
       pending.controller.abort();
       this.opening.delete(key);
@@ -1349,6 +1354,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (existing) this.retirePeer(existing);
     const epoch = this.accountEpoch;
     const controller = new AbortController();
+    const dialNow = wake ? undefined : new AbortController();
     const rememberRefusal = (error: unknown) => {
       if (!(error instanceof CloudRuntimeAccessError) || error.category === "transient" ||
           epoch !== this.accountEpoch || identity !== this.identity(target) || controller.signal.aborted ||
@@ -1366,7 +1372,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     // The row this attempt saw: a refusal is held only if no newer row arrived while it was in flight.
     const startRevision = this.routing.revision?.(target);
     try {
-      opening = this.routing.open(target, { signal: controller.signal, ...(wake ? { wake: true, wakeIntent, ...(reason ? { reason } : {}) } : {}) });
+      opening = this.routing.open(target, { signal: controller.signal,
+        ...(wake ? { wake: true, wakeIntent, ...(reason ? { reason } : {}) } : { dialNow: dialNow!.signal }) });
     }
     catch (error) {
       this.ongoingOpens--;
@@ -1478,7 +1485,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         if (this.opening.get(key)?.promise === flight) this.opening.delete(key);
         this.workspaceStatusChanged(key);
       });
-    this.opening.set(key, { promise: flight, identity, target, controller, wake, consumers: 0, owner });
+    this.opening.set(key, { promise: flight, identity, target, controller, wake, consumers: 0, owner, ...(dialNow ? { dialNow } : {}) });
     if (evicted) this.workspaceStatusChanged(cloudWorkspaceKey(evicted.scope));
     this.workspaceStatusChanged(key);
     return flight;

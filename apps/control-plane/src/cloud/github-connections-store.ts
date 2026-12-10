@@ -119,10 +119,15 @@ const binding = (row: Row): CloudGithubCredentialBinding => ({
   keyVersion: row.key_version,
 });
 type AppCredential = Extract<CloudGithubCredential, { method: "github-app" }>;
-export type RefreshCloudGithub = (
-  credential: AppCredential,
-  identity: CloudGithubAccount,
-) => Promise<AppCredential>;
+export type CloudGithubRotation = {
+  exchange(credential: AppCredential): Promise<AppCredential>;
+  identify?(accessToken: string): Promise<CloudGithubAccount>;
+  revoke?(accessToken: string): Promise<void>;
+};
+export type RefreshCloudGithub = CloudGithubRotation | CloudGithubRotation["exchange"];
+/** The exchange ended without GitHub rotating, so the stored refresh token is unspent. */
+const UNSPENT_REFRESH_ERRORS = new Set(["github_oauth_failed", "github_not_configured"]);
+const RENEW_MARGIN_MS = 60_000;
 
 /** Secrets and explicit method selection belong to one human and organization.
  * Reads never borrow Local credentials or another member's installation. */
@@ -284,11 +289,7 @@ export class CloudGithubConnectionStore {
       methods: { "github-app": method("github-app"), pat: method("pat") },
     };
   }
-  private async edit<T>(
-    scope: CloudGithubConnectionScope,
-    expected: string,
-    action: (tx: Tx, value: Snapshot) => Promise<T>,
-  ): Promise<T> {
+  private locked<T>(scope: CloudGithubConnectionScope, action: (tx: Tx) => Promise<T>): Promise<T> {
     return withSystemTx(this.pool, async (tx) => {
       // Short mutation-only lock; no provider I/O occurs while it is held.
       // Canonical UUIDs share the existing JSON lock key across spellings.
@@ -296,6 +297,15 @@ export class CloudGithubConnectionStore {
         `SELECT pg_advisory_xact_lock(hashtextextended(format('["%s","%s"]',$1::uuid::text,$2::uuid::text),0)) /* lock_purpose='cloud-github-connection' */`,
         [scope.organizationId, scope.userId],
       );
+      return action(tx);
+    });
+  }
+  private async edit<T>(
+    scope: CloudGithubConnectionScope,
+    expected: string,
+    action: (tx: Tx, value: Snapshot) => Promise<T>,
+  ): Promise<T> {
+    return this.locked(scope, async (tx) => {
       const value = await this.snapshot(tx, scope);
       if (value.generation !== expected) throw changed();
       return action(tx, value);
@@ -562,15 +572,22 @@ export class CloudGithubConnectionStore {
       if (!marked) return this.credential(scope, refresh);
       row.expires_at = new Date(0);
     }
-    if (
-      (material.expiresAt !== null && material.expiresAt <= Date.now() + 60_000) ||
-      (row.expires_at !== null && row.expires_at.getTime() <= Date.now() + 60_000) ||
+    const now = Date.now();
+    // A rotation that returned a short-lived pair leaves refresh_lease_until set
+    // without a lease: serve that pair until it expires instead of spending
+    // another rotating token on every read.
+    const coolingDown = row.refresh_lease === null && row.refresh_lease_until !== null && row.refresh_lease_until.getTime() > now;
+    if (coolingDown && ((material.expiresAt !== null && material.expiresAt <= now) || (row.expires_at !== null && row.expires_at.getTime() <= now)))
+      throw new HttpError(503, "github_refresh_pending", "GitHub is refreshing this connection. Try again shortly.");
+    if (!coolingDown && (
+      (material.expiresAt !== null && material.expiresAt <= now + RENEW_MARGIN_MS) ||
+      (row.expires_at !== null && row.expires_at.getTime() <= now + RENEW_MARGIN_MS) ||
       row.refresh_lease !== null
-    ) {
+    )) {
       if (
         material.method !== "github-app" ||
         !refresh ||
-        material.refreshExpiresAt <= Date.now() + 60_000
+        material.refreshExpiresAt <= now + RENEW_MARGIN_MS
       )
         throw expired();
       await this.renew(scope, value.generation, row, material, refresh);
@@ -631,10 +648,14 @@ export class CloudGithubConnectionStore {
       for (;;) {
         const current = await this.read(scope), live = current.rows.find(value => value.id === row.id);
         if (current.generation !== generation || !live) throw changed();
-        if (live.version > row.version) return;
+        // A reader can also arrive after the owner saved its pair but before it
+        // confirmed the account; that row is current once the lease clears.
+        if (!live.refresh_lease && (live.version > row.version
+          || (live.refresh_lease_until && live.refresh_lease_until.getTime() > Date.now())
+          || (live.expires_at && live.expires_at.getTime() > Date.now() + RENEW_MARGIN_MS))) return;
         // An expired lease may already have consumed its rotating token. Join
         // the existing owner only; never reclaim and replay its exchange.
-        if (live.refresh_lease_until && live.refresh_lease_until.getTime() <= Date.now())
+        if (live.refresh_lease && live.refresh_lease_until && live.refresh_lease_until.getTime() <= Date.now())
           throw new HttpError(503, "github_refresh_uncertain", "GitHub connection refresh could not be verified. Reconnect GitHub to restore new access.");
         const remaining = deadline - Date.now();
         if (!live.refresh_lease || remaining <= 0) break;
@@ -646,34 +667,96 @@ export class CloudGithubConnectionStore {
         "GitHub is refreshing this connection. Try again shortly.",
       );
     }
-    const next = await refresh(material, {
-      id: row.github_user_id,
-      login: row.github_login,
-    });
-    if (next.expiresAt <= Date.now() + 60_000) throw expired();
+    const rotation = typeof refresh === "function" ? { exchange: refresh } : refresh;
+    let next: AppCredential;
+    try {
+      next = await rotation.exchange(material);
+    } catch (error) {
+      // Only a definite answer settles the lease. A timeout or lost response may
+      // have spent the refresh token, so that lease stays until it lapses.
+      if (error instanceof HttpError && error.code === "github_authorization_expired")
+        await this.retire(scope, row, lease, "refresh_refused");
+      else if (error instanceof HttpError && UNSPENT_REFRESH_ERRORS.has(error.code))
+        await this.locked(scope, tx => tx.query(
+          "UPDATE cloud_github_credentials SET refresh_lease=NULL,refresh_lease_until=NULL WHERE id=$1 AND version=$2 AND refresh_lease=$3",
+          [row.id, row.version, lease]));
+      throw error;
+    }
     const nextBinding = {
       ...binding(row),
       version: row.version + 1,
       keyVersion: this.keys.currentKeyVersion,
     };
     const sealed = sealGithubCredential(next, nextBinding, this.keys);
-    await this.edit(scope, generation, async (tx) => {
-      const saved = await tx.query(
-        `UPDATE cloud_github_credentials SET version=$3,key_version=$4,nonce=$5,ciphertext=$6,auth_tag=$7,
-        expires_at=$8,refresh_lease=NULL,refresh_lease_until=NULL,updated_at=now() WHERE id=$1 AND version=$2 AND refresh_lease=$9 RETURNING id`,
-        [
-          row.id,
-          row.version,
-          nextBinding.version,
-          nextBinding.keyVersion,
-          sealed.nonce,
-          sealed.ciphertext,
-          sealed.authTag,
-          new Date(next.expiresAt),
-          lease,
-        ],
-      );
-      if (!saved.rowCount) throw changed();
+    // GitHub has already spent the old refresh token, so the new pair is saved
+    // before anything else can fail. Only this lease's row is compared: a
+    // selection or OAuth change elsewhere must not discard the only live pair.
+    // The lease stays held so no reader receives the token before its account
+    // is confirmed.
+    const saved = await this.locked(scope, async (tx) => (await tx.query(
+      `UPDATE cloud_github_credentials SET version=$3,key_version=$4,nonce=$5,ciphertext=$6,auth_tag=$7,
+      expires_at=$8,updated_at=now() WHERE id=$1 AND version=$2 AND refresh_lease=$9 RETURNING id`,
+      [
+        row.id,
+        row.version,
+        nextBinding.version,
+        nextBinding.keyVersion,
+        sealed.nonce,
+        sealed.ciphertext,
+        sealed.authTag,
+        new Date(next.expiresAt),
+        lease,
+      ],
+    )).rowCount);
+    const rotated = { ...row, version: nextBinding.version };
+    const release = async () => {
+      if (saved && await this.release(scope, rotated, lease, next)) return;
+      // A disconnect or reconnect replaced the row while GitHub rotated.
+      await rotation.revoke?.(next.accessToken).catch(() => {});
+      throw changed();
+    };
+    if (!saved) return release();
+    let account: CloudGithubAccount | undefined;
+    try {
+      account = await rotation.identify?.(next.accessToken);
+    } catch (error) {
+      // A refresh token stays bound to its GitHub user, so an unconfirmed
+      // rotated pair is still this account's. Keep it; never exchange again.
+      await release();
+      throw error;
+    }
+    if (account && account.id !== row.github_user_id) {
+      await this.retire(scope, rotated, lease, "account_changed");
+      await rotation.revoke?.(next.accessToken).catch(() => {});
+      throw changed();
+    }
+    await release();
+  }
+  private async release(scope: CloudGithubConnectionScope, row: Row, lease: string, next: AppCredential): Promise<boolean> {
+    const cooldown = next.expiresAt <= Date.now() + RENEW_MARGIN_MS;
+    return !!(await this.locked(scope, async (tx) => (await tx.query(
+      `UPDATE cloud_github_credentials SET refresh_lease=NULL,
+        refresh_lease_until=CASE WHEN $4::boolean THEN now()+make_interval(secs => $5) END
+      WHERE id=$1 AND version=$2 AND refresh_lease=$3 RETURNING id`,
+      [row.id, row.version, lease, cooldown, RENEW_MARGIN_MS / 1000])).rowCount));
+  }
+  /** Removes an App row that can no longer be renewed, as Disconnect would, so
+   * every reader is asked to connect again instead of waiting on its lease. */
+  private retire(scope: CloudGithubConnectionScope, row: Row, lease: string,
+    reason: "refresh_refused" | "account_changed"): Promise<void> {
+    return this.locked(scope, async (tx) => {
+      const removed = await tx.query(
+        `DELETE FROM cloud_github_credentials WHERE id=$1 AND version=$2 AND refresh_lease=$3 RETURNING id`,
+        [row.id, row.version, lease]);
+      if (!removed.rowCount) return;
+      const selected = (await tx.query<{ selected_method: CloudGithubMethod | null }>(
+        "SELECT selected_method FROM cloud_github_selections WHERE org_id=$1 AND owner_user_id=$2",
+        [row.org_id, row.owner_user_id])).rows[0]?.selected_method ?? null;
+      const owner = { organizationId: row.org_id, userId: row.owner_user_id };
+      await this.selection(tx, owner, selected === row.method ? null : selected);
+      await tx.query(
+        `INSERT INTO github_audit_log(owner_user_id,action,subject) VALUES($1,'github.cloud_credential.expired',$2::jsonb)`,
+        [row.owner_user_id, JSON.stringify({ organizationId: row.org_id, method: row.method, reason })]);
     });
   }
 }

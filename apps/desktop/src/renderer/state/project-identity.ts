@@ -48,6 +48,15 @@ export function githubRepository(remote: string | null | undefined): { owner: st
   return { owner: parsed.owner.toLowerCase(), name: parsed.repo.toLowerCase() };
 }
 
+/** One repository across remote URL forms, as `host/owner/name`. GitHub.com
+ * compares like `githubRepository`; other hosts keep the owner's and name's case. */
+export function repositoryOriginKey(remote: string | null | undefined): string | null {
+  const github = githubRepository(remote);
+  if (github) return `github.com/${github.owner}/${github.name}`;
+  const parsed = parseRemote(remote?.trim());
+  return parsed ? `${parsed.host.toLowerCase()}/${parsed.owner}/${parsed.repo}` : null;
+}
+
 function byDefault<T extends ProjectSide>(a: T, b: T): number {
   return (a.addedAt ?? Infinity) - (b.addedAt ?? Infinity) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
@@ -168,4 +177,18 @@ export function projectGroupLookup(projects: readonly Project[]): (projectId: st
     lookups.set(projects, lookup);
   }
   return lookup;
+}
+
+/** A Local folder registered without a name of its own is named after its path. */
+const folderNamed = (project: Project) => project.name === project.repoRoot.replace(/\/+$/, "").split("/").pop();
+
+/** What a repository group is called: the default local folder's name, unless
+ * that is only its clone folder's name and the repository is also in the cloud,
+ * where the repository's own name wins. Another Local clone keeps its own name. */
+export function projectDisplayName(project: Project, projectGroupOf?: ((projectId: string) => readonly Project[] | undefined) | null): string {
+  const group = projectGroupOf?.(project.id);
+  const head = group?.[0];
+  if (!group || !head || (project.id !== head.id && !isCloudWorkspace(project.repoRoot))) return project.name;
+  const cloud = group.find(member => isCloudWorkspace(member.repoRoot));
+  return cloud && cloud !== head && folderNamed(head) ? cloud.name : head.name;
 }

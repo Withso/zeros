@@ -395,6 +395,8 @@ export interface AgentErrorNoticeMessage {
   turnFailure?: { turnId: string; kind: string };
   retryAt?: number;
   failureKind?: string;
+  /** Diagnostics only; see ErrorNoticeUpdate.failureReason. */
+  failureReason?: string;
   /** True while the provider is retrying automatically within the live turn. */
   recoverable: boolean;
   /** Adapter-side error code for click-through to docs. */
@@ -556,7 +558,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
     case "subagent": return isString(message.subagentId) && isString(message.parentToolId) &&
       isString(message.marker) && ["start", "end"].includes(message.marker) && optionalStrings(message, ["description", "summary"]);
     case "error_notice": return isString(message.message) && isString(message.severity) && ["warning", "error"].includes(message.severity) &&
-      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind", "rawMessage"]);
+      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind", "failureReason", "rawMessage"]);
     case "unknown": return Object.hasOwn(message, "rawPayload") &&
       (message.userTurn == null || isRecord(message.userTurn) && optionalStrings(message.userTurn, ["steeredTurnId"]));
     // Local caches historically kept future/legacy kinds for registry fallback.
@@ -663,6 +665,8 @@ export function readQuestionStamp(
   return stamp as unknown as QuestionRecordStamp;
 }
 
+/** ErrorNoticeUpdate.failureReason: closed classes only, so a notice never carries provider text through it. */
+const FAILURE_REASON = /^reason=[a-z][a-z0-9_]{0,63}(?: (?:name|code|status|signal|exit|method)=[A-Za-z0-9_.:-]{1,64}){0,6}$/;
 const isPlainObject = (x: unknown): x is Record<string, unknown> =>
   !!x && typeof x === "object" && !Array.isArray(x);
 
@@ -1006,6 +1010,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
         ...(n.turnFailure ? { turnFailure: n.turnFailure } : {}),
         ...(Number.isSafeInteger(n.retryAt) && n.retryAt! > 0 ? { retryAt: n.retryAt } : {}),
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
+        ...(typeof n.failureReason === "string" && FAILURE_REASON.test(n.failureReason) ? { failureReason: n.failureReason } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),
         recoverable: n.recoverable === true,
         code: n.code,

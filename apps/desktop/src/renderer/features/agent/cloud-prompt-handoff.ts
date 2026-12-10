@@ -15,7 +15,7 @@ export class CloudPromptHandoff {
     if (!entries.length) return Promise.resolve();
     if (entries.some(entry => entry.steerRequest || queue.isSending(chatId, entry.bubbleId)))
       return Promise.reject(new Error("Check the previous delivery before sending again."));
-    queue.pause(chatId); input.cancelReadiness();
+    queue.pause(chatId, queue.pauseReason(chatId)); input.cancelReadiness();
     for (const entry of entries) queue.claim(chatId, entry.bubbleId);
     const flight = (async () => {
       try {

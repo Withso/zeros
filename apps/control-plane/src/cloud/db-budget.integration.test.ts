@@ -31,6 +31,8 @@ type Budget = { actions: Record<string, number>; turn: number; workerSessionCach
   creatorProxy: Record<string, number>; authorityRevisionCache: Record<string, number>;
   /** A creator (legacy) workspace's send and begin, flags off and with CLOUD_V2_AUTHORITY_REVISION_CACHE=on. */
   creatorTurn: Record<string, number>; creatorTurnCached: Record<string, number>;
+  /** A creator (legacy) workspace's worker GitHub credential: a repeat, and one minutes later once the source lease ran out. */
+  creatorGithubToken: Record<string, number>;
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
   idle: Record<string, { transactions: number; statements: number }>;
   /** One heartbeat of an idle /v1/auth/events stream, without AUTH_EVENTS_PUSH and with proven delivery. */
@@ -211,6 +213,34 @@ suite("cloud database budget per call", () => {
     const report = JSON.stringify(measured);
     expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget[section]).sort());
     for (const [name, ceiling] of Object.entries(budget[section])) {
+      expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+      expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+    }
+  }, 60_000);
+
+  it("keeps a creator workspace's GitHub credential request within its ceiling", async () => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    const measured: Record<string, number> = {};
+    try {
+      const features = `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},github-token-hold-v1`;
+      expect((await f.hello(features)).status).toBe(200);
+      const request = () => f.worker("github-token", { purpose: "git" }, { features });
+      // The first request verifies the source; the ceilings are for the requests that follow it.
+      expect((await request()).status).toBe(200);
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      for (const [name, laterMs] of [["worker.github-token(repeat)", 0], ["worker.github-token(later)", 9 * 60_000]] as const) {
+        // A held credential is renewed minutes later, once the in-memory source lease ran out; the stored verification is
+        // still fresh here (a due one is renewed through the lease: worker-route-costs.integration.test.ts).
+        vi.setSystemTime(Date.now() + laterMs);
+        counts.set(name, 0);
+        const response = await scope.run(name, request);
+        expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+        measured[name] = counts.get(name)!;
+      }
+    } finally { vi.useRealTimers(); await f.close(); }
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.creatorGithubToken).sort());
+    for (const [name, ceiling] of Object.entries(budget.creatorGithubToken)) {
       expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
       expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
     }

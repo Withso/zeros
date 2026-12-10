@@ -26,7 +26,7 @@ const delivery = (id = randomUUID(), chatId = "chat", epoch = "0", sequence = "1
     prompt: [{ type: "text" as const, text: "Reply with exactly: ok" }], startedAt: 1 },
 });
 type Delivery = ReturnType<typeof delivery>;
-type Batch = { prompts: Delivery[]; stops: { chatId: string; epoch: string }[] };
+type Batch = { prompts: Delivery[]; stops: { chatId: string; epoch: string }[]; beginAcks?: true };
 type Operation = "pull" | "ack" | "begin" | "outcome" | "stop-ack" | "stop";
 
 class PullRelay extends FakeRelay {
@@ -1032,4 +1032,44 @@ it("still announces the transcript when the notice that covered it fails to send
     // change numbers: the next chat change or reconnect finds the gap.)
     expect(notices().length).toBe(atDeletion + 1);
   } finally { vi.useRealTimers(); }
+});
+
+it("prompt-begin-ack-v1: begins an offered delivery after saving it, with no ack", async () => {
+  const relay = new PullRelay(), item = delivery();
+  relay.enqueue({ prompts: [item], stops: [], beginAcks: true });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  expect(relay.calls.some(call => call.op === "ack")).toBe(false);
+  expect(relay.calls.find(call => call.op === "begin")!.body).toMatchObject({ userMessageId: item.receipt.userMessageId, deliveryId: item.deliveryId });
+  expect((await persisted(f.directory))[0].inbox[0]).toMatchObject({ state: "running", outbox: { acknowledged: true } });
+  f.driver.complete();
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
+});
+
+it("prompt-begin-ack-v1: acks, then begins once more, when a control plane without it refuses the begin", async () => {
+  const relay = new PullRelay(), item = delivery();
+  relay.enqueue({ prompts: [item], stops: [], beginAcks: true });
+  let refused = 0;
+  relay.onBegin = async () => {
+    if (!relay.calls.some(call => call.op === "ack")) { refused++; throw Object.assign(new Error("Persist the message before dispatch"), { status: 409 }); }
+    return { dispatch: true, state: "dispatching" };
+  };
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  expect(refused).toBe(1);
+  expect(relay.calls.filter(call => call.op === "ack" || call.op === "begin").map(call => call.op)).toEqual(["begin", "ack", "begin"]);
+  f.driver.complete();
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
+});
+
+it("prompt-begin-ack-v1: a delivery the fallback ack finds cancelled never reaches the provider", async () => {
+  const relay = new PullRelay(), item = delivery();
+  relay.enqueue({ prompts: [item], stops: [], beginAcks: true });
+  relay.onBegin = async () => { throw Object.assign(new Error("Persist the message before dispatch"), { status: 409 }); };
+  relay.onAck = async () => ({ state: "cancelled" });
+  const f = await setup({ relay });
+  await until(() => relay.calls.some(call => call.op === "ack")).toBe(true);
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "cancelled")).toBe(true);
+  expect(relay.calls.filter(call => call.op === "begin")).toHaveLength(1);
+  expect(f.driver.prompts).toHaveLength(0);
 });

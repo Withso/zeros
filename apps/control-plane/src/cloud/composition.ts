@@ -249,6 +249,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // Another repository of a workspace of several, checked as its creator, or a submodule it fetches (read-only).
     return workspaceRepositoryToken(pool, github.token, workspace, repository, purpose, () => authorizeSource(workspace), failedTokenSha256, holdMs);
   };
+  const githubWorkerToken: NonNullable<CloudV2WorkerRouteDeps["githubWorkerToken"]> = (session, purpose, holdMs) => github.workerToken(async tx => {
+    const workspace = await session(tx);
+    return workspace?.creatorUserId && !isDevFixture(workspace) ? { workspaceId: workspace.id, userId: workspace.creatorUserId } : null;
+  }, purpose, holdMs);
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
   // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
   // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
@@ -672,7 +676,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
-  const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, ...(v2.githubTokenHold ? { githubTokenHoldMs: CLOUD_V2_GITHUB_TOKEN_HOLD_MS } : {}), runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+  const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, ...(v2.githubTokenHold ? { githubTokenHoldMs: CLOUD_V2_GITHUB_TOKEN_HOLD_MS } : {}), runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
       readySignals.applied(id, boot);

@@ -41,7 +41,7 @@ const SIGNED_LINK =
   /https?:\/\/[^\s)>"']*(?:presigned|[?&](?:token|sig|signature|x-amz-signature|x-goog-signature|access_token)=)/i;
 const CO_AUTHOR = /^[ \t>]*co-authored-by[ \t]*:/im;
 const SESSION_LINK =
-  /https?:\/\/(?:app|static)\.devin\.ai\/|https?:\/\/claude\.ai\/code\b|\bconductor:\/\/|https?:\/\/(?:app\.)?conductor\.build\/(?:sessions?|chats?|workspaces?)\//i;
+  /https?:\/\/(?:app|static)\.devin\.ai\/|https?:\/\/claude\.ai\/code\/[^\s)>"'\]]|\bconductor:\/\/|https?:\/\/(?:app\.)?conductor\.build\/(?:sessions?|chats?|workspaces?)\//i;
 const EMAIL = /\b[A-Za-z0-9._%+-]+@((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})\b/g;
 const PUBLIC_EMAIL_DOMAIN =
   /^(?:example\.(?:com|org|net)|(?:[a-z0-9-]+\.)*(?:example|test|invalid|localhost)|(?:users\.)?noreply\.github\.com)$/i;

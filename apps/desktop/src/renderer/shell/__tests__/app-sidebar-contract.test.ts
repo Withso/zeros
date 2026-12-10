@@ -454,13 +454,16 @@ describe("sidebar typography and colour", () => {
 describe("sidebar repository headers", () => {
   it("keep the logo and put the arrow at the right end, after the actions", () => {
     expect(HEADER).not.toMatch(/group-hover\/repo:invisible/);
-    expect(HEADER).toContain("<RepositoryIcon project={project} className={REPOSITORY_ICON_CHIP_CLS} />");
+    expect(HEADER).toContain("<RepositoryIcon project={project} name={name} className={REPOSITORY_ICON_CHIP_CLS} />");
     const arrow = HEADER.indexOf("data-sidebar-header-arrow");
-    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${project.name}`}"));
+    expect(arrow).toBeGreaterThan(HEADER.indexOf("aria-label={`Create workspace in ${name}`}"));
     expect(HEADER).toContain("<ChevronDown");
     expect(HEADER).toContain("<ChevronRight");
     expect(HEADER).toContain("aria-expanded={!collapsed}");
     expect(HEADER).toContain('<span className="text-fg3 shrink-0 font-normal tabular-nums">{count}</span>');
+    // The placeholder initial and the icon dialog follow the name the header shows.
+    expect(HEADER).toContain("<RepositoryIcon project={project} name={name}");
+    expect(HEADER).toMatch(/<RepositoryIconDialog\s+project=\{project\}\s+name=\{name\}/);
   });
 
   it("reveal settings, ⋯ and + before the arrow on hover or while the menu is open", () => {
@@ -475,7 +478,7 @@ describe("sidebar repository headers", () => {
     expect(HEADER).not.toContain("hidden group-hover/repo:flex");
     const actions = HEADER.slice(HEADER.indexOf("REPOSITORY_HOVER_ACTIONS_CLS,"));
     const plus = actions.indexOf(
-      "aria-label={`Create workspace in ${project.name}`}",
+      "aria-label={`Create workspace in ${name}`}",
     );
     const menuEnd = actions.indexOf("</DropdownMenu>");
     expect(plus).toBeGreaterThan(menuEnd);

@@ -55,6 +55,8 @@ for (const agent of agents) {
   if (disconnected.includes(agent.id)) agent.authenticated = false;
   if (policyConnections !== undefined) agent.authenticated = policyConnections.split(",").includes(agent.id);
 }
+// Each default-policy load starts with no favorites, like a fresh install.
+if (policyCase) localStorage.removeItem("zeros-model-dock");
 localStorage.setItem(
   "zeros.agent.registrySnapshot",
   // A cloud actor's grants deliberately differ from this device's connections.
@@ -182,7 +184,14 @@ async function main() {
       setActiveOrganizationSelection(null, false);
       const { requestUserSettingsSection } = await import("../features/settings/settings-navigation");
       requestUserSettingsSection("models");
-      SettingsPage = (await import("../features/settings/settings-page")).SettingsPage;
+      const Page = (await import("../features/settings/settings-page")).SettingsPage;
+      const { useFavoritesSync } = await import("../features/agent/connected-agent-models");
+      const { useAgentsSnapshot } = await import("../features/agent/agents-cache");
+      // The app shell keeps favorites in step with connected agents.
+      SettingsPage = function SettingsWithFavoritesSync() {
+        useFavoritesSync(useAgentsSnapshot());
+        return <Page />;
+      };
       ShellFrame = (await import("../shell/shell-frame")).ShellFrame;
     }
   }

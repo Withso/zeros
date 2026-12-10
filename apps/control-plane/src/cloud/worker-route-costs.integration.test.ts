@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { observeTransactionTiming } from "../request-timing.js";
 import { executionFixture, type ExecutionFixture } from "./execution/test-fixture.js";
 
@@ -165,6 +165,189 @@ suite("environment reload long poll cost (legacy workspace)", () => {
     await f.cp.loginChanges.stop();
     expect(await held(400)).toBe(2);
   }, 30_000);
+});
+
+// A creator workspace's GitHub credential: the session and authority read, then one recheck after GitHub's answers.
+suite("worker GitHub credential (legacy workspace)", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  const features = () => `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},github-token-hold-v1`;
+  const request = () => f.worker("github-token", { purpose: "git" }, { features: features() });
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  beforeEach(async () => {
+    f = await executionFixture(pool, { teamOwnership: true });
+    expect((await f.hello(features())).status).toBe(200);
+    expect((await request()).status).toBe(200);
+  });
+  afterEach(async () => { vi.useRealTimers(); vi.restoreAllMocks(); await f?.close(); });
+  /** Runs `change` once GitHub is asked for the branches, after the authority read and before the final recheck. A
+   * change that fails fails the test (its rejection would otherwise surface as a GitHub failure). */
+  let changed: Promise<unknown> | undefined, warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => { changed = undefined; warn = vi.spyOn(console, "warn"); });
+  const during = (change: () => Promise<unknown>) => {
+    const answer = f.fetcher.getMockImplementation()!;
+    f.fetcher.mockImplementation(async (value, init) => {
+      if (new URL(String(value)).pathname.endsWith("/branches")) {
+        f.fetcher.mockImplementation(answer);
+        changed = change();
+        await changed.catch(() => {});
+      }
+      return answer(value, init);
+    });
+  };
+  /** A 409 refusal's logged cause: the recheck's own error, not a GitHub failure. */
+  const refusedCause = async (response: Response) => {
+    await changed;
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "github_token_unavailable" } });
+    return (warn.mock.calls.find(([message]) => message === "[cloud-v2] GitHub credential unavailable")?.[1] as { cause?: string } | undefined)?.cause;
+  };
+  const cost = async () => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(request, summary => { transactions = summary.transactions; });
+    return { transactions, response };
+  };
+
+  it("grants the creator's credential in two transactions, minutes later too", async () => {
+    const first = await cost();
+    expect(first.transactions).toBe(2);
+    expect(await first.response.json()).toMatchObject({ token: `synthetic-${f.creator.id}` });
+    // Minutes later the in-memory source lease has run out while the stored verification is still fresh (the workspace's
+    // other source checks renew it; Run 11's 11-transaction requests). A due verification is the last case below.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 9 * 60_000 });
+    const later = await cost();
+    expect(later.response.status).toBe(200);
+    expect(later.transactions).toBe(2);
+  });
+
+  it("refuses a credential whose GitHub connection changed while GitHub was asked", async () => {
+    during(() => pool.query("UPDATE cloud_github_credentials SET generation=gen_random_uuid() WHERE owner_user_id=$1", [f.creator.id]));
+    expect(await refusedCause((await cost()).response)).toBe("github_authorization_changed");
+  });
+
+  it("refuses a credential whose source denial was recorded while GitHub was asked", async () => {
+    during(() => pool.query("UPDATE cloud_github_source_verifications SET failure_code='github_repository_unavailable',failure_status=404 WHERE owner_user_id=$1", [f.creator.id]));
+    expect(await refusedCause((await cost()).response)).toBe("github_verification_expired");
+  });
+
+  it.each([
+    ["the workspace's access changed", () => pool.query("UPDATE cloud_v2_workspaces SET access_epoch=access_epoch+1 WHERE id=$1", [f.workspace.id])],
+    ["the creator left the organization", () => pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.creator.id])],
+    ["the worker's token was replaced", () => f.cp.store.rotateWorkerToken(f.workspace.id)],
+  ])("refuses the worker when %s while GitHub was asked", async (_name, change) => {
+    during(change);
+    const { response } = await cost();
+    await changed;
+    expect(response.status).toBe(401);
+    expect(JSON.stringify(await response.json())).not.toContain("synthetic-");
+  });
+
+  it("renews a source verification that is due through the source lease and still grants", async () => {
+    await pool.query("UPDATE cloud_github_source_verifications SET verified_at=verified_at-interval '9 minutes' WHERE owner_user_id=$1", [f.creator.id]);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 9 * 60_000 });
+    const { response, transactions } = await cost();
+    expect(response.status).toBe(200);
+    expect(transactions).toBeGreaterThan(2);
+    // The lease renews in the background while the previous verification still admits the request.
+    await expect.poll(async () => (await pool.query("SELECT verified_at > clock_timestamp()-interval '1 minute' AS fresh FROM cloud_github_source_verifications WHERE owner_user_id=$1", [f.creator.id])).rows)
+      .toEqual([{ fresh: true }]);
+  });
+});
+
+// prompt-begin-ack-v1: a delivery is begun without an ack; a long poll that runs out with nothing to offer reads once.
+suite("worker prompt inbox costs", () => {
+  let pool: pg.Pool, f: ExecutionFixture;
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 8 }); });
+  afterAll(async () => pool.end());
+  afterEach(async () => { await f?.close(); });
+  const setup = async (mode: "legacy" | "active", extra = "") => {
+    f = await executionFixture(pool, { teamOwnership: true });
+    const base = mode === "active" ? f.features : f.features.split(",").filter(value => value !== "acting-user-v1").join(",");
+    if (mode === "active") { await f.login(f.creator, "codex"); await f.activate(); }
+    const features = `${base},push-signals-v1,chat-edit-v1${extra}`;
+    expect((await f.hello(features)).status).toBe(200);
+    return features;
+  };
+  const cost = async (run: () => Promise<Response>) => {
+    let transactions = -1;
+    const response = await observeTransactionTiming(run, summary => { transactions = summary.transactions; });
+    return { transactions, response };
+  };
+  const delivered = async (features: string, input = f.prompt(randomUUID(), { agentId: "codex" })) => {
+    expect((await f.send(input)).status).toBeLessThan(300);
+    const reply = await (await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features })).json();
+    return { input, reply, deliveryId: reply.prompts[0].deliveryId as string };
+  };
+
+  it.each(["legacy", "active"] as const)("begins a pulled delivery without an ack in one transaction (%s)", async mode => {
+    const features = await setup(mode, ",prompt-begin-ack-v1");
+    const { input, reply, deliveryId } = await delivered(features);
+    expect(reply.beginAcks).toBe(true);
+    const begun = await cost(() => f.worker("prompts/begin", { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() }, { features }));
+    expect(begun.response.status, await begun.response.clone().text()).toBe(200);
+    expect(begun.transactions).toBe(1);
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].state).toBe("dispatching");
+  });
+
+  it.each(["legacy", "active"] as const)("still requires the ack from a worker that does not advertise it (%s)", async mode => {
+    const features = await setup(mode);
+    const { input, reply, deliveryId } = await delivered(features);
+    expect(reply).not.toHaveProperty("beginAcks");
+    const begin = { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() };
+    const refused = await f.worker("prompts/begin", begin, { features });
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error.code).toBe("prompt_inbox_required");
+    expect((await f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId }, { features })).status).toBe(200);
+    expect((await f.worker("prompts/begin", begin, { features })).status).toBe(200);
+  });
+
+  it("refuses a begin that names another delivery, even when it acknowledges", async () => {
+    const features = await setup("legacy", ",prompt-begin-ack-v1");
+    const { input } = await delivered(features);
+    const begun = await f.worker("prompts/begin", { userMessageId: input.userMessageId, deliveryId: randomUUID(), dispatchId: randomUUID() }, { features });
+    expect(begun.status).toBe(409);
+    expect((await pool.query("SELECT state FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0].state).toBe("queued");
+  });
+
+  const held = (features: string, waitMs: number) => cost(() => f.worker("prompts/pull", { waitMs, held: [] }, { features }));
+
+  it("answers a long poll that runs out with nothing to offer in one transaction", async () => {
+    const features = await setup("legacy");
+    const { transactions, response } = await held(features, 300);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ prompts: [], stops: [], chatEdits: [] });
+    expect(transactions).toBe(1);
+  });
+
+  it("reads again when a send wakes the long poll, and delivers it", { timeout: 30_000 }, async () => {
+    const features = await setup("legacy");
+    const input = f.prompt(randomUUID(), { agentId: "codex" });
+    const started = Date.now();
+    const { transactions, response } = await cost(async () => {
+      const pending = f.worker("prompts/pull", { waitMs: 20_000, held: [] }, { features });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect((await f.send(input)).status).toBeLessThan(300);
+      return pending;
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).prompts.map((item: { payload: { userMessageId: string } }) => item.payload.userMessageId)).toEqual([input.userMessageId]);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(transactions).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reads again when the poll runs out while a chat edit waits for its acknowledgement", async () => {
+    const features = await setup("legacy");
+    const row = { id: "chat-edit" };
+    await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,$2,$3)", [f.workspace.id, row.id, JSON.stringify({ id: row.id, title: "Before" })]);
+    await pool.query("INSERT INTO cloud_v2_chat_edits(workspace_id,chat_id,version,title) VALUES($1,$2,1,'After')", [f.workspace.id, row.id]);
+    expect((await (await f.worker("prompts/pull", { waitMs: 0, held: [] }, { features })).json()).chatEdits).toHaveLength(1);
+    // Offered and not yet acknowledged: once due it is offered again with no notification, so the run-out poll reads again.
+    await pool.query("UPDATE cloud_v2_chat_edits SET last_offered_at=clock_timestamp()-interval '31 seconds'");
+    const { transactions, response } = await held(features, 300);
+    expect(response.status).toBe(200);
+    expect((await response.json()).chatEdits).toEqual([{ chatId: row.id, version: "1", title: "After" }]);
+    expect(transactions).toBe(2);
+  });
 });
 
 suite("worker activity cost (legacy workspace)", () => {

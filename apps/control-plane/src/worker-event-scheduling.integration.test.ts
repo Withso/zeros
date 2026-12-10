@@ -2,7 +2,7 @@ import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPool, withSystemTx } from "./db.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
-import { SecurityEventPublisher } from "./security-events.js";
+import { PUBLISHER_READER_GRACE_MS, SecurityEventPublisher } from "./security-events.js";
 import { startWorkerNotifications } from "./worker-notifications.js";
 import { WorkerWakeSource } from "./worker-scheduler.js";
 
@@ -42,6 +42,8 @@ database("event scheduling with PostgreSQL", () => {
       proofMs ? { pool, intervalMs: proofMs } : undefined));
     stops.push(publisher.start());
     await vi.waitFor(() => expect(wakes.healthy()).toBe(true));
+    // The ready wake waits out the reader grace like any other, then publishes or reads once: let it settle.
+    await new Promise(resolve => setTimeout(resolve, PUBLISHER_READER_GRACE_MS + 500));
     return { wakes, reads };
   }
   const delivered = async () => (await withSystemTx(pool, tx => tx.query<{ delivered: boolean }>(
@@ -58,7 +60,7 @@ database("event scheduling with PostgreSQL", () => {
       .toEqual(Object.fromEntries(Object.entries(WAKE_TRIGGERS).map(([name, value]) => [name, { ...value, live: true }])));
   });
 
-  it("stays idle between hints while LISTEN is up, and publishes an event as soon as it commits", async () => {
+  it("stays idle between hints while LISTEN is up, and publishes a committed event once no reader has within its grace", async () => {
     const { reads } = await start(60_000);
     reads.mockClear();
     await new Promise(resolve => setTimeout(resolve, 1_500));

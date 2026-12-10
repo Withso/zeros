@@ -134,7 +134,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
     authPromptsRef: mapRef(), turnProducedOutputRef: mapRef(), announcedDirsRef: mapRef(), promptActivityRef: mapRef(),
     capabilityRefreshInFlightRef: mapRef(),
     useWorkspaceStore: { getState: () => ({ chats: [{ id: chat, folder: cwd, agentId: "codex", title: "Untitled" }] }) },
-    pauseQueue: () => useSessionsStore.getState().patchSession(chat, { queuePaused: true }),
+    pauseQueue: (_chatId: string, reason: string) => useSessionsStore.getState().patchSession(chat, { queuePaused: true, queuePauseReason: reason as "stop" }),
     evictUnretainedTranscripts: vi.fn(), cancelStalledAdmission: vi.fn(), notifyAgentSendFailure: vi.fn(),
   });
   vm.runInContext(code, context);
@@ -449,7 +449,7 @@ describe("cloud Stop renderer lifetime", () => {
     expect(agentSessionHasActiveWork(h.slot(), null)).toBe(true);
     expect(agentActivity(h.slot(), null)).toBeNull();
     expect(showsStop(h.slot())).toBe(false);
-    expect(h.slot().queuePaused).toBe(true);
+    expect(h.slot()).toMatchObject({ queuePaused: true, queuePauseReason: "stop" });
     expect(h.sendQueueRef.current.get(CHAT)).toEqual([h.followUp]);
     h.gate.resolve({ type: "WORKSPACE_RESPONSE", result: { conversationId: CHAT, commandId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", state: "cancelled" } });
     await pending;

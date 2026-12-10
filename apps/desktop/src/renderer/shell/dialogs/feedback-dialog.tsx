@@ -32,6 +32,7 @@ import { Textarea } from "@/renderer/shared/ui/primitives/textarea";
 import { Checkbox } from "@/renderer/shared/ui/primitives/checkbox";
 import { Field } from "@/renderer/shared/ui/primitives/field";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 import { isElectron, nativeInvoke } from "@/renderer/platform/runtime";
 import {
   DEFAULT_FEEDBACK_TYPE,
@@ -42,6 +43,7 @@ import {
   recentLogsForFeedback,
   submitFeedback,
 } from "@/renderer/features/feedback/submit-feedback";
+import { isFeedbackSendKey } from "./feedback-send-key";
 
 export function FeedbackDialog({
   open,
@@ -118,6 +120,11 @@ export function FeedbackDialog({
               rows={5}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
+              onKeyDown={(e) => {
+                if (!isFeedbackSendKey(e)) return;
+                e.preventDefault();
+                void onSubmit();
+              }}
               placeholder="Tell us about the bug you found, an idea, or how it's going…"
             />
           </Field>
@@ -154,14 +161,16 @@ export function FeedbackDialog({
               Cancel
             </Button>
           </DialogClose>
-          <Button
-            variant="primary"
-            loading={submitting}
-            onClick={onSubmit}
-            disabled={!message.trim()}
-          >
-            {submitting ? "Sending…" : "Send feedback"}
-          </Button>
+          <Tooltip label="Send feedback" shortcut="⌘↩">
+            <Button
+              variant="primary"
+              loading={submitting}
+              onClick={onSubmit}
+              disabled={!message.trim()}
+            >
+              {submitting ? "Sending…" : "Send feedback"}
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

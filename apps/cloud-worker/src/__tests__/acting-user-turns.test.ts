@@ -14,6 +14,7 @@ import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "../activity";
 import { turnLeaseRetry } from "../agents";
 import { CodexDriver } from "../drivers/codex/driver";
 import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
+import { withTurnFailure } from "../drivers/shared/turn-failure-reason";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
 import { SessionStore } from "../sessions/session-store";
@@ -735,6 +736,24 @@ it("names the refusing step of an activated client operation and turn: a closed 
   f.relay.deliver(delivery(ALEX));
   await until(() => lines.find(line => line.startsWith("turn failed"))).toBe("turn failed class=lease_refused code=actor_changed");
   expect(lines.join("\n")).not.toMatch(/secret|\/tmp|[0-9a-f]{8}-[0-9a-f]{4}/);
+});
+
+it("records where a native turn failed: closed classes on its failure notice and its journal line, never provider text", async () => {
+  const lines: string[] = [];
+  const f = await setup({ log: line => lines.push(line) });
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
+  f.relay.deliver(delivery(ALEX));
+  await until(() => f.drivers[0]?.prompts.length).toBe(1);
+  f.drivers[0]!.fail(withTurnFailure(new Error("secret provider detail"), { reason: "host_event_failed", name: "TypeError" }));
+  await until(() => f.relay.calls.find(call => call.op === "outcome")?.body.state).toBe("failed");
+  expect(lines.find(line => line.startsWith("turn failed")))
+    .toBe("turn failed class=prompt_failed reason=host_event_failed name=TypeError");
+  await f.worker.dispose();
+  const store = await SessionStore.open(join(f.directory, "sessions"), WORKSPACE_KEY);
+  const notice = store.snapshot("chat")!.messages.filter(message => message.kind === "error_notice").at(-1);
+  expect(notice).toMatchObject({ turnFailure: { kind: "protocol-error" }, failureReason: "reason=host_event_failed name=TypeError" });
+  expect(JSON.stringify(notice)).not.toContain("secret");
+  await store.flush();
 });
 
 it.skipIf(process.platform !== "linux")("Alpha w/2: a person's .env file with names a process cannot take still opens their terminal and runs their turn; only exportable names become variables", async () => {

@@ -53,6 +53,8 @@ import {
   loadAgents,
 } from "./features/agent/agents-cache";
 import { migrateDefaultModelSelection } from "./features/agent/model-favorites";
+import { useFavoritesSync } from "./features/agent/connected-agent-models";
+import { useAgentsSnapshot } from "./features/agent/agents-cache";
 import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
@@ -104,7 +106,7 @@ import { SettingsPage } from "./features/settings/settings-page";
 import { DashboardPage } from "./features/dashboard/dashboard-page";
 import { CustomizePage } from "./features/agent-extensions/customize-page";
 import { RepoPage } from "./features/repositories/repo-page";
-import { useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
+import { usePublishRepositoryIconProjects, useWarmAutomaticRepositoryIcons } from "./features/repositories/repository-icons";
 import { onProjectChanged } from "./platform/app";
 import {
   loadStickyDefaults,
@@ -573,6 +575,8 @@ function ReloadOnProjectChange() {
   useEffect(() => {
     migrateDefaultModelSelection();
   }, []);
+  // Starter favorites and the Default stamp follow which agents are connected.
+  useFavoritesSync(useAgentsSnapshot());
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
@@ -838,6 +842,7 @@ function MainShellBody({
   const prSyncWorkspace = workspaceToolsAvailable ? activeRepositoryWorkspace ?? activeWorkspace : null;
   const { projects } = useProjects();
   useWarmAutomaticRepositoryIcons(projects);
+  usePublishRepositoryIconProjects(projects);
   // ⌘T opens a chat; ⌘⇧T opens a terminal-agent tab when that feature is
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);

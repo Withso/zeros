@@ -23,6 +23,7 @@ import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { chatChangeTargets } from "../../../state/chat-change-targets";
 import { TranscriptRereads, transcriptNoticeReader } from "../transcript-rereads";
+import { isCloudCatchUp } from "../cloud-catch-up";
 import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
 
@@ -71,7 +72,7 @@ function harness(backgroundAllowed = true) {
     consumeFreshCloudChat, ...caches, ...presentation, useSessionsStore, window: { setTimeout, clearTimeout },
     forgetEmptyLocalChat: vi.fn(), rememberEmptyLocalChat: vi.fn(), forgetLocalChatPrompt: vi.fn(), noteLocalChatPrompt: vi.fn(),
     ...Object.fromEntries(resetMaps.map(name => [name, { current: new Map() }])),
-    conversationResetFlightsRef: { current: flights }, bumpCancelGeneration, clearPrebindGoalSnapshotsForChat, chatChangeTargets,
+    conversationResetFlightsRef: { current: flights }, bumpCancelGeneration, clearPrebindGoalSnapshotsForChat, chatChangeTargets, isCloudCatchUp, cloudCatchUpRef: { current: null },
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, cloudPrompts: { refresh: vi.fn() }, discardLocalQueueRef: { current: vi.fn() },
   };
   vm.runInNewContext(code, context);

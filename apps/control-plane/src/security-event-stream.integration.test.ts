@@ -142,6 +142,8 @@ database("security event stream token lifetime through the router and PostgreSQL
     try {
       await holder.query("BEGIN");
       await holder.query("SELECT pg_advisory_xact_lock(1936024437,1702258030) /*lock_purpose='security-event-publish'*/");
+      // A pending event: the stream's read takes the publication lock only while one awaits delivery.
+      await pool.query("INSERT INTO security_events(kind,user_id,account_revision,payload) VALUES('account.authorization_changed',$1,1,'{}'::jsonb)", [user.id]);
       user.authentication.tokenExpiresAt = Math.floor(Date.now()/1000)+4;
       const response = await app.request("/v1/auth/events", { signal: controller.signal });
       expect(response.status).toBe(200);
@@ -190,6 +192,8 @@ database("security event stream token lifetime through the router and PostgreSQL
       await holder.query("BEGIN");
       // Publish after the event commits; an earlier scan may legitimately send the fallback revocation.
       await holder.query("SELECT pg_advisory_xact_lock(1936024437,1702258030) /*lock_purpose='security-event-publish'*/");
+      // Pending already, so the stream's first read waits on the publication lock until the revocation has committed.
+      await pool.query("INSERT INTO security_events(kind,user_id,account_revision,payload) VALUES('account.authorization_changed',$1,1,'{}'::jsonb)", [user.id]);
       const response = await app.request("/v1/auth/events", { signal: controller.signal });
       reader = response.body!.getReader();
       expect(decoder.decode((await reader.read()).value)).toContain("event: ready\n");
