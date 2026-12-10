@@ -1570,15 +1570,16 @@ export function createGithubRoutes(
         const material = { method: "github-app" as const, accessToken, refreshToken,
           expiresAt: expiresAtMs, refreshExpiresAt: refreshTokenExpiresAtMs };
         const live = (tx: Tx) => assertLiveAuthorization(tx, grant, true);
-        // Personal's App row is the account connection: a same-user exchange replaces its
-        // pair in place, so every earlier binding to the row keeps working.
-        const credentialId = account && account.scope.organizationId === shared.organizationId.toLowerCase()
+        // Every organization's App is the account connection: a same-user exchange replaces its
+        // pair in place, so every earlier binding to the row keeps working. The binding names
+        // the account row, which lives in Personal.
+        const credentialId = account
           ? (await dependencies.cloudGithub.saveAccount(user.id,
-            { intent: "legacy", expected: shared.expected, select: !shared.keepSelection },
+            { intent: "legacy", organizationId: shared.organizationId, expected: shared.expected, select: !shared.keepSelection },
             { id: identity.githubUserId, login: identity.login }, material, live)).id
           : await dependencies.cloudGithub.store.save({ organizationId: shared.organizationId, userId: user.id }, shared.expected,
             { id: identity.githubUserId, login: identity.login }, material, live, shared.keepSelection ? { select: false } : {});
-        sharedApp = { organizationId: shared.organizationId, credentialId };
+        sharedApp = { organizationId: account ? account.scope.organizationId : shared.organizationId, credentialId };
         // The rotating GitHub refresh token has one writer. The Mac holds a random
         // proof of possession bound to the saved row and the Zeros account.
         refreshToken = base64url(random(32));
@@ -1637,13 +1638,18 @@ export function createGithubRoutes(
         if (!dependencies.cloudGithub) throw new HttpError(503, "github_not_configured", "Cloud GitHub is unavailable.");
         const scope = { organizationId: binding.sharedApp.organizationId, userId: user.id };
         const rejected = body.rejectedTokenHash === undefined ? undefined : parse(z.string().regex(/^[a-f0-9]{64}$/), body.rejectedTokenHash);
-        const account = config.accountConnection ? await dependencies.cloudGithub.store.account(user.id) : null;
+        const account = config.accountConnection
+          ? await dependencies.cloudGithub.store.account(user.id, binding.sharedApp.credentialId) : null;
         const personal = account?.scope.organizationId === binding.sharedApp.organizationId.toLowerCase();
+        // Another organization's row that moved into the account connection keeps its id.
+        const moved = !personal && !!account?.row && account.row.id === binding.sharedApp.credentialId;
         const ended = () => new HttpError(401, "github_authorization_expired", "This GitHub connection ended. Connect the GitHub App again.");
         if (personal && account.row?.id !== binding.sharedApp.credentialId) throw ended();
-        const app = await dependencies.cloudGithub.deviceAppCredential(scope, binding.sharedApp.credentialId, rejected).catch((error: unknown) => {
-          throw personal && error instanceof HttpError && error.code === "github_connection_required" ? ended() : error;
-        });
+        const app = await dependencies.cloudGithub.deviceAppCredential(moved ? account!.scope : scope, binding.sharedApp.credentialId, rejected)
+          .catch((error: unknown) => {
+            // With the account connection no organization row is saved again, so a missing one is gone for good.
+            throw account && error instanceof HttpError && error.code === "github_connection_required" ? ended() : error;
+          });
         await withUserTx(pool, user.id, tx => assertLiveAuthorization(tx, binding));
         return c.json({ accessToken: app.accessToken, expiresAtMs: app.expiresAt, refreshToken,
           refreshTokenExpiresAtMs: app.refreshExpiresAt, refreshBinding: createRefreshBinding(config, {
@@ -1881,15 +1887,25 @@ export function createGithubRoutes(
       return row?.github_user_id ? { id: row.github_user_id, login: row.github_login } : null;
     });
     if (binding.sharedApp) {
-      const account = await service.store.account(userId);
-      // Another organization's row moves into the account connection in a later release.
-      if (!account || account.scope.organizationId !== binding.sharedApp.organizationId.toLowerCase())
-        return c.json(AccountAdoptSchema.parse({ outcome: "deferred" }));
-      if (account.row?.id !== binding.sharedApp.credentialId) throw ended();
-      const token = await service.accountToken(userId).catch((error: unknown) => {
-        throw error instanceof GithubReconnectRequired ? ended() : error;
-      });
-      return c.json(AccountAdoptSchema.parse({ outcome: "adopted", token }));
+      // Another organization's row moves into the account connection when the account has none.
+      const account = await service.store.account(userId, binding.sharedApp.credentialId);
+      if (!account) return c.json(AccountAdoptSchema.parse({ outcome: "deferred" }));
+      if (account.row?.id === binding.sharedApp.credentialId) {
+        const token = await service.accountToken(userId).catch((error: unknown) => {
+          throw error instanceof GithubReconnectRequired ? ended() : error;
+        });
+        return c.json(AccountAdoptSchema.parse({ outcome: "adopted", token }));
+      }
+      if (account.scope.organizationId === binding.sharedApp.organizationId.toLowerCase()) throw ended();
+      // The account already has another connection, which this desktop uses from now on.
+      if (account.row) {
+        await service.store.discardOrganizationApp({ organizationId: binding.sharedApp.organizationId, userId },
+          binding.sharedApp.credentialId);
+        const token = await service.accountToken(userId).catch(() => undefined);
+        return c.json(AccountAdoptSchema.parse({ outcome: "discarded", ...(token ? { token } : {}) }));
+      }
+      // The row is renewing (it moves on a later attempt) or is gone.
+      return c.json(AccountAdoptSchema.parse({ outcome: "deferred" }));
     }
     return c.json(AccountAdoptSchema.parse(await service.adoptAccountPair(userId, body.refreshToken, known,
       tx => assertLiveAuthorization(tx, { ownerUserId: userId, appVariant: config.variantKey, grantGeneration: binding.grantGeneration }, true))));

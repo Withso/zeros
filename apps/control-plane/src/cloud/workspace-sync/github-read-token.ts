@@ -20,7 +20,9 @@ const changed = () => new HttpError(409, "github_authorization_changed", "Worksp
 
 export class CloudWorkspaceGithubReadTokens {
   constructor(private readonly pool: pg.Pool, private readonly devices: CloudLocalDevices,
-    private readonly mint: ReturnType<typeof createSelectedCloudGithubTokens>) {}
+    private readonly mint: ReturnType<typeof createSelectedCloudGithubTokens>,
+    /** Whether the App method is the account's connection in every organization. */
+    private readonly accountConnection = false) {}
 
   private snapshot(workspaceId: string, user: AuthedUser, binding: LocalDeviceBinding) {
     return withSystemTx(this.pool, async tx => {
@@ -30,7 +32,7 @@ export class CloudWorkspaceGithubReadTokens {
       const row = (await tx.query<Snapshot>(`SELECT w.org_id AS "organizationId",w.repository,s.repository_id::text AS "repositoryId",
         w.execution_mode AS "executionMode",w.access_epoch::text AS "accessEpoch",w.source_pending AS "sourcePending",
         m.authorization_revision::text AS "memberRevision",m.created_at::text AS "memberCreatedAt",m.role,
-        o.authorization_revision::text AS "organizationRevision",${teamConnectionRevisionSql("w.org_id", "$1")} AS "connectionRevision",
+        o.authorization_revision::text AS "organizationRevision",${teamConnectionRevisionSql("w.org_id", "$1", this.accountConnection)} AS "connectionRevision",
         (${SECURITY_STREAM_AUTHORITY} AND (a.provider_session_expires_at IS NULL OR a.provider_session_expires_at>clock_timestamp())) AS "sessionCurrent",
         EXISTS (SELECT 1 FROM local_command_devices d WHERE d.user_id=$1 AND d.device_id=$8 AND d.registration_id=$9
           AND d.instance_id=$10 AND d.provider_session_id=$5 AND d.revoked_at IS NULL) AS "deviceCurrent",

@@ -5,6 +5,7 @@ import type { AuthedUser } from "../../auth.js";
 import { withSystemTx } from "../../db.js";
 import { CloudTeamSharing } from "./store.js";
 import { teamCursorKey } from "./contract.js";
+import { teamConnectionRevisionSql } from "./authority.js";
 import { teamSharingFixture, type TeamSharingFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -316,5 +317,35 @@ database("active cloud Creator ownership through the router and PostgreSQL", () 
     expect(response.status).toBe(503);
     expect((await response.json()).error.code).toBe("github_verification_unavailable");
     expect((await (await call()).json()).workspace).toMatchObject({ creatorUserId: f.viewer.id, following: true });
+  });
+
+  it("resolves a candidate's selected App to their account's connection while the flag is on", async () => {
+    const connections = f.github.connections.store as { accountConnection: boolean } & typeof f.github.connections.store;
+    connections.accountConnection = true;
+    const personal = randomUUID(), scope = { organizationId: f.organizationId, userId: f.viewer.id };
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Personal',$3,true,false)",
+      [personal, `p-${personal}`, f.viewer.id]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [personal, f.viewer.id]);
+    const revision = (account: boolean) => withSystemTx(pool, async tx => (await tx.query<{ revision: unknown }>(
+      `SELECT ${teamConnectionRevisionSql("$1::uuid", "$2::uuid", account)} AS revision`, [f.organizationId, f.viewer.id])).rows[0]!.revision);
+    const legacy = await revision(false);
+    await connections.saveAccount(f.viewer.id, { intent: "connect", select: false }, { id: "12", login: "fixture" }, { method: "github-app",
+      accessToken: `synthetic-${f.viewer.id}`, refreshToken: "synthetic-refresh", expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000 });
+    await connections.select(scope, await connections.fingerprint(scope), "github-app", async () => {});
+    await pool.query("DELETE FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 AND method='pat'", [f.organizationId, f.viewer.id]);
+    const current = await revision(true);
+    expect(current).toEqual([["github-app", expect.any(String)], [[expect.any(String), "github-app", expect.any(String), "12"]]]);
+    expect(await revision(false)).not.toEqual(legacy);
+    expect((await revision(false) as unknown[])[1]).toBeNull();
+    await connections.saveAccount(f.viewer.id, { intent: "switch", select: false }, { id: "13", login: "renamed" }, { method: "github-app",
+      accessToken: `synthetic-${f.viewer.id}`, refreshToken: "synthetic-refresh", expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000 });
+    expect(await revision(true)).not.toEqual(current);
+    await connections.saveAccount(f.viewer.id, { intent: "switch", select: false }, { id: "12", login: "fixture" }, { method: "github-app",
+      accessToken: `synthetic-${f.viewer.id}`, refreshToken: "synthetic-refresh", expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000 });
+    const list = await call("/reassign-candidates");
+    expect(list.status).toBe(200);
+    const body = await list.json();
+    expect(body.candidates).toContainEqual({ userId: f.viewer.id, eligible: true, agentLogins: {} });
+    expect(body.candidateHints[f.viewer.id]).toBeUndefined();
   });
 });

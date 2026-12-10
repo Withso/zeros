@@ -19,7 +19,7 @@ import {
   cloudGithubConnectionKey,
   readCloudGithubConnection,
 } from "../../platform/cloud-github-connection";
-import { cloudGithubHealthCopy } from "./cloud-github-health";
+import { cloudGithubAccountLabel, cloudGithubHealthCopy } from "./cloud-github-health";
 import { useFocusRefresh } from "./use-focus-refresh";
 
 const methods = ["github-app", "pat"] as const;
@@ -184,6 +184,7 @@ export function CloudGithubSection({
           const summary = snapshot.data?.methods[method],
             selected = snapshot.data?.selectedMethod === method;
           const Icon = method === "github-app" ? GithubIcon : KeyRound;
+          const account = method === "github-app" ? cloudGithubAccountLabel(snapshot.data) : null;
           const attention =
             summary?.configured && summary.health !== "connected";
           return (
@@ -203,7 +204,9 @@ export function CloudGithubSection({
                     {label(method)}
                   </span>
                   <span className="text-fg2 text-xs">
-                    {summary?.login
+                    {account
+                      ? account
+                      : summary?.login
                       ? `Signed in as ${summary.login}`
                       : method === "github-app"
                         ? "Sign in through GitHub and choose repository access."

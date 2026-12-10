@@ -14,6 +14,8 @@ import { runServiceBootMigrations, verifyMigrations, type ServiceBootMigrationRe
 import { loadEmailConfig } from "./email.js";
 import { GITHUB_OAUTH_CLEANUP_EVENT_MS, startGithubOauthCleanup } from "./github.js";
 import { createApp } from "./app.js";
+import { cloudAgentCredentialKeys } from "./agent-credentials/agent-credentials.js";
+import { cloudGithubCredentialRetirement } from "./cloud/github-connections.js";
 import { PostgresSecurityEventBroker, SecurityEventPublisher } from "./security-events.js";
 import { startSignInVerdicts } from "./sign-in-verdicts.js";
 import { startSessionVerdicts } from "./session-verdicts.js";
@@ -73,6 +75,7 @@ const stopGithubCleanup = config.github && workerPool && !config.databaseMainten
 // Event scheduling: the shared worker LISTEN session (startWorkerNotifications) reports its health here. Until it
 // attaches and connects, every worker keeps its one-minute fallback.
 const workerWakes = config.workerEventScheduling ? new WorkerWakeSource() : undefined;
+const githubCredentialKeys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
 const workosSync = workosProvider && workerPool && !config.databaseMaintenanceMode
   ? startWorkOSSyncRuntime({
       pool: workerPool,
@@ -82,6 +85,8 @@ const workosSync = workosProvider && workerPool && !config.databaseMaintenanceMo
       ...(workerWakes ? { wakes: workerWakes } : {}),
       deletionLifecycleEnabled:
         migrationResult.status.state !== "controlled_migration_pending",
+      ...(githubCredentialKeys && config.github
+        ? { retireGithubCredentials: cloudGithubCredentialRetirement(githubCredentialKeys, config.github) } : {}),
     })
   : null;
 if (workosSync) {

@@ -6,7 +6,7 @@ import { withSystemStatement, withSystemTx, type Tx } from "../../db.js";
 import { sql, SqlFragment } from "../../sql-fragment.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamParameters, securityStreamAuthority } from "../../security-events.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
-import type { CloudGithubConnectionStore } from "../github-connections-store.js";
+import { cloudGithubCredentialRowsSql, type CloudGithubConnectionStore } from "../github-connections-store.js";
 import { CLOUD_V2_WORKSPACE_COLUMNS, cloudV2WorkspaceFromRow, type CloudV2Workspace, type CloudV2WorkspaceRow } from "../store.js";
 import { CLOUD_V2_LIVE_ACCESS } from "../workspace-access.js";
 import { CloudSourceTargetSchema, type CloudSourceTarget, type CloudV2SourceAuthority } from "../source-authority.js";
@@ -19,10 +19,11 @@ export type TeamView = {
 };
 export type TeamAdmission = { user: AuthedUser; view: TeamView; source: null };
 export const TEAM_MEMBER = `m.org_id=w.org_id AND m.user_id=$2 AND NOT ${memberOnHoldSql("m.org_id","m.user_id")}`;
-export const teamConnectionRevisionSql = (organization: string, person: string) => `jsonb_build_array(
+/** `accountConnection`: the App method reads the account's connection, as the store resolves it. */
+export const teamConnectionRevisionSql = (organization: string, person: string, accountConnection = false) => `jsonb_build_array(
   (SELECT jsonb_build_array(s.selected_method,s.generation) FROM cloud_github_selections s WHERE s.org_id=${organization} AND s.owner_user_id=${person}),
   (SELECT jsonb_agg(jsonb_build_array(c.id,c.method,c.generation,c.github_user_id) ORDER BY c.method)
-    FROM cloud_github_credentials c WHERE c.org_id=${organization} AND c.owner_user_id=${person}))`;
+    FROM cloud_github_credentials c WHERE ${cloudGithubCredentialRowsSql("c", organization, person, accountConnection)}))`;
 
 /** Viewer proofs never authorize a worker, a bridge ticket or a Creator's
  * credentials. Every use rechecks the current session and immutable scope. */

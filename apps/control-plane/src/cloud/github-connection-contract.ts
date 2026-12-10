@@ -59,6 +59,8 @@ export const CloudGithubConnectionStatusSchema = z.object({
   appAvailable: z.boolean(),
   fixtureOnly: z.literal(true).optional(),
   sharedDesktopApp: z.boolean().optional(),
+  /** The App method is the account's GitHub App connection in every organization. */
+  accountConnection: z.literal(true).optional(),
   /** Deselect, and a shared App exchange that leaves Cloud's selection alone. */
   workspaceSelection: z.boolean().optional(),
   installUrl: z.string().url().nullable(),

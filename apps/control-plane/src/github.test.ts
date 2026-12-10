@@ -1698,7 +1698,7 @@ dbDescribe("account GitHub App connection", () => {
       email: `account-${randomUUID()}@example.test`, displayName: "Account" });
     const personal = (await pool.query<{ id: string }>("SELECT id FROM organizations WHERE created_by=$1 AND is_personal", [user.id])).rows[0]!.id;
     const github = accountGithub();
-    const store = new CloudGithubConnectionStore(pool, keys);
+    const store = new CloudGithubConnectionStore(pool, keys, { accountConnection: enabled });
     const config = enabled ? accountConfig : githubConfig;
     const service = new CloudGithubConnections(store, config, github.fetch);
     const app = testApp(pool, user, { fetch: github.fetch, cloudGithub: service }, config);
@@ -1736,7 +1736,35 @@ dbDescribe("account GitHub App connection", () => {
       [personal, user.id])).rows[0];
     const grant = async () => (await pool.query<{ grant_generation: string }>(
       "SELECT grant_generation FROM github_authorizations WHERE owner_user_id=$1", [user.id])).rows[0]?.grant_generation;
-    return { user, personal, github, store, service, app, post, start, finish, connect, legacy, token, row, grant };
+    const team = async () => {
+      const organizationId = randomUUID();
+      await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Team',$3,false,true)",
+        [organizationId, `team-${organizationId}`, user.id]);
+      await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [organizationId, user.id]);
+      return { organizationId, userId: user.id };
+    };
+    // The same account on a control plane without the flag, for rows saved before it was on.
+    const legacyStore = new CloudGithubConnectionStore(pool, keys);
+    const legacyApp = testApp(pool, user, { fetch: github.fetch,
+      cloudGithub: new CloudGithubConnections(legacyStore, githubConfig, github.fetch) }, githubConfig);
+    const share = async (organizationId: string, through = app, fingerprints = store) => {
+      const request = (path: string, body: unknown) => through.request(path, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const nonce = randomUUID().replaceAll("-", "");
+      const { state } = await (await request("/v1/github/oauth/start",
+        { nonce, variantKey: "github.com", scheme: "zeros-alpha", installFlow: false })).json() as { state: string };
+      expect((await through.request(`/v1/github/oauth/callback?code=code-octocat&state=${encodeURIComponent(state)}`,
+        { redirect: "manual" })).status).toBe(302);
+      const response = await request("/v1/github/oauth/exchange",
+        { nonce, shared: { organizationId, expected: await fingerprints.fingerprint({ organizationId, userId: user.id }) } });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { accessToken: string; refreshToken: string; refreshBinding: string; shared?: true };
+    };
+    const appRows = async () => (await pool.query<{ id: string; org_id: string; generation: string }>(
+      "SELECT id,org_id,generation FROM cloud_github_credentials WHERE owner_user_id=$1 AND method='github-app' ORDER BY updated_at",
+      [user.id])).rows;
+    return { user, personal, github, store, service, app, post, start, finish, connect, legacy, token, row, grant,
+      team, legacyStore, legacyApp, share, appRows };
   }
 
   it("answers every account route with 404 while the flag is off, and starts legacy flows unchanged", async () => {
@@ -1956,7 +1984,7 @@ dbDescribe("account GitHub App connection", () => {
     expect(f.github.revokedTokens()).toHaveLength(2);
   });
 
-  it("adopts a shared Personal slot as the account row and defers another organization's", async ({ onTestFinished }) => {
+  it("adopts a shared slot from Personal or another organization as the account row", async ({ onTestFinished }) => {
     const f = await fixture();
     await withPro(f.user.id, onTestFinished);
     const nonce = randomUUID().replaceAll("-", "");
@@ -1969,18 +1997,59 @@ dbDescribe("account GitHub App connection", () => {
     expect(adopted).toMatchObject({ outcome: "adopted", token: { connectionId: row.id, accessToken: shared.accessToken } });
     expectNoRefreshMaterial(adopted);
 
-    // Moving another organization's row into the account connection comes later.
-    const organizationId = randomUUID();
-    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Team',$3,false,true)",
-      [organizationId, `team-${organizationId}`, f.user.id]);
-    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [organizationId, f.user.id]);
-    const other = { organizationId, userId: f.user.id };
-    const nonce2 = randomUUID().replaceAll("-", "");
-    expect((await f.finish(await f.start(nonce2))).status).toBe(302);
-    const team = await (await f.post("/v1/github/oauth/exchange", { nonce: nonce2, shared: { organizationId, expected: await f.store.fingerprint(other) } })).json();
+    // Another organization's legacy exchange saves into the same account row, in place.
+    const other = await f.team();
+    const team = await f.share(other.organizationId);
     expect(team).toMatchObject({ shared: true });
+    expect(await f.appRows()).toEqual([expect.objectContaining({ id: row.id, org_id: f.personal, generation: row.generation })]);
     expect(await (await f.post("/v1/github/token/adopt", { refreshToken: team.refreshToken, refreshBinding: team.refreshBinding })).json())
-      .toEqual({ outcome: "deferred" });
+      .toMatchObject({ outcome: "adopted", token: { connectionId: row.id, accessToken: team.accessToken } });
+    expect((await f.store.status(other)).selectedMethod).toBe("github-app");
+  });
+
+  it("moves another organization's shared slot into the account connection, and its binding keeps renewing", async ({ onTestFinished }) => {
+    const f = await fixture();
+    await withPro(f.user.id, onTestFinished);
+    const team = await f.team();
+    const slot = await f.share(team.organizationId, f.legacyApp, f.legacyStore);
+    const [saved] = await f.appRows();
+    expect(saved).toMatchObject({ org_id: team.organizationId });
+    const adopted = await (await f.post("/v1/github/token/adopt", { refreshToken: slot.refreshToken, refreshBinding: slot.refreshBinding })).json();
+    expectNoRefreshMaterial(adopted);
+    expect(adopted).toMatchObject({ outcome: "adopted", token: { connectionId: saved!.id, accessToken: slot.accessToken } });
+    expect(await f.appRows()).toEqual([{ id: saved!.id, org_id: f.personal, generation: saved!.generation }]);
+    const renewed = await f.post("/v1/github/oauth/refresh", { refreshToken: slot.refreshToken, refreshBinding: slot.refreshBinding });
+    expect(renewed.status).toBe(200);
+    expect(await renewed.json()).toMatchObject({ accessToken: slot.accessToken });
+    expect(await f.token()).toMatchObject({ status: 200, json: { connectionId: saved!.id } });
+
+    // With the account already connected, another organization's slot gives way to the account's token.
+    const second = await f.team();
+    const other = await f.share(second.organizationId, f.legacyApp, f.legacyStore);
+    expect(await (await f.post("/v1/github/token/adopt", { refreshToken: other.refreshToken, refreshBinding: other.refreshBinding })).json())
+      .toMatchObject({ outcome: "discarded", token: { connectionId: saved!.id } });
+    // The organization's own pair is spent at GitHub and its row removed, as a discarded standalone pair is.
+    expect(await f.appRows()).toEqual([{ id: saved!.id, org_id: f.personal, generation: saved!.generation }]);
+    expect(f.github.revokedTokens()).toContain(other.accessToken);
+  });
+
+  it("saves another organization's browser connection into the account row and reports it as the account's", async ({ onTestFinished }) => {
+    const f = await fixture();
+    await withPro(f.user.id, onTestFinished);
+    const team = await f.team();
+    const state = async () => new URL((await f.service.begin(team, await f.store.fingerprint(team))).url).searchParams.get("state")!;
+    expect(await f.service.callback(await state(), "code-octocat", false)).toBe("connected");
+    const row = (await f.row())!;
+    expect(await f.appRows()).toEqual([expect.objectContaining({ id: row.id, org_id: f.personal })]);
+    expect(await f.service.status(team)).toMatchObject({ accountConnection: true, selectedMethod: "github-app",
+      methods: { "github-app": { configured: true, login: "octocat" } } });
+    expect(await f.token()).toMatchObject({ status: 200, json: { connectionId: row.id, login: "octocat" } });
+    await expect(f.service.callback(await state(), "code-hubot", false)).rejects.toMatchObject({ code: "github_account_mismatch" });
+    expect(await f.appRows()).toEqual([expect.objectContaining({ id: row.id, org_id: f.personal })]);
+
+    const off = await fixture(false);
+    await grantTestPro(pool, off.user.id);
+    expect(await off.service.status(await off.team())).not.toHaveProperty("accountConnection");
   });
 
   it("rotates on report-failure only for the current token's hash, within a rate limit", async () => {

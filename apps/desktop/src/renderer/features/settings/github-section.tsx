@@ -93,7 +93,7 @@ import { githubAuthSnapshotKey } from "./github-auth-prefetch";
 import { useSharedGithub, type GithubSettingsOwner } from "./use-shared-github";
 import { SettingsGroup, SettingsList, SettingsRow } from "./settings-ui";
 import { GithubWorkspaceMethod, workspaceMethodNames, type GithubPlace } from "./github-workspace-method";
-import { cloudGithubHealthCopy } from "./cloud-github-health";
+import { cloudGithubAccountLabel, cloudGithubHealthCopy } from "./cloud-github-health";
 
 const METHODS = ["gh-cli", "github-app", "pat"] as const;
 
@@ -687,7 +687,8 @@ export function GitHubSection({
             onChoose={method => void selectMethod(method, "local")} onClear={() => void clearLocal()} />
           {owner && <GithubWorkspaceMethod place="cloud" organization={personalCloud ? undefined : owner.name}
             methods={["github-app", "pat"]} method={cloud?.selectedMethod ?? null}
-            hint={selectedCloud?.login ? `@${selectedCloud.login}` : cloud ? "No account in use" : shared.read.readError ? "Cloud method unavailable" : "Loading Cloud method…"}
+            hint={(cloud?.selectedMethod === "github-app" && cloudGithubAccountLabel(cloud))
+              || (selectedCloud?.login ? `@${selectedCloud.login}` : cloud ? "No account in use" : shared.read.readError ? "Cloud method unavailable" : "Loading Cloud method…")}
             disabled={!cloud || !!shared.read.readError || busyMethod !== null || appWaiting}
             onChoose={method => void selectMethod(method, "cloud")}
             onClear={cloud?.workspaceSelection ? () => void clearCloud() : undefined} />}
@@ -1141,7 +1142,7 @@ export function GitHubSection({
 
                 {cloudMethod && (
                   <span className="text-fg2 col-start-2 row-start-2 text-xs">
-                    {cloudMethod.configured ? `Cloud · ${cloudMethod.login ?? "Connected"}${shared.read.data?.selectedMethod === method ? " · Selected" : ""}` : "Cloud · Disconnected"}
+                    {cloudMethod.configured ? `Cloud · ${(method === "github-app" && cloudGithubAccountLabel(shared.read.data)) || (cloudMethod.login ?? "Connected")}${shared.read.data?.selectedMethod === method ? " · Selected" : ""}` : "Cloud · Disconnected"}
                     {cloudMethod.configured && cloudMethod.health !== "connected" && ` · ${cloudGithubHealthCopy[cloudMethod.health]}`}
                   </span>
                 )}

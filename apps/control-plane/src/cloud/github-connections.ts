@@ -28,8 +28,11 @@ import {
   type GithubAccountSaveIntent,
   type GithubAccountSaveResult,
   GithubReconnectRequired,
+  openStoredGithubApp,
+  type StoredCloudGithubCredential,
   syncGithubAuthorization,
 } from "./github-connections-store.js";
+import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import {
   CloudGithubCredentialSchema,
   type CloudGithubCredential,
@@ -113,6 +116,17 @@ export async function retireGithubPair(fetchImpl: typeof fetch, config: GithubBa
   return !!minted && revoked.every(Boolean);
 }
 
+/** Retires an erased account's App pairs once its deletion has committed. GitHub offers an app no way
+ * to revoke a PAT, so those rows are only deleted. */
+export function cloudGithubCredentialRetirement(keys: CloudAgentCredentialKeys, config: GithubBackendConfig, fetchImpl: typeof fetch = fetch) {
+  return async (rows: readonly StoredCloudGithubCredential[]): Promise<void> => {
+    await Promise.all(rows.map(row => {
+      const material = openStoredGithubApp(row, keys);
+      return material ? retireGithubPair(fetchImpl, config, material) : false;
+    }));
+  };
+}
+
 /** The account connection's short-lived token; its refresh token never leaves the control plane. */
 export type GithubAccountToken = {
   accessToken: string;
@@ -164,7 +178,9 @@ export class CloudGithubConnections {
     ) => Promise<CloudGithubRepositoryTarget> = async (_scope, repository) => ({
       repository,
     }),
-  ) {}
+  ) {
+    store.retirePair ??= pair => retireGithubPair(fetchImpl, config, pair);
+  }
 
   private http(token: string, assertCurrent: () => Promise<void>) {
     return new CloudGithubHttp({
@@ -340,7 +356,7 @@ export class CloudGithubConnections {
     const config = this.requireApp(),
       state = `zcg_${randomBytes(32).toString("base64url")}`,
       verifier = `${install ? INSTALL_ATTEMPT : ""}${randomBytes(32).toString("base64url")}`;
-    const account = await this.personalIntent(scope);
+    const account = await this.accountIntent(scope);
     const generation = await this.store.beginOauth(
       scope,
       expected,
@@ -407,8 +423,10 @@ export class CloudGithubConnections {
         expiresAt: bundle.expiresAtMs,
         refreshExpiresAt: bundle.refreshTokenExpiresAtMs,
       };
-      if (pending.account && config.accountConnection)
-        await this.saveAccount(pending.scope.userId, { ...pending.account, expected: pending.expected, select: true }, identity, material,
+      // Every organization's App is the account's connection. An attempt started before the flag carries no intent.
+      if (config.accountConnection)
+        await this.saveAccount(pending.scope.userId, { ...(pending.account ?? { intent: "legacy", startedAt: pending.startedAt }),
+          organizationId: pending.scope.organizationId, expected: pending.expected, select: true }, identity, material,
           (tx, saved) => syncGithubAuthorization(tx, pending.scope.userId, identity, saved.outcome === "switched"));
       else await this.store.save(pending.scope, pending.expected, identity, material,
         tx => this.store.assertNotDisconnectedSince(tx, pending.scope.userId, pending.startedAt));
@@ -424,11 +442,11 @@ export class CloudGithubConnections {
       throw error;
     }
   }
-  /** Personal Cloud's App row is the account connection, so its browser attempts carry an intent. */
-  private async personalIntent(scope: CloudGithubConnectionScope) {
+  /** Every organization's App is the account connection, so its browser attempts carry an intent. */
+  private async accountIntent(scope: CloudGithubConnectionScope) {
     if (!this.config?.accountConnection) return undefined;
     const account = await this.store.account(scope.userId);
-    if (!account || account.scope.organizationId !== scope.organizationId.toLowerCase()) return undefined;
+    if (!account) return undefined;
     return account.row
       ? { intent: "reconnect" as const, expectedGithubUserId: account.row.githubUserId }
       : { intent: "connect" as const, expectedGithubUserId: null };
@@ -445,7 +463,8 @@ export class CloudGithubConnections {
    * be saved is revoked; a replaced access token is revoked after commit. */
   async saveAccount(
     userId: string,
-    input: { intent: GithubAccountSaveIntent; expectedGithubUserId?: string | null; expected?: string; startedAt?: Date; select: boolean | "if-unset" },
+    input: { intent: GithubAccountSaveIntent; expectedGithubUserId?: string | null; organizationId?: string; expected?: string; startedAt?: Date;
+      select: boolean | "if-unset" },
     identity: CloudGithubAccount,
     material: AppCredential,
     inTransaction?: (tx: Tx, result: GithubAccountSaveResult) => Promise<void>,
@@ -561,7 +580,10 @@ export class CloudGithubConnections {
     const { status, credential } = await this.store.statusCredential(scope);
     let health: CloudGithubConnectionHealth | undefined;
     let login: string | undefined, githubUserId: string | undefined;
-    if (status.selectedMethod) {
+    const account = this.store.accountConnection;
+    // The account's connection can be removed while an organization still selects the App.
+    if (account && status.selectedMethod && !status.methods[status.selectedMethod].configured) health = "not-connected";
+    else if (status.selectedMethod) {
       try {
         // Status releases nothing before its final fence below, so its GitHub reads skip the per-request
         // fences: one read and one fence instead of up to eight transactions, polled by every idle Mac.
@@ -617,6 +639,8 @@ export class CloudGithubConnections {
       },
       appAvailable: !!this.config,
       sharedDesktopApp: !devConnectionsEnabled(process.env),
+      // The App method is the account's connection, the same in every organization.
+      ...(account ? { accountConnection: true as const } : {}),
       workspaceSelection: true,
       installUrl: this.config
         ? `${this.config.webBaseUrl}/apps/${encodeURIComponent(this.config.appSlug)}/installations/new`

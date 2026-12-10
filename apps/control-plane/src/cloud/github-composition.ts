@@ -38,7 +38,7 @@ export function createCloudGithubServices(
   preview?: Pick<Config, "development" | "previewRouterProof">,
 ) {
   const connections = new CloudGithubConnections(
-    new CloudGithubConnectionStore(pool, keys),
+    new CloudGithubConnectionStore(pool, keys, { accountConnection: config?.accountConnection === true }),
     config,
     fetchImpl,
   );

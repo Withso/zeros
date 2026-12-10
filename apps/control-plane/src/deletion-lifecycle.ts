@@ -8,6 +8,7 @@ import { HttpError } from "./authz.js";
 import { audit } from "./audit.js";
 import { withSystemTx, type Tx } from "./db.js";
 import { scheduleCloudDeletion } from "./cloud/deletion.js";
+import type { StoredCloudGithubCredential } from "./cloud/github-connections-store.js";
 import {
   enqueueWorkOSCommand,
   enqueueWorkOSUserDeletionCommand,
@@ -1251,6 +1252,7 @@ export class DeletionLifecycleProcessor {
   private readonly workerId: string;
   private readonly logger: Pick<Console, "warn" | "error">;
   private readonly providerLockTimeoutMs: number;
+  private readonly retireGithubCredentials: ((rows: StoredCloudGithubCredential[]) => Promise<void>) | undefined;
 
   constructor(
     private readonly pool: pg.Pool,
@@ -1258,8 +1260,11 @@ export class DeletionLifecycleProcessor {
       workerId?: string;
       logger?: Pick<Console, "warn" | "error">;
       providerLockTimeoutMs?: number;
+      /** Best effort, after an account's erasure commits: spends and revokes its GitHub App tokens. */
+      retireGithubCredentials?: (rows: StoredCloudGithubCredential[]) => Promise<void>;
     } = {},
   ) {
+    this.retireGithubCredentials = options.retireGithubCredentials;
     this.workerId = options.workerId ?? `deletion:${randomUUID()}`;
     this.logger = options.logger ?? console;
     this.providerLockTimeoutMs = Math.max(
@@ -1724,13 +1729,20 @@ export class DeletionLifecycleProcessor {
   }
 
   private async finalizeAccount(request: ClaimedDeletion): Promise<void> {
-    await this.withStableProviderLocks(request, () =>
-      this.finalizeAccountLocked(request),
-    );
+    let github: StoredCloudGithubCredential[] = [];
+    await this.withStableProviderLocks(request, async () => {
+      github = await this.finalizeAccountLocked(request);
+    });
+    // After commit and outside the provider locks; GitHub may be unreachable.
+    if (github.length && this.retireGithubCredentials)
+      await this.retireGithubCredentials(github).catch((error: unknown) => {
+        this.logger.warn(`[deletion] cloud GitHub credentials not retired: ${error instanceof Error ? error.name : "unknown"}`);
+      });
   }
 
-  private async finalizeAccountLocked(request: ClaimedDeletion): Promise<void> {
+  private async finalizeAccountLocked(request: ClaimedDeletion): Promise<StoredCloudGithubCredential[]> {
     if (!request.target_user_id) throw new Error("account_target_missing");
+    let github: StoredCloudGithubCredential[] = [];
     await withSystemTx(this.pool, async (tx) => {
       const ownedRequest = await tx.query(
         `SELECT 1 FROM deletion_requests
@@ -1878,6 +1890,14 @@ export class DeletionLifecycleProcessor {
         `DELETE FROM github_installations WHERE owner_user_id = $1`,
         [request.target_user_id],
       );
+      // Rows in other organizations outlive the membership rows deleted below.
+      github = (await tx.query<StoredCloudGithubCredential>(
+        `DELETE FROM cloud_github_credentials WHERE owner_user_id = $1
+         RETURNING id, org_id, owner_user_id, method, generation, version, key_version, nonce, ciphertext, auth_tag`,
+        [request.target_user_id],
+      )).rows;
+      await tx.query(`DELETE FROM cloud_github_oauth_states WHERE owner_user_id = $1`, [request.target_user_id]);
+      await tx.query(`DELETE FROM cloud_github_selections WHERE owner_user_id = $1`, [request.target_user_id]);
       await tx.query(
         `DELETE FROM github_audit_log
          WHERE owner_user_id = $1 OR actor_id = $1`,
@@ -1995,6 +2015,7 @@ export class DeletionLifecycleProcessor {
         target: "account",
       });
     }, { iosPushRegistrationOwner: request.target_user_id });
+    return github;
   }
 
   private async finalizeOrganization(request: ClaimedDeletion): Promise<void> {

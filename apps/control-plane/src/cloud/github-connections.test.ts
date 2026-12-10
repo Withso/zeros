@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CloudGithubConnections } from "./github-connections.js";
+import { CloudGithubConnections, cloudGithubCredentialRetirement } from "./github-connections.js";
+import { sealGithubCredential } from "./github-credential-envelope.js";
 import type {
   CloudGithubConnectionStore,
   CloudGithubCredentialSnapshot,
@@ -497,5 +498,35 @@ describe("cloud source lists through the selected cloud connection", () => {
     expect(fetcher).toHaveBeenCalledOnce();
     await expect(service.sources(person(), "owner/project", "branches")).rejects.toMatchObject({ code: "github_rate_limited" });
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+});
+describe("retiring an erased account's cloud GitHub credentials", () => {
+  it("spends each App pair and revokes both access tokens, and leaves a PAT alone", async () => {
+    const keys = { currentKeyVersion: 1, keys: { 1: Buffer.alloc(32, 4).toString("base64url") } };
+    const stored = (method: "github-app" | "pat") => {
+      const id = randomUUID(), generation = randomUUID();
+      const material = method === "pat"
+        ? { method, accessToken: "synthetic-erased-pat", expiresAt: null }
+        : { method, accessToken: "synthetic-erased-access", refreshToken: "synthetic-erased-refresh",
+          expiresAt: Date.now() + 3_600_000, refreshExpiresAt: Date.now() + 86_400_000 };
+      const sealed = sealGithubCredential(material, { id, organizationId: scope.organizationId, userId: scope.userId, method,
+        generation, version: 1, keyVersion: 1 }, keys);
+      return { id, org_id: scope.organizationId, owner_user_id: scope.userId, method, generation, version: 1, key_version: 1,
+        nonce: sealed.nonce, ciphertext: sealed.ciphertext, auth_tag: sealed.authTag };
+    };
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => new URL(String(url)).pathname === "/login/oauth/access_token"
+      ? Response.json({ access_token: "synthetic-spent-access", refresh_token: "synthetic-spent-refresh", expires_in: 28_800,
+        refresh_token_expires_in: 15_897_600, token_type: "bearer" })
+      : init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({}, { status: 500 }));
+    await cloudGithubCredentialRetirement(keys, config, fetcher as typeof fetch)([stored("github-app"), stored("pat")]);
+    const calls = fetcher.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method, String(init?.body ?? "")] as const);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual(["/login/oauth/access_token", "POST", expect.stringContaining("refresh_token=synthetic-erased-refresh")]);
+    expect(calls.slice(1).map(([path, method, body]) => [path, method, JSON.parse(body).access_token]).sort()).toEqual([
+      ["/applications/test-client/token", "DELETE", "synthetic-erased-access"],
+      ["/applications/test-client/token", "DELETE", "synthetic-spent-access"],
+    ]);
+    expect(JSON.stringify(calls)).not.toContain("synthetic-erased-pat");
+    expect(calls.some(([path]) => path.endsWith("/grant"))).toBe(false);
   });
 });

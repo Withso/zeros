@@ -7,6 +7,7 @@ import { withSystemTx, type Tx } from "../../db.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
 import { CloudExecutionAuthority, type ExecutionAdmission } from "../execution/authority.js";
 import { selectedAgentLoginAvailability } from "../execution/logins.js";
+import { selectedCloudGithubCredentialSql } from "../github-connections-store.js";
 import type { TeamView } from "./authority.js";
 import { CreatorRevisionSchema, teamCreatorChanged, teamCursorKey, teamNotFound, teamOwnershipDenied,
   teamOwnershipRequired, teamUnavailable, type TeamCandidatesQuery, type TeamReassign } from "./contract.js";
@@ -57,10 +58,11 @@ export class CloudTeamOwnership {
   }
 
   private async repositoryHint(tx: Tx, view: TeamView, userId: string): Promise<boolean> {
-    const fingerprint = (await this.sharing.github.connections.store.fingerprintsForPeople(tx, view.workspace.organizationId, [userId])).get(userId);
+    const connections = this.sharing.github.connections.store;
+    const fingerprint = (await connections.fingerprintsForPeople(tx, view.workspace.organizationId, [userId])).get(userId);
     const row = (await tx.query<{ unavailable: boolean }>(`SELECT NOT EXISTS (
         SELECT 1 FROM cloud_github_selections s JOIN cloud_github_credentials c
-          ON c.org_id=s.org_id AND c.owner_user_id=s.owner_user_id AND c.method=s.selected_method
+          ON ${selectedCloudGithubCredentialSql("c", "s", connections.accountConnection)}
         WHERE s.org_id=$1 AND s.owner_user_id=$2 AND (c.method<>'pat' OR c.expires_at IS NULL OR c.expires_at>clock_timestamp()))
       OR EXISTS(SELECT 1 FROM cloud_github_source_verifications v JOIN cloud_v2_github_sources src
         ON src.repository_id=v.repository_id AND src.workspace_id=$4
