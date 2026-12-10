@@ -415,6 +415,12 @@ export async function selectGithubAppConnectionForActiveAccount(): Promise<void>
 /** Boot hook. It never blocks engine startup on network; expired credentials
  *  are filtered from the initial courier and the scheduler refreshes shortly. */
 export async function initializeGithubAppFlow(): Promise<void> {
+  // The session-change hook only sees switches made while the app runs. A slot
+  // left by an account active at an earlier launch (or a pre-WorkOS owner id)
+  // would otherwise stay unusable until the user reconnects by hand.
+  await selectGithubAppConnectionForActiveAccount().catch((error) => {
+    console.warn(`[github] account connection unavailable: ${(error as Error).message}`);
+  });
   await scheduleGithubAppRefresh();
 }
 
