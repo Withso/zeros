@@ -40,12 +40,9 @@ describe("runtime automation input boundaries", () => {
       ),
     ).toBe(false);
   });
-  it("grants only Codex ownership of the exact cloud worker pin sources", () => {
+  it("grants each provider ownership of only its own cloud worker pin sources", () => {
     for (const file of [
-      "apps/cloud-worker/package.json",
-      "apps/cloud-worker/src/agents.ts",
       "apps/cloud-worker/src/drivers/codex/driver.ts",
-      "apps/cloud-worker/src/__tests__/package.test.ts",
       "apps/control-plane/package.json",
       "apps/control-plane/pnpm-lock.yaml",
       "apps/control-plane/src/agent-credentials/codex-auth-cache.ts",
@@ -55,23 +52,48 @@ describe("runtime automation input boundaries", () => {
       expect(managedPath("cursor", file), file).toBe(false);
     }
     for (const file of [
+      "apps/cloud-worker/package.json",
+      "apps/cloud-worker/src/agents.ts",
+      "apps/cloud-worker/src/__tests__/package.test.ts",
+    ]) {
+      expect(managedPath("codex", file), file).toBe(true);
+      expect(managedPath("cursor", file), file).toBe(true);
+      expect(managedPath("claude", file), file).toBe(false);
+    }
+    for (const provider of ["codex", "claude", "cursor"] as const)
+      expect(
+        managedPath(
+          provider,
+          "apps/cloud-worker/src/drivers/cursor/native-types.ts",
+        ),
+      ).toBe(false);
+    for (const file of [
       "apps/cloud-worker/src/drivers/codex/native-types.ts",
       "apps/cloud-worker/src/drivers/codex/../../agents.ts",
       "apps/cloud-worker/pnpm-lock.yaml",
-    ])
+    ]) {
       expect(managedPath("codex", file), file).toBe(false);
+      expect(managedPath("cursor", file), file).toBe(false);
+    }
   });
-  it("finds each Codex cloud worker pin exactly once at the Local pin", () => {
-    const local = JSON.parse(readFileSync("package.json", "utf8")).dependencies[
-      "@openai/codex"
-    ];
-    for (const site of companionPins("codex").files)
-      expect(
-        companionPinValues(site, readFileSync(site.path, "utf8")),
-        site.path,
-      ).toEqual(site.patterns.map(({ encode }) => [encode(local)]));
+  it.each([
+    ["codex", "@openai/codex"],
+    ["cursor", "@cursor/sdk"],
+  ] as const)(
+    "finds each %s cloud worker pin exactly once at the Local pin",
+    (provider, name) => {
+      const local = JSON.parse(readFileSync("package.json", "utf8"))
+        .dependencies[name];
+      expect(companionPins(provider).files.length).toBeGreaterThan(0);
+      for (const site of companionPins(provider).files)
+        expect(
+          companionPinValues(site, readFileSync(site.path, "utf8")),
+          site.path,
+        ).toEqual(site.patterns.map(({ encode }) => [encode(local)]));
+    },
+  );
+  it("leaves Claude's cloud worker pins to separate review", () => {
     expect(companionPins("claude").files).toEqual([]);
-    expect(companionPins("cursor").files).toEqual([]);
   });
   it("states in the PR body which providers move the cloud worker pin", () => {
     expect(renderPrBody("codex", "1.1.0")).toContain(
@@ -80,10 +102,20 @@ describe("runtime automation input boundaries", () => {
     expect(renderPrBody("codex", "1.1.0")).toContain(
       "The control-plane Codex auth keeper moves with it",
     );
-    for (const provider of ["claude", "cursor"])
-      expect(renderPrBody(provider, "1.1.0")).toContain(
-        "Review its runtime pins separately; this PR does not publish a worker version",
-      );
+    expect(renderPrBody("claude", "1.1.0")).toContain(
+      "Review its runtime pins separately; this PR does not publish a worker version",
+    );
+    const cursor = renderPrBody("cursor", "1.1.0");
+    expect(cursor).toContain(
+      "This PR moves the worker's runtime pin with the Local pin",
+    );
+    expect(cursor).not.toContain("auth keeper");
+    expect(cursor).toContain(
+      "`apps/cloud-worker/src/drivers/cursor/native-types.ts` records a human review of the SDK types",
+    );
+    expect(renderPrBody("codex", "1.1.0")).not.toContain(
+      "records a human review",
+    );
   });
   it("bounds JSON and neutralizes upstream Markdown and mentions", () => {
     expect(() => parseJson('{"__proto__": {}}')).toThrow();

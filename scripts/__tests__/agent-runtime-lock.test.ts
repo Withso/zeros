@@ -3,27 +3,30 @@ import { describe, expect, it } from "vitest";
 import { validateLockChange } from "../agent-runtime/patch.mjs";
 
 const task = { provider: "cursor", from: "1.0.0", version: "1.1.0" };
-function graph(version: string) {
+function graph(version: string, worker = version, name = "@cursor/sdk") {
   return {
     lockfileVersion: "9.0",
     settings: { autoInstallPeers: true },
     importers: {
       ".": {
         dependencies: {
-          "@cursor/sdk": { specifier: version, version },
+          [name]: { specifier: version, version },
           other: { specifier: "2.0.0", version: "2.0.0" },
         },
       },
+      "apps/cloud-worker": {
+        dependencies: { [name]: { specifier: worker, version: worker } },
+      },
     },
     packages: {
-      [`@cursor/sdk@${version}`]: {
+      [`${name}@${version}`]: {
         resolution: { integrity: `fixture-${version}` },
       },
       "shared@1.0.0": { resolution: { integrity: "fixture-shared" } },
       "other@2.0.0": { resolution: { integrity: "fixture-other" } },
     },
     snapshots: {
-      [`@cursor/sdk@${version}`]: { dependencies: { shared: "1.0.0" } },
+      [`${name}@${version}`]: { dependencies: { shared: "1.0.0" } },
       "shared@1.0.0": {},
       "other@2.0.0": {},
     },
@@ -148,16 +151,34 @@ describe("Codex cloud worker lockfile pin", () => {
   );
 
   it("keeps the cloud worker importer immutable for other providers", () => {
-    const before: any = graph("1.0.0"),
-      after: any = graph("1.1.0");
-    before.importers["apps/cloud-worker"] = {
-      dependencies: { "@cursor/sdk": { specifier: "1.0.0", version: "1.0.0" } },
-    };
-    after.importers["apps/cloud-worker"] = {
-      dependencies: { "@cursor/sdk": { specifier: "1.1.0", version: "1.1.0" } },
-    };
-    expect(() => validateLockChange(dump(before), dump(after), task)).toThrow(
-      "workspace importer",
-    );
+    const claude = "@anthropic-ai/claude-agent-sdk";
+    expect(() =>
+      validateLockChange(
+        dump(graph("1.0.0", "1.0.0", claude)),
+        dump(graph("1.1.0", "1.1.0", claude)),
+        { provider: "claude", from: "1.0.0", version: "1.1.0" },
+      ),
+    ).toThrow("workspace importer");
+  });
+});
+
+describe("Cursor cloud worker lockfile pin", () => {
+  it("rejects a Cursor bump that leaves the cloud worker importer behind", () => {
+    expect(() =>
+      validateLockChange(
+        dump(graph("1.0.0")),
+        dump(graph("1.1.0", "1.0.0")),
+        task,
+      ),
+    ).toThrow("cloud worker");
+  });
+
+  it("rejects a range in the cloud worker importer", () => {
+    const after: any = graph("1.1.0");
+    after.importers["apps/cloud-worker"].dependencies["@cursor/sdk"].specifier =
+      "^1.1.0";
+    expect(() =>
+      validateLockChange(dump(graph("1.0.0")), dump(after), task),
+    ).toThrow("cloud worker");
   });
 });
