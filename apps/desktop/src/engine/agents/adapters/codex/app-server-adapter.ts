@@ -7,7 +7,7 @@ import { redactLogSecrets } from "@zeros/protocol/scrub";
 
 import { mapCodexApprovalToPermission, mapCodexPermissionResponse,
   defaultCodexApprovalResponse as defaultMethodResponse, codexFileChangePaths as fileChangePaths } from "@zeros/protocol/agent-events";
-import { codexAnyModeAllowed, codexApprovalsReviewer, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
+import { CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE, codexAnyModeAllowed, codexApprovalsReviewer, codexLocalSessionsAllowed, codexModeAllowed, codexModePolicy, codexPolicyBlockedMessage, resolveCodexMode, type CodexPolicyRequirements } from "@zeros/protocol/agent-events";
 import { mapCodexUserInputToQuestion as mapUserInputToQuestion, mapNativeQuestionAnswerToCodex } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { normalizeProviderError, providerErrorFailure } from "../shared/provider-error";
@@ -1341,6 +1341,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
       const requirements = liveSource
         ? liveSource.policyRequirements
         : await this.readPolicyRequirements(runtime);
+      if (!codexLocalSessionsAllowed(requirements)) {
+        throw new AgentFailureError({
+          kind: "protocol-error",
+          stage: "forkSession",
+          agentId: AGENT_ID,
+          message: CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE,
+        });
+      }
       const response = await runtime.requestTyped<
         "thread/fork",
         ThreadForkResponse
@@ -2362,6 +2370,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         allowedSandboxModes: Array.isArray(requirements.allowedSandboxModes) ? requirements.allowedSandboxModes : null,
         allowedApprovalsReviewers: Array.isArray(requirements.allowedApprovalsReviewers) ? requirements.allowedApprovalsReviewers : null,
         autoReviewRequiredOnModels: Array.isArray(requirements.autoReview?.requiredOnModels) ? requirements.autoReview.requiredOnModels : null,
+        allowLocal: typeof requirements.allowLocal === "boolean" ? requirements.allowLocal : null,
       };
     } catch {
       // Closed diagnostic: provider error text never reaches logs.
@@ -2649,7 +2658,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // configuration error, so the mode is bounded before either is sent.
     const policyRequirements = await policyRequirementsRead;
     const startMode = resolveCodexMode(initialMode, policyRequirements);
-    if (!startMode) {
+    const localAllowed = codexLocalSessionsAllowed(policyRequirements);
+    if (!startMode || !localAllowed) {
       modelDiscovery.invalidate(modelState);
       await runtime.dispose().catch(() => {});
       await removeSessionDir(zerosSessionId).catch(() => {});
@@ -2659,7 +2669,9 @@ export class CodexAppServerAdapter implements AgentAdapter {
         agentId: this.agentId,
         // Looser modes may be allowed, but only the user can choose to drop
         // the sandbox or the approval prompt.
-        message: codexPolicyBlockedMessage(policyRequirements, codexAnyModeAllowed(policyRequirements) ? initialMode : undefined),
+        message: !localAllowed
+          ? CODEX_LOCAL_SESSIONS_BLOCKED_MESSAGE
+          : codexPolicyBlockedMessage(policyRequirements, codexAnyModeAllowed(policyRequirements) ? initialMode : undefined),
       });
     }
     // Resume can emit the restored cumulative snapshot before its RPC returns.

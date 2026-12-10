@@ -130,3 +130,11 @@ describe("cloud Codex managed requirements", () => {
   });
 });
 
+describe("cloud Codex managed local sessions", () => {
+  it("refuses to open with the organization policy when local sessions are disallowed", async () => {
+    native.requirements = { supportsIndependentSpeedModes: true, requirements: { ...managed(null, null).requirements, allowLocal: false } };
+    const error = await open("full-access").catch((failure: unknown) => failure);
+    expect(providerFailure("codex", error, "prompt").message).toMatch(/organization's Codex policy does not allow local Codex sessions/);
+    expect(params("thread/start")).toBeUndefined();
+  });
+});
