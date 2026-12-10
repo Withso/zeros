@@ -580,6 +580,29 @@ it("blocks custom model discovery when the saved ACP connection is unreadable", 
   expect(discoverModels).not.toHaveBeenCalled();
 });
 
+it("lists each model's own reasoning levels when the provider names its effort option", async () => {
+  const { adapter, opts } = setup({ effortConfigId: "thinking" });
+  const models = await adapter.discoverProviderModels({ ...opts, env: { FIXTURE_MODEL_EFFORTS: "1" } });
+  expect(models.map(model => [model.value, model.effortLevels])).toEqual([
+    [expect.any(String), ["low", "high"]],
+    ["large", ["low", "medium", "high"]],
+  ]);
+});
+
+it("starts a chat on its effort and follows a changed effort through the provider's effort option", async () => {
+  const { adapter, opts } = setup({ effortConfigId: "thinking" });
+  const { session } = await adapter.newSession({ ...opts, env: { ZEROS_THINKING_EFFORT: "high" } });
+  const effort = (options: typeof session.configOptions | undefined) => options?.find(option => option.id === "thinking")?.currentValue;
+  expect(effort(session.configOptions)).toBe("high");
+  const config = resolveAgentCapabilityPorts(adapter).runtimeConfiguration;
+  await config?.updateConfig?.({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "low" } });
+  const after = await config?.setConfigOption?.({ sessionId: session.sessionId, configId: "citations", value: true });
+  expect(effort(after?.configOptions)).toBe("low");
+  await config?.updateConfig?.({ sessionId: session.sessionId, env: { ZEROS_THINKING_EFFORT: "ultracode" } });
+  const kept = await config?.setConfigOption?.({ sessionId: session.sessionId, configId: "citations", value: false });
+  expect(effort(kept?.configOptions)).toBe("low");
+});
+
 it("fences custom model discovery before launch and after a connection change", async () => {
   let connection = "initial-revision";
   const models = [{ value: "fixture-model", label: "Fixture model" }];

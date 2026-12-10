@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import type {
   AdvertisedModel,
+  AgentSessionConfigOption,
   InitializeResponse,
 } from "@zeros/protocol/agent-events";
 import type { AgentManifestEntry } from "../../registry";
@@ -218,6 +219,18 @@ export function createAcpAdapter(
     return slot.opening;
   }
 
+  /** The chat's effort (ZEROS_THINKING_EFFORT) as the provider's own effort
+   *  option, when it names one. Agents reset it on a model switch, so it is
+   *  sent again after each. A level the model lacks, or a busy session, leaves
+   *  the agent's own choice. */
+  async function applyEffort(native: AcpSession, env: Record<string, string> | undefined) {
+    const value = env?.ZEROS_THINKING_EFFORT;
+    if (!provider.effortConfigId || !value) return;
+    const option = native.options.find((o) => o.id === provider.effortConfigId);
+    if (option?.type !== "select" || option.currentValue === value || !option.options.some((o) => o.value === value)) return;
+    await native.setConfig(option.id, value).catch(() => {});
+  }
+
   async function create(
     launch: AcpLaunchContext,
     resumeId?: string,
@@ -239,6 +252,7 @@ export function createAcpAdapter(
     slots.set(id, slot);
     try {
       const native = await live(id);
+      await applyEffort(native, launch.env);
       const session = {
         executionId: id,
         sessionId: id,
@@ -337,7 +351,19 @@ export function createAcpAdapter(
           if (!option)
             throw new Error("This ACP agent did not offer a model option");
           await native.setConfig(option.id, model);
+          await applyEffort(native, requireSlot(sessionId).launch.env);
         },
+        ...(provider.effortConfigId
+          ? {
+              updateConfig: async ({ sessionId, env }: { sessionId: string; env: Record<string, string> }) => {
+                const slot = requireSlot(sessionId);
+                const effort = env.ZEROS_THINKING_EFFORT;
+                if (!effort) return;
+                slot.launch = { ...slot.launch, env: { ...slot.launch.env, ZEROS_THINKING_EFFORT: effort } };
+                await applyEffort(await live(sessionId), slot.launch.env);
+              },
+            }
+          : {}),
         updateCredentials,
       },
     },
@@ -376,6 +402,8 @@ export function createAcpAdapter(
         checkConnection(launch);
         return models;
       }
+      if (provider.effortConfigId)
+        return discoverAcpModelEfforts(provider, ctx, launch, provider.effortConfigId);
       const options = await discoverAcpSessionOptions(provider, ctx, launch);
       const model = options.find((option) => option.category === "model");
       return model?.type === "select"
@@ -449,20 +477,69 @@ export function acpManifestEntry(
   };
 }
 
+const quietEmit: AgentAdapterContext["emit"] = {
+  onSessionUpdate() {},
+  onAgentStderr() {},
+  onAgentExit() {},
+  onQuestionRequest() {},
+  onPermissionRequest() {},
+};
+
+type ProbeOptions = readonly AgentSessionConfigOption[];
+
+function levelsOf(options: ProbeOptions, effortConfigId: string): string[] | undefined {
+  const effort = options.find((option) => option.id === effortConfigId);
+  return effort?.type === "select" ? effort.options.map((choice) => choice.value) : undefined;
+}
+
+/** Lists every model with its own reasoning levels by switching one probe
+ *  session through the models in turn. A model whose switch fails keeps no
+ *  levels rather than failing the whole list. */
+export async function discoverAcpModelEfforts(
+  provider: AcpProviderDescriptor,
+  ctx: AgentAdapterContext,
+  launch: AcpLaunchContext,
+  effortConfigId: string,
+): Promise<AdvertisedModel[]> {
+  const probe = createAcpAdapter({ ...ctx, emit: quietEmit, mcpServers: [] }, provider);
+  try {
+    const { session } = await probe.newSession({ ...launch, mcpServers: [], executionId: randomUUID() });
+    const sessionId = session.sessionId;
+    const model = session.configOptions.find((option) => option.category === "model");
+    if (model?.type !== "select") return [];
+    const levels = new Map<string, string[] | undefined>();
+    levels.set(model.currentValue, levelsOf(session.configOptions, effortConfigId));
+    for (const choice of model.options) {
+      if (levels.has(choice.value)) continue;
+      try {
+        const result = await probe.capabilityPorts.runtimeConfiguration.setConfigOption({ sessionId, configId: model.id, value: choice.value });
+        levels.set(choice.value, result ? levelsOf(result.configOptions, effortConfigId) : undefined);
+      } catch {
+        levels.set(choice.value, undefined);
+      }
+    }
+    return model.options.map((choice) => {
+      const effortLevels = levels.get(choice.value);
+      return {
+        value: choice.value,
+        label: choice.name,
+        description: choice.description,
+        group: choice.group,
+        ...(effortLevels ? { effortLevels } : {}),
+      };
+    });
+  } finally {
+    await probe.dispose();
+  }
+}
+
 export async function discoverAcpSessionOptions(
   provider: AcpProviderDescriptor,
   ctx: AgentAdapterContext,
   launch: AcpLaunchContext,
 ) {
-  const quiet: AgentAdapterContext["emit"] = {
-    onSessionUpdate() {},
-    onAgentStderr() {},
-    onAgentExit() {},
-    onQuestionRequest() {},
-    onPermissionRequest() {},
-  };
   const probe = createAcpAdapter(
-    { ...ctx, emit: quiet, mcpServers: [] },
+    { ...ctx, emit: quietEmit, mcpServers: [] },
     provider,
   );
   try {
