@@ -1,0 +1,67 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { CHECK_REASON_MAX_LENGTH, checkRunReason } from "../../../../shared/check-run-reason";
+
+describe("check run reason", () => {
+  it.each(["failure", "cancelled", "timed_out", "startup_failure"])("explains a %s run", (conclusion) => {
+    expect(checkRunReason(conclusion, { title: "Job failed", summary: null })).toBe("Job failed");
+  });
+
+  it.each(["success", "neutral", "skipped", "action_required", null, undefined])("gives no reason for %s", (conclusion) => {
+    expect(checkRunReason(conclusion, { title: "Job failed", summary: "Details" })).toBeUndefined();
+  });
+
+  it("gives no reason without output text", () => {
+    expect(checkRunReason("failure", null)).toBeUndefined();
+    expect(checkRunReason("failure", { title: " ", summary: "<!-- only a comment -->" })).toBeUndefined();
+  });
+
+  it("turns Markdown and HTML into one line of text under the title", () => {
+    const summary = [
+      "<!-- metadata -->",
+      "## Result",
+      "",
+      "> **Billing** issue: see [settings](https://github.com/settings/billing) &amp; retry.",
+      "",
+      "| Step | Status |",
+      "| --- | :---: |",
+      "| `setup` | <b>failed</b> |",
+      "",
+      "---",
+      "```",
+      "exit 1",
+      "```",
+      "1. src/**/*.ts in __tests__/a.test.ts",
+    ].join("\n");
+    expect(checkRunReason("failure", { title: "Build *failed*", summary })).toBe(
+      "Build failed\nResult Billing issue: see settings & retry. Step Status setup failed exit 1 src/**/*.ts in __tests__/a.test.ts",
+    );
+  });
+
+  it("leaves no angle bracket, so no tag, from nested or entity-encoded markup", () => {
+    const reason = checkRunReason("failure", { title: "<scr<script>ipt>x", summary: "&lt;b&gt;bold&lt;/b&gt; 1 &lt; 2 &amp;amp;" });
+    expect(reason).toBe("scr iptx\nbold 1 2 &amp;");
+    expect(reason).not.toMatch(/[<>]/);
+  });
+
+  it("does not repeat a summary that only restates the title", () => {
+    expect(checkRunReason("failure", { title: "Out of minutes", summary: "**Out of minutes**" })).toBe("Out of minutes");
+  });
+
+  it("bounds a long reason at a word", () => {
+    const reason = checkRunReason("failure", { title: null, summary: "word ".repeat(400) });
+    expect(reason!.length).toBeLessThanOrEqual(CHECK_REASON_MAX_LENGTH);
+    expect(reason!.endsWith("word…")).toBe(true);
+  });
+
+  it("matches the control plane's copy, which cloud workspaces read through", () => {
+    const body = (path: string) => {
+      const text = readFileSync(resolve(__dirname, path), "utf8").replace(/^export /gm, "");
+      const start = text.indexOf("/** Conclusions whose"), end = text.indexOf("\n}\n", text.indexOf("function checkRunReason("));
+      expect(start).toBeGreaterThanOrEqual(0);
+      return text.slice(start, end);
+    };
+    expect(body("../../../../../control-plane/src/cloud/github-api.ts")).toBe(body("../../../../shared/check-run-reason.ts"));
+  });
+});

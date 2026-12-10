@@ -181,6 +181,11 @@
       "lanes": ["desktop-renderer", "electron"]
     },
     {
+      "id": "desktop-check-run-reason",
+      "include": ["apps/desktop/shared/check-run-reason.ts"],
+      "lanes": ["desktop-engine", "electron", "cloud-runtime"]
+    },
+    {
       "id": "desktop-base-url",
       "include": ["apps/desktop/shared/base-url.ts"],
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]

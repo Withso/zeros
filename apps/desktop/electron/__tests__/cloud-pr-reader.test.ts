@@ -75,6 +75,35 @@ describe("cloud PR status read on the Mac", () => {
     expect(projectCloudPrStatus(graph({ state: "MERGED" })).pr.state).toBe("merged");
   });
 
+  it("carries a plain-text reason only for check runs that failed, were cancelled, timed out or failed to start", async () => {
+    const run = (name: string, conclusion: string, title: unknown, summary: unknown) => ({ __typename: "CheckRun", name, status: "COMPLETED",
+      conclusion, detailsUrl: null, startedAt: null, completedAt: null, isRequired: false, checkSuite: null, title, summary });
+    const nodes = [
+      run("test", "FAILURE", "Tests **failed**", "## Summary\n\n- `3` <b>failing</b> in [run](https://example.test/run)"),
+      run("lint", "SUCCESS", "Lint passed", "All good"),
+      run("deploy", "STARTUP_FAILURE", null, "The job was not started   because the runner label is unknown."),
+      run("e2e", "CANCELLED", null, null),
+      run("build", "TIMED_OUT", 7, { text: "not a string" }),
+    ];
+    const { checks } = projectCloudPrStatus(graph({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: {
+      totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes } } } }] } }));
+    expect(Object.fromEntries(checks.checks.map((check) => [check.name, check.reason]))).toEqual({
+      test: "Tests failed\nSummary 3 failing in run",
+      lint: undefined,
+      deploy: "The job was not started because the runner label is unknown.",
+      e2e: undefined,
+      build: undefined,
+    });
+    expect(checks.checks.find((check) => check.name === "lint")).not.toHaveProperty("reason");
+  });
+
+  it("asks GitHub for each check run's output title and summary", async () => {
+    const { reader, githubFetch } = harness();
+    await reader.read(request);
+    const query = String(JSON.parse(String(githubFetch.mock.calls[0]![1]!.body)).query);
+    expect(query).toMatch(/\.\.\. on CheckRun\{[^}]*\btitle summary\b/);
+  });
+
   it("reads with this Mac's App credential, never asks the control plane, and keeps no token of its own", async () => {
     const { reader, credential, githubFetch } = harness();
     await reader.read(request); await reader.read(request);

@@ -119,4 +119,52 @@ describe("pull request checks", () => {
     await act(async () => settle());
     expect(rerunButton()!.disabled).toBe(false);
   });
+
+  describe("why a check failed", () => {
+    const disclosure = (name: string) =>
+      host.querySelector<HTMLButtonElement>(`[data-review-check="${name}"] button[aria-expanded]`);
+    const reasonText = () => host.querySelector("[data-review-check-reason]");
+
+    it("keeps the reason collapsed until the row's disclosure opens it, and closes it again", async () => {
+      await render(result([check("deploy", "startup_failure", { reason: "No runner matches the label gpu.", required: true })]));
+      const button = disclosure("deploy")!;
+      expect(button.tagName).toBe("BUTTON");
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(button.textContent).toContain("deploy");
+      expect(reasonText()).toBeNull();
+
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(reasonText()?.textContent).toBe("No runner matches the label gpu.");
+      expect(button.getAttribute("aria-controls")).toBe(reasonText()?.id);
+
+      await act(async () => button.click());
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(reasonText()).toBeNull();
+    });
+
+    it("swaps the red X for a chevron on hover or keyboard focus, turned down while open", async () => {
+      await render(result([check("test", "failure", { reason: "3 tests failed" })]));
+      const row = host.querySelector('[data-review-check="test"]')!;
+      const chevron = () => row.querySelector("[data-review-check-chevron]")!;
+      const glyph = row.querySelector(".lucide-circle-x")!.parentElement!;
+      expect(glyph.className).toContain("group-hover:invisible");
+      expect(glyph.className).toContain("group-has-[[data-list-row-disclosure]:focus-visible]:invisible");
+      expect(chevron().getAttribute("class")).toContain("hidden");
+      expect(chevron().getAttribute("class")).toContain("group-hover:block");
+      expect(chevron().getAttribute("class")).toContain("group-has-[[data-list-row-disclosure]:focus-visible]:block");
+      expect(chevron().getAttribute("class")).toContain("lucide-chevron-right");
+      expect(row.className).not.toMatch(/hover:bg-(?!bg1-hover)/);
+      await act(async () => disclosure("test")!.click());
+      expect(chevron().getAttribute("class")).toContain("lucide-chevron-down");
+    });
+
+    it("leaves rows without a reason, and passing rows, as they were", async () => {
+      await render(result([check("lint", "failure"), check("build", "success", { reason: "Ignored" })]));
+      expect(host.querySelector("button[aria-expanded][data-list-row-disclosure]")).toBeNull();
+      expect(host.querySelector("[data-review-check-chevron]")).toBeNull();
+      const row = host.querySelector('[data-review-check="lint"]')!;
+      expect(row.firstElementChild?.classList.contains("lucide-circle-x")).toBe(true);
+    });
+  });
 });

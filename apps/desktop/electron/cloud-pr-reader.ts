@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 import { mainCloudRequestCensus } from "./cloud-request-census";
 import type { CloudPrDeclineReason } from "../shared/cloud-request-census";
+import { checkRunReason } from "../shared/check-run-reason";
 import { z } from "zod";
 import type { PrCodeAnnotation, PrInlineReview, PrReviewThread } from "@zeros/protocol/github-review";
 
@@ -153,7 +154,7 @@ export function describeCloudPrFailure(command: CloudPrCommand, args: unknown, e
 }
 
 const contexts = (inline: boolean) => `totalCount pageInfo{hasNextPage} nodes{__typename
-  ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
+  ... on CheckRun{name status conclusion title summary detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{app{slug}}${inline
     ? " databaseId url annotations(first:100){totalCount nodes{path location{start{line} end{line}} annotationLevel title message}}" : ""}}
   ... on StatusContext{context state targetUrl description isRequired(pullRequestNumber:$number)}}`;
 const COMMITS = `allCommits: commits(first:100){totalCount nodes{commit{oid message author{name email date user{login avatarUrl}}
@@ -265,7 +266,7 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
       .map(label => ({ name: label.name as string, color: typeof label.color === "string" ? label.color : null })),
   };
   type Check = { name: string; status: string; conclusion: string | null; detailsUrl: string | null; startedAt: number | null;
-    completedAt: number | null; required?: boolean; rerunnable?: boolean };
+    completedAt: number | null; required?: boolean; rerunnable?: boolean; reason?: string };
   const commits = nodes<{ commit?: { statusCheckRollup?: { contexts?: unknown } | null } }>(raw.commits);
   const rollup = commits[0]?.commit?.statusCheckRollup;
   const contexts = record(rollup?.contexts);
@@ -278,10 +279,12 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
   for (const node of nodes<Record<string, unknown>>(contexts)) {
     if (node.__typename === "CheckRun" && typeof node.name === "string") {
       const conclusion = typeof node.conclusion === "string" ? node.conclusion.toLowerCase() : null;
+      const reason = checkRunReason(conclusion, { title: typeof node.title === "string" ? node.title : null,
+        summary: typeof node.summary === "string" ? node.summary : null });
       checks.push({ name: node.name, status: String(node.status ?? "").toLowerCase(), conclusion,
         detailsUrl: typeof node.detailsUrl === "string" ? node.detailsUrl : null, startedAt: time(node.startedAt),
         completedAt: time(node.completedAt), required: node.isRequired === true,
-        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions" });
+        rerunnable: (node.checkSuite as { app?: { slug?: unknown } } | null)?.app?.slug === "github-actions", ...(reason ? { reason } : {}) });
     } else if (node.__typename === "StatusContext" && typeof node.context === "string") {
       const githubStatus = String(node.state ?? "").toLowerCase(), pending = githubStatus === "pending" || githubStatus === "expected";
       const url = typeof node.targetUrl === "string" ? node.targetUrl : null;
