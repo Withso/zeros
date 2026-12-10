@@ -49,6 +49,7 @@ import { type Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../features/team/organization-capabilities";
 import { useCloudWorkspaceStatus } from "./sidebar-cloud-mark";
+import { useCloudWorkspaceStop } from "./cloud-workspace-stop";
 import { useCloudLiveTurn } from "./sidebar-cloud-live";
 import {
   prMarkGroups,
@@ -322,6 +323,7 @@ export function SidebarWorkspaceRow({
   const setupAcknowledged = useSetupFailureAcknowledged(workspace.id);
   const cloudRow = isCloudWorkspace(workspace.path);
   const cloudStatus = useCloudWorkspaceStatus(cloudRow ? workspace.path : null);
+  const stopCloud = useCloudWorkspaceStop(cloudRow ? workspace.path : null);
   const rowStatus = sidebarRowStatus({
     archiving,
     setupFailed: setupFailureShown(workspace, setupAcknowledged),
@@ -550,6 +552,7 @@ export function SidebarWorkspaceRow({
         workspace={workspace}
         onArchive={() => onArchive(workspace)}
         archiveDisabled={archiving || modeSwitching}
+        onStop={archiving ? undefined : stopCloud}
       >
         <PopoverAnchor asChild>{row}</PopoverAnchor>
       </WorkspaceContextMenu>

@@ -735,6 +735,33 @@ export async function checkSidebarLocalMenuFirstFocusEscape({ page, check, harne
   );
 }
 
+export async function checkSidebarCloudRowStop({ page, check, harnessBase }) {
+  await resetHarness(page, harnessBase);
+  const cloud = await page.evaluate(() => window.appSidebarSeedCloud());
+  await page.evaluate((id) => window.appSidebarSelectOwner(id), cloud.organizationId);
+  const items = async (id) => {
+    await page.locator(`[data-workspace-id="${id}"]`).click({ button: "right" });
+    await expect(page.getByRole("menuitem").first()).toBeVisible();
+    return (await page.getByRole("menuitem").allTextContents()).map((text) => text.trim());
+  };
+  const close = async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu", { includeHidden: true })).toHaveCount(0);
+  };
+  for (const id of [cloud.keys[0], "ws-atlanta"]) {
+    expect(await items(id)).not.toContain("Stop workspace");
+    await close();
+  }
+  await page.evaluate((key) => window.appSidebarSetCloudStatus(key, "ready"), cloud.keys[0]);
+  expect((await items(cloud.keys[0])).slice(-2)).toEqual(["Stop workspace", "Archive"]);
+  await page.getByRole("menuitem", { name: "Stop workspace", exact: true }).click();
+  // The fixture is signed out: the real stop fails before the network, with the header's toast.
+  await expect(page.getByText("Couldn't stop cloud workspace", { exact: true })).toBeVisible();
+  await expect(page.getByText("Sign in to use cloud workspaces", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.appSidebarRequests.some(({ op }) => op === "workspace.archive"))).toBe(false);
+  check("A running cloud row's menu stops it as the header does; stopped and Local rows offer no Stop", true);
+}
+
 export const appSidebarRegressionChecks = [
   checkSidebarNarrowHeader,
   checkSidebarDelayedInternalEligibility,
@@ -746,4 +773,5 @@ export const appSidebarRegressionChecks = [
   checkSidebarReselection,
   checkSidebarResourceDiagnostics,
   checkSidebarLocalMenuFirstFocusEscape,
+  checkSidebarCloudRowStop,
 ];
