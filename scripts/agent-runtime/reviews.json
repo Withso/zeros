@@ -10491,24 +10491,34 @@
     {
       "provider": "claude",
       "fingerprint": "33915aebb3b681fd3cc42590f5aa95be950591a2d272f21a4fbeb64031b71d13",
-      "disposition": "intentionally-deferred",
-      "rationale": "CanUseTool adds autoModeUnchecked, sent only when a host opts in with askWhenAutoModeCannotCheck. Neither Local nor cloud opts in here, so unchecked Auto mode calls stay refused and keep the existing notice with Switch to Manual. Asking a person through the permission card is a separate follow-up.",
+      "disposition": "implemented",
+      "rationale": "CanUseTool adds autoModeUnchecked. Local and cloud show such a call on the existing permission card as an explicit gate titled Auto mode couldn't check this, with only Approve once or No, starting on No. Saved chat policies and Local orchestration agents cannot approve it, and an allow sends no permission updates. Denials that still happen keep the notice with Switch to Manual.",
       "evidence": [
         "packages/protocol/src/claude-auto-mode.ts",
+        "packages/protocol/src/agent-modes.ts",
         "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
         "apps/cloud-worker/src/drivers/claude/driver.ts",
-        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+        "apps/desktop/src/renderer/features/agent/permission-card.tsx",
+        "packages/protocol/src/__tests__/claude-auto-mode.test.ts",
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts",
+        "apps/desktop/src/renderer/features/agent/__tests__/permission-card.test.ts",
+        "scripts/ui-smoke-permission-hints.mjs"
       ]
     },
     {
       "provider": "claude",
       "fingerprint": "f4ceac4f19c588d952c58069b192782b8c3c96a571090ffed7b252032dcc00cc",
-      "disposition": "intentionally-deferred",
-      "rationale": "Options adds askWhenAutoModeCannotCheck and documents the credentials preset for the sandbox option. Local and cloud set neither; the opt-in for sessions a person answers is a separate follow-up, and sandbox settings remain native configuration.",
+      "disposition": "implemented",
+      "rationale": "Options adds askWhenAutoModeCannotCheck and documents the credentials preset for the sandbox option. Local sets the opt-in beside canUseTool only when the engine declares that a person answers permission prompts, never in Full access or for discovery and account probes. Cloud sets it only in Plan with the creator's permission channel; Full access has no canUseTool. Sandbox settings remain native configuration.",
       "evidence": [
         "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
+        "apps/desktop/src/engine/agents/gateway.ts",
+        "apps/desktop/src/engine/zeros-engine.ts",
         "apps/cloud-worker/src/drivers/claude/driver.ts",
-        "packages/protocol/src/claude-auto-mode.ts"
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/adapter.test.ts",
+        "apps/desktop/src/engine/agents/__tests__/gateway-permission-answers.test.ts",
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
       ]
     },
     {
@@ -10545,13 +10555,14 @@
     {
       "provider": "claude",
       "fingerprint": "d53ead613ebd7a7c686ffb1e46d72179fd6245b6f4a8154bec33dc0e38a4c7ea",
-      "disposition": "intentionally-deferred",
-      "rationale": "SDKControlPermissionRequest adds auto_mode_unchecked, which the SDK maps to CanUseTool autoModeUnchecked only after the opt-in. Without it the CLI keeps refusing these calls, which both placements already report; the opt-in is a separate follow-up.",
+      "disposition": "implemented",
+      "rationale": "SDKControlPermissionRequest adds auto_mode_unchecked, which the SDK maps to CanUseTool autoModeUnchecked after the initialize opt-in both placements now send for sessions a person answers. Local and cloud answer it as an explicit once-only gate; calls the CLI still refuses keep the existing notice.",
       "evidence": [
+        "apps/desktop/src/engine/agents/adapters/claude-sdk/__tests__/sdk-approval-hints.test.ts",
         "packages/protocol/src/claude-auto-mode.ts",
         "apps/desktop/src/engine/agents/adapters/claude-sdk/adapter.ts",
         "apps/cloud-worker/src/drivers/claude/driver.ts",
-        "packages/protocol/src/__tests__/claude-auto-mode.test.ts"
+        "apps/cloud-worker/src/drivers/claude/__tests__/driver.test.ts"
       ]
     },
     {
