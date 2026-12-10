@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import { act, createElement, useRef, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { SideDrawer, SideDrawerBody, SideDrawerHeader, sideDrawerMode, type SideDrawerMode } from "../side-drawer";
+import { TooltipProvider } from "../tooltip";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: Root;
+const ITEMS = ["alpha", "beta"];
+
+function List({ mode }: { mode: SideDrawerMode }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const last = useRef<string | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  return createElement("div", { className: "relative" },
+    createElement("div", { ref: listRef, "data-list": "", ...(open && mode === "full" ? { inert: "" } : {}) },
+      ITEMS.map((item) => createElement("button", {
+        key: item, type: "button", "data-row": item, "data-selected": item === open || undefined,
+        onClick: () => { last.current = item; setOpen(item); },
+      }, item))),
+    createElement(SideDrawer, {
+      open: open !== null, mode, onClose: () => setOpen(null), escapeScope: listRef,
+      returnFocusTo: () => host.querySelector<HTMLElement>(`[data-row="${last.current}"]`),
+    }, open ? [
+      createElement(SideDrawerHeader, { key: "header", title: open }),
+      createElement(SideDrawerBody, { key: "body" }, createElement("p", { "data-content": open }, `${open} details`)),
+    ] : null));
+}
+
+const render = (mode: SideDrawerMode) =>
+  act(() => root.render(createElement(TooltipProvider, null, createElement(List, { mode }))));
+const row = (item: string) => host.querySelector<HTMLButtonElement>(`[data-row="${item}"]`)!;
+const dialog = () => host.querySelector<HTMLElement>('[role="dialog"]');
+const click = (element: HTMLElement) => act(() => element.click());
+const escape = (target: Element) =>
+  act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+const button = (name: string) =>
+  [...host.querySelectorAll("button")].find((element) => element.getAttribute("aria-label") === name || element.textContent === name);
+
+beforeEach(() => {
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+describe("sideDrawerMode", () => {
+  it("fills the host below 880px and sits at the side otherwise", () => {
+    expect(sideDrawerMode(null)).toBe("side");
+    expect(sideDrawerMode(879)).toBe("full");
+    expect(sideDrawerMode(880)).toBe("side");
+  });
+});
+
+describe("a side drawer", () => {
+  it("is a non-modal 520px dialog named by its title, which takes focus on open", () => {
+    render("side");
+    click(row("alpha"));
+    const drawer = dialog()!;
+    expect(drawer.hasAttribute("aria-modal")).toBe(false);
+    expect(drawer.classList).toContain("w-130");
+    expect(drawer.classList).toContain("absolute");
+    expect(drawer.className).not.toMatch(/scrim|z-modal|fixed/);
+    expect(document.getElementById(drawer.getAttribute("aria-labelledby")!)!.textContent).toBe("alpha");
+    expect(document.activeElement?.textContent).toBe("alpha");
+    expect(document.activeElement?.tagName).toBe("H2");
+  });
+
+  it("swaps content in place: another row keeps the one drawer instance", () => {
+    render("side");
+    click(row("alpha"));
+    const first = dialog();
+    click(row("beta"));
+    expect(host.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(dialog()).toBe(first);
+    expect(host.querySelector("[data-content]")!.getAttribute("data-content")).toBe("beta");
+    expect(row("beta").hasAttribute("data-selected")).toBe(true);
+    expect(row("alpha").hasAttribute("data-selected")).toBe(false);
+  });
+
+  it("Escape closes it and returns focus to the row that opened it", () => {
+    render("side");
+    click(row("alpha"));
+    click(row("beta"));
+    escape(dialog()!.querySelector("h2")!);
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(row("beta"));
+  });
+
+  it("Escape on the list behind it closes it too, but not while a menu owns Escape", () => {
+    render("side");
+    click(row("alpha"));
+    row("alpha").focus();
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.append(menu);
+    escape(row("alpha"));
+    expect(dialog()).not.toBeNull();
+    menu.remove();
+    escape(row("alpha"));
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(row("alpha"));
+  });
+
+  it("× closes it and returns focus to the row", () => {
+    render("side");
+    click(row("alpha"));
+    click(button("Close")!);
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(row("alpha"));
+  });
+
+  it("switching to full mode keeps the same item open, with Back instead of ×", () => {
+    render("side");
+    click(row("beta"));
+    const drawer = dialog();
+    render("full");
+    expect(dialog()).toBe(drawer);
+    expect(drawer!.dataset.sideDrawer).toBe("full");
+    expect(drawer!.classList).toContain("inset-0");
+    expect(drawer!.classList).not.toContain("w-130");
+    expect(host.querySelector("[data-content]")!.getAttribute("data-content")).toBe("beta");
+    expect(button("Close")).toBeUndefined();
+    expect(host.querySelector("[data-list]")!.hasAttribute("inert")).toBe(true);
+    render("side");
+    expect(dialog()).toBe(drawer);
+    expect(host.querySelector("[data-content]")!.getAttribute("data-content")).toBe("beta");
+  });
+
+  it("Back returns to the list with the row focused", () => {
+    render("full");
+    click(row("alpha"));
+    click(button("Back")!);
+    expect(dialog()).toBeNull();
+    expect(host.querySelector("[data-list]")!.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(row("alpha"));
+  });
+
+  it("enters with the base duration and honours reduced motion", () => {
+    render("side");
+    click(row("alpha"));
+    for (const cls of ["animate-in", "fade-in-0", "duration-base", "ease-standard", "motion-reduce:animate-none"])
+      expect(dialog()!.classList, cls).toContain(cls);
+  });
+});

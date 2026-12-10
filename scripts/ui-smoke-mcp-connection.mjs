@@ -13,7 +13,7 @@ export async function runMcpConnectionSmoke({ page: parent, check }) {
     await page.getByRole("option", { name, exact: true }).click();
   };
   try {
-    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?gatewayState=needs-auth", parent.url()).href);
+    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign&gatewayState=needs-auth", parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await page.getByRole("button", { name: "Add server", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill("account-tools");
@@ -136,7 +136,7 @@ export async function runMcpConnectionSmoke({ page: parent, check }) {
     await expect(button("Edit detected-sign-in")).toHaveCount(1);
     check("Connect on a saved HTTP row with detected authentication opens the editor and authorizes the same server", true);
 
-    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?gatewayState=needs-auth", parent.url()).href);
+    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign&gatewayState=needs-auth", parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await button("Edit gateway-error").click();
     await expect(connection()).toContainText("Sign-in required");
@@ -184,7 +184,7 @@ export async function runMcpConnectionSmoke({ page: parent, check }) {
     await expect.poll(() => page.evaluate(() => window.mcpCancelFixture.calls)).toBe(4);
     check("A failed cancellation request still releases the list controls so sign-in can be retried", true);
 
-    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?gatewayState=needs-auth", parent.url()).href);
+    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign&gatewayState=needs-auth", parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await button("Edit gateway-error").click();
     await expect(connection()).toContainText("Sign-in required");
@@ -224,7 +224,7 @@ export async function runMcpConnectionSmoke({ page: parent, check }) {
 
 export async function runMcpAuthorizationRefreshRaceSmoke({ page, check }) {
   const origin = new URL(page.url()).origin;
-  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-customize.html?gatewayState=needs-auth`);
+  await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign&gatewayState=needs-auth`);
   await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
   await page.getByRole("button", { name: "Edit gateway-error", exact: true }).click();
   const connection = page.getByRole("region", { name: "Connection", exact: true });

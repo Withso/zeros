@@ -2,6 +2,7 @@ import * as React from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 
 import { cn } from "@/renderer/shared/ui/cn";
+import { SegmentedControl } from "./segmented-control";
 import { Switch } from "./switch";
 
 // One option per row, and the row is the control: 32px on bg2 with 6px
@@ -289,45 +290,11 @@ export function OptionSwitchRow({ label, value, disabled = false, changed, onCom
 export function OptionSegmentedRow<T extends string>({ label, value, choices, disabled = false, changed, onCommit }: {
   label: string; value: T; choices: readonly { value: T; label: string }[]; disabled?: boolean; changed?: boolean; onCommit: (value: T) => void;
 }) {
-  const buttons = React.useRef<(HTMLButtonElement | null)[]>([]);
   return (
     <div data-option-row="" className={ROW}>
       <ChangedDot changed={changed} />
       <span data-option-row-label="" className={LABEL}>{label}</span>
-      <div role="radiogroup" aria-label={label} className="relative flex gap-0.5">
-        {choices.map((choice, index) => {
-          const on = choice.value === value;
-          return (
-            <button
-              key={choice.value}
-              ref={(element) => { buttons.current[index] = element; }}
-              type="button"
-              role="radio"
-              aria-checked={on}
-              tabIndex={on ? 0 : -1}
-              disabled={disabled}
-              className={cn(
-                FOCUS,
-                "h-6 rounded-sm px-2 text-xs leading-4.5 disabled:opacity-50",
-                on ? "bg-selected-bg text-fg1" : "text-fg2 hover:text-fg1",
-              )}
-              onClick={() => {
-                if (!on) onCommit(choice.value);
-              }}
-              onKeyDown={(event) => {
-                const delta = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-                if (!delta) return;
-                event.preventDefault();
-                const next = (index + delta + choices.length) % choices.length;
-                buttons.current[next]?.focus();
-                onCommit(choices[next]!.value);
-              }}
-            >
-              {choice.label}
-            </button>
-          );
-        })}
-      </div>
+      <SegmentedControl aria-label={label} value={value} options={choices} disabled={disabled} onValueChange={onCommit} className="relative" />
     </div>
   );
 }

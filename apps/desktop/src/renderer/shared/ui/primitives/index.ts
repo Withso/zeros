@@ -25,6 +25,17 @@ export { Checkbox, type CheckboxProps, type CheckedState } from "./checkbox";
 export { Badge, badgeVariants, type BadgeProps } from "./badge";
 export { RadioGroup, RadioGroupItem } from "./radio-group";
 export { ChoiceGroup, ChoiceTile, ChoiceSwatch, ChoiceChip } from "./choice-group";
+export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./segmented-control";
+export {
+  SIDE_DRAWER_FULL_BELOW,
+  SideDrawer,
+  SideDrawerBody,
+  SideDrawerFooter,
+  SideDrawerHeader,
+  sideDrawerMode,
+  type SideDrawerMode,
+  type SideDrawerProps,
+} from "./side-drawer";
 export { Separator } from "./separator";
 export { ButtonShortcut, Kbd } from "./kbd";
 export { Tile } from "./tile";

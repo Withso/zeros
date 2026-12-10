@@ -42,8 +42,15 @@ const gatewayServers = [
     ? [{ name: "gateway-second", transport: "http", url: "https://second.example/mcp", auth: "oauth" }]
     : []),
 ];
+// `?servers=redesign` lists enough servers of each transport for the drawer
+// smoke to scroll the list and swap between rows.
+const redesignServers = [
+  { name: "docs", transport: "http", url: "https://docs.example/mcp" },
+  { name: "filesystem", command: "npx", args: ["fixture-files", "--root", "."] },
+  ...Array.from({ length: 10 }, (_, index) => ({ name: `tools-${index + 1}`, transport: "http", url: `https://tools-${index + 1}.example/mcp` })),
+];
 const settings = new Map<string, Record<string, unknown>>([
-  ["user", { mcp: { servers: gatewayServers } }],
+  ["user", { mcp: { servers: new URLSearchParams(location.search).get("servers") === "redesign" ? [...gatewayServers, ...redesignServers] : gatewayServers } }],
 ]);
 const gatewayState = new URLSearchParams(location.search).get("gatewayState") === "needs-auth"
   ? "needs-auth" : "error";
@@ -207,7 +214,9 @@ function Harness() {
   <AuthContext.Provider value={auth}>
     <TooltipProvider>
       <BridgeProvider>
-        <main className="h-screen">
+        <main className="flex h-screen">
+          {/* `?sidebar` narrows the page the way the app sidebar narrows the island. */}
+          {new URLSearchParams(location.search).has("sidebar") ? <aside aria-hidden className="bg-nav-bg w-60 shrink-0" /> : null}
           <CustomizePage surfaceActive={surfaceActive} />
           <output id="last-write" hidden />
           <output id="inventory-providers" hidden />

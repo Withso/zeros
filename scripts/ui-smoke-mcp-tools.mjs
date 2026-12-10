@@ -11,7 +11,7 @@ export async function runMcpToolsSmoke({ page: parent, check }) {
   const allow = name => tools().getByRole("switch", { name: `Allow ${name}`, exact: true });
   const add = () => page.getByRole("button", { name: "Add server", exact: true }).click();
   try {
-    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html", parent.url()).href);
+    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign", parent.url()).href);
     await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
     await add();
     await page.getByLabel("Name", { exact: true }).fill("tool-policy");

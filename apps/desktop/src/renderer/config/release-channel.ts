@@ -58,6 +58,7 @@ export const isPreReleaseChannel: boolean = CHANNEL !== "stable";
 const FEATURE_CHANNELS: Record<string, readonly Channel[]> = {
   "cloud-workspaces": CLOUD_WORKSPACE_CHANNELS,
   "unified-workspaces": ["dev", "alpha"],
+  "customize-redesign": ["dev"],
 };
 
 /** A UI-smoke harness page can pin a flag off (`?feature-off=<name>`) so the

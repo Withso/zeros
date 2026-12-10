@@ -34,7 +34,8 @@
     "cloud-workspace-details",
     "team-sharing",
     "team-writing",
-    "cloud-projects"
+    "cloud-projects",
+    "customize-redesign"
   ],
   [
     "design-motion-refinements",
@@ -105,6 +106,7 @@
     "context-gauge",
     "simulator-tab",
     "local-commands",
-    "notify-user"
+    "notify-user",
+    "customize-redesign-narrow"
   ]
 ]

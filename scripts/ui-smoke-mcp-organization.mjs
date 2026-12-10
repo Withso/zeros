@@ -117,7 +117,7 @@ export async function runOrganizationMcpSmoke({ page: parent, check }) {
   const field = name => page.getByLabel(name, { exact: true });
   const section = name => page.getByRole("region", { name, exact: true });
   try {
-    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html", parent.url()).href);
+    await page.goto(new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign", parent.url()).href);
     await selectOwner(orgA);
     await expect(tab("On this Mac")).toHaveAttribute("aria-selected", "true");
     await tab("Cloud").click();

@@ -6,7 +6,7 @@ import { runMcpToolsSmoke } from "./ui-smoke-mcp-tools.mjs";
 
 export async function runCustomizeSmoke({ page, check }) {
   await page.goto(
-    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-customize.html`,
+    `${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign`,
   );
   const providerTabs = page.getByRole("tablist", { name: "Agent provider" });
   await expect(providerTabs).toHaveCount(0);
@@ -111,7 +111,7 @@ export async function runCustomizeSmoke({ page, check }) {
 }
 
 export async function runMcpLargeCatalogSmoke({ page, check }) {
-  const url = new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html", page.url());
+  const url = new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign", page.url());
   url.searchParams.set("gatewayState", "needs-auth");
   await page.goto(url.href);
   await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
@@ -125,7 +125,7 @@ export async function runMcpLargeCatalogSmoke({ page, check }) {
 }
 
 export async function runMcpConcurrentAuthSmoke({ page, check }) {
-  const url = new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html", page.url());
+  const url = new URL("/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign", page.url());
   url.searchParams.set("gatewayState", "needs-auth");
   url.searchParams.set("gatewayServers", "multiple");
   await page.goto(url.href);

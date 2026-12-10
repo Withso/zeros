@@ -8,7 +8,7 @@ export async function runMcpFormSmoke({ page, check }) {
     const { upsertProject } = await import("/apps/desktop/src/renderer/state/projects-store.ts");
     upsertProject({ repoRoot: "/fixture/previous-scenario", name: "Previous scenario" });
   });
-  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-customize.html`);
+  await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-customize.html?feature-off=customize-redesign`);
   await page.getByRole("button", { name: "Customize scope" }).click();
   await page.getByRole("menuitem").filter({ hasText: "User" }).click();
   await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
