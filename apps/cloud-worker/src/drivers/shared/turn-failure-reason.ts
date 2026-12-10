@@ -49,9 +49,9 @@ export function turnFailureOf(error: unknown): TurnFailureDiagnostics | undefine
   return error && typeof error === "object" ? (error as { [KEY]?: TurnFailureDiagnostics })[KEY] : undefined;
 }
 
-/** One journal field list: `reason=<reason>[ name=…][ code=…][ status=…][ signal=…][ exit=…][ method=…]`. */
+/** One journal field list: `reason=<reason>[ name=…][ native_code=…][ status=…][ signal=…][ exit=…][ method=…]`. */
 export function turnFailureFields(diagnostics: TurnFailureDiagnostics): string {
   const { reason, name, code, status, signal, exitCode, method } = diagnostics;
-  return [`reason=${reason}`, name && `name=${name}`, code && `code=${code}`, status !== undefined && `status=${status}`,
+  return [`reason=${reason}`, name && `name=${name}`, code && `native_code=${code}`, status !== undefined && `status=${status}`,
     signal && `signal=${signal}`, exitCode !== undefined && `exit=${exitCode}`, method && `method=${method}`].filter(Boolean).join(" ");
 }

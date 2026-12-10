@@ -444,6 +444,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const isString = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+/** ErrorNoticeUpdate.failureReason: closed classes only, so a notice never carries provider text through it. A stored
+ * row is not rejected for it: that would turn the person's failure notice into an unknown row. */
+const FAILURE_REASON = /^reason=[a-z][a-z0-9_]{0,63}(?: (?:name|native_code|status|signal|exit|method)=[A-Za-z0-9_.:-]{1,64}){0,6}$/;
 const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
 const optionalNumbers = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isNumber(value[key]));
 const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
@@ -665,8 +668,6 @@ export function readQuestionStamp(
   return stamp as unknown as QuestionRecordStamp;
 }
 
-/** ErrorNoticeUpdate.failureReason: closed classes only, so a notice never carries provider text through it. */
-const FAILURE_REASON = /^reason=[a-z][a-z0-9_]{0,63}(?: (?:name|code|status|signal|exit|method)=[A-Za-z0-9_.:-]{1,64}){0,6}$/;
 const isPlainObject = (x: unknown): x is Record<string, unknown> =>
   !!x && typeof x === "object" && !Array.isArray(x);
 

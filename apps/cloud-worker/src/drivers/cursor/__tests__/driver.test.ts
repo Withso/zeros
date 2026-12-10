@@ -284,6 +284,27 @@ it.each([
   expect(JSON.stringify(turnFailureOf(failure))).not.toMatch(/Synthetic|Native failure|Too many|fixture-cursor/);
 });
 
+/** The live host's IPC channel, closed once the host disconnects (private; the test only reads it). */
+const hostConnected = (driver: CursorDriver) => (driver as unknown as { process?: { child: { connected: boolean } } }).process?.child.connected;
+
+it("keeps a disconnected host's own failure when a control arrives before its exit is known", async () => {
+  const f = await setup();
+  const running = f.driver.prompt(prompt({ frames: [{ kind: "delta", value: { type: "text-delta", text: "Ready" } }], disconnect: "turn" }))
+    .catch((error: unknown) => error);
+  await expect.poll(f.last).toBe("Ready");
+  await expect.poll(() => hostConnected(f.driver)).toBe(false);
+  expect(await f.driver.steer(text("follow up"))).toBe("interrupted");
+  expect(turnFailureOf(await running)).toEqual({ reason: "host_disconnected" });
+});
+
+it("starts a new host for a prompt sent while the idle host is disconnecting", async () => {
+  const f = await setup();
+  await expect(f.driver.prompt(prompt({ disconnect: "idle" }))).resolves.toMatchObject({ stopReason: "end_turn" });
+  await expect.poll(() => hostConnected(f.driver)).toBe(false);
+  await expect(f.driver.prompt(prompt({ inspect: true }))).resolves.toMatchObject({ stopReason: "end_turn" });
+  expect(JSON.parse(f.last()!)).toMatchObject({ sends: 1, resumed: true });
+});
+
 it("names a throwing event consumer instead of reporting only an invalid host frame", async () => {
   const f = await setup();
   f.driver.onEvent(() => { throw new TypeError("Synthetic consumer failure"); });
