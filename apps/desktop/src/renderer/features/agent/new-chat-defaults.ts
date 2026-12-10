@@ -26,6 +26,7 @@ import type { ChatSpeed } from "@zeros/protocol/codex-service-tiers";
 import { useCallback, useEffect, useState } from "react";
 
 import { getSetting, setSetting } from "../../platform/settings";
+import type { InitializeResponse } from "../../platform/bridge/agent-events";
 import { legacySelectedModel } from "./legacy-default-models";
 import { queueAgentPreferenceChanges } from "../../platform/agent-preferences";
 import {
@@ -114,10 +115,11 @@ export function rememberModelConfiguration(
   agentId: string | null | undefined,
   model: string | null | undefined,
   next: Partial<{ effort: ChatEffort; fast: boolean; speed?: ChatSpeed; context?: string }>,
+  initialize: InitializeResponse | null = null,
 ): void {
   const exactModel = model ?? effectiveFavoriteModel(agentId);
   migrateLegacyConfigurationFor(agentId ?? null, exactModel);
-  setModelPreference(agentId, exactModel, next);
+  setModelPreference(agentId, exactModel, next, initialize);
   notify();
   mirrorModelsToSettings();
 }

@@ -40,6 +40,7 @@ import type {
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
+import type { QueuePauseReason } from "./send-queue";
 import type { LeadingPrompt } from "./transcript-leading-prompt";
 
 export interface PendingPermission {
@@ -107,6 +108,8 @@ export interface AgentSessionState {
   cloudStop?: { operationId: string; turnId: string | null; state: "pending" | "unconfirmed" | "failed"; requestedAt?: number; preparing?: boolean };
   /** Stop preserves follow-ups until the next explicit send resumes FIFO. */
   queuePaused?: boolean;
+  /** Why the queue paused; cleared with queuePaused on resume. */
+  queuePauseReason?: QueuePauseReason;
   /** The provider resumed into an empty conversation; carry visible context on
    * the next actual send, and retain the marker across failed authentication. */
   needsConversationReplay?: boolean;

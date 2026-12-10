@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { ComposerConcealedContext, ModelPill } from "../composer-pills";
 import * as catalog from "../model-catalog";
-import { acpInventoryChoices, advertisedSessionModels } from "../session-config-options";
+import { acpInventoryChoices, advertisedSessionModels, withAccountEfforts } from "../session-config-options";
 
 const menu = vi.hoisted(() => ({ open: (_open: boolean) => {} }));
 vi.mock("../agent-model-menu", () => ({ AgentModelMenu: (props: { onOpenChange(open: boolean): void; children: ReactNode }) => {
@@ -26,10 +26,10 @@ function modelGroups(context: object) {
   }
   visit(ast);
   const run = vm.runInNewContext(ts.transpileModule(`(${callback})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, {
-    ...catalog, acpInventoryChoices, advertisedSessionModels,
+    ...catalog, acpInventoryChoices, advertisedSessionModels, withAccountEfforts,
     isEnabled: () => true, isSelectableAgent: () => true, hasSavedDefault: false,
     familyOrder: (family: string) => ["claude", "codex", "cursor"].indexOf(family),
-    inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined, organizationLocal: false, selectedOpenCodeModels: [],
+    accountAgent: null, accountModels: null, inventoryAgentId: null, discoveryAvailable: false, liveModel: undefined, organizationLocal: false, selectedOpenCodeModels: [],
     ...context,
   }) as () => Array<{ agent: { id: string }; models: Array<{ value: string; selectable?: boolean }> }>;
   return run();

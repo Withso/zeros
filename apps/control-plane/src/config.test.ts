@@ -541,6 +541,12 @@ describe("GitHub backend configuration", () => {
     });
   });
 
+  it("keeps the account GitHub connection off unless it is enabled", () => {
+    expect(loadConfig(validEnv()).github?.accountConnection).toBe(false);
+    expect(loadConfig({ ...validEnv(), GITHUB_ACCOUNT_CONNECTION_ENABLED: "false" }).github?.accountConnection).toBe(false);
+    expect(loadConfig({ ...validEnv(), GITHUB_ACCOUNT_CONNECTION_ENABLED: "true" }).github?.accountConnection).toBe(true);
+  });
+
   it("signs with the current keyring version and keeps earlier versions for verification", () => {
     const github = loadConfig({
       ...validEnv(),

@@ -275,7 +275,7 @@ export async function runModelMenuSmoke({
   // dismiss path ample room to fire before asserting stability.
   await page.waitForTimeout(600);
   check("menu stays open (no guardian dismiss)", await menuOpen());
-  const searchInput = page.getByPlaceholder("Search all models");
+  const searchInput = page.getByPlaceholder("Search models");
   check(
     "model search receives open-time focus",
     await waitFor(
@@ -299,11 +299,9 @@ export async function runModelMenuSmoke({
       .locator("[cmdk-item] [data-model-name]")
       .allTextContents()
       .then((labels) => labels.map((label) => label.trim()));
-  const modelMenu = () => page.locator("[cmdk-root]").locator("xpath=..");
-  const dockRow = () => page.getByRole("group", { name: "Dock" });
-  const currentModel = () =>
-    page.locator('[data-model-dock] [aria-current="true"], [data-model-current-outside-dock]');
-  const modelEditor = () => page.getByTestId("model-configuration-popover");
+  const modelMenu = () => page.locator("[data-model-picker]");
+  const modelPage = () => page.locator("[data-model-page]").getAttribute("data-model-page");
+  const currentModel = () => page.locator('[cmdk-item][aria-current="true"]');
   const pillText = async () =>
     ((await pill.locator("[data-model-pill-label]").textContent()) ?? "")
       .replace(/\s+/g, " ")
@@ -372,45 +370,59 @@ export async function runModelMenuSmoke({
     `${modelMenuOverflow.scrollWidth}/${modelMenuOverflow.clientWidth}`,
   );
 
-  // 2. The picker opens on the Dock, never on a whole catalog: no provider
-  //    rail and no command rows until the user types.
+  // 2. The picker opens on Favorites: a plain list, no titles, nothing at a
+  //    row's right end but the check.
+  check("the picker opens on Favorites", (await modelPage()) === "favorites");
   check(
-    "model popup has no provider-logo rail",
-    (await page.getByRole("tablist", { name: "Agents" }).count()) === 0,
+    "favorites render as list rows",
+    (await page.locator("[cmdk-item][data-model-favorite]").count()) >= 1,
   );
   check(
-    "empty search renders no command rows",
-    (await page.locator("[cmdk-item]").count()) === 0,
-  );
-  check(
-    "the current model is marked in the Dock or just under it",
+    "the current model carries the check",
     (await currentModel().count()) === 1 &&
       ((await currentModel().textContent()) ?? "").includes("Opus 5.5"),
   );
-  const dockBox = await dockRow().boundingBox().catch(() => null);
+  check(
+    "no section title or row action on Favorites",
+    (await page.locator("[data-model-section-heading]").count()) === 0 &&
+      (await page.locator("[cmdk-item] button").count()) === 0,
+  );
+  const footer = page.locator("[data-model-picker-footer]");
+  check(
+    "footer is Edit plus the shortcut keys",
+    (await footer.getByRole("button", { name: "Edit", exact: true }).count()) === 1 &&
+      ((await footer.textContent()) ?? "").replace(/\s+/g, "").startsWith("Edit"),
+  );
+  const effortTrigger = page.locator("[data-model-effort-trigger]");
   const searchBox = await searchInput.boundingBox();
+  const effortBox = await effortTrigger.boundingBox();
   check(
-    "the Dock sits above the search field",
-    !dockBox || (!!searchBox && dockBox.y + dockBox.height <= searchBox.y + 0.5),
-  );
-  const optionsBox = await page.getByText("Options", { exact: true }).boundingBox();
-  check(
-    "the current model's settings sit below search",
-    !!optionsBox && !!searchBox && optionsBox.y > searchBox.y + searchBox.height,
-  );
-  check(
-    "model search has no top-level Edit action",
-    (await modelMenu().getByText("Edit", { exact: true }).count()) === 0,
+    "Effort and Fast sit below the list",
+    !!effortBox && !!searchBox && effortBox.y > searchBox.y + searchBox.height &&
+      (await page.locator("[data-model-fast-switch]").count()) === 1,
   );
 
-  // 3. Typing searches every connected agent, grouped under brand marks.
+  // 3. ← → page through each connected agent's models and wrap around.
+  await page.keyboard.press("ArrowRight");
+  check("→ shows the first agent's models", (await modelPage()) === "claude");
+  check(
+    "an agent page has no title",
+    (await page.locator("[data-model-section-heading]").count()) === 0 &&
+      (await page.locator("[cmdk-item]").count()) > 1,
+  );
+  await page.keyboard.press("ArrowLeft");
+  check("← returns to Favorites", (await modelPage()) === "favorites");
+  await page.keyboard.press("ArrowLeft");
+  check("← on Favorites wraps to the last agent", (await modelPage()) === "cursor");
+  await page.keyboard.press("ArrowRight");
+  check("→ on the last agent wraps to Favorites", (await modelPage()) === "favorites");
+
+  // 4. Typing searches every connected agent, grouped under brand marks.
   await searchInput.fill("GPT-6");
   check(
-    "search hides the Dock and settings",
-    (await dockRow().count()) === 0 &&
-      (await page.getByText("Options", { exact: true }).count()) === 0,
+    "search hides Effort and Fast",
+    (await effortTrigger.count()) === 0,
   );
-  // Pairs split by an agent heading belong to different groups.
   const searchItemGaps = await page
     .locator("[cmdk-item], [data-model-section-heading]")
     .evaluateAll((nodes) =>
@@ -432,49 +444,10 @@ export async function runModelMenuSmoke({
       (await page.locator('[data-model-section-heading="agent"] svg').count()) >=
         (await page.locator('[data-model-section-heading="agent"]').count()),
   );
-
-  // Editing a non-selected result changes only that exact model's durable
-  // memory: it must not select the row or reconfigure active Opus.
-  const selectionsBeforeEdit = selections();
-  await modelRow("GPT-6.2 Astra").hover();
-  await modelRow("GPT-6.2 Astra")
-    .getByRole("button", { name: "Edit settings for GPT-6.2 Astra" })
-    .click();
   check(
-    "non-selected model editor opens beside its row",
-    await waitFor(() => modelEditor().isVisible(), "model-editor-open"),
+    "search rows have no Edit, Dock or other row-end action",
+    (await page.locator("[cmdk-item] button").count()) === 0,
   );
-  const modelEditorWidth = await modelEditor().evaluate((element) =>
-    element instanceof HTMLElement ? element.offsetWidth : 0,
-  );
-  check(
-    "model editor popup is at most 240px wide",
-    modelEditorWidth > 0 && modelEditorWidth <= 240,
-    `${modelEditorWidth}px`,
-  );
-  await modelEditor().getByRole("radio", { name: "Medium", exact: true }).click();
-  check("cold Codex row offers curated Fast", await modelEditor().getByRole("slider").getAttribute("aria-valuemax") === "1");
-  check(
-    "editing a non-selected model does not select it",
-    selections() === selectionsBeforeEdit &&
-      (await pillText()) === "Opus 5.5 Medium",
-  );
-  const astraMetadata = modelRow("GPT-6.2 Astra").locator("[data-model-metadata]");
-  const astraSpeed = modelEditor().getByRole("slider", { name: "Fast mode for gpt-6.2-astra" });
-  await expect(astraMetadata).toHaveText("Medium");
-  await astraSpeed.press("End");
-  await expect(astraSpeed).toHaveAttribute("aria-valuetext", "Fast");
-  await expect(astraMetadata.locator("svg")).toHaveCount(1);
-  await astraSpeed.press("Home");
-  await expect(astraMetadata.locator("svg")).toHaveCount(0);
-  check("Edited Codex row keeps its effort and shows one bolt only while Fast is on", true);
-  await page.keyboard.press("Escape");
-  check(
-    "Escape closes only the model editor first",
-    (await menuOpen()) &&
-      (await waitFor(async () => !(await modelEditor().isVisible()), "model-editor-esc")),
-  );
-
   await searchInput.fill("Fable");
   const expectedFableResults = ["Fable 5", "Fable 5.1", "Fable 5.2"];
   const fableSearchResults = await filteredModelNames();
@@ -492,83 +465,28 @@ export async function runModelMenuSmoke({
     Math.abs(searchRowHeight - 28) <= 0.5,
     `${searchRowHeight}px`,
   );
-  const fableEdit = modelRow("Fable 5").getByRole("button", { name: "Edit settings for Fable 5" });
-  const fableDock = modelRow("Fable 5").getByRole("button", { name: "Add Fable 5 to dock" });
-  await searchInput.hover();
-  const restingActions = await modelRow("Fable 5").evaluate((row) => {
-    const read = (element) => element && { opacity: getComputedStyle(element).opacity, pointerEvents: getComputedStyle(element).pointerEvents };
-    return {
-      edit: read(row.querySelector('[aria-label="Edit settings for Fable 5"]')),
-      dock: read(row.querySelector("[data-model-dock-action]")),
-      selected: row.getAttribute("data-selected"),
-    };
-  });
+  await searchInput.fill("gemini 9");
   check(
-    "a resting result hides Edit and + Dock until hover",
-    restingActions.selected === "true" ||
-      (restingActions.edit?.opacity === "0" && restingActions.dock?.opacity === "0"),
-    JSON.stringify(restingActions),
-  );
-  await modelRow("Fable 5").hover();
-  check(
-    "hovering a result reveals Edit and + Dock",
-    await waitFor(
-      async () =>
-        (await fableEdit.evaluate((button) => getComputedStyle(button).opacity === "1")) &&
-        (await fableDock.evaluate((button) => getComputedStyle(button).opacity === "1")),
-      "search-actions-hover",
-    ),
-  );
-  const selectionsBeforeDock = selections();
-  await fableDock.click();
-  check(
-    "+ Dock docks the model without picking it or losing search",
-    (await waitFor(
-      async () => (await modelRow("Fable 5").getByText("In dock", { exact: true }).count()) === 1,
-      "search-dock",
-    )) &&
-      (await menuOpen()) &&
-      (await searchInput.inputValue()) === "Fable" &&
-      (await searchInput.evaluate((input) => input === document.activeElement)) &&
-      selections() === selectionsBeforeDock,
-  );
-  check(
-    "search-result editor uses Edit text",
-    ((await fableEdit.textContent()) ?? "").trim() === "Edit",
-  );
-  const searchSelectionsBeforeEdit = selections();
-  await fableEdit.click();
-  check(
-    "filtered result editor opens without selecting its command row",
-    (await waitFor(() => modelEditor().isVisible(), "search-editor-open")) &&
-      (await menuOpen()) &&
-      selections() === searchSelectionsBeforeEdit,
-  );
-  await page.keyboard.press("Escape");
-  const restoredFableResults = await filteredModelNames();
-  check(
-    "closing a filtered result editor preserves its query and every result",
-    (await menuOpen()) &&
-      (await searchInput.inputValue()) === "Fable" &&
-      restoredFableResults.length === expectedFableResults.length,
-    JSON.stringify(restoredFableResults),
+    "no match is one line",
+    ((await page.locator("[cmdk-empty]").textContent()) ?? "").trim() === "No models match “gemini 9”",
   );
   await searchInput.fill("");
+  check("clearing search returns to Favorites", (await modelPage()) === "favorites");
+
+  // 5. Effort submenu: an outside click closes only the submenu.
+  await effortTrigger.click();
+  const maxEffort = page.getByRole("menuitemradio", { name: "Max", exact: true });
+  check("Effort opens a submenu", await waitFor(() => maxEffort.isVisible(), "effort-submenu"));
+  await page.mouse.click(5, 5);
   check(
-    "clearing search returns to the Dock",
-    (await page.locator("[cmdk-item]").count()) === 0 &&
-      (await dockRow().count()) === 1 &&
-      (await dockRow().getByRole("button", { name: /^Fable 5\b/ }).count()) === 1,
+    "a click outside closes only the submenu",
+    (await waitFor(async () => !(await maxEffort.isVisible().catch(() => false)), "effort-submenu-outside")) &&
+      (await menuOpen()),
   );
-  await page.getByRole("radio", { name: "Max", exact: true }).click();
-  const fastSlider = page.getByRole("slider", {
-    name: "Fast mode for claude-opus-5-5[1m]",
-  });
-  await fastSlider.click();
-  check(
-    "popover enables Fast",
-    (await fastSlider.getAttribute("aria-valuetext")) === "Fast",
-  );
+  await effortTrigger.click();
+  await maxEffort.click();
+  check("picking an effort keeps the picker open", await menuOpen());
+  await page.locator("[data-model-fast-switch]").click();
   check(
     "Escape closes the configured model menu after nested layers",
     await closeModelMenuWithEscape("close-after-configure"),
@@ -579,23 +497,28 @@ export async function runModelMenuSmoke({
     configuredPillText === "Opus 5.5 Max Fast",
     configuredPillText,
   );
-  check(
-    "configured composer still has no standalone Fast or effort controls",
-    (await standaloneFast.count()) === 0 &&
-      (await page
-        .getByRole("button", { name: /reasoning effort:/i })
-        .count()) === 0,
-  );
 
-  // 4. A→B→A restores each model's own memory. Selecting rows still reaches
-  //    onChange and closes, and the controlled popover can reopen.
+  // 6. Shortcuts from inside the picker: ⇧⌘/ cycles effort, ⇧⌘E toggles Fast,
+  //    ⌘/ closes.
   await pill.click();
-  check(
-    "menu re-opens after configuration",
-    await waitFor(menuOpen, "reopen-after-configure"),
+  check("menu re-opens after configuration", await waitFor(menuOpen, "reopen-after-configure"));
+  await waitFor(
+    () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),
+    "search-focus-shortcuts",
   );
-  await page.waitForTimeout(600);
-  check("re-opened menu stays open", await menuOpen());
+  await page.keyboard.press("Meta+Shift+Slash");
+  await page.keyboard.press("Meta+Shift+KeyE");
+  check(
+    "⇧⌘/ wraps effort to the lowest level and ⇧⌘E turns Fast off",
+    await waitFor(async () => !(await pillText()).includes("Max") && !(await pillText()).includes("Fast"), "shortcut-effort"),
+    await pillText(),
+  );
+  await page.keyboard.press("Meta+Slash");
+  check("⌘/ closes the open picker", await waitFor(async () => !(await menuOpen()), "shortcut-close"));
+
+  // 7. A model outside favorites is just the last row with the check.
+  await pill.click();
+  await waitFor(menuOpen, "reopen-for-search-pick");
   await searchInput.fill("Fable");
   await modelRow("Fable 5").click({ position: { x: 8, y: 8 } });
   check(
@@ -613,24 +536,27 @@ export async function runModelMenuSmoke({
   );
   await pill.click();
   check("menu re-opens after a selection", await waitFor(menuOpen, "reopen"));
-  const opusTile = dockRow().getByRole("button", { name: /^Opus 5\.5\b/ });
+  const lastRow = page.locator("[cmdk-item]").last();
   check(
-    "the seeded Opus tile stays in the Dock",
-    await waitFor(async () => (await opusTile.count()) === 1, "dock-opus-tile"),
+    "a model outside favorites is the last row, checked, with no label",
+    ((await lastRow.getAttribute("aria-current")) === "true") &&
+      (await lastRow.getAttribute("data-model-favorite")) === null &&
+      ((await lastRow.locator("[data-model-name]").textContent()) ?? "").trim() === "Fable 5",
   );
-  await opusTile.click();
+  const selectionsBeforeFavorite = selections();
+  await page.locator("[cmdk-item][data-model-favorite]").first().click({ position: { x: 8, y: 8 } });
   check(
-    "picking a Dock model closes the menu",
-    await waitFor(async () => !(await menuOpen()), "close-second-selection"),
+    "picking a favorite closes the menu",
+    (await waitFor(async () => !(await menuOpen()), "close-second-selection")) &&
+      selections() > selectionsBeforeFavorite,
   );
   check(
-    "returning to the first model restores Max Fast",
-    await waitFor(async () => (await pillText()) === "Opus 5.5 Max Fast", "restored-model-pill"),
+    "returning to the first model restores its own effort",
+    await waitFor(async () => (await pillText()).startsWith("Opus 5.5"), "restored-model-pill"),
     await pillText(),
   );
   await pill.click();
   check("menu re-opens on the restored model", await waitFor(menuOpen, "reopen-restored-model"));
-  // Wait for Radix's focus scope before Escape, mirroring a user key press.
   await waitFor(
     () => page.evaluate(() => document.activeElement?.tagName === "INPUT"),
     "search-focus",

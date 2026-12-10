@@ -69,6 +69,13 @@ export function advertisedSessionModels(option: SelectSessionOption, selectedMod
     selectedModelIds, option.currentValue);
 }
 
+const CHAT_EFFORTS = new Set<string>(["low", "medium", "high", "xhigh", "max", "ultracode"]);
+
+/** Levels an account-listed model reports for itself, as Zeros efforts. */
+function chatEfforts(levels: readonly string[] | undefined): NonNullable<ModelOption["effortLevels"]> {
+  return (levels ?? []).filter((level): level is NonNullable<ModelOption["effortLevels"]>[number] => CHAT_EFFORTS.has(level));
+}
+
 export function acpInventoryChoices(
   inventory: readonly AdvertisedModel[] | undefined,
   selectedModelIds: readonly string[] | undefined,
@@ -78,7 +85,7 @@ export function acpInventoryChoices(
   const models = (inventory ?? []).flatMap((choice): ModelOption[] => {
     const selectable = choice.selectable !== false && (!selected || selected.has(choice.value));
     return selectable || choice.value === activeModel
-      ? [{ value: choice.value, label: choice.label, description: choice.description, selectable, effortLevels: [], supportsFast: false }]
+      ? [{ value: choice.value, label: choice.label, description: choice.description, selectable, effortLevels: chatEfforts(choice.effortLevels), supportsFast: false }]
       : [];
   });
   if (activeModel && !models.some(model => model.value === activeModel)) {
@@ -183,4 +190,15 @@ export async function changeSessionConfigOption(
   } finally {
     if (stillOwnsOption()) getStore().patchSession(chatId, { pendingConfigOption: undefined });
   }
+}
+
+/** A live session lists its models without effort levels; take each model's
+ *  from the account list (Antigravity) when that list has them. */
+export function withAccountEfforts(models: ModelOption[], account: readonly ModelOption[] | undefined): ModelOption[] {
+  if (!account) return models;
+  const levels = new Map(account.map((option) => [option.value, option.effortLevels]));
+  return models.map((option) => {
+    const known = levels.get(option.value);
+    return known?.length && !option.effortLevels?.length ? { ...option, effortLevels: known } : option;
+  });
 }

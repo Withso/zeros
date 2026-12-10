@@ -5,9 +5,11 @@ import { getActiveOrganizationIdSnapshot } from "../features/team/team-store";
 import { adjacentNavigationIndex, navigationShortcutBlocked, resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 import { selectActiveFolder, useWorkspaceStore } from "../state/store";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
+import { showShellTabNumber } from "./shell-tabs-actions";
 
-/** App-wide navigation uses the sidebar's owner-filtered, sorted projection,
- * even while the sidebar itself is collapsed. Capture precedes editor keys. */
+/** ⌥⌘↑/↓ step through the sidebar's owner-filtered, sorted projection, even
+ * while the sidebar itself is collapsed; ⌘1–9 pick workspace tabs. Capture
+ * precedes editor keys. */
 export function useWorkspaceNavigationHotkeys({ workspaces, onSelect, onCreate }: {
   workspaces: readonly Workspace[];
   onSelect: (workspace: Workspace) => void;
@@ -27,12 +29,20 @@ export function useWorkspaceNavigationHotkeys({ workspaces, onSelect, onCreate }
         onCreate();
         return;
       }
-      if (shortcut.kind !== "workspace-number" && shortcut.kind !== "workspace") return;
+      // ⌘1–⌘8 go to that tab and ⌘9 to the last one.
+      if (shortcut.kind === "workspace-number") {
+        if (showShellTabNumber(shortcut.index + 1)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+      if (shortcut.kind !== "workspace") return;
       const state = useWorkspaceStore.getState();
       const current = state.activePage === "workspace"
         ? findWorkspaceForFolder(selectActiveFolder(state), workspaces)
         : null;
-      const index = shortcut.kind === "workspace-number" ? shortcut.index : adjacentNavigationIndex(
+      const index = adjacentNavigationIndex(
         workspaces.length, current ? workspaces.indexOf(current) : -1, shortcut.direction,
       );
       const target = index === null ? null : workspaces[index];

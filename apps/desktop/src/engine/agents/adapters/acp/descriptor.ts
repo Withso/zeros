@@ -74,6 +74,10 @@ export interface AcpProviderDescriptor {
     projectedEnv: Readonly<Record<string, string>>,
   ): string | undefined;
   selectedModelIds?(launch: AcpLaunchContext): string[] | undefined;
+  /** Session option that holds each model's reasoning levels. Discovery
+   *  switches the probe session through every model to read them, since the
+   *  agent only lists levels for its current model. */
+  effortConfigId?: string;
   discoverModels?(
     context: AcpLaunchContext,
     adapter: AgentAdapterContext,

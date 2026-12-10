@@ -41,7 +41,7 @@ describe("opening a cloud v2 workspace", () => {
     await expect(openCloudV2Runtime(target, { wake: true })).rejects.toThrow("connect should not run");
     expect(mocks.connect).toHaveBeenCalledOnce();
   });
-  it.each(["stopping", "archiving", "archived", "deleting", "deleted", "failed", "error"])("never acquires a wake ticket for a %s workspace", async status => {
+  it.each(["archiving", "archived", "deleting", "deleted", "failed", "error"])("never acquires a wake ticket for a %s workspace", async status => {
     mocks.status = status;
     await expect(openCloudV2Runtime(target, { wake: true })).rejects.toThrow();
     expect(mocks.connect).not.toHaveBeenCalled();
@@ -103,16 +103,78 @@ describe("opening a cloud v2 workspace", () => {
       expect(mocks.connect).toHaveBeenCalledOnce();
     } finally { vi.useRealTimers(); }
   });
-  it("dials at once when an explicit open joins the waiting passive open", async () => {
-    mocks.status = "stopping";
+  it("stops reading once the open has moved on, even if its last read was still out", async () => {
+    vi.useFakeTimers();
+    try {
+      let answer!: () => void;
+      mocks.refresh.mockImplementation(() => new Promise<void>(resolve => { answer = resolve; }));
+      mocks.status = "waking";
+      const outcome = openCloudV2Runtime(target).then(() => "opened", (error: Error) => error.message);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(mocks.refresh).toHaveBeenCalledOnce();
+      publish("ready");
+      expect(await outcome).toBe("connect should not run");
+      // A later wake (another Mac, or an explicit open) starts the VM again before the old read answers.
+      publish("waking");
+      answer();
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      // Before: the finished open kept reading every 20 to 60 s.
+      expect(mocks.refresh).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+  it("keeps backing off through pushes that do not change the state, such as setup progress", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.status = "setting_up";
+      const opening = openCloudV2Runtime(target, {});
+      void opening.catch(() => {});
+      for (let second = 5; second <= 75; second += 5) {
+        await vi.advanceTimersByTimeAsync(5_000);
+        if (second % 15 === 0) publish("setting_up");
+      }
+      // Reads at 10, 30 and 70 s. Before: each push restarted the 10 s wait, so a read followed every push.
+      expect(mocks.refresh).toHaveBeenCalledTimes(3);
+      publish("stopped");
+      await expect(opening).rejects.toThrow("stopped");
+    } finally { vi.useRealTimers(); }
+  });
+  it("dials at once when an explicit open joins the waiting passive open while the VM starts", async () => {
+    mocks.status = "waking";
     const dialNow = new AbortController();
     const opening = openCloudV2Runtime(target, { dialNow: dialNow.signal });
     await settle();
     expect(mocks.connect).not.toHaveBeenCalled();
-    // Before: the explicit open (a send) waited behind it until the stop finished.
     dialNow.abort();
     await expect(opening).rejects.toThrow("connect should not run");
     expect(mocks.connect).toHaveBeenCalledOnce();
+  });
+  it("keeps waiting out a stop when an explicit open joins, and then fails locally", async () => {
+    mocks.status = "stopping";
+    const dialNow = new AbortController();
+    const opening = openCloudV2Runtime(target, { dialNow: dialNow.signal });
+    await settle();
+    // Before: it dialed into the stopping VM and its readers got the control plane's 409.
+    dialNow.abort();
+    await settle();
+    expect(mocks.connect).not.toHaveBeenCalled();
+    publish("stopped");
+    await expect(opening).rejects.toThrow("stopped");
+    expect(mocks.connect).not.toHaveBeenCalled();
+  });
+  it("an explicit open waits out an idle stop, then asks for its wake ticket", async () => {
+    mocks.status = "stopping";
+    const opening = openCloudV2Runtime(target, { wake: true });
+    await settle();
+    // Before: it failed at once, "not available for new work".
+    expect(mocks.connect).not.toHaveBeenCalled();
+    publish("stopped");
+    await expect(opening).rejects.toThrow("connect should not run");
+    expect(mocks.connect).toHaveBeenCalledOnce();
+  });
+  it("an explicit open never waits out a Stop asked on this Mac", async () => {
+    mocks.status = "stopping"; mocks.operation = "stop";
+    await expect(openCloudV2Runtime(target, { wake: true })).rejects.toThrow("not available for new work");
+    expect(mocks.connect).not.toHaveBeenCalled();
   });
   it("an explicit open still asks for its ticket at once while the VM starts", async () => {
     mocks.status = "waking";

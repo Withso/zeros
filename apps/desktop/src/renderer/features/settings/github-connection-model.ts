@@ -110,6 +110,28 @@ export function githubAutomaticSetup(
     : null;
 }
 
+/**
+ * The Zeros account's GitHub App connection as this Mac sees it; null wherever the legacy per-Mac flow applies.
+ * `used`: connected and this Mac uses it. `available`: connected, but this Mac uses another method or has no token yet.
+ */
+export type GithubAccountState = "not-connected" | "used" | "available" | "reconnect" | "unavailable";
+
+export function githubAccountState(snapshot: GithubAuthSnapshot): GithubAccountState | null {
+  const account = snapshot.account;
+  if (!account) return null;
+  if (account.state === "reconnect-required") return "reconnect";
+  if (account.state === "not-connected") return "not-connected";
+  if (account.state === "unavailable") return "unavailable";
+  return snapshot.selectedMethod === "github-app" && snapshot.methods["github-app"].configured ? "used" : "available";
+}
+
+export function githubAccountStatusCopy(state: GithubAccountState, hasToken = true): string | null {
+  if (state === "available") return "Connected to your Zeros account.";
+  if (state === "reconnect") return "Reconnect GitHub to continue.";
+  if (state === "unavailable") return hasToken ? "Zeros unreachable. Using the last token." : "Zeros unreachable. Try again shortly.";
+  return null;
+}
+
 // Show a failed explicit refresh as lasting row health rather than a transient toast.
 export function githubRefreshFailureSnapshot(
   snapshot: GithubAuthSnapshot,

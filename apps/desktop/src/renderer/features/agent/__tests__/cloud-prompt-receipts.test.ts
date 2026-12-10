@@ -211,9 +211,50 @@ it("runs one more read when a repair is owed while a read is in flight", async (
 
 it("replaces the 15 s poll with a 120 s safety read while a receipt is pending, and returns to it without push", async () => {
   await sent();
+  // A new stream: the queue is not yet proven on it.
+  f.stream = 2;
   await vi.advanceTimersByTimeAsync(118_000); expect(listCalls()).toBe(0);
   await vi.advanceTimersByTimeAsync(4_000); expect(listCalls()).toBe(1);
   f.push = false; await vi.advanceTimersByTimeAsync(16_000); expect(listCalls()).toBe(2);
+});
+
+it("waits 10 min between safety reads once a read proved the queue on the current stream, and 120 s again on a new one", async () => {
+  await sent();
+  await vi.advanceTimersByTimeAsync(590_000); expect(listCalls()).toBe(0);
+  await vi.advanceTimersByTimeAsync(12_000); expect(listCalls()).toBe(1);
+  f.stream = 2;
+  await vi.advanceTimersByTimeAsync(122_000); expect(listCalls()).toBe(2);
+  await vi.advanceTimersByTimeAsync(122_000); expect(listCalls()).toBe(2);
+});
+
+it("does not take a read started before a reconnect as the new stream's repair or proof", async () => {
+  const runtime = await sent();
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  const list = f.api.list.getMockImplementation()!;
+  // A Retry's read answers with what it saw before the reconnect.
+  f.api.list.mockImplementationOnce(async (...args: [string, boolean]) => { const value = await list(...args); await gate; return value; });
+  const recovered = runtime.recover(chatId, "one"); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  // The turn completes while the connection is down, before the new stream subscribes.
+  rows[0] = { ...rows[0]!, state: "completed" }; revision += 1;
+  f.stream = 2; runtime.observe({ type: "ENGINE_READY" } as any); await vi.advanceTimersByTimeAsync(0);
+  release(); await recovered; await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(2); expect(states().one).toBe("completed");
+});
+
+it("reads a proven chat with an unsettled turn when it comes into view, at most every 30 s; a settled chat stays free", async () => {
+  const runtime = await sent();
+  await vi.advanceTimersByTimeAsync(30_000);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(2_000);
+  expect(listCalls()).toBe(1);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(20_000);
+  expect(listCalls()).toBe(1);
+  await vi.advanceTimersByTimeAsync(10_000);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(2_000);
+  expect(listCalls()).toBe(2);
+  push(runtime, status("one", "completed", revision + 1)); revision += 1; await vi.advanceTimersByTimeAsync(31_000);
+  runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(2_000);
+  expect(listCalls()).toBe(2); expect(states().one).toBe("completed");
 });
 
 it("retries an undelivered Send every 2 s under push", async () => {
@@ -263,8 +304,10 @@ it("owes the reconnect read for the conversation on screen under push, retrying 
   expect(listCalls()).toBe(1);
   await vi.advanceTimersByTimeAsync(2_100);
   expect(listCalls()).toBeGreaterThanOrEqual(2); expect(states().other).toBe("queued");
-  // The other Mac's queued prompt is now pending here: only its 120 s safety read follows.
+  // The other Mac's queued prompt is now pending here, and the read proved its queue: only the 10 min safety read follows.
   const reads = listCalls(); await vi.advanceTimersByTimeAsync(122_000);
+  expect(listCalls()).toBe(reads);
+  await vi.advanceTimersByTimeAsync(480_000);
   expect(listCalls()).toBe(reads + 1);
 });
 

@@ -12,6 +12,7 @@ export const GITHUB_GIT_HOST = "github.com";
 export const GITHUB_GIT_HTTP_USERNAME = "x-access-token";
 const GITHUB_REFRESH_BINDING_RE =
   /^zghrb_v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const GITHUB_CONNECTION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** Persist HTTPS host and username on the credential so Git's broker need not know forge-specific usernames. */
 export interface GitHttpCredentialIdentity {
@@ -55,6 +56,10 @@ export type GithubCredential = GitHttpCredentialIdentity &
       activeInstallationCount?: number;
       repositoryCount?: number;
       allRepositories?: boolean;
+      /** A cache of the Zeros account's connection. The control plane holds its
+       *  refresh token, so this slot never carries a refresh token or binding. */
+      source?: "account";
+      connectionId?: string;
     }
   );
 
@@ -84,12 +89,19 @@ export interface GithubCredentialSummary {
   allRepositories?: boolean;
 }
 
+/** The Zeros account's GitHub App connection, present only where this Mac uses it. */
+export interface GithubAccountConnectionSummary {
+  state: "not-connected" | "connected" | "reconnect-required" | "unavailable";
+  login?: string;
+}
+
 export interface GithubAuthSnapshot {
   selectedMethod: GithubAuthMethod;
   methods: Record<GithubAuthMethod, GithubCredentialSummary>;
   /** Whose login Local agents and terminals use on this Mac. `notice` marks a
    * Mac that stayed on the Zeros method because no own login was found. */
   agentCredentials?: { mode: "own" | "zeros"; notice: boolean };
+  account?: GithubAccountConnectionSummary;
 }
 
 /** Slot-addressed store. There is deliberately no clear-all operation. */
@@ -168,6 +180,16 @@ export function sanitizeGithubCredential(
   if (githubUserId !== undefined && (typeof githubUserId !== "string" || !/^[1-9][0-9]{0,15}$/.test(githubUserId))) return null;
   const identity = githubUserId && input.method !== "gh-cli" ? { githubUserId } : {};
   if (input.method === "github-app") {
+    if (input.source !== undefined && input.source !== "account") return null;
+    const account = input.source === "account";
+    const connectionId =
+      typeof input.connectionId === "string" &&
+      GITHUB_CONNECTION_ID_RE.test(input.connectionId)
+        ? input.connectionId
+        : undefined;
+    if (input.connectionId !== undefined && connectionId === undefined) {
+      return null;
+    }
     const refreshToken =
       typeof input.refreshToken === "string" &&
       input.refreshToken.trim() &&
@@ -242,12 +264,12 @@ export function sanitizeGithubCredential(
       accessToken,
       gitHost,
       gitHttpUsername,
-      ...(refreshToken ? { refreshToken } : {}),
-      ...(refreshBinding ? { refreshBinding } : {}),
+      ...(refreshToken && !account ? { refreshToken } : {}),
+      ...(refreshBinding && !account ? { refreshBinding } : {}),
       ...(login ? { login } : {}),
       ...(ownerSub ? { ownerSub } : {}),
       ...(expiresAtMs ? { expiresAtMs } : {}),
-      ...(refreshTokenExpiresAtMs ? { refreshTokenExpiresAtMs } : {}),
+      ...(refreshTokenExpiresAtMs && !account ? { refreshTokenExpiresAtMs } : {}),
       ...(variantKey ? { variantKey } : {}),
       ...(installationCount !== undefined ? { installationCount } : {}),
       ...(activeInstallationCount !== undefined
@@ -255,6 +277,8 @@ export function sanitizeGithubCredential(
         : {}),
       ...(repositoryCount !== undefined ? { repositoryCount } : {}),
       ...(allRepositories !== undefined ? { allRepositories } : {}),
+      ...(account ? { source: "account" as const } : {}),
+      ...(connectionId ? { connectionId } : {}),
     };
   }
 

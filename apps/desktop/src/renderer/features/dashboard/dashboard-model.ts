@@ -1,5 +1,6 @@
 import type { Workspace } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
+import { projectDisplayName } from "../../state/project-identity";
 import type { PendingWorkspaceCreate } from "../../state/pending-workspaces";
 import type { ChatThread } from "../../state/store";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -28,6 +29,20 @@ const timestamp = (value: number | null | undefined): number =>
   value <= 8_640_000_000_000_000
     ? value
     : 0;
+
+/** A pending create's repository, named and drawn as its row will be once it lands. */
+export function dashboardPendingRepository(
+  pending: Pick<PendingWorkspaceCreate, "repoSlug" | "repository">,
+  projectBySlug: ReadonlyMap<string, Project>,
+  projectGroupOf?: (projectId: string) => readonly Project[] | undefined,
+): { project: Project | null; repoName: string } {
+  const own = projectBySlug.get(pending.repoSlug);
+  const project = own ? (projectGroupOf?.(own.id)?.[0] ?? own) : null;
+  return {
+    project,
+    repoName: project ? projectDisplayName(project, projectGroupOf) : pending.repository?.name ?? pending.repoSlug,
+  };
+}
 
 /** One aggregate join shared by the board and list; no per-row reads. */
 export function dashboardRowBuilder(
@@ -58,7 +73,7 @@ export function dashboardRowBuilder(
     return {
       workspace,
       project,
-      repoName: project?.name ?? workspace.repoSlug,
+      repoName: project ? projectDisplayName(project, projectGroupOf) : workspace.repoSlug,
       title: isLocalMainWorkspace(workspace)
         ? branch
         : titleByFolder.get(workspace.path)?.title || branch,

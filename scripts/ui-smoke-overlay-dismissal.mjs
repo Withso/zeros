@@ -390,11 +390,8 @@ export async function runOverlayDismissalSmoke({ page, check, harnessBase }) {
               `${harnessBase}/harness-model-menu.html?defaults=codex&theme=${theme}${suffix}`,
             );
             await page.getByRole("button", { name: /^Model:/ }).click();
-            await page.getByPlaceholder("Search all models").fill("gpt-6.2");
-            const astra = page.getByRole("option", { name: /^Select GPT-6\.2 Astra/ });
-            await astra.hover();
-            await astra.getByRole("button", { name: "Edit settings for GPT-6.2 Astra" }).click();
-            const catalog = page.getByTestId("model-configuration-popover");
+            await page.locator("[data-model-effort-trigger]").click();
+            const catalog = page.getByRole("menu");
             await expect(catalog).toBeVisible();
             await settleOpening(page);
             await expect(page.locator("html")).toHaveAttribute(
@@ -409,15 +406,16 @@ export async function runOverlayDismissalSmoke({ page, check, harnessBase }) {
                   await page.mouse.click(900, 200);
                 else
                   await page
-                    .getByRole("option", { name: /^Select GPT-6\.2 Sol/ })
+                    .locator("[cmdk-item]")
+                    .first()
                     .click({ position: { x: 16, y: 10 } });
               },
-              // Escape and an outside click close the nested editor first.
+              // Escape and an outside click close the Effort submenu first.
               dismissal === "selection" ? page.locator(popupSelector) : catalog,
             );
             if (dismissal !== "selection") {
               await expect(
-                page.getByPlaceholder("Search all models"),
+                page.getByPlaceholder("Search models"),
               ).toBeVisible();
               await expectCleanDismissal(
                 page,
@@ -445,41 +443,26 @@ export async function runModelCatalogFocusSmoke({ page, check, harnessBase }) {
     ["organization-local", "&owner=organization"],
     ["organization-cloud", "&placement=cloud"],
   ]) {
-    const name = `Model picker (${owner}): docking after editing keeps the results and search active`;
+    const name = `Model picker (${owner}): closing the Effort submenu keeps the picker and its focus`;
     try {
       await page.goto(
         `${harnessBase}/harness-model-menu.html?defaults=claude${suffix}`,
       );
-      await page.evaluate(() => localStorage.removeItem("zeros-model-dock"));
-      await page.reload();
       const pill = page.getByRole("button", { name: /^Model:/ });
       await expect(pill).toBeVisible();
       const selectionLabel = pill.locator("[data-model-pill-label]");
       const originalSelection = await selectionLabel.innerText();
       await pill.click();
-      const search = page.getByPlaceholder("Search all models");
-      await search.fill("gpt-6.2");
-      const row = (label) => page.getByRole("option", { name: new RegExp(`^Select ${label.replace(".", "\\.")}`) });
-      await row("GPT-6.2 Astra").hover();
-      await row("GPT-6.2 Astra")
-        .getByRole("button", { name: "Edit settings for GPT-6.2 Astra" })
-        .click();
-      const editor = page.getByTestId("model-configuration-popover");
-      await expect(editor).toBeVisible();
-      await page.keyboard.press("Escape");
-      await expect(editor).toHaveCount(0);
-      await expect(
-        row("GPT-6.2 Astra").getByRole("button", {
-          name: "Edit settings for GPT-6.2 Astra",
-        }),
-      ).toBeFocused();
-      await row("GPT-6.2 Sol").hover();
-      await row("GPT-6.2 Sol")
-        .getByRole("button", { name: "Add GPT-6.2 Sol to dock" })
-        .click();
+      const search = page.getByPlaceholder("Search models");
       await expect(search).toBeFocused();
-      await expect(search).toHaveValue("gpt-6.2");
-      await expect(row("GPT-6.2 Sol").getByText("In dock", { exact: true })).toBeVisible();
+      const effort = page.locator("[data-model-effort-trigger]");
+      await effort.click();
+      const submenu = page.getByRole("menu");
+      await expect(submenu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(submenu).toHaveCount(0);
+      await expect(effort).toBeFocused();
+      await expect(search).toBeVisible();
       await expect(selectionLabel).toHaveText(originalSelection);
       await page.keyboard.press("Escape");
       await expect(page.locator(popupSelector)).toHaveCount(0);

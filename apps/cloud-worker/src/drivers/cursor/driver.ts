@@ -171,6 +171,9 @@ export class CursorDriver implements Driver {
 
   private async ensureProcess(): Promise<void> {
     if (this.opening) return this.opening;
+    // A host whose IPC channel closed is gone even before its disconnect grace fails it. Only a new turn or open gets
+    // here, never a turn still running on that host.
+    if (this.process && !this.process.connected) await this.retireHost();
     if (this.process) return;
     this.ready();
     const input = this.input!;

@@ -49,6 +49,16 @@ import { Button, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitive
 import { useVisibleClock } from "../../state/use-visible-clock";
 import type { AgentTextMessage } from "./use-agent-session";
 import { isPrAutoAction } from "./auto-action";
+import type { QueuePauseReason } from "./send-queue";
+
+const PAUSED_LABEL: Record<QueuePauseReason, string> = {
+  stop: "Paused after Stop",
+  reload: "Paused after reload",
+  reconnect: "Paused after reconnect",
+  "send-failed": "Paused, send failed",
+  "turn-failed": "Paused, turn failed",
+  unconfirmed: "Paused, delivery unconfirmed",
+};
 
 export interface QueuedMessagesCardProps {
   /** Still-pending queued sends, FIFO (oldest first — send order). */
@@ -75,6 +85,7 @@ export interface QueuedMessagesCardProps {
   streaming: boolean;
   mayReplaceBackgroundProcess?: boolean;
   paused?: boolean;
+  pauseReason?: QueuePauseReason;
   /** Cloud readiness uses the existing editable queue; Local defaults match. */
   waiting?: boolean;
   /** The queue owns the single persistent reason and explicit Retry action. */
@@ -104,6 +115,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   streaming,
   mayReplaceBackgroundProcess = false,
   paused = false,
+  pauseReason,
   waiting = false,
   notSent = false,
   statusMessage,
@@ -134,7 +146,10 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
           className="text-fg2 hover:text-fg1 flex min-w-0 flex-1 items-center justify-between gap-2 px-3.5 py-2.5 text-left text-sm transition-colors"
         >
           <span>
-            {waiting ? "Waiting for agent" : notSent ? "Not sent" : `${messages.length} queued message${messages.length === 1 ? "" : "s"}${paused ? " · Paused" : ""}`}
+            {waiting ? "Waiting for agent" : notSent ? "Not sent" : <>
+              <span className="whitespace-nowrap">{`${messages.length} queued message${messages.length === 1 ? "" : "s"}`}</span>
+              {paused && <>{" · "}<span className="whitespace-nowrap">{(pauseReason && PAUSED_LABEL[pauseReason]) ?? "Paused"}</span></>}
+            </>}
           </span>
           {collapsed ? (
             <ChevronUp size={16} aria-hidden="true" />

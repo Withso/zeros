@@ -105,6 +105,7 @@ Object.assign(window, { claudeRuntimeUi: { updates, calls, preferences: () => [.
 } });
 if (query.has("settings")) openSettings(query.get("settings")!);
 const { SettingsPage } = await import("../features/settings/settings-page");
+const { ShellFrame } = await import("../shell/shell-frame");
 
 function Harness() {
   const activePage = useWorkspaceStore(state => state.activePage);
@@ -113,7 +114,7 @@ function Harness() {
     <AuthContext.Provider value={auth}>
       <ActionsCtx.Provider value={sessions}>
         <TooltipProvider>
-          {activePage === "settings" ? <div id="claude-runtime-settings" className="bg-bg1 text-fg1 flex h-screen flex-col"><SettingsPage /></div> : (
+          {activePage === "settings" ? <div id="claude-runtime-settings" className="bg-bg1 text-fg1 flex h-screen flex-col"><ShellFrame sidebar={null} sidebarNavActive><SettingsPage /></ShellFrame></div> : (
             <main data-zeros-root="" className="bg-bg1 text-fg1 mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-6">
               <Button onClick={() => openSettings("models")}>Claude provider settings</Button>
               <ClaudeRuntimeUiFixture ctx={ctx} connected={agents[0].authenticated} openProviderSettings={provider => {

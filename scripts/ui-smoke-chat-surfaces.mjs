@@ -17,7 +17,7 @@ export async function runChatSurfacesSmoke({ page, check, harnessBase }) {
   });
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto(`${harnessBase}/harness-app-sidebar.html?shortcuts`, { waitUntil: "networkidle" });
-  await page.keyboard.press("Meta+Digit1");
+  await page.locator("[data-workspace-id]").first().click();
   await expect(page.locator("[data-session-switcher]")).toBeVisible();
 
   // Side column (2026-11-09, flush): its tab row and the open tab fill the
@@ -339,7 +339,8 @@ export async function runChatSurfacesSmoke({ page, check, harnessBase }) {
       centre: (box.left + box.right) / 2 - (root.left + root.right) / 2,
       fromBottom: root.bottom - box.bottom,
       radius: getComputedStyle(card).borderTopLeftRadius,
-      editorFocused: pane.querySelector(".ProseMirror")?.contains(document.activeElement) ?? false,
+      // A pane can retain a hidden chat's editor before the visible one.
+      editorFocused: [...pane.querySelectorAll(".ProseMirror")].some((editor) => editor.contains(document.activeElement)),
     };
   }));
   for (const pane of await askState()) {

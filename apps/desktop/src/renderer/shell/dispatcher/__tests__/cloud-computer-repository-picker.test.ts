@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, Fragment, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +18,7 @@ vi.mock("../../../shared/ui/primitives", () => ({
 }));
 vi.mock("../../../shared/ui/primitives/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => children,
-  DropdownMenuContent: ({ children }: { children: ReactNode }) => children,
+  DropdownMenuContent: ({ children, footer }: { children: ReactNode; footer: ReactNode }) => createElement(Fragment, null, children, footer),
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => children,
   DropdownMenuSeparator: () => null,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => createElement("h4", {}, children),
@@ -75,7 +75,6 @@ describe("Cloud Computer project picker", () => {
       "Open project",
       "Open GitHub project",
       "Start from scratch",
-      "No projects yet",
     ])
       expect(html).not.toContain(label);
     state.items[0]();

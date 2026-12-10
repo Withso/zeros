@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { githubRepository, joinProjects, joinRegisteredProjects, type ProjectSide } from "../project-identity";
+import { githubRepository, joinProjects, joinRegisteredProjects, projectDisplayName, projectGroupLookup, repositoryOriginKey, type ProjectSide } from "../project-identity";
 import type { Project } from "../projects-store";
 
 const local = (id: string, remote: string | null, addedAt = 1, githubId?: string): ProjectSide =>
@@ -27,6 +27,26 @@ describe("GitHub repository identity", () => {
   it.each([null, "", "/Users/me/zeros", "https://gitlab.com/withso/zeros.git", "git@bitbucket.org:withso/zeros.git",
     "https://github.example.com/withso/zeros.git", "https://github.com/withso"])("rejects %s", (remote) => {
     expect(githubRepository(remote)).toBeNull();
+  });
+});
+
+describe("repository origin key", () => {
+  it.each([
+    "git@github.com:Withso/zeros-dev-fixture.git",
+    "https://GitHub.com/withso/zeros-dev-fixture",
+    "ssh://git@github.com:22/WITHSO/Zeros-Dev-Fixture.git",
+    "  withso/zeros-dev-fixture  ",
+  ])("reads %s as the GitHub repository the join uses", (remote) => {
+    expect(repositoryOriginKey(remote)).toBe("github.com/withso/zeros-dev-fixture");
+    expect(githubRepository(remote)).toEqual({ owner: "withso", name: "zeros-dev-fixture" });
+  });
+
+  it("lowercases only the host elsewhere, and has no key without a network remote", () => {
+    expect(repositoryOriginKey("git@GitLab.com:Group/App.git")).toBe("gitlab.com/Group/App");
+    expect(repositoryOriginKey("https://gitlab.com/Group/App")).toBe("gitlab.com/Group/App");
+    expect(repositoryOriginKey("https://gitlab.com/group/app")).not.toBe(repositoryOriginKey("https://gitlab.com/Group/App"));
+    for (const remote of [null, "", "/Users/me/fixture", "file:///Users/me/fixture.git", "https://github.com/withso"])
+      expect(repositoryOriginKey(remote)).toBeNull();
   });
 });
 
@@ -98,5 +118,33 @@ describe("registered projects", () => {
     expect(joined.projects[0].cloud.map(side => side.project)).toEqual([projects[1]]);
     expect(joinRegisteredProjects(projects)).toBe(joined);
     expect(joinRegisteredProjects([...projects])).toBe(joined);
+  });
+});
+
+describe("a joined repository's name", () => {
+  const project = (id: string, name: string, repoRoot: string, originUrl: string | null, addedAt = 1): Project =>
+    ({ id, name, repoRoot, repoSlug: id, originUrl, isGitRepository: true, addedAt });
+  const cloudSide = project("cloud-repository:org:github.com:withso/zeros-dev-fixture", "zeros-dev-fixture",
+    "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", "https://github.com/Withso/zeros-dev-fixture.git", 3);
+
+  it("names the repository instead of a clone folder named after its path", () => {
+    const folder = project("local", "zz-vlater-batch2-folder", "/repos/zz-vlater-batch2-folder/", "git@github.com:withso/zeros-dev-fixture.git");
+    const projects = [folder, cloudSide];
+    expect(projectDisplayName(folder, projectGroupLookup(projects))).toBe("zeros-dev-fixture");
+    expect(projectDisplayName(cloudSide, projectGroupLookup(projects))).toBe("zeros-dev-fixture");
+  });
+
+  it("keeps a local name that differs from its folder", () => {
+    const named = project("local", "Fixture App", "/repos/zz-vlater-batch2-folder", "git@github.com:withso/zeros-dev-fixture.git");
+    expect(projectDisplayName(named, projectGroupLookup([named, cloudSide]))).toBe("Fixture App");
+  });
+
+  it("leaves Local-only groups, other Local clones and lone projects unchanged", () => {
+    const first = project("a", "clone-a", "/repos/clone-a", "git@github.com:withso/zeros-dev-fixture.git", 1);
+    const second = project("b", "clone-b", "/repos/clone-b", "https://github.com/withso/zeros-dev-fixture", 2);
+    expect(projectDisplayName(first, projectGroupLookup([first, second]))).toBe("clone-a");
+    expect(projectDisplayName(second, projectGroupLookup([first, second]))).toBe("clone-b");
+    expect(projectDisplayName(first)).toBe("clone-a");
+    expect(projectDisplayName(cloudSide)).toBe("zeros-dev-fixture");
   });
 });

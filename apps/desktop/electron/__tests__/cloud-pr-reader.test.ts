@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { AUTHORITY_TTL_MS, CloudPrReadError, createCloudPrReader, describeCloudPrFailure, projectCloudPrStatus,
+import { AUTHORITY_TTL_MS, CloudPrReadError, createCloudPrReader, describeCloudPrFailure, explainedCheckRunIds, projectCloudPrStatus,
   type CloudPrReaderCredential } from "../cloud-pr-reader";
 
 const organizationId = "11111111-1111-4111-8111-111111111111", workspaceId = "22222222-2222-4222-8222-222222222222";
@@ -73,6 +73,79 @@ describe("cloud PR status read on the Mac", () => {
     expect(checks.deployments).toEqual([{ environment: "vercel preview", state: "success", description: null, url: "https://example.test" }]);
     expect(projectCloudPrStatus(graph({ state: "OPEN", isDraft: true })).pr.state).toBe("draft");
     expect(projectCloudPrStatus(graph({ state: "MERGED" })).pr.state).toBe("merged");
+  });
+
+  it("carries a plain-text reason only for check runs that failed, were cancelled, timed out or failed to start", async () => {
+    const run = (name: string, conclusion: string, title: unknown) => ({ __typename: "CheckRun", id: `CR_${name}`, name, status: "COMPLETED",
+      conclusion, detailsUrl: null, startedAt: null, completedAt: null, isRequired: false, checkSuite: null, title });
+    const nodes = [
+      run("test", "FAILURE", "Tests **failed**"),
+      run("lint", "SUCCESS", "Lint passed"),
+      run("deploy", "STARTUP_FAILURE", null),
+      run("e2e", "CANCELLED", null),
+      run("build", "TIMED_OUT", 7),
+    ];
+    const data = graph({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: {
+      totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes } } } }] } });
+    expect(explainedCheckRunIds(data)).toEqual(["CR_test", "CR_deploy", "CR_e2e", "CR_build"]);
+    const { checks } = projectCloudPrStatus(data, new Set(), new Map([
+      ["CR_test", "## Summary\n\n- `3` <b>failing</b> in [run](https://example.test/run)"],
+      ["CR_lint", "All good"],
+      ["CR_deploy", "The job was not started   because the runner label is unknown."],
+    ]));
+    expect(Object.fromEntries(checks.checks.map((check) => [check.name, check.reason]))).toEqual({
+      test: "Tests failed\nSummary 3 failing in run",
+      lint: undefined,
+      deploy: "The job was not started because the runner label is unknown.",
+      e2e: undefined,
+      build: undefined,
+    });
+    expect(checks.checks.find((check) => check.name === "lint")).not.toHaveProperty("reason");
+    expect(projectCloudPrStatus(data).checks.checks[0]!.reason).toBe("Tests failed");
+  });
+
+  it("asks the rollup for titles only and reads summaries just for the runs whose reason shows", async () => {
+    const { reader, githubFetch } = harness();
+    // A passed run's report summary near GitHub's 64 KiB limit, on every one of a full page of runs, would pass the
+    // status read's 1 MiB cap if the rollup asked for it.
+    const report = "coverage ".repeat(7_000);
+    const passed = Array.from({ length: 99 }, (_, index) => ({ __typename: "CheckRun", id: `CR_pass_${index}`, name: `report ${index}`,
+      status: "COMPLETED", conclusion: "SUCCESS", title: "Coverage", detailsUrl: null, startedAt: null, completedAt: null,
+      isRequired: false, checkSuite: null }));
+    const failed = { __typename: "CheckRun", id: "CR_fail", name: "deploy", status: "COMPLETED", conclusion: "STARTUP_FAILURE",
+      title: "Job not started", detailsUrl: null, startedAt: null, completedAt: null, isRequired: false, checkSuite: null };
+    const contexts = [...passed, failed];
+    githubFetch.mockImplementation(async (_url, init) => {
+      const body = JSON.parse(String(init!.body)) as { query: string; variables: { ids?: string[] } };
+      if (body.query.includes("nodes(ids:$ids)"))
+        return Response.json({ data: { repository: { databaseId: 4242 }, nodes: body.variables.ids!.map((id) => ({ id,
+          summary: id === "CR_fail" ? "No runner matches the label **gpu**." : report })) } });
+      const asksSummary = /\.\.\. on CheckRun\{[^}]*\bsummary\b/.test(body.query);
+      return Response.json({ data: graph({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: contexts.length,
+        pageInfo: { hasNextPage: false }, nodes: contexts.map((node) => asksSummary ? { ...node, summary: report } : node) } } } }] } }) });
+    });
+    const read = await reader.read(request);
+    expect(read.checks?.checks.find((check) => check.name === "deploy")?.reason).toBe("Job not started\nNo runner matches the label gpu.");
+    expect(read.checks?.checks.filter((check) => check.reason !== undefined)).toHaveLength(1);
+    const bodies = githubFetch.mock.calls.map(([, init]) => JSON.parse(String(init!.body)) as { query: string; variables: { ids?: string[] } });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]!.query).toMatch(/\.\.\. on CheckRun\{id name status conclusion title /);
+    expect(bodies[0]!.query).not.toMatch(/\bsummary\b/);
+    expect(bodies[1]!.variables.ids).toEqual(["CR_fail"]);
+  });
+
+  it("makes no summaries read when no run's reason shows, and keeps the title when that read fails", async () => {
+    const { reader, githubFetch } = harness();
+    await reader.read(request);
+    expect(githubFetch).toHaveBeenCalledTimes(1);
+    const failed = { __typename: "CheckRun", id: "CR_fail", name: "deploy", status: "COMPLETED", conclusion: "FAILURE",
+      title: "Job failed", detailsUrl: null, startedAt: null, completedAt: null, isRequired: false, checkSuite: null };
+    githubFetch.mockReset().mockImplementation(async (_url, init) => String(init!.body).includes("nodes(ids:$ids)")
+      ? new Response(null, { status: 502 })
+      : Response.json({ data: graph({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 1,
+        pageInfo: { hasNextPage: false }, nodes: [failed] } } } }] } }) }));
+    const read = await reader.read({ ...request, prNumber: 56, parts: ["status"] });
+    expect(read.checks?.checks[0]?.reason).toBe("Job failed");
   });
 
   it("reads with this Mac's App credential, never asks the control plane, and keeps no token of its own", async () => {

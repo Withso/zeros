@@ -25,6 +25,7 @@ import { Input } from "@/renderer/shared/ui/primitives/input";
 import { Pill } from "@/renderer/shared/ui/primitives/pill";
 import { Switch } from "@/renderer/shared/ui/primitives/switch";
 import type { ChatEffort } from "../../state/store";
+import type { InitializeResponse } from "../../platform/bridge/agent-events";
 import { AgentIcon } from "../agent/agent-icon";
 import type { ConnectedAgentModels } from "../agent/connected-agent-models";
 import {
@@ -39,6 +40,7 @@ import {
   type DockEntry,
 } from "../agent/model-dock";
 import {
+  agentFamily,
   agentSupportsFast,
   displayModelLabel,
   effortLabel,
@@ -103,12 +105,20 @@ function modelLabel(providers: readonly ProviderModels[], entry: DockEntry): str
   return displayModelLabel(entry.agentId, option?.label ?? entry.model);
 }
 
+/** Antigravity lists its models, and each model's levels, per account rather
+ *  than in the bundled catalog; hand that list to the catalog helpers. */
+function accountCatalog(providers: readonly ProviderModels[], entry: DockEntry): InitializeResponse | null {
+  if (agentFamily(entry.agentId) !== "antigravity") return null;
+  const option = providers.find((p) => p.agent.id === entry.agentId)?.models.find((m) => m.value === entry.model);
+  return option ? ({ protocolVersion: 1, _meta: { models: [option] } } as InitializeResponse) : null;
+}
+
 /** Effort radio list and Fast switch for one favorite's model. */
-function ModelOptionsItems({ entry }: { entry: DockEntry }) {
+function ModelOptionsItems({ entry, catalog }: { entry: DockEntry; catalog: InitializeResponse | null }) {
   useModelPreferencesVersion();
-  const levels = effortLevelsFor(entry.agentId, entry.model);
-  const { effort, fast } = resolveModelConfiguration(entry.agentId, entry.model);
-  const fastSupported = agentSupportsFast(entry.agentId, entry.model);
+  const levels = effortLevelsFor(entry.agentId, entry.model, catalog);
+  const { effort, fast } = resolveModelConfiguration(entry.agentId, entry.model, catalog);
+  const fastSupported = agentSupportsFast(entry.agentId, entry.model, catalog);
   return (
     <>
       {levels.length > 0 && (
@@ -120,7 +130,7 @@ function ModelOptionsItems({ entry }: { entry: DockEntry }) {
           <DropdownMenuSubContent>
             <DropdownMenuRadioGroup
               value={effort}
-              onValueChange={(value) => setModelPreference(entry.agentId, entry.model, { effort: value as ChatEffort })}
+              onValueChange={(value) => setModelPreference(entry.agentId, entry.model, { effort: value as ChatEffort }, catalog)}
             >
               {levels.map((level) => (
                 <DropdownMenuRadioItem key={level} value={level}>{effortLabel(entry.agentId, level)}</DropdownMenuRadioItem>
@@ -133,7 +143,7 @@ function ModelOptionsItems({ entry }: { entry: DockEntry }) {
         <DropdownMenuItem
           onSelect={(event) => {
             event.preventDefault();
-            setModelPreference(entry.agentId, entry.model, { fast: !fast });
+            setModelPreference(entry.agentId, entry.model, { fast: !fast }, catalog);
           }}
         >
           <span className="flex-1">Fast</span>
@@ -225,8 +235,9 @@ function FavoriteTile({
   justAdded: boolean;
 }) {
   useModelPreferencesVersion();
-  const { effort } = resolveModelConfiguration(entry.agentId, entry.model);
-  const hasEffort = effortLevelsFor(entry.agentId, entry.model).length > 0;
+  const catalog = accountCatalog(providers, entry);
+  const { effort } = resolveModelConfiguration(entry.agentId, entry.model, catalog);
+  const hasEffort = effortLevelsFor(entry.agentId, entry.model, catalog).length > 0;
   const iconUrl = providers.find((p) => p.agent.id === entry.agentId)?.agent.icon;
   const drop = useDropTarget((payload) => {
     if (payload.kind === "tile") moveFavorite(payload.index, index);
@@ -275,7 +286,7 @@ function FavoriteTile({
             onAgent={swapAgent}
             onPick={(next) => replaceFavorite(index, next)}
           />
-          <ModelOptionsItems entry={entry} />
+          <ModelOptionsItems entry={entry} catalog={catalog} />
           <DropdownMenuSeparator />
           <DropdownMenuItem
             disabled={count <= 1}

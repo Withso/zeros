@@ -13,7 +13,7 @@ export async function runSubscriptionSmoke({ page, check }) {
     `${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=claude`,
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
-  const search = page.getByPlaceholder("Search all models");
+  const search = page.getByPlaceholder("Search models");
   const claudeSection = page.locator("[data-model-section-title]").filter({ hasText: /^Claude Code$/ });
   await search.fill("opus");
   await expect(page.getByRole("option")).toHaveCount(0);
@@ -29,15 +29,15 @@ export async function runSubscriptionSmoke({ page, check }) {
     `${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html?disconnected=claude,codex,cursor`,
   );
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page.getByPlaceholder("Search all models").fill("Opus");
+  await page.getByPlaceholder("Search models").fill("Opus");
   await expect(
-    page.getByText("No models match.", { exact: true }),
+    page.getByText("No models match “Opus”", { exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("option")).toHaveCount(0);
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
   await page.getByRole("button", { name: /^Model:/ }).click();
   for (const query of ["sonnet", "haiku", "fable"]) {
-    await page.getByPlaceholder("Search all models").fill(query);
+    await page.getByPlaceholder("Search models").fill(query);
     await expect(
       page.locator("[data-model-section-title]").filter({ hasText: /^Claude Code$/ }),
     ).toBeVisible();
@@ -657,7 +657,7 @@ export async function runQueueSmoke({ page, check }) {
     for (const text of ["B", "C", "D"]) await send(text);
     await expect(page.locator("[data-queued-id]")).toHaveCount(3);
     await page.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect(page.getByRole("button", { name: /3 queued messages.*Paused/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "3 queued messages · Paused after Stop" })).toBeVisible();
     await expect(page.locator("#queue-status")).toHaveText("ready");
     await action("B", "Edit"); await prompt.fill("edited B");
     await page.getByRole("button", { name: "Save message", exact: true }).click();
@@ -683,7 +683,7 @@ export async function runQueueSmoke({ page, check }) {
     await expect(row("E").getByRole("button", { name: "Send now", exact: true })).toBeEnabled();
     await expect(row("E").getByRole("button", { name: "Edit", exact: true })).toBeEnabled();
     await expect(row("E").getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
-    await expect(page.getByRole("button", { name: /1 queued message.*Paused/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "1 queued message · Paused after Stop" })).toBeVisible();
     await expect(page.locator("#queue-prompts")).toHaveText('["A","C","edited B","D"]');
     // A newly composed message also releases Stop and drains remaining work.
     await send("F");
@@ -770,7 +770,7 @@ export async function runLocalAgentAccessSmoke({ page, check }) {
   const base = new URL(page.url()).origin;
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-model-menu.html`);
   await page.getByRole("button", { name: /^Model:/ }).click();
-  await page.getByPlaceholder("Search all models").fill("Opus");
+  await page.getByPlaceholder("Search models").fill("Opus");
   await expect(page.getByRole("option").first()).toBeVisible();
   await page.evaluate(() => sessionStorage.removeItem("fixture:app-sidebar"));
   await page.goto(`${base}/apps/desktop/src/renderer/harnesses/harness-app-sidebar.html?conversation`);

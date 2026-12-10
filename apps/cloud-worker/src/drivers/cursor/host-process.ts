@@ -51,8 +51,13 @@ export class CursorProcess {
     this.child.on("message", raw => this.receive(raw));
   }
 
+  /** False from the IPC disconnect on, including the grace before the host fails. */
+  get connected(): boolean { return !this.closed && this.child.connected; }
+
   request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
     if (this.closed || signal?.aborted) return Promise.reject(marked("Cursor host request was interrupted.", { reason: "host_request_interrupted", method }));
+    // Refused without failing the host: its disconnect grace (or exit) names that failure.
+    if (!this.child.connected) return Promise.reject(marked("Cursor host disconnected.", { reason: "host_disconnected", method }));
     if (this.pending.size >= 128) return Promise.reject(marked("Too many pending Cursor controls.", { reason: "host_controls_limit", method }));
     const id = ++this.nextId, frame = { id, method, params };
     const bytes = Buffer.byteLength(JSON.stringify(frame));

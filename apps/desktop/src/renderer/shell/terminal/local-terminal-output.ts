@@ -13,6 +13,7 @@ import {
   type TerminalHistorySnapshot,
 } from "../../../../shared/terminal-history";
 import { isElectron, nativeInvoke, onNativeBeforeQuit } from "../../platform/runtime";
+import { enableUnicode11Widths } from "./terminal-glyphs";
 
 const LEGACY_PREFIX = "zeros:local-terminal-output:";
 const SAVE_INTERVAL_MS = 10_000;
@@ -114,6 +115,7 @@ export function startLocalTerminalOutput(
     const terminal = new Terminal({
       cols: term.cols, rows: term.rows, scrollback: TERMINAL_HISTORY_ROWS, allowProposedApi: true,
     });
+    enableUnicode11Widths(terminal);
     cleared = { generation, terminal, prefix };
     lastSaved = undefined;
     observedAt = undefined;

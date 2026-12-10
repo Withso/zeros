@@ -8,7 +8,7 @@
 // refreshes cannot overwrite them and large image data never enters repo sync.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import { readWorkspaceFile } from "../../platform/files";
 import {
@@ -21,8 +21,14 @@ import {
   onActiveBridgeConnected,
 } from "../../platform/bridge/active-bridge";
 import type { Project } from "../../state/projects-store";
+import { repositoryOriginKey } from "../../state/project-identity";
+import { isCloudOwnedSlug, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 
 const STORAGE_KEY = "repository-icons-v1";
+// When each choice was set, by the same key. Choices set before this existed have none.
+const SET_AT_STORAGE_KEY = "repository-icons-set-at-v1";
+// Cloud repositories whose person chose the automatic icon over a borrowed one.
+const NO_BORROW_STORAGE_KEY = "repository-icons-no-borrow-v1";
 const AUTOMATIC_STORAGE_KEY = "repository-icons-auto-v1";
 
 export const AUTOMATIC_REPOSITORY_ICON_PATHS = [
@@ -114,7 +120,29 @@ function loadChoices(): StoredChoices {
   );
 }
 
+function loadKeyedTimes(storage: string): Record<string, number> {
+  const raw = getSetting<unknown>(storage, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      (entry): entry is [string, number] =>
+        typeof entry[1] === "number" && Number.isFinite(entry[1]),
+    ),
+  );
+}
+
 const choiceListeners = new Set<(repoRoot: string) => void>();
+let choiceVersion = 0;
+type IconOwner = Pick<Project, "repoRoot" | "repoSlug" | "originUrl">;
+// Published by the app shell, so icon surfaces need no project-registry import.
+let registeredProjects: readonly IconOwner[] = [];
+const subscribeChoiceVersion = (listener: () => void) => {
+  choiceListeners.add(listener);
+  return () => {
+    choiceListeners.delete(listener);
+  };
+};
+const readChoiceVersion = () => choiceVersion;
 
 export function getRepositoryIconChoice(
   repoRoot: string,
@@ -122,38 +150,132 @@ export function getRepositoryIconChoice(
   return loadChoices()[storageKey(repoRoot)] ?? null;
 }
 
+function writeChoice(
+  repoRoot: string,
+  choice: RepositoryIconChoice | null,
+  noBorrow: boolean,
+): void {
+  const key = storageKey(repoRoot);
+  const choices = loadChoices();
+  const times = loadKeyedTimes(SET_AT_STORAGE_KEY);
+  const noBorrowKeys = loadKeyedTimes(NO_BORROW_STORAGE_KEY);
+  if (choice) {
+    choices[key] = choice;
+    times[key] = Date.now();
+  } else {
+    delete choices[key];
+    delete times[key];
+  }
+  if (noBorrow) noBorrowKeys[key] = Date.now();
+  else delete noBorrowKeys[key];
+  setSetting(STORAGE_KEY, choices);
+  setSetting(SET_AT_STORAGE_KEY, times);
+  setSetting(NO_BORROW_STORAGE_KEY, noBorrowKeys);
+  choiceVersion += 1;
+  for (const listener of choiceListeners) listener(key);
+}
+
 export function setRepositoryIconChoice(
   repoRoot: string,
   choice: RepositoryIconChoice | null,
 ): void {
-  const key = storageKey(repoRoot);
-  const choices = loadChoices();
-  if (choice) choices[key] = choice;
-  else delete choices[key];
-  setSetting(STORAGE_KEY, choices);
-  for (const listener of choiceListeners) listener(key);
+  writeChoice(repoRoot, choice, false);
 }
 
-export function useRepositoryIconChoice(
-  repoRoot: string,
-): RepositoryIconChoice | null {
-  const key = storageKey(repoRoot);
-  const [choice, setChoice] = useState<RepositoryIconChoice | null>(() =>
-    getRepositoryIconChoice(key),
-  );
+/** The registry a cloud repository may borrow a Local clone's icon from. */
+export function publishRepositoryIconProjects(projects: readonly IconOwner[]): void {
+  if (projects === registeredProjects) return;
+  registeredProjects = projects;
+  choiceVersion += 1;
+  for (const listener of choiceListeners) listener("");
+}
 
-  useEffect(() => {
-    const sync = (changedRoot: string) => {
-      if (changedRoot === key) setChoice(getRepositoryIconChoice(key));
-    };
-    choiceListeners.add(sync);
-    setChoice(getRepositoryIconChoice(key));
-    return () => {
-      choiceListeners.delete(sync);
-    };
-  }, [key]);
+export function usePublishRepositoryIconProjects(projects: readonly IconOwner[]): void {
+  useLayoutEffect(() => publishRepositoryIconProjects(projects), [projects]);
+}
 
-  return choice;
+const isCloudIconOwner = (project: IconOwner) =>
+  isCloudWorkspace(project.repoRoot) || isCloudOwnedSlug(project.repoSlug);
+
+/** "Use automatic": clears the project's choice and, for a cloud repository,
+ * also stops it borrowing a Local clone's icon. */
+export function chooseAutomaticRepositoryIcon(project: IconOwner): void {
+  writeChoice(project.repoRoot, null, isCloudIconOwner(project));
+}
+
+export interface RepositoryIconSelection {
+  choice: RepositoryIconChoice | null;
+  /** The choice belongs to a Local clone of the same repository. */
+  inherited: boolean;
+}
+
+interface RepositoryIconIndex {
+  projects: readonly IconOwner[];
+  version: number;
+  choices: StoredChoices;
+  noBorrow: ReadonlySet<string>;
+  /** Origin key → the Local choice set most recently for that repository. */
+  local: ReadonlyMap<string, RepositoryIconChoice>;
+}
+
+let iconIndex: RepositoryIconIndex | null = null;
+
+/** Parsed once per registry snapshot and choice change, then shared by every
+ * rendered icon. */
+function repositoryIconIndex(projects: readonly IconOwner[], version: number): RepositoryIconIndex {
+  if (iconIndex?.projects === projects && iconIndex.version === version) return iconIndex;
+  const choices = loadChoices();
+  const times = loadKeyedTimes(SET_AT_STORAGE_KEY);
+  const latest = new Map<string, { choice: RepositoryIconChoice; setAt: number }>();
+  for (const project of projects) {
+    if (isCloudIconOwner(project)) continue;
+    const key = storageKey(project.repoRoot);
+    const choice = choices[key];
+    const origin = choice ? repositoryOriginKey(project.originUrl) : null;
+    if (!choice || !origin) continue;
+    const setAt = times[key] ?? 0;
+    const previous = latest.get(origin);
+    if (!previous || setAt > previous.setAt) latest.set(origin, { choice, setAt });
+  }
+  iconIndex = {
+    projects,
+    version,
+    choices,
+    noBorrow: new Set(Object.keys(loadKeyedTimes(NO_BORROW_STORAGE_KEY))),
+    local: new Map([...latest].map(([origin, entry]) => [origin, entry.choice])),
+  };
+  return iconIndex;
+}
+
+const NO_SELECTION: RepositoryIconSelection = { choice: null, inherited: false };
+
+function selectRepositoryIcon(
+  project: IconOwner,
+  projects: readonly IconOwner[],
+  version: number,
+): RepositoryIconSelection {
+  const index = repositoryIconIndex(projects, version);
+  const key = storageKey(project.repoRoot);
+  const own = index.choices[key];
+  if (own) return { choice: own, inherited: false };
+  if (!isCloudIconOwner(project) || index.noBorrow.has(key)) return NO_SELECTION;
+  const origin = repositoryOriginKey(project.originUrl);
+  const borrowed = origin ? index.local.get(origin) : undefined;
+  return borrowed ? { choice: borrowed, inherited: true } : NO_SELECTION;
+}
+
+/** A project's own choice; a cloud repository without one borrows the latest
+ * choice set on a Local clone of the same repository. Local clones never share. */
+export function resolveRepositoryIcon(
+  project: IconOwner,
+  projects: readonly IconOwner[] = registeredProjects,
+): RepositoryIconSelection {
+  return selectRepositoryIcon(project, projects, choiceVersion);
+}
+
+export function useRepositoryIconSelection(project: IconOwner): RepositoryIconSelection {
+  const version = useSyncExternalStore(subscribeChoiceVersion, readChoiceVersion, readChoiceVersion);
+  return selectRepositoryIcon(project, registeredProjects, version);
 }
 
 export type RepositoryIconReader = (
@@ -721,7 +843,7 @@ export function useResolvedRepositoryIcon(project: Project): {
   automatic: AutomaticRepositoryIcon;
   loading: boolean;
 } {
-  const customChoice = useRepositoryIconChoice(project.repoRoot);
+  const customChoice = useRepositoryIconSelection(project).choice;
   const choice =
     customChoice ?? (project.isGitRepository === false ? FOLDER_ICON : null);
   const automatic = useAutomaticRepositoryIcon(

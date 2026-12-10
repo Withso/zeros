@@ -230,6 +230,23 @@ describe("paused follow-up workflow", () => {
     expect(queue.canDrain("chat")).toBe(true);
   });
 
+  it("keeps the latest pause reason until the queue resumes, and reports each change", () => {
+    const queue = new SendQueue<{ bubbleId: string }>();
+    const changed: string[] = [];
+    queue.onChange = chatId => changed.push(chatId);
+    queue.pause("chat", "stop");
+    expect(queue.pauseReason("chat")).toBe("stop");
+    queue.pause("chat", "stop");
+    queue.pause("chat", "send-failed");
+    expect(queue.pauseReason("chat")).toBe("send-failed");
+    expect(queue.pauseReason("other")).toBeUndefined();
+    expect(changed).toEqual(["chat", "chat"]);
+    expect(queue.resume("chat")).toBe(true);
+    expect(queue.resume("chat")).toBe(false);
+    expect(queue.pauseReason("chat")).toBeUndefined();
+    expect(changed).toEqual(["chat", "chat", "chat"]);
+  });
+
   it("isolates chats and releases pause/claim ownership when a chat closes", () => {
     const queue = new SendQueue<{ bubbleId: string }>();
     queue.pause("a");

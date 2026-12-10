@@ -133,6 +133,7 @@ import {
   initializeGithubAppFlow,
   scheduleGithubAppRefresh,
   selectGithubAppConnectionForActiveAccount,
+  syncGithubAccountConnection,
 } from "./github-app-flow";
 import {
   clearWorkOSSessionAfterServerRevocation,
@@ -1868,6 +1869,7 @@ app.whenReady().then(async () => {
       await pushGithubCredentialToEngine();
       await scheduleGithubAppRefresh();
       emitEvent("github-credential-store-changed", {});
+      void syncGithubAccountConnection();
     });
     startAuthSecurityMonitor = () => authSecurityMonitor.start();
     app.on("will-quit", () => {

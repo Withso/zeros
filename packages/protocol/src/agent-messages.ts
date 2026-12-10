@@ -4,6 +4,7 @@
 // drift. use-agent-session.tsx re-exports it for existing import sites.
 
 import { moderationNotice } from "./codex-chat";
+import { parseProviderBinaryOverride } from "./provider-notice-policy";
 import type {
   AgentMessagePhase,
   ModeSwitchUpdate,
@@ -401,6 +402,7 @@ export interface AgentErrorNoticeMessage {
   recoverable: boolean;
   /** Adapter-side error code for click-through to docs. */
   code?: string;
+  providerBinary?: import("./provider-notice-policy").ProviderBinaryOverride;
   createdAt: number;
 }
 
@@ -444,6 +446,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const isString = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+/** ErrorNoticeUpdate.failureReason: closed classes only, so a notice never carries provider text through it. A stored
+ * row is not rejected for it: that would turn the person's failure notice into an unknown row. */
+const FAILURE_REASON = /^reason=[a-z][a-z0-9_]{0,63}(?: (?:name|native_code|status|signal|exit|method)=[A-Za-z0-9_.:-]{1,64}){0,6}$/;
 const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
 const optionalNumbers = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isNumber(value[key]));
 const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
@@ -665,8 +670,6 @@ export function readQuestionStamp(
   return stamp as unknown as QuestionRecordStamp;
 }
 
-/** ErrorNoticeUpdate.failureReason: closed classes only, so a notice never carries provider text through it. */
-const FAILURE_REASON = /^reason=[a-z][a-z0-9_]{0,63}(?: (?:name|code|status|signal|exit|method)=[A-Za-z0-9_.:-]{1,64}){0,6}$/;
 const isPlainObject = (x: unknown): x is Record<string, unknown> =>
   !!x && typeof x === "object" && !Array.isArray(x);
 
@@ -1000,6 +1003,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
       if (!n.noticeId || !n.message) return messages;
       const id = `notice-${n.noticeId}`;
       if (messages.some((m) => m.id === id)) return messages;
+      const providerBinary = parseProviderBinaryOverride(n.providerBinary);
       const notice: AgentErrorNoticeMessage = {
         id,
         kind: "error_notice",
@@ -1012,6 +1016,7 @@ function foldUpdate(messages: AgentMessage[], notification: SessionNotification)
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
         ...(typeof n.failureReason === "string" && FAILURE_REASON.test(n.failureReason) ? { failureReason: n.failureReason } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),
+        ...(providerBinary ? { providerBinary } : {}),
         recoverable: n.recoverable === true,
         code: n.code,
         ...(n.parentToolId ? { parentToolId: n.parentToolId } : {}),

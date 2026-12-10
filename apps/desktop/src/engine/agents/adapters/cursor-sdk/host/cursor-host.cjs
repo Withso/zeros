@@ -74,11 +74,15 @@ const { randomUUID } = require("node:crypto");
 /** Process start, so every later measurement can be stated relative to boot. */
 const hostStartedAt = Date.now();
 
-// @cursor/sdk 1.5.1 reads GROK_BUILD_API_KEY before CURSOR_API_KEY whenever a
-// call omits apiKey. Only the credential the user selected may authenticate
-// Cursor, so the ambient name never reaches the SDK or its children.
+// When a call omits apiKey, @cursor/sdk 1.5.6 falls back to GROK_BUILD_API_KEY
+// (ahead of CURSOR_API_KEY), then CURSOR_API_KEY_FILE,
+// CURSOR_SERVICE_ACCOUNT_KEY and the CURSOR_AGENT_SOCKET pod identity. Only the
+// credential the user selected may authenticate Cursor, so these ambient names
+// never reach the SDK or its children.
+const AMBIENT_CURSOR_CREDENTIAL =
+  /^(?:GROK_BUILD_.*|CURSOR_API_KEY_FILE|CURSOR_SERVICE_ACCOUNT_KEY|CURSOR_AGENT_SOCKET)$/i;
 for (const name of Object.keys(process.env)) {
-  if (/^GROK_BUILD_/i.test(name)) delete process.env[name];
+  if (AMBIENT_CURSOR_CREDENTIAL.test(name)) delete process.env[name];
 }
 
 const cursorTransportDebug = process.env.ZEROS_CURSOR_TRANSPORT_DEBUG === "1";

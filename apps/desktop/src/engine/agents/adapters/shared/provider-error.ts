@@ -1,4 +1,5 @@
 import { codexTerminalAdvice } from "@zeros/protocol/codex-chat";
+import { isProviderBinaryCause, type ProviderBinaryCause } from "@zeros/protocol/provider-notice-policy";
 import { SESSION_EXPIRED_KEYWORDS } from "./session-expiry";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { claudeStartupRecovery } from "../claude/startup-failure";
@@ -415,6 +416,7 @@ export function providerErrorFailure(
             ? `${label} session expired${stage === "prompt" ? " mid-turn" : ""}: ${message}${stage === "loadSession" ? " Start a fresh chat to continue." : ""}`
             : message;
   const retryAt = category === "rate-limited" ? rateLimitResetAt(error) : undefined;
+  const runtimeCause = provider === "claude" ? claudeRuntimeCause(error) : undefined;
   return new AgentFailureError({
     kind: category === "model-unavailable" ? "protocol-error" : category,
     message: category === "rate-limited" && (error.rateLimit || retryAt) ? `${label} rate limit: ${rateLimitAdvice(label, error)}` : explanation,
@@ -422,7 +424,22 @@ export function providerErrorFailure(
     agentId: provider,
     ...(advice ? { advice } : {}),
     ...(retryAt ? { retryAt } : {}),
+    ...(runtimeCause ? { runtimeCause } : {}),
   }, message);
+}
+
+const CLAUDE_SPAWN_FAILED = /\bFailed to spawn Claude Code process\b/;
+const CLAUDE_PROCESS_ENDED = /\bClaude Code process (?:exited with code [1-9]\d*|terminated by signal)\b/;
+
+/** Claude's own startup reasons for a runtime that cannot speak this SDK's
+ * protocol, or the SDK's spawn/exit errors when nothing more specific (network,
+ * auth, quota, model) classified the failure. */
+function claudeRuntimeCause(error: ProviderError): ProviderBinaryCause | undefined {
+  if (error.code && isProviderBinaryCause(error.code) && claudeStartupRecovery(error.code)) return error.code;
+  if (error.category !== "protocol-error") return undefined;
+  if (CLAUDE_SPAWN_FAILED.test(error.message)) return "spawn-failed";
+  if (CLAUDE_PROCESS_ENDED.test(error.message)) return "process-exited";
+  return undefined;
 }
 
 /** Retry-After wins over the window's reset; both come from the provider. */
