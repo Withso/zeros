@@ -142,29 +142,56 @@ database("cloud GitHub connection ownership and rotation", () => {
     expect(renewed).toHaveBeenCalledOnce();
     expect((await current(11 * 60_000))?.material.accessToken).toBe("synthetic-early-renewal");
   });
-  it("serves the current pair without waiting while an early renewal's outcome is uncertain, and blocks only a required renewal", async () => {
+  it("withholds the pair while a lost early renewal's lease is live, then serves the confirmed token once it lapses", async () => {
     const ending = { ...app, expiresAt: Date.now() + 10.5 * 60_000 };
     await store.save(scope(), await store.fingerprint(scope()), identity, ending);
     const lost = vi.fn(async (): Promise<typeof app> => { throw new HttpError(503, "github_unavailable", "timed out"); });
-    expect((await store.credential(scope(), lost, undefined, undefined, 11 * 60_000)).material.accessToken).toBe(ending.accessToken);
+    // The timeout may have spent the refresh token (GitHub then retires the old access token), so its lease stays.
+    await expect(store.credential(scope(), lost, undefined, undefined, 11 * 60_000)).rejects.toMatchObject({ code: "github_unavailable" });
     expect(lost).toHaveBeenCalledOnce();
-    // The timeout may have spent the refresh token, so its lease stays; the token confirmed before it still serves.
     const other = new CloudGithubConnectionStore(pool, keys), refresh = vi.fn(async () => app);
-    const held = async () => {
-      const started = Date.now();
-      expect((await other.credential(scope(), refresh, undefined, undefined, 11 * 60_000)).material.accessToken).toBe(ending.accessToken);
-      expect((await other.credential(scope(), refresh)).material.accessToken).toBe(ending.accessToken);
-      expect((await withSystemTx(pool, tx => other.currentCredential(tx, scope(), 11 * 60_000)))?.material.accessToken).toBe(ending.accessToken);
-      expect(Date.now() - started).toBeLessThan(2_000);
-    };
-    await held();
-    // Once that lease lapses unanswered, the same token serves until a required renewal is due, which stays uncertain.
+    expect(await withSystemTx(pool, tx => other.currentCredential(tx, scope(), 11 * 60_000))).toBeNull();
+    expect(await withSystemTx(pool, tx => other.currentCredential(tx, scope()))).toBeNull();
+    // Once that lease lapses unanswered, the token confirmed before it serves (short grants) until a required renewal
+    // is due, which stays uncertain: a timeout before GitHub rotated forces no reconnect.
     await pool.query(`UPDATE cloud_github_credentials SET refresh_lease_until=refresh_lease_until-interval '2 minutes',
       updated_at=updated_at-interval '2 minutes' WHERE org_id=$1`, [organizationId]);
-    await held();
+    const started = Date.now();
+    expect((await other.credential(scope(), refresh, undefined, undefined, 11 * 60_000)).material.accessToken).toBe(ending.accessToken);
+    expect((await other.credential(scope(), refresh)).material.accessToken).toBe(ending.accessToken);
+    expect((await withSystemTx(pool, tx => other.currentCredential(tx, scope(), 11 * 60_000)))?.material.accessToken).toBe(ending.accessToken);
+    expect(Date.now() - started).toBeLessThan(2_000);
     await expect(other.credential(scope(), refresh, undefined, 11 * 60_000)).rejects.toMatchObject({ code: "github_refresh_uncertain" });
     expect(refresh).not.toHaveBeenCalled();
     expect(lost).toHaveBeenCalledOnce();
+  });
+  it("gives no reader the old token once GitHub rotated it, while the early renewal's answer is still on its way", async () => {
+    const ending = { ...app, expiresAt: Date.now() + 10.5 * 60_000 };
+    await store.save(scope(), await store.fingerprint(scope()), identity, ending);
+    let rotated!: () => void, answer!: (value: typeof app) => void;
+    const atGithub = new Promise<void>(resolve => { rotated = resolve; });
+    const exchange = vi.fn(() => { rotated(); return new Promise<typeof app>(resolve => { answer = resolve; }); });
+    const owner = store.credential(scope(), exchange, undefined, undefined, 11 * 60_000);
+    await atGithub;
+    const other = new CloudGithubConnectionStore(pool, keys), refresh = vi.fn(async () => app);
+    const settled: string[] = [];
+    const reader = <T>(name: string, read: Promise<T>) => read.finally(() => settled.push(name));
+    const readers = [
+      reader("same replica, held", store.credential(scope(), exchange, undefined, undefined, 11 * 60_000)),
+      reader("same replica, ordinary", store.credential(scope(), exchange)),
+      reader("other replica, held", other.credential(scope(), refresh, undefined, undefined, 11 * 60_000)),
+      reader("other replica, ordinary", other.credential(scope(), refresh)),
+    ];
+    // The one-transaction reads decline the pair; the others wait for the renewal.
+    expect(await withSystemTx(pool, tx => store.currentCredential(tx, scope(), 11 * 60_000))).toBeNull();
+    expect(await withSystemTx(pool, tx => other.currentCredential(tx, scope()))).toBeNull();
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(settled).toEqual([]);
+    answer({ ...app, accessToken: "synthetic-rotated-early", expiresAt: Date.now() + 8 * 3_600_000 });
+    expect((await owner).material.accessToken).toBe("synthetic-rotated-early");
+    for (const result of await Promise.all(readers)) expect(result.material.accessToken).toBe("synthetic-rotated-early");
+    expect(exchange).toHaveBeenCalledOnce();
+    expect(refresh).not.toHaveBeenCalled();
   });
   it("never renews a cooling-down App pair early for a held grant", async () => {
     await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 10.5 * 60_000 });

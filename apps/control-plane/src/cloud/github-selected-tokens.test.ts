@@ -184,7 +184,12 @@ describe("cloud Git and gh actors", () => {
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 95 * 60_000);
           // Too close to expiry for a long grant, a short one that ends when every holder of this token (held grants
           // and the Mac) has stopped handing it out (ten minutes before expiry), so its early renewal (GitHub then
-          // retires it) strands nobody.
+          // retires it) strands nobody. A grant is long only over eleven minutes, so latency or skew never makes the
+          // worker read it as short and hand it out until ten seconds before its deadline.
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 16.5 * 60_000;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 11.5 * 60_000);
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 15.5 * 60_000;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
           (f.snapshot.material as { expiresAt: number }).expiresAt = at + 15 * 60_000;
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
           (f.snapshot.material as { expiresAt: number }).expiresAt = at + 11.5 * 60_000;
@@ -209,9 +214,14 @@ describe("cloud Git and gh actors", () => {
     // The earliest any holder renews: a held grant here, or the Mac's own request.
     const renewal = ends - Math.max(GITHUB_HELD_TOKEN_RENEW_MS, macAsks);
     expect(GITHUB_HELD_TOKEN_RENEW_MS).toBe(macAsks);
+    // The worker reads a grant's length on its own clock, after the request's latency (or skew) of up to a minute.
+    const worker = (holdMs: number, lag: number) => (now: number) => {
+      const deadline = heldGithubDeadline(ends, holdMs, now);
+      return deadline - (deadline - (now + lag) > 10 * 60_000 ? 5 * 60_000 : 10_000);
+    };
     const holders: Record<string, (now: number) => number | null> = {
-      "2 h": now => { const deadline = heldGithubDeadline(ends, 2 * 60 * 60_000, now); return deadline - (deadline - now > 10 * 60_000 ? 5 * 60_000 : 10_000); },
-      "15 min": now => { const deadline = heldGithubDeadline(ends, 15 * 60_000, now); return deadline - (deadline - now > 10 * 60_000 ? 5 * 60_000 : 10_000); },
+      "2 h": worker(2 * 60 * 60_000, 0), "2 h, read a minute late": worker(2 * 60 * 60_000, 60_000),
+      "15 min": worker(15 * 60_000, 0), "15 min, read a minute late": worker(15 * 60_000, 60_000),
       Mac: now => ends - now > macStops ? ends - macStops : null,
     };
     for (const [holder, lastUseFrom] of Object.entries(holders)) {

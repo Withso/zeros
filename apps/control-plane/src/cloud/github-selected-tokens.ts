@@ -36,6 +36,9 @@ export const GITHUB_VM_TOKEN_DEADLINE_MS = 120_000;
 export const GITHUB_HELD_TOKEN_MARGIN_MS = 5 * 60_000;
 /** The worker refreshes a grant longer than this five minutes before its deadline, a shorter one ten seconds before. */
 const WORKER_LONG_GRANT_MS = 10 * 60_000, WORKER_LONG_LEAD_MS = 5 * 60_000;
+/** A grant is long only with this much more than WORKER_LONG_GRANT_MS: request latency or clock skew must not make the
+ * worker read it as short (handed out until ten seconds before its deadline). */
+const LONG_GRANT_SKEW_MS = 60_000;
 /** Every held grant's last hand-out, ten minutes before expiry: five minutes (the worker's lead) before it ends the
  * margin before expiry. The Mac's account token also stops being handed out ten minutes before expiry. */
 const HELD_LAST_USE_MS = GITHUB_HELD_TOKEN_MARGIN_MS + WORKER_LONG_LEAD_MS;
@@ -45,11 +48,11 @@ const HELD_LAST_USE_MS = GITHUB_HELD_TOKEN_MARGIN_MS + WORKER_LONG_LEAD_MS;
  * HELD_LAST_USE_MS plus one minute. */
 export const GITHUB_HELD_TOKEN_RENEW_MS = HELD_LAST_USE_MS + 60_000;
 /** A held credential's broker deadline: `holdMs` long, ending the margin before the credential's own expiry. Too close
- * to that for a grant over ten minutes, a short one that ends when held grants stop being handed out, until renewal is
- * due. Past that (a PAT, a cooling-down pair, a failed early renewal) the two-minute one. */
+ * to that for a grant over eleven minutes, a short one that ends when held grants stop being handed out, until renewal
+ * is due. Past that (a PAT, a cooling-down pair, a failed early renewal, a lapsed lease) the two-minute one. */
 export function heldGithubDeadline(expiresAt: number | null | undefined, holdMs: number, now = Date.now()): number {
   const ends = expiresAt ?? Infinity, held = Math.min(ends - GITHUB_HELD_TOKEN_MARGIN_MS, now + holdMs);
-  if (held - now > WORKER_LONG_GRANT_MS) return held;
+  if (held - now > WORKER_LONG_GRANT_MS + LONG_GRANT_SKEW_MS) return held;
   const lastUse = ends - HELD_LAST_USE_MS;
   return lastUse - now >= GITHUB_HELD_TOKEN_RENEW_MS - HELD_LAST_USE_MS ? Math.min(lastUse, now + GITHUB_VM_TOKEN_DEADLINE_MS)
     : Math.min(ends, now + GITHUB_VM_TOKEN_DEADLINE_MS);
