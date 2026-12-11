@@ -192,6 +192,17 @@ describe("repository settings belong to the folder and follow it when it moves (
     expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(first)]));
   });
 
+  it("adopts the settings a moved folder's unchanged imported file was saved over", () => {
+    const before = repo("carried", '[scripts]\nsetup = "old"\n', WIDGETS);
+    expect(setup(before)).toBe("old");
+    opSettingsWrite("repo-local", { scripts: { setup: "new" } }, before);
+    const after = path.join(dir, "carried-moved");
+    renameSync(before, after);
+    relaunch();
+    expect(setup(after)).toBe("new");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(after)]));
+  });
+
   it("shares the main checkout's settings with its worktrees", () => {
     const main = repo("main-checkout", undefined, WIDGETS);
     git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");

@@ -244,7 +244,11 @@ export function repoFolderMovedTo(oldRoot: string, newRoot: string): boolean {
  * folder with this identity holds live rows, and that folder no longer exists (see repoFolderMovedTo). A second
  * clone, or any doubt, adopts nothing.
  */
-function adoptMovedRepoRows(db: Database.Database, scope: Scope): { from: string; fromId: string } | null {
+function adoptMovedRepoRows(
+  db: Database.Database,
+  scope: Scope,
+  accept?: (from: SettingsLayerRef) => boolean,
+): { from: string; fromId: string } | null {
   if (scope.table !== "repo_settings") return null;
   const identity = repoIdentity(scope.rootPath);
   if (!identity) return null;
@@ -258,6 +262,7 @@ function adoptMovedRepoRows(db: Database.Database, scope: Scope): { from: string
     .all(identity, scope.id) as Array<{ repo_id: string; root_path: string }>;
   const [candidate] = candidates;
   if (candidates.length !== 1 || !candidate || !repoFolderMovedTo(candidate.root_path, scope.rootPath)) return null;
+  if (accept && !accept({ layer: "repo-local", repoRoot: candidate.root_path })) return null;
   db.prepare(
     "UPDATE repo_settings SET repo_id = ?, root_path = ?, updated_at = datetime('now') WHERE repo_id = ?",
   ).run(scope.id, scope.rootPath, candidate.repo_id);
@@ -368,8 +373,11 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
 export interface SettingsTransaction {
   /** Move a registered checkout's path-keyed rows under its workspace id; true when rows moved. */
   relink(ref: SettingsLayerRef): boolean;
-  /** A repository folder with no rows takes over those of the moved folder it replaces (see adoptMovedRepoRows). */
-  adoptMovedRepoSettings(ref: SettingsLayerRef): RepoSettingsAdoption | null;
+  /**
+   * A repository folder with no rows takes over those of the moved folder it replaces (see adoptMovedRepoRows);
+   * `accept`, when given, must also agree to the folder the rows would come from.
+   */
+  adoptMovedRepoSettings(ref: SettingsLayerRef, accept?: (from: SettingsLayerRef) => boolean): RepoSettingsAdoption | null;
   /** Record the folder's current remote identity on its rows; metadata only, so nothing is announced. */
   refreshRepoIdentity(ref: SettingsLayerRef): void;
   /** Runs once the outermost transaction commits, before listeners; a failure is thrown to the caller. */
@@ -398,9 +406,9 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
       if (moved) changed.set(scope.cacheKey, ref);
       return moved;
     },
-    adoptMovedRepoSettings(ref) {
+    adoptMovedRepoSettings(ref, accept) {
       const scope = scopeFor(ref);
-      const adopted = adoptMovedRepoRows(db, scope);
+      const adopted = adoptMovedRepoRows(db, scope, accept);
       if (!adopted) return null;
       changed.set(scope.cacheKey, ref);
       changed.set(`repo:${adopted.fromId}`, { layer: "repo-local", repoRoot: adopted.from });

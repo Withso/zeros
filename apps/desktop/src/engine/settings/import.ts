@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { openZerosDb } from "../db/database";
@@ -81,15 +82,37 @@ interface PreparedImport {
   ref: SettingsLayerRef;
   outcome: SettingsImportOutcome;
   doc?: RawSettingsDoc;
+  /** Repository files: what the import would store, hashed, recorded in the marker to recognise the file after a move. */
+  digest?: string;
+}
+
+/** Hash of the values an import stores (never the MCP servers or literal env values a file keeps). */
+function importDigest(doc: RawSettingsDoc): string {
+  return createHash("sha256").update(JSON.stringify(withoutSecretSettings(doc))).digest("hex");
+}
+
+function markerDigest(marker: string | null): string | null {
+  if (marker === null) return null;
+  try {
+    const parsed = JSON.parse(marker) as { digest?: unknown } | null;
+    return typeof parsed?.digest === "string" ? parsed.digest : null;
+  } catch {
+    return null;
+  }
 }
 
 function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): SettingsImportOutcome {
   const { ref, outcome } = prepared;
   if (outcome.status !== "imported" && outcome.status !== "empty") return outcome;
   if (tx.getMarker(ref, SCOPE_IMPORTED_MARKER) !== null) return { status: "already" };
-  // Only a folder whose own file has nothing to import may take over a moved folder's settings.
-  if (outcome.status === "empty" && ref.layer === "repo-local") {
-    const adopted = tx.adoptMovedRepoSettings(ref);
+  // A moved folder's settings are taken over only when its own file has nothing to import, or is the very file the
+  // old folder imported (carried along unchanged); a file with other values is a new override and imports instead.
+  const { digest } = prepared;
+  if (ref.layer === "repo-local" && (outcome.status === "empty" || digest !== undefined)) {
+    const adopted = tx.adoptMovedRepoSettings(
+      ref,
+      outcome.status === "empty" ? undefined : (from) => markerDigest(tx.getMarker(from, SCOPE_IMPORTED_MARKER)) === digest,
+    );
     if (adopted) {
       // Same transaction: the folder's This computer MCP servers move with its settings, or neither does.
       const { removed } = moveMcpRepository(adopted.fromId, adopted.toId);
@@ -102,7 +125,11 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
   }
   const doc = prepared.doc ? withoutSecretSettings(prepared.doc) : {};
   if (Object.keys(doc).length > 0) tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, doc));
-  tx.setMarker(ref, SCOPE_IMPORTED_MARKER, JSON.stringify(outcome.status === "imported" ? { source: outcome.source } : {}));
+  tx.setMarker(
+    ref,
+    SCOPE_IMPORTED_MARKER,
+    JSON.stringify(outcome.status === "imported" ? { source: outcome.source, ...(prepared.digest ? { digest: prepared.digest } : {}) } : {}),
+  );
   return outcome;
 }
 
@@ -159,7 +186,7 @@ function prepareRepoLocal(root: string): PreparedImport {
   const read = readPersonalRepoSettings(main, false);
   if (read.error) return { ref, outcome: { status: "malformed", source: file, error: read.error } };
   if (Object.keys(read.doc).length === 0) return { ref, outcome: { status: "empty" } };
-  return { ref, doc: read.doc, outcome: { status: "imported", source: file } };
+  return { ref, doc: read.doc, digest: importDigest(read.doc), outcome: { status: "imported", source: file } };
 }
 
 export interface WorkspaceImportTarget {
