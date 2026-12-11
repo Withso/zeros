@@ -232,6 +232,7 @@ describe("Claude explicit approval hints", () => {
     { defaultToNo: true },
     { suppressAlwaysAllowRule: true },
     { defaultToNo: true, suppressAlwaysAllowRule: true },
+    { autoModeUnchecked: true },
   ];
   for (const toolName of ["Bash", "Edit", "mcp__claude-in-chrome__navigate"]) {
     it.each(hints)(`${toolName} keeps hinted requests to one explicit Yes/No decision: %j`, async (hint) => {
@@ -278,6 +279,74 @@ describe("Claude explicit approval hints", () => {
       expect(result.interrupt).toBeUndefined();
       await turn;
     } finally { await adapter.dispose(); }
+  });
+});
+
+describe("Claude actions Auto mode couldn't check", () => {
+  async function start(personAnswersPermissions: boolean | undefined, mode = "auto") {
+    const perms: PermCapture[] = [];
+    const live = makePushableQuery();
+    const ctx = makeCtx([], perms);
+    if (personAnswersPermissions !== undefined) ctx.personAnswersPermissions = personAnswersPermissions;
+    const adapter = new ClaudeSdkAdapter(ctx, { queryFn: live.queryFn });
+    const { session } = await adapter.newSession({ cwd: "/tmp", env: { ZEROS_PERMISSION_MODE: mode } });
+    const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Continue")] }).catch(() => null);
+    await vi.waitFor(() => expect(live.captured).toHaveLength(1));
+    const options = live.captured[0] as Options;
+    const finish = async () => { live.push(resultOk("unchecked")); await turn; await adapter.dispose(); };
+    return { adapter, perms, options, finish };
+  }
+
+  it.each(["default", "accept-edits", "auto", "plan"])("asks instead of refusing in %s mode only when a person answers", async mode => {
+    for (const person of [true, false, undefined]) {
+      const t = await start(person, mode);
+      try {
+        expect(t.options.canUseTool).toBeTypeOf("function");
+        expect(t.options.askWhenAutoModeCannotCheck).toBe(person === true ? true : undefined);
+        expect(claudeSdkOptionProblems(t.options)).toEqual([]);
+      } finally { await t.finish(); }
+    }
+  });
+
+  it("never declares it without a permission callback", async () => {
+    const t = await start(true, "bypass");
+    try {
+      expect(t.options.canUseTool).toBeUndefined();
+      expect(t.options).not.toHaveProperty("askWhenAutoModeCannotCheck");
+    } finally { await t.finish(); }
+  });
+
+  it.each(["Bash", "mcp__claude-in-chrome__navigate"])("asks for %s with Approve once or No, ignoring saved policies and dropping permission updates", async toolName => {
+    const t = await start(true);
+    try {
+      const suggestions = [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash", ruleContent: "rm -rf dist" }] }];
+      const decision = t.options.canUseTool!(toolName, { command: "rm -rf dist", url: "https://example.com" }, {
+        signal: new AbortController().signal, toolUseID: "unchecked", requestId: "permission-unchecked",
+        title: "Claude wants to run rm -rf dist", autoModeUnchecked: true, suggestions: suggestions as never,
+      });
+      await vi.waitFor(() => expect(t.perms).toHaveLength(1));
+      const request = t.perms[0].request as RequestPermissionRequest;
+      expect(request).toMatchObject({ requiresExplicitApproval: true, allowLocalPolicies: false, approveOnce: true,
+        title: "Auto mode couldn't check this", nativeRequestId: "permission-unchecked" });
+      expect(request.options.map(option => option.kind)).toEqual(["allow_once", "reject_once"]);
+      t.adapter.respondToPermission({ permissionId: t.perms[0].id, response: { outcome: { outcome: "selected", optionId: "allow_once" } } });
+      expect(await decision).toEqual({ behavior: "allow", updatedInput: { command: "rm -rf dist", url: "https://example.com" } });
+    } finally { await t.finish(); }
+  });
+
+  it.each(["allow_always", "allow_project", "allow_chrome_domain"])("refuses a forged %s answer", async optionId => {
+    const t = await start(true);
+    try {
+      const decision = t.options.canUseTool!("Edit", { file_path: "/tmp/a.ts" }, {
+        signal: new AbortController().signal, toolUseID: "unchecked", requestId: "permission-unchecked", autoModeUnchecked: true,
+        suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Edit" }] }],
+      });
+      await vi.waitFor(() => expect(t.perms).toHaveLength(1));
+      t.adapter.respondToPermission({ permissionId: t.perms[0].id, response: { outcome: { outcome: "selected", optionId } } });
+      const result = await decision;
+      expect(result?.behavior).toBe("deny");
+      expect(result).not.toHaveProperty("updatedPermissions");
+    } finally { await t.finish(); }
   });
 });
 
@@ -7873,6 +7942,7 @@ describe("Claude native MCP identity", () => {
     { matchedAskRule: { toolName: "mcp__zeros_local__run" } },
     { defaultToNo: true },
     { suppressAlwaysAllowRule: true },
+    { autoModeUnchecked: true },
   ].flatMap(rule => ["zeros_local", "zeros_browser", "zeros_computer"].map(server => ({ rule, server }))))("asks for every control tool when the user's own rule says so: %j", async ({ rule, server }) => {
     const perms: PermCapture[] = [];
     const live = makePushableQuery();

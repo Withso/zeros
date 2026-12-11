@@ -549,7 +549,7 @@ it("requires a fresh human decision even under auto-edit and rejects stale persi
   const params = { kind: "humanCommand", itemId: "i", command: "pwd", availableDecisions: ["acceptForSession", "accept", "decline"] };
   expect(autoEditCanAutoApprove({ method: EXEC, params })).toBe(false);
   const gate = mapApprovalToCanonical({ zerosSessionId: "s", cwd: "/repo" } as never, { method: EXEC, params } as never);
-  expect(gate).toMatchObject({ requiresExplicitApproval: true, allowLocalPolicies: false, title: "Your organization requires your approval for this command" });
+  expect(gate).toMatchObject({ requiresExplicitApproval: true, approveOnce: true, allowLocalPolicies: false, title: "Your organization requires your approval for this command" });
   expect(gate.options.map(option => option.name)).toEqual(["Approve once", "No"]);
   expect(mapResponseToCodexDecision(pending(EXEC, params), selected("acceptForSession"))).toEqual({ decision: "cancel" });
 });

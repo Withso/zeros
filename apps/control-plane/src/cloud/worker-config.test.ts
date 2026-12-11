@@ -377,13 +377,13 @@ it("keeps gzip history batches off until a deployment enables them, and refuses 
     expect(() => loadConfig({ ...base, CLOUD_V2_HISTORY_GZIP_ENABLED: value })).toThrow("Invalid environment: CLOUD_V2_HISTORY_GZIP_ENABLED must be true or false");
 });
 
-it("keeps the longer worker GitHub credential hold off until a deployment enables it, and refuses ambiguous values", () => {
+it("ignores the retired worker GitHub credential hold switch, whatever a deployment still sets it to", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
-  expect(loadConfig(base).cloudV2?.githubTokenHold).toBe(false);
-  expect(loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: " TRUE " }).cloudV2?.githubTokenHold).toBe(true);
-  expect(loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "false" }).cloudV2?.githubTokenHold).toBe(false);
-  expect(() => loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: "1" })).toThrow("CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED");
+  const expected = loadConfig(base).cloudV2;
+  for (const value of ["true", " TRUE ", "false", "1", ""])
+    expect(loadConfig({ ...base, CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: value }).cloudV2).toEqual(expected);
+  expect(expected).not.toHaveProperty("githubTokenHold");
 });
 
 it("keeps the one-read history tail off until a deployment enables it, and refuses ambiguous values", () => {

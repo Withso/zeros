@@ -67,6 +67,23 @@ export async function runPermissionHintsSmoke({ page, harnessBase }) {
   await page.keyboard.press("Space");
   expect(await responses()).toEqual(["space:yes"]);
 
+  // A call Claude's Auto mode couldn't check: same explicit gate, own copy.
+  await scenario("unchecked", { unchecked: true });
+  const approveOnce = page.getByRole("button", { name: "Approve once", exact: true });
+  await expect(page.getByText("Auto mode couldn't check this", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button")).toHaveCount(2);
+  await expect(approveOnce).toBeVisible();
+  await expect(no).toBeFocused();
+  await expect(page.locator("[data-saved-policy]")).toHaveText("requires decision");
+  await page.keyboard.press("Enter");
+  expect(await responses()).toEqual(["unchecked:no"]);
+  await scenario("unchecked-approve", { unchecked: true });
+  await page.keyboard.press("Control+Enter");
+  expect(await responses()).toEqual([]);
+  await approveOnce.click();
+  expect(await responses()).toEqual(["unchecked-approve:yes"]);
+  expect(await page.evaluate(() => window.permissionPolicies)).toBe(0);
+
   // Do not take an editor's focus when an approval arrives.
   await page.getByRole("textbox", { name: "Another editor" }).focus();
   await page.evaluate(() =>
@@ -130,6 +147,6 @@ export async function runPermissionHintsSmoke({ page, harnessBase }) {
     await expect(composer).toHaveText("Follow up");
   }
   console.log(
-    "  [ok] explicit Yes/No approval focus, keys, policy isolation, queue swaps and ordinary approvals",
+    "  [ok] explicit Yes/No approval focus, keys, policy isolation, queue swaps, Auto mode unchecked asks and ordinary approvals",
   );
 }

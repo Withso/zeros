@@ -51,4 +51,33 @@ describe("installed Claude SDK approval hints", () => {
       run.close();
     }
   }, 10_000);
+
+  it("declares the Auto mode opt-in at initialize and marks the unchecked call", async () => {
+    const uncheckedCli = cli
+      .replace("if(m.type==='control_request') send(", "if(m.type==='control_request'&&m.request.subtype==='initialize') asked=m.request.askWhenAutoModeCannotCheck;\n if(m.type==='control_request') send(")
+      .replace("input:{command:'pwd'},default_to_no:true,suppress_always_allow_rule:true", "input:{command:'pwd',asked},auto_mode_unchecked:true")
+      .replace("const keepAlive", "let asked;\nconst keepAlive");
+    const canUseTool = vi.fn(async () => ({ behavior: "deny" as const, message: "Fixture declined" }));
+    const run = query({
+      prompt: "Offline permission fixture",
+      options: {
+        canUseTool,
+        askWhenAutoModeCannotCheck: true,
+        spawnClaudeCodeProcess: () =>
+          spawn(process.execPath, ["-e", uncheckedCli], { stdio: ["pipe", "pipe", "pipe"] }),
+      },
+    });
+    try {
+      for await (const message of run) {
+        if (message.type === "result") break;
+      }
+      expect(canUseTool).toHaveBeenCalledWith(
+        "Bash",
+        { command: "pwd", asked: true },
+        expect.objectContaining({ autoModeUnchecked: true }),
+      );
+    } finally {
+      run.close();
+    }
+  }, 10_000);
 });

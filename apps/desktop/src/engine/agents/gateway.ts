@@ -1493,6 +1493,7 @@ export class AgentGateway {
   private readonly executionBoundary: ExecutionBoundary;
   private readonly previewGatewayFactory: BoundaryPreviewGatewayFactory;
   private readonly sessionTools: AgentSessionToolRegistry;
+  private readonly personAnswersPermissions: boolean;
 
   /** The raw MCP registry (may hold dupes; deduped into the view below). */
   private readonly mcpServers: McpServerRegistration[] = [];
@@ -4136,6 +4137,7 @@ export class AgentGateway {
     this.previewGatewayFactory =
       opts.previewGatewayFactory ?? localPreviewGatewayFactory;
     this.sessionTools = new AgentSessionToolRegistry(opts.sessionToolFactory);
+    this.personAnswersPermissions = opts.personAnswersPermissions === true;
   }
 
   /** Replace the MCP server registry. The engine boot-loads this from the
@@ -7394,6 +7396,7 @@ export class AgentGateway {
           : undefined,
       sessionDirRoot: sessionsRoot(),
       emit: this.events,
+      ...(this.personAnswersPermissions ? { personAnswersPermissions: true } : {}),
     };
     const adapter = entry.createAdapter(ctx);
     this.adapters.set(agentId, adapter);

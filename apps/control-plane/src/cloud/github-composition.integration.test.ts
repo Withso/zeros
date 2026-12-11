@@ -424,6 +424,24 @@ database("cloud GitHub composition", () => {
     expect((await services.metadata.context(workspace.id, userId)).branch).toBe("other");
   });
 
+  it("refuses a held worker credential whose App pair renewal was claimed during its access probe", async () => {
+    const scope = { organizationId, userId };
+    await services.connections.store.save(scope, await services.connections.store.fingerprint(scope), { id: "12", login: "contributor" },
+      { method: "github-app", accessToken: "synthetic-app-before-renewal", refreshToken: "synthetic-app-refresh",
+        expiresAt: Date.now() + 8 * 3_600_000, refreshExpiresAt: Date.now() + 180 * 86_400_000 });
+    const f = await fixture(), workspace = await workspaces.get(f.workspace.id, userId);
+    await services.authorizeSource(workspace);
+    fetcher.mockImplementation(async (value, init) => {
+      // Another holder claims the pair's renewal (GitHub may rotate it) after this request's opening read.
+      if (new URL(String(value)).pathname.endsWith("/branches"))
+        expect((await pool.query(`UPDATE cloud_github_credentials SET refresh_lease=gen_random_uuid(),
+          refresh_lease_until=clock_timestamp()+interval '45 seconds' WHERE owner_user_id=$1 AND method='github-app'`, [userId])).rowCount).toBe(1);
+      return defaultFetch(value, init);
+    });
+    await expect(services.workspaceToken(workspace, "user", "git", undefined, 2 * 60 * 60_000))
+      .rejects.toMatchObject({ status: 503, code: "github_refresh_pending" });
+  });
+
   it.each(["membership", "connection", "checkout", "source", "denial", "expired observation"] as const)(
     "fences a %s change while a PR read is in flight", async change => {
       const f = await fixture();

@@ -233,9 +233,12 @@ export class CloudGithubConnections {
     };
   }
   async access(scope: CloudGithubConnectionScope, failedTokenSha256?: string,
-    options: { refresh?: false; initial?: CloudGithubCredentialSnapshot } = {}) {
+    options: { refresh?: false; initial?: CloudGithubCredentialSnapshot; renewBelowMs?: number } = {}) {
     const refresh = this.rotation;
-    let snapshot = options.initial ?? await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256);
+    // `renewBelowMs`: a held VM grant renews its App pair early, best effort (store.credential).
+    let snapshot = options.initial ?? (options.renewBelowMs !== undefined && options.refresh !== false
+      ? await this.store.credential(scope, refresh, failedTokenSha256, undefined, options.renewBelowMs)
+      : await this.store.credential(scope, options.refresh === false ? undefined : refresh, failedTokenSha256));
     let identity: CloudGithubAccount & { avatarUrl?: string };
     try {
       identity = await this.identity(snapshot.material.accessToken, snapshot.assertCurrent);

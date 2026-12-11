@@ -2,7 +2,7 @@
   "version": 1,
   "client": "worker",
   "headers": {
-    "X-Zeros-Worker-Features": "repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1"
+    "X-Zeros-Worker-Features": "repository-behavior-v1,prompt-outbox-v1,mcp-v1,workspace-setup-v1,checkout-v2,agent-interactions-v1,plan-review-v1,answer-receipts-v1,github-pr-v1,git-identity-v1,github-user-token-v1,code-review-v1,history-replace-v1,workspace-environment-v1,repository-setup-v1,runtime-update-v1,worker-push-v1,workspace-api-v1,session-name-v1,chat-edit-v1,local-commands-v1,setup-status-v1,notify-user-v1,sync-v1,local-commands-reason-v1,acting-user-v1,sync-context-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,push-signals-v1,recovery-quiesce-v1,history-digest-v1,history-digest-deletions-v1,boot-timings-v1,message-authority-v1,history-batch-v1,begin-lease-v1,turn-events-v1,workspace-repositories-v1,workspace-submodules-v1,checkout-source-v1,workspace-environment-reload-v1,shared-turn-follow-ups-v1,prompt-activity-v1,dev-fixture-git-v1,live-waiting-v1,checkout-failure-cause-v1,checkout-upstream-v1,direct-terminals-v1,direct-reads-v1,direct-grant-life-v1,direct-github-v1,github-token-hold-v1,history-cadence-v1,history-gzip-v1,prompt-begin-ack-v1,github-token-hold-v2"
   },
   "entries": [
     {
@@ -517,6 +517,57 @@
                               "minLength": 1,
                               "maxLength": 128
                             },
+                            "tool_permissions": {
+                              "type": "object",
+                              "properties": {
+                                "v": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "defaults": {
+                                  "type": "object",
+                                  "properties": {
+                                    "read_only": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    },
+                                    "changes": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "tools": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "enum": [
+                                      "off",
+                                      "ask",
+                                      "allow"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "v"
+                              ],
+                              "additionalProperties": false
+                            },
                             "transport": {
                               "type": "string",
                               "const": "stdio"
@@ -577,6 +628,57 @@
                               "minLength": 1,
                               "maxLength": 128
                             },
+                            "tool_permissions": {
+                              "type": "object",
+                              "properties": {
+                                "v": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "defaults": {
+                                  "type": "object",
+                                  "properties": {
+                                    "read_only": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    },
+                                    "changes": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "tools": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "enum": [
+                                      "off",
+                                      "ask",
+                                      "allow"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "v"
+                              ],
+                              "additionalProperties": false
+                            },
                             "transport": {
                               "type": "string",
                               "const": "http"
@@ -636,6 +738,57 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 128
+                            },
+                            "tool_permissions": {
+                              "type": "object",
+                              "properties": {
+                                "v": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "defaults": {
+                                  "type": "object",
+                                  "properties": {
+                                    "read_only": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    },
+                                    "changes": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "tools": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "enum": [
+                                      "off",
+                                      "ask",
+                                      "allow"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "v"
+                              ],
+                              "additionalProperties": false
                             },
                             "transport": {
                               "type": "string",
@@ -1638,6 +1791,57 @@
                               "minLength": 1,
                               "maxLength": 128
                             },
+                            "tool_permissions": {
+                              "type": "object",
+                              "properties": {
+                                "v": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "defaults": {
+                                  "type": "object",
+                                  "properties": {
+                                    "read_only": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    },
+                                    "changes": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "tools": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "enum": [
+                                      "off",
+                                      "ask",
+                                      "allow"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "v"
+                              ],
+                              "additionalProperties": false
+                            },
                             "transport": {
                               "type": "string",
                               "const": "stdio"
@@ -1698,6 +1902,57 @@
                               "minLength": 1,
                               "maxLength": 128
                             },
+                            "tool_permissions": {
+                              "type": "object",
+                              "properties": {
+                                "v": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "defaults": {
+                                  "type": "object",
+                                  "properties": {
+                                    "read_only": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    },
+                                    "changes": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "tools": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "enum": [
+                                      "off",
+                                      "ask",
+                                      "allow"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "v"
+                              ],
+                              "additionalProperties": false
+                            },
                             "transport": {
                               "type": "string",
                               "const": "http"
@@ -1757,6 +2012,57 @@
                               "type": "string",
                               "minLength": 1,
                               "maxLength": 128
+                            },
+                            "tool_permissions": {
+                              "type": "object",
+                              "properties": {
+                                "v": {
+                                  "type": "number",
+                                  "const": 1
+                                },
+                                "defaults": {
+                                  "type": "object",
+                                  "properties": {
+                                    "read_only": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    },
+                                    "changes": {
+                                      "type": "string",
+                                      "enum": [
+                                        "off",
+                                        "ask",
+                                        "allow"
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": false
+                                },
+                                "tools": {
+                                  "type": "object",
+                                  "propertyNames": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 256
+                                  },
+                                  "additionalProperties": {
+                                    "type": "string",
+                                    "enum": [
+                                      "off",
+                                      "ask",
+                                      "allow"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "v"
+                              ],
+                              "additionalProperties": false
                             },
                             "transport": {
                               "type": "string",

@@ -288,7 +288,7 @@ export function mapCodexApprovalToPermission(
     sessionId: session.zerosSessionId as never,
     ...(writeAccessPath ? { title: "Do you want to allow write access outside the workspace?" } : {}),
     ...(request.method === "item/commandExecution/requestApproval" && commandApprovalKind === "humanCommand"
-      ? { requiresExplicitApproval: true, title: "Your organization requires your approval for this command" } : {}),
+      ? { requiresExplicitApproval: true, approveOnce: true, title: "Your organization requires your approval for this command" } : {}),
     toolCall: {
       toolCallId: itemId,
       title,
