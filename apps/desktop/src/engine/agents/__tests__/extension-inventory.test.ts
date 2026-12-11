@@ -49,4 +49,20 @@ describe("extension source composition", () => {
     );
     expect(unsupported.sources?.[1].state).toBe("unsupported");
   });
+  it("reads only this computer's declarations for a local-only query, without a provider process", async () => {
+    let runtimeCalls = 0;
+    const result = await collectExtensionInventory(
+      { provider: "claude", category: "skills", localOnly: true },
+      () => ({ entries: [entry("review")], warnings: [] }),
+      async () => {
+        runtimeCalls++;
+        return { entries: [entry("account")], warnings: [] };
+      },
+    );
+    expect(runtimeCalls).toBe(0);
+    expect(result.entries.map((item) => item.id)).toEqual(["review"]);
+    expect(result.sources).toEqual([
+      { id: "local", kind: "local", state: "complete" },
+    ]);
+  });
 });

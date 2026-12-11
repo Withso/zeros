@@ -14,6 +14,100 @@ async function openMcpList(page, url) {
 const settled = (locator) => locator.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
 const row = (page, name) => page.getByRole("button", { name: new RegExp(`^${name}\\b`) });
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/b6-${name}.png` }); };
+const skillShot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/b7-${name}.png` }); };
+
+/** The Skills tab: Skills on this computer, Needs attention for a broken
+ * SKILL.md, the skill drawer, New skill, and read-only Built in and From
+ * other tools with Copy to mine. */
+async function runSkillsTabSmoke(page, check, url) {
+  await page.goto(url);
+  await page.getByRole("tab", { name: "Skills", exact: true }).click();
+  const skills = page.getByRole("region", { name: "Skills" });
+  await expect(skills.getByRole("heading", { name: "Skills on this computer" })).toBeVisible();
+  const attention = page.getByRole("region", { name: "Needs attention" });
+  await expect(attention.getByRole("button", { name: /^release-notes/ })).toContainText("The front matter has no closing ---.");
+  await expect(attention.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Built in" }).getByRole("button", { name: /^zeros-design/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "From other tools" }).getByRole("button", { name: /^pdf-reader/ })).toContainText("Claude Code");
+  const providers = JSON.parse(await page.locator("#inventory-providers").textContent());
+  expect(providers).toEqual(expect.arrayContaining(["zeros", "claude", "codex", "cursor"]));
+  await skillShot(page, "list");
+  check("Skills lists this computer's skills, Needs attention, Built in and From other tools", true);
+
+  // The drawer: edit, Reload against the revision, Metadata last.
+  await row(page, "review-changes").click();
+  const drawer = page.getByRole("dialog", { name: "review-changes", exact: true });
+  await expect(drawer).toBeVisible();
+  await settled(drawer);
+  await expect(drawer.getByRole("heading", { name: "review-changes" })).toBeFocused();
+  await expect(drawer.locator("section").last()).toContainText("Metadata");
+  await expect(drawer.locator("dl")).toContainText("zeros:review-changes");
+  await skillShot(page, "drawer");
+  await drawer.getByLabel("Instructions", { exact: true }).fill("Inspect the diff, then run the tests.");
+  await drawer.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect.poll(() => page.locator("#last-write").textContent()).toContain('"expectedRevision":"r1"');
+  await expect(drawer.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
+  await drawer.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(drawer.getByRole("status").filter({ hasText: "Up to date" })).toBeVisible();
+  await page.evaluate(() => window.skillsFixture.touch("review-changes"));
+  await drawer.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(drawer.getByRole("status").filter({ hasText: "Changed on disk" })).toBeVisible();
+  await expect(drawer.getByLabel("Instructions", { exact: true })).toHaveValue(/Edited elsewhere\./);
+  check("The skill drawer saves against its revision and Reload reports a change on disk", true);
+
+  // Remove asks inline first.
+  await drawer.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(drawer.getByText("Remove this skill?", { exact: true })).toBeVisible();
+  await drawer.getByRole("button", { name: "Remove", exact: true }).last().click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(row(page, "review-changes")).toHaveCount(0);
+  check("Remove confirms inline, then takes the skill out", true);
+
+  // New skill: the drawer in create mode; the name is fixed once created.
+  await page.getByRole("button", { name: "New skill", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New skill", exact: true });
+  await settled(create);
+  await create.getByLabel("Name", { exact: true }).fill("triage-issues");
+  await create.getByLabel("When to use it", { exact: true }).fill("Triage new issues by area and urgency");
+  await create.getByLabel("Instructions", { exact: true }).fill("Label each issue, then summarize.");
+  if (SHOTS) await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10_000 });
+  await skillShot(page, "new-skill");
+  await create.getByRole("button", { name: "Create skill", exact: true }).click();
+  const created = page.getByRole("dialog", { name: "triage-issues", exact: true });
+  await expect(created).toBeVisible();
+  await expect(created.getByLabel("Name", { exact: true })).toHaveCount(0);
+  await expect(page.locator("#last-write")).toContainText('"expectedRevision":null');
+  await page.keyboard.press("Escape");
+  await expect(row(page, "triage-issues")).toBeFocused();
+  check("New skill creates in the drawer and opens the saved skill", true);
+
+  // A broken SKILL.md: Edit here opens its raw text with the parse error.
+  await attention.getByRole("button", { name: "Edit here", exact: true }).click();
+  const broken = page.getByRole("dialog", { name: "release-notes", exact: true });
+  await expect(broken.getByRole("status").first()).toContainText("The front matter has no closing ---.");
+  await expect(broken.getByLabel("Instructions", { exact: true })).toHaveValue(/^---\nname: release-notes/);
+  await settled(broken);
+  await skillShot(page, "needs-attention");
+  check("Edit here opens a broken SKILL.md with its parse error and raw text", true);
+
+  // Read-only: a lock pill naming the source; another tool's skill copies to mine.
+  await row(page, "zeros-design").click();
+  const builtin = page.getByRole("dialog", { name: "zeros-design", exact: true });
+  await expect(builtin.locator("[data-skill-source]")).toHaveText("Built in");
+  await expect(builtin.getByRole("button", { name: "Copy to mine", exact: true })).toHaveCount(0);
+  await row(page, "pdf-reader").click();
+  const other = page.getByRole("dialog", { name: "pdf-reader", exact: true });
+  await expect(other.locator("[data-skill-source]")).toHaveText("Claude Code");
+  await settled(other);
+  await skillShot(page, "read-only-drawer");
+  await other.getByRole("button", { name: "Copy to mine", exact: true }).click();
+  const copied = page.getByRole("dialog", { name: "pdf-reader", exact: true });
+  await expect(copied.locator("dl")).toContainText("zeros:pdf-reader");
+  await expect(page.locator('[aria-label="Your skills"]').getByRole("button", { name: /^pdf-reader/ })).toBeVisible();
+  await expect.poll(() => page.locator("#last-write").textContent()).toContain('"name":"pdf-reader"');
+  check("Read-only skills name their source; Copy to mine creates and opens a Zeros skill", true);
+  await page.keyboard.press("Escape");
+}
 
 const ORG = "11111111-1111-4111-8111-111111111111";
 const USER = "33333333-3333-4333-8333-333333333333";
@@ -286,6 +380,8 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(row(page, "docs")).toBeVisible();
     check("Signed out, Myself shows Sign in while This computer keeps working", true);
 
+    await runSkillsTabSmoke(page, check, new URL(HARNESS, parent.url()).href);
+
     // The legacy page stays reachable with the flag pinned off.
     await page.goto(new URL(`${HARNESS}&feature-off=customize-redesign`, parent.url()).href);
     await expect(page.getByRole("button", { name: "Customize scope" })).toBeVisible();
@@ -339,4 +435,14 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeFocused();
   check("The Add drawer fills a narrow island and Cancel returns focus to Add", true);
+
+  // A skill drawer fills a narrow island too, and Back returns to its row.
+  await page.getByRole("tab", { name: "Skills", exact: true }).click();
+  await row(page, "review-changes").click();
+  const skill = page.getByRole("dialog", { name: "review-changes", exact: true });
+  await expect(skill).toHaveAttribute("data-side-drawer", "full");
+  await skill.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(row(page, "review-changes")).toBeFocused();
+  check("A skill drawer fills a narrow island and Back returns to its row", true);
 }

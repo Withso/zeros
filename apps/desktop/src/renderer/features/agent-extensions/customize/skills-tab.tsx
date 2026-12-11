@@ -1,0 +1,308 @@
+// ──────────────────────────────────────────────────────────
+// Customize redesign: the Skills tab
+// ──────────────────────────────────────────────────────────
+//
+// "Skills on this computer" (D27): the Zeros skills of the page's local
+// layer (the user library, or the repository chosen in the MCP view picker),
+// Needs attention for a SKILL.md that can't be parsed, then Built in and From
+// other tools, read-only (D15). Reads are keyed server state through the
+// shared extension cache (RULES §4): the Zeros library by layer, other tools'
+// skills by provider, layer and account revision, local declarations only so
+// no provider process starts. Requests name no workspace, so they reach the
+// Mac engine whichever workspace tab is active (D14). Refreshes on window
+// focus and on DB_CHANGED(settings), as the legacy page does.
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Plus } from "lucide-react";
+import {
+  extensionProviders,
+  type ExtensionEntry,
+  type ExtensionInventory,
+  type ExtensionQuery,
+  type ZerosSkillInput,
+} from "@zeros/protocol/agent-extensions";
+
+import { cn } from "../../../shared/ui/cn";
+import { Button } from "../../../shared/ui/primitives/button";
+import { ListRow } from "../../../shared/ui/primitives/list-row";
+import { MessageRow } from "../../../shared/ui/primitives/message-row";
+import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
+import { toast } from "../../../shared/ui/primitives/elements";
+import { useBridge, useBridgeStatus } from "../../../platform/bridge/use-bridge";
+import { workspaceOp } from "../../../platform/bridge/workspace-bridge";
+import { runtimeExecutionKey } from "../../../platform/bridge/ws-client";
+import { canOpenPathLocally, revealInFinder } from "../../../platform/app";
+import { providerAuthRevision, subscribeProviderAuth } from "../../../platform/provider-auth-state";
+import { useRecoveringRead } from "../../../state/use-recovering-read";
+import { SettingsGroup, SettingsList } from "../../settings/settings-ui";
+import { createExtensionResource, extensionResource } from "../extensions-cache";
+import { AttentionDot } from "./customize-view-picker";
+import { ReadOnlySkillDrawerContent, SkillDrawerContent } from "./skill-drawer";
+import { copyInput, mineKey, skillLists, skillRowLine, type SkillRow } from "./skills-view-model";
+
+const NATIVE_SKILL_PROVIDERS = extensionProviders("skills").filter((provider) => provider !== "zeros");
+const disconnected = createExtensionResource(() => Promise.reject(new Error("Connect to the local engine to view skills.")));
+
+type Opened = { kind: "skill"; owner: string; key: string } | { kind: "new"; owner: string };
+
+/** Moves focus between the tab's rows with ↑ ↓ Home End. */
+function moveFocus(container: HTMLElement | null, from: Element, key: string): boolean {
+  if (!container || !["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return false;
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-skill-row]")];
+  const index = rows.indexOf(from as HTMLElement);
+  const next = key === "Home" ? rows[0] : key === "End" ? rows.at(-1)
+    : key === "ArrowDown" ? rows[Math.min(rows.length - 1, index + 1)] : rows[Math.max(0, index - 1)];
+  next?.focus();
+  return !!next;
+}
+
+export interface CustomizeSkills {
+  /** The tab's content. */
+  list: ReactNode;
+  /** The open drawer's content, or null. */
+  drawer: ReactNode;
+  close: () => void;
+  returnFocus: () => HTMLElement | null;
+}
+
+export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
+  /** The page's local repository view, if any; otherwise the user library. */
+  repoRoot?: string;
+  repositoryName?: string;
+  /** The Skills tab shows on a visible page. */
+  active: boolean;
+}): CustomizeSkills {
+  const bridge = useBridge();
+  const status = useBridgeStatus();
+  const execution = useSyncExternalStore(
+    useCallback((changed: () => void) => bridge?.onExecutionIdentityChange(changed) ?? (() => {}), [bridge]),
+    useCallback(() => bridge ? runtimeExecutionKey(bridge.executionIdentity) : "", [bridge]),
+  );
+  const isLocal = !!bridge && bridge.executionIdentity.kind === "local";
+  const connected = status === "connected";
+  const resource = bridge && isLocal ? extensionResource(bridge) : disconnected;
+  // Other tools' inventories are keyed by the provider account revision.
+  useSyncExternalStore(subscribeProviderAuth, providerAuthRevision, providerAuthRevision);
+
+  const query = useMemo((): ExtensionQuery => ({ category: "skills", provider: "zeros", ...(repoRoot ? { repoRoot } : {}) }), [repoRoot]);
+  const key = isLocal ? resource.key(query) : null;
+  const read = useRecoveringRead(resource.cache, key, resource.fetch, { enabled: active && connected, connected, maxAgeMs: 30_000 });
+  // Fixed length: one read per native provider, each skipped quietly when it fails.
+  const natives = NATIVE_SKILL_PROVIDERS.map((provider) => {
+    const nativeKey = isLocal ? resource.key({ category: "skills", provider, localOnly: true, ...(repoRoot ? { repoRoot } : {}) }) : null;
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- a constant provider list
+    const nativeRead = useRecoveringRead(resource.cache, nativeKey, resource.fetch, { enabled: active && connected, connected, maxAgeMs: 60_000 });
+    return { provider, inventory: nativeRead.data as ExtensionInventory | undefined };
+  });
+  const nativeData = natives.map((native) => native.inventory);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by each inventory's identity
+  const lists = useMemo(() => skillLists(read.data, natives), [read.data, ...nativeData]);
+
+  useEffect(() => {
+    if (!bridge || !active || !isLocal) return;
+    const off = bridge.on("DB_CHANGED", (message) => {
+      if ((message as { kinds?: string[] }).kinds?.includes("settings")) resource.cache.invalidateAll();
+    });
+    const onFocus = () => { if (document.visibilityState !== "hidden") resource.cache.invalidateAll(); };
+    window.addEventListener("focus", onFocus);
+    return () => { off(); window.removeEventListener("focus", onFocus); };
+  }, [bridge, active, isLocal, resource]);
+
+  // ── The drawer, tied to its layer and engine connection ──
+  const owner = JSON.stringify([execution, repoRoot ?? null]);
+  const [opened, setOpened] = useState<Opened | null>(null);
+  useEffect(() => { if (opened && opened.owner !== owner) setOpened(null); }, [opened, owner]);
+  const all = useMemo(() => [...lists.attention, ...lists.mine, ...lists.builtIn, ...lists.other], [lists]);
+  const openRow = opened?.kind === "skill" && opened.owner === owner ? all.find((row) => row.key === opened.key) ?? null : null;
+  // A skill removed elsewhere closes its drawer once the list has settled; a
+  // Zeros skill being edited stays open to report "Removed on disk".
+  const settled = !!read.data && !read.loading;
+  const lastRow = useRef<SkillRow | null>(null);
+  if (openRow) lastRow.current = openRow;
+  const gone = opened?.kind === "skill" && !openRow && lastRow.current?.key === opened.key && lastRow.current.group === "mine"
+    ? lastRow.current : null;
+  useEffect(() => {
+    if (opened?.kind === "skill" && !openRow && !gone && settled) setOpened(null);
+  }, [opened, openRow, gone, settled]);
+
+  const rowButtons = useRef(new Map<string, HTMLButtonElement>());
+  const newButton = useRef<HTMLButtonElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const lastOpened = useRef<string | null>(null);
+  const open = (row: SkillRow) => { lastOpened.current = row.key; setOpened({ kind: "skill", owner, key: row.key }); };
+  const openNew = () => { lastOpened.current = null; setOpened({ kind: "new", owner }); };
+  const close = useCallback(() => setOpened(null), []);
+  const returnFocus = useCallback(() => lastOpened.current === null ? newButton.current : rowButtons.current.get(lastOpened.current) ?? null, []);
+
+  // ── Writes ──
+  const [busy, setBusy] = useState(false);
+  const mutating = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const ownerNow = useRef(owner);
+  ownerNow.current = owner;
+  const run = async <T,>(work: () => Promise<T>, failure: string): Promise<T | null> => {
+    if (mutating.current) return null;
+    mutating.current = true;
+    setBusy(true);
+    try { return await work(); }
+    catch (error) {
+      if (mounted.current) toast.error(error instanceof Error && error.message ? error.message : failure);
+      return null;
+    } finally {
+      mutating.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+  /** Re-reads this layer and returns its inventory, or throws when the
+   * connection or layer changed underneath. */
+  const reread = async (expectedOwner: string) => {
+    if (!key) throw new Error("Connect to the local engine to change skills.");
+    const inventory = await resource.cache.load(key, () => resource.fetch(key), { force: true });
+    if (ownerNow.current !== expectedOwner) throw new Error("The connection changed. Reopen this skill.");
+    return inventory;
+  };
+  const save = (input: ZerosSkillInput, expectedRevision: string | null) => run(async () => {
+    const startedFor = owner;
+    if (!bridge || !isLocal) throw new Error("Connect to the local engine to save skills.");
+    const saved = await workspaceOp(bridge, "skills.saveZeros", { ...input, ...(repoRoot ? { repoRoot } : {}), expectedRevision }) as ExtensionEntry;
+    await reread(startedFor).catch(() => undefined);
+    return saved;
+  }, "Couldn’t save this skill.");
+  const remove = (entry: ExtensionEntry) => run(async () => {
+    const startedFor = owner;
+    if (!bridge || !isLocal || !entry.revision) throw new Error("Reload this skill before removing it.");
+    await workspaceOp(bridge, "skills.removeZeros", { name: entry.id, ...(repoRoot ? { repoRoot } : {}), expectedRevision: entry.revision });
+    await reread(startedFor).catch(() => undefined);
+    if (mounted.current) {
+      // The row is gone; focus returns to New skill.
+      lastOpened.current = null;
+      setOpened(null);
+      toast.success("Skill removed");
+    }
+    return true;
+  }, "Couldn’t remove this skill.").then((done) => done === true);
+  const reload = async (row: SkillRow): Promise<ExtensionEntry | null | undefined> => {
+    try {
+      const inventory = await reread(owner);
+      return inventory.entries.find((entry) => entry.id === row.entry.id && !entry.readOnly) ?? null;
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : "Couldn’t reload this skill.");
+      return undefined;
+    }
+  };
+  const create = async (input: ZerosSkillInput) => {
+    const saved = await save(input, null);
+    if (saved && mounted.current) {
+      lastOpened.current = mineKey(saved.id);
+      setOpened({ kind: "skill", owner: ownerNow.current, key: mineKey(saved.id) });
+    }
+    return saved;
+  };
+  const copy = (row: SkillRow) => {
+    const result = copyInput(row, new Set([...lists.mine, ...lists.attention].map((mine) => mine.entry.id)));
+    if ("error" in result) { toast.error(result.error); return; }
+    void create(result.input).then((saved) => { if (saved) toast.success(`Copied to ${saved.id}`); });
+  };
+  // Reveals a SKILL.md on this computer; only the native app has Finder.
+  const showFile = canOpenPathLocally("/")
+    ? (entry: ExtensionEntry) => { void revealInFinder(entry.sourcePath).catch(() => toast.error("Couldn’t show this file in Finder.")); }
+    : undefined;
+
+  // ── The list ──
+  const renderRow = (row: SkillRow, actions?: ReactNode) => {
+    const selected = (openRow ?? gone)?.key === row.key;
+    return (
+      <div key={row.key} className="flex items-center gap-2">
+        <ListRow
+          ref={(node) => { if (node) rowButtons.current.set(row.key, node); else rowButtons.current.delete(row.key); }}
+          variant="settings"
+          selected={selected}
+          aria-haspopup="dialog"
+          aria-expanded={selected}
+          data-skill-row=""
+          data-customize-row=""
+          data-zeros-arrow-navigation=""
+          onClick={() => open(row)}
+          onKeyDown={(event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+            if (moveFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
+          }}
+        >
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{row.entry.name}</span>
+            <span className={cn("truncate text-3xxs leading-4", row.invalid ? "text-yellow-text" : "text-fg3")}>{skillRowLine(row)}</span>
+          </span>
+        </ListRow>
+        {actions}
+      </div>
+    );
+  };
+  const attentionActions = (row: SkillRow) => (
+    <div className="flex shrink-0 items-center gap-1">
+      <Button variant="ghost" size="compact" disabled={busy} onClick={() => void reread(owner).catch(() => toast.error("Couldn’t reload skills."))}>Reload</Button>
+      {showFile ? <Button variant="ghost" size="compact" onClick={() => showFile(row.entry)}>Show in Finder</Button> : null}
+      {row.entry.revision ? <Button variant="ghost" size="compact" onClick={() => open(row)}>Edit here</Button> : null}
+    </div>
+  );
+
+  const loading = read.loading && !read.data;
+  const list = (
+    <section aria-label="Skills" className="flex flex-col gap-6" ref={listRef}>
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <h2 className="text-fg1 m-0 text-xs leading-4.5 font-medium">Skills on this computer</h2>
+          {repositoryName ? <p className="text-fg3 m-0 truncate text-3xxs leading-4">In {repositoryName}</p> : null}
+        </div>
+        <Button ref={newButton} variant="primary" size="compact" className="shrink-0" disabled={busy || !isLocal || !connected} onClick={openNew}>
+          <Plus aria-hidden="true" />New skill
+        </Button>
+      </div>
+      {!connected || !isLocal ? <MessageRow tone="warning" flush>Can’t reach the local engine.</MessageRow> : null}
+      {lists.attention.length > 0 ? (
+        <section aria-label="Needs attention" className="flex flex-col gap-2">
+          <h3 className="text-fg1 m-0 flex items-center gap-1.5 px-0.5 text-xs leading-4.5 font-medium">Needs attention<AttentionDot /></h3>
+          <SettingsList>{lists.attention.map((row) => renderRow(row, attentionActions(row)))}</SettingsList>
+        </section>
+      ) : null}
+      <SettingsList aria-label="Your skills" aria-busy={loading || undefined}>
+        {read.error && !read.data ? (
+          <MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" size="compact" onClick={read.refresh}>Retry</Button>}>
+            Couldn’t load skills.
+          </MessageRow>
+        ) : loading ? ["42%", "30%"].map((width) => (
+          <div key={width} aria-hidden className="flex h-8 items-center"><SkeletonLine style={{ width }} /></div>
+        )) : lists.mine.length === 0 ? (
+          <p className="text-fg2 m-0 flex min-h-8 items-center text-xs leading-4.5" data-customize-empty="">
+            {lists.attention.length ? "Nothing else here." : "No skills yet."}
+          </p>
+        ) : lists.mine.map((row) => renderRow(row))}
+      </SettingsList>
+      {lists.builtIn.length ? <SettingsGroup title="Built in" aria-label="Built in">{lists.builtIn.map((row) => renderRow(row))}</SettingsGroup> : null}
+      {lists.other.length ? <SettingsGroup title="From other tools" aria-label="From other tools">{lists.other.map((row) => renderRow(row))}</SettingsGroup> : null}
+    </section>
+  );
+
+  // ── The drawer ──
+  const drawerActions = (row: SkillRow | null) => ({
+    onSave: (input: ZerosSkillInput, expectedRevision: string | null) => row ? save(input, expectedRevision) : create(input),
+    onReload: () => row ? reload(row) : Promise.resolve(undefined),
+    onRemove: remove,
+    onCancel: close,
+    ...(showFile ? { onShowFile: showFile } : {}),
+  });
+  let drawer: ReactNode = null;
+  if (opened?.kind === "new" && opened.owner === owner)
+    drawer = <SkillDrawerContent key={`new:${owner}`} row={null} busy={busy} repositoryName={repositoryName} actions={drawerActions(null)} />;
+  else if (openRow && openRow.readOnly) {
+    const blocked = openRow.group === "other" ? copyInput(openRow, new Set()) : null;
+    drawer = <ReadOnlySkillDrawerContent key={openRow.key} row={openRow} busy={busy}
+      copyBlocked={blocked && "error" in blocked ? blocked.error : null}
+      {...(openRow.group === "other" ? { onCopy: () => copy(openRow) } : {})} />;
+  } else if (openRow)
+    drawer = <SkillDrawerContent key={openRow.key} row={openRow} busy={busy} repositoryName={repositoryName} actions={drawerActions(openRow)} />;
+  else if (gone)
+    drawer = <SkillDrawerContent key={gone.key} row={gone} gone busy={busy} repositoryName={repositoryName} actions={drawerActions(gone)} />;
+
+  return { list, drawer, close, returnFocus };
+}

@@ -221,4 +221,16 @@ describe("native extension declarations", () => {
       ).note,
     ).toContain("does not expose");
   });
+  it("keeps another tool's skill instructions only for a local-only read", () => {
+    mkdirSync(path.join(home, ".claude/skills/review"), { recursive: true });
+    writeFileSync(
+      path.join(home, ".claude/skills/review/SKILL.md"),
+      "---\nname: review\ndescription: Review changes\n---\nRead the diff.",
+    );
+    const query = { provider: "claude", category: "skills" } as const;
+    expect(nativeExtensionInventory(query, { home, env: {} }).entries[0].body).toBeUndefined();
+    const local = nativeExtensionInventory({ ...query, localOnly: true }, { home, env: {} });
+    expect(local.entries[0]).toMatchObject({ name: "review", description: "Review changes", body: "Read the diff.", status: "configured" });
+    expect(local.entries[0].revision).toBeUndefined();
+  });
 });

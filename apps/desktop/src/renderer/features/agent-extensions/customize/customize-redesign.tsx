@@ -34,7 +34,6 @@ import { cloudOrganizationFor } from "../../team/personal-cloud";
 import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRecovery } from "../../agent/cloud-failure-navigation";
 import { SettingsGroup, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
-import { CustomizeExtensionsSection } from "../customize-extensions";
 import { prefetchExtensions } from "../extensions-cache";
 import { HeadlessAuthModal } from "../customize-mcp";
 import { McpImportDialog } from "../mcp-import-dialog";
@@ -67,6 +66,7 @@ import {
 import { AttentionDot, CustomizeViewPicker } from "./customize-view-picker";
 import { McpServerDrawerContent, statusLine } from "./mcp-server-drawer";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
+import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
 import {
   deleteCloudServer,
@@ -214,6 +214,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     view, repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, active: mcpActive && !!repoProject, canEdit: true,
   });
   const repoRoots = useMemo(() => projects.map((project) => project.repoRoot), [projects]);
+  // Skills follow a local repository view, as today's repository scope did;
+  // every other view lists the skills of this computer's user library.
+  const skills = useCustomizeSkills({ repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, active: surfaceActive && category === "skills" });
   const extras = useLocalExtraRows({ bridge: local.bridge, execution: local.execution, servers: local.servers, active: mcpActive && view === "local", repoRoots });
   const localOwner = local.bridge ? `local:${local.execution}` : null;
   const ownerOf = useCallback((row: McpRow) => row.storage === "cloud" ? cloud.key : localOwner, [cloud.key, localOwner]);
@@ -276,7 +279,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     if (surfaceActive && (!document.activeElement || document.activeElement === document.body))
       headingRef.current?.focus({ preventScroll: true });
   }, [vanished, surfaceActive]);
-  const drawerOpen = !!openRow || addOpen;
+  const skillDrawerOpen = category === "skills" && skills.drawer !== null;
+  const drawerOpen = (!!openRow || addOpen) && category === "mcp" || skillDrawerOpen;
   const openAdd = () => { lastOpenKey.current = null; setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
   const covered = drawerOpen && mode === "full";
 
@@ -524,6 +528,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     setSelection(decoded);
     setSetting(SELECTION_SETTING_KEY, decoded);
     setOpened(null);
+    skills.close();
   };
 
   const renderRow = (row: McpRow) => {
@@ -566,8 +571,6 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const ownLoading = cloudView ? !cloud.data && !cloud.error : view === "local" ? local.loading : repoLocal.loading;
   const ownError = cloudView ? (cloud.error && !cloud.data ? "Couldn’t load MCP servers." : null) : view === "local" ? local.error : repoLocal.error;
   const emptyText = view === "org" ? "No shared servers yet." : "No servers yet.";
-  // Skills follow a local repository view, as today's repository scope did;
-  // every other view lists the skills on this computer.
   const skillsQuery = useMemo(() => repoProject ? { ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot } : USER_SKILLS_QUERY, [repoProject]);
   const currentLabel = viewLabel(view, {
     organization: organizationName,
@@ -692,22 +695,20 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               )}
             </section>
           ) : (
-            <section aria-label="Skills" className="flex flex-col gap-4">
-              {repoProject ? <p className="text-fg2 m-0 text-xs leading-4.5">Skills in {repoProject.name}</p> : null}
-              <CustomizeExtensionsSection key={repoProject?.repoRoot ?? "user"} query={skillsQuery} surfaceActive={surfaceActive} />
-            </section>
+            skills.list
           )}
         </div>
       </div>
       <SideDrawer
         open={drawerOpen}
         mode={mode}
-        onClose={() => setOpened(null)}
-        returnFocusTo={() => lastOpenKey.current === null ? addButton.current : rowButtons.current.get(lastOpenKey.current) ?? null}
+        onClose={() => { if (skillDrawerOpen) skills.close(); else setOpened(null); }}
+        returnFocusTo={() => category === "skills" ? skills.returnFocus()
+          : lastOpenKey.current === null ? addButton.current : rowButtons.current.get(lastOpenKey.current) ?? null}
         escapeScope={listRef}
         active={surfaceActive}
       >
-        {openRow ? (
+        {skillDrawerOpen ? skills.drawer : openRow ? (
           <McpServerDrawerContent
             key={openRow.key}
             row={checkedRow ?? openRow}

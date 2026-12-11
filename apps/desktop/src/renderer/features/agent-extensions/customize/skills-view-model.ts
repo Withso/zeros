@@ -1,0 +1,146 @@
+// ──────────────────────────────────────────────────────────
+// Customize redesign: the Skills tab's view model (no React, unit-tested)
+// ──────────────────────────────────────────────────────────
+//
+// "Skills on this computer" (D27, D14): the Zeros skills of the current
+// layer (the user library, or a repository's personal library), then the
+// read-only groups (D15): Built in (zeros-design, zeros-local-cli) and From
+// other tools (their skills on disk, read without a provider process). A
+// SKILL.md the engine can't parse goes to Needs attention with its error.
+
+import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
+import {
+  zerosSkillSchema,
+  type ExtensionEntry,
+  type ExtensionInventory,
+  type ExtensionProvider,
+  type ZerosSkillInput,
+} from "@zeros/protocol/agent-extensions";
+
+export type SkillGroup = "mine" | "builtin" | "other";
+
+export interface SkillRow {
+  /** Unique across groups and providers; stable while the skill exists. */
+  key: string;
+  group: SkillGroup;
+  provider: ExtensionProvider;
+  entry: ExtensionEntry;
+  /** The tool another tool's skill comes from, such as "Claude Code". */
+  tool?: string;
+  /** Metadata › Source, and the read-only drawer's lock pill. */
+  source: string;
+  readOnly: boolean;
+  invalid: boolean;
+}
+
+export interface SkillLists {
+  attention: SkillRow[];
+  mine: SkillRow[];
+  builtIn: SkillRow[];
+  other: SkillRow[];
+}
+
+export function mineKey(id: string): string {
+  return `mine:${id}`;
+}
+
+export function toolName(provider: ExtensionProvider): string {
+  return provider === "zeros" ? "Zeros" : AGENT_PROVIDERS[provider].productName;
+}
+
+const byName = (a: SkillRow, b: SkillRow) => a.entry.name.localeCompare(b.entry.name) || a.key.localeCompare(b.key);
+
+/** Groups one layer's Zeros inventory and the other tools' inventories. A
+ * provider whose read failed or hasn't arrived is simply absent. */
+export function skillLists(
+  zeros: ExtensionInventory | undefined,
+  natives: readonly { provider: ExtensionProvider; inventory: ExtensionInventory | undefined }[],
+): SkillLists {
+  const lists: SkillLists = { attention: [], mine: [], builtIn: [], other: [] };
+  for (const entry of zeros?.entries ?? []) {
+    if (entry.readOnly || entry.sourceId === "builtin") {
+      lists.builtIn.push({ key: `builtin:${entry.id}`, group: "builtin", provider: "zeros", entry, source: "Built in", readOnly: true, invalid: false });
+      continue;
+    }
+    const row: SkillRow = {
+      key: mineKey(entry.id), group: "mine", provider: "zeros", entry, source: "Added by you", readOnly: false, invalid: entry.status === "invalid",
+    };
+    (row.invalid ? lists.attention : lists.mine).push(row);
+  }
+  for (const { provider, inventory } of natives) {
+    if (provider === "zeros") continue;
+    const tool = toolName(provider);
+    for (const entry of inventory?.entries ?? [])
+      lists.other.push({ key: `other:${provider}:${entry.id}`, group: "other", provider, entry, tool, source: `From ${tool}`, readOnly: true, invalid: false });
+  }
+  lists.attention.sort(byName);
+  lists.mine.sort(byName);
+  lists.builtIn.sort(byName);
+  lists.other.sort(byName);
+  return lists;
+}
+
+/** The row's one line: the parse error, or what the skill is for. */
+export function skillRowLine(row: SkillRow): string {
+  if (row.invalid) return row.entry.statusDetail ?? "This SKILL.md can’t be read.";
+  if (row.group === "other") return row.entry.description ? `${row.tool} · ${row.entry.description}` : row.tool ?? "";
+  return row.entry.description || "No description";
+}
+
+export interface SkillFact {
+  label: string;
+  value: string;
+  mono?: boolean;
+}
+
+/** Metadata, last in the drawer: Source, Stored at, Identifier. Agents call a
+ * Zeros skill `zeros:<name>`. */
+export function skillMetadata(row: SkillRow): SkillFact[] {
+  return [
+    { label: "Source", value: row.source },
+    { label: "Stored at", value: row.entry.sourcePath, mono: true },
+    { label: "Identifier", value: row.group === "mine" ? `zeros:${row.entry.id}` : row.entry.name, mono: true },
+  ];
+}
+
+/** A Zeros skill name for a copy: lowercase letters, numbers and hyphens, not
+ * taken by a skill in this library. */
+export function copyName(name: string, taken: ReadonlySet<string>): string {
+  const base = (name.split(":").at(-1) ?? name)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56) || "skill";
+  if (!taken.has(base)) return base;
+  for (let index = 2; ; index++) {
+    const candidate = `${base}-${index}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
+/** What "Copy to mine" saves, or why it can't. */
+export function copyInput(row: SkillRow, taken: ReadonlySet<string>): { input: ZerosSkillInput } | { error: string } {
+  if (!row.entry.body?.trim()) return { error: "Its instructions are too long to copy." };
+  const parsed = zerosSkillSchema.safeParse({
+    name: copyName(row.entry.name, taken),
+    description: (row.entry.description.trim() || `Copied from ${row.tool ?? row.source}`).slice(0, 1000),
+    body: row.entry.body,
+  });
+  return parsed.success ? { input: parsed.data } : { error: parsed.error.issues[0]?.message ?? "This skill can’t be copied." };
+}
+
+export type SkillField = "name" | "description" | "body";
+
+/** The first problem with a skill draft, on the field it belongs to. */
+export function skillDraftError(draft: { name: string; description: string; body: string }):
+  { field: SkillField | null; message: string } | null {
+  const parsed = zerosSkillSchema.safeParse(draft);
+  if (parsed.success) return null;
+  const issue = parsed.error.issues[0];
+  const field = issue?.path[0];
+  return {
+    field: field === "name" || field === "description" || field === "body" ? field : null,
+    message: issue?.message ?? "Check the skill fields.",
+  };
+}

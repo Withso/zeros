@@ -17,6 +17,9 @@ export const extensionQuerySchema = z.object({
   category: z.enum(EXTENSION_CATEGORIES),
   provider: z.enum(EXTENSION_PROVIDERS),
   repoRoot: z.string().min(1).optional(),
+  /** Read only the declarations on this computer: no provider process or
+   * account inventory is started. Skill entries keep their instructions. */
+  localOnly: z.boolean().optional(),
 });
 export type ExtensionQuery = z.infer<typeof extensionQuerySchema>;
 
@@ -42,12 +45,16 @@ export interface ExtensionEntry {
     | "disabled"
     | "found"
     | "needs-auth"
-    | "unavailable";
+    | "unavailable"
+    /** A Zeros SKILL.md that can't be parsed; agents never receive it. */
+    | "invalid";
   /** Provider-reported limitation or guidance; never raw server errors or credentials. */
   statusDetail?: string;
   components?: string[];
   body?: string;
   revision?: string;
+  /** Shipped with Zeros (`sourceId: "builtin"`): listed, never edited here. */
+  readOnly?: boolean;
 }
 export interface ExtensionSource {
   id: string;

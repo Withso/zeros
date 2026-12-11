@@ -7,10 +7,11 @@ export const EXTENSION_STATUS_LABEL: Record<ExtensionEntry["status"], string> = 
   configured: "Configured",
   disabled: "Disabled in native config",
   found: "Found on disk",
+  invalid: "Invalid",
 };
 
 /** The statuses the person has to act on, in Claude, Codex or Zeros. */
-const NEEDS_PERSON = new Set<ExtensionEntry["status"]>(["needs-auth", "unavailable", "disabled"]);
+const NEEDS_PERSON = new Set<ExtensionEntry["status"]>(["needs-auth", "unavailable", "disabled", "invalid"]);
 
 export interface ExtensionEntryView {
   badge: { label: string; tone: "warning" | "neutral" } | null;
@@ -33,7 +34,7 @@ export function extensionEntryView(
         ? null
         : {
             label: EXTENSION_STATUS_LABEL[entry.status],
-            tone: entry.status === "needs-auth" ? "warning" : "neutral",
+            tone: entry.status === "needs-auth" || entry.status === "invalid" ? "warning" : "neutral",
           },
     hint: (needsPerson && entry.statusDetail) || entry.description || undefined,
     detail: needsPerson ? undefined : entry.statusDetail,
