@@ -20,11 +20,18 @@ export type CloudGithubConnectionScope = {
 export type CloudGithubAccount = { id: string; login: string; name?: string };
 const desktopAppRow = Symbol("desktopAppRow");
 type CredentialScope = CloudGithubConnectionScope & { [desktopAppRow]?: string };
+/** `leased`: a rotation lease was held when it was read (live or lapsed). */
+export type CloudGithubCredentialRow = { id: string; version: number; leased?: boolean };
 export interface CloudGithubCredentialSnapshot {
   material: CloudGithubCredential;
   identity: CloudGithubAccount;
   generation: string;
+  /** Rechecks the generation and that the credential row was not renewed or claimed for renewal since this read. */
   assertCurrent(): Promise<void>;
+  /** The row this credential was read from, for rechecks made elsewhere (assertCurrent's `credentialRow`). */
+  credentialRow?: CloudGithubCredentialRow;
+  /** Served after a renewal whose answer was lost (servesUnderLease): GitHub may already have retired it. */
+  renewalUncertain?: true;
 }
 export type CloudGithubConnectionStatus = {
   generation: string;
@@ -63,6 +70,9 @@ type Row = {
   expires_at: Date | null;
   refresh_lease: string | null;
   refresh_lease_until: Date | null;
+  updated_at: Date;
+  /** Snapshot reads only: the rotation lease ended by database time. */
+  lease_lapsed?: boolean | null;
 };
 type Snapshot = {
   scope: CloudGithubConnectionScope;
@@ -168,6 +178,44 @@ export type RefreshCloudGithub = CloudGithubRotation | CloudGithubRotation["exch
 /** The exchange ended without GitHub rotating, so the stored refresh token is unspent. */
 const UNSPENT_REFRESH_ERRORS = new Set(["github_oauth_failed", "github_not_configured"]);
 const RENEW_MARGIN_MS = 60_000;
+/** A rotation lease's length (refresh()'s claim). */
+const REFRESH_LEASE_MS = 45_000;
+/** After an optional early renewal fails, this replica serves the pair as it is for this long before trying again. */
+const OPTIONAL_RENEWAL_RETRY_MS = 5 * 60_000;
+/** The expiry margin under which a credential read renews first: `renewBelowMs` (never below `minRemainingMs`) only for an
+ * App pair that can renew now (its refresh token lives on, no rotation lease, cool-down or recent failed optional
+ * renewal), else `minRemainingMs`. */
+function renewalFloor(row: Pick<Row, "refresh_lease" | "refresh_lease_until">, material: CloudGithubCredential, now: number,
+  minRemainingMs: number, renewBelowMs?: number, retryHeld = false): number {
+  const coolingDown = row.refresh_lease === null && row.refresh_lease_until !== null && row.refresh_lease_until.getTime() > now;
+  return renewBelowMs !== undefined && !retryHeld && row.refresh_lease === null && material.method === "github-app" &&
+    material.refreshExpiresAt > now + RENEW_MARGIN_MS && !coolingDown ? Math.max(minRemainingMs, renewBelowMs) : minRemainingMs;
+}
+/** While a rotation lease is live, GitHub may already have rotated (its old access token then no longer works), so every
+ * reader waits for it. Once it lapsed with its answer lost (`lease_lapsed`, database time), the outcome is unknown: a
+ * row not saved since the claim still holds the token confirmed before it, which serves while it has more than the
+ * reader's required margin left, marked `renewalUncertain` (a held VM grant of it is two minutes). If GitHub did rotate,
+ * that token is rejected, reported, and the required renewal answers `github_refresh_uncertain`, as before; if it did
+ * not, no reconnect was forced by a timeout. */
+function servesUnderLease(row: Pick<Row, "refresh_lease" | "refresh_lease_until" | "updated_at" | "lease_lapsed">): boolean {
+  return row.refresh_lease !== null && row.refresh_lease_until !== null && row.lease_lapsed === true &&
+    row.updated_at.getTime() < row.refresh_lease_until.getTime() - REFRESH_LEASE_MS;
+}
+/** Errors refresh() rethrows with its lease left in place (the exchange's outcome is unknown). */
+const leftLeased = new WeakSet<object>();
+/** One credential read waits at most this long for renewals (its own, one it joins, or another replica's), within the
+ * worker's own per-request timeout; then `github_refresh_pending`, which the worker retries. */
+const RENEWAL_WAIT_MS = 10_000;
+const refreshPending = () => new HttpError(503, "github_refresh_pending", "GitHub is refreshing this connection. Try again shortly.");
+/** `work`, or `github_refresh_pending` at `deadline`; the work itself continues (others may join it). */
+function within<T>(work: Promise<T>, deadline: number): Promise<T> {
+  work.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(refreshPending()), Math.max(0, deadline - Date.now())); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+const credentialRow = (row: Pick<Row, "id" | "version" | "refresh_lease">): CloudGithubCredentialRow =>
+  ({ id: row.id, version: row.version, leased: row.refresh_lease !== null });
 
 export type GithubAccountIntent = "connect" | "reconnect" | "switch";
 const CLOUD_OAUTH_STATE_TTL_MS = 10 * 60_000;
@@ -227,6 +275,8 @@ const accountMismatch = (login: string, expectedLogin?: string) => new HttpError
  * Reads never borrow Local credentials or another member's installation. */
 export class CloudGithubConnectionStore {
   private readonly refreshes = new Map<string, Promise<void>>();
+  /** `${row id}:${row version}` → until when this replica serves the pair without retrying a failed optional renewal. */
+  private readonly optionalRenewalFailed = new Map<string, number>();
   /** `GITHUB_ACCOUNT_CONNECTION_ENABLED`: every organization's App method is the account's connection. */
   readonly accountConnection: boolean;
   /** Spends and revokes a removed App pair at GitHub; `CloudGithubConnections` supplies it. */
@@ -260,13 +310,14 @@ export class CloudGithubConnectionStore {
   ): Promise<Snapshot> {
     const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
     if (this.resolvesAccount(scope)) {
-      const { rows, leftover } = await this.accountRows<Row>(tx, "c.*", scope);
+      const { rows, leftover } = await this.accountRows<Row>(tx, "c.*,c.refresh_lease_until<=clock_timestamp() AS lease_lapsed", scope);
       return { scope: { organizationId, userId }, actor, generation: fingerprintOf(organizationId,userId,actor,rows), rows,
         ...(leftover ? { leftover } : {}) };
     }
     const rows = (
       await tx.query<Row>(
-        "SELECT * FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method",
+        `SELECT *,refresh_lease_until<=clock_timestamp() AS lease_lapsed FROM cloud_github_credentials
+        WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method`,
         [scope.organizationId, scope.userId],
       )
     ).rows;
@@ -276,12 +327,20 @@ export class CloudGithubConnectionStore {
 
   /** The snapshot's generation alone: rechecks run around every GitHub call and never need credential material. */
   private async generation(tx: Tx, scope: CredentialScope): Promise<string> {
+    return (await this.generationRows(tx, scope)).generation;
+  }
+  /** The generation and, per row, its version and whether a rotation lease on it is live (database time). */
+  private async generationRows(tx: Tx, scope: CredentialScope) {
     const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
+    type Checked = FingerprintRow & { version: number; leased: boolean; renewing: boolean | null };
     const rows = this.resolvesAccount(scope)
-      ? (await this.accountRows<FingerprintRow>(tx, "c.id,c.method,c.generation,c.github_user_id", scope)).rows
-      : (await tx.query<FingerprintRow>(`SELECT id,method,generation,github_user_id
+      ? (await this.accountRows<Checked>(tx,
+        `c.id,c.method,c.generation,c.github_user_id,c.version,c.refresh_lease IS NOT NULL AS leased,
+        c.refresh_lease IS NOT NULL AND c.refresh_lease_until>clock_timestamp() AS renewing`, scope)).rows
+      : (await tx.query<Checked>(`SELECT id,method,generation,github_user_id,version,
+        refresh_lease IS NOT NULL AS leased,refresh_lease IS NOT NULL AND refresh_lease_until>clock_timestamp() AS renewing
       FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method`, [scope.organizationId, scope.userId])).rows;
-    return fingerprintOf(organizationId,userId,actor,rows);
+    return { generation: fingerprintOf(organizationId,userId,actor,rows), rows };
   }
 
   private async confirmedActor(tx: Tx, scope: CredentialScope) {
@@ -363,12 +422,24 @@ export class CloudGithubConnectionStore {
   async fingerprint(scope: CloudGithubConnectionScope, tx?: Tx): Promise<string> {
     return tx ? this.generation(tx, scope) : withSystemTx(this.pool, tx => this.generation(tx, scope));
   }
+  /** `credentialRow`: the row a credential snapshot read. A rotation claimed on it since (GitHub may already have retired
+   * its access token) or saved since refuses the hand-out as `github_refresh_pending`; asking again waits for it. So does
+   * a lease that appeared and lapsed in between: asked again, the token serves marked renewalUncertain (no hold). */
   async assertCurrent(
     scope: CloudGithubConnectionScope,
     generation: string,
     tx?: Tx,
+    credentialRow?: CloudGithubCredentialRow,
   ): Promise<void> {
-    if ((await this.fingerprint(scope, tx)) !== generation) throw changed();
+    if (!credentialRow) {
+      if ((await this.fingerprint(scope, tx)) !== generation) throw changed();
+      return;
+    }
+    const checked = await (tx ? this.generationRows(tx, scope) : withSystemTx(this.pool, tx => this.generationRows(tx, scope)));
+    if (checked.generation !== generation) throw changed();
+    const row = checked.rows.find(row => row.id === credentialRow.id);
+    if (!row) throw changed();
+    if (row.version !== credentialRow.version || row.renewing || (row.leased && credentialRow.leased === false)) throw refreshPending();
   }
   async lockCurrent(
     tx: Tx,
@@ -710,15 +781,23 @@ export class CloudGithubConnectionStore {
 
   /** The caller owns a live source/context fence in this same transaction.
    * Renewal stays outside it so no database connection waits for GitHub. */
-  async currentCredential(tx: Tx, scope: CloudGithubConnectionScope): Promise<CloudGithubCredentialSnapshot | null> {
-    return this.usable(scope, await this.snapshot(tx, scope));
+  /** `renewBelowMs`: credential() would renew a renewable App pair this close to expiry first (renewalFloor), so null. */
+  async currentCredential(tx: Tx, scope: CloudGithubConnectionScope, renewBelowMs?: number): Promise<CloudGithubCredentialSnapshot | null> {
+    return this.usable(scope, await this.snapshot(tx, scope), renewBelowMs);
   }
-  private usable(scope: CloudGithubConnectionScope, value: Snapshot): CloudGithubCredentialSnapshot | null {
-    const { row, material } = this.selectedCredential(value);
-    if ((material.expiresAt !== null && material.expiresAt <= Date.now() + 60_000) ||
-      (row.expires_at !== null && row.expires_at.getTime() <= Date.now() + 60_000) || row.refresh_lease !== null) return null;
+  private usable(scope: CloudGithubConnectionScope, value: Snapshot, renewBelowMs?: number): CloudGithubCredentialSnapshot | null {
+    const { row, material } = this.selectedCredential(value), now = Date.now();
+    const floor = renewalFloor(row, material, now, RENEW_MARGIN_MS, renewBelowMs, this.optionalRenewalHeld(row, now));
+    if ((material.expiresAt !== null && material.expiresAt <= now + floor) ||
+      (row.expires_at !== null && row.expires_at.getTime() <= now + floor) ||
+      (row.refresh_lease !== null && !servesUnderLease(row)) || this.refreshes.has(row.id)) return null;
+    return this.served(scope, value, row, material);
+  }
+  private served(scope: CloudGithubConnectionScope, value: Snapshot, row: Row, material: CloudGithubCredential): CloudGithubCredentialSnapshot {
+    const checked = credentialRow(row);
     return { material, identity: { id: row.github_user_id, login: row.github_login }, generation: value.generation,
-      assertCurrent: () => this.assertCurrent(scope, value.generation) };
+      assertCurrent: () => this.assertCurrent(scope, value.generation, undefined, checked), credentialRow: checked,
+      ...(servesUnderLease(row) ? { renewalUncertain: true as const } : {}) };
   }
 
   /** A device proof can renew its owner's exact Personal App row after Pro ends. */
@@ -731,7 +810,22 @@ export class CloudGithubConnectionStore {
     refresh?: RefreshCloudGithub,
     failedTokenSha256?: string,
     minRemainingMs = RENEW_MARGIN_MS,
+    /** Renew a renewable App pair this close to expiry, best effort: when that renewal fails, the current credential is
+     * served under `minRemainingMs` alone, as without it. */
+    renewBelowMs?: number,
   ): Promise<CloudGithubCredentialSnapshot> {
+    return this.credentialBy(Date.now() + RENEWAL_WAIT_MS, scope, refresh, failedTokenSha256, minRemainingMs, renewBelowMs);
+  }
+  /** credential(), every wait for a renewal bounded by one `deadline` per read. */
+  private async credentialBy(
+    deadline: number,
+    scope: CredentialScope,
+    refresh?: RefreshCloudGithub,
+    failedTokenSha256?: string,
+    minRemainingMs = RENEW_MARGIN_MS,
+    renewBelowMs?: number,
+  ): Promise<CloudGithubCredentialSnapshot> {
+    const again = () => this.credentialBy(deadline, scope, refresh, undefined, minRemainingMs, renewBelowMs);
     const value = await this.read(scope), { row, material } = this.selectedCredential(value, scope[desktopAppRow]);
     if (failedTokenSha256 === createHash("sha256").update(material.accessToken).digest("hex")) {
       const marked = await this.editRow(scope, value.generation, row, async tx => (await tx.query(
@@ -739,8 +833,14 @@ export class CloudGithubConnectionStore {
         [row.id, row.version],
       )).rowCount);
       // A late report must not expire a concurrently rotated credential.
-      if (!marked) return this.credential(scope, refresh, undefined, minRemainingMs);
+      if (!marked) return again();
       row.expires_at = new Date(0);
+    }
+    // This replica's renewal of the row may be past its claim, or even GitHub's rotation, before this read saw a lease.
+    const inFlight = this.refreshes.get(row.id);
+    if (inFlight) {
+      await within(inFlight.catch(() => {}), deadline);
+      return again();
     }
     const now = Date.now();
     // A rotation that returned a short-lived pair leaves refresh_lease_until set
@@ -749,28 +849,50 @@ export class CloudGithubConnectionStore {
     const coolingDown = row.refresh_lease === null && row.refresh_lease_until !== null && row.refresh_lease_until.getTime() > now;
     if (coolingDown && ((material.expiresAt !== null && material.expiresAt <= now) || (row.expires_at !== null && row.expires_at.getTime() <= now)))
       throw new HttpError(503, "github_refresh_pending", "GitHub is refreshing this connection. Try again shortly.");
-    if (!coolingDown && (
-      (material.expiresAt !== null && material.expiresAt <= now + minRemainingMs) ||
-      (row.expires_at !== null && row.expires_at.getTime() <= now + minRemainingMs) ||
-      row.refresh_lease !== null
-    )) {
+    const due = (floor: number) => (material.expiresAt !== null && material.expiresAt <= now + floor) ||
+      (row.expires_at !== null && row.expires_at.getTime() <= now + floor) ||
+      (row.refresh_lease !== null && !servesUnderLease(row));
+    if (!coolingDown && due(minRemainingMs)) {
       if (
         material.method !== "github-app" ||
         !refresh ||
         material.refreshExpiresAt <= now + RENEW_MARGIN_MS
       )
         throw expired();
-      await this.renew(scope, value.generation, row, material, refresh);
+      try { await within(this.renew(scope, value.generation, row, material, refresh), deadline); }
+      catch (error) {
+        // The lease this read saw live lapsed while it waited: read again, which may serve the confirmed token
+        // (servesUnderLease). The next read sees it lapsed, so this happens once.
+        if (error instanceof HttpError && error.code === "github_refresh_uncertain" && row.refresh_lease !== null && row.lease_lapsed === false)
+          return again();
+        throw error;
+      }
       await this.assertCurrent(scope, value.generation);
-      return this.credential(scope);
+      return this.credentialBy(deadline, scope);
     }
-    await this.assertCurrent(scope, value.generation);
-    return {
-      material,
-      identity: { id: row.github_user_id, login: row.github_login },
-      generation: value.generation,
-      assertCurrent: () => this.assertCurrent(scope, value.generation),
-    };
+    // A held grant's early renewal (github-token-hold-v2) spends the rotation now, while the pair still serves.
+    // Only a raised floor renews here: a cooling-down or unrenewable pair is served under `minRemainingMs` alone.
+    // It is optional: when GitHub answers that the pair did not rotate, the pair is read again and served as it is, and
+    // this replica does not retry that pair for OPTIONAL_RENEWAL_RETRY_MS. Another holder's renewal is joined like any
+    // other. A lost answer leaves the lease: it is refused now, and readers wait for the lease (servesUnderLease).
+    const early = renewalFloor(row, material, now, minRemainingMs, renewBelowMs, this.optionalRenewalHeld(row, now));
+    if (refresh && material.method === "github-app" && early > minRemainingMs && due(early)) {
+      try { await within(this.renew(scope, value.generation, row, material, refresh), deadline); }
+      catch (error) {
+        this.holdOptionalRenewal(row, Date.now());
+        if (typeof error === "object" && error !== null && leftLeased.has(error)) throw error;
+        return this.credentialBy(deadline, scope, refresh, undefined, minRemainingMs);
+      }
+      await this.assertCurrent(scope, value.generation);
+      return this.credentialBy(deadline, scope);
+    }
+    // A renewal claimed or saved since this read (GitHub may have retired this token) is waited for by reading again.
+    try { await this.assertCurrent(scope, value.generation, undefined, credentialRow(row)); }
+    catch (error) {
+      if (error instanceof HttpError && error.code === "github_refresh_pending" && Date.now() < deadline) return again();
+      throw error;
+    }
+    return this.served(scope, value, row, material);
   }
   /** A browser attempt that began before a disconnect everywhere cannot save after it. */
   async assertNotDisconnectedSince(tx: Tx, userId: string, startedAt: Date): Promise<void> {
@@ -1031,6 +1153,13 @@ export class CloudGithubConnectionStore {
     for (const { org_id: organizationId } of organizations)
       await tx.query("SELECT pg_notify('zeros_cloud_v2_logins',$1)", [JSON.stringify({ organizationId, ownerUserId: userId })]);
   }
+  private optionalRenewalHeld(row: Pick<Row, "id" | "version">, now: number): boolean {
+    return (this.optionalRenewalFailed.get(`${row.id}:${row.version}`) ?? 0) > now;
+  }
+  private holdOptionalRenewal(row: Pick<Row, "id" | "version">, now: number): void {
+    for (const [key, until] of this.optionalRenewalFailed) if (until <= now) this.optionalRenewalFailed.delete(key);
+    this.optionalRenewalFailed.set(`${row.id}:${row.version}`, now + OPTIONAL_RENEWAL_RETRY_MS);
+  }
   private renew(
     scope: CloudGithubConnectionScope,
     generation: string,
@@ -1068,13 +1197,13 @@ export class CloudGithubConnectionStore {
         (
           await tx.query(
             `UPDATE cloud_github_credentials
-      SET refresh_lease=$3,refresh_lease_until=now()+interval '45 seconds' WHERE id=$1 AND version=$2 AND refresh_lease IS NULL RETURNING id`,
-            [row.id, row.version, lease],
+      SET refresh_lease=$3,refresh_lease_until=now()+make_interval(secs => $4) WHERE id=$1 AND version=$2 AND refresh_lease IS NULL RETURNING id`,
+            [row.id, row.version, lease, REFRESH_LEASE_MS / 1000],
           )
         ).rowCount,
     );
     if (!claimed) {
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + RENEWAL_WAIT_MS;
       for (;;) {
         const current = await this.read(scope), live = current.rows.find(value => value.id === row.id);
         if (current.generation !== generation || !live) throw changed();
@@ -1085,7 +1214,7 @@ export class CloudGithubConnectionStore {
           || (live.expires_at && live.expires_at.getTime() > Date.now() + RENEW_MARGIN_MS))) return;
         // An expired lease may already have consumed its rotating token. Join
         // the existing owner only; never reclaim and replay its exchange.
-        if (live.refresh_lease && live.refresh_lease_until && live.refresh_lease_until.getTime() <= Date.now())
+        if (live.refresh_lease && live.lease_lapsed === true)
           throw new HttpError(503, "github_refresh_uncertain", "GitHub connection refresh could not be verified. Reconnect GitHub to restore new access.");
         const remaining = deadline - Date.now();
         if (!live.refresh_lease || remaining <= 0) break;
@@ -1110,6 +1239,7 @@ export class CloudGithubConnectionStore {
         await this.locked(ownerScope(row), tx => tx.query(
           "UPDATE cloud_github_credentials SET refresh_lease=NULL,refresh_lease_until=NULL WHERE id=$1 AND version=$2 AND refresh_lease=$3",
           [row.id, row.version, lease]));
+      else if (typeof error === "object" && error !== null) leftLeased.add(error);
       throw error;
     }
     const nextBinding = {

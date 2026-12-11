@@ -12,7 +12,7 @@ import { PostgresGithubVerificationStore } from "./github-verification-store.js"
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { CloudGithubPrService, assertCloudGithubPrContext } from "./github-pr-service.js";
 import { CloudGithubActions } from "./github-actions.js";
-import { createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
+import { createSelectedCloudGithubTokens, GITHUB_HELD_TOKEN_RENEW_MS } from "./github-selected-tokens.js";
 import { cloudV2WorkspaceFromRow, type CloudV2Store, type CloudV2Workspace } from "./store.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import { CLOUD_V2_LIVE_ACCESS, cloudV2ActorAccess } from "./workspace-access.js";
@@ -267,7 +267,10 @@ export function createCloudGithubServices(
   ) => {
     requireWorkspaceCreator(workspace);
     if (!failedTokenSha256) {
-      const { context: value, access: grant } = await open(workspace.id, workspace.creatorUserId, { checkout: false });
+      // A held grant renews its App pair early, best effort (GITHUB_HELD_TOKEN_RENEW_MS).
+      const { context: value, access: grant } = holdMs
+        ? await open(workspace.id, workspace.creatorUserId, { checkout: false }, undefined, GITHUB_HELD_TOKEN_RENEW_MS)
+        : await open(workspace.id, workspace.creatorUserId, { checkout: false });
       return token({ organizationId: value.organizationId, userId: value.creatorUserId },
         { repository: value.repository, repositoryId: value.repositoryId }, access, purpose, () => grant.assertCurrent(), undefined, grant, holdMs);
     }
@@ -290,7 +293,7 @@ export function createCloudGithubServices(
    * read and the recheck after GitHub confirmed access. Null when a renewal or source verification is due, which
    * workspaceToken's own path performs. */
   const workerToken = async (fence: CloudGithubRequestFence, purpose: "git" | "gh", holdMs?: number) => {
-    const opened = await open.current(fence, { checkout: false });
+    const opened = holdMs ? await open.current(fence, { checkout: false }, GITHUB_HELD_TOKEN_RENEW_MS) : await open.current(fence, { checkout: false });
     if (!opened) return null;
     const { context: value, access: grant } = opened;
     return token({ organizationId: value.organizationId, userId: value.creatorUserId },

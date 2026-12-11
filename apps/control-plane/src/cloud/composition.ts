@@ -77,7 +77,7 @@ import { CLOUD_V2_LIFECYCLE_NEXT_DUE_MS, CloudV2Store, cloudV2WorkspaceFromRow, 
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
 import { workerReroute } from "./worker-reroute.js";
-import { CLOUD_V2_GITHUB_TOKEN_HOLD_MS, type CloudV2WorkerRouteDeps } from "./worker-routes.js";
+import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 import { createMcpServices } from "../mcp/composition.js";
@@ -677,7 +677,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Every instance answers worker pulls from its own barrier; its scans run only while workers pull it (at most one per 5 s).
   const authorityBarrier = new AuthorityBarrier(pool, undefined, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
-  const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, ...(v2.githubTokenHold ? { githubTokenHoldMs: CLOUD_V2_GITHUB_TOKEN_HOLD_MS } : {}), runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
+  const workers: CloudV2WorkerRouteDeps = { ...(workerSessions ? { workerSessionCache: workerSessions.cache } : {}), store, execution, timing, logger: console, authorizeSource, continueSource, config: workerConfig, githubToken, githubWorkerToken, runtimeSha256: v2.runtime.sha256, messageAuthority: v2.messageAuthority !== false, authority: authorityPull, ...(v2.runtime.previousSha256 ? { previousRuntimeSha256: v2.runtime.previousSha256 } : {}),
     helloTransaction: work => withSystemTx(pool, work),
     appliedReady: async (id, boot) => {
       readySignals.applied(id, boot);

@@ -103,6 +103,9 @@ export const PUSH_SIGNALS_REPORT_MS = 300_000;
 /** The worker refreshes a long GitHub grant five minutes before its expiresAt and drops it on a login revision change
  * or a reported failure, so the control plane may grant it a longer broker deadline than two minutes. */
 export const GITHUB_TOKEN_HOLD_FEATURE = "github-token-hold-v1";
+/** The worker also drops a held GitHub grant as soon as it sees a new login revision (an activity reply or a pushed
+ * configuration), before that configuration applies, so the control plane may hold it for hours, as Conductor does. */
+export const GITHUB_TOKEN_LONG_HOLD_FEATURE = "github-token-hold-v2";
 export const PUSH_SIGNALS_RUNTIME_CHECK_MS = 900_000;
 const creatorModelIds = z.array(z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/)).max(128)
   .refine(value => new Set(value).size === value.length, "Duplicate model ids");

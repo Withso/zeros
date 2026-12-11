@@ -10,7 +10,7 @@
 import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
-import type { createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
+import { heldGithubDeadline, type createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
 import type { CloudV2Workspace } from "./store.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
 import { workspaceTokenSource, type WorkerSubmodule } from "./workspace-repositories.js";
@@ -153,11 +153,12 @@ export async function workspaceRepositoryToken(pool: pg.Pool, token: ReturnType<
   if (target) return token(scope, target, "user", purpose, beforeRelease, failedTokenSha256, undefined, holdMs);
   const submodule = purpose === "git" ? await withSystemTx(pool, tx => workspaceSubmoduleSource(tx, workspace.id, repository)) : null;
   if (!submodule) throw new HttpError(403, "github_repository_access_required", "This repository is not part of this workspace.");
-  return readOnlyToken(await token(scope, submodule, "read", "sync", beforeRelease, failedTokenSha256));
+  return readOnlyToken(await token(scope, submodule, "read", "sync", beforeRelease, failedTokenSha256), holdMs);
 }
-/** A submodule's read-only token as the worker caches it. */
-export const readOnlyToken = (granted: { token: string; expiresAt: number }) =>
-  ({ token: granted.token, expiresAt: Math.min(granted.expiresAt, Date.now() + TOKEN_CACHE_MS) });
+/** A submodule's read-only token as the worker caches it: two minutes, or for a holding worker (`holdMs`) until the
+ * margin before the installation token's own one-hour expiry. */
+export const readOnlyToken = (granted: { token: string; expiresAt: number }, holdMs?: number) =>
+  ({ token: granted.token, expiresAt: holdMs ? heldGithubDeadline(granted.expiresAt, holdMs) : Math.min(granted.expiresAt, Date.now() + TOKEN_CACHE_MS) });
 
 /** Whether a copy may be forked for this workspace: every submodule the copy fetched is one its creator can read
  * (or that GitHub said was public at this create). A fetched row with no repository id names nothing a create
