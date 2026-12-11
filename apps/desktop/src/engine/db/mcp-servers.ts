@@ -252,6 +252,8 @@ export interface ListMcpServersOptions {
   /** undefined: every row; null: This computer rows only; a repos.id: This computer rows plus that repository's. */
   repoId?: string | null;
   includeDeleted?: boolean;
+  /** "created" keeps declaration order, which first-wins resolution depends on. Default "name". */
+  order?: "name" | "created";
 }
 
 export function listMcpServers(options: ListMcpServersOptions = {}): McpServerRecord[] {
@@ -266,7 +268,7 @@ export function listMcpServers(options: ListMcpServersOptions = {}): McpServerRe
   const rows = openZerosDb()
     .prepare(
       `SELECT * FROM mcp_servers ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-        ORDER BY lower(name), repo_id IS NOT NULL, created_at, rowid`,
+        ORDER BY ${options.order === "created" ? "created_at, rowid" : "lower(name), repo_id IS NOT NULL, created_at, rowid"}`,
     )
     .all(...params) as ServerRow[];
   return rows.map(toRecord);

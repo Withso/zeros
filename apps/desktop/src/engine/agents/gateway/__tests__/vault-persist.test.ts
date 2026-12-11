@@ -10,6 +10,7 @@ import {
   parseVaultBlob,
   parseVaultControl,
   vaultControlLine,
+  vaultSeedFromStore,
   vaultSeedLine,
   type VaultSnapshot,
 } from "../vault-persist";
@@ -75,6 +76,19 @@ describe("vaultSeedLine (host → engine restore)", () => {
     const msg = JSON.parse(line);
     expect(msg.type).toBe(MCP_VAULT_SEED_TYPE);
     expect(msg.data).toEqual(SNAP);
+  });
+});
+
+describe("vaultSeedFromStore (host boot seed)", () => {
+  it("seeds an empty vault when nothing is stored, so the engine knows restoration finished", () => {
+    expect(vaultSeedFromStore(false, null)).toEqual({});
+  });
+  it("seeds a readable stored vault", () => {
+    expect(vaultSeedFromStore(true, JSON.stringify(SNAP))).toEqual(SNAP);
+  });
+  it("sends nothing for a stored vault it cannot read, so no import persists over it", () => {
+    expect(vaultSeedFromStore(true, null)).toBeNull();
+    expect(vaultSeedFromStore(true, "not json")).toBeNull();
   });
 });
 

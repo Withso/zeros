@@ -6,3 +6,8 @@ export function mcpCredentialKey(id: string | undefined, url?: string, repoRoot?
   const resource = url ? canonicalResourceUri(url) : "stdio";
   return !id && !repoRoot ? resource : JSON.stringify(["mcp", repoRoot ?? "user", id ?? resource, resource]);
 }
+
+/** This computer servers in zeros.db: credentials follow the account, not the settings file that declared the server. */
+export function mcpAccountKey(accountId: string): string {
+  return JSON.stringify(["mcp-account", accountId]);
+}

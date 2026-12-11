@@ -1,7 +1,7 @@
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
-import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
+import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -1470,6 +1470,8 @@ export class WorkspaceService {
   private gatewayAccessor: ((repoRoot?: string) => McpGateway | null | Promise<McpGateway | null>) | null = null;
   private mcpCommit?: McpSettingsCommit;
   setMcpCommit(commit: McpSettingsCommit): void { this.mcpCommit = commit; }
+  private mcpSerialize?: McpSettingsSerialize;
+  setMcpSettingsLock(serialize: McpSettingsSerialize): void { this.mcpSerialize = serialize; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
   private nativeExtensionReader:
@@ -3896,7 +3898,7 @@ export class WorkspaceService {
           input.repoRoot = personalRepoRoot(input.repoRoot);
           this.assertSettingsRepoRoot(input.repoRoot, false);
         }
-        return "server" in input ? opMcpSaveServer(input, this.mcpCommit) : opMcpDeleteServer(input, this.mcpCommit);
+        return "server" in input ? opMcpSaveServer(input, this.mcpCommit, this.mcpSerialize) : opMcpDeleteServer(input, this.mcpCommit, this.mcpSerialize);
       }
       case "mcp.probe":
       case "mcp.cancelProbe": {

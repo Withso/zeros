@@ -4,6 +4,24 @@ import { mcpServerSchema, type McpSettingsServer } from "./schema";
 import { opSettingsRead, opSettingsWrite } from "./ops";
 import { OAuthVault, type BackendCredentials } from "../agents/gateway/oauth-provider";
 import { mcpCredentialKey } from "../agents/gateway/credential-key";
+import { GitError } from "../git/errors";
+import { mcpLocalStoreActive, mcpLocalStoreEnabled } from "./mcp-local-store";
+
+/** The same lock the one-time import plans and commits under. */
+export const MCP_SETTINGS_LOCK = "mcp-settings-transaction";
+export const MCP_SETTINGS_MOVING_MESSAGE = "This computer servers are being moved; editing is off in this dev build.";
+
+/** Once imported, TOML is no longer read, so a write there would be silently lost. Until saves move to zeros.db,
+ *  refuse them. Off the dev flag this is always false and changes nothing. */
+export function assertMcpSettingsWritable(): void {
+  if (mcpLocalStoreActive()) throw new GitError({ code: "MCP_SETTINGS_MOVING", message: MCP_SETTINGS_MOVING_MESSAGE });
+}
+
+/** With the local store on, saves that hold no credentials join the import's settings lock too, so each lands
+ *  wholly before the import reads the files or is refused after it. Flag off: runs directly, as before. */
+export function withMcpSettingsLock<T>(vault: () => OAuthVault, run: () => T): T | Promise<T> {
+  return mcpLocalStoreEnabled() ? vault().exclusive(MCP_SETTINGS_LOCK, async () => run()) : run();
+}
 
 const valueChanges = z.record(z.string().min(1).max(256), z.string().max(16384).nullable())
   .refine(value => Object.keys(value).length <= 128);
@@ -16,6 +34,7 @@ export const mcpSaveInputSchema = z.object({
 export type McpSaveInput = z.infer<typeof mcpSaveInputSchema>;
 export type McpGatewaySecretChanges = NonNullable<McpSaveInput["secrets"]>;
 export type McpSettingsWrite = ReturnType<typeof opSettingsWrite>;
+export type McpSettingsSerialize = (write: () => McpSettingsWrite) => McpSettingsWrite | Promise<McpSettingsWrite>;
 export type McpSettingsCommit = (server: McpSettingsServer | null, changes: McpGatewaySecretChanges, repoRoot: string | undefined, write: () => McpSettingsWrite, previous: Record<string, unknown> | null) => Promise<McpSettingsWrite>;
 
 /** On save, stage valid credentials durably before changing settings; publish to the live vault only after the file write succeeds. */
@@ -23,7 +42,8 @@ export function commitMcpCredentials(vault: OAuthVault, server: McpSettingsServe
   const target = server ?? mcpServerSchema.parse(previous);
   const key = mcpCredentialKey(target.credential_id, target.transport === "stdio" ? undefined : target.url, repoRoot);
   // Lock the shared settings array and fence OAuth refresh for this entry through durable acknowledgement.
-  return vault.exclusive("mcp-settings-transaction", () => vault.exclusive(key, async () => {
+  return vault.exclusive(MCP_SETTINGS_LOCK, () => vault.exclusive(key, async () => {
+  assertMcpSettingsWritable();
   if (!server) {
     const prior = mcpServerSchema.parse(previous);
     if (!prior.credential_id) return write(); // legacy URI keys may be shared
@@ -102,10 +122,11 @@ export function replaceMcpServer(servers: unknown[], previous: Record<string, un
 }
 
 /** Read and replace synchronously so each engine edit starts from the latest array. */
-export async function opMcpSaveServer(input: McpSaveInput, commit?: McpSettingsCommit): Promise<McpSettingsWrite> {
+export async function opMcpSaveServer(input: McpSaveInput, commit?: McpSettingsCommit, serialize?: McpSettingsSerialize): Promise<McpSettingsWrite> {
   const validated = mcpServerSchema.safeParse(input.server);
   if (!validated.success) throw new Error("Invalid MCP configuration. Review the server details.");
   const write = () => {
+    assertMcpSettingsWritable();
     const current = opSettingsRead(input.layer, input.repoRoot).doc;
     const raw = (current.mcp as { servers?: unknown } | undefined)?.servers;
     const next = replaceMcpServer(Array.isArray(raw) ? raw : [], input.previous, input.server);
@@ -115,7 +136,7 @@ export async function opMcpSaveServer(input: McpSaveInput, commit?: McpSettingsC
     if (!commit) throw new Error("MCP credential storage is unavailable. Reconnect and try again.");
     return commit(validated.data, input.secrets ?? {}, input.repoRoot, write, input.previous);
   }
-  return write();
+  return serialize ? serialize(write) : write();
 }
 
 export const mcpDeleteInputSchema = mcpSaveInputSchema.omit({ server: true, secrets: true }).extend({ previous: z.record(z.string(), z.unknown()) });
@@ -124,12 +145,13 @@ export function removeMcpServer(servers: unknown[], previous: Record<string, unk
   replaceMcpServer(servers, previous, previous);
   return servers.filter(entry => !sameSavedValue(entry, previous));
 }
-export async function opMcpDeleteServer(input: z.infer<typeof mcpDeleteInputSchema>, commit?: McpSettingsCommit): Promise<McpSettingsWrite> {
+export async function opMcpDeleteServer(input: z.infer<typeof mcpDeleteInputSchema>, commit?: McpSettingsCommit, serialize?: McpSettingsSerialize): Promise<McpSettingsWrite> {
   const write = () => {
+    assertMcpSettingsWritable();
     const current = opSettingsRead(input.layer, input.repoRoot).doc;
     const raw = (current.mcp as { servers?: unknown } | undefined)?.servers;
     const servers = removeMcpServer(Array.isArray(raw) ? raw : [], input.previous);
     return opSettingsWrite(input.layer, { mcp: { servers } }, input.repoRoot);
   };
-  return commit ? commit(null, {}, input.repoRoot, write, input.previous) : write();
+  return commit ? commit(null, {}, input.repoRoot, write, input.previous) : serialize ? serialize(write) : write();
 }

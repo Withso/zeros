@@ -32,3 +32,5 @@ c03ae82370c0825bc7f383a4669f34d4f9544f37:apps/desktop/src/renderer/platform/brid
 8bf9a1d64f0d2a901dc31fe434e691f1804232c9:apps/desktop/src/engine/git/__tests__/submodules.test.ts:generic-api-key:544
 # Synthetic invite text for the native acceptance regression. The successor generates it in the test.
 ce27f685b48dfcc6f3c78cc020cd9434a43a732b:scripts/__tests__/dev-acceptance.test.ts:generic-api-key:190
+# Fake MCP credential id (a random UUID) in the TOML import test; the next commit marks the line gitleaks:allow.
+7b91538618e7e2ef07414dd29f8a0f656c8bc40a:apps/desktop/src/engine/settings/__tests__/mcp-import.test.ts:generic-api-key:18

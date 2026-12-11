@@ -1,4 +1,4 @@
-import { mcpCredentialKey } from "./gateway/credential-key";
+import { mcpAccountKey, mcpCredentialKey } from "./gateway/credential-key";
 import { isLoopbackHost } from "./gateway/oauth-url";
 // ──────────────────────────────────────────────────────────
 // MCP registry helpers — normalize before handing to adapters.
@@ -35,6 +35,9 @@ import {
   type RawSettingsDoc,
   type SettingsLayerName,
 } from "../settings/schema";
+import { projectIdForRoot } from "../db/projects";
+import { listMcpServers, mcpAccountForRepo, mcpServerIdsExcludedInRepo, type McpServerRecord } from "../db/mcp-servers";
+import { mcpLocalStoreActive } from "../settings/mcp-local-store";
 import type { McpServerRegistration } from "./types";
 import { INVALID_SAVED_VARIABLE_NAME, type UnavailableMcpServer } from "./mcp-registration";
 import { mcpSecretEnvAlias } from "@zeros/protocol/mcp-secrets";
@@ -98,7 +101,7 @@ function stripSecretSentinels(
  *  `enabled`/`transport` bookkeeping into the discriminated shape, strip any
  *  Keychain-sentinel secrets (never put a secret in MCP config — see above),
  *  omit empty optionals. */
-function toRegistration(s: McpSettingsServer, repoRoot?: string): McpServerRegistration {
+function toRegistration(s: McpSettingsServer, repoRoot?: string, credentialKey?: string): McpServerRegistration {
   if (s.transport === "stdio") {
     const env = stripSecretSentinels(s.env);
     const envFromEnv = s.credential_id ? Object.fromEntries(Object.entries(s.env ?? {}).filter(([, value]) => value === MCP_SECRET_SENTINEL)
@@ -110,7 +113,7 @@ function toRegistration(s: McpSettingsServer, repoRoot?: string): McpServerRegis
       ...(s.cwd ? { cwd: s.cwd } : {}),
       ...(s.args ? { args: s.args } : {}),
       ...(env ? { env } : {}),
-      ...(Object.keys(envFromEnv).length ? { envFromEnv, credentialKey: mcpCredentialKey(s.credential_id, undefined, repoRoot) } : {}),
+      ...(Object.keys(envFromEnv).length ? { envFromEnv, credentialKey: credentialKey ?? mcpCredentialKey(s.credential_id, undefined, repoRoot) } : {}),
       ...(s.listen_url ? { listenUrl: s.listen_url } : {}),
     };
   }
@@ -300,6 +303,18 @@ async function readTrustedRepoLocalDoc(
   warnings: string[],
   workspace = false,
 ): Promise<unknown> {
+  const filePath = await trustedRepoLocalFile(repoRoot, warnings, workspace);
+  return filePath === undefined ? undefined : readLayerDoc(filePath);
+}
+
+/** The personal settings file the resolver would read for this checkout, or
+ * undefined when there is none or Git does not confirm it (with a warning).
+ * The one-time zeros.db import uses the same gate. */
+export async function trustedRepoLocalFile(
+  repoRoot: string,
+  warnings: string[],
+  workspace = false,
+): Promise<string | undefined> {
   const legacy = repoLocalSettingsPath(repoRoot);
   let filePath = workspace ? workspaceSettingsPath(repoRoot) : legacy;
   if (workspace && filePath !== legacy && existsSync(legacy)) {
@@ -352,7 +367,7 @@ async function readTrustedRepoLocalDoc(
     );
     return undefined;
   }
-  return readLayerDoc(filePath);
+  return filePath;
 }
 
 /** Resolve the effective MCP registry from the USER file plus MANAGED policy
@@ -363,6 +378,8 @@ async function readTrustedRepoLocalDoc(
  *  `resolveMcpServersForRepo` — async, because establishing the repo-local
  *  trust boundary shells git. */
 export function resolveMcpServers(): ResolvedMcpRegistry {
+  const stored = resolveStoredMcpServers();
+  if (stored) return stored;
   return composeMcpRegistry(
     {
       user: readLayerDoc(userSettingsPath()),
@@ -380,6 +397,8 @@ export function resolveMcpServers(): ResolvedMcpRegistry {
 export async function resolveMcpServersForRepo(
   repoRoot: string,
 ): Promise<ResolvedMcpRegistry> {
+  const stored = resolveStoredMcpServers(repoRoot);
+  if (stored) return stored;
   const warnings: string[] = [];
   const main = personalRepoRoot(repoRoot);
   const checkout = personalWorkspaceRoot(repoRoot);
@@ -422,12 +441,108 @@ function isLoopbackUrl(raw: string): boolean {
  *  gateway entry is skipped with a warning rather than silently never mounted.
  *  The per-layer file model is kept local here to isolate it from this
  *  security-sensitive resolver. */
+/** With the local store on and imported, This computer servers come from
+ *  zeros.db: the repository's rows, then rows for every repository minus that
+ *  repository's exclusions. Managed policy is still read live and wins. The
+ *  user, repository and workspace TOML layers are not read. Null keeps TOML
+ *  as the source, including when the database cannot be read. */
+function resolveStoredMcpServers(repoRoot?: string): ResolvedMcpRegistry | null {
+  if (!mcpLocalStoreActive()) return null;
+  try {
+    const repoId = repoRoot ? projectIdForRoot(personalRepoRoot(repoRoot)) : null;
+    const rows = listMcpServers({ repoId, order: "created" });
+    const excluded = new Set(repoId ? mcpServerIdsExcludedInRepo(repoId) : []);
+    const stored = [
+      ...rows.filter((row) => row.repoId !== null),
+      ...rows.filter((row) => row.repoId === null && !excluded.has(row.id)),
+    ].map((row) => storedEntry(row, repoId));
+    return composeEntries([...layerEntries("managed", readLayerDoc(managedSettingsPath())), ...stored], []);
+  } catch (error) {
+    console.warn("[agents] MCP store unavailable; reading settings files:", error instanceof Error ? error.message : String(error));
+    return null;
+  }
+}
+
+function storedSource(row: McpServerRecord): SettingsLayerName {
+  switch (row.source) {
+    case "imported:user":
+      return "user";
+    case "imported:repo-local":
+      return "repo-local";
+    case "imported:workspace-local":
+      return "workspace-local";
+    default:
+      return row.repoId === null ? "user" : "repo-local";
+  }
+}
+
+/** The settings-file shape of a stored row, so both sources share one resolver.
+ *  A row with an account keeps its secrets in the vault under that account;
+ *  one without (legacy Keychain values) only drops its markers, as before. */
+function storedEntry(row: McpServerRecord, repoId: string | null): ComposeEntry {
+  const account = mcpAccountForRepo(row.id, repoId ?? "");
+  const off = Object.entries(row.toolPermissions.tools ?? {}).filter(([, value]) => value === "off").map(([tool]) => tool);
+  const common = {
+    ...(account ? { credential_id: row.id } : {}),
+    name: row.name,
+    ...(row.env ? { env: row.env } : {}),
+    ...(row.enabled ? {} : { enabled: false }),
+  };
+  const raw =
+    row.transport === "stdio"
+      ? {
+          ...common,
+          transport: "stdio",
+          command: row.command,
+          ...(row.cwd ? { cwd: row.cwd } : {}),
+          ...(row.listenUrl ? { listen_url: row.listenUrl } : {}),
+          ...(row.args ? { args: row.args } : {}),
+        }
+      : {
+          ...common,
+          transport: row.transport,
+          url: row.url,
+          ...(row.headers ? { headers: row.headers } : {}),
+          ...(row.auth !== "none" ? { auth: row.auth } : {}),
+          ...(row.headerName ? { header_name: row.headerName } : {}),
+          ...(row.headerNames ? { header_names: row.headerNames } : {}),
+          ...(row.oauthClientMode ? { oauth_client_mode: row.oauthClientMode } : {}),
+          ...(row.oauthClientId ? { oauth_client_id: row.oauthClientId } : {}),
+          ...(row.oauthScopes ? { oauth_scopes: row.oauthScopes } : {}),
+          ...(off.length ? { disabled_tools: off } : {}),
+        };
+  return { raw, layer: storedSource(row), ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}) };
+}
+
+function layerEntries(layer: SettingsLayerName, raw: unknown, secretRoot?: string): ComposeEntry[] {
+  if (raw === undefined) return [];
+  const { doc } = sanitizeLayer(raw, layer);
+  const list = (doc.mcp as { servers?: unknown } | undefined)?.servers;
+  return Array.isArray(list) ? list.map((entry) => ({ raw: entry, layer, secretRoot })) : [];
+}
+
 function composeMcpRegistry(
   rawByLayer: Partial<Record<SettingsLayerName, unknown>>,
   warnings: string[],
   repoRoot?: string,
   workspaceRoot?: string,
 ): ResolvedMcpRegistry {
+  const entries = MCP_LAYER_PRECEDENCE.flatMap((layer) =>
+    layerEntries(layer, rawByLayer[layer], layer === "repo-local" ? repoRoot : layer === "workspace-local" ? workspaceRoot : undefined),
+  );
+  return composeEntries(entries, warnings);
+}
+
+/** One declared server in precedence order. Store rows carry their account's
+ *  vault key, which replaces the key derived from the settings file. */
+interface ComposeEntry {
+  raw: unknown;
+  layer: SettingsLayerName;
+  secretRoot?: string;
+  credentialKey?: string;
+}
+
+function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): ResolvedMcpRegistry {
   const servers: McpServerRegistration[] = [];
   const sources: SettingsLayerName[] = [];
   const gatewayBackends: GatewayBackend[] = [];
@@ -435,88 +550,80 @@ function composeMcpRegistry(
   const seenNames = new Set<string>();
   const seenTargets = new Set<string>();
 
-  for (const layer of MCP_LAYER_PRECEDENCE) {
-    const raw = rawByLayer[layer];
-    if (raw === undefined) continue;
-    const { doc } = sanitizeLayer(raw, layer);
-    const list = (doc.mcp as { servers?: unknown } | undefined)?.servers;
-    if (!Array.isArray(list)) continue;
-    for (const entry of list) {
-      const parsed = mcpServerSchema.safeParse(entry);
-      if (!parsed.success) continue;
-      const s = parsed.data;
-      const secretRoot = layer === "repo-local" ? repoRoot : layer === "workspace-local" ? workspaceRoot : undefined;
-      // Gateway-managed (auth:"oauth"|"header") servers are NOT injected
-      // directly — the global gateway brokers auth + fronts them. Partition
-      // them out (same name/url dedup namespace as direct servers, so a name
-      // can't be both).
-      if (
-        s.transport !== "stdio" &&
-        (s.auth === "oauth" || s.auth === "header")
-      ) {
-        if (s.enabled === false) {
-          seenNames.add(s.name);
-          continue;
-        }
-        const target = `${s.transport}:${s.url}`;
-        if (seenNames.has(s.name) || seenTargets.has(target)) continue;
-        seenNames.add(s.name);
-        seenTargets.add(target);
-        gatewayBackends.push({
-          name: s.name,
-          ...(s.credential_id || secretRoot ? { credentialKey: mcpCredentialKey(s.credential_id, s.url, secretRoot) } : {}),
-          ...(s.header_names ? { headerNames: s.header_names } : {}),
-          ...(s.oauth_client_mode ? { clientMode: s.oauth_client_mode } : {}),
-          ...(s.transport === "sse" ? { transport: "sse" as const } : {}),
-          url: s.url,
-          ...(isLoopbackUrl(s.url) ? { allowLoopback: true } : {}),
-          auth: s.auth,
-          ...(s.env ? { variables: s.env } : {}),
-          ...(s.headers ? { sealedHeaders: Object.entries(s.headers).filter(([, value]) => value === MCP_SECRET_SENTINEL).map(([name]) => name) } : {}),
-          ...(s.headers && Object.keys(s.headers).length ? { headers: stripSecretSentinels(s.headers) } : {}),
-          ...(s.auth === "header"
-            ? {
-                headerName: s.header_name || "Authorization",
-                ...(s.headers && Object.keys(s.headers).length
-                  ? { headers: stripSecretSentinels(s.headers) }
-                  : {}),
-              }
-            : {}),
-          ...(s.auth === "oauth" && s.oauth_client_id
-            ? { clientId: s.oauth_client_id }
-            : {}),
-          ...(s.auth === "oauth" && s.oauth_scopes?.length ? { scopes: s.oauth_scopes } : {}),
-          ...(s.disabled_tools && s.disabled_tools.length
-            ? { disabledTools: s.disabled_tools }
-            : {}),
-          source: layer,
-        });
-        continue;
-      }
-      // A disabled entry shadows the same name in less specific layers.
+  for (const { raw: entry, layer, secretRoot, credentialKey } of entries) {
+    const parsed = mcpServerSchema.safeParse(entry);
+    if (!parsed.success) continue;
+    const s = parsed.data;
+    // Gateway-managed (auth:"oauth"|"header") servers are NOT injected
+    // directly — the global gateway brokers auth + fronts them. Partition
+    // them out (same name/url dedup namespace as direct servers, so a name
+    // can't be both).
+    if (
+      s.transport !== "stdio" &&
+      (s.auth === "oauth" || s.auth === "header")
+    ) {
       if (s.enabled === false) {
         seenNames.add(s.name);
         continue;
       }
-      const target =
-        s.transport !== "stdio"
-          ? `${s.transport}:${s.url}`
-          : `stdio:${JSON.stringify([s.command, s.args ?? [], s.cwd ?? ""])}`;
-      if (seenNames.has(s.name) || seenTargets.has(target)) continue; // first-wins = higher precedence
+      const target = `${s.transport}:${s.url}`;
+      if (seenNames.has(s.name) || seenTargets.has(target)) continue;
       seenNames.add(s.name);
       seenTargets.add(target);
-      let reg: McpServerRegistration;
-      try {
-        reg = toRegistration(s, secretRoot);
-      } catch {
-        // The entry keeps its name, so a less specific layer's server of the
-        // same name cannot silently stand in for it.
-        unavailable.push({ name: s.name, detail: INVALID_SAVED_VARIABLE_NAME });
-        continue;
-      }
-      servers.push(reg);
-      sources.push(layer);
+      gatewayBackends.push({
+        name: s.name,
+        ...(credentialKey ? { credentialKey } : s.credential_id || secretRoot ? { credentialKey: mcpCredentialKey(s.credential_id, s.url, secretRoot) } : {}),
+        ...(s.header_names ? { headerNames: s.header_names } : {}),
+        ...(s.oauth_client_mode ? { clientMode: s.oauth_client_mode } : {}),
+        ...(s.transport === "sse" ? { transport: "sse" as const } : {}),
+        url: s.url,
+        ...(isLoopbackUrl(s.url) ? { allowLoopback: true } : {}),
+        auth: s.auth,
+        ...(s.env ? { variables: s.env } : {}),
+        ...(s.headers ? { sealedHeaders: Object.entries(s.headers).filter(([, value]) => value === MCP_SECRET_SENTINEL).map(([name]) => name) } : {}),
+        ...(s.headers && Object.keys(s.headers).length ? { headers: stripSecretSentinels(s.headers) } : {}),
+        ...(s.auth === "header"
+          ? {
+              headerName: s.header_name || "Authorization",
+              ...(s.headers && Object.keys(s.headers).length
+                ? { headers: stripSecretSentinels(s.headers) }
+                : {}),
+            }
+          : {}),
+        ...(s.auth === "oauth" && s.oauth_client_id
+          ? { clientId: s.oauth_client_id }
+          : {}),
+        ...(s.auth === "oauth" && s.oauth_scopes?.length ? { scopes: s.oauth_scopes } : {}),
+        ...(s.disabled_tools && s.disabled_tools.length
+          ? { disabledTools: s.disabled_tools }
+          : {}),
+        source: layer,
+      });
+      continue;
     }
+    // A disabled entry shadows the same name in less specific layers.
+    if (s.enabled === false) {
+      seenNames.add(s.name);
+      continue;
+    }
+    const target =
+      s.transport !== "stdio"
+        ? `${s.transport}:${s.url}`
+        : `stdio:${JSON.stringify([s.command, s.args ?? [], s.cwd ?? ""])}`;
+    if (seenNames.has(s.name) || seenTargets.has(target)) continue; // first-wins = higher precedence
+    seenNames.add(s.name);
+    seenTargets.add(target);
+    let reg: McpServerRegistration;
+    try {
+      reg = toRegistration(s, secretRoot, credentialKey);
+    } catch {
+      // The entry keeps its name, so a less specific layer's server of the
+      // same name cannot silently stand in for it.
+      unavailable.push({ name: s.name, detail: INVALID_SAVED_VARIABLE_NAME });
+      continue;
+    }
+    servers.push(reg);
+    sources.push(layer);
   }
   return { servers, sources, gatewayBackends, unavailable, warnings };
 }

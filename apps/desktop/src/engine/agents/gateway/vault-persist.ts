@@ -62,6 +62,13 @@ export function parseVaultBlob(
   }
 }
 
+/** Host side: the boot seed for a stored blob. Nothing stored seeds an empty
+ *  vault so the engine knows restoration is complete; a stored blob that cannot
+ *  be read sends nothing, so nothing waiting for the seed can persist over it. */
+export function vaultSeedFromStore(stored: boolean, raw: string | null): VaultSnapshot | null {
+  return stored ? parseVaultBlob(raw) : {};
+}
+
 /** The engine→host control line (newline-terminated) asking main to persist the
  *  current snapshot. Carries plaintext tokens — only ever written to the private
  *  control fd, never stdout/stderr or the bridge. */
