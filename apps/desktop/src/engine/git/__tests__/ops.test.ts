@@ -1164,7 +1164,7 @@ describe("write ops", () => {
     const ws = getWorkspace(workspaceId);
     // A workspace file an older build wrote, still holding an MCP server zeros.db does not.
     const privateFile = path.join(ws.path, ".zeros/settings.toml");
-    const before = '[mcp.servers.local]\ncommand = "echo"\n';
+    const before = '[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
     await mkdir(path.dirname(privateFile), { recursive: true });
     await writeFile(privateFile, before);
     ensureLocalSettingsIgnored(ws.path, ".zeros/settings.toml");

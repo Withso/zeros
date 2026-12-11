@@ -362,7 +362,7 @@ describe("settings in zeros.db, a file held open by another program", () => {
 });
 
 describe("settings in zeros.db", () => {
-  it("imports settings.toml once, then neither reads nor rewrites it", () => {
+  it("imports settings.toml once: later edits to the file do not replace stored Git settings, and saving them leaves the file as it is", () => {
     const file = path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
     writeFileSync(file, '[git]\nbase_branch = "develop"\n');
     importLocalSettingsAtBoot();
