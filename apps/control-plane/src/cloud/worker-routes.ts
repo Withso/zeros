@@ -1,4 +1,4 @@
-import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE } from "./contract.js";
+import { CLOUD_V2_HISTORY_GZIP_MAX_RATIO, DEV_FIXTURE_GIT_FEATURE, GITHUB_TOKEN_HOLD_FEATURE, GITHUB_TOKEN_LONG_HOLD_FEATURE, HISTORY_CADENCE_FEATURE, HISTORY_GZIP_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
@@ -107,8 +107,6 @@ export type CloudV2WorkerRouteDeps = {
   historyCadence?: boolean;
   /** CLOUD_V2_HISTORY_GZIP_ENABLED: config.historyGzip for batching workers that advertise history-gzip-v1. */
   historyGzip?: boolean;
-  /** CLOUD_V2_GITHUB_TOKEN_HOLD_ENABLED: what a legacy workspace's hold-capable worker is granted. */
-  githubTokenHoldMs?: number;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
   /** The worker's agent created a PR: run the control plane's own lookup for the branch, as `userId`, which selects and
    * records it (`repository`: one after the first, by its configured name). */
@@ -131,8 +129,18 @@ export type CloudV2WorkerRouteDeps = {
 };
 const unauthorized = () => new HttpError(401, "worker_unauthorized", "Worker authorization is no longer current");
 /** A hold-capable worker drops its credential on a login revision change (pushed, else seen by its next activity pulse),
- * a refused session or a GitHub refusal; this deadline bounds a worker that hears none of them. */
+ * a refused session or a GitHub refusal; this deadline bounds a worker that hears none of them. github-token-hold-v1
+ * drops it only once the new configuration applies (a failing configuration read keeps it): 15 minutes. */
 export const CLOUD_V2_GITHUB_TOKEN_HOLD_MS = 15 * 60_000;
+/** github-token-hold-v2 drops it as soon as it sees the new revision, so it holds as Conductor's worker does: about two
+ * hours of an eight-hour GitHub user token (Conductor refreshes under six hours left), never within
+ * GITHUB_HELD_TOKEN_MARGIN_MS of its own expiry. */
+export const CLOUD_V2_GITHUB_TOKEN_LONG_HOLD_MS = 2 * 60 * 60_000;
+/** A worker's broker deadline for its GitHub credential, by what it advertises; without either feature, two minutes. */
+export function githubTokenHoldMs(features: ReadonlySet<string>): number | undefined {
+  return features.has(GITHUB_TOKEN_LONG_HOLD_FEATURE) ? CLOUD_V2_GITHUB_TOKEN_LONG_HOLD_MS
+    : features.has(GITHUB_TOKEN_HOLD_FEATURE) ? CLOUD_V2_GITHUB_TOKEN_HOLD_MS : undefined;
+}
 /** Pull request reports per worker token: a burst of this many, then one per this long. */
 const PR_REPORT_BURST = 3, PR_REPORT_REFILL_MS = 60_000;
 function assertLegacyMaterial(workspace: CloudV2WorkerSession) {
@@ -852,7 +860,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       deps.logger?.warn("[cloud-v2] GitHub credential unavailable", { workspaceId: workspace.id.slice(0, 8), ...failure });
       return c.json({ error: { code: "github_token_unavailable", reason: failure.reason } }, 409);
     };
-    const holdMs = deps.githubTokenHoldMs && workerFeatures(c).has(GITHUB_TOKEN_HOLD_FEATURE) ? deps.githubTokenHoldMs : undefined;
+    const holdMs = githubTokenHoldMs(workerFeatures(c));
     let auth: Awaited<ReturnType<typeof session>> | undefined, input: z.infer<typeof GithubTokenRequestSchema>;
     if (deps.githubWorkerToken && deps.store.workerSessionIn && smallWorkerBody(c)) {
       const { token, bootId } = credentials(c);

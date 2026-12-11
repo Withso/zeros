@@ -36,7 +36,7 @@ it("keeps optional managed Git identity bounded and identical across the indepen
 });
 
 it("keeps the standalone control-plane constants identical to the worker contract", () => {
-  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO"] as const)
+  for (const name of ["CLOUD_V2_RELAY_PROTOCOL", "CLOUD_V2_WORKER_PORT", "CLOUD_V2_WORKER_BRIDGE_PATH", "CLOUD_V2_WORKER_BRIDGE_PROTOCOL", "CLOUD_V2_MAX_FRAME_BYTES", "CLOUD_V2_MAX_HISTORY_ROWS", "GITHUB_TOKEN_HOLD_FEATURE", "GITHUB_TOKEN_LONG_HOLD_FEATURE", "HISTORY_CADENCE_FEATURE", "HISTORY_GZIP_FEATURE", "CLOUD_V2_HISTORY_GZIP_MAX_RATIO"] as const)
     expect(control[name]).toBe(shared[name]);
 });
 
