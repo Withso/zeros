@@ -2434,6 +2434,8 @@ export interface SettingsReadWire {
   doc: SettingsDoc;
   exists: boolean;
   error?: string;
+  /** The layer's file (its MCP servers and literal env values) could not be read; `doc` holds the rest. */
+  fileError?: string;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
 }

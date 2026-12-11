@@ -85,6 +85,8 @@ function layerRefFor(layer: Exclude<ReadableLayer, "managed">, repoRoot?: string
 export interface SettingsReadOpResult extends ReadSettingsResult {
   layer: ReadableLayer;
   path: string;
+  /** The layer's file, which still holds its MCP servers and literal env values, could not be read: `doc` lacks them. */
+  fileError?: string;
 }
 
 export function opSettingsRead(
@@ -105,6 +107,7 @@ export function opSettingsRead(
     doc: omitReservedProviderEnv(read.doc),
     exists: read.exists,
     ...(read.error ? { error: read.error } : {}),
+    ...(read.fileError ? { fileError: read.fileError } : {}),
   };
 }
 

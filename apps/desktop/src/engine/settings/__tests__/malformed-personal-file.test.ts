@@ -17,7 +17,10 @@ const write = (file: string, text: string) => {
   writeFileSync(file, text);
 };
 
-/** Settings live in zeros.db: a broken personal file is reported and left as it is, and never blocks a save. */
+/**
+ * Settings live in zeros.db: a broken personal file is reported and left as it is, and never blocks a save of values
+ * zeros.db holds. A save that changes the file's own values (MCP servers, literal env values) is refused instead.
+ */
 describe("a malformed or unsafe personal settings file", () => {
   let dir: string;
   let repo: string;
@@ -46,6 +49,15 @@ describe("a malformed or unsafe personal settings file", () => {
       expect(readFileSync(file, "utf8")).toBe(malformed);
     },
   );
+
+  it("is reported by settings.read beside the values zeros.db holds", () => {
+    write(path.join(repo, ".zeros/settings.local.toml"), malformed);
+    opSettingsWrite("repo-local", { git: { remote: "upstream" } }, repo);
+    const read = opSettingsRead("repo-local", repo);
+    expect(read.doc).toEqual({ git: { remote: "upstream" } });
+    expect(read.error).toBeUndefined();
+    expect(read.fileError).toEqual(expect.any(String));
+  });
 
   it.each([
     [malformed, /invalid TOML/],
