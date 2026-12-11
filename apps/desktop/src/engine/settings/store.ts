@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { isZerosDbSealedForRuntimeHandoff, openZerosDb } from "../db/database";
@@ -200,23 +200,61 @@ function appendMigrationNote(db: Database.Database, scope: Scope, note: string):
   upsertRow(db, scope, MIGRATION_NOTES_KEY, JSON.stringify([...notes, note]));
 }
 
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | null)?.code;
+}
+
+/**
+ * Whether the folder rows were saved under is now `newRoot` (already canonical). Any doubt answers no:
+ * - A case-only rename on a case-insensitive volume: the old spelling still resolves, to exactly the new folder.
+ * - Otherwise only a definite ENOENT counts as gone; EACCES, ESTALE (NFS) or any other error is not a move.
+ * - The old parent must still exist on the new folder's device and not be empty: an unmounted volume leaves
+ *   its empty mount-point directory behind, on another device or on the root volume.
+ */
+export function repoFolderMovedTo(oldRoot: string, newRoot: string): boolean {
+  if (oldRoot === newRoot) return false;
+  if (oldRoot.toLowerCase() === newRoot.toLowerCase()) {
+    try {
+      if (realpathSync.native(oldRoot) === newRoot) return true;
+    } catch {
+      // Not this volume's other spelling of the folder; the checks below decide.
+    }
+  }
+  try {
+    lstatSync(oldRoot);
+    return false;
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") return false;
+  }
+  try {
+    const parent = path.dirname(oldRoot);
+    if (statSync(parent).dev !== statSync(newRoot).dev) return false;
+    return readdirSync(parent).length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A folder seen for the first time takes over the settings of a moved or renamed folder. The remote identity is
  * read from a file anyone can write, so it only ever moves rows away from a folder that is gone: exactly one other
- * folder with this identity holds rows, and that folder no longer exists. A second clone, or any doubt, adopts nothing.
+ * folder with this identity holds live rows, and that folder no longer exists (see repoFolderMovedTo). A second
+ * clone, or any doubt, adopts nothing.
  */
 function adoptMovedRepoRows(db: Database.Database, scope: Scope): { from: string; fromId: string } | null {
   if (scope.table !== "repo_settings") return null;
   const identity = repoIdentity(scope.rootPath);
   if (!identity) return null;
   if (db.prepare("SELECT 1 FROM repo_settings WHERE repo_id = ? LIMIT 1").get(scope.id)) return null;
+  // Deprecated rows are kept unread; a folder holding only those has no settings to hand over.
   const candidates = db
-    .prepare("SELECT repo_id, MIN(root_path) AS root_path FROM repo_settings WHERE identity_key = ? AND repo_id <> ? GROUP BY repo_id")
+    .prepare(
+      `SELECT repo_id, MIN(root_path) AS root_path FROM repo_settings
+       WHERE identity_key = ? AND repo_id <> ? AND deprecated_at IS NULL GROUP BY repo_id`,
+    )
     .all(identity, scope.id) as Array<{ repo_id: string; root_path: string }>;
   const [candidate] = candidates;
-  if (candidates.length !== 1 || !candidate || existsSync(candidate.root_path)) return null;
-  // A folder on a volume that is not mounted has not moved.
-  if (!existsSync(path.dirname(candidate.root_path))) return null;
+  if (candidates.length !== 1 || !candidate || !repoFolderMovedTo(candidate.root_path, scope.rootPath)) return null;
   db.prepare(
     "UPDATE repo_settings SET repo_id = ?, root_path = ?, updated_at = datetime('now') WHERE repo_id = ?",
   ).run(scope.id, scope.rootPath, candidate.repo_id);
