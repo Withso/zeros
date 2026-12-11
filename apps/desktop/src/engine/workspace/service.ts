@@ -1,7 +1,8 @@
 import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } from "@zeros/protocol/codex-providers";
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
-import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
+import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpRestoreInputSchema, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -560,6 +561,7 @@ function assertRemoteRepoRootAllowed(repoRoot: string, remote: boolean): void {
 const WRITE_OPS = new Set<string>([
   "mcp.saveServer",
   "mcp.deleteServer",
+  "mcp.restoreServer",
   "codeReview.create",
   "codeReview.reply",
   "codeReview.setResolved",
@@ -1472,6 +1474,8 @@ export class WorkspaceService {
   setMcpCommit(commit: McpSettingsCommit): void { this.mcpCommit = commit; }
   private mcpSerialize?: McpSettingsSerialize;
   setMcpSettingsLock(serialize: McpSettingsSerialize): void { this.mcpSerialize = serialize; }
+  private mcpLocalStore?: McpLocalStoreDeps;
+  setMcpLocalStore(store: McpLocalStoreDeps): void { this.mcpLocalStore = store; }
   private mcpProbe?: (input: unknown, secrets: Record<string, unknown>, repoRoot?: string, requestId?: string, cancel?: boolean) => Promise<unknown>;
   setMcpProbe(probe: NonNullable<WorkspaceService["mcpProbe"]>): void { this.mcpProbe = probe; }
   private nativeExtensionReader:
@@ -3437,8 +3441,10 @@ export class WorkspaceService {
             : personalRepoRoot(requestedRoot)
           : undefined;
         if (repoRoot) this.assertSettingsRepoRoot(repoRoot, remote);
-        const result = this.settingsOp(() =>
-          opSettingsRead(layer as ReadableLayer, repoRoot),
+        // With the local MCP store active, This computer servers come from zeros.db.
+        const result = withStoredMcpServers(
+          this.settingsOp(() => opSettingsRead(layer as ReadableLayer, repoRoot)),
+          repoRoot,
         );
         // Strip the raw `text` for remote — it's the unmasked file (secret-shaped
         // env VALUES would leak); the redacted `doc` is enough for the web form.
@@ -3473,6 +3479,8 @@ export class WorkspaceService {
             message: "settings.write requires a `patch` object.",
           });
         }
+        // With the local MCP store active, This computer servers are edited through mcp.saveServer only.
+        assertPatchLeavesMcpServers(layer, repoRoot, patch);
         const hasDesignDirectoryPatch = (() => {
           const design = (patch as Record<string, unknown>).design;
           if (!design || typeof design !== "object" || Array.isArray(design)) {
@@ -3737,6 +3745,8 @@ export class WorkspaceService {
             opSettingsWriteRaw(layer as WritableLayer, text, repoRoot),
           );
         }
+        // With the local MCP store active, the file's MCP servers are no longer read: refuse a raw change to them.
+        assertRawMcpServersUnchanged(layer, repoRoot, rawDocument);
         const rawPath = this.settingsOp(
           () => opSettingsRead(layer as WritableLayer, repoRoot).path,
         );
@@ -3898,7 +3908,14 @@ export class WorkspaceService {
           input.repoRoot = personalRepoRoot(input.repoRoot);
           this.assertSettingsRepoRoot(input.repoRoot, false);
         }
-        return "server" in input ? opMcpSaveServer(input, this.mcpCommit, this.mcpSerialize) : opMcpDeleteServer(input, this.mcpCommit, this.mcpSerialize);
+        const writers = { commit: this.mcpCommit, serialize: this.mcpSerialize, store: this.mcpLocalStore };
+        return "server" in input ? saveMcpServer(input, writers) : deleteMcpServer(input, writers);
+      }
+      // LOCAL-ONLY: Undo for a removed This computer server (local MCP store only).
+      case "mcp.restoreServer": {
+        if (remote || !hostLocalResources) throw new Error("Local MCP configuration must be saved on this device.");
+        if (!this.mcpLocalStore) throw new Error("MCP settings are unavailable. Reconnect and try again.");
+        return restoreStoredMcpServer(mcpRestoreInputSchema.parse(params), this.mcpLocalStore);
       }
       case "mcp.probe":
       case "mcp.cancelProbe": {

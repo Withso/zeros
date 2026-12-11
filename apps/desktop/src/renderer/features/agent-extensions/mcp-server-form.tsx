@@ -11,7 +11,7 @@ import { useSettingsLayer, primeSettingsLayer } from "../settings/use-settings";
 import { useProjects } from "../../state/use-projects";
 import { getMcpSecret } from "../agent/mcp-secrets";
 import { McpServerEditor, type McpProbeResult } from "./mcp-server-editor";
-import { saveMcpDraft, secretChangesFromDraft } from "./mcp-form-save";
+import { saveMcpDraft, savedLocalServer, secretChangesFromDraft } from "./mcp-form-save";
 import { readRawServers, serverFromDraft, MCP_SECRET_SENTINEL, type Draft, type RawServer } from "./mcp-server-model";
 import type { ResolvedCustomizeScope } from "./customize-page";
 import { shouldUseHeadlessMcpAuth } from "./mcp-auth-flow";
@@ -30,7 +30,7 @@ function LocalMcpEditor({ initial: source, initialProject, onBack, onSaved, surf
   initial: RawServer | null; initialProject: string; onBack: () => void; onSaved?: (repoRoot?: string) => void; surfaceActive: boolean; connectOnOpen: boolean;
 }) {
   const [initial, setInitial] = useState(source);
-  const [id] = useState(() => typeof initial?.credential_id === "string" ? initial.credential_id : crypto.randomUUID());
+  const [id, setId] = useState(() => typeof initial?.credential_id === "string" ? initial.credential_id : crypto.randomUUID());
   const [project, setProject] = useState(initialProject);
   const repoRoot = project === "all" ? undefined : project;
   const layerName = repoRoot ? "repo-local" : "user";
@@ -138,10 +138,12 @@ function LocalMcpEditor({ initial: source, initialProject, onBack, onSaved, surf
       const result = await workspaceOp(bridge, "mcp.saveServer", {
         layer: layerName, ...(repoRoot ? { repoRoot } : {}), previous: initial,
         server: { ...server, credential_id: id }, secrets,
-      }) as Pick<SettingsReadWire, "path" | "doc">;
+      }) as Pick<SettingsReadWire, "path" | "doc"> & { savedId?: string };
       assertOwner();
       primeSettingsLayer(layerName, repoRoot, result);
-      saved = readRawServers(result.doc).find(row => row.credential_id === id) ?? { ...server, credential_id: id };
+      const kept = savedLocalServer(result, id, server);
+      saved = kept.saved;
+      setId(kept.id);
       if (statusKey) rememberMcpConnection(statusKey, saved, verification);
     } });
     setInitial(saved);
