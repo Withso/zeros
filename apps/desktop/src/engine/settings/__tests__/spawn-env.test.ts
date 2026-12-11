@@ -12,9 +12,9 @@ import {
   setTeamContext,
 } from "../team-context";
 import { mergeSpawnEnv, parseDotenv, resolveSpawnEnv } from "../spawn-env";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 const providerEnvironmentNames = [
   "AGY_ADC_AUTH",

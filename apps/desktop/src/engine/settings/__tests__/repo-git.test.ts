@@ -8,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { opSettingsWrite } from "../ops";
 import { resolveRepoGit } from "../repo-git";
 import { DEFAULT_BRANCH_PREFIX_TYPE } from "../schema";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 let repoRoot: string;
 let userDir: string;

@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite, opSettingsWriteRaw } from "../ops";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 const malformed = 'settings_version = 2\n[git\nremote = "origin"\n';
 const replacement = 'settings_version = 2\n# repaired\n[git]\nremote = "upstream"\n';

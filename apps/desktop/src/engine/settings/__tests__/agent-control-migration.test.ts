@@ -8,9 +8,9 @@ import {
   retiredAgentControlPatch,
 } from "../agent-control-migration";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite, opSettingsWriteRaw } from "../ops";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 describe("retiring browser and computer-use switches without a Settings row", () => {
   it("removes every retired key and leaves a clean file alone", () => {

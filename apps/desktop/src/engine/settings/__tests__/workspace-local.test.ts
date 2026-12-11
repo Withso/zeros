@@ -18,9 +18,9 @@ import {
   opSettingsWriteRaw,
 } from "../ops";
 import { startSettingsWatcher } from "../watch";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 describe("personal workspace overrides", () => {
   let root: string, repo: string, first: string, second: string;

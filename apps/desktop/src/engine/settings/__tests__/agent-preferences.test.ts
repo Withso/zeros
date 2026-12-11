@@ -5,9 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { syncAgentPreferences } from "../agent-preferences";
 import { opSettingsRead, opSettingsWrite } from "../ops";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 /** The user layer as zeros.db stores it, in TOML form. */
 function storedUserLayer(): string {

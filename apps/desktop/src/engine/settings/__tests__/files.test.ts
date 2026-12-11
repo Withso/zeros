@@ -13,9 +13,9 @@ import {
 } from "../files";
 import { SCHEMA_URL_REPO } from "../schema";
 import { opSettingsRead, opSettingsWriteRaw } from "../ops";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 let dir: string;
 beforeEach(() => {

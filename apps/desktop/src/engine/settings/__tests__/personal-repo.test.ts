@@ -16,9 +16,9 @@ import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { resetLocalSettingsLayersForTesting } from "../local-layers";
 import { personalRepoRoot } from "../personal-repo";
 import { resolveSettings } from "../resolve";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 describe("personal repository settings", () => {
   let root: string;

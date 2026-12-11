@@ -6,9 +6,9 @@ import path from "node:path";
 
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { resolveRepoGit } from "../repo-git";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 describe("git.fetch_submodules setting", () => {
   let root: string;

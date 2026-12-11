@@ -19,7 +19,7 @@ export function freshSettingsDb(): string {
  * Each test gets its own zeros.db. Settings TOML written before a test's first settings read is imported then, as
  * at a first launch; a test that edits a file after that reads the import's copy, so it writes through the ops.
  */
-export function useFreshSettingsDb(): void {
+export function setupFreshSettingsDb(): void {
   let dir: string | null = null;
   beforeEach(() => {
     dir = freshSettingsDb();

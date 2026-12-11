@@ -25,9 +25,9 @@ import {
   type DesignStyleSourceDeclaration,
 } from "../style-sources";
 import { opSettingsWriteRaw } from "../../settings/ops";
-import { useFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 // A one-shot build: counts its runs and writes the output.
 const ONE_SHOT = `const fs = require("node:fs");

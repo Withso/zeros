@@ -6,9 +6,9 @@ import { applyUserProviderConfig, usesProviderApiKey } from "../provider-env";
 import { opSettingsWriteRaw } from "../ops";
 import { seedProviderCredentials } from "../../agents/provider-credentials";
 import { CODEX_AUTH_ENV } from "../../agents/adapters/shared/provider-connection";
-import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "./helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 let dir: string;
 let userDir: string;

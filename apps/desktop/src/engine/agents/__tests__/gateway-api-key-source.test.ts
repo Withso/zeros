@@ -11,9 +11,9 @@ import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 import { applyUserProviderConfig } from "../../settings/provider-env";
 import { opSettingsWriteRaw } from "../../settings/ops";
 import { claudeSdkModel } from "@zeros/protocol/claude-bedrock";
-import { useFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "../../settings/__tests__/helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 const evaluateAuthProbe = probes.evaluateAuthProbe;
 const empty = {

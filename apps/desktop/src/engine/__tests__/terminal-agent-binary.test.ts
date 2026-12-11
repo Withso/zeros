@@ -6,9 +6,9 @@ import { ZerosEngine } from "../index";
 import type { TransportClient } from "../transport/types";
 import { createMessage, type ResolveAgentBinaryMessage } from "../types";
 import { opSettingsWrite } from "../settings/ops";
-import { useFreshSettingsDb } from "../settings/__tests__/helpers/fresh-settings-db";
+import { setupFreshSettingsDb } from "../settings/__tests__/helpers/fresh-settings-db";
 
-useFreshSettingsDb();
+setupFreshSettingsDb();
 
 const { handleResolveAgentBinary } = ZerosEngine.prototype as unknown as {
   handleResolveAgentBinary(
