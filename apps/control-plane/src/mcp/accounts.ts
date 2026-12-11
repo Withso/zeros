@@ -9,8 +9,9 @@ export interface McpAccount { id: string; label: string | null; identity: string
 /** A grant is connected while its access token is valid or renewable. */
 export const MCP_GRANT_CONNECTED = `g.refresh_claim IS NULL AND (g.access_expires_at IS NULL OR g.access_expires_at>clock_timestamp() OR g.refreshable)`;
 
-/** Grants sealed to their account (envelope_binding 2). Envelope binding 1
- * seals to the extension and is what older API replicas read and write. */
+/** Grants sealed to their account (envelope_binding 2). This release only
+ * reads it: writers keep binding 1 (sealed to the extension), which older API
+ * replicas read and write, until the contract release switches them. */
 export function mcpAccountBinding(organizationId: string, ownerUserId: string, accountId: string, revision: number): McpBinding {
   return { organizationId, ownerUserId, id: accountId, revision, purpose: "oauth-account" };
 }

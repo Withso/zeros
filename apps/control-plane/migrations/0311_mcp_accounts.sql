@@ -28,7 +28,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON organization_mcp_accounts TO zeros_app;
 -- NULL account_id is a grant written by an older API replica; readers treat it
 -- as the owner's Default account. envelope_binding 1 seals the grant to its
 -- extension (every existing row); 2 seals it to account_id. A grant may only
--- name an account of the same member and server.
+-- name an account of the same member and server. This release still writes
+-- binding 1 so older replicas can open every grant; it only reads binding 2.
 ALTER TABLE organization_mcp_oauth
   ADD COLUMN account_id uuid,
   ADD COLUMN envelope_binding smallint NOT NULL DEFAULT 1 CHECK (envelope_binding IN (1, 2)),

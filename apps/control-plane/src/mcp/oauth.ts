@@ -202,12 +202,14 @@ export class McpOAuth {
     const old = (await tx.query<Grant>("SELECT * FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 FOR UPDATE", [row.id, userId])).rows[0];
     const revision = (old?.revision ?? 0) + 1;
     // The grant key stays (extension, member) until the contract migration,
-    // so the sign-in always lands in that member's one account.
+    // so the sign-in always lands in that member's one account. The envelope
+    // keeps the extension seal (binding 1) that older replicas open during a
+    // rolling deploy; the contract release switches writers to binding 2.
     const account = accountId ?? old?.account_id ?? await defaultMcpAccount(tx, row.id, row.org_id, userId);
     if (old?.account_id && old.account_id !== account) throw failed();
-    const envelope = sealMcpMaterial(material, mcpAccountBinding(row.org_id, userId, account, revision), this.store.keys);
+    const envelope = sealMcpMaterial(material, { organizationId: row.org_id, ownerUserId: userId, id: row.id, revision, purpose: "oauth" }, this.store.keys);
     await tx.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable,account_id,envelope_binding)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,2) ON CONFLICT(extension_id,owner_user_id) DO UPDATE SET binding=excluded.binding,revision=excluded.revision,
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,1) ON CONFLICT(extension_id,owner_user_id) DO UPDATE SET binding=excluded.binding,revision=excluded.revision,
       envelope=excluded.envelope,access_expires_at=excluded.access_expires_at,refreshable=excluded.refreshable,
       account_id=excluded.account_id,envelope_binding=excluded.envelope_binding,
       sign_in_revision=organization_mcp_oauth.sign_in_revision+1,refresh_claim=NULL,refresh_started_at=NULL`,
@@ -302,12 +304,13 @@ export class McpOAuth {
           const current = await this.store.read(tx, org, user, id);
           if (current.revision !== row.revision || current.oauth_binding !== row.oauth_binding) throw mcpConflict();
           const revision = state.grant.revision + 1;
-          // Renewal re-seals the grant to its account; a grant an older
-          // replica saved without one joins the Default account first.
+          // A grant an older replica saved without an account joins the
+          // Default account. Renewal keeps the extension seal (binding 1) so
+          // older replicas still open it during a rolling deploy.
           const account = state.grant.account_id ?? await defaultMcpAccount(tx, id, org, user);
-          const envelope = sealMcpMaterial(material, mcpAccountBinding(org, user, account, revision), this.store.keys);
+          const envelope = sealMcpMaterial(material, { organizationId: org, ownerUserId: user, id, revision, purpose: "oauth" }, this.store.keys);
           const updated = await tx.query(`UPDATE organization_mcp_oauth SET revision=$5,envelope=$6,refresh_claim=NULL,refresh_started_at=NULL,
-            access_expires_at=$8,refreshable=$9,account_id=$10,envelope_binding=2
+            access_expires_at=$8,refreshable=$9,account_id=$10,envelope_binding=1
             WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$3 AND refresh_claim=$4 AND binding=$7 AND account_id=$10`,
           [id, user, state.grant.revision, claim, revision, envelope, row.oauth_binding,
             material.expiresAt === undefined ? null : new Date(material.expiresAt), !!material.tokens?.refresh_token, account]);

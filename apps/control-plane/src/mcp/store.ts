@@ -209,6 +209,9 @@ export class McpStore {
         }
         row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
           WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
+        // As in list: a sign-in an older replica saved has no account yet.
+        if ((await tx.query("SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND account_id IS NULL", [id, userId])).rowCount)
+          await defaultMcpAccount(tx, id, organizationId, userId);
         return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? []);
       });
     } catch (error) {

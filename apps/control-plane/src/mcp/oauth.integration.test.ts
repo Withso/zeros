@@ -441,12 +441,13 @@ d("durable organization MCP OAuth", () => {
     return grantRow(id);
   }
 
-  it("seals a new sign-in to the member's Default account and lists it", async () => {
+  it("puts a new sign-in in the member's Default account, sealed the way an older replica opens it, and lists it", async () => {
     const id = await signedIn(), grant = await grantRow(id), accounts = await accountRows(id);
     expect(accounts).toEqual([{ id: grant.account_id, owner_user_id: admin, is_default: true, label: null, identity: null }]);
-    expect(grant.envelope_binding).toBe(2);
-    expect(openMcpMaterial(grant.envelope, accountBinding(grant), keys)).toMatchObject({ tokens: { access_token: "fixture-access" } });
-    expect(() => openMcpMaterial(grant.envelope, legacyBinding(grant), keys)).toThrow();
+    // During a rolling deploy an older replica opens every grant with the extension binding.
+    expect(grant.envelope_binding).toBe(1);
+    expect(openMcpMaterial(grant.envelope, legacyBinding(grant), keys)).toMatchObject({ tokens: { access_token: "fixture-access" } });
+    expect(() => openMcpMaterial(grant.envelope, accountBinding(grant), keys)).toThrow();
     const [listed] = await store.list(org, admin);
     expect(listed?.oauth).toEqual({ status: "connected" });
     expect(listed?.accounts).toEqual([{ id: grant.account_id, label: null, identity: null, isDefault: true, status: "connected" }]);
@@ -467,6 +468,26 @@ d("durable organization MCP OAuth", () => {
     expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer older-replica-access");
   });
 
+  it("creates one Default account when concurrent requests adopt an older replica's sign-in", async () => {
+    const id = await signedIn();
+    await olderReplicaGrant(id, { tokens: { access_token: "older-replica-access", token_type: "Bearer" }, expiresAt: Date.now() + 3_600_000 });
+    const lists = await Promise.all(Array.from({ length: 6 }, () => store.list(org, admin)));
+    const accounts = await accountRows(id), grant = await grantRow(id);
+    expect(accounts).toEqual([{ id: grant.account_id, owner_user_id: admin, is_default: true, label: null, identity: null }]);
+    for (const [listed] of lists) expect(listed?.accounts).toEqual([{ id: grant.account_id, label: null, identity: null, isDefault: true, status: "connected" }]);
+  });
+
+  it("adopts an older replica's sign-in when the member saves the server, so the response lists its account", async () => {
+    const id = await signedIn();
+    const before = await olderReplicaGrant(id, { tokens: { access_token: "older-replica-access", token_type: "Bearer" }, expiresAt: Date.now() + 3_600_000 });
+    const saved = await write(id, { expectedRevision: 1 });
+    const after = await grantRow(id);
+    expect(after.account_id).toEqual(expect.any(String));
+    expect(after.sign_in_revision).toBe(before.sign_in_revision);
+    expect(saved.oauth).toEqual({ status: "connected" });
+    expect(saved.accounts).toEqual([{ id: after.account_id, label: null, identity: null, isDefault: true, status: "connected" }]);
+  });
+
   it("serves a grant the migration moved into its Default account with its existing token and seal", async () => {
     const id = await signedIn();
     const before = await olderReplicaGrant(id, { tokens: { access_token: "migrated-access", refresh_token: "migrated-refresh", token_type: "Bearer" }, expiresAt: Date.now() + 3_600_000 });
@@ -480,7 +501,7 @@ d("durable organization MCP OAuth", () => {
     expect((await store.list(org, admin))[0]?.accounts).toEqual([{ id: account, label: null, identity: null, isDefault: true, status: "connected" }]);
   });
 
-  it("re-seals a renewed older-replica grant to its Default account without a sign-in change", async () => {
+  it("moves a renewed older-replica grant into its Default account, still openable by an older replica, without a sign-in change", async () => {
     const id = await signedIn(0);
     const before = await olderReplicaGrant(id, { tokens: { access_token: "expired", refresh_token: "older-refresh", token_type: "Bearer" }, expiresAt: Date.now() - 1000 });
     onToken = async body => {
@@ -490,17 +511,39 @@ d("durable organization MCP OAuth", () => {
     expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer renewed-fixture");
     const after = await grantRow(id), accounts = await accountRows(id);
     expect(accounts).toEqual([{ id: after.account_id, owner_user_id: admin, is_default: true, label: null, identity: null }]);
-    expect(after).toMatchObject({ envelope_binding: 2, revision: before.revision + 1, sign_in_revision: before.sign_in_revision });
-    expect(openMcpMaterial(after.envelope, accountBinding(after), keys)).toMatchObject({ tokens: { access_token: "renewed-fixture" } });
-    expect(() => openMcpMaterial(after.envelope, legacyBinding(after), keys)).toThrow();
+    expect(after).toMatchObject({ envelope_binding: 1, revision: before.revision + 1, sign_in_revision: before.sign_in_revision });
+    expect(openMcpMaterial(after.envelope, legacyBinding(after), keys)).toMatchObject({ tokens: { access_token: "renewed-fixture" } });
     onToken = async () => { throw new Error("must not renew again"); };
     expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer renewed-fixture");
   });
 
-  it("still opens an account grant that an older replica's sign-in rewrote with the extension binding", async () => {
+  it("keeps a renewed grant openable by an older replica", async () => {
+    const id = await signedIn(0);
+    onToken = async () => Response.json({ access_token: "renewed-access", refresh_token: "renewed-refresh", token_type: "Bearer", expires_in: 3600 });
+    expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer renewed-access");
+    const after = await grantRow(id);
+    expect(after).toMatchObject({ envelope_binding: 1, account_id: expect.any(String) });
+    expect(openMcpMaterial(after.envelope, legacyBinding(after), keys)).toMatchObject({ tokens: { access_token: "renewed-access" } });
+  });
+
+  it("opens a grant sealed to its account, as the contract release will write it, and goes back to the extension seal on renewal", async () => {
+    const id = await signedIn(0), grant = await grantRow(id);
+    await pool.query("UPDATE organization_mcp_oauth SET envelope=$2,envelope_binding=2 WHERE extension_id=$1", [id,
+      sealMcpMaterial({ tokens: { access_token: "expired", refresh_token: "account-refresh", token_type: "Bearer" }, expiresAt: Date.now() - 1000 }, accountBinding(grant), keys)]);
+    onToken = async body => {
+      expect(body.get("refresh_token")).toBe("account-refresh");
+      return Response.json({ access_token: "account-renewed", token_type: "Bearer", expires_in: 3600 });
+    };
+    expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer account-renewed");
+    const after = await grantRow(id);
+    expect(after).toMatchObject({ envelope_binding: 1, account_id: grant.account_id, sign_in_revision: grant.sign_in_revision });
+    expect(openMcpMaterial(after.envelope, legacyBinding(after), keys)).toMatchObject({ tokens: { access_token: "account-renewed" } });
+  });
+
+  it("still opens a grant marked as account-sealed after an older replica's sign-in rewrote it with the extension binding", async () => {
     const id = await signedIn(), grant = await grantRow(id);
-    // An older replica's upsert replaces the envelope and revision but cannot set envelope_binding.
-    await pool.query("UPDATE organization_mcp_oauth SET revision=$2,envelope=$3 WHERE extension_id=$1", [id, grant.revision + 1,
+    // An older replica's upsert replaces the envelope and revision but cannot reset envelope_binding.
+    await pool.query("UPDATE organization_mcp_oauth SET revision=$2,envelope=$3,envelope_binding=2 WHERE extension_id=$1", [id, grant.revision + 1,
       sealMcpMaterial({ tokens: { access_token: "older-sign-in", token_type: "Bearer" } }, legacyBinding({ ...grant, revision: grant.revision + 1 }), keys)]);
     expect((await grantRow(id)).envelope_binding).toBe(2);
     expect((await oauth.authorization(org, admin, id)).headers.Authorization).toBe("Bearer older-sign-in");
