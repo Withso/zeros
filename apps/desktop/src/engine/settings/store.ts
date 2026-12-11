@@ -240,6 +240,8 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 /** Layers the innermost open transaction changed; nested transactions hand theirs to the outer one on success. */
 let openChanges: Map<string, SettingsLayerRef> | null = null;
+/** Work that must wait for the outermost commit, or undo itself on rollback (a staged file write). */
+let openTasks: { commit: Array<() => void>; rollback: Array<() => void> } | null = null;
 let generation = 0;
 const listeners = new Set<(refs: SettingsLayerRef[]) => void>();
 
@@ -304,6 +306,10 @@ export interface SettingsTransaction {
   setMarker(ref: SettingsLayerRef, key: string, value: string): void;
   getFlag(key: string): string | null;
   setFlag(key: string, value: string): void;
+  /** Runs once the outermost transaction commits, before listeners; a failure is thrown to the caller. */
+  afterCommit(task: () => void): void;
+  /** Runs if the outermost transaction rolls back. */
+  onRollback(task: () => void): void;
 }
 
 export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T): T {
@@ -311,7 +317,15 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
     throw new SettingsStoreError("settings cannot change while the engine hands off its database");
   const db = openZerosDb();
   const changed = new Map<string, SettingsLayerRef>();
+  const commitTasks: Array<() => void> = [];
+  const rollbackTasks: Array<() => void> = [];
   const tx: SettingsTransaction = {
+    afterCommit(task) {
+      commitTasks.push(task);
+    },
+    onRollback(task) {
+      rollbackTasks.push(task);
+    },
     relink(ref) {
       const scope = scopeFor(ref);
       const moved = relinkRows(db, scope);
@@ -377,20 +391,34 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
     },
   };
   const outer = openChanges;
+  const outerTasks = openTasks;
   openChanges = changed;
+  openTasks = { commit: commitTasks, rollback: rollbackTasks };
   let result: T;
   try {
     result = db.transaction(() => work(tx))();
   } catch (error) {
     for (const key of changed.keys()) cache.delete(key);
+    runRollbackTasks(rollbackTasks);
     throw error;
   } finally {
     openChanges = outer;
+    openTasks = outerTasks;
   }
   // A nested transaction is a savepoint: nothing is committed or announced until the outermost one commits.
   if (outer) {
     for (const [key, ref] of changed) outer.set(key, ref);
+    outerTasks?.commit.push(...commitTasks);
+    outerTasks?.rollback.push(...rollbackTasks);
     return result;
+  }
+  let commitError: unknown = null;
+  for (const task of commitTasks) {
+    try {
+      task();
+    } catch (error) {
+      commitError ??= error;
+    }
   }
   if (changed.size > 0) {
     generation += 1;
@@ -404,7 +432,19 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
       }
     }
   }
+  // The rows are committed and announced; report what could not follow them.
+  if (commitError) throw commitError;
   return result;
+}
+
+function runRollbackTasks(tasks: ReadonlyArray<() => void>): void {
+  for (const task of tasks) {
+    try {
+      task();
+    } catch (error) {
+      console.warn("[Zeros] settings rollback cleanup failed:", error instanceof Error ? error.message : String(error));
+    }
+  }
 }
 
 /** A permanently deleted workspace takes its overrides with it. */

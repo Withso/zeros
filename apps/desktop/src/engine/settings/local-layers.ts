@@ -7,7 +7,7 @@ import {
   readSettingsFile,
   repoLocalSettingsPath,
   seedUserSettingsFromLegacyRoot,
-  updateSettingsFile,
+  stageSettingsFileUpdate,
   userSettingsPath,
   type ReadSettingsResult,
 } from "./files";
@@ -222,7 +222,8 @@ function prepareLayerFile(ref: SettingsLayerRef): { file: string; schemaUrl: str
       return { file: userSettingsPath(), schemaUrl: SCHEMA_URL_USER };
     case "repo-local": {
       ensureLocalSettingsIgnored(ref.repoRoot);
-      const read = readPersonalRepoSettings(ref.repoRoot);
+      // Only checked: the retired committed file's values are in zeros.db, not written back into this file.
+      const read = readPersonalRepoSettings(ref.repoRoot, false);
       if (read.error) throw new Error(read.error);
       return { file: repoLocalSettingsPath(ref.repoRoot), schemaUrl: SCHEMA_URL_REPO, marker: { settings_version: PERSONAL_SETTINGS_VERSION } };
     }
@@ -253,7 +254,8 @@ function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc): RawSe
 
 /**
  * Replace a layer with `next`: zeros.db receives everything it holds, in one transaction; MCP servers and literal
- * env values go to their file only when they changed, inside that transaction so a failed file write rolls back.
+ * env values go to their file only when they changed. The file is written beside its target inside the transaction
+ * (a failed write rolls the rows back) and renamed into place only after the commit, so a failed commit leaves it as it was.
  */
 export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): RawSettingsDoc {
   ensureScopeImported(ref);
@@ -265,7 +267,9 @@ export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): 
     tx.writeLayer(ref, stored);
     if (!patch) return;
     const target = prepareLayerFile(ref);
-    updateSettingsFile(target.file, { ...patch, ...(target.marker ?? {}) }, { schemaUrl: target.schemaUrl });
+    const staged = stageSettingsFileUpdate(target.file, { ...patch, ...(target.marker ?? {}) }, { schemaUrl: target.schemaUrl });
+    tx.onRollback(staged.discard);
+    tx.afterCommit(staged.commit);
   });
   return readLocalLayer(ref).doc;
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,7 +13,7 @@ import {
 } from "../local-layers";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
-import { readSettingsLayer, repoSettingsIdForIdentity, resetSettingsStoreForTesting } from "../store";
+import { readSettingsLayer, repoSettingsIdForIdentity, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
 
 let dir: string;
 const saved = { settingsDir: process.env.ZEROS_USER_SETTINGS_DIR, dataDir: process.env.ZEROS_DATA_DIR };
@@ -62,6 +62,28 @@ afterEach(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("settings in zeros.db, the file part", () => {
+  it("leaves the file unchanged when the database commit fails", () => {
+    const root = repo("mcp-rollback", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const text = readFileSync(file, "utf8");
+    expect(() =>
+      withSettingsTransaction(() => {
+        patchLocalLayer(ref, { scripts: { setup: "make" }, mcp: { servers: [{ name: "search", command: "search-server" }] } });
+        throw new Error("commit failed");
+      }),
+    ).toThrow("commit failed");
+    expect(readFileSync(file, "utf8")).toBe(text);
+    expect(readdirSync(path.join(root, ".zeros"))).toEqual(["settings.local.toml"]);
+    expect(readSettingsLayer(ref).doc.scripts).toBeUndefined();
+
+    patchLocalLayer(ref, { mcp: { servers: [{ name: "search", command: "search-server" }] } });
+    expect(readFileSync(file, "utf8")).toContain("search-server");
+  });
 });
 
 describe("settings in zeros.db", () => {

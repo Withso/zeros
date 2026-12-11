@@ -218,11 +218,7 @@ export interface WriteSettingsOptions {
   existingText?: string;
 }
 
-export function writeSettingsFile(
-  filePath: string,
-  doc: RawSettingsDoc,
-  opts: WriteSettingsOptions = {},
-): void {
+function settingsFileText(doc: RawSettingsDoc, opts: WriteSettingsOptions): string {
   const { schemaUrl, existingText } = opts;
   const pruned = prune(doc) as RawSettingsDoc;
   const ordered: RawSettingsDoc = {};
@@ -232,19 +228,49 @@ export function writeSettingsFile(
     if (k === "$schema") continue;
     ordered[k] = v;
   }
-  const text = withFinalNewline(serializeSettings(ordered, existingText));
+  return withFinalNewline(serializeSettings(ordered, existingText));
+}
+
+/** A file written beside its target, put in place by `commit` (one rename) or removed by `discard`. */
+export interface StagedSettingsFile {
+  commit(): void;
+  discard(): void;
+}
+
+function stageText(filePath: string, text: string): StagedSettingsFile {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, filePath);
-  } catch (err) {
+  const discard = () => {
     try {
       rmSync(tmp, { force: true });
     } catch {
     }
+  };
+  try {
+    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+  } catch (err) {
+    discard();
     throw err;
   }
+  return {
+    commit() {
+      try {
+        renameSync(tmp, filePath);
+      } catch (err) {
+        discard();
+        throw err;
+      }
+    },
+    discard,
+  };
+}
+
+export function writeSettingsFile(
+  filePath: string,
+  doc: RawSettingsDoc,
+  opts: WriteSettingsOptions = {},
+): void {
+  stageText(filePath, settingsFileText(doc, opts)).commit();
 }
 
 /** The raw write bypasses serialization; the caller must validate the TOML. */
@@ -312,6 +338,22 @@ export function updateSettingsFile(
   const next = applySettingsPatch(current.doc, patch);
   writeSettingsFile(filePath, next, { ...opts, existingText: current.text });
   return next;
+}
+
+/** updateSettingsFile, staged: the file changes only when the caller commits, so it can wait for a database commit. */
+export function stageSettingsFileUpdate(
+  filePath: string,
+  patch: RawSettingsDoc,
+  opts: WriteSettingsOptions = {},
+): StagedSettingsFile {
+  const current = readSettingsFile(filePath);
+  if (current.error) {
+    throw new Error(
+      `refusing to overwrite malformed settings file ${filePath}: ${current.error}`,
+    );
+  }
+  const next = applySettingsPatch(current.doc, patch);
+  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }));
 }
 
 export function schemaUrlForLayer(layer: "user" | "repo"): string {
