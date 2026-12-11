@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { projectIdForRoot, upsertRepoByRoot } from "../../db/projects";
-import { getMcpServer, listMcpAccounts, listMcpServers } from "../../db/mcp-servers";
+import { getMcpServer, insertMcpServer, listMcpAccounts, listMcpServers } from "../../db/mcp-servers";
 import { mcpAccountKey, mcpCredentialKey } from "../../agents/gateway/credential-key";
 import { OAuthVault } from "../../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../../agents/gateway/vault-persist";
@@ -185,8 +185,10 @@ describe("This computer MCP saves with the local store active", () => {
     const result = await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server }, writers());
     const row = listMcpServers().find((r) => r.repoId !== null)!;
     expect(row).toMatchObject({ name: "tracker", repoId: projectIdForRoot(app), source: "added" });
-    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([server]);
-    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).doc.mcp).toEqual({ servers: [server] });
+    // Every stored server reads back with its row id, so the editor saves it again by that id.
+    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id }]);
+    expect(result.savedId).toBe(row.id);
+    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).doc.mcp).toEqual({ servers: [{ ...server, credential_id: row.id }] });
     // The repository's row wins there; every other repository keeps the user server.
     expect((await resolveMcpServersForRepo(app)).servers.filter((s) => s.name === "tracker")).toEqual([
       expect.objectContaining({ url: "https://repo.example.test/tracker" }),
@@ -242,6 +244,90 @@ describe("This computer MCP saves with the local store active", () => {
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: false })).rejects.toThrow("on this device");
     await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
     await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: true })).resolves.toMatchObject({ id: FILES_ID });
+  });
+});
+
+describe("the editor's credential id with the local store active", () => {
+  const savedEntry = (result: { doc: unknown; savedId?: string }) =>
+    ((result.doc as { mcp: { servers: Array<Record<string, unknown>> } }).mcp.servers).find((s) => s.credential_id === result.savedId)!;
+
+  it("gives every stored server its row id, so an imported server without an account saves twice from one editor", async () => {
+    const trackerId = listMcpServers().find((row) => row.name === "tracker")!.id;
+    const tracker = entry("tracker");
+    expect(tracker.credential_id).toBe(trackerId);
+    const first = await saveMcpServer({ layer: "user", previous: tracker, server: { ...tracker, enabled: false } }, writers());
+    expect(first.savedId).toBe(trackerId);
+    const saved = savedEntry(first);
+    expect(saved).toMatchObject({ credential_id: trackerId, enabled: false });
+    // The same editor saves again with what the first save returned: no false conflict.
+    const second = await saveMcpServer({ layer: "user", previous: saved, server: { ...saved, enabled: true } }, writers());
+    expect(second.savedId).toBe(trackerId);
+    expect(getMcpServer(trackerId)?.enabled).toBe(true);
+  });
+
+  it("reports the id it kept when a legacy Keychain server is saved under a newly minted id", async () => {
+    const legacy = insertMcpServer({ name: "legacy", transport: "stdio", command: "legacy-mcp", env: { LEGACY_TOKEN: SECRET }, repoId: null, source: "imported:user" });
+    const previous = entry("legacy");
+    // No credential_id: the editor still moves the Keychain value into the vault on this save.
+    expect(previous.credential_id).toBeUndefined();
+    const first = await saveMcpServer(
+      { layer: "user", previous, server: { ...previous, credential_id: MINTED_ID }, secrets: { env: { LEGACY_TOKEN: NEW_VALUE } } },
+      writers(),
+    );
+    expect(first.savedId).toBe(legacy.id);
+    expect(getMcpServer(MINTED_ID, { includeDeleted: true })).toBeNull();
+    const saved = savedEntry(first);
+    expect(saved).toMatchObject({ credential_id: legacy.id, name: "legacy" });
+    await saveMcpServer({ layer: "user", previous: saved, server: { ...saved, args: ["--quiet"] } }, writers());
+    expect(getMcpServer(legacy.id)?.args).toEqual(["--quiet"]);
+  });
+
+  it("reports the replacement id when a minted id belongs to a removed server", async () => {
+    await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
+    const server = { credential_id: FILES_ID, name: "fresh", transport: "http", url: "https://fresh.example.test/mcp" };
+    const first = await saveMcpServer({ layer: "user", previous: null, server }, writers());
+    expect(first.savedId).not.toBe(FILES_ID);
+    const saved = savedEntry(first);
+    expect(saved).toEqual({ ...server, credential_id: first.savedId });
+    await saveMcpServer({ layer: "user", previous: saved, server: { ...saved, enabled: false } }, writers());
+    expect(getMcpServer(first.savedId!)?.enabled).toBe(false);
+    // The removed server is still restorable.
+    expect(getMcpServer(FILES_ID, { includeDeleted: true })?.deletedAt).not.toBeNull();
+  });
+});
+
+describe("restore limits with the local store active", () => {
+  it("refuses to restore into a scope that already holds 128 servers", async () => {
+    await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
+    for (let n = listMcpServers().filter((row) => row.repoId === null).length; n < 128; n += 1) {
+      insertMcpServer({ name: `filler-${n}`, transport: "stdio", command: "filler", repoId: null, source: "added" });
+    }
+    await expect(restoreStoredMcpServer({ id: FILES_ID, name: "files-back" }, store())).rejects.toThrow("Use up to 128 MCP servers");
+    expect(getMcpServer(FILES_ID)).toBeNull();
+    expect(reloads).toEqual([{ credentials: true }]);
+  });
+});
+
+describe("the settings file's raw text with the local store active", () => {
+  const local = { hostLocalResources: true };
+
+  it("marks the raw text as no longer the MCP source and refuses raw or patch edits to its MCP servers", async () => {
+    const service = new WorkspaceService(root);
+    const read = await service.handle("settings.read", { layer: "user" }, local) as { text?: string; mcpServersInLocalStore?: boolean };
+    expect(read.text).toBe(USER_TOML);
+    expect(read.mcpServersInLocalStore).toBe(true);
+
+    // Unrelated edits carry the file's MCP tables through unchanged.
+    await service.handle("settings.writeRaw", { layer: "user", text: `# kept by hand\n${USER_TOML}` }, local);
+    expect(userToml()).toContain("# kept by hand");
+
+    const without = USER_TOML.slice(0, USER_TOML.indexOf("[[mcp.servers]]\nname = \"files\""));
+    await expect(service.handle("settings.writeRaw", { layer: "user", text: without }, local))
+      .rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+    await expect(service.handle("settings.write", { layer: "user", patch: { mcp: { servers: [] } } }, local))
+      .rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+    expect(userToml()).toContain('name = "files"');
+    expect(listMcpServers().map((row) => row.name).sort()).toEqual(["files", "tracker"]);
   });
 });
 

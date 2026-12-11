@@ -2,7 +2,7 @@ import { codexProviderCommand, type CodexProviderCommand, type ProviderResult } 
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, type McpSettingsCommit, type McpSettingsSerialize } from "../settings/mcp-configuration";
-import { deleteMcpServer, mcpRestoreInputSchema, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
+import { assertPatchLeavesMcpServers, assertRawMcpServersUnchanged, deleteMcpServer, mcpRestoreInputSchema, restoreStoredMcpServer, saveMcpServer, withStoredMcpServers, type McpLocalStoreDeps } from "../settings/mcp-local-saves";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { handleCodeReviewRoute } from "../code-review/routes";
@@ -3479,6 +3479,8 @@ export class WorkspaceService {
             message: "settings.write requires a `patch` object.",
           });
         }
+        // With the local MCP store active, This computer servers are edited through mcp.saveServer only.
+        assertPatchLeavesMcpServers(layer, repoRoot, patch);
         const hasDesignDirectoryPatch = (() => {
           const design = (patch as Record<string, unknown>).design;
           if (!design || typeof design !== "object" || Array.isArray(design)) {
@@ -3743,6 +3745,8 @@ export class WorkspaceService {
             opSettingsWriteRaw(layer as WritableLayer, text, repoRoot),
           );
         }
+        // With the local MCP store active, the file's MCP servers are no longer read: refuse a raw change to them.
+        assertRawMcpServersUnchanged(layer, repoRoot, rawDocument);
         const rawPath = this.settingsOp(
           () => opSettingsRead(layer as WritableLayer, repoRoot).path,
         );

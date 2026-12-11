@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { saveMcpDraft } from "../mcp-form-save";
+import { saveMcpDraft, savedLocalServer } from "../mcp-form-save";
 import { MCP_SECRET_SENTINEL, secureDraftFromServer } from "../mcp-server-model";
 
 describe("MCP submit", () => {
@@ -50,5 +50,21 @@ describe("MCP submit", () => {
     draft.env[0].key = "RENAMED";
     await expect(saveMcpDraft({ draft, initial, takenNames: new Set(), persist })).rejects.toThrow(/renaming/);
     expect(persist).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a local save's result", () => {
+  const server = { name: "files", transport: "stdio", command: "files-mcp" };
+  const doc = (credential_id: string) => ({ mcp: { servers: [{ ...server, credential_id, enabled: false }] } });
+
+  it("edits by the id the engine kept, so the next save from the same editor finds its server", () => {
+    expect(savedLocalServer({ doc: doc("kept-id"), savedId: "kept-id" }, "minted-id", server))
+      .toEqual({ id: "kept-id", saved: { ...server, credential_id: "kept-id", enabled: false } });
+  });
+
+  it("keeps the sent id when the engine reports none, as a settings-file save does", () => {
+    expect(savedLocalServer({ doc: doc("minted-id") }, "minted-id", server))
+      .toEqual({ id: "minted-id", saved: { ...server, credential_id: "minted-id", enabled: false } });
+    expect(savedLocalServer({ doc: {} }, "minted-id", server)).toEqual({ id: "minted-id", saved: { ...server, credential_id: "minted-id" } });
   });
 });

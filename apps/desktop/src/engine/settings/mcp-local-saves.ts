@@ -20,11 +20,12 @@ import {
 import { mcpAccountKey } from "../agents/gateway/credential-key";
 import type { OAuthVault } from "../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
-import { mcpStoredServerSettings } from "../agents/mcp-registry";
+import { MCP_SECRET_SENTINEL, mcpStoredServerSettings } from "../agents/mcp-registry";
 import { GitError } from "../git/errors";
 import {
   MCP_SERVER_CHANGED_MESSAGE,
   MCP_SERVER_NAME_TAKEN_MESSAGE,
+  MCP_SETTINGS_FILE_MOVED_MESSAGE,
   MCP_SETTINGS_LOCK,
   mcpDeleteInputSchema,
   opMcpDeleteServer,
@@ -63,6 +64,9 @@ export interface McpSettingsWriters {
 }
 
 type DeleteInput = z.infer<typeof mcpDeleteInputSchema>;
+/** `savedId`: the credential_id the saved server reads back with. It differs from the one the editor sent when a
+ *  legacy row keeps its id or a minted id was already taken; the editor finds and edits the server by it. */
+export type McpStoredSaveResult = McpSettingsWrite & { savedId?: string };
 export type McpStoredDeleteResult = McpSettingsWrite & { removedId?: string };
 
 interface StoreScope {
@@ -90,9 +94,22 @@ function defaultAccount(serverId: string): McpAccountRecord | null {
   return listMcpAccounts(serverId).find((account) => account.isDefault) ?? null;
 }
 
-/** The `[[mcp.servers]]` entry Customize shows and edits for a stored row. */
+/** A command server with no account whose env still names legacy Keychain values: the editor moves those values
+ *  into the vault on its first save, and it decides that by the entry having no credential_id. */
+function legacyKeychainRow(row: McpServerRecord): boolean {
+  return row.transport === "stdio" && Object.values(row.env ?? {}).includes(MCP_SECRET_SENTINEL);
+}
+
+/** The `[[mcp.servers]]` entry Customize shows and edits for a stored row. Every row carries its id as
+ *  credential_id, so the editor saves under the stable id instead of minting one, except a legacy Keychain row
+ *  without an account (see legacyKeychainRow): its save reports the id it kept as `savedId`. */
 function settingsEntry(row: McpServerRecord): Record<string, unknown> {
-  return mcpStoredServerSettings(row, defaultAccount(row.id) !== null);
+  const hasAccount = defaultAccount(row.id) !== null;
+  return mcpStoredServerSettings(row, hasAccount || !legacyKeychainRow(row));
+}
+
+function tooMany(): Error {
+  return new Error(`Use up to ${MAX_SERVERS_PER_SCOPE} MCP servers per project.`);
 }
 
 function changed(): GitError {
@@ -164,13 +181,46 @@ function storedLayerResult(scope: StoreScope): McpSettingsWrite {
   return { layer: scope.layer, path: read.path, doc: storedLayerDoc(read.doc, scope.repoId), warnings: [] };
 }
 
+/** The layers whose This computer servers live in zeros.db once the store is active. */
+function storedLayer(layer: string, repoRoot: string | undefined): boolean {
+  return (layer === "user" || (layer === "repo-local" && !!repoRoot)) && mcpLocalStoreActive();
+}
+
 /** settings.read for the user and repository layers: with the store active their servers come from zeros.db,
- *  as the registry reads them. Otherwise the read is returned untouched. */
-export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult {
-  if (result.layer !== "user" && result.layer !== "repo-local") return result;
-  if (result.layer === "repo-local" && !repoRoot) return result;
-  if (!mcpLocalStoreActive()) return result;
-  return { ...result, doc: storedLayerDoc(result.doc, result.layer === "user" ? null : projectIdForRoot(repoRoot!)) };
+ *  as the registry reads them, and `mcpServersInLocalStore` marks the raw `text` (the file, kept byte for byte
+ *  so a raw save round-trips) as no longer the source for its MCP servers. Otherwise the read is returned untouched. */
+export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true } {
+  if (!storedLayer(result.layer, repoRoot)) return result;
+  return {
+    ...result,
+    doc: storedLayerDoc(result.doc, result.layer === "user" ? null : projectIdForRoot(repoRoot!)),
+    mcpServersInLocalStore: true,
+  };
+}
+
+function mcpServersOf(doc: unknown): unknown {
+  if (!doc || typeof doc !== "object") return undefined;
+  const mcp = (doc as { mcp?: unknown }).mcp;
+  return mcp && typeof mcp === "object" && !Array.isArray(mcp) ? (mcp as { servers?: unknown }).servers : undefined;
+}
+
+function movedError(): GitError {
+  return new GitError({ code: "MCP_SETTINGS_MOVING", message: MCP_SETTINGS_FILE_MOVED_MESSAGE });
+}
+
+/** settings.writeRaw with the store active: the file's MCP servers are no longer read, so a raw save that changes
+ *  them would go nowhere. It may carry them through unchanged; any change is refused with the typed error. */
+export function assertRawMcpServersUnchanged(layer: string, repoRoot: string | undefined, next: unknown): void {
+  if (!storedLayer(layer, repoRoot)) return;
+  const current = opSettingsRead(layer as "user" | "repo-local", repoRoot);
+  if (!sameSavedValue(mcpServersOf(current.doc), mcpServersOf(next))) throw movedError();
+}
+
+/** settings.write with the store active: a patch may not set the user or repository layer's MCP servers. */
+export function assertPatchLeavesMcpServers(layer: string, repoRoot: string | undefined, patch: unknown): void {
+  const touches = !!patch && typeof patch === "object" && Object.hasOwn(patch, "mcp")
+    && ((patch as { mcp: unknown }).mcp === null || mcpServersOf(patch) !== undefined);
+  if (touches && storedLayer(layer, repoRoot)) throw movedError();
 }
 
 async function stageAndWrite<T>(store: McpLocalStoreDeps, key: string, server: McpSettingsServer, changes: McpGatewaySecretChanges, write: () => T): Promise<T> {
@@ -200,13 +250,13 @@ async function stageAndWrite<T>(store: McpLocalStoreDeps, key: string, server: M
 
 /** A This computer save into zeros.db. Runs under MCP_SETTINGS_LOCK. Secrets go to the vault under the server's
  *  account key, durably, before the row commits; the row holds markers only. */
-async function saveStored(input: McpSaveInput, server: McpSettingsServer, store: McpLocalStoreDeps): Promise<StoredOutcome<McpSettingsWrite>> {
+async function saveStored(input: McpSaveInput, server: McpSettingsServer, store: McpLocalStoreDeps): Promise<StoredOutcome<McpStoredSaveResult>> {
   const scope = scopeOf(input);
   const rows = scopeRows(scope.repoId);
   const current = input.previous ? matchPrevious(rows, input.previous) : null;
   const lower = server.name.trim().toLowerCase();
   if (rows.some((row) => row.id !== current?.id && row.name.trim().toLowerCase() === lower)) throw nameTaken();
-  if (!current && rows.length >= MAX_SERVERS_PER_SCOPE) throw new Error("Use up to 128 MCP servers per project.");
+  if (!current && rows.length >= MAX_SERVERS_PER_SCOPE) throw tooMany();
   const account = current ? defaultAccount(current.id) : null;
   const vaultBacked = !!server.credential_id || !!account || (server.transport !== "stdio" && (server.auth === "oauth" || server.auth === "header"));
   // A new server keeps the id the editor minted, so the saved entry is found again by credential_id.
@@ -227,7 +277,7 @@ async function saveStored(input: McpSaveInput, server: McpSettingsServer, store:
   };
   if (accountId) await stageAndWrite(store, mcpAccountKey(accountId), server, input.secrets ?? {}, write);
   else write();
-  return { result: storedLayerResult(scope), credentials: vaultBacked };
+  return { result: { ...storedLayerResult(scope), savedId: id }, credentials: vaultBacked };
 }
 
 /** Soft delete: the row leaves the registry now; its account and vault entry stay so Undo can restore it. */
@@ -265,8 +315,8 @@ async function routeWrite<T>(
   return result;
 }
 
-export function saveMcpServer(input: McpSaveInput, writers: McpSettingsWriters): Promise<McpSettingsWrite> {
-  return routeWrite(writers, (commit, serialize) => opMcpSaveServer(input, commit, serialize), (store) => {
+export function saveMcpServer(input: McpSaveInput, writers: McpSettingsWriters): Promise<McpStoredSaveResult> {
+  return routeWrite<McpStoredSaveResult>(writers, (commit, serialize) => opMcpSaveServer(input, commit, serialize), (store) => {
     const validated = mcpServerSchema.safeParse(input.server);
     if (!validated.success) throw new Error("Invalid MCP configuration. Review the server details.");
     return saveStored(input, validated.data, store);
@@ -307,6 +357,7 @@ export async function restoreStoredMcpServer(
     const row = getMcpServer(input.id, { includeDeleted: true });
     if (!row || row.deletedAt === null) throw new Error("This MCP server can’t be restored.");
     if (!(now() - deletedAtMs(row.deletedAt) <= MCP_RESTORE_WINDOW_MS)) throw new Error("This MCP server was removed too long ago to restore.");
+    if (scopeRows(row.repoId).length >= MAX_SERVERS_PER_SCOPE) throw tooMany();
     let restored: McpServerRecord;
     try {
       restored = restoreMcpServer(row.id, input.name ? { name: input.name } : {});

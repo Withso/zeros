@@ -10,6 +10,7 @@ import { mcpLocalStoreActive, mcpLocalStoreEnabled } from "./mcp-local-store";
 /** The same lock the one-time import plans and commits under. */
 export const MCP_SETTINGS_LOCK = "mcp-settings-transaction";
 export const MCP_SETTINGS_MOVING_MESSAGE = "This computer servers moved to the local store. Reopen this server and try again.";
+export const MCP_SETTINGS_FILE_MOVED_MESSAGE = "This computer MCP servers moved to the local store. Edit them in Customize; the settings file’s MCP servers can’t change here.";
 export const MCP_SERVER_CHANGED_MESSAGE = "This MCP server changed while you were editing. Reopen it to review the latest version.";
 export const MCP_SERVER_NAME_TAKEN_MESSAGE = "Another MCP server already uses this name.";
 
