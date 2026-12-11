@@ -5,6 +5,7 @@ import type Database from "better-sqlite3";
 import { isZerosDbSealedForRuntimeHandoff, openZerosDb, zerosDbFile } from "../db/database";
 import {
   applySettingsPatch,
+  enablePendingSettingsReplay,
   readSettingsFile,
   repoLocalSettingsPath,
   repoSettingsPath,
@@ -154,6 +155,8 @@ function ensureUserImported(): boolean {
   }
   importedDb = db;
   attempted.clear();
+  // This is the engine: a save's pending file copy (the file was held) goes in place on the file's next read.
+  enablePendingSettingsReplay();
   seedUserSettingsFromLegacyRoot();
   const signature = inputsSignature([userSettingsPath()]);
   userImportRetry = importUserFile() ? null : signature;

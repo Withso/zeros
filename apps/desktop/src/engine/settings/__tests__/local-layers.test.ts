@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,12 @@ import {
   readLocalLayer,
   resetLocalSettingsLayersForTesting,
 } from "../local-layers";
-import { pendingSettingsFileCount, resetPendingSettingsFilesForTesting, setSettingsFileRenameForTesting } from "../files";
+import {
+  pendingSettingsFileCount,
+  pendingSettingsFilePath,
+  resetPendingSettingsFilesForTesting,
+  setSettingsFileRenameForTesting,
+} from "../files";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
 import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
@@ -290,6 +295,53 @@ describe("settings in zeros.db, a file held open by another program", () => {
     expect(readFileSync(file, "utf8")).toContain("search-server");
     expect(readFileSync(file, "utf8")).toContain("literal-value");
     expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("keeps a held file's values in an owner-only pending copy that outlives a restart", () => {
+    const root = repo("mcp-held-restart", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const before = readFileSync(file, "utf8");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+    patchLocalLayer(ref, { env: { LOCAL_VALUE: "kept-across-restart" } });
+    expect(statSync(pendingSettingsFilePath(file)).mode & 0o777).toBe(0o600);
+    expect(readdirSync(path.join(root, ".zeros"))).toEqual(["settings.local.toml"]);
+
+    relaunch();
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ LOCAL_VALUE: "kept-across-restart" });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    setSettingsFileRenameForTesting(null);
+    relaunch();
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ LOCAL_VALUE: "kept-across-restart" });
+    expect(readFileSync(file, "utf8")).toContain("kept-across-restart");
+    expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("reports a partial save, keeping zeros.db's commit, when not even a pending copy can be kept", () => {
+    const root = repo("mcp-held-nowhere", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const before = readFileSync(file, "utf8");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // A file where the pending folder belongs: the copy cannot be written either.
+    mkdirSync(path.dirname(path.dirname(pendingSettingsFilePath(file))), { recursive: true });
+    writeFileSync(path.dirname(pendingSettingsFilePath(file)), "");
+    setSettingsFileRenameForTesting(held("EPERM"));
+    let failure: unknown;
+    try {
+      patchLocalLayer(ref, { scripts: { setup: "make" }, env: { LOCAL_VALUE: "not-in-any-message" } });
+    } catch (error) {
+      failure = error;
+    }
+    expect(String(failure)).toMatch(/Settings were saved, but .* could not be updated \(EPERM\)/);
+    expect(String(failure)).not.toContain("not-in-any-message");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("not-in-any-message");
+    expect(readSettingsLayer(ref).doc.scripts).toMatchObject({ setup: "make" });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(readLocalLayer(ref).doc.env).toBeUndefined();
   });
 
   it("builds the next save on the values a held file is still owed", () => {

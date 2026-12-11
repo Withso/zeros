@@ -1,10 +1,11 @@
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -13,7 +14,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { patch as tomlPatch } from "@decimalturn/toml-patch";
-import { legacySharedStateRoot, zerosDotDirName, zerosStateRoot } from "../db/paths";
+import { legacySharedStateRoot, zerosDataDir, zerosDotDirName, zerosStateRoot } from "../db/paths";
 import { isLocalDevelopmentRuntime } from "../runtime";
 import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import {
@@ -93,7 +94,13 @@ export interface ReadSettingsResult {
 }
 
 export function readSettingsFile(filePath: string): ReadSettingsResult {
-  const pending = flushPendingText(filePath);
+  let pending: string | null;
+  try {
+    pending = takePendingText(filePath);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code ?? "error";
+    return { doc: {}, exists: true, error: `the saved copy waiting for ${filePath} could not be read (${code})` };
+  }
   if (pending !== null) return parseSettingsText(pending);
   let text: string;
   try {
@@ -273,18 +280,63 @@ function renameWithRetry(from: string, to: string, delays: readonly number[] = R
 }
 
 /**
- * Text a committed save could not put in place (the file stayed held after the retries). It is what the file
- * should say: reads see it, and the next read or write of the file tries to put it in place first. Kept in this
- * process only, since it may hold MCP servers and env values that never go to zeros.db.
+ * Text a committed save could not put in place (the file stayed held after the retries) waits in a pending copy:
+ * what the file should say. Reads prefer it, and the engine's next read or write of the file puts it in place first,
+ * also after a restart. The copy may hold MCP servers and env values that never go to zeros.db, so it is owner-only
+ * and kept in this app's data folder, never in a checkout where `git add -A` could pick it up.
  */
-const pendingText = new Map<string, string>();
+export function pendingSettingsFilePath(filePath: string): string {
+  const name = createHash("sha256").update(path.resolve(filePath)).digest("hex");
+  return path.join(zerosDataDir(), "settings-pending", `${name}.toml`);
+}
+
+/** Only the engine puts a pending copy in place; another process (Electron) only reads it. */
+let replayPending = false;
+
+export function enablePendingSettingsReplay(): void {
+  replayPending = true;
+}
 
 export function pendingSettingsFileCount(): number {
-  return pendingText.size;
+  try {
+    return readdirSync(path.join(zerosDataDir(), "settings-pending")).filter((name) => name.endsWith(".toml")).length;
+  } catch {
+    return 0;
+  }
 }
 
 export function resetPendingSettingsFilesForTesting(): void {
-  pendingText.clear();
+  replayPending = false;
+  rmSync(path.join(zerosDataDir(), "settings-pending"), { recursive: true, force: true });
+}
+
+function errorCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException | null)?.code ?? "error";
+}
+
+function writePendingText(filePath: string, text: string): void {
+  const pending = pendingSettingsFilePath(filePath);
+  mkdirSync(path.dirname(pending), { recursive: true, mode: 0o700 });
+  const tmp = `${pending}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(tmp, pending);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+
+/** The file now says what its pending copy held, or more; a copy left behind would hide later changes. */
+function removePendingText(filePath: string): void {
+  try {
+    rmSync(pendingSettingsFilePath(filePath), { force: true });
+  } catch (err) {
+    console.warn(`[Zeros] could not remove the saved copy waiting for ${filePath} (${errorCode(err)})`);
+  }
 }
 
 function writeText(filePath: string, text: string, delays?: readonly number[]): void {
@@ -300,19 +352,30 @@ function writeText(filePath: string, text: string, delays?: readonly number[]): 
     }
     throw err;
   }
-  pendingText.delete(filePath);
+  removePendingText(filePath);
 }
 
-/** One attempt, no waiting: reads must not stall while the file stays held. */
-function flushPendingText(filePath: string): string | null {
-  const text = pendingText.get(filePath);
-  if (text === undefined) return null;
+/** The pending copy's text, if any; in the engine, one attempt (no waiting) to put it in place first. */
+function takePendingText(filePath: string): string | null {
+  const pending = pendingSettingsFilePath(filePath);
+  if (!existsSync(pending)) return null;
+  let text: string;
   try {
-    writeText(filePath, text, []);
-    return null;
-  } catch {
-    return text;
+    text = readBoundedUtf8FileSync(pending, 4 * 1024 * 1024, { noFollow: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
   }
+  // Never recreate a folder that is gone (a removed checkout): the copy waits until it is back.
+  if (replayPending && existsSync(path.dirname(filePath))) {
+    try {
+      writeText(filePath, text, []);
+    } catch {
+      // Still held: reads keep using the pending copy.
+    }
+  }
+  return text;
 }
 
 function stageText(filePath: string, text: string): StagedSettingsFile {
@@ -331,17 +394,26 @@ function stageText(filePath: string, text: string): StagedSettingsFile {
     throw err;
   }
   return {
-    // Runs after zeros.db committed, so it does not throw: the save stands and the file catches up later.
+    // Runs after zeros.db committed. A held file keeps a pending copy and the save stands; if even that copy cannot
+    // be written, the error reaches the caller (zeros.db keeps its commit) rather than claiming the file's values.
     commit() {
       try {
         renameWithRetry(tmp, filePath);
-        pendingText.delete(filePath);
       } catch (err) {
         discard();
-        pendingText.set(filePath, text);
-        const code = (err as NodeJS.ErrnoException).code ?? "error";
-        console.warn(`[Zeros] could not replace ${filePath} (${code}); it will be written on its next read or save`);
+        const code = errorCode(err);
+        try {
+          writePendingText(filePath, text);
+        } catch (pendingErr) {
+          console.warn(`[Zeros] could not replace ${filePath} (${code}) or keep a pending copy (${errorCode(pendingErr)})`);
+          throw new Error(
+            `Settings were saved, but ${filePath} could not be updated (${code}), so its MCP servers and environment values were not saved. Close any program using it and save again.`,
+          );
+        }
+        console.warn(`[Zeros] could not replace ${filePath} (${code}); a pending copy will be written on its next read or save`);
+        return;
       }
+      removePendingText(filePath);
     },
     discard,
   };
