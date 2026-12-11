@@ -175,6 +175,8 @@ function relinkRows(db: Database.Database, scope: Scope): boolean {
        WHERE workspace_key = ? AND key = ?`,
     ).run(scope.id, scope.rootPath, scope.pathId, key);
   }
+  // The checkout's path-keyed read is stale now; it would come back if the workspace is deleted and the folder kept.
+  cache.delete(`workspace:${scope.pathId}`);
   return true;
 }
 
