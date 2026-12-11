@@ -1,7 +1,20 @@
+import type { RequestPermissionRequest } from "./agent-events";
 import { redactLogSecrets } from "./scrub";
 
 /** Notice code for actions Claude's Auto mode refused without a safety check. */
 export const CLAUDE_AUTO_UNCHECKED_CODE = "claude-auto-unchecked";
+
+type UncheckedGate = Pick<RequestPermissionRequest, "requiresExplicitApproval" | "allowLocalPolicies" | "approveOnce" | "title">;
+
+/** Request fields for a call Claude SDK 0.3.341+ hands to a person because
+ * Auto mode's safety check could not run (`askWhenAutoModeCannotCheck`).
+ * Claude drops permission updates sent with that allow, so the gate offers
+ * only Approve once or No and saved chat policies never answer it. */
+export function claudeAutoUncheckedGate(options: object): UncheckedGate {
+  return (options as { autoModeUnchecked?: unknown }).autoModeUnchecked === true
+    ? { requiresExplicitApproval: true, allowLocalPolicies: false, approveOnce: true, title: "Auto mode couldn't check this" }
+    : {};
+}
 
 type Denial = { tool_name?: unknown; tool_input?: unknown; auto_mode_unchecked?: unknown };
 

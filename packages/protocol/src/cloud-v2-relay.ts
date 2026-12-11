@@ -103,6 +103,9 @@ export const PUSH_SIGNALS_REPORT_MS = 300_000;
 /** The worker refreshes a long GitHub grant five minutes before its expiresAt and drops it on a login revision change
  * or a reported failure, so the control plane may grant it a longer broker deadline than two minutes. */
 export const GITHUB_TOKEN_HOLD_FEATURE = "github-token-hold-v1";
+/** The worker also drops a held GitHub grant as soon as it sees a new login revision (an activity reply or a pushed
+ * configuration), before that configuration applies, so the control plane may hold it for hours, as Conductor does. */
+export const GITHUB_TOKEN_LONG_HOLD_FEATURE = "github-token-hold-v2";
 export const PUSH_SIGNALS_RUNTIME_CHECK_MS = 900_000;
 const creatorModelIds = z.array(z.string().max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/)).max(128)
   .refine(value => new Set(value).size === value.length, "Duplicate model ids");
@@ -268,7 +271,17 @@ export const CloudV2AgentLoginsSchema = z.object({
 
 const mcpValues = z.record(z.string().min(1).max(256), z.string().max(16384))
   .refine(value => Object.keys(value).length <= 128, "Too many MCP values");
-const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128) };
+const mcpToolMode = z.enum(["off", "ask", "allow"]);
+/** Per-tool Off, Ask or Allow. Sent only to a consumer that negotiated it;
+ * older consumers parse this schema strictly and receive `disabled_tools`. */
+export const McpToolPermissionsSchema = z.object({
+  v: z.literal(1),
+  defaults: z.object({ read_only: mcpToolMode.optional(), changes: mcpToolMode.optional() }).strict().optional(),
+  tools: z.record(z.string().min(1).max(256).refine(name => name !== "__proto__"), mcpToolMode)
+    .refine(value => Object.keys(value).length <= 1024, "Too many MCP tools").optional(),
+}).strict();
+export type McpToolPermissions = z.infer<typeof McpToolPermissionsSchema>;
+const mcpIdentity = { id: z.uuid(), name: z.string().min(1).max(128), tool_permissions: McpToolPermissionsSchema.optional() };
 /** Private delivery only. These values must never enter history or diagnostics. */
 export const RuntimeMcpServerSchema = z.discriminatedUnion("transport", [
   z.object({ ...mcpIdentity, transport: z.literal("stdio"), command: z.string().min(1).max(4096),

@@ -332,6 +332,35 @@ it.each([
   } finally { query.push(result(sent.uuid)); await turn; }
 });
 
+it("shows a call Auto mode couldn't check as an explicit Approve once gate without permission updates", async () => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_once" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!("Bash", { command: "git status" }, {
+      signal: new AbortController().signal, toolUseID: "unchecked", autoModeUnchecked: true,
+      suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "Bash" }] }],
+    } as never);
+    expect(onPermission).toHaveBeenCalledWith(expect.objectContaining({ requiresExplicitApproval: true, allowLocalPolicies: false,
+      approveOnce: true, title: "Auto mode couldn't check this" }), expect.any(AbortSignal));
+    expect(decision).toEqual({ behavior: "allow", updatedInput: { command: "git status" } });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
+  { modeId: "plan", person: true, asks: true },
+  { modeId: "plan", person: false, asks: false },
+  { modeId: "bypass", person: true, asks: false },
+])("asks about unchecked Auto mode calls only through a person's permission channel: %j", async ({ modeId, person, asks }) => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, modeId, ...(person ? { onPermission: vi.fn(async () => ({ outcome: { outcome: "cancelled" as const } })) } : {}) });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  expect(query.args.options.canUseTool).toBeTypeOf(modeId === "plan" ? "function" : "undefined");
+  expect(query.args.options.askWhenAutoModeCannotCheck).toBe(asks ? true : undefined);
+  query.push(result(sent.uuid)); await turn;
+});
+
 it("deduplicates Claude tool/dialog questions and uses only the tool's answer channel", async () => {
   const { driver, queries } = setup();
   let answer!: (response: QuestionResponse) => void;

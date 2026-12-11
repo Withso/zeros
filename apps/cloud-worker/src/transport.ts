@@ -15,6 +15,9 @@ export interface TransportHandlers {
   close(): void;
   /** push-signals-v1: the control plane says a runtime update may be ready. */
   runtimeUpdate?(): void;
+  /** github-token-hold-v2: an activity reply or a pushed configuration names this login revision, before any
+   * configuration for it is read or applied. */
+  loginRevision?(revision: string): void;
 }
 
 /** No offline queue: native work stays in the session store, and a fresh

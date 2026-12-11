@@ -706,7 +706,9 @@ export class HybridTransport implements Transport {
     if (frame.t === "stop") { await this.handlers!.frame(frame); return; }
     if (frame.t !== "config") { await this.applying; if (!this.stopped) await this.handlers!.frame(frame); return; }
     this.checkoutFailureCause = frame.checkoutFailureCause === 1;
-    this.applying = this.applying.catch(() => {}).then(async () => {
+    // Before it queues behind a configuration being applied (github-token-hold-v2).
+    this.handlers!.loginRevision?.(frame.loginRevision);
+    this.applying =this.applying.catch(() => {}).then(async () => {
       if (frame.workspace.id !== this.options.workspaceId) throw new Error("Invalid worker scope.");
       if (this.applied && BigInt(frame.loginRevision) < BigInt(this.applied.loginRevision)) return;
       if (this.applied?.loginRevision === frame.loginRevision && frame.agents.codex && this.applied.agents.codex &&
@@ -740,6 +742,8 @@ export class HybridTransport implements Transport {
         if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
+        // Even when the configuration read below fails, a new revision has been seen (github-token-hold-v2).
+        this.handlers!.loginRevision?.(reply.loginRevision);
         if (this.configurationStale(reply.loginRevision)) await this.configuration(await this.request("config"));
       } while (this.activityRequested && !this.stopped);
     })().catch(error => this.failed(error)).finally(() => { this.activityFlight = undefined; this.scheduleHeartbeat(); });

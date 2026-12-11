@@ -9,10 +9,13 @@ import type { RequestPermissionRequest } from "../platform/bridge/agent-events";
 import { PermissionCard } from "../features/agent/permission-card";
 import { useComposerCardFocus } from "../features/agent/use-composer-card-focus";
 import { permissionPolicyOption } from "../features/agent/policies";
+import { claudeAutoUncheckedGate } from "@zeros/protocol/claude-auto-mode";
 
 type Scenario = {
   id: string;
   explicit?: boolean;
+  /** A call Claude's Auto mode couldn't check. */
+  unchecked?: boolean;
   focused?: boolean;
   hidden?: boolean;
   composer?: boolean;
@@ -48,6 +51,9 @@ function Harness() {
     sessionId: "fixture",
     nativeRequestId: scenario.id,
     requiresExplicitApproval: scenario.explicit,
+    ...(scenario.unchecked
+      ? claudeAutoUncheckedGate({ autoModeUnchecked: true })
+      : {}),
     toolCall: {
       toolCallId: scenario.id,
       title: "Bash",

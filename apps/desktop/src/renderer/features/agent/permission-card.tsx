@@ -36,8 +36,9 @@
 // a FOURTH button — "Allow for this chat" (Zeros chat-scoped) vs "Allow for
 // this project" (writes `.claude/settings.local.json`). Absent that kind the
 // layout is unchanged, so Codex/Cursor are untouched.
-// Explicit native gates use the same card with only Yes/No, initially focused
-// on No. They have no global approval shortcut or saved-policy action.
+// Explicit native gates use the same card with only Yes (or Approve once)/No,
+// initially focused on No. They have no global approval shortcut or
+// saved-policy action.
 // ──────────────────────────────────────────────────────────
 
 import { Kbd } from "../../shared/ui/primitives/kbd";
@@ -217,6 +218,9 @@ export const PermissionCard = memo(function PermissionCard({
   );
 
   const requiresExplicitApproval = request.requiresExplicitApproval === true;
+  // Codex workers that predate `approveOnce` mark only the raw command.
+  const approveOnce = requiresExplicitApproval && (request.approveOnce === true ||
+    (request.toolCall.rawInput as { approvalKind?: string } | null)?.approvalKind === "humanCommand");
   const opts = requiresExplicitApproval
     ? request.options.filter((option) => option.kind === "allow_once" || option.kind === "reject_once")
     : request.options;
@@ -412,7 +416,7 @@ export const PermissionCard = memo(function PermissionCard({
           ))
         ) : allowOnce ? (
           <PermRow
-            label={requiresExplicitApproval && (request.toolCall.rawInput as { approvalKind?: string } | null)?.approvalKind === "humanCommand" ? "Approve once" : "Yes"}
+            label={approveOnce ? "Approve once" : "Yes"}
             hint={requiresExplicitApproval ? "" : "↵"}
             onClick={() => respondWith(allowOnce)}
           />
