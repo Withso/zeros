@@ -187,8 +187,9 @@ function storedLayer(layer: string, repoRoot: string | undefined): boolean {
 }
 
 /** settings.read for the user and repository layers: with the store active their servers come from zeros.db,
- *  as the registry reads them, and `mcpServersInLocalStore` marks the raw `text` (the file, kept byte for byte
- *  so a raw save round-trips) as no longer the source for its MCP servers. Otherwise the read is returned untouched. */
+ *  as the registry reads them, and `mcpServersInLocalStore` marks the layer's file as no longer the source for its
+ *  MCP servers. The read carries no raw `text`: the layer lives in zeros.db, and its `path` names it there.
+ *  Otherwise the read is returned untouched. */
 export function withStoredMcpServers(result: SettingsReadOpResult, repoRoot: string | undefined): SettingsReadOpResult & { mcpServersInLocalStore?: true } {
   if (!storedLayer(result.layer, repoRoot)) return result;
   return {
