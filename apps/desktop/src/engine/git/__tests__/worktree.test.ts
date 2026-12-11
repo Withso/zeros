@@ -34,6 +34,10 @@ import { GitError } from "../errors";
 import * as contextArchive from "../../files/archived-contexts";
 import { opSettingsRead, opSettingsWrite } from "../../settings/ops";
 import { ensureLocalSettingsIgnored } from "../../settings/personal-repo";
+import {
+  backupWorkspaceSettings,
+  workspaceSettingsBackupPath,
+} from "../../settings/workspace-settings-backup";
 import { readSettingsLayer } from "../../settings/store";
 import { worktreeSeedPath } from "../../db/paths";
 import { tmpdir } from "node:os";
@@ -3798,6 +3802,14 @@ printf ran > '${sentinel}'
       { prompts: { general: "Workspace private override" } },
       created.path,
     );
+    // The private file beside the tracked one still holds what zeros.db does not (MCP servers).
+    const privateText =
+      '# private\n[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
+    ensureLocalSettingsIgnored(created.path, ".zeros/settings.local.toml");
+    await writeFile(
+      path.join(created.path, ".zeros/settings.local.toml"),
+      privateText,
+    );
     await archiveWorkspace({
       workspaceId: created.workspaceId,
       stashUncommitted: true,
@@ -3817,8 +3829,28 @@ printf ran > '${sentinel}'
       await readFile(path.join(restored.path, ".zeros/settings.toml"), "utf8"),
     ).toBe(sharedText);
     expect(
+      await readFile(
+        path.join(restored.path, ".zeros/settings.local.toml"),
+        "utf8",
+      ),
+    ).toBe(privateText);
+    expect(
       opSettingsRead("workspace-local", restored.path).doc.prompts,
     ).toEqual({ general: "Workspace private override" });
+  });
+
+  it("does not copy a symbolic link's target into the workspace settings backup", async () => {
+    const created = await createWorkspace({ repoRoot });
+    const outside = path.join(workdir, "outside-settings.toml");
+    await writeFile(outside, "# outside the checkout\n");
+    await mkdir(path.join(created.path, ".zeros"), { recursive: true });
+    await symlink(outside, path.join(created.path, ".zeros/settings.toml"));
+    expect(() =>
+      backupWorkspaceSettings(created.workspaceId, created.path),
+    ).toThrow();
+    expect(existsSync(workspaceSettingsBackupPath(created.workspaceId))).toBe(
+      false,
+    );
   });
 
   it("preserves private settings when an alias prevents Git from proving checkout ownership", async () => {
