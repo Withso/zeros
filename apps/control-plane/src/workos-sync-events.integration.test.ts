@@ -321,6 +321,78 @@ d("WorkOS normalized event synchronization", () => {
     expect(afterNoOp.rows[0]?.count).toBe(beforeNoOp.rows[0]?.count);
   });
 
+  it("on provider user deletion keeps only the user's own default organization membership", async () => {
+    const suffix = randomUUID().replaceAll("-", "");
+    const creator = await ensureUser(pool, {
+      provider: "workos",
+      providerSubject: `user_default_creator_${suffix}`,
+      email: `default-creator-${suffix}@example.com`,
+      displayName: "Default Creator",
+    });
+    const memberSubject = `user_default_member_${suffix}`;
+    const member = await ensureUser(pool, {
+      provider: "workos",
+      providerSubject: memberSubject,
+      email: `default-member-${suffix}@example.com`,
+      displayName: "Default Member",
+    });
+    const defaultOrganizationOf = async (userId: string) =>
+      (
+        await pool.query<{ id: string }>(
+          `SELECT id FROM organizations WHERE created_by = $1 AND is_personal`,
+          [userId],
+        )
+      ).rows[0]!.id;
+    const creatorOrganizationId = await defaultOrganizationOf(creator.id);
+    const memberOrganizationId = await defaultOrganizationOf(member.id);
+    await pool.query(
+      `INSERT INTO organization_members (org_id, user_id, role)
+       VALUES ($1, $2, 'member')`,
+      [creatorOrganizationId, member.id],
+    );
+    const memberships = (userId: string) =>
+      pool
+        .query<{ org_id: string }>(
+          `SELECT org_id FROM organization_members
+           WHERE user_id = $1 ORDER BY org_id`,
+          [userId],
+        )
+        .then((result) => result.rows.map((row) => row.org_id));
+    expect(await memberships(member.id)).toEqual(
+      [creatorOrganizationId, memberOrganizationId].sort(),
+    );
+
+    const deletedAt = new Date().toISOString();
+    expect(
+      await ingestWorkOSManagementEvent(
+        pool,
+        managementEvent(
+          "user.deleted",
+          {
+            id: memberSubject,
+            email: member.email,
+            emailVerified: true,
+            name: "Default Member",
+            profilePictureUrl: null,
+            updatedAt: deletedAt,
+          },
+          deletedAt,
+        ),
+        "webhook",
+      ),
+    ).toEqual({ status: "applied" });
+
+    expect(await memberships(member.id)).toEqual([memberOrganizationId]);
+    expect(await memberships(creator.id)).toEqual([creatorOrganizationId]);
+    await expect(
+      pool.query(
+        `SELECT org_id FROM security_events
+         WHERE user_id = $1 AND kind = 'organization.access_revoked'`,
+        [member.id],
+      ),
+    ).resolves.toMatchObject({ rows: [{ org_id: creatorOrganizationId }] });
+  });
+
   it("does not let deletion of a replaced pending membership remove the active replacement", async () => {
     const suffix = randomUUID().replaceAll("-", "");
     const owner = await ensureUser(pool, {
