@@ -6,7 +6,7 @@ const purpose = "zeros-organization-mcp-v1";
 const Envelope = z.object({ version: z.literal(1), keyVersion: z.number().int().positive(), nonce: z.string().max(32),
   ciphertext: z.string().max(1_400_000), authTag: z.string().max(32) }).strict();
 export type McpEnvelope = z.infer<typeof Envelope>;
-export interface McpBinding { organizationId: string; ownerUserId: string | null; id: string; revision: number; purpose: "config" | "oauth" | "attempt" }
+export interface McpBinding { organizationId: string; ownerUserId: string | null; id: string; revision: number; purpose: "config" | "oauth" | "oauth-account" | "attempt" }
 function associated(binding: McpBinding, keyVersion: number): Buffer {
   const uuid = z.string().uuid();
   if (!uuid.safeParse(binding.organizationId).success || !uuid.safeParse(binding.id).success ||
