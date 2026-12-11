@@ -23,7 +23,7 @@ import {
 } from "../mcp-configuration";
 
 const FILES_ID = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
-const REPO_OAUTH_ID = "6f0d9a52-3c1b-4f7e-8a2d-9b4c1e5f7a30";
+const REPO_OAUTH_ID = "6f0d9a52-3c1b-4f7e-8a2d-9b4c1e5f7a30"; // gitleaks:allow — fake credential id
 const SECRET = "${zeros.secret}";
 
 let root: string;
