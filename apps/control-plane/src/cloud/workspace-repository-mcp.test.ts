@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RuntimeMcpServer } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
-import { resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { resolveWorkspaceMcpServers, workspaceMcpServerSource } from "./workspace-repository-mcp.js";
 
 const server = (id: string, name: string): RuntimeMcpServer => ({ id, name, transport: "http", url: `https://mcp.example.test/${id}`, auth: "none" });
 const workspace = { id: "22222222-2222-4222-8222-222222222222", organizationId: "11111111-1111-4111-8111-111111111111", repository: "withso/api",
@@ -32,5 +32,37 @@ describe("MCP servers of a workspace of several repositories", () => {
     const one = { ...workspace, projectId: undefined, folder: undefined } as CloudV2Workspace;
     const resolve = vi.fn(async () => [server("a", "x"), server("b", "x")]);
     expect((await resolveWorkspaceMcpServers({ resolve }, tx, one, "user", { repositoryId: "42" })).map(entry => entry.id)).toEqual(["a", "b"]);
+  });
+});
+
+describe("the repository that delivers a workspace's MCP server, for its sign-in", () => {
+  const resolve = (api: RuntimeMcpServer[], web: RuntimeMcpServer[]) =>
+    vi.fn(async (_org: string, _user: string, repository: string) => repository === "withso/api" ? api : web);
+
+  it("is the second repository for a server only it delivers", async () => {
+    const store = { resolve: resolve([server("api-1", "api-db")], [server("web-1", "web-browser")]) };
+    expect(await workspaceMcpServerSource(store, tx, workspace, "user", { repositoryId: "42" }, "web-1"))
+      .toEqual({ repository: "withso/web", admitted: { repositoryId: "43" } });
+  });
+
+  it("is the first repository for a server both deliver, as delivery keeps it", async () => {
+    const shared = server("org-1", "linear"), store = { resolve: resolve([shared], [shared]) };
+    expect(await workspaceMcpServerSource(store, tx, workspace, "user", { repositoryId: "42" }, "org-1"))
+      .toEqual({ repository: "withso/api", admitted: { repositoryId: "42" } });
+  });
+
+  it("is none for a later repository's server that delivery drops for the first repository's same name, or for a server neither delivers", async () => {
+    const store = { resolve: resolve([server("api-db", "database")], [server("web-db", "database")]) };
+    expect(await workspaceMcpServerSource(store, tx, workspace, "user", { repositoryId: "42" }, "web-db")).toBeUndefined();
+    expect(await workspaceMcpServerSource(store, tx, workspace, "user", { repositoryId: "42" }, "missing")).toBeUndefined();
+  });
+
+  it("is the only repository of a workspace of one, with its admitted identity, and reads no other", async () => {
+    const one = { ...workspace, projectId: undefined, folder: undefined } as CloudV2Workspace;
+    const store = { resolve: resolve([server("a", "x"), server("b", "x")], [server("web-1", "web")]) };
+    expect(await workspaceMcpServerSource(store, tx, one, "user", { repositoryId: "42" }, "b"))
+      .toEqual({ repository: "withso/api", admitted: { repositoryId: "42" } });
+    expect(await workspaceMcpServerSource(store, tx, one, "user", { repositoryId: "42" }, "web-1")).toBeUndefined();
+    expect(store.resolve.mock.calls.map(call => call[2])).toEqual(["withso/api", "withso/api"]);
   });
 });

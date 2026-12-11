@@ -3,35 +3,70 @@
 // together. An organization-wide server resolves the same for every repository
 // and appears once. The same server name configured differently in two
 // repositories keeps the first repository's (in the workspace's order) and says
-// so in the log, by name only.
-import type { Tx } from "../db.js";
-import type { McpStore } from "../mcp/store.js";
+// so in the log, by name only. Sign-in for a server uses the repository that
+// delivered it, so a server only a later repository has still signs in.
+import { withSystemTx, type Tx } from "../db.js";
+import type { McpAuthorization, McpOAuth } from "../mcp/oauth.js";
+import { mcpNotFound, uuid, type CloudMcpRepositoryTarget, type McpStore } from "../mcp/store.js";
 import type { RuntimeMcpServer } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
 import { otherRepositories } from "./workspace-repositories.js";
 
 const LIMIT = 128;
 
+type RepositoryServers = { repository: string; admitted: CloudMcpRepositoryTarget | undefined; servers: readonly RuntimeMcpServer[] };
+
+function merged<T extends Pick<RepositoryServers, "repository" | "servers">>(perRepository: readonly T[], log: (line: string) => void) {
+  const byName = new Map<string, { server: RuntimeMcpServer; source: T }>();
+  for (const source of perRepository) for (const server of source.servers) {
+    const kept = byName.get(server.name);
+    if (!kept) { byName.set(server.name, { server, source }); continue; }
+    if (kept.server.id !== server.id)
+      log(`[cloud-v2] mcp server "${server.name}" is configured differently for ${source.repository}; ${kept.source.repository}'s is used`);
+  }
+  const entries = [...byName.values()];
+  if (entries.length > LIMIT) log(`[cloud-v2] mcp servers over ${LIMIT} across the workspace's repositories; the first ${LIMIT} are used`);
+  return entries.slice(0, LIMIT);
+}
+
 export function mergeRepositoryMcpServers(perRepository: readonly { repository: string; servers: readonly RuntimeMcpServer[] }[],
   log: (line: string) => void = () => {}): RuntimeMcpServer[] {
-  const byName = new Map<string, { server: RuntimeMcpServer; repository: string }>();
-  for (const { repository, servers } of perRepository) for (const server of servers) {
-    const kept = byName.get(server.name);
-    if (!kept) { byName.set(server.name, { server, repository }); continue; }
-    if (kept.server.id !== server.id)
-      log(`[cloud-v2] mcp server "${server.name}" is configured differently for ${repository}; ${kept.repository}'s is used`);
-  }
-  const merged = [...byName.values()].map(entry => entry.server);
-  if (merged.length > LIMIT) log(`[cloud-v2] mcp servers over ${LIMIT} across the workspace's repositories; the first ${LIMIT} are used`);
-  return merged.slice(0, LIMIT);
+  return merged(perRepository, log).map(entry => entry.server);
 }
 
 /** The first repository with its admitted identity, then every later one with its own. */
+async function repositoryServers(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
+  first: CloudMcpRepositoryTarget | undefined): Promise<RepositoryServers[]> {
+  const servers: RepositoryServers[] = [{ repository: workspace.repository, admitted: first,
+    servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx) }];
+  for (const other of await otherRepositories(tx, workspace)) {
+    const admitted = { repositoryId: other.repositoryId };
+    servers.push({ repository: other.repository, admitted, servers: await store.resolve(workspace.organizationId, userId, other.repository, admitted, tx) });
+  }
+  return servers;
+}
+
 export async function resolveWorkspaceMcpServers(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
-  first: { repositoryId: string } | undefined, log?: (line: string) => void): Promise<RuntimeMcpServer[]> {
-  const servers = [{ repository: workspace.repository, servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx) }];
-  for (const other of await otherRepositories(tx, workspace))
-    servers.push({ repository: other.repository,
-      servers: await store.resolve(workspace.organizationId, userId, other.repository, { repositoryId: other.repositoryId }, tx) });
+  first: CloudMcpRepositoryTarget | undefined, log?: (line: string) => void): Promise<RuntimeMcpServer[]> {
+  const servers = await repositoryServers(store, tx, workspace, userId, first);
   return servers.length === 1 ? servers[0]!.servers.slice() : mergeRepositoryMcpServers(servers, log);
+}
+
+/** The repository whose server `id` resolveWorkspaceMcpServers delivers, or none when it does not deliver it. */
+export async function workspaceMcpServerSource(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
+  first: CloudMcpRepositoryTarget | undefined, id: string): Promise<{ repository: string; admitted: CloudMcpRepositoryTarget | undefined } | undefined> {
+  const servers = await repositoryServers(store, tx, workspace, userId, first);
+  const source = servers.length === 1 ? servers[0]!.servers.some(server => server.id === id) ? servers[0] : undefined
+    : merged(servers, () => {}).find(entry => entry.server.id === id)?.source;
+  return source && { repository: source.repository, admitted: source.admitted };
+}
+
+/** Sign-in for one of the servers the workspace delivers, through the repository that delivers it. */
+export async function authorizeWorkspaceMcpServer(mcp: { store: Pick<McpStore, "resolve" | "pool">; oauth: Pick<McpOAuth, "authorizationForRepository"> },
+  workspace: CloudV2Workspace, userId: string, first: CloudMcpRepositoryTarget | undefined, id: string, force?: boolean): Promise<McpAuthorization> {
+  id = uuid(id);
+  const source = await withSystemTx(mcp.store.pool, tx => workspaceMcpServerSource(mcp.store, tx, workspace, userId, first, id));
+  if (!source) throw mcpNotFound();
+  // authorizationForRepository checks the server is still that repository's before and after sign-in.
+  return mcp.oauth.authorizationForRepository(workspace.organizationId, userId, source.repository, id, force, source.admitted);
 }
