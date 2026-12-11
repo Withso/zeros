@@ -1,0 +1,19 @@
+{
+  // Type-checks the load harness together with the control-plane and cloud-worker modules it imports, so a product
+  // refactor that breaks it fails `scripts/__tests__/cloud-v2-load.test.ts` instead of the next manual run.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "types": ["node"],
+    "typeRoots": ["../../node_modules/@types", "../../apps/control-plane/node_modules/@types"]
+  },
+  "files": ["cloud-v2-load.ts"]
+}
