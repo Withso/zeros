@@ -92,7 +92,11 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
     const adopted = tx.adoptMovedRepoSettings(ref);
     if (adopted) {
       // Same transaction: the folder's This computer MCP servers move with its settings, or neither does.
-      moveMcpRepository(adopted.fromId, adopted.toId);
+      const { removed } = moveMcpRepository(adopted.fromId, adopted.toId);
+      if (removed.length > 0)
+        console.log(
+          `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (restorable with Undo): ${removed.map((row) => row.name).join(", ")}`,
+        );
       return { status: "adopted", from: adopted.from };
     }
   }

@@ -290,12 +290,30 @@ describe("MCP rows of a moved repository", () => {
     setMcpAccountForRepo(account.id, "proj_old");
     setMcpServerUsedInRepo(shared.id, "proj_old", false);
 
-    moveMcpRepository("proj_old", "proj_new");
+    expect(moveMcpRepository("proj_old", "proj_new")).toEqual({ removed: [{ id: clash.id, name: "search" }] });
     expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
-    expect(getMcpServer(clash.id)?.repoId).toBe("proj_old");
     expect(getMcpServer(kept.id)?.repoId).toBe("proj_new");
     expect(listMcpAccountRepos(shared.id).map((row) => row.repoId)).toEqual(["proj_new"]);
     expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
+    // The clashing server is not left on the old id, which nothing lists: it is removed under the new id, as a
+    // remove is, so Undo brings it back there under another name.
+    expect(getMcpServer(clash.id)).toBeNull();
+    const removed = getMcpServer(clash.id, { includeDeleted: true });
+    expect(removed).toMatchObject({ repoId: "proj_new", version: clash.version + 1 });
+    expect(removed?.deletedAt).not.toBeNull();
+    expect(listMcpServers({ repoId: "proj_old", includeDeleted: true }).filter((row) => row.repoId === "proj_old")).toEqual([]);
+    expect(errorCode(() => restoreMcpServer(clash.id))).toBe("NAME_TAKEN");
+    expect(restoreMcpServer(clash.id, { name: "search (moved)" })).toMatchObject({ repoId: "proj_new", deletedAt: null });
+  });
+
+  it("moves an already removed server without touching the new id's live one", () => {
+    freshDb();
+    const gone = insertMcpServer(http("search", { repoId: "proj_old" }));
+    softDeleteMcpServer(gone.id);
+    const kept = insertMcpServer(http("search", { repoId: "proj_new" }));
+    expect(moveMcpRepository("proj_old", "proj_new")).toEqual({ removed: [] });
+    expect(getMcpServer(gone.id, { includeDeleted: true })?.repoId).toBe("proj_new");
+    expect(getMcpServer(kept.id)).toMatchObject({ repoId: "proj_new", deletedAt: null });
   });
 });
 

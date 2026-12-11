@@ -544,21 +544,36 @@ export function mcpAccountForRepo(serverId: string, repoId: string): McpAccountR
 
 // ── Moved repositories ──────────────────────────────────────────────────────
 
+export interface McpRepositoryMove {
+  /** Live servers whose name the new id already used: removed as softDeleteMcpServer does (Undo restores them
+   *  under the new id with another name), so none is left on an id no folder reads. */
+  removed: Array<{ id: string; name: string }>;
+}
+
 /** A repository folder that moved: its repository-only servers, account choices and Used in choices follow its new
- *  id. Runs inside the caller's transaction (the settings adoption). A live server whose name the new id already
- *  uses, and a choice the new id already has, stay where they were. */
-export function moveMcpRepository(fromRepoId: string, toRepoId: string): void {
-  if (fromRepoId === toRepoId) return;
+ *  id. Runs inside the caller's transaction (the settings adoption). The new id's own server keeps a clashing name,
+ *  and the moved one is removed (see McpRepositoryMove); a choice the new id already has stays where it was. */
+export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepositoryMove {
+  if (fromRepoId === toRepoId) return { removed: [] };
   const db = openZerosDb();
-  db.transaction(() => {
-    db.prepare(
-      `UPDATE mcp_servers SET repo_id = ?, updated_at = datetime('now')
-       WHERE repo_id = ? AND (deleted_at IS NOT NULL OR NOT EXISTS (
-         SELECT 1 FROM mcp_servers other
-         WHERE other.repo_id = ? AND other.deleted_at IS NULL AND lower(other.name) = lower(mcp_servers.name)))`,
-    ).run(toRepoId, fromRepoId, toRepoId);
+  return db.transaction(() => {
+    const removed = db
+      .prepare(
+        `SELECT id, name FROM mcp_servers
+         WHERE repo_id = ? AND deleted_at IS NULL AND EXISTS (
+           SELECT 1 FROM mcp_servers other
+           WHERE other.repo_id = ? AND other.deleted_at IS NULL AND lower(other.name) = lower(mcp_servers.name))
+         ORDER BY created_at, id`,
+      )
+      .all(fromRepoId, toRepoId) as Array<{ id: string; name: string }>;
+    const softDelete = db.prepare(
+      `UPDATE mcp_servers SET deleted_at = datetime('now'), version = version + 1, updated_at = datetime('now') WHERE id = ?`,
+    );
+    for (const row of removed) softDelete.run(row.id);
+    db.prepare("UPDATE mcp_servers SET repo_id = ?, updated_at = datetime('now') WHERE repo_id = ?").run(toRepoId, fromRepoId);
     db.prepare("UPDATE OR IGNORE mcp_account_repos SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
     db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    return { removed };
   })();
 }
 
