@@ -30,7 +30,7 @@ import {
   engineRuntimeDir,
   zerosStateRoot,
 } from "../src/engine/db/paths";
-import { secretsFilePath, getSecret, setSecret } from "./secret-store";
+import { secretsFilePath, getSecret, hasSecret, setSecret } from "./secret-store";
 import { agentGitCredentials, githubCredentialStore, hostedDevGithubReferencesEnabled } from "./github-auth-runtime";
 import type { AgentGitCredentials } from "./github-agent-credentials";
 import { requestCloudGithub } from "./cloud-github-client";
@@ -50,6 +50,7 @@ import {
   MCP_VAULT_ACCOUNT,
   parseVaultBlob,
   parseEngineLocalAuthorityControl,
+  vaultSeedFromStore,
   vaultSeedLine,
 } from "../src/engine/agents/gateway/vault-persist";
 import {
@@ -1774,14 +1775,14 @@ export async function pushAgentControlAvailabilityToEngine(): Promise<void> {
  *  over stdin — the engine mints/refreshes these tokens but can't persist them
  *  itself, so the host restores them on (re)spawn. Stdin (not env) keeps the token
  *  blob out of agent subprocess environments; the engine→host persist direction
- *  rides the control fd (see spawnEngine). No-op if the engine isn't running or
- *  the store is empty. */
+ *  rides the control fd (see spawnEngine). Nothing stored seeds an empty vault;
+ *  no-op if the engine isn't running or a stored vault is unreadable. */
 export function pushMcpVaultToEngine(): void {
   const child = state.child;
   if (!child || child.killed || !child.stdin || !child.stdin.writable) return;
   let snapshot: ReturnType<typeof parseVaultBlob> = null;
   try {
-    snapshot = parseVaultBlob(getSecret(MCP_VAULT_ACCOUNT));
+    snapshot = vaultSeedFromStore(hasSecret(MCP_VAULT_ACCOUNT), getSecret(MCP_VAULT_ACCOUNT));
   } catch {
     return; // keychain unavailable — engine starts empty, user re-authenticates
   }
