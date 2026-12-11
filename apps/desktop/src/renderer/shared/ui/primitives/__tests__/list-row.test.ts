@@ -44,6 +44,16 @@ describe("ListRow", () => {
     expect(set.has("min-h-7")).toBe(false);
   });
 
+  it("keeps a settings row filled with selected-bg while its detail is open", () => {
+    const markup = render({ variant: "settings", selected: true });
+    expect(markup).toContain('data-selected="true"');
+    const set = classes(markup);
+    expect(set).toContain("data-selected:bg-selected-bg");
+    expect(set).toContain("data-selected:hover:bg-selected-bg");
+    expect([...set].filter((cls) => /^data-selected:(border|ring|outline|shadow)/.test(cls))).toEqual([]);
+    expect(render({ variant: "settings" })).not.toContain('data-selected="');
+  });
+
   // Regression: a transparent 1px border for the focus edge moved the row's
   // content 1px right of EventRow rows, so a subagent's disclosure slot no
   // longer sat on its child rail. The edge is an inset ring instead.

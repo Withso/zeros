@@ -11,6 +11,9 @@ export interface ListRowProps extends React.ButtonHTMLAttributes<HTMLButtonEleme
   /** Panel rows only: `md` is the panel's 28px line with 12px lead, `sm` the
    * same 28px row inside a group (P7), with 6px sides and 4px corners. */
   size?: "md" | "sm";
+  /** Settings rows only: the row whose detail is open beside the list keeps
+   * the selected fill. */
+  selected?: boolean;
 }
 
 const LIST_ROW_FOCUS =
@@ -21,7 +24,7 @@ const LIST_ROW_SHAPES = {
   panel:
     "flex w-full min-w-0 items-center py-0 text-3xxs leading-4 aria-pressed:bg-selected-bg aria-pressed:text-fg1 aria-pressed:hover:bg-selected-bg",
   // The card pads each row; the negative margins give the fill room without moving the text.
-  settings: "-mx-2 -my-1.5 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-bg1-raised-hover",
+  settings: "-mx-2 -my-1.5 flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-bg1-raised-hover data-selected:bg-selected-bg data-selected:hover:bg-selected-bg",
 } as const;
 
 const PANEL_ROW_SIZES = {
@@ -36,8 +39,9 @@ const PANEL_ROW_SIZES = {
  * Disclosure state and keyboard behavior belong to the caller; this
  * primitive adds no state or event handlers. */
 const ListRow = React.forwardRef<HTMLButtonElement, ListRowProps>(
-  ({ type = "button", variant = "inline", size = "md", className, ...props }, ref) => (
+  ({ type = "button", variant = "inline", size = "md", selected, className, ...props }, ref) => (
     <button
+      data-selected={selected || undefined}
       {...props}
       ref={ref}
       type={type}

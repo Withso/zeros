@@ -77,7 +77,7 @@ import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "./m
 import { McpImportDialog } from "./mcp-import-dialog";
 import type { ResolvedCustomizeScope } from "./customize-page";
 import { useCachedRead } from "../../state/use-cached-read";
-import { mcpGatewayStatusCache, mcpGatewayStatusKey } from "../../state/read-caches";
+import { mcpComposedCache, mcpComposedKey, mcpGatewayStatusCache, mcpGatewayStatusKey } from "../../state/read-caches";
 import { shouldUseHeadlessMcpAuth } from "./mcp-auth-flow";
 import { mcpConnectionView } from "./mcp-connection-view";
 import { McpServerRow, McpToolCount, McpToolList } from "./mcp-server-row";
@@ -91,13 +91,13 @@ const LAYER_LABEL: Record<string, string> = {
   "repo-local": "Repo",
   "workspace-local": "This Workspace",
 };
-function layerLabel(s: string): string {
+export function layerLabel(s: string): string {
   return LAYER_LABEL[s] ?? s;
 }
 
 /** Build a raw server entry from a composed (resolved) one, for "Override
  *  here" (copy an inherited managed server into the user layer to edit). */
-function rawFromComposed(c: ComposedMcpServerWire): RawServer {
+export function rawFromComposed(c: ComposedMcpServerWire): RawServer {
   if (c.transport !== "stdio") {
     return {
       name: c.name,
@@ -412,6 +412,51 @@ function SkeletonRows() {
   );
 }
 
+/** The gateway status for this exact engine and configuration owner, shared
+ * through the keyed cache; it reads only while the surface is shown. */
+export function useMcpGatewayStatusRead(repoRoot: string | undefined, surfaceActive: boolean) {
+  const bridge = useBridge();
+  const execution = useSyncExternalStore(
+    useCallback((changed) => bridge?.onExecutionIdentityChange(changed) ?? (() => {}), [bridge]),
+    useCallback(() => bridge ? runtimeExecutionKey(bridge.executionIdentity) : "", [bridge]),
+  );
+  const statusKey = bridge ? mcpGatewayStatusKey(bridge, execution, repoRoot) : null;
+  const gatewayRead = useCachedRead(mcpGatewayStatusCache, statusKey, async (key) => {
+    const matches = () => bridge && key === mcpGatewayStatusKey(bridge, runtimeExecutionKey(bridge.executionIdentity), repoRoot);
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const snapshot = await bridgeMcpGatewayStatus(bridge, repoRoot);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return snapshot;
+  }, { enabled: surfaceActive, maxAgeMs: 30_000 });
+  return { bridge, execution, statusKey, gatewayRead };
+}
+
+/** The composed (every layer) server list for this exact engine connection,
+ * through the keyed cache: another owner never shows these rows, and the
+ * last confirmed list stays while a changed configuration revalidates. */
+export function useMcpComposedRead(
+  bridge: ReturnType<typeof useBridge>,
+  execution: string,
+  servers: readonly RawServer[],
+  surfaceActive: boolean,
+) {
+  const key = bridge ? mcpComposedKey(bridge, execution) : null;
+  const read = useCachedRead(mcpComposedCache, key, async (requested) => {
+    const matches = () => bridge && requested === mcpComposedKey(bridge, runtimeExecutionKey(bridge.executionIdentity));
+    if (!bridge || !matches()) throw new Error("MCP connection changed.");
+    const rows = await bridgeMcpResolveComposed(bridge);
+    if (!matches()) throw new Error("MCP connection changed.");
+    return rows;
+  }, { enabled: surfaceActive, maxAgeMs: 30_000 });
+  // An edited server list changes what composes; revalidate the same key.
+  const previous = useRef({ key, servers });
+  useEffect(() => {
+    if (key && previous.current.key === key && previous.current.servers !== servers) mcpComposedCache.invalidate(key);
+    previous.current = { key, servers };
+  }, [key, servers]);
+  return read;
+}
+
 // ── Section ──────────────────────────────────────────────
 
 export function CustomizeMcpSection({
@@ -449,19 +494,7 @@ export function CustomizeMcpSection({
   // fronts every auth:"oauth"/"header" backend. Local engines open the
   // browser directly; cloud engines return a URL that this trusted renderer
   // opens on the user's device.
-  const bridge = useBridge();
-  const execution = useSyncExternalStore(
-    useCallback((changed) => bridge?.onExecutionIdentityChange(changed) ?? (() => {}), [bridge]),
-    useCallback(() => bridge ? runtimeExecutionKey(bridge.executionIdentity) : "", [bridge]),
-  );
-  const statusKey = bridge ? mcpGatewayStatusKey(bridge, execution, repoRoot) : null;
-  const gatewayRead = useCachedRead(mcpGatewayStatusCache, statusKey, async (key) => {
-    const matches = () => bridge && key === mcpGatewayStatusKey(bridge, runtimeExecutionKey(bridge.executionIdentity), repoRoot);
-    if (!bridge || !matches()) throw new Error("MCP connection changed.");
-    const snapshot = await bridgeMcpGatewayStatus(bridge, repoRoot);
-    if (!matches()) throw new Error("MCP connection changed.");
-    return snapshot;
-  }, { enabled: surfaceActive, maxAgeMs: 30_000 });
+  const { bridge, execution, statusKey, gatewayRead } = useMcpGatewayStatusRead(repoRoot, surfaceActive);
   const gwStatus = useMemo(() => new Map((gatewayRead.data?.servers ?? []).map((s) => [s.name, s])), [gatewayRead.data]);
   const gwHealth = gatewayRead.data ?? { running: false, error: null };
   const refreshGateway = gatewayRead.refresh;

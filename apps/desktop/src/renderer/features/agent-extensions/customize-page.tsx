@@ -42,6 +42,8 @@ import type { RawServer } from "./mcp-server-model";
 import { McpServerFormPage } from "./mcp-server-form";
 import { CustomizeExtensionsSection } from "./customize-extensions";
 import { prefetchExtensions } from "./extensions-cache";
+import { isFeatureEnabled } from "../../config/release-channel";
+import { CustomizeRedesign } from "./customize/customize-redesign";
 
 // ── Category model ───────────────────────────────────────
 //
@@ -338,5 +340,7 @@ export function CustomizePage({ surfaceActive = true }: { surfaceActive?: boolea
   const { me } = useTeams();
   return organization && !organization.isPersonal
     ? <OrganizationMcpPage key={`${getOrganizationStoreGeneration()}:${me?.user.id}:${organization.id}`} organization={organization} surfaceActive={surfaceActive} />
-    : <LocalCustomizePage surfaceActive={surfaceActive} />;
+    : isFeatureEnabled("customize-redesign")
+      ? <CustomizeRedesign surfaceActive={surfaceActive} />
+      : <LocalCustomizePage surfaceActive={surfaceActive} />;
 }
