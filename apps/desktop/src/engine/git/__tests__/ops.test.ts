@@ -37,6 +37,7 @@ import {
 import { gitIndexFingerprint } from "../index-fingerprint";
 import * as gitCommands from "../git-exec";
 import { designDirectoryNameFor } from "../../design/directory-registry";
+import { ensureLocalSettingsIgnored } from "../../settings/personal-repo";
 
 const execFileAsync = promisify(execFile);
 
@@ -1161,8 +1162,12 @@ describe("write ops", () => {
 
   it("refuses an integration that would overwrite private workspace settings with a legacy tracked file", async () => {
     const ws = getWorkspace(workspaceId);
+    // A workspace file an older build wrote, still holding an MCP server zeros.db does not.
     const privateFile = path.join(ws.path, ".zeros/settings.toml");
-    const before = await readFile(privateFile, "utf8");
+    const before = '[mcp.servers.local]\ncommand = "echo"\n';
+    await mkdir(path.dirname(privateFile), { recursive: true });
+    await writeFile(privateFile, before);
+    ensureLocalSettingsIgnored(ws.path, ".zeros/settings.toml");
     await mkdir(path.join(repoRoot, ".zeros"), { recursive: true });
     await writeFile(
       path.join(repoRoot, ".zeros/settings.toml"),

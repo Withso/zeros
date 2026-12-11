@@ -35,7 +35,6 @@ import {
 import {
   sanitizeLayer,
   SCHEMA_URL_REPO,
-  SCHEMA_URL_WORKSPACE,
   type RawSettingsDoc,
 } from "./schema";
 
@@ -400,31 +399,4 @@ export function readPersonalWorkspaceSettings(
       error: error instanceof Error ? error.message : String(error),
     };
   }
-}
-
-/** Write only overrides so new workspaces inherit changes to repository defaults. */
-export function initializeWorkspaceSettings(root: string): void {
-  const checkout = personalWorkspaceRoot(root);
-  const file = migrateWorkspaceSettings(checkout);
-  ensureLocalSettingsIgnored(
-    checkout,
-    path.relative(checkout, file) as PersonalSettingsPath,
-  );
-  if (existsSync(file)) return;
-  writeSettingsFile(
-    file,
-    { settings_version: PERSONAL_SETTINGS_VERSION },
-    {
-      schemaUrl:
-        checkout === personalRepoRoot(checkout)
-          ? SCHEMA_URL_REPO
-          : SCHEMA_URL_WORKSPACE,
-      existingText:
-        "# Personal overrides for this workspace. Unset values inherit repository and user defaults.\n" +
-        (checkout !== personalRepoRoot(checkout) &&
-        file === repoLocalSettingsPath(checkout)
-          ? "# The branch tracks settings.toml; this excluded file holds private workspace overrides.\n"
-          : ""),
-    },
-  );
 }

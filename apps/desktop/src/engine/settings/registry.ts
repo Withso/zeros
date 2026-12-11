@@ -31,6 +31,8 @@ export interface SettingKey {
   page: SettingsPage;
   default?: unknown;
   deprecated?: true;
+  /** Stored by Electron's main process, which never opens zeros.db; listed here so Settings can still find it. */
+  owner?: "electron";
 }
 
 /** Residual document content without a registered row: unknown keys, wrong types and disallowed layers. */
@@ -163,6 +165,7 @@ export const SETTINGS_REGISTRY: readonly SettingKey[] = SPECS.map(([dotted, kind
     page,
     ...(fallback !== undefined ? { default: fallback } : {}),
     ...(deprecated ? { deprecated } : {}),
+    ...(path[0] === "github" ? { owner: "electron" as const } : {}),
   };
 });
 

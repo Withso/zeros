@@ -9,6 +9,7 @@ import {
   isManagedRowKey,
   rowsToDoc,
 } from "./registry";
+import { repositoryIdentityForRoot } from "./repo-identity";
 import type { RawSettingsDoc } from "./schema";
 
 export type SettingsLayerRef =
@@ -48,18 +49,43 @@ interface Scope {
   id: string;
   rootPath: string;
   cacheKey: string;
+  /** Repository rows keyed by their Git remote; null keeps the folder-path key. */
+  identity?: string | null;
+  /** The folder-path key rows had before the repository had a remote. */
+  pathId?: string;
 }
 
 let workspaceKeyLookup: (checkout: string) => string | null = () => null;
+let repoIdentityLookup: (root: string) => string | null = repositoryIdentityForRoot;
+
+/** Tests may pin identities; production reads the checkout's Git config. */
+export function configureRepoSettingsIdentityLookup(lookup: ((root: string) => string | null) | null): void {
+  repoIdentityLookup = lookup ?? repositoryIdentityForRoot;
+  cache.clear();
+  relinked.clear();
+}
+
+/** Rows of a repository with a remote follow the remote, so a moved or renamed folder keeps them. */
+export function repoSettingsIdForIdentity(identity: string): string {
+  return `remote:${identity}`;
+}
 
 /** Injected so settings code does not import workspace state; unregistered checkouts fall back to their path. */
 export function configureWorkspaceSettingsKeyLookup(lookup: ((checkout: string) => string | null) | null): void {
   workspaceKeyLookup = lookup ?? (() => null);
+  relinked.clear();
   cache.clear();
 }
 
 export function workspaceSettingsKeyForPath(checkout: string): string {
   return `path:${canonicalRepoRoot(checkout)}`;
+}
+
+/** The key a checkout's workspace rows use: its workspace id once registered, else its path. */
+export function resolveWorkspaceSettingsKey(checkout: string): { key: string; registered: boolean } {
+  const root = canonicalRepoRoot(checkout);
+  const id = workspaceKeyLookup(root);
+  return id ? { key: id, registered: true } : { key: workspaceSettingsKeyForPath(root), registered: false };
 }
 
 function scopeFor(ref: SettingsLayerRef): Scope {
@@ -68,13 +94,21 @@ function scopeFor(ref: SettingsLayerRef): Scope {
       return { table: "settings", id: "", rootPath: "", cacheKey: "user" };
     case "repo-local": {
       const root = canonicalRepoRoot(ref.repoRoot);
-      const id = projectIdForRoot(root);
-      return { table: "repo_settings", id, rootPath: root, cacheKey: `repo:${id}` };
+      const pathId = projectIdForRoot(root);
+      let identity: string | null = null;
+      try {
+        identity = repoIdentityLookup(root);
+      } catch {
+        identity = null;
+      }
+      const id = identity ? repoSettingsIdForIdentity(identity) : pathId;
+      return { table: "repo_settings", id, rootPath: root, cacheKey: `repo:${id}`, identity, pathId };
     }
     case "workspace-local": {
       const root = canonicalRepoRoot(ref.checkout);
-      const id = ref.workspaceKey ?? workspaceKeyLookup(root) ?? workspaceSettingsKeyForPath(root);
-      return { table: "workspace_settings", id, rootPath: root, cacheKey: `workspace:${id}` };
+      const pathId = workspaceSettingsKeyForPath(root);
+      const id = ref.workspaceKey ?? workspaceKeyLookup(root) ?? pathId;
+      return { table: "workspace_settings", id, rootPath: root, cacheKey: `workspace:${id}`, pathId };
     }
   }
 }
@@ -109,14 +143,61 @@ function upsertRow(db: Database.Database, scope: Scope, key: string, value: stri
     if (changes === 0) throw new Error(`settings key ${key} is held by another row`);
     return;
   }
-  const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
+  if (scope.table === "repo_settings") {
+    db.prepare(
+      `INSERT INTO repo_settings (repo_id, identity_key, root_path, key, value)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(repo_id, key) DO UPDATE SET value = excluded.value, root_path = excluded.root_path,
+         identity_key = excluded.identity_key, version = repo_settings.version + 1, updated_at = datetime('now'),
+         deprecated_at = NULL`,
+    ).run(scope.id, scope.identity ?? null, scope.rootPath, key, value);
+    return;
+  }
   db.prepare(
-    `INSERT INTO ${scope.table} (${column}, root_path, key, value)
+    `INSERT INTO workspace_settings (workspace_key, root_path, key, value)
      VALUES (?, ?, ?, ?)
-     ON CONFLICT(${column}, key) DO UPDATE SET value = excluded.value, root_path = excluded.root_path,
-       version = ${scope.table}.version + 1, updated_at = datetime('now'), deprecated_at = NULL`,
+     ON CONFLICT(workspace_key, key) DO UPDATE SET value = excluded.value, root_path = excluded.root_path,
+       version = workspace_settings.version + 1, updated_at = datetime('now'), deprecated_at = NULL`,
   ).run(scope.id, scope.rootPath, key, value);
 }
+
+/**
+ * Rows keyed by folder path move to the stable key once there is one: a repository's remote identity, or a
+ * checkout's workspace id once it is registered.
+ */
+function relinkRows(db: Database.Database, scope: Scope): boolean {
+  if (scope.table === "settings" || !scope.pathId || scope.pathId === scope.id) return false;
+  const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
+  const rows = db
+    .prepare(`SELECT key FROM ${scope.table} WHERE ${column} = ? AND deprecated_at IS NULL`)
+    .all(scope.pathId) as Array<{ key: string }>;
+  if (rows.length === 0) return false;
+  const taken = db.prepare(`SELECT 1 FROM ${scope.table} WHERE ${column} = ? AND key = ?`);
+  for (const { key } of rows) {
+    if (taken.get(scope.id, key)) {
+      // The stable key already has a value; keep this folder's copy, unread, rather than delete it.
+      db.prepare(`UPDATE ${scope.table} SET deprecated_at = datetime('now') WHERE ${column} = ? AND key = ?`).run(
+        scope.pathId,
+        key,
+      );
+      continue;
+    }
+    if (scope.table === "repo_settings")
+      db.prepare(
+        `UPDATE repo_settings SET repo_id = ?, identity_key = ?, root_path = ?, updated_at = datetime('now')
+         WHERE repo_id = ? AND key = ?`,
+      ).run(scope.id, scope.identity ?? null, scope.rootPath, scope.pathId, key);
+    else
+      db.prepare(
+        `UPDATE workspace_settings SET workspace_key = ?, root_path = ?, updated_at = datetime('now')
+         WHERE workspace_key = ? AND key = ?`,
+      ).run(scope.id, scope.rootPath, scope.pathId, key);
+  }
+  return true;
+}
+
+/** Repositories this process already checked for path-keyed rows; one SELECT per repository and database. */
+const relinked = new Map<string, Database.Database>();
 
 function deleteRow(db: Database.Database, scope: Scope, key: string): void {
   if (scope.table === "settings") {
@@ -175,7 +256,21 @@ export function onSettingsCommit(listener: (refs: SettingsLayerRef[]) => void): 
 export function resetSettingsStoreForTesting(): void {
   cache.clear();
   listeners.clear();
+  relinked.clear();
   workspaceKeyLookup = () => null;
+  repoIdentityLookup = repositoryIdentityForRoot;
+}
+
+function needsRelink(db: Database.Database, scope: Scope): boolean {
+  if (scope.table === "settings" || !scope.pathId || scope.pathId === scope.id) return false;
+  const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
+  const memo = `${scope.pathId}>${scope.id}`;
+  if (relinked.get(memo) === db) return false;
+  relinked.set(memo, db);
+  return (
+    db.prepare(`SELECT 1 FROM ${scope.table} WHERE ${column} = ? AND deprecated_at IS NULL LIMIT 1`).get(scope.pathId) !==
+    undefined
+  );
 }
 
 /** Resolve runs on every Git operation and agent spawn, and must keep answering while the database is sealed for a runtime handoff. */
@@ -188,7 +283,11 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
   }
   const db = openZerosDb();
   // Inside a transaction the rows may still roll back, and the cache would hide its own writes.
-  if (openChanges || db.inTransaction) return assemble(layerRows(db, scope));
+  if (openChanges || db.inTransaction) {
+    relinkRows(db, scope);
+    return assemble(layerRows(db, scope));
+  }
+  if (needsRelink(db, scope)) withSettingsTransaction((tx) => tx.relink(ref));
   if (cached && cached.db === db) return copyRead(cached.read);
   const read = assemble(layerRows(db, scope));
   cache.set(scope.cacheKey, { db, read });
@@ -197,6 +296,8 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
 
 /** One write session: every change commits atomically, then caches and listeners see it. */
 export interface SettingsTransaction {
+  /** Move path-keyed repository rows under the repository's remote identity; true when rows moved. */
+  relink(ref: SettingsLayerRef): boolean;
   readLayer(ref: SettingsLayerRef): StoredSettingsRead;
   writeLayer(ref: SettingsLayerRef, doc: RawSettingsDoc): RawSettingsDoc;
   getMarker(ref: SettingsLayerRef, key: string): string | null;
@@ -211,10 +312,21 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
   const db = openZerosDb();
   const changed = new Map<string, SettingsLayerRef>();
   const tx: SettingsTransaction = {
-    readLayer: (ref) => assemble(layerRows(db, scopeFor(ref))),
+    relink(ref) {
+      const scope = scopeFor(ref);
+      const moved = relinkRows(db, scope);
+      if (moved) changed.set(scope.cacheKey, ref);
+      return moved;
+    },
+    readLayer(ref) {
+      const scope = scopeFor(ref);
+      if (relinkRows(db, scope)) changed.set(scope.cacheKey, ref);
+      return assemble(layerRows(db, scope));
+    },
     writeLayer(ref, doc) {
       assertNoSecretSettings(doc);
       const scope = scopeFor(ref);
+      if (relinkRows(db, scope)) changed.set(scope.cacheKey, ref);
       const current = layerRows(db, scope).values;
       const next = docToRows(ref.layer, doc);
       let dirty = false;
@@ -234,6 +346,7 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
     getMarker(ref, key) {
       const scope = scopeFor(ref);
       if (scope.table === "settings") return tx.getFlag(key);
+      if (relinkRows(db, scope)) changed.set(scope.cacheKey, ref);
       const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
       const row = db.prepare(`SELECT value FROM ${scope.table} WHERE ${column} = ? AND key = ?`).get(scope.id, key) as
         | { value: string }
@@ -292,6 +405,16 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
     }
   }
   return result;
+}
+
+/** A permanently deleted workspace takes its overrides with it. */
+export function deleteWorkspaceSettings(workspaceKey: string): void {
+  if (isZerosDbSealedForRuntimeHandoff()) throw new SettingsStoreError("settings cannot change while the engine hands off its database");
+  const db = openZerosDb();
+  const { changes } = db.prepare("DELETE FROM workspace_settings WHERE workspace_key = ?").run(workspaceKey);
+  if (changes === 0) return;
+  generation += 1;
+  cache.delete(`workspace:${workspaceKey}`);
 }
 
 /** Replace a layer; null and undefined values delete their keys. */

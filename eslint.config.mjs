@@ -169,4 +169,11 @@ export default [
       "no-control-regex": "off",
     },
   },
+  {
+    // The engine runs no React; its Vitest setup helpers (useFreshSettingsDb) follow Vitest's `use*` naming.
+    files: ["apps/desktop/src/engine/**/__tests__/**/*.ts"],
+    rules: {
+      "react-hooks/rules-of-hooks": "off",
+    },
+  },
 ];

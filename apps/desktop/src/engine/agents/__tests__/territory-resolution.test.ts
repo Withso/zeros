@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import {
   chmod,
   link,
@@ -38,6 +38,7 @@ import {
 import type { AgentAdapter, AgentFilesystemTerritory } from "../types";
 import type { BoundaryRequest, ExecutionBoundary } from "../containment/types";
 import * as projectState from "../../db/projects";
+import { writeSettingsLayer } from "../../settings/store";
 import * as gitState from "../../git/state";
 import { firstUseDesignDirectoryNameForRepo } from "../../design/directory";
 import { stickyRecognizedDesignDirectories } from "../../design/recognition-store";
@@ -589,10 +590,7 @@ describe("code-agent territory resolution", () => {
     ).rejects.toThrow(/prospective Design path.*symlink-free/i);
 
     await rm(path.join(root, "Future"));
-    await writeFile(
-      path.join(root, ".zeros", "settings.local.toml"),
-      '[design]\ndirectory = "../outside"\n',
-    );
+    writeSettingsLayer({ layer: "repo-local", repoRoot: root }, { design: { directory: "../outside" } });
     await expect(
       previewCodeAgentTerritory({
         cwd: path.join(root, "src"),
@@ -1123,10 +1121,7 @@ describe("code-agent territory resolution", () => {
         onPrepare: () => {
           if (changed) return;
           changed = true;
-          writeFileSync(
-            path.join(root, ".zeros", "settings.local.toml"),
-            '[design]\ndirectory = "Zeros Design"\n',
-          );
+          writeSettingsLayer({ layer: "repo-local", repoRoot: root }, { design: { directory: "Zeros Design" } });
         },
         onStop,
       }),

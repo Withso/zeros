@@ -7,7 +7,10 @@ import {
   migrateRetiredAgentControlSettings,
   retiredAgentControlPatch,
 } from "../agent-control-migration";
-import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
+import { opSettingsRead, opSettingsResolve, opSettingsWrite, opSettingsWriteRaw } from "../ops";
+import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+useFreshSettingsDb();
 
 describe("retiring browser and computer-use switches without a Settings row", () => {
   it("removes every retired key and leaves a clean file alone", () => {
@@ -90,11 +93,14 @@ describe("migrateRetiredAgentControlSettings", () => {
         "",
       ].join("\n"),
     );
+    const original = readFileSync(file, "utf8");
     expect(migrateRetiredAgentControlSettings()).toBe(true);
-    const text = readFileSync(file, "utf8");
+    const stored = JSON.stringify(opSettingsRead("user").doc);
     for (const key of ["codex_enabled", "codex_native", "navigation_approval", "app_access"]) {
-      expect(text).not.toContain(key);
+      expect(stored).not.toContain(key);
     }
+    // The imported file stays as it was, for an older build.
+    expect(readFileSync(file, "utf8")).toBe(original);
     expect(opSettingsRead("user").doc).toMatchObject({
       git: { base_branch: "develop" },
       browser: { enabled: false, auto_open: false },
@@ -116,7 +122,7 @@ describe("migrateRetiredAgentControlSettings", () => {
     expect(opSettingsResolve(root).effective.browser).toMatchObject({ enabled: true });
 
     // An unrelated write must preserve the opt-out while dropping its retired key.
-    writeFileSync(file, "[browser]\nshow_agent_cursor = false\ncodex_enabled = false\n");
+    opSettingsWriteRaw("user", "[browser]\nshow_agent_cursor = false\ncodex_enabled = false\n");
     opSettingsWrite("user", { git: { base_branch: "develop" } });
     expect(opSettingsRead("user").doc).toMatchObject({
       browser: { enabled: false },

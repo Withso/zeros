@@ -13,8 +13,12 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
+import { resetLocalSettingsLayersForTesting } from "../local-layers";
 import { personalRepoRoot } from "../personal-repo";
 import { resolveSettings } from "../resolve";
+import { useFreshSettingsDb } from "./helpers/fresh-settings-db";
+
+useFreshSettingsDb();
 
 describe("personal repository settings", () => {
   let root: string;
@@ -40,7 +44,7 @@ describe("personal repository settings", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("migrates shared settings once, preserving local overrides and later deletions", () => {
+  it("imports the personal file once, with the retired shared file folded in, and keeps later deletions", () => {
     writeFileSync(
       legacy(),
       '[scripts]\nsetup = "install"\narchive = "clean"\n[git]\nremote = "upstream"\n',
@@ -55,10 +59,9 @@ describe("personal repository settings", () => {
       archive: "clean",
     });
     expect(result.sources["scripts.archive"]).toBe("repo-local");
-    expect(readFileSync(local(), "utf8")).toContain("# personal comment");
-    expect(git("check-ignore", ".zeros/settings.local.toml").trim()).toBe(
-      ".zeros/settings.local.toml",
-    );
+    // The import only reads: the file keeps its bytes and Git exclusions are not touched.
+    expect(readFileSync(local(), "utf8")).toBe('# personal comment\n[scripts]\nsetup = "local-install"\n');
+    expect(readFileSync(path.join(repo, ".git/info/exclude"), "utf8")).not.toContain("settings.local.toml");
     expect(existsSync(path.join(repo, ".gitignore"))).toBe(false);
     writeFileSync(
       legacy(),
@@ -71,14 +74,15 @@ describe("personal repository settings", () => {
     ).toBeUndefined();
   });
 
-  it("routes legacy repo writes to the local file without creating a shared file", () => {
+  it("stores legacy repo writes in the repository layer without creating a file", () => {
     const result = opSettingsWrite(
       "repo",
       { scripts: { setup: "install" } },
       repo,
     );
-    expect(result.path).toBe(local());
+    expect(result.path).toBe(opSettingsRead("repo-local", repo).path);
     expect(existsSync(legacy())).toBe(false);
+    expect(existsSync(local())).toBe(false);
     expect(opSettingsRead("repo-local", repo).doc.scripts).toEqual({
       setup: "install",
     });
@@ -94,7 +98,7 @@ describe("personal repository settings", () => {
     );
   });
 
-  it("inherits repository defaults with a separate workspace override file", () => {
+  it("inherits repository defaults with separate workspace overrides", () => {
     git(
       "-c",
       "user.name=Test",
@@ -108,7 +112,7 @@ describe("personal repository settings", () => {
     const worktree = path.join(root, "worktree");
     git("worktree", "add", "-qb", "test-worktree", worktree);
     opSettingsWrite("repo-local", { scripts: { setup: "from-main" } }, repo);
-    expect(opSettingsRead("repo-local", worktree).path).toBe(local());
+    expect(opSettingsRead("repo-local", worktree).path).toBe(opSettingsRead("repo-local", repo).path);
     opSettingsWrite(
       "workspace-local",
       { git: { remote: "personal" } },
@@ -122,16 +126,16 @@ describe("personal repository settings", () => {
         >
       ).remote,
     ).toBe("personal");
-    expect(existsSync(path.join(worktree, ".zeros/settings.toml"))).toBe(true);
+    expect(existsSync(path.join(worktree, ".zeros/settings.toml"))).toBe(false);
+    expect(existsSync(local())).toBe(false);
   });
 
-  it("refuses tracked personal files instead of treating a filename as proof of privacy", () => {
+  it("never imports a tracked personal file, and keeps saving settings beside it", () => {
     writeFileSync(local(), '[scripts]\nsetup = "tracked-command"\n');
     git("add", ".zeros/settings.local.toml");
-    expect(() =>
-      opSettingsWrite("repo-local", { git: { remote: "x" } }, repo),
-    ).toThrow(/tracked/i);
+    opSettingsWrite("repo-local", { git: { remote: "x" } }, repo);
     const result = opSettingsResolve(repo);
+    expect(result.effective.git).toMatchObject({ remote: "x" });
     expect(
       (result.effective.scripts as Record<string, unknown>).setup,
     ).toBeUndefined();
@@ -139,48 +143,30 @@ describe("personal repository settings", () => {
     expect(readFileSync(local(), "utf8")).toContain("tracked-command");
   });
 
-  it("fails before saving when repository rules defeat the local exclusion", () => {
+  it("saves without creating files or editing Git ignore rules", () => {
     writeFileSync(
       path.join(repo, ".gitignore"),
       "!.zeros/settings.local.toml\n",
     );
-    expect(() =>
-      opSettingsWrite("repo-local", { scripts: { setup: "install" } }, repo),
-    ).toThrow(/ignor|exclu/i);
-    expect(existsSync(local())).toBe(false);
-  });
-
-  it("refuses a symbolic Git exclusion file without changing its target", () => {
     const outside = path.join(root, "outside-exclude");
     writeFileSync(outside, "# Preserve this file\n");
     const exclude = path.join(repo, ".git/info/exclude");
     rmSync(exclude);
     symlinkSync(outside, exclude);
-
-    expect(() =>
-      opSettingsWrite("repo-local", { scripts: { setup: "install" } }, repo),
-    ).toThrow();
+    opSettingsWrite("repo-local", { scripts: { setup: "install" } }, repo);
+    expect(opSettingsRead("repo-local", repo).doc.scripts).toEqual({ setup: "install" });
     expect(readFileSync(outside, "utf8")).toBe("# Preserve this file\n");
+    expect(readFileSync(path.join(repo, ".gitignore"), "utf8")).toBe("!.zeros/settings.local.toml\n");
     expect(existsSync(local())).toBe(false);
+    expect(git("status", "--porcelain")).toBe("?? .gitignore\n");
   });
 
-  it("keeps personal settings excluded after the user's external ignore list changes", () => {
-    const externalIgnore = path.join(root, "global-ignore");
-    writeFileSync(externalIgnore, ".zeros/settings.local.toml\n");
-    git("config", "core.excludesFile", externalIgnore);
-    opSettingsWrite("repo-local", { git: { remote: "personal" } }, repo);
-    writeFileSync(externalIgnore, "");
-    expect(git("check-ignore", ".zeros/settings.local.toml").trim()).toBe(
-      ".zeros/settings.local.toml",
-    );
-    expect(git("status", "--porcelain")).toBe("");
-  });
-
-  it("does not overwrite malformed migration inputs and retries after repair", () => {
+  it("does not import malformed inputs and retries at the next launch after repair", () => {
     writeFileSync(legacy(), "[scripts\n");
     expect(opSettingsResolve(repo).warnings.join(" ")).toMatch(/malformed/i);
     expect(existsSync(local())).toBe(false);
     writeFileSync(legacy(), '[scripts]\nsetup = "repaired"\n');
+    resetLocalSettingsLayersForTesting();
     expect(
       (opSettingsResolve(repo).effective.scripts as Record<string, unknown>)
         .setup,

@@ -94,6 +94,14 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Electron's main process owns these and copies them itself (electron/github-settings-store.ts). */
+function withoutElectronOwnedSettings(doc: RawSettingsDoc): RawSettingsDoc {
+  if (!Object.hasOwn(doc, "github")) return doc;
+  const out = cloneSettingsDoc(doc);
+  delete out.github;
+  return out;
+}
+
 /** One-time fill of the user layer from settings.toml. The file is only read; a malformed file leaves the flag unset so a fixed file imports later. */
 export function importUserSettingsToml(file = userSettingsPath()): SettingsImportOutcome {
   const read = readSettingsFile(file);
@@ -101,7 +109,10 @@ export function importUserSettingsToml(file = userSettingsPath()): SettingsImpor
     if (tx.getFlag(USER_SETTINGS_IMPORT_FLAG) !== null) return { status: "already" };
     if (read.error) return { status: "malformed", source: file, error: read.error };
     if (read.exists)
-      tx.writeLayer({ layer: "user" }, fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(read.doc)));
+      tx.writeLayer(
+        { layer: "user" },
+        fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(withoutElectronOwnedSettings(read.doc))),
+      );
     tx.setFlag(USER_SETTINGS_IMPORT_FLAG, "1");
     return read.exists ? { status: "imported", source: file } : { status: "empty" };
   });

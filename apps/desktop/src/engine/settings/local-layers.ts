@@ -1,0 +1,288 @@
+import { isDeepStrictEqual } from "node:util";
+import path from "node:path";
+import type Database from "better-sqlite3";
+import { isZerosDbSealedForRuntimeHandoff, openZerosDb, zerosDbFile } from "../db/database";
+import {
+  applySettingsPatch,
+  readSettingsFile,
+  repoLocalSettingsPath,
+  seedUserSettingsFromLegacyRoot,
+  updateSettingsFile,
+  userSettingsPath,
+  type ReadSettingsResult,
+} from "./files";
+import {
+  importAllRepoLocalSettings,
+  importRepoLocalSettingsForRoot,
+  importUserSettingsToml,
+  importWorkspaceLocalSettings,
+  withoutSecretSettings,
+  type SettingsImportOutcome,
+} from "./import";
+import {
+  ensureLocalSettingsIgnored,
+  migrateWorkspaceSettings,
+  PERSONAL_SETTINGS_VERSION,
+  personalRepoRoot,
+  personalWorkspaceRoot,
+  readPersonalRepoSettings,
+  readPersonalWorkspaceSettings,
+  type PersonalSettingsPath,
+} from "./personal-repo";
+import { cloneSettingsDoc } from "./registry";
+import { settingsSnapshotFrom, writeSettingsSnapshot } from "./snapshot";
+import { SCHEMA_URL_REPO, SCHEMA_URL_USER, SCHEMA_URL_WORKSPACE, type RawSettingsDoc } from "./schema";
+import {
+  readSettingsLayer,
+  resolveWorkspaceSettingsKey,
+  SECRET_VALUE_MARKER,
+  withSettingsTransaction,
+  type SettingsLayerRef,
+} from "./store";
+
+/**
+ * This Mac, repository and workspace settings live in zeros.db. The TOML files are imported once and never
+ * rewritten, except for the values zeros.db refuses to hold until they get their own stores: MCP servers
+ * (`mcp.servers`, still read by the MCP registry from these files) and literal `env` values. Those stay in the
+ * file they were in, read and written as before.
+ */
+
+export type LocalLayerName = "user" | "repo" | "repo-local" | "workspace-local";
+
+/** The workspace layer of a main checkout is its repository layer, as it was when both were the same file. */
+export function settingsLayerRef(layer: LocalLayerName, root?: string): SettingsLayerRef {
+  if (layer === "user" || !root) return { layer: "user" };
+  if (layer === "workspace-local") {
+    const checkout = personalWorkspaceRoot(root);
+    if (checkout !== personalRepoRoot(checkout)) return { layer: "workspace-local", checkout };
+    return { layer: "repo-local", repoRoot: checkout };
+  }
+  return { layer: "repo-local", repoRoot: personalRepoRoot(root) };
+}
+
+/** Where a layer lives, reported as `settings.read`/`settings.write` `path`; unique per layer and scope. */
+export function settingsLayerPath(ref: SettingsLayerRef): string {
+  const db = zerosDbFile();
+  switch (ref.layer) {
+    case "user":
+      return `${db}#user`;
+    case "repo-local":
+      return `${db}#repo-local:${ref.repoRoot}`;
+    case "workspace-local":
+      return `${db}#workspace-local:${ref.checkout}`;
+  }
+}
+
+/** The folder a repository or workspace layer belongs to, for path-bearing validation. */
+export function settingsLayerRoot(ref: SettingsLayerRef): string | undefined {
+  return ref.layer === "repo-local" ? ref.repoRoot : ref.layer === "workspace-local" ? ref.checkout : undefined;
+}
+
+// ── One-time import, lazily per database and per repository or workspace ──
+
+let importedDb: Database.Database | null = null;
+/** Scopes tried this process, with why a file was left out (tracked by Git, a symbolic link), until the next launch. */
+const attempted = new Map<string, string | null>();
+
+export function resetLocalSettingsLayersForTesting(): void {
+  importedDb = null;
+  attempted.clear();
+}
+
+function logImportFailure(what: string, error: unknown): void {
+  console.warn(`[Zeros] settings import (${what}) failed; it will retry next launch:`, error instanceof Error ? error.message : String(error));
+}
+
+/** The first read of each database imports settings.toml (after the legacy-root seed); a sealed database imports nothing. */
+function ensureUserImported(): boolean {
+  if (isZerosDbSealedForRuntimeHandoff()) return false;
+  let db: Database.Database;
+  try {
+    db = openZerosDb();
+  } catch {
+    return false;
+  }
+  if (db === importedDb) return true;
+  importedDb = db;
+  attempted.clear();
+  seedUserSettingsFromLegacyRoot();
+  try {
+    const outcome = importUserSettingsToml();
+    if (outcome.status === "imported") console.log("[Zeros] imported settings.toml into the local database (one-time)");
+  } catch (error) {
+    logImportFailure("user", error);
+  }
+  return true;
+}
+
+/** A repository or checkout first read after the boot sweep imports its own file once (its marker row records it). */
+function ensureScopeImported(ref: SettingsLayerRef): string | null {
+  if (!ensureUserImported() || ref.layer === "user") return null;
+  const key = ref.layer === "repo-local" ? `repo:${ref.repoRoot}` : `workspace:${ref.checkout}`;
+  if (attempted.has(key)) return attempted.get(key) ?? null;
+  let ignored: string | null = null;
+  try {
+    let outcome: SettingsImportOutcome;
+    if (ref.layer === "repo-local") outcome = importRepoLocalSettingsForRoot(ref.repoRoot);
+    else {
+      const { key: workspaceKey, registered } = resolveWorkspaceSettingsKey(ref.checkout);
+      outcome = importWorkspaceLocalSettings({
+        workspaceKey,
+        checkout: ref.checkout,
+        ...(registered ? { workspaceId: workspaceKey } : {}),
+      });
+    }
+    // A missing folder or Git metadata is not a problem with the file; anything else is reported as before.
+    if (outcome.status === "deferred" && !/missing|has no \.git/.test(outcome.reason)) ignored = outcome.reason;
+  } catch (error) {
+    logImportFailure(ref.layer, error);
+  }
+  attempted.set(key, ignored);
+  return ignored;
+}
+
+/** Boot: settings.toml, then every known repository and workspace, so archived ones keep their overrides. */
+export function importLocalSettingsAtBoot(): void {
+  if (!ensureUserImported()) return;
+  try {
+    const sweep = importAllRepoLocalSettings();
+    if (sweep.status !== "already") {
+      const imported = [...sweep.repositories, ...sweep.workspaces].filter(({ outcome }) => outcome.status === "imported").length;
+      console.log(`[Zeros] imported ${imported} repository and workspace settings file(s) into the local database (${sweep.status})`);
+    }
+  } catch (error) {
+    logImportFailure("repositories", error);
+  }
+}
+
+// ── Values that stay in the TOML file ──
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
+}
+
+/** The part of a document zeros.db does not hold: `mcp.servers` and literal `env` values. */
+export function fileHeldSettings(doc: RawSettingsDoc): RawSettingsDoc {
+  const out: RawSettingsDoc = {};
+  if (isPlainObject(doc.mcp) && Object.hasOwn(doc.mcp, "servers") && doc.mcp.servers !== undefined && doc.mcp.servers !== null)
+    out.mcp = { servers: cloneSettingsDoc({ v: doc.mcp.servers }).v };
+  if (isPlainObject(doc.env)) {
+    const literal = Object.entries(doc.env).filter(([, value]) => value !== null && value !== undefined && value !== SECRET_VALUE_MARKER);
+    if (literal.length > 0) out.env = cloneSettingsDoc(Object.fromEntries(literal));
+  }
+  return out;
+}
+
+/** Stored values win over a file's literal for the same env name. */
+function mergeFileHeld(stored: RawSettingsDoc, held: RawSettingsDoc): RawSettingsDoc {
+  if (Object.keys(held).length === 0) return stored;
+  const out = cloneSettingsDoc(stored);
+  if (held.mcp) out.mcp = { ...(isPlainObject(out.mcp) ? out.mcp : {}), servers: (held.mcp as { servers: unknown }).servers };
+  if (held.env) out.env = { ...(held.env as Record<string, unknown>), ...(isPlainObject(out.env) ? out.env : {}) };
+  return out;
+}
+
+function readLayerFile(ref: SettingsLayerRef): ReadSettingsResult {
+  switch (ref.layer) {
+    case "user":
+      return readSettingsFile(userSettingsPath());
+    case "repo-local":
+      return readPersonalRepoSettings(ref.repoRoot, false);
+    case "workspace-local":
+      return readPersonalWorkspaceSettings(ref.checkout, false);
+  }
+}
+
+export interface LocalLayerRead extends ReadSettingsResult {
+  /** The file still holding MCP servers or literal env values could not be read. */
+  fileError?: string;
+  warnings?: string[];
+}
+
+export function readLocalLayer(ref: SettingsLayerRef): LocalLayerRead {
+  const ignored = ensureScopeImported(ref);
+  const stored = readSettingsLayer(ref);
+  const read = readLayerFile(ref);
+  const file = ignored && !read.error ? { ...read, error: ignored } : read;
+  const held = file.error ? {} : fileHeldSettings(file.doc);
+  const doc = mergeFileHeld(stored.doc, held);
+  return {
+    doc,
+    exists: stored.exists || Object.keys(held).length > 0,
+    ...(stored.error ? { error: stored.error } : {}),
+    ...(file.error ? { fileError: file.error } : {}),
+    ...(stored.warnings?.length ? { warnings: stored.warnings } : {}),
+  };
+}
+
+/** The file a layer's MCP servers and env values are written to, created ignored and versioned like before. */
+function prepareLayerFile(ref: SettingsLayerRef): { file: string; schemaUrl: string; marker?: RawSettingsDoc } {
+  switch (ref.layer) {
+    case "user":
+      return { file: userSettingsPath(), schemaUrl: SCHEMA_URL_USER };
+    case "repo-local": {
+      ensureLocalSettingsIgnored(ref.repoRoot);
+      const read = readPersonalRepoSettings(ref.repoRoot);
+      if (read.error) throw new Error(read.error);
+      return { file: repoLocalSettingsPath(ref.repoRoot), schemaUrl: SCHEMA_URL_REPO, marker: { settings_version: PERSONAL_SETTINGS_VERSION } };
+    }
+    case "workspace-local": {
+      const file = migrateWorkspaceSettings(ref.checkout);
+      ensureLocalSettingsIgnored(ref.checkout, `.zeros/${path.basename(file)}` as PersonalSettingsPath);
+      return { file, schemaUrl: SCHEMA_URL_WORKSPACE, marker: { settings_version: PERSONAL_SETTINGS_VERSION } };
+    }
+  }
+}
+
+/** Patch only what changed in the file's own MCP servers and literal env values. */
+function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc): RawSettingsDoc | null {
+  const before = fileHeldSettings(currentFile);
+  const after = fileHeldSettings(next);
+  const patch: RawSettingsDoc = {};
+  const beforeServers = (before.mcp as { servers?: unknown } | undefined)?.servers;
+  const afterServers = (after.mcp as { servers?: unknown } | undefined)?.servers;
+  if (!isDeepStrictEqual(beforeServers, afterServers)) patch.mcp = { servers: afterServers ?? null };
+  const beforeEnv = (before.env ?? {}) as Record<string, unknown>;
+  const afterEnv = (after.env ?? {}) as Record<string, unknown>;
+  const env: Record<string, unknown> = {};
+  for (const name of Object.keys(beforeEnv)) if (!Object.hasOwn(afterEnv, name)) env[name] = null;
+  for (const [name, value] of Object.entries(afterEnv)) if (!isDeepStrictEqual(beforeEnv[name], value)) env[name] = value;
+  if (Object.keys(env).length > 0) patch.env = env;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+/**
+ * Replace a layer with `next`: zeros.db receives everything it holds, in one transaction; MCP servers and literal
+ * env values go to their file only when they changed, inside that transaction so a failed file write rolls back.
+ */
+export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): RawSettingsDoc {
+  ensureScopeImported(ref);
+  const file = readLayerFile(ref);
+  const patch = fileHeldPatch(file.error ? {} : file.doc, next);
+  if (patch && file.error) throw new Error(`refusing to overwrite malformed settings file: ${file.error}`);
+  const stored = withoutSecretSettings(next);
+  withSettingsTransaction((tx) => {
+    tx.writeLayer(ref, stored);
+    if (!patch) return;
+    const target = prepareLayerFile(ref);
+    updateSettingsFile(target.file, { ...patch, ...(target.marker ?? {}) }, { schemaUrl: target.schemaUrl });
+  });
+  return readLocalLayer(ref).doc;
+}
+
+export function patchLocalLayer(ref: SettingsLayerRef, patch: RawSettingsDoc): RawSettingsDoc {
+  const current = readLocalLayer(ref);
+  if (current.error) throw new Error(current.error);
+  return replaceLocalLayer(ref, applySettingsPatch(current.doc, patch));
+}
+
+/** Publish what Electron's main process reads without opening zeros.db; best effort, retried on the next commit. */
+export function publishSettingsSnapshot(): void {
+  try {
+    const user = readLocalLayer({ layer: "user" });
+    if (user.error) return;
+    writeSettingsSnapshot(settingsSnapshotFrom(user.doc));
+  } catch (error) {
+    console.warn("[Zeros] could not publish the settings snapshot:", error instanceof Error ? error.message : String(error));
+  }
+}
