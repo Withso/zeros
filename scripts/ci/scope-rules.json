@@ -417,6 +417,11 @@
       "lanes": ["repository-contracts"]
     },
     {
+      "id": "synthetic-load-harness",
+      "include": ["scripts/load/**"],
+      "lanes": ["repository-contracts"]
+    },
+    {
       "id": "migration-exception-registry",
       "include": ["scripts/migration-expand-exceptions.ts"],
       "lanes": ["repository-contracts"]
