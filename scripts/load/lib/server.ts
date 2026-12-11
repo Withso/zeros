@@ -44,7 +44,7 @@ export const PUBLIC_HOST = "cp.load.test";
 
 /** Sends the control plane's public origin to its loopback listener, as Railway's edge would. */
 export function publicToLoopback(url: string, port: number): string {
-  return url.replace(new RegExp(`^(https|wss)://${PUBLIC_HOST.replace(/\./g, "\\.")}(?=[/?]|$)`), (_match, scheme: string) => `${scheme === "wss" ? "ws" : "http"}://127.0.0.1:${port}`);
+  return url.replace(/^(https|wss):\/\/cp\.load\.test(?=[/?]|$)/, (_match, scheme: string) => `${scheme === "wss" ? "ws" : "http"}://127.0.0.1:${port}`);
 }
 
 export async function startControlPlane(input: { databaseUrl: string; allowedHosts: string[]; harnessUrl: string; routePort: number; jwksUrl: string;

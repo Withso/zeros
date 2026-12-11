@@ -2,7 +2,7 @@
 // through the control plane's own stores. Baseline (Alpha, 2026-12-10, read
 // by the orchestrator): each person has a one-member team organization, a
 // user GitHub credential and legacy (not activated) execution.
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import type pg from "../../../apps/control-plane/node_modules/@types/pg/index.d.ts";
 import { CloudV2Store } from "../../../apps/control-plane/src/cloud/store.ts";
@@ -22,8 +22,7 @@ export type CredentialKeys = { currentKeyVersion: number; keys: Record<number, s
 
 const SANDBOX_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 export function sandboxId(): string {
-  const bytes = randomBytes(8);
-  return `bx_${[...bytes].map(byte => SANDBOX_ALPHABET[byte % SANDBOX_ALPHABET.length]).join("")}`;
+  return `bx_${Array.from({ length: 8 }, () => SANDBOX_ALPHABET[randomInt(SANDBOX_ALPHABET.length)]).join("")}`;
 }
 
 /** GitHub as the creator's user credential sees it: one private repository, id 42. Shared by the seed and the fake. */

@@ -21,10 +21,10 @@ const ROUTE_HOST = /^[a-z0-9-]+-\d+\.on\.boat\.dev$/;
 
 const nativeFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
-  const request = new Request(input, init);
+  const request = new globalThis.Request(input, init);
   const url = new URL(request.url);
   const fake = FAKES.find(([host]) => url.hostname === host);
-  if (fake) return nativeFetch(new Request(`${harness}${fake[1]}${url.pathname}${url.search}`, request));
+  if (fake) return nativeFetch(new globalThis.Request(`${harness}${fake[1]}${url.pathname}${url.search}`, request));
   return nativeFetch(request);
 };
 

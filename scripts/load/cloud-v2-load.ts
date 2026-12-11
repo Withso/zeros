@@ -226,27 +226,28 @@ async function main(): Promise<void> {
     }
     if (phases.includes("busy")) {
       const idle = macs.slice(busyCount);
-      let stopBusy = false;
+      const stopBusy = new AbortController();
+      const stopped = stopBusy.signal;
+      const pause = (ms: number) => delay(ms, undefined, { signal: stopped }).catch(() => undefined);
       const loops = busy.map(async mac => {
-        await delay(Math.random() * options.turnGapMs);
-        while (!stopBusy) {
+        await pause(Math.random() * options.turnGapMs);
+        while (!stopped.aborted) {
           await mac.prompt(Math.round(options.turnMs * (0.5 + Math.random()))).catch(error => recorder.error("mac:prompt", error));
-          if (!stopBusy) await delay(options.turnGapMs * (0.5 + Math.random()));
+          await pause(options.turnGapMs * (0.5 + Math.random()));
         }
       });
       // Optional wake churn among idle users: wake, stay open a minute, stop.
       const churn = (async () => {
         if (!options.wakesPerMinute || !idle.length) return;
         let next = 0;
-        while (!stopBusy) {
-          await delay(60_000 / options.wakesPerMinute);
+        for (await pause(60_000 / options.wakesPerMinute); !stopped.aborted; await pause(60_000 / options.wakesPerMinute)) {
           const mac = idle[next++ % idle.length]!;
           void (async () => { if (await mac.openWorkspace(true)) { await delay(60_000); await mac.stopWorkspace(); } })();
         }
       })();
       await measure("busy", options.durationMs, undefined, () => ({ busyAgents: busy.length, wakesPerMinute: options.wakesPerMinute,
         workersRunning: workers.size }));
-      stopBusy = true;
+      stopBusy.abort();
       await Promise.race([Promise.all(loops), delay(5_000)]); await churn.catch(() => undefined);
     }
     report.derived = derive(report.phases as Record<string, PhaseReport>, options.users);

@@ -2,7 +2,7 @@
 // The database URL is a credential: it is read from LOAD_DATABASE_URL or from
 // a private file, handed only to child environments, and never printed,
 // logged, written to a report or placed in argv.
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 
 export type LoadOptions = {
   users: number;
@@ -103,11 +103,17 @@ export function parseOptions(argv: readonly string[]): LoadOptions {
 export function readDatabaseUrl(options: Pick<LoadOptions, "databaseUrlFile">, env: NodeJS.ProcessEnv = process.env): string {
   let raw: string | undefined;
   if (options.databaseUrlFile) {
-    const stat = statSync(options.databaseUrlFile);
-    if (!stat.isFile()) throw new Error("--database-url-file must name a regular file");
-    if ((stat.mode & 0o077) !== 0) throw new Error("--database-url-file must not be readable by group or others (chmod 600)");
-    if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error("--database-url-file must be owned by the current user");
-    raw = readFileSync(options.databaseUrlFile, "utf8").split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("#"));
+    // Check and read the same open descriptor, so the file cannot be swapped between the two.
+    const fd = openSync(options.databaseUrlFile, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let text: string;
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new Error("--database-url-file must name a regular file");
+      if ((stat.mode & 0o077) !== 0) throw new Error("--database-url-file must not be readable by group or others (chmod 600)");
+      if (typeof process.getuid === "function" && stat.uid !== process.getuid()) throw new Error("--database-url-file must be owned by the current user");
+      text = readFileSync(fd, "utf8");
+    } finally { closeSync(fd); }
+    raw = text.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("#"));
     // A bare URL, or one `NAME=value` line (an env file).
     const assignment = raw ? /^(?:export\s+)?[A-Z][A-Z0-9_]*=(.*)$/.exec(raw) : null;
     if (assignment) raw = assignment[1]!.trim().replace(/^['"]|['"]$/g, "");
