@@ -17,6 +17,8 @@ export async function collectExtensionInventory(
     kind: "local" as const,
     state: declarations.partial ? ("partial" as const) : ("complete" as const),
   };
+  // Declarations on this computer only: no provider process starts.
+  if (query.localOnly) return { ...declarations, sources: [localSource] };
   let reported: ExtensionInventory | null = null;
   try {
     reported = (await runtime?.(query)) ?? null;

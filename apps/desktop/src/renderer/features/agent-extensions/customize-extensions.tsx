@@ -290,6 +290,11 @@ export function CustomizeExtensionsSection({
     );
   const label = LABELS[query.category];
   const loadingFirst = read.loading && !read.data;
+  // Built-in and broken skills belong to the redesigned page; this page keeps
+  // listing the skills it can edit.
+  const entries = editable
+    ? read.data?.entries.filter((entry) => !entry.readOnly && entry.status !== "invalid")
+    : read.data?.entries;
   return (
     <section
       className="flex flex-col gap-2"
@@ -368,7 +373,7 @@ export function CustomizeExtensionsSection({
             {`Loading ${label.toLowerCase()}…`}
           </MessageRow>
         )}
-        {read.data?.entries.map((entry) =>
+        {entries?.map((entry) =>
           removing === entry.id ? (
             <SettingsRow key={entry.id} label={entry.name} hint="Remove this skill?">
               <Button variant="ghost" size="compact" onClick={() => setRemoving(null)}>
@@ -403,7 +408,7 @@ export function CustomizeExtensionsSection({
             </ExtensionEntryRow>
           ),
         )}
-        {read.data && !read.data.entries.length && (
+        {read.data && !entries?.length && (
           <p className="text-fg2 m-0 text-xs leading-4.5">
             {editable ? "No skills yet." : "No entries reported for this scope."}
           </p>

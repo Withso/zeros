@@ -24,7 +24,7 @@ const fixture = vi.hoisted(() => {
     auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
   };
 });
-vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge }));
+vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => fixture.bridge, useBridgeStatus: () => "connected" }));
 vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   ...await original<typeof import("../../../platform/bridge/workspace-bridge")>(),
   bridgeMcpGatewayStatus: async () => ({ running: true, error: null, servers: [] }),

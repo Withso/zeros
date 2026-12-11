@@ -17,6 +17,9 @@ export const extensionQuerySchema = z.object({
   category: z.enum(EXTENSION_CATEGORIES),
   provider: z.enum(EXTENSION_PROVIDERS),
   repoRoot: z.string().min(1).optional(),
+  /** Read only the declarations on this computer: no provider process or
+   * account inventory is started. Skill entries keep their instructions. */
+  localOnly: z.boolean().optional(),
 });
 export type ExtensionQuery = z.infer<typeof extensionQuerySchema>;
 
@@ -42,12 +45,20 @@ export interface ExtensionEntry {
     | "disabled"
     | "found"
     | "needs-auth"
-    | "unavailable";
+    | "unavailable"
+    /** A Zeros SKILL.md that can't be read or is too large; agents never
+     * received it. */
+    | "invalid";
   /** Provider-reported limitation or guidance; never raw server errors or credentials. */
   statusDetail?: string;
   components?: string[];
   body?: string;
   revision?: string;
+  /** A Zeros skill agents still receive whose SKILL.md should be repaired,
+   * such as front matter that isn't closed. Customize only. */
+  warning?: string;
+  /** Shipped with Zeros (`sourceId: "builtin"`): listed, never edited here. */
+  readOnly?: boolean;
 }
 export interface ExtensionSource {
   id: string;

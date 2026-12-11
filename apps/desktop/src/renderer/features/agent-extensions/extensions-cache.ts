@@ -28,17 +28,18 @@ export function createExtensionResource(
         query.repoRoot ?? null,
         query.category,
         query.provider,
+        query.localOnly ? 1 : 0,
       ]),
     fetch: (key: string) => {
-      const [keyOwner, revision, root, category, provider] = JSON.parse(
-        key,
-      ) as [
-        number,
-        number,
-        string | null,
-        ExtensionQuery["category"],
-        ExtensionQuery["provider"],
-      ];
+      const [keyOwner, revision, root, category, provider, localOnly] =
+        JSON.parse(key) as [
+          number,
+          number,
+          string | null,
+          ExtensionQuery["category"],
+          ExtensionQuery["provider"],
+          0 | 1 | undefined,
+        ];
       if (
         keyOwner !== owner ||
         (provider !== "zeros" && revision !== providerAuthRevision())
@@ -51,6 +52,7 @@ export function createExtensionResource(
         category,
         provider,
         ...(root ? { repoRoot: root } : {}),
+        ...(localOnly ? { localOnly: true } : {}),
       }).then((result) => {
         if (!result.partial || !previous?.entries.length) return result;
         const entries = new Map<string, ExtensionEntry>(

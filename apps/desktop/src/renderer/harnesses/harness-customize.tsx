@@ -36,6 +36,28 @@ setSetting("projects-v1-backup", []);
 upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A" });
 upsertProject({ repoRoot: "/fixture/repo-b", name: "Repo B" });
 const libraries = new Map<string, ExtensionEntry[]>();
+const redesignFixture = new URLSearchParams(location.search).get("servers") === "redesign";
+// `?servers=redesign` also seeds the Skills tab: a skill, one whose front matter isn't closed,
+// the built-in skills and another tool's skill on disk.
+if (redesignFixture)
+  libraries.set("user", [
+    { id: "review-changes", name: "review-changes", description: "Review changed code for correctness", body: "Inspect the diff and check behavior.",
+      revision: "r1", sourcePath: "/Users/fixture/.zeros/skills/review-changes/SKILL.md", status: "available" },
+    { id: "release-notes", name: "release-notes", description: "", body: "---\nname: release-notes\ndescription: Draft release notes\n\nSummarize merged pull requests.",
+      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
+  ]);
+const builtinSkills: ExtensionEntry[] = redesignFixture ? [
+  { id: "builtin:zeros-design", name: "zeros-design", description: "Author and verify Zeros Design frames.", body: "# Zeros Design\n\nRead rules.md first.",
+    sourcePath: "/Applications/Zeros.app/Contents/Resources/zeros-design-skill/skills/zeros-design/SKILL.md", sourceId: "builtin", readOnly: true, status: "available" },
+  { id: "builtin:zeros-local-cli", name: "zeros-local-cli", description: "Start and coordinate other agents with zeros local.", body: "# Zeros Local CLI",
+    sourcePath: "/Applications/Zeros.app/Contents/Resources/zeros-local-cli-skill/skills/zeros-local-cli/SKILL.md", sourceId: "builtin", readOnly: true, status: "available" },
+] : [];
+let skillRevision = 0;
+(window as unknown as { skillsFixture: { touch: (name: string) => void } }).skillsFixture = {
+  // An edit made outside Zeros: the file's revision moves.
+  touch: (name) => libraries.set("user", (libraries.get("user") ?? []).map((skill) => skill.id === name
+    ? { ...skill, body: `${skill.body ?? ""}\nEdited elsewhere.`, revision: `disk-${++skillRevision}` } : skill)),
+};
 const gatewayServers = [
   { name: "gateway-error", transport: "sse", url: "https://reports.example/events", auth: "oauth" },
   ...(new URLSearchParams(location.search).get("gatewayServers") === "multiple"
@@ -134,7 +156,12 @@ RuntimeClient.prototype.request = async function <
     result = {
       entries:
         params.provider === "zeros"
-          ? (libraries.get(scope) ?? [])
+          ? [...(libraries.get(scope) ?? []), ...(params.category === "skills" ? builtinSkills : [])]
+          : redesignFixture && params.category === "skills" && params.localOnly === true
+            ? params.provider === "claude"
+              ? [{ id: "/Users/fixture/.claude/skills/pdf-reader/SKILL.md", name: "pdf-reader", description: "Read and summarize PDF files", body: "Use pdftotext, then summarize.",
+                  sourcePath: "/Users/fixture/.claude/skills/pdf-reader/SKILL.md", status: "configured" as const }]
+              : []
           : params.provider === "codex" && params.category === "apps"
             ? [
                 {
@@ -167,12 +194,15 @@ RuntimeClient.prototype.request = async function <
     };
   }
   if (request.op === "skills.saveZeros") {
+    const current = (libraries.get(scope) ?? []).find((skill) => skill.id === params.name);
+    if ((current?.revision ?? null) !== (params.expectedRevision ?? null))
+      throw new Error("This skill changed or already exists. Refresh it before saving.");
     const entry: ExtensionEntry = {
       id: String(params.name),
       name: String(params.name),
       description: String(params.description),
       body: String(params.body),
-      revision: "saved",
+      revision: `saved-${++skillRevision}`,
       sourcePath: `${scope}/.zeros/skills/${String(params.name)}/SKILL.md`,
       status: "available",
     };

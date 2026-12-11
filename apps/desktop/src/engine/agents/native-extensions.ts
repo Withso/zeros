@@ -7,10 +7,17 @@ import type {
   ExtensionInventory,
   ExtensionQuery,
 } from "@zeros/protocol/agent-extensions";
-import { listSkillDirectory, listZerosSkills } from "./zeros-skills";
+import {
+  builtinZerosSkills,
+  listSkillDirectory,
+  listZerosSkills,
+} from "./zeros-skills";
 import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 
 type Doc = Record<string, unknown>;
+/** A Zeros skill's instruction limit; longer ones can't be copied anyway. */
+const MAX_LISTED_BODY = 64 * 1024;
+const MAX_LISTED_BODIES = 2 * 1024 * 1024;
 const object = (value: unknown): Doc =>
   value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Doc)
@@ -22,14 +29,22 @@ const string = (value: unknown): string =>
  * credential databases, or report a cache directory as a connected extension. */
 export function nativeExtensionInventory(
   query: ExtensionQuery,
-  options: { home?: string; env?: NodeJS.ProcessEnv } = {},
+  options: {
+    home?: string;
+    env?: NodeJS.ProcessEnv;
+    builtinSkills?: () => ExtensionEntry[];
+  } = {},
 ): ExtensionInventory {
   const result: ExtensionInventory = { entries: [], warnings: [] };
   const home = options.home ?? os.homedir();
   const env = options.env ?? process.env;
   const { provider, category, repoRoot } = query;
   if (provider === "zeros") {
-    if (category === "skills") result.entries = listZerosSkills(repoRoot);
+    if (category === "skills")
+      result.entries = [
+        ...listZerosSkills(repoRoot),
+        ...(options.builtinSkills ?? builtinZerosSkills)(),
+      ];
     return result;
   }
   const nativeRoot =
@@ -45,6 +60,22 @@ export function nativeExtensionInventory(
   const incomplete = (warning: string) => {
     result.partial = true;
     if (!result.warnings.includes(warning)) result.warnings.push(warning);
+  };
+  // A local-only read keeps each skill's instructions (bounded) so another
+  // tool's skill can be shown and copied without a provider process. A
+  // SKILL.md that resolves to something other than a Markdown file (a link
+  // to a key or a dotfile) is listed without its text.
+  let bodyBudget = MAX_LISTED_BODIES;
+  const listedBody = ({ body, sourcePath }: ExtensionEntry) => {
+    if (!query.localOnly || !body || body.length > MAX_LISTED_BODY) return undefined;
+    if (body.length > bodyBudget) return undefined;
+    try {
+      if (!/\.md$/i.test(realpathSync(sourcePath))) return undefined;
+    } catch {
+      return undefined;
+    }
+    bodyBudget -= body.length;
+    return body;
   };
   const skills = (dir: string) =>
     listSkillDirectory(dir, () =>
@@ -155,7 +186,7 @@ export function nativeExtensionInventory(
       for (const entry of skills(skillRoot)) {
         add({
           ...entry,
-          body: undefined,
+          body: listedBody(entry),
           revision: undefined,
           id: entry.sourcePath,
           status:
@@ -371,7 +402,7 @@ export function nativeExtensionInventory(
         for (const skill of skills(skillRoot))
           add({
             ...skill,
-            body: undefined,
+            body: listedBody(skill),
             revision: undefined,
             id: skill.sourcePath,
             name: `${plugin.id}:${skill.name}`,

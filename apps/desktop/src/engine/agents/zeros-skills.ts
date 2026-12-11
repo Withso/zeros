@@ -16,6 +16,8 @@ import type {
 } from "@zeros/protocol/agent-extensions";
 import { zerosSkillSchema } from "@zeros/protocol/agent-extensions";
 import { userSettingsDir } from "../settings/files";
+import { designSkillFile } from "../design/design-skill";
+import { localCliSkillFile } from "../local-orchestration/skill";
 import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 import {
   ensureLocalSettingsIgnored,
@@ -32,41 +34,61 @@ export function zerosSkillsRoot(repoRoot?: string): string {
   );
 }
 
-export function readSkillFile(file: string): {
+const MAX_SKILL_BYTES = 128 * 1024;
+
+interface SkillFile {
   name: string;
   description: string;
   body: string;
   revision: string;
-} | null {
+}
+
+/** Reads one SKILL.md as agents always have. A file whose front matter is
+ * never closed still parses (no description, the whole text as its body) and
+ * carries a warning; only an unreadable or oversized file fails. */
+function inspectSkillFile(
+  file: string,
+):
+  | { ok: true; skill: SkillFile; warning?: string }
+  | { ok: false; error: string } {
+  let raw: string;
   try {
-    const raw = readBoundedUtf8FileSync(file, 128 * 1024).replace(
-      /^\uFEFF/,
-      "",
-    );
-    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
-    const fields: Record<string, string> = {};
-    const lines = match?.[1].split(/\r?\n/) ?? [];
-    for (let index = 0; index < lines.length; index++) {
-      const line = lines[index]!;
-      const entry = /^(name|description):\s*(.*)$/.exec(line);
-      if (!entry) continue;
-      if (/^[|>][-+]?$/.test(entry[2]!)) {
-        const block: string[] = [];
-        while (index + 1 < lines.length && /^(\s+|$)/.test(lines[index + 1]!))
-          block.push(lines[++index]!.trim());
-        fields[entry[1]!] = block
-          .join(entry[2]!.startsWith(">") ? " " : "\n")
-          .trim();
-        continue;
-      }
-      try {
-        const value: unknown = JSON.parse(entry[2]!);
-        if (typeof value === "string") fields[entry[1]!] = value;
-      } catch {
-        fields[entry[1]!] = entry[2]!.replace(/^['"]|['"]$/g, "");
-      }
-    }
+    raw = readBoundedUtf8FileSync(file, MAX_SKILL_BYTES).replace(/^\uFEFF/, "");
+  } catch (error) {
     return {
+      ok: false,
+      error:
+        error instanceof Error && error.message === "File is too large."
+          ? "SKILL.md is larger than 128 KB."
+          : "SKILL.md can’t be read.",
+    };
+  }
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+  const fields: Record<string, string> = {};
+  const lines = match?.[1].split(/\r?\n/) ?? [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index]!;
+    const entry = /^(name|description):\s*(.*)$/.exec(line);
+    if (!entry) continue;
+    if (/^[|>][-+]?$/.test(entry[2]!)) {
+      const block: string[] = [];
+      while (index + 1 < lines.length && /^(\s+|$)/.test(lines[index + 1]!))
+        block.push(lines[++index]!.trim());
+      fields[entry[1]!] = block
+        .join(entry[2]!.startsWith(">") ? " " : "\n")
+        .trim();
+      continue;
+    }
+    try {
+      const value: unknown = JSON.parse(entry[2]!);
+      if (typeof value === "string") fields[entry[1]!] = value;
+    } catch {
+      fields[entry[1]!] = entry[2]!.replace(/^['"]|['"]$/g, "");
+    }
+  }
+  return {
+    ok: true,
+    skill: {
       name:
         fields.name ||
         (path.basename(file) === "SKILL.md"
@@ -75,15 +97,22 @@ export function readSkillFile(file: string): {
       description: fields.description || "",
       body: raw.slice(match?.[0].length ?? 0).trim(),
       revision: createHash("sha256").update(raw).digest("hex"),
-    };
-  } catch {
-    return null;
-  }
+    },
+    ...(!match && /^---\r?\n/.test(raw)
+      ? { warning: "Front matter isn’t closed." }
+      : {}),
+  };
+}
+
+export function readSkillFile(file: string): SkillFile | null {
+  const read = inspectSkillFile(file);
+  return read.ok ? read.skill : null;
 }
 
 export function listSkillDirectory(
   root: string,
   onIncomplete?: () => void,
+  options: { includeInvalid?: boolean } = {},
 ): ExtensionEntry[] {
   let entries;
   try {
@@ -96,7 +125,7 @@ export function listSkillDirectory(
   return entries
     .sort((a, b) => a.name.localeCompare(b.name))
     .slice(0, MAX_SKILLS)
-    .flatMap((entry) => {
+    .flatMap((entry): ExtensionEntry[] => {
       if (
         !entry.isDirectory() &&
         !entry.isSymbolicLink() &&
@@ -107,17 +136,34 @@ export function listSkillDirectory(
         entry.isFile() && entry.name.endsWith(".md")
           ? path.join(root, entry.name)
           : path.join(root, entry.name, "SKILL.md");
-      const skill = readSkillFile(file);
-      if (!skill) {
-        if (existsSync(file)) onIncomplete?.();
-        return [];
+      const id = entry.name.replace(/\.md$/, "");
+      const read = inspectSkillFile(file);
+      if (!read.ok) {
+        if (!existsSync(file)) return [];
+        if (!options.includeInvalid) {
+          onIncomplete?.();
+          return [];
+        }
+        return [
+          {
+            id,
+            name: id,
+            description: "",
+            sourcePath: file,
+            status: "invalid" as const,
+            statusDetail: read.error,
+          },
+        ];
       }
       return [
         {
-          id: entry.name.replace(/\.md$/, ""),
-          ...skill,
+          id,
+          ...read.skill,
           sourcePath: file,
           status: "available" as const,
+          ...(options.includeInvalid && read.warning
+            ? { warning: read.warning }
+            : {}),
         },
       ];
     })
@@ -127,14 +173,52 @@ export function listSkillDirectory(
 export function listZerosSkills(repoRoot?: string): ExtensionEntry[] {
   if (repoRoot && existsSync(zerosSkillsRoot(repoRoot)))
     ensureLocalSettingsIgnored(personalRepoRoot(repoRoot), ".zeros/skills/");
-  return listSkillDirectory(zerosSkillsRoot(repoRoot));
+  return listSkillDirectory(zerosSkillsRoot(repoRoot), undefined, {
+    includeInvalid: true,
+  });
 }
 
+/** The Zeros skills agents receive, exactly as before Customize listed
+ * problems: an unreadable or oversized SKILL.md was never delivered (so a
+ * repository override falls back to the user skill), and Customize's warning
+ * is not part of the delivered entry. */
 export function effectiveZerosSkills(repoRoot?: string): ExtensionEntry[] {
-  const byId = new Map(listZerosSkills().map((skill) => [skill.id, skill]));
+  const usable = (skills: ExtensionEntry[]) =>
+    skills.flatMap(({ warning: _warning, ...skill }) =>
+      skill.status === "invalid" ? [] : [skill],
+    );
+  const byId = new Map(
+    usable(listZerosSkills()).map((skill) => [skill.id, skill]),
+  );
   if (repoRoot)
-    for (const skill of listZerosSkills(repoRoot)) byId.set(skill.id, skill);
+    for (const skill of usable(listZerosSkills(repoRoot)))
+      byId.set(skill.id, skill);
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The skills Zeros ships (zeros-design, zeros-local-cli), listed read-only.
+ * Agents receive them through their own delivery, unchanged by this list. */
+export function builtinZerosSkills(
+  files: readonly (string | null)[] = [designSkillFile(), localCliSkillFile()],
+): ExtensionEntry[] {
+  return files.flatMap((file) => {
+    if (!file) return [];
+    const read = inspectSkillFile(file);
+    if (!read.ok) return [];
+    return [
+      {
+        id: `builtin:${read.skill.name}`,
+        name: read.skill.name,
+        description: read.skill.description,
+        body: read.skill.body,
+        revision: read.skill.revision,
+        sourcePath: file,
+        sourceId: "builtin",
+        readOnly: true,
+        status: "available" as const,
+      },
+    ];
+  });
 }
 
 function writableSkillPath(name: string, repoRoot?: string): string {

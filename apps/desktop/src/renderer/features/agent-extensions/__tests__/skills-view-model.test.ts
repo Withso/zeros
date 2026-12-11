@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+import type { ExtensionEntry } from "@zeros/protocol/agent-extensions";
+
+import { copyInput, copyName, skillDraftError, skillLists, skillMetadata, skillRowLine } from "../customize/skills-view-model";
+
+const entry = (id: string, extra: Partial<ExtensionEntry> = {}): ExtensionEntry => ({
+  id, name: id, description: `${id} description`, sourcePath: `/Users/me/.zeros/skills/${id}/SKILL.md`, status: "available", ...extra,
+});
+
+describe("the Skills tab view model", () => {
+  const zeros = {
+    entries: [
+      entry("review"),
+      entry("broken", { warning: "Front matter isn’t closed.", description: "", body: "---\nname: broken", revision: "r1" }),
+      entry("large", { status: "invalid", statusDetail: "SKILL.md is larger than 128 KB.", description: "" }),
+      entry("builtin:zeros-design", { name: "zeros-design", sourceId: "builtin", readOnly: true, sourcePath: "/App/zeros-design/SKILL.md" }),
+      entry("alpha"),
+    ],
+    warnings: [],
+  };
+  const claude = { entries: [entry("/Users/me/.claude/skills/pdf/SKILL.md", { name: "pdf", description: "Read PDFs", status: "configured", body: "Use pdftotext." })], warnings: [] };
+
+  it("groups Needs attention, your skills, Built in and From other tools", () => {
+    const lists = skillLists(zeros, [{ provider: "claude", inventory: claude }, { provider: "codex", inventory: undefined }]);
+    expect(lists.attention.map((row) => [row.key, row.invalid])).toEqual([["mine:broken", false], ["mine:large", true]]);
+    expect(lists.mine.map((row) => row.key)).toEqual(["mine:alpha", "mine:review"]);
+    expect(lists.builtIn.map((row) => [row.key, row.readOnly, row.source])).toEqual([["builtin:builtin:zeros-design", true, "Built in"]]);
+    expect(lists.other.map((row) => [row.entry.name, row.tool, row.source, row.readOnly])).toEqual([["pdf", "Claude Code", "From Claude Code", true]]);
+    expect(skillRowLine(lists.attention[0]!)).toBe("Front matter isn’t closed.");
+    expect(skillRowLine(lists.attention[1]!)).toBe("SKILL.md is larger than 128 KB.");
+    expect(skillRowLine(lists.other[0]!)).toBe("Claude Code · Read PDFs");
+  });
+
+  it("puts Metadata in order: Source, Stored at, Identifier", () => {
+    const lists = skillLists(zeros, []);
+    expect(skillMetadata(lists.mine[1]!)).toEqual([
+      { label: "Source", value: "Added by you" },
+      { label: "Stored at", value: "/Users/me/.zeros/skills/review/SKILL.md", mono: true },
+      { label: "Identifier", value: "zeros:review", mono: true },
+    ]);
+    expect(skillMetadata(lists.builtIn[0]!)[2]).toEqual({ label: "Identifier", value: "zeros-design", mono: true });
+  });
+
+  it("names a copy within the Zeros rules and away from taken names", () => {
+    expect(copyName("My Plugin:Review PDFs!", new Set())).toBe("review-pdfs");
+    expect(copyName("review", new Set(["review", "review-2"]))).toBe("review-3");
+    expect(copyName("!!!", new Set())).toBe("skill");
+    const [row] = skillLists(undefined, [{ provider: "claude", inventory: claude }]).other;
+    expect(copyInput(row!, new Set(["pdf"]))).toEqual({ input: { name: "pdf-2", description: "Read PDFs", body: "Use pdftotext." } });
+    expect(copyInput({ ...row!, entry: { ...row!.entry, description: "" } }, new Set())).toMatchObject({ input: { description: "Copied from Claude Code" } });
+    expect(copyInput({ ...row!, entry: { ...row!.entry, body: undefined } }, new Set())).toEqual({ error: "Its instructions are too long to copy." });
+  });
+
+  it("reports a draft's first problem on its field", () => {
+    expect(skillDraftError({ name: "Bad Name", description: "x", body: "y" })).toEqual({ field: "name", message: "Use lowercase letters, numbers, and hyphens." });
+    expect(skillDraftError({ name: "ok", description: " ", body: "y" })?.field).toBe("description");
+    expect(skillDraftError({ name: "ok", description: "x", body: "y" })).toBeNull();
+  });
+});
