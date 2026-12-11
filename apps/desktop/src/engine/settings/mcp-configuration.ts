@@ -9,10 +9,13 @@ import { mcpLocalStoreActive, mcpLocalStoreEnabled } from "./mcp-local-store";
 
 /** The same lock the one-time import plans and commits under. */
 export const MCP_SETTINGS_LOCK = "mcp-settings-transaction";
-export const MCP_SETTINGS_MOVING_MESSAGE = "This computer servers are being moved; editing is off in this dev build.";
+export const MCP_SETTINGS_MOVING_MESSAGE = "This computer servers moved to the local store. Reopen this server and try again.";
+export const MCP_SERVER_CHANGED_MESSAGE = "This MCP server changed while you were editing. Reopen it to review the latest version.";
+export const MCP_SERVER_NAME_TAKEN_MESSAGE = "Another MCP server already uses this name.";
 
-/** Once imported, TOML is no longer read, so a write there would be silently lost. Until saves move to zeros.db,
- *  refuse them. Off the dev flag this is always false and changes nothing. */
+/** Once imported, TOML is no longer read, so a write there would be silently lost. Saves route to zeros.db under
+ *  the settings lock before reaching here; this only refuses a caller wired without the store. Off the dev flag
+ *  this is always false and changes nothing. */
 export function assertMcpSettingsWritable(): void {
   if (mcpLocalStoreActive()) throw new GitError({ code: "MCP_SETTINGS_MOVING", message: MCP_SETTINGS_MOVING_MESSAGE });
 }
@@ -35,14 +38,15 @@ export type McpSaveInput = z.infer<typeof mcpSaveInputSchema>;
 export type McpGatewaySecretChanges = NonNullable<McpSaveInput["secrets"]>;
 export type McpSettingsWrite = ReturnType<typeof opSettingsWrite>;
 export type McpSettingsSerialize = (write: () => McpSettingsWrite) => McpSettingsWrite | Promise<McpSettingsWrite>;
-export type McpSettingsCommit = (server: McpSettingsServer | null, changes: McpGatewaySecretChanges, repoRoot: string | undefined, write: () => McpSettingsWrite, previous: Record<string, unknown> | null) => Promise<McpSettingsWrite>;
+/** `settingsLocked`: the caller already holds MCP_SETTINGS_LOCK (the lock is not re-entrant). */
+export type McpSettingsCommit = (server: McpSettingsServer | null, changes: McpGatewaySecretChanges, repoRoot: string | undefined, write: () => McpSettingsWrite, previous: Record<string, unknown> | null, settingsLocked?: boolean) => Promise<McpSettingsWrite>;
 
 /** On save, stage valid credentials durably before changing settings; publish to the live vault only after the file write succeeds. */
-export function commitMcpCredentials(vault: OAuthVault, server: McpSettingsServer | null, changes: McpGatewaySecretChanges, repoRoot: string | undefined, write: () => McpSettingsWrite, previous: Record<string, unknown> | null, persist?: (snapshot: Record<string, BackendCredentials>) => Promise<void>): Promise<McpSettingsWrite> {
+export function commitMcpCredentials(vault: OAuthVault, server: McpSettingsServer | null, changes: McpGatewaySecretChanges, repoRoot: string | undefined, write: () => McpSettingsWrite, previous: Record<string, unknown> | null, persist?: (snapshot: Record<string, BackendCredentials>) => Promise<void>, settingsLocked = false): Promise<McpSettingsWrite> {
   const target = server ?? mcpServerSchema.parse(previous);
   const key = mcpCredentialKey(target.credential_id, target.transport === "stdio" ? undefined : target.url, repoRoot);
   // Lock the shared settings array and fence OAuth refresh for this entry through durable acknowledgement.
-  return vault.exclusive(MCP_SETTINGS_LOCK, () => vault.exclusive(key, async () => {
+  const transaction = () => vault.exclusive(key, async () => {
   assertMcpSettingsWritable();
   if (!server) {
     const prior = mcpServerSchema.parse(previous);
@@ -56,7 +60,26 @@ export function commitMcpCredentials(vault: OAuthVault, server: McpSettingsServe
   const saved = vault.readEntry(key);
   const legacyKey = previous && !previous.credential_id && typeof previous.url === "string" && previous.url === (server.transport === "stdio" ? undefined : server.url)
     ? mcpCredentialKey(undefined, previous.url, repoRoot) : undefined;
-  const next: BackendCredentials = structuredClone(saved ?? (legacyKey ? vault.readEntry(legacyKey) : undefined) ?? {});
+  const next = sealMcpCredentials(saved ?? (legacyKey ? vault.readEntry(legacyKey) : undefined), server, changes);
+  const snapshot = vault.snapshot(); snapshot[key] = next;
+  await persist?.(snapshot);
+  try {
+    const result = write();
+    vault.replaceEntry(key, next);
+    return result;
+  } catch (error) {
+    // Restore the confirmed vault, including unrelated refreshes, not the staged snapshot.
+    await persist?.(vault.snapshot());
+    throw error;
+  }
+  });
+  return settingsLocked ? transaction() : vault.exclusive(MCP_SETTINGS_LOCK, transaction);
+}
+
+/** The vault entry a save leaves behind: every `${zeros.secret}` marker the server declares, filled from `changes`
+ *  or the saved entry; sign-in state survives only for an unchanged OAuth server. Throws when a marker has no value. */
+export function sealMcpCredentials(saved: BackendCredentials | undefined, server: McpSettingsServer, changes: McpGatewaySecretChanges): BackendCredentials {
+  const next: BackendCredentials = structuredClone(saved ?? {});
   for (const kind of ["env", "headers"] as const) {
     const source = kind === "headers" ? { ...(next.header ? { [next.header.name]: next.header.value } : {}), ...next.headers } : next.env ?? {};
     const configured = kind === "env" ? server.env : server.transport !== "stdio" ? server.headers : undefined;
@@ -83,22 +106,11 @@ export function commitMcpCredentials(vault: OAuthVault, server: McpSettingsServe
     delete next.tokens; delete next.client; delete next.oauthSecret; delete next.oauthConfig;
   }
   delete next.header;
-  const snapshot = vault.snapshot(); snapshot[key] = next;
-  await persist?.(snapshot);
-  try {
-    const result = write();
-    vault.replaceEntry(key, next);
-    return result;
-  } catch (error) {
-    // Restore the confirmed vault, including unrelated refreshes, not the staged snapshot.
-    await persist?.(vault.snapshot());
-    throw error;
-  }
-  }));
+  return next;
 }
 
 /** Compare bridge JSON: TOML tables can have null prototypes and datetimes become strings. */
-function sameSavedValue(saved: unknown, edited: unknown): boolean {
+export function sameSavedValue(saved: unknown, edited: unknown): boolean {
   const json = (value: unknown): unknown => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
   return isDeepStrictEqual(json(saved), json(edited));
 }
@@ -115,8 +127,8 @@ function keepUnchangedValues(saved: unknown, edited: unknown): unknown {
 export function replaceMcpServer(servers: unknown[], previous: Record<string, unknown> | null, server: Record<string, unknown>): unknown[] {
   const isRecord = (entry: unknown): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !Array.isArray(entry);
   const index = previous ? servers.findIndex(entry => isRecord(entry) && (previous.credential_id ? entry.credential_id === previous.credential_id : entry.name === previous.name)) : -1;
-  if (previous && (index === -1 || !sameSavedValue(servers[index], previous))) throw new Error("This MCP server changed while you were editing. Reopen it to review the latest version.");
-  if (servers.some((entry, offset) => offset !== index && isRecord(entry) && entry.name === server.name)) throw new Error("Another MCP server already uses this name.");
+  if (previous && (index === -1 || !sameSavedValue(servers[index], previous))) throw new Error(MCP_SERVER_CHANGED_MESSAGE);
+  if (servers.some((entry, offset) => offset !== index && isRecord(entry) && entry.name === server.name)) throw new Error(MCP_SERVER_NAME_TAKEN_MESSAGE);
   if (index === -1 && servers.length >= 128) throw new Error("Use up to 128 MCP servers per project.");
   return index === -1 ? [...servers, server] : servers.map((entry, offset) => offset === index ? keepUnchangedValues(entry, server) : entry);
 }

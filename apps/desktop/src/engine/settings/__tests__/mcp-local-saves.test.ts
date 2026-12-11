@@ -1,0 +1,275 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
+import { projectIdForRoot, upsertRepoByRoot } from "../../db/projects";
+import { getMcpServer, listMcpAccounts, listMcpServers } from "../../db/mcp-servers";
+import { mcpAccountKey, mcpCredentialKey } from "../../agents/gateway/credential-key";
+import { OAuthVault } from "../../agents/gateway/oauth-provider";
+import type { VaultSnapshot } from "../../agents/gateway/vault-persist";
+import { resolveMcpServers, resolveMcpServersForRepo } from "../../agents/mcp-registry";
+import { WorkspaceService } from "../../workspace/service";
+import { importMcpServersFromToml } from "../mcp-import";
+import { MCP_LOCAL_STORE_FLAG } from "../mcp-local-store";
+import { commitMcpCredentials, MCP_SERVER_CHANGED_MESSAGE, MCP_SERVER_NAME_TAKEN_MESSAGE, withMcpSettingsLock, type McpSettingsCommit } from "../mcp-configuration";
+import {
+  deleteMcpServer,
+  MCP_RESTORE_WINDOW_MS,
+  restoreStoredMcpServer,
+  saveMcpServer,
+  withStoredMcpServers,
+  type McpLocalStoreDeps,
+  type McpSettingsWriters,
+} from "../mcp-local-saves";
+import { opSettingsRead } from "../ops";
+
+const SECRET = "${zeros.secret}";
+const FILES_ID = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
+// Short, obvious fakes: never a realistic credential.
+const FILES_VALUE = "files-value";
+const NEW_VALUE = "fake-value-1";
+const MINTED_ID = "7d4c2a10-1b2c-4d3e-8f40-5a6b7c8d9e01";
+
+const USER_TOML = `
+[[mcp.servers]]
+name = "tracker"
+transport = "http"
+url = "https://user.example.test/tracker"
+
+[[mcp.servers]]
+name = "files"
+transport = "stdio"
+command = "npx"
+args = ["-y", "files-server"]
+credential_id = "${FILES_ID}"
+[mcp.servers.env]
+FILES_TOKEN = "${SECRET}"
+LOG_LEVEL = "info"
+`;
+
+let root: string;
+let userDir: string;
+let app: string;
+let vault: OAuthVault;
+let persisted: VaultSnapshot[];
+let reloads: Array<{ credentials: boolean }>;
+const inheritedDataDir = process.env.ZEROS_DATA_DIR;
+
+function git(cwd: string, ...args: string[]): void {
+  execFileSync("git", args, { cwd, stdio: "ignore" });
+}
+
+function setFlag(key: string, value: string): void {
+  openZerosDb().prepare("INSERT INTO settings (key, value, scope) VALUES (?, ?, 'local')").run(key, value);
+}
+
+function store(overrides: Partial<McpLocalStoreDeps> = {}): McpLocalStoreDeps {
+  return {
+    vault: () => vault,
+    persist: async (snapshot) => {
+      persisted.push(snapshot);
+    },
+    afterWrite: (change) => reloads.push(change),
+    ...overrides,
+  };
+}
+
+function writers(overrides: Partial<McpLocalStoreDeps> = {}): McpSettingsWriters {
+  const commit: McpSettingsCommit = (server, changes, repoRoot, write, previous, locked) =>
+    commitMcpCredentials(vault, server, changes, repoRoot, write, previous, async () => {}, locked);
+  return { commit, serialize: (write) => withMcpSettingsLock(() => vault, write), store: store(overrides) };
+}
+
+const userToml = () => readFileSync(path.join(userDir, "settings.toml"), "utf8");
+const userServers = () => withStoredMcpServers(opSettingsRead("user"), undefined).doc.mcp as { servers: Array<Record<string, unknown>> };
+const entry = (name: string) => userServers().servers.find((server) => server.name === name)!;
+const rawRow = (id: string) => JSON.stringify(openZerosDb().prepare("SELECT * FROM mcp_servers WHERE id = ?").get(id));
+
+beforeEach(async () => {
+  root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "zeros-mcp-saves-")));
+  userDir = path.join(root, "user");
+  mkdirSync(userDir, { recursive: true });
+  vi.stubEnv("ZEROS_USER_SETTINGS_DIR", userDir);
+  vi.stubEnv("ZEROS_CHANNEL", "dev");
+  process.env.ZEROS_DATA_DIR = path.join(root, "data");
+  setZerosDbPathForTesting(path.join(root, "zeros.db"));
+  app = path.join(root, "app");
+  mkdirSync(app);
+  git(app, "init", "-q", "-b", "main");
+  writeFileSync(path.join(app, ".gitignore"), ".zeros/settings.local.toml\n.zeros/settings.toml\n");
+  git(app, "add", ".gitignore");
+  git(app, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", "init");
+  upsertRepoByRoot({ repoRoot: app, name: "app" });
+  writeFileSync(path.join(userDir, "settings.toml"), USER_TOML);
+  persisted = [];
+  reloads = [];
+  vault = new OAuthVault();
+  vault.replaceEntry(mcpCredentialKey(FILES_ID, undefined, undefined), { env: { FILES_TOKEN: FILES_VALUE } });
+  setFlag(MCP_LOCAL_STORE_FLAG, "1");
+  const report = await importMcpServersFromToml({ vault, vaultSeeded: () => Promise.resolve(), persist: async () => {} });
+  expect(report.status).toBe("imported");
+});
+
+afterEach(() => {
+  setZerosDbPathForTesting(null);
+  vi.unstubAllEnvs();
+  process.env.ZEROS_DATA_DIR = inheritedDataDir;
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("This computer MCP saves with the local store active", () => {
+  it("saves a new server into zeros.db with its secret in the vault under the account key, never in TOML", async () => {
+    const before = { text: userToml(), mtime: statSync(path.join(userDir, "settings.toml")).mtimeMs };
+    const server = { credential_id: MINTED_ID, name: "notes", transport: "stdio", command: "notes-mcp", env: { NOTES_TOKEN: SECRET, MODE: "fast" } };
+    const result = await saveMcpServer({ layer: "user", previous: null, server, secrets: { env: { NOTES_TOKEN: NEW_VALUE } } }, writers());
+
+    const row = getMcpServer(MINTED_ID)!;
+    expect(row).toMatchObject({ name: "notes", source: "added", repoId: null, env: { NOTES_TOKEN: SECRET, MODE: "fast" } });
+    const [account] = listMcpAccounts(MINTED_ID);
+    expect(account?.isDefault).toBe(true);
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ NOTES_TOKEN: NEW_VALUE });
+    expect(persisted.at(-1)?.[mcpAccountKey(account!.id)]?.env).toEqual({ NOTES_TOKEN: NEW_VALUE });
+    expect(rawRow(MINTED_ID)).not.toContain(NEW_VALUE);
+
+    // Same result shape as a settings-file save, read back exactly as the editor will send it as `previous`.
+    const saved = (result.doc.mcp as { servers: Array<Record<string, unknown>> }).servers.find((s) => s.name === "notes");
+    expect(saved).toEqual(server);
+    expect(entry("notes")).toEqual(server);
+    expect(result.path).toBe(path.join(userDir, "settings.toml"));
+
+    const registered = resolveMcpServers().servers.find((s) => s.name === "notes") as { credentialKey?: string; envFromEnv?: unknown };
+    expect(registered.credentialKey).toBe(mcpAccountKey(account!.id));
+    expect(reloads).toEqual([{ credentials: true }]);
+    expect({ text: userToml(), mtime: statSync(path.join(userDir, "settings.toml")).mtimeMs }).toEqual(before);
+  });
+
+  it("gives a header server an account and seals its header in the vault, not the row", async () => {
+    const server = { name: "search", transport: "http", url: "https://search.example.test/mcp", auth: "header", header_name: "X-Fake", headers: { "X-Fake": SECRET } };
+    await saveMcpServer({ layer: "user", previous: null, server, secrets: { headers: { "X-Fake": NEW_VALUE } } }, writers());
+    const row = listMcpServers().find((r) => r.name === "search")!;
+    const [account] = listMcpAccounts(row.id);
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.headers).toEqual({ "X-Fake": NEW_VALUE });
+    expect(rawRow(row.id)).not.toContain(NEW_VALUE);
+    expect(resolveMcpServers().gatewayBackends.find((b) => b.name === "search")?.credentialKey).toBe(mcpAccountKey(account!.id));
+    expect(entry("search")).toEqual({ ...server, credential_id: row.id });
+    expect(userToml()).toBe(USER_TOML);
+  });
+
+  it("edits at the version the editor read and keeps saved secrets", async () => {
+    const files = entry("files");
+    const version = getMcpServer(FILES_ID)!.version;
+    await saveMcpServer({ layer: "user", previous: files, server: { ...files, env: { FILES_TOKEN: SECRET, LOG_LEVEL: "debug" } } }, writers());
+    expect(getMcpServer(FILES_ID)).toMatchObject({ version: version + 1, env: { FILES_TOKEN: SECRET, LOG_LEVEL: "debug" } });
+    const [account] = listMcpAccounts(FILES_ID);
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE });
+
+    // The editor still holds the old entry: a typed conflict, and nothing changes.
+    await expect(saveMcpServer({ layer: "user", previous: files, server: { ...files, enabled: false } }, writers()))
+      .rejects.toMatchObject({ code: "MCP_SERVER_CHANGED", message: MCP_SERVER_CHANGED_MESSAGE });
+    expect(getMcpServer(FILES_ID)!.version).toBe(version + 1);
+  });
+
+  it("refuses a name another live server uses in the same scope, ignoring case", async () => {
+    const tracker = entry("tracker");
+    await expect(saveMcpServer({ layer: "user", previous: null, server: { ...tracker, name: "Tracker" } }, writers()))
+      .rejects.toMatchObject({ code: "MCP_SERVER_NAME_TAKEN", message: MCP_SERVER_NAME_TAKEN_MESSAGE });
+    await expect(saveMcpServer({ layer: "user", previous: tracker, server: { ...tracker, name: "files" } }, writers()))
+      .rejects.toMatchObject({ code: "MCP_SERVER_NAME_TAKEN" });
+    expect(listMcpServers().map((row) => row.name).sort()).toEqual(["files", "tracker"]);
+  });
+
+  it("saves a repository's server as a row of that repository", async () => {
+    const server = { name: "tracker", transport: "http", url: "https://repo.example.test/tracker" };
+    const result = await saveMcpServer({ layer: "repo-local", repoRoot: app, previous: null, server }, writers());
+    const row = listMcpServers().find((r) => r.repoId !== null)!;
+    expect(row).toMatchObject({ name: "tracker", repoId: projectIdForRoot(app), source: "added" });
+    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([server]);
+    expect(withStoredMcpServers(opSettingsRead("repo-local", app), app).doc.mcp).toEqual({ servers: [server] });
+    // The repository's row wins there; every other repository keeps the user server.
+    expect((await resolveMcpServersForRepo(app)).servers.filter((s) => s.name === "tracker")).toEqual([
+      expect.objectContaining({ url: "https://repo.example.test/tracker" }),
+    ]);
+    expect(resolveMcpServers().servers.find((s) => s.name === "tracker")).toMatchObject({ url: "https://user.example.test/tracker" });
+    expect(reloads).toEqual([{ credentials: false }]);
+    expect(existsInRepo()).toBe(false);
+  });
+
+  it("soft-deletes: the server leaves the registry at once and its vault entry stays for restore", async () => {
+    const [account] = listMcpAccounts(FILES_ID);
+    const result = await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
+    expect(result.removedId).toBe(FILES_ID);
+    expect(getMcpServer(FILES_ID)).toBeNull();
+    expect(getMcpServer(FILES_ID, { includeDeleted: true })?.deletedAt).not.toBeNull();
+    expect(resolveMcpServers().servers.map((s) => s.name)).toEqual(["tracker"]);
+    expect(userServers().servers.map((s) => s.name)).toEqual(["tracker"]);
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE });
+    expect(userToml()).toBe(USER_TOML);
+
+    const restored = await restoreStoredMcpServer({ id: FILES_ID }, store());
+    expect(restored).toMatchObject({ id: FILES_ID, layer: "user", server: { credential_id: FILES_ID, name: "files" } });
+    const registered = resolveMcpServers().servers.find((s) => s.name === "files") as { credentialKey?: string };
+    expect(registered.credentialKey).toBe(mcpAccountKey(account!.id));
+    expect(reloads).toEqual([{ credentials: true }, { credentials: true }]);
+  });
+
+  it("restores under a new name when the old one was taken, and only within 30 days", async () => {
+    await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
+    await saveMcpServer({ layer: "user", previous: null, server: { name: "files", transport: "stdio", command: "other" } }, writers());
+    await expect(restoreStoredMcpServer({ id: FILES_ID }, store())).rejects.toMatchObject({ code: "MCP_SERVER_NAME_TAKEN" });
+    const late = () => Date.now() + MCP_RESTORE_WINDOW_MS + 60_000;
+    await expect(restoreStoredMcpServer({ id: FILES_ID, name: "files-2" }, store(), late)).rejects.toThrow("too long ago");
+    await restoreStoredMcpServer({ id: FILES_ID, name: "files-2" }, store());
+    expect(getMcpServer(FILES_ID)?.name).toBe("files-2");
+    await expect(restoreStoredMcpServer({ id: FILES_ID }, store())).rejects.toThrow("can’t be restored");
+  });
+
+  it("leaves no row when the vault write is refused", async () => {
+    const server = { credential_id: MINTED_ID, name: "notes", transport: "stdio", command: "notes-mcp", env: { NOTES_TOKEN: SECRET } };
+    const refuse = { persist: async () => Promise.reject(new Error("refused")) };
+    await expect(saveMcpServer({ layer: "user", previous: null, server, secrets: { env: { NOTES_TOKEN: NEW_VALUE } } }, writers(refuse)))
+      .rejects.toThrow("refused");
+    expect(getMcpServer(MINTED_ID, { includeDeleted: true })).toBeNull();
+    expect(Object.values(vault.snapshot()).some((saved) => saved.env?.NOTES_TOKEN === NEW_VALUE)).toBe(false);
+    expect(reloads).toEqual([]);
+  });
+
+  it("keeps mcp.restoreServer on this device", async () => {
+    const service = new WorkspaceService(root);
+    service.setMcpLocalStore(store());
+    await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { remote: true, hostLocalResources: true })).rejects.toThrow("on this device");
+    await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: false })).rejects.toThrow("on this device");
+    await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
+    await expect(service.handle("mcp.restoreServer", { id: FILES_ID }, { hostLocalResources: true })).resolves.toMatchObject({ id: FILES_ID });
+  });
+});
+
+function existsInRepo(): boolean {
+  try {
+    statSync(path.join(app, ".zeros", "settings.local.toml"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("This computer MCP saves with the switch off", () => {
+  it("writes the settings file exactly as before and never touches zeros.db or the store hooks", async () => {
+    openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+    const rowsBefore = listMcpServers({ includeDeleted: true });
+    const locked = vi.spyOn(vault, "exclusive");
+    const server = { name: "plain", transport: "http", url: "https://plain.example.test/mcp" };
+    const result = await saveMcpServer({ layer: "user", previous: null, server }, writers());
+    expect(locked).not.toHaveBeenCalled();
+    expect(userToml()).toContain("plain.example.test");
+    expect((result.doc.mcp as { servers: Array<{ name: string }> }).servers.map((s) => s.name)).toEqual(["tracker", "files", "plain"]);
+    const read = opSettingsRead("user");
+    expect(withStoredMcpServers(read, undefined)).toBe(read);
+    await deleteMcpServer({ layer: "user", previous: server }, writers());
+    expect(userToml()).not.toContain("plain.example.test");
+    expect(listMcpServers({ includeDeleted: true })).toEqual(rowsBefore);
+    expect(reloads).toEqual([]);
+    expect(persisted).toEqual([]);
+  });
+});
