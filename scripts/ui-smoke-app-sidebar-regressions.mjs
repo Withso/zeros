@@ -129,6 +129,14 @@ export async function checkSidebarDelayedInternalEligibility({ page, check, harn
   expect(afterPoints).not.toEqual(beforePoints);
 }
 
+// This check is about sidebar geometry, not Customize content: the legacy
+// page (organization "MCP servers", Local "Customize") and the flagged
+// redesign ("Customize" for every owner) each render one page-level heading.
+function surfaceHeading(main, surface) {
+  if (surface === "customize") return main.getByRole("heading", { level: 1 });
+  return main.getByRole("heading", { name: surface === "create" ? "Create a workspace" : "Dashboard", exact: true });
+}
+
 export async function checkSidebarCachedInternalEligibility({ page, check, harnessBase }) {
   const surfaces = [
     ["Home", ""],
@@ -148,12 +156,7 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
       await page.evaluate((value) => window.appSidebarNavigate(value), surface || "dashboard");
       const main = page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]');
       await expect(main).toBeVisible();
-      const heading = surface === "customize"
-        ? owner === "organization" ? "MCP servers" : "Customize"
-        : surface === "create"
-          ? "Create a workspace"
-          : "Dashboard";
-      await expect(main.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await expect(surfaceHeading(main, surface)).toBeVisible();
       before[surface || "dashboard"] = await page.evaluate(() => {
         const sidebar = document.querySelector("[data-app-sidebar]");
         const main = document.querySelector("main[data-harness-page]");
@@ -179,14 +182,8 @@ export async function checkSidebarCachedInternalEligibility({ page, check, harne
     await expect(resources).toBeEnabled();
     for (const [, surface] of surfaces) {
       await page.evaluate((value) => window.appSidebarNavigate(value), surface || "dashboard");
-      const heading = surface === "customize"
-        ? owner === "organization" ? "MCP servers" : "Customize"
-        : surface === "create"
-          ? "Create a workspace"
-          : "Dashboard";
       await expect(
-        page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]')
-          .getByRole("heading", { name: heading, exact: true }),
+        surfaceHeading(page.locator('main[data-harness-page="' + (surface || "dashboard") + '"]'), surface),
       ).toBeVisible();
       await expect.poll(async () => (await page.locator("[data-app-sidebar]").boundingBox())?.width).toBe(280);
       const after = await page.evaluate(() => {

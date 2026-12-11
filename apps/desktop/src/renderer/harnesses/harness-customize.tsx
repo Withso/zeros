@@ -119,6 +119,11 @@ RuntimeClient.prototype.request = async function <
     result = { status: { name: params.server, state: "connected", toolCount: window.mcpFormFixture.gatewayToolNames?.length ?? 3 } };
   }
   if (request.op === "mcp.resolveComposed") result = { servers: [], warnings: [] };
+  // Other tools' configs: one server not yet on this computer (D1).
+  if (request.op === "mcp.scanNative") result = { sources: new URLSearchParams(location.search).get("servers") === "redesign"
+    ? [{ source: "cursor", label: "Cursor", path: "~/.cursor/mcp.json", exists: true, servers: [{ name: "linear", transport: "http", url: "https://mcp.linear.example/mcp" }] }]
+    : [] };
+  if (request.op === "mcp.gateway.disconnect") connectedServers.delete(String(params.server));
   if (request.op === "mcp.gateway.status") result = { running: true, error: null, servers: [...settings.values()].flatMap(doc => ((doc.mcp as { servers?: { name: string; url?: string; auth?: string }[] } | undefined)?.servers ?? []))
     .filter(server => server.auth === "oauth" || connectedServers.has(server.name)).map(({ name, url }) => ({ name, url, state: connectedServers.has(name) ? "connected" : gatewayState, toolCount: connectedServers.has(name) ? window.mcpFormFixture.gatewayToolNames?.length ?? 3 : 0,
       ...(connectedServers.has(name) && window.mcpFormFixture.gatewayToolNames ? { tools: [...window.mcpFormFixture.gatewayToolNames] } : {}), detail: "Connection unavailable (503)" })) };
@@ -191,12 +196,17 @@ RuntimeClient.prototype.request = async function <
     result,
   } as T;
 };
+// `?account=signed-in` stands for a Zeros sign-in; the smoke supplies the
+// account's organizations and control-plane replies.
+const signedIn = new URLSearchParams(location.search).get("account") === "signed-in";
+const signIns: string[] = [];
+(window as unknown as { customizeSignIns: string[] }).customizeSignIns = signIns;
 const auth: AuthContextValue = {
-  status: "unauthenticated",
+  status: signedIn ? "authenticated" : "unauthenticated",
   session: null,
   userId: null,
   email: null,
-  startBrowserSignIn: async () => ({ ok: false }),
+  startBrowserSignIn: async () => { signIns.push("browser"); return { ok: false }; },
   oauthError: null,
   clearOAuthError: () => {},
   cancelPendingOAuth: () => {},

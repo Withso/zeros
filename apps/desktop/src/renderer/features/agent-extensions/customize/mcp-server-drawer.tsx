@@ -1,0 +1,252 @@
+// The server drawer: Use, the one account, Tools (Off / Allow where the
+// runtime enforces it, otherwise a list), the connection for servers you can
+// edit, Remove, and Metadata last. Changes save as you go; only the
+// connection fields wait for Save.
+
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+
+import { cn } from "../../../shared/ui/cn";
+import { Input } from "../../../shared/ui";
+import { Button } from "../../../shared/ui/primitives/button";
+import { Switch } from "../../../shared/ui/primitives/switch";
+import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
+import { MessageRow } from "../../../shared/ui/primitives/message-row";
+import { SideDrawerBody, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
+import { mcpDraftError } from "../mcp-form-save";
+import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
+import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
+import { mcpServerMetadata, toolAccessEnforced } from "./mcp-drawer-model";
+import type { McpRow } from "./mcp-view-sources";
+
+const STATUS_TEXT: Record<McpRow["tone"], string> = {
+  neutral: "text-fg1",
+  success: "text-fg1",
+  warning: "text-yellow-text",
+  error: "text-red-text",
+};
+const TOOL_SEARCH_FROM = 12;
+/** Long catalogs show this many tools at a time, as today's editor pages them. */
+export const TOOL_PAGE = 50;
+const TOOL_OPTIONS = [
+  { value: "off", label: "Off" },
+  { value: "allow", label: "Allow" },
+] as const;
+
+export function statusLine(row: Pick<McpRow, "status" | "toolCount">): string {
+  return row.toolCount ? `${row.status.label} · ${row.toolCount} ${row.toolCount === 1 ? "tool" : "tools"}` : row.status.label;
+}
+
+/** A comparable form of what a save sends, without row ids. */
+function draftSignature(value: ConnectionDraft): string {
+  const draft = usableConnectionDraft(value);
+  const rows = (list: Draft["env"]) => list.filter((row) => row.key.trim() || row.value).map(({ id: _id, ...row }) => row);
+  return JSON.stringify({ ...draft, argsText: undefined, env: rows(draft.env), headers: rows(draft.headers) });
+}
+
+function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className={cn("flex flex-col gap-2", className)}>
+      <h3 id={id} className="text-fg1 m-0 text-xs leading-4.5 font-medium">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+export interface McpServerDrawerActions {
+  onToggle: (enabled: boolean) => void;
+  onToolChange: (tool: string, allow: boolean) => void;
+  onSaveConnection: (draft: Draft) => Promise<boolean>;
+  onRemove: () => void;
+  onSignIn: () => void;
+  onSignInWithoutBrowser?: () => void;
+  onCancelSignIn: () => void;
+  onRetry?: () => void;
+  /** Check the saved connection now and list its tools (This computer
+   * servers that don't report through the gateway). */
+  onCheck?: () => void;
+  onSignOut?: () => void;
+  onAddToMine?: () => void;
+}
+
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, actions }: {
+  row: McpRow;
+  organizationName: string | null;
+  /** Why this server can't be changed now, such as being offline. */
+  locked?: string | null;
+  /** A write for this page is in flight. */
+  busy: boolean;
+  signingIn: boolean;
+  /** Another server's sign-in is in progress (one at a time). */
+  signInWaiting: boolean;
+  /** A connection check for this server is running. */
+  checking?: boolean;
+  tools?: readonly string[];
+  actions: McpServerDrawerActions;
+}) {
+  const name = asString(row.server.name) || "(unnamed)";
+  const editable = row.canEdit && !locked;
+  const oauth = transportOf(row.server) !== "stdio" && row.server.auth === "oauth";
+  const enabled = isEnabled(row.server);
+  const signature = JSON.stringify(row.server);
+  const initial = useMemo(() => connectionDraftFrom(secureDraftFromServer(row.server)), [signature]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [connection, setConnection] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  // A saved or refreshed definition replaces the form; an unchanged refresh
+  // (the same definition read again) keeps what the person is typing.
+  useEffect(() => { setConnection(initial); setFormError(null); }, [initial]);
+  const dirty = draftSignature(connection) !== draftSignature(initial);
+  const [toolQuery, setToolQuery] = useState("");
+  const disabled = new Set(disabledToolsOf(row.server));
+  const toolControls = toolAccessEnforced(row);
+  const toolList = tools ?? [];
+  const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
+  const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
+  const shownTools = matchingTools.slice(0, toolLimit);
+
+  const save = async () => {
+    const draft = usableConnectionDraft(connection);
+    const error = mcpDraftError(draft);
+    if (error) { setFormError(error); return; }
+    setFormError(null);
+    setSaving(true);
+    try { await actions.onSaveConnection(draft); }
+    finally { setSaving(false); }
+  };
+
+  const accountAction = signingIn ? (
+    <Button variant="secondary" size="compact" onClick={actions.onCancelSignIn}>Cancel</Button>
+  ) : row.status.label === "Connected" ? (
+    actions.onSignOut ? <Button variant="secondary" size="compact" disabled={signInWaiting || busy} onClick={actions.onSignOut}>Sign out</Button> : null
+  ) : (
+    <Button variant="secondary" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignIn}>
+      {row.status.tone === "error" ? "Reconnect" : "Sign in"}
+    </Button>
+  );
+
+  return (
+    <>
+      <SideDrawerHeader title={name} />
+      <SideDrawerBody>
+        <section aria-label="Status" className="flex flex-col gap-1">
+          <p className={cn("m-0 text-xs leading-4.5 font-medium", STATUS_TEXT[row.tone])} role="status">
+            {signingIn ? "Waiting for the browser…" : statusLine(row)}
+          </p>
+          <p className="text-fg3 m-0 text-3xxs leading-4 break-words">{row.detail ?? row.status.hint}</p>
+          {actions.onCheck ? (
+            <Button variant="secondary" size="compact" className="self-start" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
+              {row.status.tone === "error" ? "Check again" : "Check connection"}
+            </Button>
+          ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
+            <Button variant="secondary" size="compact" className="self-start" disabled={busy} onClick={actions.onRetry}>Retry</Button>
+          ) : null}
+        </section>
+
+        {locked && row.storage === "cloud" ? <MessageRow tone="neutral" flush>{locked}</MessageRow> : null}
+
+        {row.storage === "found" || row.storage === "inherited" ? (
+          <Section title="Read-only">
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-fg2 m-0 text-xs leading-4.5">{row.source}</p>
+              {actions.onAddToMine ? <Button variant="secondary" size="compact" disabled={busy} onClick={actions.onAddToMine}>Add to mine</Button> : null}
+            </div>
+          </Section>
+        ) : (
+          <Section title="Use">
+            <div className="flex items-center justify-between gap-4">
+              <label htmlFor={`use-${row.key}`} className="text-fg2 text-xs leading-4.5">
+                {enabled ? "On for your agents" : "Off"}
+              </label>
+              <Switch id={`use-${row.key}`} aria-label={`Use ${name}`} checked={enabled} disabled={!editable || busy || signingIn}
+                onCheckedChange={actions.onToggle} />
+            </div>
+          </Section>
+        )}
+
+        {oauth && row.storage !== "found" && row.storage !== "inherited" ? (
+          <Section title="Account">
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-fg2 m-0 min-w-0 text-xs leading-4.5">
+                {signingIn ? "Finish signing in in your browser." : row.status.label === "Connected" ? "Signed in" : signInWaiting ? "Waiting for another sign-in" : "Not signed in"}
+              </p>
+              <div className="flex shrink-0 items-center gap-2">
+                {!signingIn && actions.onSignInWithoutBrowser && row.status.action === "connect" ? (
+                  <Button variant="ghost" size="compact" disabled={signInWaiting || busy || !enabled} onClick={actions.onSignInWithoutBrowser}>Without a browser</Button>
+                ) : null}
+                {accountAction}
+              </div>
+            </div>
+          </Section>
+        ) : null}
+
+        {toolList.length > 0 && row.storage !== "found" && row.storage !== "inherited" ? (
+          <Section title="Tools">
+            {!toolControls ? <p className="text-fg3 m-0 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
+            {toolList.length >= TOOL_SEARCH_FROM ? (
+              <Input aria-label="Search tools" placeholder="Search tools" value={toolQuery} onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_PAGE); }}
+                className="text-fg1 font-sans text-xs" spellCheck={false} />
+            ) : null}
+            <ul className="m-0 flex list-none flex-col p-0">
+              {shownTools.map((tool) => (
+                <li key={tool} className="flex min-h-8 items-center justify-between gap-4">
+                  <span className="text-fg2 min-w-0 truncate font-mono text-3xxs leading-4">{tool}</span>
+                  {toolControls ? (
+                    <SegmentedControl
+                      aria-label={tool}
+                      value={disabled.has(tool) ? "off" : "allow"}
+                      options={TOOL_OPTIONS}
+                      disabled={!editable || busy}
+                      onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
+                    />
+                  ) : null}
+                </li>
+              ))}
+              {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
+            </ul>
+            {matchingTools.length > shownTools.length ? (
+              <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+              </Button>
+            ) : null}
+          </Section>
+        ) : null}
+
+        {editable ? (
+          <Section title="Connection">
+            <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
+              disabled={saving || busy} />
+            {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
+            {dirty ? (
+              <div className="flex items-center justify-end gap-2">
+                <Button variant="ghost" disabled={saving} onClick={() => { setConnection(initial); setFormError(null); }}>Discard</Button>
+                <Button variant="primary" loading={saving} onClick={() => void save()}>Save changes</Button>
+              </div>
+            ) : null}
+          </Section>
+        ) : null}
+
+        {editable ? (
+          <Section title="Remove">
+            <div className="flex items-center justify-between gap-4">
+              <p className="text-fg3 m-0 text-3xxs leading-4">Agents stop using it in new chats.</p>
+              <Button variant="destructive-secondary" size="compact" disabled={busy || signingIn} onClick={actions.onRemove}>Remove</Button>
+            </div>
+          </Section>
+        ) : null}
+
+        <Section title="Metadata">
+          <dl className="m-0 flex flex-col gap-2">
+            {mcpServerMetadata(row.server, row.source, row, organizationName).map((fact) => (
+              <div key={fact.label} className="flex min-w-0 gap-4">
+                <dt className="text-fg3 w-24 shrink-0 text-3xxs leading-4">{fact.label}</dt>
+                <dd className={cn("text-fg2 m-0 min-w-0 text-3xxs leading-4 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Section>
+      </SideDrawerBody>
+    </>
+  );
+}
+

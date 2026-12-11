@@ -1,158 +1,578 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+// ──────────────────────────────────────────────────────────
+// Customize redesign (dev channel, `customize-redesign`)
+// ──────────────────────────────────────────────────────────
+//
+// "Install MCPs for [This computer | Myself | <Org> | Repositories ›]": the
+// view picks the list, Needs attention and where Add saves. Rows open a
+// non-modal side drawer (D46) that is tied to the row's owner: the Mac engine
+// connection for This computer rows, the exact account/organization read key
+// for Myself and organization rows. The last view is remembered per
+// organization (`customize:view:<orgId|local>`), bounded and pruned.
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Plus } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
+import { Button } from "../../../shared/ui/primitives/button";
 import { Tabs, TabsList, TabsTrigger } from "../../../shared/ui/primitives/tabs";
 import { ListRow } from "../../../shared/ui/primitives/list-row";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SkeletonLine } from "../../../shared/ui/primitives/skeleton";
-import {
-  SideDrawer,
-  SideDrawerBody,
-  SideDrawerHeader,
-  sideDrawerMode,
-} from "../../../shared/ui/primitives/side-drawer";
+import { toast } from "../../../shared/ui/primitives/elements";
+import { SideDrawer, sideDrawerMode } from "../../../shared/ui/primitives/side-drawer";
 import { useElementWidth } from "../../../shared/ui/use-element-width";
 import { useScrollMemoryRef } from "../../../shell/scroll-memory";
-import { getSetting, setSetting } from "../../../platform/settings";
-import type { GatewayBackendStatusWire } from "../../../platform/bridge/workspace-bridge";
-import { useSettingsLayer } from "../../settings/use-settings";
-import { SettingsGroup, SettingsList } from "../../settings/settings-ui";
+import { getSetting, removeSetting, setSetting } from "../../../platform/settings";
+import { isFeatureEnabled } from "../../../config/release-channel";
+import { bridgeMcpValidateWorkingDirectory, workspaceOp } from "../../../platform/bridge/workspace-bridge";
+import { runtimeExecutionKey } from "../../../platform/bridge/ws-client";
+import { useProjects } from "../../../state/use-projects";
+import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { useAuth } from "../../auth/use-auth";
+import { useActiveOrganization, useTeams } from "../../team/team-store";
+import { cloudOrganizationFor } from "../../team/personal-cloud";
+import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRecovery } from "../../agent/cloud-failure-navigation";
+import { SettingsGroup, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
 import { CustomizeExtensionsSection } from "../customize-extensions";
 import { prefetchExtensions } from "../extensions-cache";
-import { layerLabel, rawFromComposed, useMcpComposedRead, useMcpGatewayStatusRead } from "../customize-mcp";
-import { mcpConnectionView, type McpConnectionView } from "../mcp-connection-view";
-import { asString, readRawServers, type RawServer } from "../mcp-server-model";
-import { mcpRowIds, mcpServerMetadata } from "./mcp-drawer-model";
+import { HeadlessAuthModal } from "../customize-mcp";
+import { McpImportDialog } from "../mcp-import-dialog";
+import { saveMcpDraft } from "../mcp-form-save";
+import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
+import { cloudMcpCache, probeCloudMcp } from "../mcp-cloud-api";
+import { mcpConnectionView } from "../mcp-connection-view";
+import type { McpProbeResult } from "../mcp-server-editor";
+import { asString, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
+import {
+  customizeOwnerSettingKeys,
+  customizePlacementKey,
+  customizeViewKey,
+  customizeViewOwner,
+  CUSTOMIZE_VIEW_OWNERS_KEY,
+  decodeGithubPlacement,
+  findDuplicateAddress,
+  githubRepoOfView,
+  isCloudView,
+  localRepoOfView,
+  pruneViewOwners,
+  rememberViewOwner,
+  resolveCustomizeView,
+  viewLabel,
+  viewsNeedingAttention,
+  type CustomizeViewId,
+  type GithubPlacement,
+  type McpAddressEntry,
+} from "./customize-view-model";
+import { AttentionDot, CustomizeViewPicker } from "./customize-view-picker";
+import { McpServerDrawerContent, statusLine } from "./mcp-server-drawer";
+import { McpAddDrawerContent } from "./mcp-add-drawer";
+import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
+import {
+  deleteCloudServer,
+  foundServerEntry,
+  prepareLocalConnectionSave,
+  useCloudMcpSource,
+  useCloudRepositories,
+  useLocalExtraRows,
+  useLocalMcpSource,
+  writeCloudServer,
+  writeLocalServer,
+  type McpRow,
+} from "./mcp-view-sources";
 
 const CATEGORY_LABELS: Record<CustomizeCategory, string> = { mcp: "MCP servers", skills: "Skills" };
 const SELECTION_SETTING_KEY = "customize:selection";
 const USER_SKILLS_QUERY = { category: "skills", provider: "zeros" } as const;
 
-const TONE_TEXT: Record<McpConnectionView["tone"], string> = {
+const TONE_TEXT: Record<McpRow["tone"], string> = {
   neutral: "text-fg3",
   success: "text-fg3",
   warning: "text-yellow-text",
   error: "text-red-text",
 };
-const DRAWER_STATUS_TEXT: Record<McpConnectionView["tone"], string> = { ...TONE_TEXT, neutral: "text-fg1", success: "text-fg1" };
 
-interface McpRowModel {
-  id: string;
-  server: RawServer;
-  source: string;
-  view: McpConnectionView;
-  detail?: string;
-  toolCount?: number;
+function subscribeOnline(listener: () => void): () => void {
+  window.addEventListener("online", listener);
+  window.addEventListener("offline", listener);
+  return () => { window.removeEventListener("online", listener); window.removeEventListener("offline", listener); };
+}
+const onlineSnapshot = () => typeof navigator === "undefined" || navigator.onLine !== false;
+
+/** The projects with a checkout on this computer. */
+export function localProjects<T extends { repoRoot: string }>(projects: readonly T[]): T[] {
+  return projects.filter((project) => !isCloudWorkspace(project.repoRoot));
 }
 
-function statusLine(row: McpRowModel): string {
-  return row.toolCount ? `${row.view.label} · ${row.toolCount} ${row.toolCount === 1 ? "tool" : "tools"}` : row.view.label;
+/** ↑ ↓ Home End move between the server rows of the page, in order, across
+ * its groups (Cust-Keyboard). Returns the row focused, if any. */
+export function moveRowFocus(container: HTMLElement | null, from: Element, key: string): HTMLElement | null {
+  if (!container || !["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return null;
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-customize-row]")];
+  if (!rows.length) return null;
+  const index = rows.indexOf(from as HTMLElement);
+  const next = key === "Home" ? rows[0]
+    : key === "End" ? rows.at(-1)
+      : key === "ArrowDown" ? rows[Math.min(rows.length - 1, index + 1)]
+        : rows[Math.max(0, index - 1)];
+  next?.focus();
+  return next ?? null;
 }
 
-/** The redesigned Customize page (dev channel): the same Personal data as
- * the legacy page, with each MCP server opening a read-only side drawer. */
+type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId };
+
+/** The redesigned Customize page (dev channel). */
 export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const width = useElementWidth(hostRef, { enabled: surfaceActive });
   const mode = sideDrawerMode(width);
 
+  // ── Tabs ──
   const [selection, setSelection] = useState(() => decodeCustomizeSelection(getSetting(SELECTION_SETTING_KEY, null)));
   const category = selection.category;
-  const select = (next: CustomizeCategory) => {
-    const decoded = decodeCustomizeSelection({ category: next });
-    setSelection(decoded);
-    setSetting(SELECTION_SETTING_KEY, decoded);
+
+  // ── Owner, account and connectivity ──
+  const organization = useActiveOrganization();
+  const { me } = useTeams();
+  const auth = useAuth();
+  const signedIn = auth.status === "authenticated";
+  const cloudOrganization = cloudOrganizationFor(organization);
+  const organizationName = cloudOrganization?.name ?? null;
+  const canAdmin = cloudOrganization?.role === "owner" || cloudOrganization?.role === "admin";
+  const online = useSyncExternalStore(subscribeOnline, onlineSnapshot, onlineSnapshot);
+  // Repositories on this computer only: a cloud project's root would route
+  // its settings reads and writes to that workspace's VM.
+  const { projects: allProjects } = useProjects();
+  const projects = useMemo(() => localProjects(allProjects), [allProjects]);
+  const viewOwner = customizeViewOwner(organization);
+
+  // ── Last view per organization (D23) ──
+  const [stored, setStored] = useState(() => ({ owner: viewOwner, raw: getSetting<unknown>(customizeViewKey(viewOwner), "local") }));
+  const raw = stored.owner === viewOwner ? stored.raw : getSetting<unknown>(customizeViewKey(viewOwner), "local");
+
+  // ── Repository placement per organization, as the legacy page offers it:
+  // repository servers use the Mac's GitHub connection or Cloud GitHub.
+  const placementChoice = isFeatureEnabled("cloud-workspaces") && !!organization && !organization.isPersonal && !!cloudOrganization;
+  const [storedPlacement, setStoredPlacement] = useState(() => ({ owner: viewOwner, raw: getSetting<unknown>(customizePlacementKey(viewOwner), "local") }));
+  const rawPlacement = storedPlacement.owner === viewOwner ? storedPlacement.raw : getSetting<unknown>(customizePlacementKey(viewOwner), "local");
+  const githubPlacement: GithubPlacement = placementChoice ? decodeGithubPlacement(rawPlacement) : "local";
+
+  const mcpActive = surfaceActive && category === "mcp";
+  const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
+  const offline = !online || (!!cloud.error && !!cloud.data);
+  const [warmRepos, setWarmRepos] = useState(false);
+  const rawGithub = typeof raw === "string" && raw.startsWith("gh:");
+  const repositories = useCloudRepositories(cloud.repositoryKey, mcpActive && (warmRepos || rawGithub));
+  const githubRepos = useMemo(() => repositories.data ? new Set(repositories.data.map((row) => row.value.toLowerCase())) : null, [repositories.data]);
+  const localRepoIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects]);
+  const sawProjects = useRef(allProjects.length > 0);
+  if (allProjects.length > 0) sawProjects.current = true;
+  // No catalog key yet (account still settling at startup) is unknown, not
+  // empty: a remembered repository view stays until its catalog is read.
+  const { view, prune } = resolveCustomizeView(raw, {
+    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null,
+  });
+
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const rememberOwner = useCallback(() => {
+    const remembered = rememberViewOwner(getSetting<unknown>(CUSTOMIZE_VIEW_OWNERS_KEY, []), viewOwner);
+    setSetting(CUSTOMIZE_VIEW_OWNERS_KEY, remembered.owners);
+    for (const owner of remembered.evicted) for (const key of customizeOwnerSettingKeys(owner)) removeSetting(key);
+  }, [viewOwner]);
+  const chooseView = useCallback((next: CustomizeViewId) => {
+    setStored({ owner: viewOwner, raw: next });
+    setSetting(customizeViewKey(viewOwner), next);
+    rememberOwner();
     setOpened(null);
+  }, [viewOwner, rememberOwner]);
+  const choosePlacement = (next: GithubPlacement) => {
+    setStoredPlacement({ owner: viewOwner, raw: next });
+    setSetting(customizePlacementKey(viewOwner), next);
+    rememberOwner();
   };
-
-  const { layer, loading, error } = useSettingsLayer("user", undefined, surfaceActive);
-  const servers = useMemo(() => readRawServers(layer?.doc), [layer?.doc]);
-  const { bridge, execution, gatewayRead } = useMcpGatewayStatusRead(undefined, surfaceActive);
-  const composedRead = useMcpComposedRead(bridge, execution, servers, surfaceActive);
-  const composed = composedRead.data;
-
-  const rows = useMemo(() => {
-    const gateway = new Map<string, GatewayBackendStatusWire>((gatewayRead.data?.servers ?? []).map((row) => [row.name, row]));
-    const gatewayError = gatewayRead.data?.error ?? null;
-    const model = (server: RawServer, id: string, source: string): McpRowModel => {
-      const managed = server.auth === "oauth" || server.auth === "header";
-      const status = managed && gateway.get(asString(server.name))?.url === server.url ? gateway.get(asString(server.name)) : undefined;
-      const down = managed && !!gatewayError;
-      return {
-        id, server, source,
-        view: mcpConnectionView(server, undefined, down ? "error" : status?.state),
-        detail: (down ? gatewayError : status?.detail) ?? undefined,
-        toolCount: status?.state === "connected" ? status.tools?.length ?? status.toolCount : undefined,
-      };
-    };
-    const ids = mcpRowIds(servers, "user");
-    const own = servers.map((server, index) => model(server, ids[index]!, "Added by you"));
-    const names = new Set(servers.map((server) => asString(server.name)));
-    const inherited = (composed ?? [])
-      .filter((row) => row.source !== "user" && !names.has(row.name))
-      .map((row) => model(rawFromComposed(row), `${row.source}:${row.name}`, layerLabel(row.source)));
-    return { own, inherited };
-  }, [servers, composed, gatewayRead.data]);
-
-  // The open drawer belongs to the engine connection it was opened under: a
-  // server of the same name under another owner never opens in its place.
-  const owner = bridge ? execution : null;
-  const [opened, setOpened] = useState<{ owner: string; id: string } | null>(null);
-  const openId = opened && opened.owner === owner ? opened.id : null;
-  const lastOpenId = useRef<string | null>(null);
-  const rowButtons = useRef(new Map<string, HTMLButtonElement>());
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const openRow = openId ? [...rows.own, ...rows.inherited].find((row) => row.id === openId) : undefined;
-  const open = (id: string) => {
-    if (owner === null) return;
-    lastOpenId.current = id;
-    setOpened({ owner, id });
-  };
-  // Another owner closes the drawer; a dropped connection (no owner) only
-  // hides it until the same owner returns.
+  // A stale stored repository falls back to This computer and is written back.
   useEffect(() => {
-    if (opened && owner !== null && opened.owner !== owner) setOpened(null);
-  }, [opened, owner]);
-  // A server that vanished once its lists settled closes the drawer, and
-  // focus that it held lands on the page heading.
-  const settled = !loading && !!layer && !composedRead.loading;
-  const vanished = !!openId && !openRow && settled;
+    if (!prune) return;
+    setStored({ owner: viewOwner, raw: "local" });
+    setSetting(customizeViewKey(viewOwner), "local");
+  }, [prune, viewOwner]);
+  // Organizations this account no longer has lose their remembered view.
+  const liveOwners = useMemo(() => me ? new Set((me.organizations ?? me.teams).map((org) => org.id)) : null, [me]);
+  useEffect(() => {
+    const pruned = pruneViewOwners(getSetting<unknown>(CUSTOMIZE_VIEW_OWNERS_KEY, []), liveOwners);
+    if (!pruned.evicted.length) return;
+    setSetting(CUSTOMIZE_VIEW_OWNERS_KEY, pruned.owners);
+    for (const owner of pruned.evicted) for (const key of customizeOwnerSettingKeys(owner)) removeSetting(key);
+  }, [liveOwners]);
+
+  // ── This computer and local repositories ──
+  const local = useLocalMcpSource({ view: "local", active: mcpActive, canEdit: true });
+  const repoProject = projects.find((project) => project.id === localRepoOfView(view)) ?? null;
+  const repoLocal = useLocalMcpSource({
+    view, repoRoot: repoProject?.repoRoot, repositoryName: repoProject?.name, active: mcpActive && !!repoProject, canEdit: true,
+  });
+  const repoRoots = useMemo(() => projects.map((project) => project.repoRoot), [projects]);
+  const extras = useLocalExtraRows({ bridge: local.bridge, execution: local.execution, servers: local.servers, active: mcpActive && view === "local", repoRoots });
+  const localOwner = local.bridge ? `local:${local.execution}` : null;
+  const ownerOf = useCallback((row: McpRow) => row.storage === "cloud" ? cloud.key : localOwner, [cloud.key, localOwner]);
+
+  // ── Rows per view ──
+  const githubRepo = githubRepoOfView(view);
+  const cloudRows = useMemo(() => signedIn ? cloud.rows : [], [signedIn, cloud.rows]);
+  const lists = useMemo(() => {
+    if (view === "local") return { own: local.rows, groups: [
+      { title: "Managed", rows: extras.inherited },
+      { title: "Found in other tools", rows: extras.found },
+    ] };
+    if (view === "user" || view === "org") return { own: cloudRows.filter((row) => row.views.includes(view)), groups: [] };
+    if (githubRepo) return { own: cloudRows.filter((row) => row.repository?.toLowerCase() === githubRepo.toLowerCase()), groups: [
+      { title: "Also here", rows: cloudRows.filter((row) => !row.repository) },
+    ] };
+    return { own: repoProject ? repoLocal.rows : [], groups: [{ title: "Also here", rows: local.rows }] };
+  }, [view, local.rows, extras.inherited, extras.found, cloudRows, githubRepo, repoProject, repoLocal.rows]);
+  const attentionRows = lists.own.filter((row) => row.needsAttention);
+  const restRows = lists.own.filter((row) => !row.needsAttention);
+  const attention = useMemo(() => viewsNeedingAttention([...local.rows, ...cloudRows, ...(repoProject ? repoLocal.rows : [])]),
+    [local.rows, cloudRows, repoProject, repoLocal.rows]);
+  const allRows = useMemo(() => [...local.rows, ...extras.inherited, ...extras.found, ...(repoProject ? repoLocal.rows : []), ...cloudRows],
+    [local.rows, extras.inherited, extras.found, repoProject, repoLocal.rows, cloudRows]);
+
+  const cloudView = isCloudView(view);
+  const cloudBlocked = cloudView && (!signedIn || !cloudOrganization);
+  const locked = cloudView && offline ? "Offline · using saved settings" : null;
+  const canAdd = cloudView
+    ? !cloudBlocked && !locked && (view !== "org" || canAdmin) && !!cloud.data
+    : view === "local" || !!repoProject;
+
+  // ── Drawer, tied to its owner ──
+  const openRow = opened?.kind === "server"
+    ? allRows.find((row) => row.key === opened.key && ownerOf(row) === opened.owner)
+    : undefined;
+  const addOpen = opened?.kind === "add" && opened.view === view && opened.owner === (cloudView ? cloud.key : localOwner);
+  const lastOpenKey = useRef<string | null>(null);
+  const rowButtons = useRef(new Map<string, HTMLButtonElement>());
+  const addButton = useRef<HTMLButtonElement | null>(null);
+  const open = (row: McpRow) => {
+    const owner = ownerOf(row);
+    if (!owner) return;
+    lastOpenKey.current = row.key;
+    setOpened({ kind: "server", owner, key: row.key });
+  };
+  // Another owner closes the drawer; a dropped connection only hides it.
+  const currentOwner = opened?.kind === "server"
+    ? (opened.key.startsWith("cloud:") ? cloud.key : localOwner)
+    : opened ? (cloudView ? cloud.key : localOwner) : null;
+  useEffect(() => {
+    if (opened && currentOwner !== null && opened.owner !== currentOwner) setOpened(null);
+  }, [opened, currentOwner]);
+  // A server that vanished once its lists settled closes the drawer.
+  const settled = opened?.kind === "server" && (opened.key.startsWith("cloud:") ? !!cloud.data && !cloud.loading : !local.loading && extras.settled);
+  const vanished = opened?.kind === "server" && !openRow && settled && opened.owner === currentOwner;
   useEffect(() => {
     if (!vanished) return;
     setOpened(null);
     if (surfaceActive && (!document.activeElement || document.activeElement === document.body))
       headingRef.current?.focus({ preventScroll: true });
   }, [vanished, surfaceActive]);
-  const covered = !!openRow && mode === "full";
+  const drawerOpen = !!openRow || addOpen;
+  const openAdd = () => { lastOpenKey.current = null; setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
+  const covered = drawerOpen && mode === "full";
 
-  const scrollMemoryRef = useScrollMemoryRef(`customize:redesign:${category}`);
+  // ── Sign-in, one at a time ──
+  const signIn = useMcpSignIn(mcpActive);
+  const signInTarget = (row: McpRow): McpSignInTarget | null => {
+    const name = asString(row.server.name);
+    if (row.storage === "cloud") return cloud.key && row.cloud ? { kind: "cloud", key: row.key, name, ownerKey: cloud.key, extension: row.cloud } : null;
+    const source = row.repoRoot ? repoLocal : local;
+    return source.bridge ? { kind: "local", key: row.key, name, server: row.server, bridge: source.bridge, execution: source.execution, repoRoot: row.repoRoot, statusKey: source.statusKey } : null;
+  };
+
+  // ── Writes ──
+  const [busy, setBusy] = useState(false);
+  const mutating = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const run = async (work: () => Promise<void>, failure: string): Promise<boolean> => {
+    if (mutating.current) return false;
+    mutating.current = true;
+    setBusy(true);
+    try { await work(); return true; }
+    catch (error) {
+      if (mounted.current) toast.error(error instanceof Error && error.message ? error.message : failure);
+      return false;
+    } finally {
+      mutating.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+  const writeRow = (row: McpRow, server: RawServer | null, secrets?: Parameters<typeof writeLocalServer>[2]["secrets"]) => async () => {
+    if (row.storage === "cloud") {
+      if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to change this server.");
+      // A repository server is admitted against the chosen GitHub placement.
+      if (server) await writeCloudServer(row.repository ? cloud.repositoryKey : cloud.key, { row, owner: row.owner ?? "user", repository: row.repository ?? null, config: server, secrets });
+      else await deleteCloudServer(cloud.key, row);
+      cloud.refresh();
+      return;
+    }
+    const source = row.repoRoot ? repoLocal : local;
+    if (!source.bridge) throw new Error("Connect to the local engine to change this server.");
+    await writeLocalServer(source.bridge, source.execution, { repoRoot: row.repoRoot, previous: row.server, server, secrets });
+    source.refreshGateway();
+  };
+  const toggle = (row: McpRow, enabled: boolean) => void run(writeRow(row, row.storage === "cloud"
+    ? { ...row.server, enabled } : withToggled([row.server], 0, enabled)[0]!), "Couldn’t update this MCP server.");
+  const setTool = (row: McpRow, tool: string, allow: boolean) => void run(writeRow(row, withToolDisabled([row.server], 0, tool, !allow)[0]!), "Couldn’t update this MCP server.");
+  const remove = (row: McpRow) => void run(async () => {
+    await writeRow(row, null)();
+    toast.success("MCP server removed");
+  }, "Couldn’t remove this MCP server.");
+  const takenNamesFor = (rows: readonly McpRow[], except?: McpRow) =>
+    new Set(rows.filter((row) => row !== except).map((row) => asString(row.server.name)));
+  const saveConnection = (row: McpRow, draft: Draft) => run(async () => {
+    const siblings = row.storage === "cloud"
+      ? cloudRows.filter((other) => other.owner === row.owner && (other.repository ?? null) === (row.repository ?? null))
+      : (row.repoRoot ? repoLocal : local).rows;
+    await saveMcpDraft({ draft, initial: row.server, takenNames: takenNamesFor(siblings, row), persist: async (server, secrets) => {
+      if (row.storage === "cloud") return writeRow(row, server, secrets)();
+      const source = row.repoRoot ? repoLocal : local;
+      if (source.bridge && draft.transport === "stdio" && draft.cwd.trim()) await bridgeMcpValidateWorkingDirectory(source.bridge, draft.cwd.trim(), row.repoRoot);
+      const prepared = await prepareLocalConnectionSave({ previous: row.server, server, secrets, repoRoot: row.repoRoot });
+      await writeRow(row, prepared.server, prepared.secrets)();
+    } });
+    toast.success("MCP server saved");
+  }, "Couldn’t save this MCP server.");
+  const addToMine = (row: McpRow) => void run(async () => {
+    if (!local.bridge) throw new Error("Connect to the local engine to add this server.");
+    const entry = row.storage === "found" ? foundServerEntry(row) : { server: row.server, secrets: undefined };
+    if (local.servers.some((server) => server.name === entry.server.name)) throw new Error(`Another server is already named “${String(entry.server.name)}”.`);
+    await writeLocalServer(local.bridge, local.execution, { previous: null, server: entry.server, secrets: entry.secrets });
+    local.refreshGateway();
+    toast.success(`Added ${String(entry.server.name)} to This computer`);
+  }, "Couldn’t add this MCP server.");
+
+  // ── Add (into the current view's storage) ──
+  const addTargetRows = cloudView
+    ? cloudRows.filter((row) => (view === "org" ? row.owner === "organization" : row.owner === "user") && (row.repository ?? null) === (githubRepo ?? null))
+    : view === "local" ? local.rows : repoLocal.rows;
+  const addressEntries = useMemo((): McpAddressEntry[] => [
+    ...local.rows.map((row) => ({ view: "local" as const, viewLabel: "This computer", server: row.server })),
+    ...(repoProject ? repoLocal.rows.map((row) => ({ view, viewLabel: repoProject.name, server: row.server })) : []),
+    ...cloudRows.map((row) => {
+      const target: CustomizeViewId = row.repository ? `gh:${row.repository}` : row.owner === "organization" ? "org" : "user";
+      return { view: target, viewLabel: row.repository ?? viewLabel(target, { organization: organizationName }), server: row.server };
+    }),
+  ], [local.rows, repoProject, repoLocal.rows, view, cloudRows, organizationName]);
+  const addServer = (draft: Draft) => run(async () => {
+    await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(addTargetRows), persist: async (server, secrets) => {
+      if (cloudView) {
+        if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
+        await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: view === "org" ? "organization" : "user", repository: githubRepo, config: server, secrets });
+        cloud.refresh();
+        return;
+      }
+      const source = view === "local" ? local : repoLocal;
+      if (!source.bridge) throw new Error("Connect to the local engine to add this server.");
+      if (draft.transport === "stdio" && draft.cwd.trim()) await bridgeMcpValidateWorkingDirectory(source.bridge, draft.cwd.trim(), repoProject?.repoRoot);
+      await writeLocalServer(source.bridge, source.execution, {
+        repoRoot: view === "local" ? undefined : repoProject?.repoRoot, previous: null, server: { ...server, credential_id: crypto.randomUUID() }, secrets,
+      });
+      source.refreshGateway();
+    } });
+    toast.success("MCP server added");
+    if (mounted.current) setOpened(null);
+  }, "Couldn’t add this MCP server.");
+  const [importing, setImporting] = useState(false);
+
+  // ── Connection checks: the last check of the open server's exact owner and
+  // definition. Cloud servers check once when the drawer opens; This computer
+  // servers check on demand through the Mac engine, as today's editor does.
+  const cloudToolsKey = openRow?.storage === "cloud" && cloud.key && openRow.cloud
+    ? mcpConnectionKey(cloud.key, openRow.server, openRow.cloud) : null;
+  const openLocalSource = openRow && (openRow.storage === "local" || openRow.storage === "repo-local") ? (openRow.repoRoot ? repoLocal : local) : null;
+  // Gateway-managed servers (sign-in, API key) report through the gateway.
+  const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header";
+  const localCheckKey = localCheckable && openLocalSource.statusKey ? mcpConnectionKey(openLocalSource.statusKey, openRow.server) : null;
+  const checkKey = cloudToolsKey ?? localCheckKey;
+  const lastCheck = useSyncExternalStore(
+    useCallback((listener: () => void) => checkKey ? mcpConnectionCache.subscribe(checkKey, listener) : () => {}, [checkKey]),
+    useCallback(() => checkKey ? mcpConnectionCache.getSnapshot(checkKey).data : undefined, [checkKey]),
+  );
+  const cloudCheck = cloudToolsKey ? lastCheck : undefined;
+  const checkRow = openRow?.storage === "cloud" && openRow.server.enabled !== false && transportOf(openRow.server) !== "stdio" ? openRow : null;
+  // Results this page's own tool checks stored. A sign-in records the
+  // account as connected without tools; that status is not an inventory, so
+  // the tools still load unless this exact key has one (an empty list counts).
+  const toolChecks = useRef(new WeakSet<object>());
+  const needsToolCheck = !cloudCheck || (cloudCheck.tools === undefined && !toolChecks.current.has(cloudCheck));
+  useEffect(() => {
+    if (!mcpActive || !checkRow?.cloud || !cloud.key || !cloudToolsKey || !needsToolCheck || offline) return;
+    const abort = new AbortController();
+    const key = cloud.key, extension = checkRow.cloud, checkKey = cloudToolsKey;
+    void probeCloudMcp(key, extension.config, {}, extension, abort.signal)
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        rememberMcpConnection(key, extension.config, result, extension);
+        const stored = mcpConnectionCache.getSnapshot(checkKey).data;
+        if (stored) toolChecks.current.add(stored);
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, needsToolCheck, offline]);
+
+  const [checking, setChecking] = useState<string | null>(null);
+  const checkAbort = useRef<AbortController | null>(null);
+  // Another server, a hidden page or an unmount cancels a running check.
+  const openKey = openRow?.key ?? null;
+  useEffect(() => () => {
+    checkAbort.current?.abort();
+    checkAbort.current = null;
+    if (mounted.current) setChecking(null);
+  }, [openKey, mcpActive]);
+  const checkLocal = async (row: McpRow) => {
+    const source = row.repoRoot ? repoLocal : local;
+    const { bridge, execution, statusKey } = source;
+    if (!bridge || !statusKey || checkAbort.current) return;
+    const abort = new AbortController();
+    checkAbort.current = abort;
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void workspaceOp(bridge, "mcp.cancelProbe", { requestId }).catch(() => {}); };
+    abort.signal.addEventListener("abort", cancel, { once: true });
+    setChecking(row.key);
+    try {
+      const result = await workspaceOp(bridge, "mcp.probe", {
+        requestId, ...(row.repoRoot ? { repoRoot: row.repoRoot } : {}), server: row.server, secrets: {},
+      }, 16_000) as McpProbeResult;
+      // A reply for another engine connection is not this server's status.
+      if (abort.signal.aborted || runtimeExecutionKey(bridge.executionIdentity) !== execution) return;
+      rememberMcpConnection(statusKey, row.server, result);
+    } catch (error) {
+      if (!abort.signal.aborted && mounted.current) toast.error(error instanceof Error && error.message ? error.message : "Couldn’t check this MCP server.");
+    } finally {
+      abort.signal.removeEventListener("abort", cancel);
+      if (checkAbort.current === abort) checkAbort.current = null;
+      if (mounted.current) setChecking((current) => current === row.key ? null : current);
+    }
+  };
+
+  // A finished check is the open server's status, as in today's editor;
+  // sign-in servers keep their account status.
+  const checkedRow = openRow && lastCheck && openRow.server.auth !== "oauth" && (cloudToolsKey || localCheckable) ? (() => {
+    const status = mcpConnectionView(openRow.server, lastCheck);
+    return { ...openRow, status, tone: status.tone, ...(lastCheck.toolCount !== undefined ? { toolCount: lastCheck.toolCount } : {}) };
+  })() : null;
+
+  // ── Cloud failure recovery: open that server's drawer ──
+  const recoveryOrg = cloudOrganization?.id ?? null;
+  const recovery = useSyncExternalStore(subscribeCloudMcpRecovery,
+    useCallback(() => recoveryOrg ? cloudMcpRecoverySnapshot(recoveryOrg) : null, [recoveryOrg]));
+  const [missingServer, setMissingServer] = useState(false);
+  const recoverySignIn = useRef<string | null>(null);
+  // The list read a missing server's absence must come from: one that
+  // finished after the request was first seen for this exact key.
+  const recoveryBaseline = useRef<{ id: string; key: string; after: number } | null>(null);
+  const recover = useRef(() => {});
+  recover.current = () => {
+    if (!surfaceActive || !recovery) return;
+    // The MCP list reads only while its tab shows.
+    if (category !== "mcp") { selectCategory("mcp"); return; }
+    if (!cloud.key) return;
+    // The read hook can start revalidation earlier in this same effect flush.
+    const snapshot = cloudMcpCache.getSnapshot(cloud.key);
+    if (recoveryBaseline.current?.id !== recovery.id || recoveryBaseline.current.key !== cloud.key) {
+      recoveryBaseline.current = { id: recovery.id, key: cloud.key, after: snapshot.data ? snapshot.updatedAt : -1 };
+      // A retained list may predate the server: read it again.
+      if (snapshot.data && !snapshot.loading && !snapshot.refreshing) cloud.refresh();
+    }
+    if (!cloud.data) return;
+    const row = cloud.rows.find((candidate) => candidate.cloud?.id === recovery.serverId);
+    if (!row) {
+      // Absent only once a fresh exact-key read confirms it. A failed read
+      // keeps the request for Retry.
+      if (snapshot.data !== cloud.data || snapshot.loading || snapshot.refreshing || snapshot.error ||
+          snapshot.updatedAt <= recoveryBaseline.current.after) return;
+      setMissingServer(true);
+    } else {
+      const target: CustomizeViewId = row.owner === "organization" ? "org" : "user";
+      if (view !== target) { chooseView(target); return; }
+      setMissingServer(false);
+      setOpened({ kind: "server", owner: cloud.key, key: row.key });
+      lastOpenKey.current = row.key;
+      if (row.needsAttention && row.status.action === "connect" && recoverySignIn.current !== recovery.id) {
+        recoverySignIn.current = recovery.id;
+        const target = signInTarget(row);
+        if (target) void signIn.signIn(target);
+      }
+    }
+    consumeCloudMcpRecovery(recovery);
+  };
+  // Runs once the destination's list is confirmed, then consumes the request.
+  useEffect(() => recover.current(), [surfaceActive, recovery, cloud.key, cloud.data, cloud.loading, cloud.refreshing, cloud.readError, cloud.updatedAt, category, view]);
+  // A cloud view without a list already offers Retry for the whole list.
+  const recoveryFailed = !!recovery && !!cloud.readError && !cloud.refreshing && !cloud.loading &&
+    !(isCloudView(view) && !cloud.data) && !cloud.rows.some((row) => row.cloud?.id === recovery.serverId);
+
+  const scrollMemoryRef = useScrollMemoryRef(`customize:redesign:${category}:${viewOwner}:${view}`);
   const listRefs = useCallback((node: HTMLDivElement | null) => {
     listRef.current = node;
     scrollMemoryRef(node);
   }, [scrollMemoryRef]);
 
-  const renderRow = (row: McpRowModel) => {
+  const selectCategory = (next: CustomizeCategory) => {
+    const decoded = decodeCustomizeSelection({ category: next });
+    setSelection(decoded);
+    setSetting(SELECTION_SETTING_KEY, decoded);
+    setOpened(null);
+  };
+
+  const renderRow = (row: McpRow) => {
     const name = asString(row.server.name) || "(unnamed)";
+    const selected = !!openRow && openRow.key === row.key;
     return (
-      <div key={row.id} className="flex items-center">
+      <div key={row.key} className="flex items-center">
         <ListRow
-          ref={(node) => { if (node) rowButtons.current.set(row.id, node); else rowButtons.current.delete(row.id); }}
+          ref={(node) => { if (node) rowButtons.current.set(row.key, node); else rowButtons.current.delete(row.key); }}
           variant="settings"
-          selected={row.id === openId}
+          selected={selected}
           aria-haspopup="dialog"
-          aria-expanded={row.id === openId}
-          onClick={() => open(row.id)}
+          aria-expanded={selected}
+          data-customize-row=""
+          data-zeros-arrow-navigation=""
+          onClick={() => open(row)}
+          onKeyDown={(event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+            if (moveRowFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
+          }}
         >
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{name}</span>
-            <span className={cn("truncate text-3xxs leading-4", TONE_TEXT[row.view.tone])}>{statusLine(row)}</span>
+            <span className={cn("truncate text-3xxs leading-4", TONE_TEXT[row.tone])}>
+              {signIn.signingIn === row.key ? "Waiting for the browser…" : row.storage === "found" ? row.source : statusLine(row)}
+            </span>
           </span>
         </ListRow>
       </div>
     );
   };
+
+  const skeleton = (
+    ["46%", "34%"].map((skeletonWidth) => (
+      <div key={skeletonWidth} aria-hidden className="flex h-8 items-center">
+        <SkeletonLine style={{ width: skeletonWidth }} />
+      </div>
+    ))
+  );
+  const ownLoading = cloudView ? !cloud.data && !cloud.error : view === "local" ? local.loading : repoLocal.loading;
+  const ownError = cloudView ? (cloud.error && !cloud.data ? "Couldn’t load MCP servers." : null) : view === "local" ? local.error : repoLocal.error;
+  const emptyText = view === "org" ? "No shared servers yet." : "No servers yet.";
+  // Skills follow a local repository view, as today's repository scope did;
+  // every other view lists the skills on this computer.
+  const skillsQuery = useMemo(() => repoProject ? { ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot } : USER_SKILLS_QUERY, [repoProject]);
+  const currentLabel = viewLabel(view, {
+    organization: organizationName,
+    repository: repoProject?.name ?? githubRepo ?? undefined,
+  });
 
   return (
     <div
@@ -164,14 +584,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       <div ref={listRefs} className="min-h-0 flex-1 overflow-y-auto px-6" {...(covered ? { inert: "" } : {})}>
         <div className="mx-auto flex w-full max-w-160 flex-col gap-8 pt-12 pb-12">
           <h1 ref={headingRef} tabIndex={-1} className="text-fg1 m-0 text-lg leading-6 font-medium outline-none">Customize</h1>
-          <Tabs value={category} onValueChange={(value) => select(value as CustomizeCategory)}>
+          <Tabs value={category} onValueChange={(value) => selectCategory(value as CustomizeCategory)}>
             <TabsList aria-label="Customize">
               {CUSTOMIZE_CATEGORIES.map((id) => (
                 <TabsTrigger
                   key={id}
                   value={id}
-                  onPointerEnter={() => { if (surfaceActive && id === "skills") prefetchExtensions(USER_SKILLS_QUERY); }}
-                  onFocus={() => { if (surfaceActive && id === "skills") prefetchExtensions(USER_SKILLS_QUERY); }}
+                  onPointerEnter={() => { if (surfaceActive && id === "skills") prefetchExtensions(skillsQuery); }}
+                  onFocus={() => { if (surfaceActive && id === "skills") prefetchExtensions(skillsQuery); }}
                 >
                   {CATEGORY_LABELS[id]}
                 </TabsTrigger>
@@ -180,68 +600,165 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           </Tabs>
           {category === "mcp" ? (
             <section aria-label="MCP servers" className="flex flex-col gap-6">
-              <SettingsList aria-busy={(loading && servers.length === 0) || undefined}>
-                {error ? <MessageRow tone="error" role="alert" flush>{error}</MessageRow> : null}
-                {loading && servers.length === 0 ? (
-                  ["46%", "34%"].map((skeletonWidth) => (
-                    <div key={skeletonWidth} aria-hidden className="flex h-8 items-center">
-                      <SkeletonLine style={{ width: skeletonWidth }} />
-                    </div>
-                  ))
-                ) : rows.own.length === 0 ? (
-                  <p className="text-fg2 m-0 text-xs leading-4.5">No servers yet.</p>
-                ) : rows.own.map(renderRow)}
-              </SettingsList>
-              {rows.inherited.length > 0 ? (
-                <SettingsGroup title="Inherited">{rows.inherited.map(renderRow)}</SettingsGroup>
-              ) : composedRead.error && !composed && !error ? (
-                <MessageRow tone="error" role="alert" flush>Couldn’t load inherited servers.</MessageRow>
+              <div className="flex items-center justify-between gap-4">
+                <p className="text-fg2 m-0 flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-4.5">
+                  <span>Install MCPs for</span>
+                  <CustomizeViewPicker
+                    view={view}
+                    label={currentLabel}
+                    organizationName={organizationName}
+                    localRepos={projects}
+                    githubRepos={repositories.data}
+                    githubError={repositories.error?.message ?? null}
+                    attention={attention}
+                    onChange={chooseView}
+                    onWarmRepositories={() => { if (mcpActive) setWarmRepos(true); }}
+                  />
+                  {organizationName ? <span className="min-w-0 truncate">in {organizationName}</span> : null}
+                </p>
+                {canAdd ? (
+                  <Button ref={addButton} variant="primary" size="compact" className="shrink-0" disabled={busy}
+                    onClick={openAdd}>
+                    <Plus aria-hidden="true" />Add server
+                  </Button>
+                ) : null}
+              </div>
+
+              {missingServer ? <MessageRow tone="warning" role="status" flush>This MCP server is no longer available in this organization.</MessageRow> : null}
+              {recoveryFailed ? (
+                <MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" size="compact" onClick={cloud.refresh}>Retry</Button>}>
+                  Couldn’t load this MCP server.
+                </MessageRow>
               ) : null}
+
+              {cloudView && !signedIn ? (
+                <div className="flex flex-col items-center gap-3 py-12 text-center" data-customize-signed-out="">
+                  <p className="text-fg2 m-0 text-xs leading-4.5">Sign in to Zeros to see these servers.</p>
+                  <Button variant="primary" onClick={() => {
+                    void auth.startBrowserSignIn().then((result) => { if (!result.ok && result.error) toast.error(result.error); }).catch(() => {});
+                  }}>Sign in</Button>
+                </div>
+              ) : cloudView && !cloudOrganization ? (
+                <p className="text-fg2 m-0 py-12 text-center text-xs leading-4.5">This organization has no cloud.</p>
+              ) : (
+                <>
+                  {placementChoice && cloudView ? (
+                    <SettingsList>
+                      <SettingsRow label="Repository connection" hint="Where repository servers run.">
+                        <Tabs value={githubPlacement} onValueChange={(value) => choosePlacement(value === "cloud" ? "cloud" : "local")}>
+                          <TabsList aria-label="GitHub connection for repository selection">
+                            <TabsTrigger value="local">On this Mac</TabsTrigger>
+                            <TabsTrigger value="cloud">Cloud</TabsTrigger>
+                          </TabsList>
+                        </Tabs>
+                      </SettingsRow>
+                    </SettingsList>
+                  ) : null}
+                  {locked ? <MessageRow tone="neutral" role="status" flush>{locked}</MessageRow> : null}
+                  {githubRepo && repositories.data && githubRepos && !githubRepos.has(githubRepo.toLowerCase())
+                    ? <MessageRow tone="warning" flush>This repository is no longer connected.</MessageRow> : null}
+                  {attentionRows.length > 0 ? (
+                    <section aria-label="Needs attention" className="flex flex-col gap-2">
+                      <h2 className="text-fg1 m-0 flex items-center gap-1.5 px-0.5 text-xs leading-4.5 font-medium">
+                        Needs attention<AttentionDot />
+                      </h2>
+                      <SettingsList>{attentionRows.map(renderRow)}</SettingsList>
+                    </section>
+                  ) : null}
+                  <SettingsList aria-label={currentLabel} aria-busy={(ownLoading && lists.own.length === 0) || undefined}>
+                    {ownError ? (
+                      <MessageRow tone="error" role="alert" flush
+                        actions={cloudView ? <Button variant="ghost" size="compact" onClick={cloud.refresh}>Retry</Button> : undefined}>
+                        {ownError}
+                      </MessageRow>
+                    ) : null}
+                    {ownLoading && lists.own.length === 0 ? skeleton
+                      : restRows.length === 0 && attentionRows.length === 0 && !ownError ? (
+                        // One quiet row; only someone who can share gets the action (D31).
+                        <div className="flex min-h-8 items-center justify-between gap-4" data-customize-empty="">
+                          <p className="text-fg2 m-0 text-xs leading-4.5">{emptyText}</p>
+                          {view === "org" && canAdd ? <Button variant="ghost" size="compact" disabled={busy} onClick={openAdd}>Share a server</Button> : null}
+                        </div>
+                      )
+                        : restRows.length === 0 ? <p className="text-fg3 m-0 text-3xxs leading-4">Nothing else here.</p>
+                          : restRows.map(renderRow)}
+                  </SettingsList>
+                  {lists.groups.map((group) => group.rows.length > 0
+                    ? <SettingsGroup key={group.title} title={group.title} aria-label={group.title}>{group.rows.map(renderRow)}</SettingsGroup>
+                    : null)}
+                  {view === "local" && extras.inheritedError && !local.error
+                    ? <MessageRow tone="error" role="alert" flush>Couldn’t load inherited servers.</MessageRow> : null}
+                </>
+              )}
             </section>
           ) : (
-            <CustomizeExtensionsSection query={USER_SKILLS_QUERY} surfaceActive={surfaceActive} />
+            <section aria-label="Skills" className="flex flex-col gap-4">
+              {repoProject ? <p className="text-fg2 m-0 text-xs leading-4.5">Skills in {repoProject.name}</p> : null}
+              <CustomizeExtensionsSection key={repoProject?.repoRoot ?? "user"} query={skillsQuery} surfaceActive={surfaceActive} />
+            </section>
           )}
         </div>
       </div>
       <SideDrawer
-        open={!!openRow}
+        open={drawerOpen}
         mode={mode}
         onClose={() => setOpened(null)}
-        returnFocusTo={() => (lastOpenId.current ? rowButtons.current.get(lastOpenId.current) ?? null : null)}
+        returnFocusTo={() => lastOpenKey.current === null ? addButton.current : rowButtons.current.get(lastOpenKey.current) ?? null}
         escapeScope={listRef}
         active={surfaceActive}
       >
-        {openRow ? <McpServerDrawerContent row={openRow} /> : null}
+        {openRow ? (
+          <McpServerDrawerContent
+            key={openRow.key}
+            row={checkedRow ?? openRow}
+            organizationName={organizationName}
+            locked={openRow.storage === "cloud" ? locked : null}
+            busy={busy}
+            signingIn={signIn.signingIn === openRow.key}
+            signInWaiting={signIn.busy && signIn.signingIn !== openRow.key}
+            tools={openRow.tools ?? lastCheck?.tools}
+            checking={checking === openRow.key}
+            actions={{
+              onToggle: (enabled) => toggle(openRow, enabled),
+              onToolChange: (tool, allow) => setTool(openRow, tool, allow),
+              onSaveConnection: (draft) => saveConnection(openRow, draft),
+              onRemove: () => remove(openRow),
+              onSignIn: () => {
+                const target = signInTarget(openRow);
+                if (!target) return;
+                if (target.kind === "local" && openRow.status.tone === "error" && openRow.server.auth !== "oauth") void signIn.reconnect(target);
+                else void signIn.signIn(target);
+              },
+              ...(openRow.storage !== "cloud" ? {
+                onSignInWithoutBrowser: () => { const target = signInTarget(openRow); if (target) void signIn.signIn(target, { browser: false }); },
+                onRetry: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.reconnect(target); },
+                onSignOut: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.signOut(target); },
+              } : { onRetry: () => { if (cloudToolsKey) mcpConnectionCache.forget(cloudToolsKey); cloud.refresh(); } }),
+              onCancelSignIn: signIn.cancel,
+              ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
+              ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
+            }}
+          />
+        ) : addOpen ? (
+          <McpAddDrawerContent
+            key={`${view}:${opened?.owner ?? ""}`}
+            targetLabel={currentLabel}
+            takenNames={takenNamesFor(addTargetRows)}
+            canImport={view === "local"}
+            onImport={() => setImporting(true)}
+            findDuplicate={(server) => findDuplicateAddress(server, addressEntries, view)}
+            onAdd={addServer}
+            onCancel={() => setOpened(null)}
+          />
+        ) : null}
       </SideDrawer>
+      {importing && category === "mcp" && view === "local" ? <McpImportDialog open onClose={() => setImporting(false)} /> : null}
+      <HeadlessAuthModal
+        state={signIn.headless}
+        busy={signIn.headlessBusy}
+        onCancel={signIn.cancel}
+        onComplete={(code) => void signIn.completeHeadless(code)}
+      />
     </div>
-  );
-}
-
-function McpServerDrawerContent({ row }: { row: McpRowModel }) {
-  const name = asString(row.server.name) || "(unnamed)";
-  const metadataId = useId();
-  return (
-    <>
-      <SideDrawerHeader title={name} />
-      <SideDrawerBody>
-        <section aria-label="Status" className="flex flex-col gap-1">
-          <p className={cn("m-0 text-xs leading-4.5 font-medium", DRAWER_STATUS_TEXT[row.view.tone])}>
-            {statusLine(row)}
-          </p>
-          <p className="text-fg3 m-0 text-3xxs leading-4">{row.detail ?? row.view.hint}</p>
-        </section>
-        <section aria-labelledby={metadataId} className="flex flex-col gap-2">
-          <h3 id={metadataId} className="text-fg1 m-0 text-xs leading-4.5 font-medium">Metadata</h3>
-          <dl className="m-0 flex flex-col gap-2">
-            {mcpServerMetadata(row.server, row.source).map((fact) => (
-              <div key={fact.label} className="flex min-w-0 gap-4">
-                <dt className="text-fg3 w-24 shrink-0 text-3xxs leading-4">{fact.label}</dt>
-                <dd className={cn("text-fg2 m-0 min-w-0 text-3xxs leading-4 break-all", fact.mono && "font-mono")}>{fact.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
-      </SideDrawerBody>
-    </>
   );
 }

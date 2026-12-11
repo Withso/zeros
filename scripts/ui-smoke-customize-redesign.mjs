@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 
 const HARNESS = "/apps/desktop/src/renderer/harnesses/harness-customize.html?servers=redesign";
+const SHOTS = process.env.CUSTOMIZE_SMOKE_SHOTS || "";
 
 async function openMcpList(page, url) {
   await page.goto(url);
@@ -12,58 +13,288 @@ async function openMcpList(page, url) {
 // The entrance is a 150ms fade and 12px slide; measure where it settles.
 const settled = (locator) => locator.evaluate((node) => Promise.all(node.getAnimations().map((animation) => animation.finished)));
 const row = (page, name) => page.getByRole("button", { name: new RegExp(`^${name}\\b`) });
+const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/b6-${name}.png` }); };
 
-/** The dev-channel Customize page: rows open a non-modal 520px drawer at the
- * page's right edge, the list stays put, and another row swaps it in place. */
-export async function runCustomizeRedesignSmoke({ page, check }) {
-  await openMcpList(page, new URL(HARNESS, page.url()).href);
-  await expect(page.getByRole("button", { name: "Customize scope" })).toHaveCount(0);
-  await expect(page.getByRole("tab")).toHaveText(["MCP servers", "Skills"]);
+const ORG = "11111111-1111-4111-8111-111111111111";
+const USER = "33333333-3333-4333-8333-333333333333";
+const ATTEMPT = "55555555-5555-4555-8555-555555555555";
 
-  const docs = row(page, "docs");
-  const before = await docs.boundingBox();
-  await docs.click();
-  const drawer = page.getByRole("dialog", { name: "docs", exact: true });
-  await expect(drawer).toBeVisible();
-  await settled(drawer);
-  await expect(drawer).not.toHaveAttribute("aria-modal", /.*/);
-  expect((await drawer.boundingBox()).width).toBe(520);
-  const host = await page.locator("[data-customize-redesign]").boundingBox();
-  const box = await drawer.boundingBox();
-  expect(Math.round(box.x + box.width)).toBe(Math.round(host.x + host.width));
-  expect(await docs.boundingBox()).toEqual(before);
-  await expect(docs).toHaveAttribute("data-selected", "true");
-  await expect(page.locator(".bg-scrim")).toHaveCount(0);
-  await expect(drawer.getByRole("heading", { name: "docs" })).toBeFocused();
-  // Metadata is the last section and reads from the list's own data.
-  await expect(drawer.locator("section").last()).toContainText("Metadata");
-  await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
-  await expect(drawer.locator("dl")).toContainText("https://docs.example/mcp");
-  await expect(drawer.locator("dl")).toContainText("This computer");
-  check("A row opens a non-modal 520px drawer at the island's edge without moving the list", true);
+/** A signed-in account in one organization, with fixture control-plane
+ * replies for its MCP servers and GitHub catalog. */
+async function installCloudFixture(page, { role }) {
+  const organization = { id: ORG, name: "Acme", slug: "acme", role, isPersonal: false, logo: null, defaultTeamId: null,
+    workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false, canCreate: false } };
+  const me = { user: { id: USER, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, teams: [organization], organizations: [organization] };
+  const extension = (id, owner, config, extra = {}) => ({ id, kind: "mcp", owner, repository: null, revision: 1, config,
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: owner === "user" || role !== "member",
+    updatedAt: new Date(0).toISOString(), ...extra });
+  const state = {
+    rows: [
+      extension("66666666-6666-4666-8666-666666666661", "user", { name: "my-tracker", transport: "http", url: "https://tracker.example.test/mcp", auth: "oauth" }, { oauth: { status: "needs-auth" } }),
+      extension("66666666-6666-4666-8666-666666666662", "organization", { name: "shared-docs", transport: "http", url: "https://shared.example.test/mcp" }),
+      extension("66666666-6666-4666-8666-666666666663", "organization", { name: "app-search", transport: "http", url: "https://search.example.test/mcp" }, { repository: "acme/app" }),
+    ],
+    writes: [],
+    authStarts: 0,
+  };
+  await page.addInitScript(({ user }) => {
+    window.__ZEROS_NATIVE__ = {
+      on: () => () => {},
+      invoke: async (command, args) => {
+        if (command === "auth_get_access_token") return { access_token: "fixture-" + user };
+        if (command === "auth_get_session_user") return { sub: user, email: "fixture@example.test", name: "Fixture", provider: "workos" };
+        if (command === "app_info") return { version: "0.0.0", runtimeMode: "dev" };
+        if (command === "shell_open_url") return;
+        if (command === "gh_cloud") {
+          if (args.action === "catalog") return { login: "fixture", complete: true, installUrl: "https://github.com/apps/fixture/installations/new",
+            installations: [{ id: "77777777-7777-4777-8777-777777777777", accountLogin: "acme", accountType: "Organization", connected: true, suspendedAt: null }] };
+          if (args.action === "repositories") return { repositories: [], nextPage: null };
+        }
+        return null;
+      },
+    };
+  }, { user: USER });
+  await page.route("**/v1/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const json = (data) => route.fulfill({ contentType: "application/json", body: JSON.stringify(data) });
+    if (url.pathname === "/v1/me") return json(me);
+    if (url.pathname.endsWith("/mcp/repositories")) return json({ repositories: [{ repository: "acme/app" }, { repository: "acme/site" }] });
+    if (url.pathname.endsWith("/mcp/probe")) return json({ status: "connected", toolCount: 2, tools: ["search", "update"],
+      stages: [{ stage: "transport", status: "passed" }, { stage: "initialize", status: "passed" }, { stage: "tools", status: "passed" }] });
+    if (url.pathname.endsWith("/mcp/oauth/start")) {
+      state.authStarts++;
+      return json({ attemptId: ATTEMPT, authorizationUrl: "https://identity.example.test/authorize", expiresAt: Date.now() + 60_000 });
+    }
+    if (url.pathname.endsWith(`/mcp/oauth/${ATTEMPT}`)) {
+      if (request.method() === "DELETE") return json({ ok: true });
+      for (const row of state.rows) if (row.config.auth === "oauth") row.oauth = { status: "connected" };
+      return json({ status: "connected" });
+    }
+    if (url.pathname.endsWith("/extensions") && request.method() === "GET") return json({ extensions: structuredClone(state.rows) });
+    const id = url.pathname.split("/").at(-1);
+    if (request.method() === "PUT") {
+      const input = request.postDataJSON();
+      state.writes.push(input);
+      const existing = state.rows.find((row) => row.id === id);
+      const saved = extension(id, input.owner, input.config, { repository: input.repository, revision: (existing?.revision ?? 0) + 1 });
+      state.rows = [...state.rows.filter((row) => row.id !== id), saved];
+      return json({ extension: saved });
+    }
+    if (request.method() === "DELETE") { state.rows = state.rows.filter((row) => row.id !== id); return json({ ok: true }); }
+    return route.fulfill({ status: 404, contentType: "application/json", body: '{"error":{"code":"fixture","message":"Unexpected fixture request"}}' });
+  });
+  const selectOrganization = () => page.evaluate(async ({ id, snapshot }) => {
+    const store = await import("/apps/desktop/src/renderer/features/team/team-store.ts");
+    const active = await import("/apps/desktop/src/renderer/features/team/active-team.ts");
+    store.acceptOrganizationSnapshot(snapshot);
+    active.setActiveOrganizationSelection(id, false);
+  }, { id: ORG, snapshot: me });
+  return { state, selectOrganization };
+}
 
-  await row(page, "filesystem").click();
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  const swapped = page.getByRole("dialog", { name: "filesystem", exact: true });
-  await expect(swapped.locator("dl")).toContainText("npx fixture-files --root .");
-  await expect(row(page, "filesystem")).toHaveAttribute("data-selected", "true");
-  await expect(docs).not.toHaveAttribute("data-selected", /.*/);
-  check("Another row swaps the drawer content in place", true);
+async function chooseView(page, name) {
+  await page.getByRole("button", { name: /^Install MCPs for/ }).click();
+  await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+  await expect(page.getByRole("button", { name: new RegExp(`^Install MCPs for ${name}`) })).toBeVisible();
+}
 
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(row(page, "filesystem")).toBeFocused();
-  await docs.click();
-  await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(docs).toBeFocused();
-  check("Escape and × close the drawer and return focus to its row", true);
+/** The dev-channel Customize page: views, the server drawer and Add. */
+export async function runCustomizeRedesignSmoke({ page: parent, check }) {
+  const context = await parent.context().browser().newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    const cloud = await installCloudFixture(page, { role: "member" });
+    const harness = new URL(`${HARNESS}&account=signed-in`, parent.url()).href;
+    await openMcpList(page, harness);
+    await cloud.selectOrganization();
+    await expect(page.getByRole("button", { name: "Customize scope" })).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveText(["MCP servers", "Skills"]);
+    await expect(page.getByText("in Acme", { exact: true })).toBeVisible();
 
-  // The legacy page stays reachable with the flag pinned off.
-  await page.goto(new URL(`${HARNESS}&feature-off=customize-redesign`, page.url()).href);
-  await expect(page.getByRole("button", { name: "Customize scope" })).toBeVisible();
-  await expect(page.locator("[data-customize-redesign]")).toHaveCount(0);
-  check("feature-off=customize-redesign keeps the legacy Customize page", true);
+    // ── This computer: Needs attention, then the view's servers ──
+    const attention = page.getByRole("region", { name: "Needs attention" });
+    await expect(attention.getByRole("button", { name: /^gateway-error/ })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Found in other tools" }).getByRole("button", { name: /^linear/ })).toBeVisible();
+    await shot(page, "this-computer");
+    check("This computer lists Needs attention first and servers found in other tools", true);
+
+    // ── The drawer ──
+    const docs = row(page, "docs");
+    const before = await docs.boundingBox();
+    await docs.click();
+    const drawer = page.getByRole("dialog", { name: "docs", exact: true });
+    await expect(drawer).toBeVisible();
+    await settled(drawer);
+    await expect(drawer).not.toHaveAttribute("aria-modal", /.*/);
+    expect((await drawer.boundingBox()).width).toBe(520);
+    const host = await page.locator("[data-customize-redesign]").boundingBox();
+    const box = await drawer.boundingBox();
+    expect(Math.round(box.x + box.width)).toBe(Math.round(host.x + host.width));
+    expect(await docs.boundingBox()).toEqual(before);
+    await expect(docs).toHaveAttribute("data-selected", "true");
+    await expect(page.locator(".bg-scrim")).toHaveCount(0);
+    await expect(drawer.getByRole("heading", { name: "docs" })).toBeFocused();
+    await expect(drawer.locator("section").last()).toContainText("Metadata");
+    await expect(drawer.locator("dl")).toContainText("Streamable HTTP");
+    await expect(drawer.locator("dl")).toContainText("This computer");
+    await shot(page, "drawer");
+    check("A row opens a non-modal 520px drawer at the island's edge without moving the list", true);
+
+    // Edit the connection in place and save.
+    await drawer.getByLabel("URL", { exact: true }).fill("https://docs.example/v2/mcp");
+    await drawer.getByRole("button", { name: "Save changes", exact: true }).click();
+    await expect.poll(() => page.locator("#last-write").textContent()).toContain("https://docs.example/v2/mcp");
+    await expect(drawer.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
+    await expect(drawer.locator("dl")).toContainText("https://docs.example/v2/mcp");
+    check("The drawer edits a This computer server's connection and saves it", true);
+
+    await row(page, "filesystem").click();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await expect(page.getByRole("dialog", { name: "filesystem", exact: true }).locator("dl")).toContainText("npx fixture-files --root .");
+    await expect(docs).not.toHaveAttribute("data-selected", /.*/);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(row(page, "filesystem")).toBeFocused();
+    check("Another row swaps the drawer; Escape closes it and returns focus", true);
+
+    // ── The view picker, its dots and Repositories ──
+    await page.getByRole("button", { name: /^Install MCPs for/ }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitemradio")).toHaveText([/^This computer/, /^Myself/, /^Acme/]);
+    await expect(menu.getByRole("menuitemradio", { name: /^Myself/ }).locator("[data-attention-dot]")).toHaveCount(1);
+    await expect(menu.getByRole("menuitemradio", { name: /^Myself/ })).toContainText("Needs attention");
+    await expect(menu.getByRole("menuitemradio", { name: /^Acme/ }).locator("[data-attention-dot]")).toHaveCount(0);
+    // The trigger names the current view; its row has the selected fill and no tick (D24).
+    await expect(menu.getByRole("menuitemradio", { name: /^This computer/ })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio").locator("svg")).toHaveCount(0);
+    check("The view menu draws no tick or count", true);
+    await menu.getByRole("menuitem", { name: /^Repositories/ }).hover();
+    const search = page.getByRole("combobox", { name: "Search repositories" });
+    await expect(search).toBeVisible();
+    await expect(page.getByRole("option", { name: /acme\/app/ })).toBeVisible();
+    await expect(page.getByRole("option", { name: /Repo A/ })).toBeVisible();
+    await search.fill("site");
+    await expect(page.getByRole("option")).toHaveText(["acme/site"]);
+    await search.fill("app");
+    await shot(page, "dropdown-repositories");
+    await page.getByRole("option", { name: /acme\/app/ }).click();
+    await expect(page.getByRole("button", { name: /^Install MCPs for acme\/app/ })).toBeVisible();
+    await expect(row(page, "app-search")).toBeVisible();
+    await expect(page.getByRole("region", { name: "Also here" }).getByRole("button", { name: /^shared-docs/ })).toBeVisible();
+    check("The picker shows a dot for Myself and searches repositories", true);
+
+    // ── Myself: one sign-in through the control plane ──
+    await chooseView(page, "Myself");
+    await row(page, "my-tracker").click();
+    const mine = page.getByRole("dialog", { name: "my-tracker", exact: true });
+    await mine.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect.poll(() => cloud.state.authStarts).toBe(1);
+    await expect(mine.getByRole("status")).toContainText("Connected");
+    await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
+    await expect(mine.locator("dl")).toContainText("You · Myself in Acme");
+    check("Myself signs in through the control plane and leaves Needs attention", true);
+    await page.keyboard.press("Escape");
+
+    // ── The organization, as a member: read-only, no Add ──
+    await chooseView(page, "Acme");
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toHaveCount(0);
+    await row(page, "shared-docs").click();
+    const shared = page.getByRole("dialog", { name: "shared-docs", exact: true });
+    await expect(shared.getByRole("switch", { name: "Use shared-docs" })).toBeDisabled();
+    await expect(shared.getByRole("button", { name: "Remove", exact: true })).toHaveCount(0);
+    await expect(shared.getByText("Connection", { exact: true })).toHaveCount(0);
+    await expect(shared.getByRole("radiogroup", { name: "search" })).toBeVisible();
+    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio")).toHaveText(["Off", "Allow"]);
+    await expect(shared.getByRole("radiogroup", { name: "search" }).getByRole("radio", { name: "Off" })).toBeDisabled();
+    await expect(shared.locator("dl")).toContainText("Everyone in Acme");
+    await expect(shared.getByRole("status")).toContainText("Connected · 2 tools");
+    await settled(shared);
+    await shot(page, "org-member");
+    check("Members see the organization's servers read-only, without Add", true);
+    await page.keyboard.press("Escape");
+
+    // The last view is remembered for this organization.
+    await page.reload();
+    await cloud.selectOrganization();
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await expect(page.getByRole("button", { name: /^Install MCPs for Acme/ })).toBeVisible();
+    check("The last view is remembered per organization", true);
+
+    // ── Add on This computer: paste a URL, duplicate warning ──
+    await chooseView(page, "This computer");
+    await page.getByRole("button", { name: "Add server", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "Add to This computer", exact: true });
+    await expect(add).toBeVisible();
+    const paste = add.getByLabel("Paste a URL or command", { exact: true });
+    await paste.fill("https://shared.example.test/mcp");
+    await paste.press("Enter");
+    await expect(add.getByLabel("Name", { exact: true })).toHaveValue("shared");
+    await expect(add.getByLabel("URL", { exact: true })).toHaveValue("https://shared.example.test/mcp");
+    await settled(add);
+    await shot(page, "add-drawer");
+    await add.getByRole("button", { name: "Add server", exact: true }).click();
+    await expect(add.getByRole("alert")).toContainText("Already in Acme as shared-docs.");
+    await add.getByRole("button", { name: "Cancel", exact: true }).first().click();
+    await expect(add.getByRole("alert")).toHaveCount(0);
+    await add.getByRole("button", { name: "Add server", exact: true }).click();
+    await add.getByRole("button", { name: "Add anyway", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(row(page, "shared")).toBeVisible();
+    await expect.poll(() => page.locator("#last-write").textContent()).toContain("https://shared.example.test/mcp");
+    check("Add takes a pasted URL, warns about the same address in another view, then adds", true);
+
+    // ── Remove ──
+    await row(page, "shared").click();
+    await page.getByRole("dialog", { name: "shared", exact: true }).getByRole("button", { name: "Remove", exact: true }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(row(page, "shared")).toHaveCount(0);
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "MCP server removed" })).toBeVisible();
+    check("Remove takes the server out at once", true);
+
+    // ── Offline: saved settings, editing locked ──
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+      window.dispatchEvent(new Event("offline"));
+    });
+    await chooseView(page, "Myself");
+    await expect(page.getByRole("status").filter({ hasText: "Offline · using saved settings" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add server", exact: true })).toHaveCount(0);
+    await row(page, "my-tracker").click();
+    await expect(page.getByRole("dialog", { name: "my-tracker" }).getByRole("switch")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
+      window.dispatchEvent(new Event("online"));
+    });
+    check("Offline keeps the saved list and locks editing", true);
+
+    // ── Signed out: Myself asks to sign in, This computer works ──
+    await page.unroute("**/v1/**");
+    await page.goto(new URL(HARNESS, parent.url()).href);
+    await page.getByRole("tab", { name: "MCP servers", exact: true }).click();
+    await expect(page.locator("[data-customize-signed-out]")).toHaveCount(0);
+    await expect(row(page, "docs")).toBeVisible();
+    await chooseView(page, "Myself");
+    await expect(page.locator("[data-customize-signed-out]")).toBeVisible();
+    await shot(page, "signed-out");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.customizeSignIns.length)).toBe(1);
+    await chooseView(page, "This computer");
+    await expect(row(page, "docs")).toBeVisible();
+    check("Signed out, Myself shows Sign in while This computer keeps working", true);
+
+    // The legacy page stays reachable with the flag pinned off.
+    await page.goto(new URL(`${HARNESS}&feature-off=customize-redesign`, parent.url()).href);
+    await expect(page.getByRole("button", { name: "Customize scope" })).toBeVisible();
+    await expect(page.locator("[data-customize-redesign]")).toHaveCount(0);
+    check("feature-off=customize-redesign keeps the legacy Customize page", true);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
 }
 
 /** Under 880px of island the drawer fills it like a page with Back; the list
@@ -83,6 +314,7 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
   expect(await drawer.boundingBox()).toEqual(host);
   await expect(list).toHaveAttribute("inert", "");
   await expect(drawer.getByRole("button", { name: "Close", exact: true })).toHaveCount(0);
+  await shot(page, "narrow-drawer");
   check("A narrow island shows the drawer as a page and makes the list inert", true);
 
   await page.setViewportSize({ width: 1440, height: 700 });
@@ -98,4 +330,13 @@ export async function runCustomizeRedesignNarrowSmoke({ page, check, harnessBase
   await expect(row(page, "tools-6")).toBeFocused();
   expect(await list.evaluate((node) => node.scrollTop)).toBe(scrolled);
   check("Back returns to the list at the same scroll with the row focused", true);
+
+  // The Add drawer fills a narrow island too, and Cancel returns to Add.
+  await page.getByRole("button", { name: "Add server", exact: true }).click();
+  const add = page.getByRole("dialog", { name: "Add to This computer", exact: true });
+  await expect(add).toHaveAttribute("data-side-drawer", "full");
+  await add.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add server", exact: true })).toBeFocused();
+  check("The Add drawer fills a narrow island and Cancel returns focus to Add", true);
 }

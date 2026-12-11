@@ -6,6 +6,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { ANCHORED_OVERLAY_MOTION } from "@/renderer/shared/ui/anchored-overlay-motion";
 import {
   MENU_ITEM_BOX,
+  MENU_ITEM_CURRENT,
   MENU_ITEM_DESTRUCTIVE,
   MENU_ITEM_ICON,
   MENU_ITEM_RADIUS,
@@ -329,22 +330,35 @@ DropdownMenuCheckboxItem.displayName =
   DropdownMenuPrimitive.CheckboxItem.displayName;
 
 /** The one choice of a group: the chosen row carries a check at its end, the
- * way Select does. */
+ * way Select does. `indicator="selected"` marks it with the selected fill
+ * instead, for a menu whose trigger already names the choice (Customize's
+ * view menu: no tick, D24). */
 const DropdownMenuRadioItem = React.forwardRef<
   React.ComponentRef<typeof DropdownMenuPrimitive.RadioItem>,
-  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem>
->(({ className, children, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.RadioItem> & {
+    indicator?: "check" | "selected";
+  }
+>(({ className, children, indicator = "check", ...props }, ref) => (
   <DropdownMenuPrimitive.RadioItem
     ref={ref}
-    className={cn(ROW, MENU_ITEM_BOX, MENU_ITEM_RADIUS, MENU_ITEM_ICON, "pr-8", className)}
+    className={cn(
+      ROW,
+      MENU_ITEM_BOX,
+      MENU_ITEM_RADIUS,
+      MENU_ITEM_ICON,
+      indicator === "check" ? "pr-8" : MENU_ITEM_CURRENT,
+      className,
+    )}
     {...props}
   >
     {children}
-    <span className="absolute right-2 flex size-3.5 items-center justify-center">
-      <DropdownMenuPrimitive.ItemIndicator>
-        <Check className="text-fg1 size-3.5" />
-      </DropdownMenuPrimitive.ItemIndicator>
-    </span>
+    {indicator === "check" ? (
+      <span className="absolute right-2 flex size-3.5 items-center justify-center">
+        <DropdownMenuPrimitive.ItemIndicator>
+          <Check className="text-fg1 size-3.5" />
+        </DropdownMenuPrimitive.ItemIndicator>
+      </span>
+    ) : null}
   </DropdownMenuPrimitive.RadioItem>
 ));
 DropdownMenuRadioItem.displayName = DropdownMenuPrimitive.RadioItem.displayName;

@@ -81,7 +81,7 @@ function SelectRow({ label, hint, children }: { label: ReactNode; hint?: ReactNo
   return <SettingsRow label={label} hint={hint} className="flex-wrap [&>div:last-child]:min-w-0 [&>div:last-child]:max-w-full">{children}</SettingsRow>;
 }
 
-function KeyValueFields({ kind, rows, onChange }: { kind: "variable" | "header"; rows: KV[]; onChange: (rows: KV[]) => void }) {
+export function KeyValueFields({ kind, rows, onChange }: { kind: "variable" | "header"; rows: KV[]; onChange: (rows: KV[]) => void }) {
   return <div className="flex flex-col gap-2">
     {rows.map((row, index) => <div className="flex items-center gap-2" key={row.id}>
       <Input aria-label={`${kind === "variable" ? "Variable" : "Header"} name ${index + 1}`} placeholder={kind === "variable" ? "Name" : "Header name"}

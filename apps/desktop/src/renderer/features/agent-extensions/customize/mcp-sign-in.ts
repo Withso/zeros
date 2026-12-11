@@ -1,0 +1,170 @@
+// One MCP sign-in at a time for the Customize page, with today's flows:
+// This computer signs in through the Mac gateway (browser, or the paste-code
+// fallback when no browser can open); Myself and the organization sign in
+// through the control plane and poll until the browser finishes. Hiding the
+// page or unmounting it cancels the flight.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { shellOpenUrl } from "../../../platform/app";
+import {
+  bridgeMcpGatewayAuthorize,
+  bridgeMcpGatewayBeginAuth,
+  bridgeMcpGatewayCancelAuth,
+  bridgeMcpGatewayCompleteAuth,
+  bridgeMcpGatewayDisconnect,
+  bridgeMcpGatewayReconnect,
+  type GatewayBackendStatusWire,
+} from "../../../platform/bridge/workspace-bridge";
+import { runtimeExecutionKey, type RuntimeClient } from "../../../platform/bridge/ws-client";
+import { toast } from "../../../shared/ui/primitives/elements";
+import { mcpGatewayStatusCache } from "../../../state/read-caches";
+import { shouldUseHeadlessMcpAuth } from "../mcp-auth-flow";
+import { cancelCloudMcpAuth, cloudMcpAuthStatus, cloudMcpCache, startCloudMcpAuth, type CloudMcpExtension } from "../mcp-cloud-api";
+import { rememberMcpConnection } from "../mcp-connection-status";
+import type { RawServer } from "../mcp-server-model";
+
+export type McpSignInTarget =
+  | { kind: "local"; key: string; name: string; server: RawServer; bridge: RuntimeClient; execution: string; repoRoot?: string; statusKey: string | null }
+  | { kind: "cloud"; key: string; name: string; ownerKey: string; extension: CloudMcpExtension };
+
+interface Flight {
+  target: McpSignInTarget;
+  abort: AbortController;
+  attemptId?: string;
+  awaitingCode?: boolean;
+}
+
+const message = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
+
+export function useMcpSignIn(active: boolean) {
+  const flight = useRef<Flight | null>(null);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [headless, setHeadless] = useState<{ server: string; url: string } | null>(null);
+  const [headlessBusy, setHeadlessBusy] = useState(false);
+
+  const settle = useCallback((current: Flight) => {
+    if (flight.current !== current) return;
+    flight.current = null;
+    setSigningIn(null);
+    setHeadless(null);
+    setHeadlessBusy(false);
+  }, []);
+
+  const cancel = useCallback(() => {
+    const current = flight.current;
+    if (!current) return;
+    current.abort.abort();
+    settle(current);
+    const { target } = current;
+    if (target.kind === "local") {
+      if (runtimeExecutionKey(target.bridge.executionIdentity) === target.execution)
+        void bridgeMcpGatewayCancelAuth(target.bridge, target.name, target.repoRoot).catch(() => {});
+    } else if (current.attemptId) void cancelCloudMcpAuth(target.ownerKey, current.attemptId).catch(() => {});
+  }, [settle]);
+
+  // Hidden or unmounted: no flight survives.
+  useEffect(() => { if (!active) cancel(); return cancel; }, [active, cancel]);
+
+  const localConnected = (target: Extract<McpSignInTarget, { kind: "local" }>, result: GatewayBackendStatusWire) => {
+    if (target.statusKey) {
+      rememberMcpConnection(target.statusKey, target.server, {
+        status: result.state === "error" ? "failed" : result.state, stages: [],
+        ...(result.state === "connected" ? { toolCount: result.tools?.length ?? result.toolCount, tools: result.tools } : {}),
+      });
+      mcpGatewayStatusCache.invalidate(target.statusKey);
+    }
+    if (result.state === "connected") toast.success(`Signed in to ${target.name}`);
+    else toast.error(`${target.name}: ${result.detail ?? result.state}`);
+  };
+
+  const signIn = useCallback(async (target: McpSignInTarget, options: { browser?: boolean } = {}) => {
+    if (!active || flight.current) return;
+    const current: Flight = { target, abort: new AbortController() };
+    flight.current = current;
+    setSigningIn(target.key);
+    const live = () => flight.current === current && !current.abort.signal.aborted;
+    try {
+      if (target.kind === "local") {
+        const begin = async () => {
+          const url = await bridgeMcpGatewayBeginAuth(target.bridge, target.name, target.repoRoot);
+          if (!live()) return;
+          current.awaitingCode = true;
+          setHeadless({ server: target.name, url });
+          if (options.browser !== false) await shellOpenUrl(url).catch(() => {});
+        };
+        if (options.browser === false) { await begin(); return; }
+        try {
+          const result = await bridgeMcpGatewayAuthorize(target.bridge, target.name, target.repoRoot);
+          if (!live()) return;
+          localConnected(target, result);
+        } catch (error) {
+          if (!live()) return;
+          if (!shouldUseHeadlessMcpAuth(error)) throw error;
+          await begin();
+        }
+        return;
+      }
+      const started = await startCloudMcpAuth(target.ownerKey, target.extension, current.abort.signal);
+      current.attemptId = started.attemptId;
+      if (!live()) { void cancelCloudMcpAuth(target.ownerKey, started.attemptId).catch(() => {}); return; }
+      await shellOpenUrl(started.authorizationUrl);
+      const expires = Math.min(Date.now() + 10 * 60_000, started.expiresAt);
+      while (live() && Date.now() < expires) {
+        const result = await cloudMcpAuthStatus(target.ownerKey, started.attemptId, current.abort.signal);
+        if (!live()) return;
+        if (result.status === "failed") throw new Error(result.message || "Sign-in could not complete. Try again.");
+        if (result.status === "connected") {
+          rememberMcpConnection(target.ownerKey, target.extension.config, { status: "connected", stages: [] }, target.extension);
+          cloudMcpCache.invalidate(target.ownerKey);
+          toast.success(`Signed in to ${target.name}`);
+          return;
+        }
+        await new Promise<void>((resolve, reject) => {
+          const abort = () => { clearTimeout(timer); reject(new Error("Sign-in cancelled")); };
+          const timer = setTimeout(() => { current.abort.signal.removeEventListener("abort", abort); resolve(); }, 1500);
+          current.abort.signal.addEventListener("abort", abort, { once: true });
+        });
+      }
+      if (live()) throw new Error("Sign-in expired. Try again.");
+    } catch (error) {
+      if (live()) toast.error(`Couldn’t sign in to ${target.name}: ${message(error, "Try again.")}`);
+    } finally {
+      if (!current.awaitingCode) settle(current);
+    }
+  }, [active, settle]);
+
+  const completeHeadless = useCallback(async (code: string) => {
+    const current = flight.current;
+    if (!current || current.target.kind !== "local" || headlessBusy) return;
+    const target = current.target;
+    setHeadlessBusy(true);
+    try {
+      const result = await bridgeMcpGatewayCompleteAuth(target.bridge, target.name, code, target.repoRoot);
+      if (flight.current !== current) return;
+      localConnected(target, result);
+    } catch (error) {
+      if (flight.current === current) toast.error(`Couldn’t finish sign-in: ${message(error, "Try again.")}`);
+    } finally { settle(current); }
+  }, [headlessBusy, settle]);
+
+  /** Retry a failed local server: the gateway reconnects its backends. */
+  const reconnect = useCallback(async (target: Extract<McpSignInTarget, { kind: "local" }>) => {
+    try {
+      await bridgeMcpGatewayReconnect(target.bridge, target.repoRoot);
+      if (target.statusKey) mcpGatewayStatusCache.invalidate(target.statusKey);
+    } catch { toast.error("Couldn’t reconnect MCP servers."); }
+  }, []);
+
+  /** Sign out of a local server: its gateway tokens are forgotten. */
+  const signOut = useCallback(async (target: Extract<McpSignInTarget, { kind: "local" }>) => {
+    if (flight.current) return;
+    try {
+      await bridgeMcpGatewayDisconnect(target.bridge, target.name, target.repoRoot);
+      if (target.statusKey) mcpGatewayStatusCache.invalidate(target.statusKey);
+      toast.success(`Signed out of ${target.name}`);
+    } catch (error) { toast.error(`Couldn’t sign out: ${message(error, "Try again.")}`); }
+  }, []);
+
+  return { signingIn, busy: signingIn !== null || headless !== null, headless, headlessBusy, signIn, cancel, completeHeadless, reconnect, signOut };
+}

@@ -7,6 +7,7 @@ import { SearchIcon } from "lucide-react";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   MENU_ITEM_BOX,
+  MENU_ITEM_CURRENT,
   MENU_ITEM_RADIUS,
   MENU_SEPARATOR,
   MENU_SURFACE_INSET,
@@ -207,16 +208,22 @@ function CommandSeparator({
 
 const CommandItem = React.forwardRef<
   React.ComponentRef<typeof CommandPrimitive.Item>,
-  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
->(({ className, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof CommandPrimitive.Item> & {
+    /** The current choice, shown with the selected fill instead of a check,
+     * for a list whose trigger already names it. */
+    current?: boolean;
+  }
+>(({ className, current, ...props }, ref) => {
   return (
     <CommandPrimitive.Item
       ref={ref}
       data-slot="command-item"
+      {...(current ? { "data-current": "true", "aria-current": "true" as const } : {})}
       className={cn(
         "data-[selected=true]:bg-bg3-hover data-[selected=true]:text-fg1 data-[selected=true]:[&_.text-fg3]:text-fg3 [&_svg:not([class*='text-'])]:text-fg2 relative flex cursor-default items-center outline-hidden select-none data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
         MENU_ITEM_BOX,
         MENU_ITEM_RADIUS,
+        MENU_ITEM_CURRENT,
         className,
       )}
       {...props}

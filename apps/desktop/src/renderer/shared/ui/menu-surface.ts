@@ -27,6 +27,12 @@ export const MENU_SEPARATOR = `${SEPARATOR_RULE.floating} -mx-1 my-1 h-px`;
 /** Hover/selection fill on a row: the standard 8px radius-lg. */
 export const MENU_ITEM_RADIUS = "rounded-lg";
 
+/** The current choice in a menu whose trigger already names it: the
+ * selected fill (a step above hover), no check. Radio rows mark it with
+ * `data-state=checked`, Command rows with `data-current`. */
+export const MENU_ITEM_CURRENT =
+  "data-[state=checked]:bg-selected-bg data-[state=checked]:text-fg1 data-[state=checked]:[&_.text-fg3]:text-fg2 data-[current=true]:bg-selected-bg data-[current=true]:text-fg1 data-[current=true]:[&_.text-fg3]:text-fg2";
+
 /** A row's box: 28px for one line, growing for a second. */
 export const MENU_ITEM_BOX = "min-h-7 gap-2 px-2 py-1 text-xs leading-4.5";
 
