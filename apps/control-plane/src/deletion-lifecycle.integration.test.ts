@@ -408,6 +408,88 @@ d("account, organization, and operator deletion lifecycle", () => {
     });
   });
 
+  it("lets the last member's purge delete a default organization retained after its creator's purge", async () => {
+    const creator = await signup("RetainedCreator");
+    const heir = await signup("RetainedHeir");
+    const visitor = await signup("RetainedVisitor");
+    const defaultOrganizationId = await defaultOrganizationOf(creator);
+    const heirDefaultOrganizationId = await defaultOrganizationOf(heir);
+    await addOrganizationMember(defaultOrganizationId, heir, "owner");
+    const processor = new DeletionLifecycleProcessor(pool, {
+      workerId: "test-default-organization-retained-then-deleted",
+      logger: { warn: () => undefined, error: () => undefined },
+    });
+    const purgeAccount = async (user: AuthedUser) => {
+      const scheduled = await scheduleAccount(user);
+      expect(scheduled.response.status).toBe(202);
+      const requestId = scheduled.body.deletion.id;
+      await pool.query(
+        `UPDATE workos_command_outbox
+         SET state = 'succeeded', completed_at = now(), updated_at = now()
+         WHERE user_id = $1 AND operation = 'sessions.revoke_all'
+           AND state = 'queued'`,
+        [user.id],
+      );
+      await makeDue(requestId);
+      expect(await processor.tick(1)).toBe(1);
+      await succeedPurgeCommand(requestId);
+      expect(await processor.tick(1)).toBe(1);
+      await expect(
+        pool.query(`SELECT state FROM deletion_requests WHERE id = $1`, [
+          requestId,
+        ]),
+      ).resolves.toMatchObject({ rows: [{ state: "purged" }] });
+      return requestId;
+    };
+
+    const creatorRequestId = await purgeAccount(creator);
+    await expect(
+      pool.query(
+        `SELECT count(*)::integer AS count
+         FROM deletion_request_events
+         WHERE deletion_request_id = $1
+           AND action = 'purge.default_organization_retained'`,
+        [creatorRequestId],
+      ),
+    ).resolves.toMatchObject({ rows: [{ count: 1 }] });
+
+    // As the retained organization's only owner with another member, the
+    // heir must still hand it over first.
+    await addOrganizationMember(defaultOrganizationId, visitor, "member");
+    const blocked = await scheduleAccount(heir);
+    expect(blocked.response.status).toBe(409);
+    expect(blocked.body).toMatchObject({
+      error: { code: "ownership_transfer_required" },
+    });
+    await pool.query(
+      `DELETE FROM team_members WHERE org_id = $1 AND user_id = $2`,
+      [defaultOrganizationId, visitor.id],
+    );
+    await pool.query(
+      `DELETE FROM organization_members WHERE org_id = $1 AND user_id = $2`,
+      [defaultOrganizationId, visitor.id],
+    );
+
+    // As its only member, the heir is not blocked, and the heir's purge
+    // settles the organization its creator left behind.
+    const heirRequestId = await purgeAccount(heir);
+    await expect(
+      pool.query(
+        `SELECT id FROM organizations WHERE id = ANY($1::uuid[])`,
+        [[defaultOrganizationId, heirDefaultOrganizationId]],
+      ),
+    ).resolves.toMatchObject({ rows: [] });
+    await expect(
+      pool.query(
+        `SELECT count(*)::integer AS count
+         FROM deletion_request_events
+         WHERE deletion_request_id = $1
+           AND action = 'purge.default_organization_retained'`,
+        [heirRequestId],
+      ),
+    ).resolves.toMatchObject({ rows: [{ count: 0 }] });
+  });
+
   it("still refuses to schedule a default organization on its own", async () => {
     const creator = await signup("DefaultPermanent");
     const colleague = await signup("DefaultPermanentColleague");

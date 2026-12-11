@@ -1947,14 +1947,22 @@ export class DeletionLifecycleProcessor {
             OR email = $2::citext`,
         [subjects, account.rows[0].email],
       );
-      // Lock the default organization before the membership rows, matching
-      // the organization-then-member order of the membership routes, so no
-      // member can join between the count below and the delete.
+      // Lock every default organization the account created or belongs to
+      // before the membership rows, in id order and matching the
+      // organization-then-member order of the membership routes, so no member
+      // can join between the count below and the delete. Membership matters
+      // too: a default organization retained for this account after its
+      // creator was purged has nobody else to settle it.
       const defaultOrganizations = await tx.query<{ id: string }>(
-        `SELECT id FROM organizations
-         WHERE created_by = $1 AND is_personal
-         ORDER BY id
-         FOR UPDATE`,
+        `SELECT o.id FROM organizations o
+         WHERE o.is_personal
+           AND (o.created_by = $1
+                OR EXISTS (
+                  SELECT 1 FROM organization_members m
+                  WHERE m.org_id = o.id AND m.user_id = $1
+                ))
+         ORDER BY o.id
+         FOR UPDATE OF o`,
         [request.target_user_id],
       );
       await tx.query(`DELETE FROM team_members WHERE user_id = $1`, [
@@ -1970,8 +1978,8 @@ export class DeletionLifecycleProcessor {
         `DELETE FROM security_notification_outbox WHERE user_id = $1`,
         [request.target_user_id],
       );
-      // The default organization goes with its account only once nobody
-      // else belongs to it. Like a shared organization, one that still has
+      // A default organization goes with the account only once nobody else
+      // belongs to it. Like a shared organization, one that still has
       // other members keeps their data; scheduling already refused an
       // account that was its only owner.
       for (const organization of defaultOrganizations.rows) {
