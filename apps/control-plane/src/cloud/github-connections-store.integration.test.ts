@@ -19,6 +19,7 @@ import { grantTestPro } from "../test-pro.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { withSystemTx } from "../db.js";
 import { CloudGithubConnectionStore } from "./github-connections-store.js";
+import { createSelectedCloudGithubTokens } from "./github-selected-tokens.js";
 import { HttpError } from "../authz.js";
 import type { GithubBackendConfig } from "../config.js";
 
@@ -192,6 +193,83 @@ database("cloud GitHub connection ownership and rotation", () => {
     for (const result of await Promise.all(readers)) expect(result.material.accessToken).toBe("synthetic-rotated-early");
     expect(exchange).toHaveBeenCalledOnce();
     expect(refresh).not.toHaveBeenCalled();
+  });
+  it("refuses to hand out a token read before a renewal's claim once GitHub may have rotated it", async () => {
+    const ending = { ...app, expiresAt: Date.now() + 10.5 * 60_000 };
+    await store.save(scope(), await store.fingerprint(scope()), identity, ending);
+    const other = new CloudGithubConnectionStore(pool, keys);
+    // Read before the claim on both replicas, through credential() and the one-transaction read.
+    const reads = [await store.credential(scope()), await other.credential(scope()),
+      (await withSystemTx(pool, tx => other.currentCredential(tx, scope())))!];
+    let rotated!: () => void, answer!: (value: typeof app) => void;
+    const atGithub = new Promise<void>(resolve => { rotated = resolve; });
+    const exchange = vi.fn(() => { rotated(); return new Promise<typeof app>(resolve => { answer = resolve; }); });
+    const owner = store.credential(scope(), exchange, undefined, undefined, 11 * 60_000);
+    await atGithub;
+    const refused = { status: 503, code: "github_refresh_pending" };
+    for (const read of reads) {
+      expect(read.material.accessToken).toBe(ending.accessToken);
+      // The recheck before hand-out, as a snapshot makes it and as a request context makes it in its transaction.
+      await expect(read.assertCurrent()).rejects.toMatchObject(refused);
+      await expect(withSystemTx(pool, tx => other.assertCurrent(scope(), read.generation, tx, read.credentialRow))).rejects.toMatchObject(refused);
+    }
+    answer({ ...app, accessToken: "synthetic-rotated-after-read", expiresAt: Date.now() + 8 * 3_600_000 });
+    expect((await owner).material.accessToken).toBe("synthetic-rotated-after-read");
+    // Saved: the version moved on, so the old read stays refused; reading again gets the new token.
+    for (const read of reads) await expect(read.assertCurrent()).rejects.toMatchObject(refused);
+    const fresh = await other.credential(scope());
+    expect(fresh.material.accessToken).toBe("synthetic-rotated-after-read");
+    await fresh.assertCurrent();
+  });
+  it("waits at most ten seconds per read for a renewal, its own, one it joins or another replica's", { timeout: 30_000 }, async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 10.5 * 60_000 });
+    let answer!: (value: typeof app) => void;
+    const hung = vi.fn(() => new Promise<typeof app>(resolve => { answer = resolve; }));
+    const other = new CloudGithubConnectionStore(pool, keys);
+    const timed = async (read: Promise<unknown>) => {
+      const started = Date.now();
+      const error = await read.then(() => undefined, (error: unknown) => error);
+      return { error, elapsed: Date.now() - started };
+    };
+    const owner = timed(store.credential(scope(), hung, undefined, undefined, 11 * 60_000));
+    await vi.waitFor(() => expect(hung).toHaveBeenCalledOnce());
+    const results = await Promise.all([owner, timed(store.credential(scope(), hung)), timed(other.credential(scope(), hung, undefined, undefined, 11 * 60_000))]);
+    for (const { error, elapsed } of results) {
+      expect(error).toMatchObject({ status: 503, code: "github_refresh_pending" });
+      expect(elapsed).toBeLessThan(12_000);
+    }
+    expect(hung).toHaveBeenCalledOnce();
+    answer({ ...app, accessToken: "synthetic-late-rotation", expiresAt: Date.now() + 8 * 3_600_000 });
+    await vi.waitFor(async () => expect((await other.credential(scope())).material.accessToken).toBe("synthetic-late-rotation"));
+  });
+  it("refuses a held VM credential whose renewal was claimed while its access was probed", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 3 * 3_600_000 });
+    const github = vi.fn(async (input: string | URL | Request) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/user") return Response.json({ id: 123, login: "contributor" });
+      if (path === "/repositories/42/branches") return Response.json([]);
+      if (path === "/repositories/42") return Response.json({ id: 42, name: "project", owner: { login: "former" }, default_branch: "main",
+        private: true, archived: false, permissions: { push: true } });
+      throw new Error(`Unexpected fixture request ${path}`);
+    });
+    const tokens = createSelectedCloudGithubTokens(pool, new CloudGithubConnections(store, null, github), github);
+    const other = new CloudGithubConnectionStore(pool, keys);
+    let answer!: (value: typeof app) => void;
+    const claimed = async () => {
+      let rotated!: () => void;
+      const atGithub = new Promise<void>(resolve => { rotated = resolve; });
+      // A Mac's request that needs more than the pair has left renews it: GitHub rotates, the answer is on its way.
+      void other.credential(scope(), () => { rotated(); return new Promise<typeof app>(resolve => { answer = resolve; }); }, undefined, 4 * 3_600_000)
+        .catch(() => {});
+      await atGithub;
+    };
+    const target = { repository: "former/project", repositoryId: "42" };
+    await expect(tokens(scope(), target, "user", "git", claimed, undefined, undefined, 2 * 60 * 60_000))
+      .rejects.toMatchObject({ code: "github_refresh_pending" });
+    answer({ ...app, accessToken: "synthetic-rotated-during-probe", expiresAt: Date.now() + 8 * 3_600_000 });
+    await vi.waitFor(async () => expect((await withSystemTx(pool, tx => store.currentCredential(tx, scope())))?.material.accessToken)
+      .toBe("synthetic-rotated-during-probe"));
+    expect((await tokens(scope(), target, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000)).token).toBe("synthetic-rotated-during-probe");
   });
   it("never renews a cooling-down App pair early for a held grant", async () => {
     await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 10.5 * 60_000 });

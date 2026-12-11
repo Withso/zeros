@@ -49,7 +49,8 @@ const HELD_LAST_USE_MS = GITHUB_HELD_TOKEN_MARGIN_MS + WORKER_LONG_LEAD_MS;
 export const GITHUB_HELD_TOKEN_RENEW_MS = HELD_LAST_USE_MS + 60_000;
 /** A held credential's broker deadline: `holdMs` long, ending the margin before the credential's own expiry. Too close
  * to that for a grant over eleven minutes, a short one that ends when held grants stop being handed out, until renewal
- * is due. Past that (a PAT, a cooling-down pair, a failed early renewal, a lapsed lease) the two-minute one. */
+ * is due. Past that (a PAT, a cooling-down pair, a failed early renewal) the two-minute one; token() also gives that to a
+ * token served after a renewal whose answer was lost (renewalUncertain). */
 export function heldGithubDeadline(expiresAt: number | null | undefined, holdMs: number, now = Date.now()): number {
   const ends = expiresAt ?? Infinity, held = Math.min(ends - GITHUB_HELD_TOKEN_MARGIN_MS, now + holdMs);
   if (held - now > WORKER_LONG_GRANT_MS + LONG_GRANT_SKEW_MS) return held;
@@ -108,7 +109,8 @@ export function createSelectedCloudGithubTokens(
       // This is a broker cache deadline, not a claimed GitHub token lifetime.
       return {
         token: grant.material.accessToken,
-        expiresAt: holdMs ? heldGithubDeadline(grant.material.expiresAt, holdMs) : Math.min(
+        // A token served after a renewal whose answer was lost may already be retired at GitHub: no hold.
+        expiresAt: holdMs && !grant.renewalUncertain ? heldGithubDeadline(grant.material.expiresAt, holdMs) : Math.min(
           grant.material.expiresAt ?? Infinity,
           Date.now() + GITHUB_VM_TOKEN_DEADLINE_MS,
         ),

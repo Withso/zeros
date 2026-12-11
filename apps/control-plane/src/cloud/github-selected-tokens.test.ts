@@ -199,6 +199,11 @@ describe("cloud Git and gh actors", () => {
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
           (f.snapshot.material as { expiresAt: number }).expiresAt = at + 60_000;
           expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 60_000);
+          // Served after a renewal whose answer was lost (GitHub may have retired it), even a long-lived token is not held.
+          (f.snapshot.material as { expiresAt: number }).expiresAt = at + 8 * 60 * 60_000;
+          f.snapshot.renewalUncertain = true;
+          expect((await f.token(scope, target, "user", "gh", async () => {}, undefined, undefined, long)).expiresAt).toBe(at + 120_000);
+          delete f.snapshot.renewalUncertain;
         }
         expect((await f.token(scope, target, "user", "gh")).expiresAt).toBeLessThanOrEqual(at + 120_000);
         expect(f.issued).toEqual([]);

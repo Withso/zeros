@@ -4,7 +4,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import { CloudGithubApi } from "./github-api.js";
 import { coalescedAuthorityCheck } from "./github-authority-checks.js";
 import type { CloudGithubConnections } from "./github-connections.js";
-import type { CloudGithubCredentialSnapshot } from "./github-connections-store.js";
+import type { CloudGithubCredentialRow, CloudGithubCredentialSnapshot } from "./github-connections-store.js";
 import type { CloudGithubPrStore } from "./github-pr-store.js";
 import { assertCloudGithubPrContext, type CloudGithubPrContext } from "./github-pr-service.js";
 import type { CloudGithubActions } from "./github-actions.js";
@@ -31,7 +31,8 @@ export function cloudGithubRequestContext(deps: {
   /** `recheck`: the caller's fence, first in every recheck (the opening read is the caller's own). */
   const request = (workspaceId: string, userId: string, options: { checkout: boolean }, repository?: string, recheck?: (tx: Tx) => Promise<void>) => {
     /** `renewBelowMs`: an opening read declines a renewable App pair this close to expiry, which access() renews first. */
-    const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string }, renewBelowMs?: number) => {
+    const read = async (tx: Tx, expected?: { context: CloudGithubPrContext; generation: string; credentialRow?: CloudGithubCredentialRow | undefined },
+      renewBelowMs?: number) => {
       if (expected && recheck) await recheck(tx);
       // Credential callers retain the source-retirement refusal even when a
       // deleted checkout no longer has readable PR metadata.
@@ -41,7 +42,8 @@ export function cloudGithubRequestContext(deps: {
       const context = await deps.metadata.context(workspaceId, userId, tx, repository);
       const scope = { organizationId: context.organizationId, userId: context.actorUserId ?? context.creatorUserId };
       let credential: CloudGithubCredentialSnapshot | null = null;
-      if (expected) await deps.connections.store.assertCurrent(scope, expected.generation, tx);
+      // The credential row too: a renewal claimed since the opening read (GitHub may have retired the token) refuses it.
+      if (expected) await deps.connections.store.assertCurrent(scope, expected.generation, tx, expected.credentialRow);
       else credential = renewBelowMs !== undefined ? await deps.connections.store.currentCredential(tx, scope, renewBelowMs)
         : await deps.connections.store.currentCredential(tx, scope);
       if (!expected && !credential) return { context, scope, credential, admission: null };
@@ -65,7 +67,7 @@ export function cloudGithubRequestContext(deps: {
     if (!initial.credential || !initial.admission || Date.now() >= initial.admission.until) throw expired();
     const { context, credential, admission } = initial;
     const authority = coalescedAuthorityCheck(async (transaction?: Tx) => {
-      const check = (tx: Tx) => read(tx, { context, generation: credential.generation });
+      const check = (tx: Tx) => read(tx, { context, generation: credential.generation, credentialRow: credential.credentialRow });
       const current = await (transaction ? check(transaction) : withSystemTx(deps.pool, check));
       const until = current.admission ? Math.min(admission.until, current.admission.until) : -Infinity;
       if (Date.now() >= until) throw expired();
