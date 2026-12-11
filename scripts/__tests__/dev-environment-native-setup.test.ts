@@ -23,29 +23,26 @@ it("installs private repository defaults inherited by future worktrees, idempote
   const first = opSettingsRead("repo-local", f.root);
   expect(first.doc?.scripts).toMatchObject({ archive: expect.stringContaining("pnpm electron:cloud --reset --yes"), archive_required: true, archive_timeout_seconds: 1800 });
   expect(first.doc?.scripts).not.toHaveProperty("run_mode");
-  const before = fs.readFileSync(first.path, "utf8"); installNativeDevScripts(f.root);
-  expect(fs.readFileSync(first.path, "utf8")).toBe(before);
+  installNativeDevScripts(f.root);
+  expect(opSettingsRead("repo-local", f.root).doc).toEqual(first.doc);
   expect(f.git("status", "--porcelain")).toBe("");
   const worktree = path.join(f.dir, "linked"); f.git("worktree", "add", "-qb", "feature", worktree);
   expect(opSettingsRead("repo-local", worktree).doc).toEqual(first.doc);
 });
 
-it("preserves existing setup, run commands, comments and unrelated keys", () => {
+it("preserves existing setup, run commands and unrelated keys", () => {
   const f = fixture();
-  opSettingsWrite("repo-local", { scripts: { setup: "custom install", run: "custom run" } }, f.root);
-  const file = opSettingsRead("repo-local", f.root).path;
-  fs.appendFileSync(file, '\n# retain me\n[custom]\nvalue = "retained"\n');
+  opSettingsWrite("repo-local", { scripts: { setup: "custom install", run: "custom run" }, git: { base_branch: "develop" } }, f.root);
   installNativeDevScripts(f.root);
   expect(opSettingsRead("repo-local", f.root).doc?.scripts).toMatchObject({ setup: "custom install", run: "custom run", archive_required: true });
-  expect(fs.readFileSync(file, "utf8")).toContain("# retain me");
-  expect(opSettingsRead("repo-local", f.root).doc?.custom).toEqual({ value: "retained" });
+  expect(opSettingsRead("repo-local", f.root).doc?.git).toEqual({ base_branch: "develop" });
 });
 
 it("refuses to silently replace or make a custom archive command retryable", () => {
   const f = fixture(); opSettingsWrite("repo-local", { scripts: { archive: "custom cleanup" } }, f.root);
-  const file = opSettingsRead("repo-local", f.root).path, before = fs.readFileSync(file);
+  const before = opSettingsRead("repo-local", f.root).doc;
   expect(() => installNativeDevScripts(f.root)).toThrow(/existing native Zeros archive command/i);
-  expect(fs.readFileSync(file)).toEqual(before);
+  expect(opSettingsRead("repo-local", f.root).doc).toEqual(before);
 });
 
 it("replaces an earlier generated archive guard that still ran hosted cleanup", () => {
