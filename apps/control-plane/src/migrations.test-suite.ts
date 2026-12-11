@@ -337,6 +337,70 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect(await withUserTx(pool, owner.userId, tx => tx.query("SELECT id FROM organization_extensions WHERE id=$1", [id]))).toMatchObject({ rowCount: 0 });
   });
 
+  it("turns every existing MCP sign-in into its member's Default account without ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0311_mcp_accounts.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), idle = randomUUID(), workspace = randomUUID();
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'member')", [owner.organizationId, other.userId]);
+    const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+    for (const extension of [id, idle]) await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,$5,$6)`, [extension, owner.organizationId,
+      { name: extension === id ? "service" : "idle", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" },
+      { env: [], headers: [], oauthClientSecret: false }, {}, "ab".repeat(32)]);
+    const binding = (user: string) => ({ organizationId: owner.organizationId, ownerUserId: user, id, revision: 3, purpose: "oauth" as const });
+    for (const user of [owner.userId, other.userId]) await pool.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,refreshable,sign_in_revision)
+      VALUES($1,$2,$3,$4,3,$5,true,7)`, [id, user, owner.organizationId, "ab".repeat(32),
+      sealMcpMaterial({ tokens: { access_token: `fixture-${user}`, token_type: "Bearer" } }, binding(user), keys)]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    // An active turn, inserted the way older fixtures do, past admission triggers.
+    const turn = randomUUID(), seeder = await pool.connect();
+    try {
+      await seeder.query("BEGIN; SET LOCAL session_replication_role=replica");
+      await seeder.query(`INSERT INTO cloud_v2_execution_contexts(id,workspace_id,org_id,user_id,kind,chat_id,user_message_id,dispatch_id,generation,chat_epoch,
+      agent,selection,access_epoch,stop_generation,worker_boot_id,worker_token_hash,authority,expires_at)
+      VALUES($1,$2,$3,$4,'turn','chat','message',gen_random_uuid(),1,0,'claude','{}',0,0,gen_random_uuid(),decode(repeat('ab',32),'hex'),'{}',now()+interval '1 hour')`,
+      [turn, workspace, owner.organizationId, owner.userId]);
+      await seeder.query("COMMIT");
+    } finally { seeder.release(); }
+    const grants = async () => (await pool.query("SELECT to_jsonb(g) AS row FROM organization_mcp_oauth g ORDER BY owner_user_id")).rows.map(row => row.row);
+    const observed = async () => (await pool.query(`SELECT (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$1) AS login_revision,
+      (SELECT state FROM cloud_v2_execution_contexts WHERE id=$2) AS state`, [workspace, turn])).rows[0];
+    const before = await grants(), beforeState = await observed();
+    const listener = await pool.connect(), notices: string[] = [];
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(beforeState);
+      const after = await grants();
+      expect(after.map(({ account_id, envelope_binding, ...row }) => row)).toEqual(before);
+      expect(after.map(row => row.envelope_binding)).toEqual([1, 1]);
+      const accounts = (await pool.query("SELECT id,extension_id,org_id,owner_user_id,is_default,label,identity FROM organization_mcp_accounts ORDER BY owner_user_id")).rows;
+      expect(accounts).toEqual(after.map(row => ({ id: row.account_id, extension_id: id, org_id: owner.organizationId, owner_user_id: row.owner_user_id,
+        is_default: true, label: null, identity: null })));
+      for (const row of after) expect(openMcpMaterial(row.envelope, binding(row.owner_user_id), keys)).toEqual({ tokens: { access_token: `fixture-${row.owner_user_id}`, token_type: "Bearer" } });
+      // Positive control: a real sign-in change still reloads and fences.
+      await pool.query("UPDATE organization_mcp_oauth SET sign_in_revision=sign_in_revision+1 WHERE owner_user_id=$1", [owner.userId]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual(["zeros_cloud_v2_logins"]);
+      expect(await observed()).toEqual({ login_revision: beforeState.login_revision + 1, state: "revoked" });
+    } finally { listener.release(); }
+    // A grant may only name its own member's account on the same server.
+    const theirs = randomUUID();
+    await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$2,$3,$4,true)",
+      [theirs, idle, owner.organizationId, other.userId]);
+    await expect(pool.query("UPDATE organization_mcp_oauth SET account_id=$1 WHERE owner_user_id=$2", [theirs, owner.userId]))
+      .rejects.toMatchObject({ code: "23503" });
+    await expect(pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$2,$3,$4,true)",
+      [randomUUID(), id, owner.organizationId, owner.userId])).rejects.toMatchObject({ code: "23505" });
+    expect(await withUserTx(pool, owner.userId, tx => tx.query("SELECT id FROM organization_mcp_accounts"))).toMatchObject({ rowCount: 0 });
+  });
+
   const runLegacyMigrations = async () => {
     await pool.query("CREATE TABLE IF NOT EXISTS schema_migrations(name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())");
     const applied = new Set((await pool.query<{name:string}>("SELECT name FROM schema_migrations")).rows.map(row=>row.name));

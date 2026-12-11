@@ -24,7 +24,7 @@ vi.mock("../../../platform/cloud-github-connection", () => ({
   readSelectedCloudRepositories: mocks.cloudRepositories,
 }));
 
-import { cloudMcpKey, cloudMcpAuthStatus, probeCloudMcp, readCloudMcpRepositories, startCloudMcpAuth, type CloudMcpExtension } from "../mcp-cloud-api";
+import { cloudMcpKey, cloudMcpAuthStatus, probeCloudMcp, readCloudMcp, readCloudMcpRepositories, startCloudMcpAuth, type CloudMcpExtension } from "../mcp-cloud-api";
 
 const organization = "11111111-1111-4111-8111-111111111111";
 const installation = (id: string, connected = true, suspendedAt: string | null = null) => ({ id, connected, suspendedAt });
@@ -159,5 +159,18 @@ describe("MCP organization project admission", () => {
     mocks.repositories.mockRejectedValue(new Error("Reconnect GitHub"));
     await expect(readCloudMcpRepositories(cloudMcpKey(organization))).rejects.toThrow("Reconnect GitHub");
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("MCP list compatibility", () => {
+  it("reads a list whose servers also carry accounts, which this release ignores", async () => {
+    mocks.account = "account-a"; mocks.generation = 1;
+    const server = { id: organization, kind: "mcp", owner: "organization", repository: null, revision: 1,
+      config: { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" },
+      secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-12-10T00:00:00.000Z",
+      oauth: { status: "connected" } };
+    mocks.request.mockImplementation(async (_path: string, schema: { parse(value: unknown): unknown }) => schema.parse({ extensions: [{ ...server,
+      accounts: [{ id: "22222222-2222-4222-8222-222222222222", label: null, identity: null, isDefault: true, status: "connected" }] }] }));
+    await expect(readCloudMcp(cloudMcpKey(organization))).resolves.toEqual([server]);
   });
 });

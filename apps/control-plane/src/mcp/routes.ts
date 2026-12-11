@@ -44,6 +44,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
     const org = c.req.param("organization"), user = c.get("user").id, id = c.req.param("id");
     return c.json(await oauth.authorizationForRepository(org, user, input.repository, id, input.force));
   });
+  app.post(`${base}/:id/mcp/accounts`, async c =>
+    c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
   app.put(`${base}/:id`, async c => {
     const placement = z.enum(["local", "cloud"]).default("local").safeParse(c.req.query("githubPlacement"));
     if (!placement.success) throw new HttpError(422, "invalid_mcp_request", "Choose a GitHub connection.");
