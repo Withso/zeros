@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { openZerosDb } from "../db/database";
 import { projectIdForRoot } from "../db/projects";
 import {
@@ -17,6 +18,7 @@ import { mcpAccountKey, mcpCredentialKey } from "../agents/gateway/credential-ke
 import type { OAuthVault } from "../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
 import { readSettingsFile, userSettingsPath } from "./files";
+import { MCP_SETTINGS_LOCK } from "./mcp-configuration";
 import { mcpLocalStoreEnabled, MCP_TOML_IMPORT_FLAG, readLocalFlag } from "./mcp-local-store";
 import { personalRepoRoot, personalWorkspaceRoot } from "./personal-repo";
 import { mcpServerSchema, sanitizeLayer, type McpSettingsServer } from "./schema";
@@ -33,13 +35,27 @@ export interface McpImportNote {
   storedAs?: string;
 }
 
+/** A settings value the store refuses to hold because its name looks secret. Never carries the value. */
+export interface McpImportSecretName {
+  layer: McpImportLayer;
+  server: string;
+  kind: "env" | "header";
+  key: string;
+}
+
 export interface McpImportReport {
   status: "disabled" | "already" | "blocked" | "imported";
   servers: number;
   accounts: number;
   exclusions: number;
   vaultCopies: number;
+  /** Account copies refreshed after the gateways moved, because the old key rotated meanwhile. */
+  vaultRecopies: number;
+  /** The rows committed, but a refresh that landed on an old key could not be persisted to its account. */
+  vaultRecopyFailed?: boolean;
   notes: McpImportNote[];
+  /** Names that keep the import waiting until their values move to the vault. */
+  secretNames: McpImportSecretName[];
   /** Files the resolver would not read (untracked/ignored gate) or that need attention first. */
   warnings: string[];
   /** Why the import cannot run yet; TOML stays the source until these are fixed. */
@@ -57,6 +73,7 @@ export interface McpImportPlan {
   servers: PlannedServer[];
   exclusions: Array<{ serverId: string; repoId: string }>;
   notes: McpImportNote[];
+  secretNames: McpImportSecretName[];
   warnings: string[];
   blocked: string[];
 }
@@ -113,7 +130,7 @@ function knownTargets(): KnownTargets {
 
 /** Reads the same inputs, through the same trust gate, that `resolveMcpServersForRepo` reads today. Writes nothing. */
 export async function planMcpTomlImport(): Promise<McpImportPlan> {
-  const plan: McpImportPlan = { servers: [], exclusions: [], notes: [], warnings: [], blocked: [] };
+  const plan: McpImportPlan = { servers: [], exclusions: [], notes: [], secretNames: [], warnings: [], blocked: [] };
   /** Live names per scope ("" = every repository), case-insensitive like the store's unique index. */
   const taken = new Map<string, Set<string>>();
   const scopeNames = (repoId: string | null) => {
@@ -157,20 +174,30 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
           return note(s.name, "excluded");
         }
       }
-      try {
-        assertNoMcpSecretValues({
-          env: s.env ?? null,
-          headers: s.transport === "stdio" ? null : (s.headers ?? null),
-          headerName: s.transport === "stdio" ? null : (s.header_name ?? null),
-          headerNames: s.transport === "stdio" ? null : (s.header_names ?? null),
-        });
-      } catch (error) {
-        if (error instanceof McpStoreError && error.code === "SECRET_VALUE") {
+      // Each value goes through the store's own guard on its own, so every name it refuses is reported.
+      const headerName = s.transport === "stdio" ? null : (s.header_name ?? null);
+      const headerNames = s.transport === "stdio" ? null : (s.header_names ?? null);
+      const values = [
+        ...Object.entries(s.env ?? {}).map(([key, value]) => ({ kind: "env" as const, key, value })),
+        ...Object.entries(s.transport === "stdio" ? {} : (s.headers ?? {})).map(([key, value]) => ({ kind: "header" as const, key, value })),
+      ];
+      let refused = false;
+      for (const { kind, key, value } of values) {
+        try {
+          assertNoMcpSecretValues({
+            env: kind === "env" ? { [key]: value } : null,
+            headers: kind === "header" ? { [key]: value } : null,
+            headerName,
+            headerNames,
+          });
+        } catch (error) {
+          if (!(error instanceof McpStoreError) || error.code !== "SECRET_VALUE") throw error;
+          refused = true;
+          plan.secretNames.push({ layer, server: s.name, kind, key });
           plan.blocked.push(`${layer} MCP server ${s.name}: ${error.message}`);
-          return;
         }
-        throw error;
       }
+      if (refused) return;
       let name = s.name.trim();
       if (names.has(lower)) {
         let n = 2;
@@ -265,78 +292,164 @@ export interface McpImportDeps {
   persist: (snapshot: VaultSnapshot) => Promise<void>;
   /** Hold background vault persists while a staged snapshot is in flight; returns the release. */
   holdVaultPersist?: () => () => void;
+  /** After the rows commit: move sessions and gateways onto the store, resolving once every gateway reloaded.
+   *  Runs outside the vault locks so calls already queued on an old key can finish first. */
+  afterImport?: () => Promise<void>;
 }
 
 function emptyReport(status: McpImportReport["status"]): McpImportReport {
-  return { status, servers: 0, accounts: 0, exclusions: 0, vaultCopies: 0, notes: [], warnings: [], blocked: [] };
+  return {
+    status,
+    servers: 0,
+    accounts: 0,
+    exclusions: 0,
+    vaultCopies: 0,
+    vaultRecopies: 0,
+    notes: [],
+    secretNames: [],
+    warnings: [],
+    blocked: [],
+  };
+}
+
+interface VaultCopy {
+  oldKey: string;
+  accountKey: string;
+  copied: VaultSnapshot[string];
+}
+
+async function withPersistHeld<T>(deps: McpImportDeps, run: () => Promise<T>): Promise<T> {
+  const release = deps.holdVaultPersist?.();
+  try {
+    return await run();
+  } finally {
+    release?.();
+  }
+}
+
+/** Keys are taken in sorted order inside the settings lock, the order every credential transaction uses. */
+function withKeys<T>(vault: OAuthVault, keys: readonly string[], run: () => Promise<T>): Promise<T> {
+  const sorted = [...new Set(keys)].sort();
+  return sorted.reduceRight<() => Promise<T>>((inner, key) => () => vault.exclusive(key, inner), run)();
 }
 
 /**
  * One-time import of today's TOML MCP servers into zeros.db. The TOML files are only read, so an older app keeps
- * working from them. Credentials are copied (never moved: a legacy URI key may serve two servers) to each new
- * account's key and durably persisted before the rows and the completion flag commit in one transaction; a refused
- * persist leaves nothing behind and the next boot retries with the same ids.
+ * working from them. The plan is read inside the settings lock, after the host's vault has been restored, so a
+ * concurrent save is either in it or sees the store active and is refused. Credentials are copied (never moved: a
+ * legacy URI key may serve two servers) to each new account's key and durably persisted before the rows and the
+ * completion flag commit in one transaction; a refused persist leaves nothing behind and the next boot retries with
+ * the same ids.
  */
 export async function importMcpServersFromToml(deps: McpImportDeps): Promise<McpImportReport> {
   if (!mcpLocalStoreEnabled()) return emptyReport("disabled");
   if (readLocalFlag(MCP_TOML_IMPORT_FLAG) !== null) return emptyReport("already");
-  const plan = await planMcpTomlImport();
-  const report: McpImportReport = {
-    ...emptyReport("blocked"),
-    notes: plan.notes,
-    warnings: plan.warnings,
-    blocked: plan.blocked,
-  };
-  if (plan.blocked.length) return report;
-  const withAccounts = plan.servers.filter((server) => server.accountId);
-  if (withAccounts.length) await deps.vaultSeeded();
-  const keys = [...new Set(withAccounts.map((server) => server.oldKey!))].sort();
   const { vault } = deps;
+  let seeded = false;
+  const seed = deps.vaultSeeded().then(() => {
+    seeded = true;
+  });
+  const copies: VaultCopy[] = [];
 
-  const commit = async (): Promise<McpImportReport> => {
-    const release = deps.holdVaultPersist?.();
-    try {
+  const attempt = (): Promise<McpImportReport | "needs-seed"> =>
+    vault.exclusive(MCP_SETTINGS_LOCK, async () => {
       if (readLocalFlag(MCP_TOML_IMPORT_FLAG) !== null) return emptyReport("already");
-      const staged = vault.snapshot();
-      const copies: Array<[string, VaultSnapshot[string]]> = [];
-      for (const server of withAccounts) {
-        const saved = staged[server.oldKey!];
-        // oauthConfig travels unchanged so bindOAuth keeps the tokens.
-        if (saved) copies.push([mcpAccountKey(server.accountId!), structuredClone(saved)]);
-      }
-      if (copies.length) {
-        for (const [key, value] of copies) staged[key] = value;
-        await deps.persist(staged);
-      }
-      const db = openZerosDb();
-      const done = db.transaction(() => {
-        if (readLocalFlag(MCP_TOML_IMPORT_FLAG) !== null) return false;
-        for (const server of plan.servers) {
-          insertMcpServer(server.input);
-          if (server.accountId) addMcpAccount(server.input.id, { id: server.accountId });
-        }
-        for (const { serverId, repoId } of plan.exclusions) setMcpServerUsedInRepo(serverId, repoId, false);
-        db.prepare(
-          `INSERT INTO settings (key, value, scope, version, created_at, updated_at)
-           VALUES (?, '1', 'local', 1, datetime('now'), datetime('now'))`,
-        ).run(MCP_TOML_IMPORT_FLAG);
-        return true;
-      })();
-      if (!done) return emptyReport("already");
-      for (const [key, value] of copies) vault.replaceEntry(key, value);
-      return {
-        ...report,
-        status: "imported",
-        servers: plan.servers.length,
-        accounts: withAccounts.length,
-        exclusions: plan.exclusions.length,
-        vaultCopies: copies.length,
+      const plan = await planMcpTomlImport();
+      const report: McpImportReport = {
+        ...emptyReport("blocked"),
+        notes: plan.notes,
+        secretNames: plan.secretNames,
+        warnings: plan.warnings,
+        blocked: plan.blocked,
       };
-    } finally {
-      release?.();
-    }
-  };
-  // The settings lock fences explicit saves; each old key fences OAuth refresh of the entry being copied.
-  const locked = keys.reduceRight<() => Promise<McpImportReport>>((inner, key) => () => vault.exclusive(key, inner), commit);
-  return vault.exclusive("mcp-settings-transaction", locked);
+      if (plan.blocked.length) return report;
+      const withAccounts = plan.servers.filter((server) => server.accountId);
+      // Never wait for the seed while holding the settings lock: an unreadable host vault never sends one.
+      if (withAccounts.length && !seeded) return "needs-seed";
+      // Each old key fences OAuth refresh of the entry being copied.
+      return withKeys(vault, withAccounts.map((server) => server.oldKey!), () =>
+        withPersistHeld(deps, async () => {
+          const staged = vault.snapshot();
+          const planned: VaultCopy[] = [];
+          for (const server of withAccounts) {
+            const saved = staged[server.oldKey!];
+            // oauthConfig travels unchanged so bindOAuth keeps the tokens.
+            if (saved) planned.push({ oldKey: server.oldKey!, accountKey: mcpAccountKey(server.accountId!), copied: structuredClone(saved) });
+          }
+          if (planned.length) {
+            for (const { accountKey, copied } of planned) staged[accountKey] = structuredClone(copied);
+            await deps.persist(staged);
+          }
+          const db = openZerosDb();
+          const done = db.transaction(() => {
+            if (readLocalFlag(MCP_TOML_IMPORT_FLAG) !== null) return false;
+            for (const server of plan.servers) {
+              insertMcpServer(server.input);
+              if (server.accountId) addMcpAccount(server.input.id, { id: server.accountId });
+            }
+            for (const { serverId, repoId } of plan.exclusions) setMcpServerUsedInRepo(serverId, repoId, false);
+            db.prepare(
+              `INSERT INTO settings (key, value, scope, version, created_at, updated_at)
+               VALUES (?, '1', 'local', 1, datetime('now'), datetime('now'))`,
+            ).run(MCP_TOML_IMPORT_FLAG);
+            return true;
+          })();
+          if (!done) return emptyReport("already");
+          for (const { accountKey, copied } of planned) vault.replaceEntry(accountKey, copied);
+          copies.push(...planned);
+          return {
+            ...report,
+            status: "imported" as const,
+            servers: plan.servers.length,
+            accounts: withAccounts.length,
+            exclusions: plan.exclusions.length,
+            vaultCopies: planned.length,
+          };
+        }),
+      );
+    });
+
+  let result = await attempt();
+  while (result === "needs-seed") {
+    await seed;
+    result = await attempt();
+  }
+  if (result.status !== "imported") return result;
+  await deps.afterImport?.();
+  try {
+    return { ...result, vaultRecopies: await recopyRotatedCredentials(deps, copies) };
+  } catch {
+    // The rows are committed; only a sign-in refreshed mid-import may need repeating.
+    return { ...result, vaultRecopyFailed: true };
+  }
+}
+
+/**
+ * A call queued on an old key before the gateways moved can still refresh there after the import, rotating the
+ * refresh token the account copy holds. Once every gateway uses the account keys, carry such changes across, under
+ * the same locks and with an acknowledged persist. An account the new gateways already refreshed keeps its tokens.
+ */
+async function recopyRotatedCredentials(deps: McpImportDeps, copies: readonly VaultCopy[]): Promise<number> {
+  if (!copies.length) return 0;
+  const { vault } = deps;
+  return vault.exclusive(MCP_SETTINGS_LOCK, () =>
+    withKeys(vault, copies.flatMap(({ oldKey, accountKey }) => [oldKey, accountKey]), () =>
+      withPersistHeld(deps, async () => {
+        const updates: Array<[string, VaultSnapshot[string]]> = [];
+        for (const { oldKey, accountKey, copied } of copies) {
+          const current = vault.readEntry(oldKey);
+          if (!current || isDeepStrictEqual(current, copied)) continue;
+          const account = vault.readEntry(accountKey);
+          if (account && !isDeepStrictEqual(account, copied) && account.tokens) continue;
+          updates.push([accountKey, current]);
+        }
+        if (!updates.length) return 0;
+        const staged = vault.snapshot();
+        for (const [key, value] of updates) staged[key] = structuredClone(value);
+        await deps.persist(staged);
+        for (const [key, value] of updates) vault.replaceEntry(key, value);
+        return updates.length;
+      }),
+    ),
+  );
 }

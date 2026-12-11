@@ -13,6 +13,14 @@ import type { VaultSnapshot } from "../../agents/gateway/vault-persist";
 import { resolveMcpServers, resolveMcpServersForRepo, type ResolvedMcpRegistry } from "../../agents/mcp-registry";
 import { importMcpServersFromToml, type McpImportDeps } from "../mcp-import";
 import { MCP_LOCAL_STORE_FLAG, MCP_TOML_IMPORT_FLAG, mcpLocalStoreActive } from "../mcp-local-store";
+import {
+  commitMcpCredentials,
+  MCP_SETTINGS_MOVING_MESSAGE,
+  opMcpDeleteServer,
+  opMcpSaveServer,
+  withMcpSettingsLock,
+  type McpSettingsCommit,
+} from "../mcp-configuration";
 
 const FILES_ID = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
 const REPO_OAUTH_ID = "6f0d9a52-3c1b-4f7e-8a2d-9b4c1e5f7a30";
@@ -464,5 +472,150 @@ describe("one-time MCP TOML import", () => {
     expect(fromToml.gatewayBackends.find((backend) => backend.name === "repo-oauth")?.credentialKey).toBe(
       mcpCredentialKey(REPO_OAUTH_ID, REPO_OAUTH_URL, app),
     );
+  });
+  describe("saves around the import", () => {
+    const plain = (name: string) => ({ name, transport: "http", url: `https://${name}.example.test/mcp` });
+    const save = (vault: OAuthVault, name: string) => {
+      const commit: McpSettingsCommit = (server, changes, root, write, previous) =>
+        commitMcpCredentials(vault, server, changes, root, write, previous, async () => {});
+      return opMcpSaveServer({ layer: "user", previous: null, server: plain(name) }, commit, (write) =>
+        withMcpSettingsLock(() => vault, write),
+      );
+    };
+    const userToml = () => readFileSync(path.join(userDir, "settings.toml"), "utf8");
+
+    it("includes a save that lands while the import waits for the vault seed", async () => {
+      const vault = seededVault();
+      let seeded!: () => void;
+      const seed = new Promise<void>((resolve) => (seeded = resolve));
+      const pending = importMcpServersFromToml(deps(vault, { vaultSeeded: () => seed }));
+      await save(vault, "late");
+      expect(userToml()).toContain("late");
+      seeded();
+      expect((await pending).status).toBe("imported");
+      expect(listMcpServers({ repoId: null }).map((row) => row.name)).toContain("late");
+    });
+
+    it("refuses a save queued behind the import instead of writing a file no longer read", async () => {
+      const vault = seededVault();
+      const before = userToml();
+      const pending = importMcpServersFromToml(deps(vault));
+      const late = save(vault, "late");
+      expect((await pending).status).toBe("imported");
+      await expect(late).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING", message: MCP_SETTINGS_MOVING_MESSAGE });
+      expect(userToml()).toBe(before);
+      expect(listMcpServers().map((row) => row.name)).not.toContain("late");
+    });
+
+    it("refuses saves and deletes, with or without credentials, once the store is active", async () => {
+      const vault = seededVault();
+      await importMcpServersFromToml(deps(vault));
+      const before = userToml();
+      const commit: McpSettingsCommit = (server, changes, root, write, previous) =>
+        commitMcpCredentials(vault, server, changes, root, write, previous, async () => {});
+      const serialize = (write: () => ReturnType<Parameters<McpSettingsCommit>[3]>) => withMcpSettingsLock(() => vault, write);
+      const tracker = { name: "tracker", transport: "http", url: "https://user.example.test/tracker" };
+      const files = {
+        name: "files", transport: "stdio", command: "npx", args: ["-y", "files-server"], credential_id: FILES_ID,
+        env: { FILES_TOKEN: SECRET, LOG_LEVEL: "info" },
+      };
+      await expect(save(vault, "new-one")).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+      await expect(opMcpSaveServer({ layer: "user", previous: files, server: { ...files, env: { ...files.env, LOG_LEVEL: "debug" } } }, commit, serialize))
+        .rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+      await expect(opMcpDeleteServer({ layer: "user", previous: tracker }, commit, serialize)).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+      await expect(opMcpDeleteServer({ layer: "user", previous: files }, commit, serialize)).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+      expect(userToml()).toBe(before);
+      expect(vault.readEntry(mcpCredentialKey(FILES_ID, undefined, undefined))?.env).toEqual({ FILES_TOKEN: "files-value" });
+    });
+
+    it("leaves saves alone with the flag off", async () => {
+      openZerosDb().prepare("DELETE FROM settings WHERE key = ?").run(MCP_LOCAL_STORE_FLAG);
+      setFlag(MCP_TOML_IMPORT_FLAG, "1");
+      const vault = seededVault();
+      const locked = vi.spyOn(vault, "exclusive");
+      await save(vault, "still-toml");
+      expect(userToml()).toContain("still-toml");
+      expect(locked).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("refresh on an old key during the import", () => {
+    const linearOld = () => canonicalResourceUri(LINEAR_URL);
+    const rotated = { access_token: "rotated-access", token_type: "Bearer", refresh_token: "rotated-refresh" };
+    const linearAccountKey = async () =>
+      (await resolveMcpServersForRepo(worktree)).gatewayBackends.find((backend) => backend.name === "linear")!.credentialKey!;
+
+    /** A tool call already queued on the old key refreshes (rotating the refresh token) after the import releases it. */
+    function queueRefreshDuringCommit(vault: OAuthVault, overrides: Partial<McpImportDeps> = {}) {
+      let queued = false;
+      const order: string[] = [];
+      const run = deps(vault, {
+        persist: async (snapshot) => {
+          run.persisted.push(snapshot);
+          if (queued) return;
+          queued = true;
+          void vault.exclusive(linearOld(), async () => {
+            order.push("old-key refresh");
+            vault.setTokens(linearOld(), rotated);
+          });
+        },
+        ...overrides,
+      });
+      return { run, order };
+    }
+
+    it("carries the rotated token to the account once the gateways have moved", async () => {
+      const vault = seededVault();
+      const { run, order } = queueRefreshDuringCommit(vault, {
+        afterImport: async () => {
+          order.push("gateways moved");
+        },
+      });
+      const report = await importMcpServersFromToml(run);
+      expect(report).toMatchObject({ status: "imported", vaultRecopies: 1 });
+      expect(order).toEqual(["old-key refresh", "gateways moved"]);
+      const accountKey = await linearAccountKey();
+      expect(vault.getTokens(accountKey)?.refresh_token).toBe("rotated-refresh");
+      expect(run.persisted.at(-1)![accountKey]?.tokens?.refresh_token).toBe("rotated-refresh");
+      // The OAuth binding still matches, so the gateway keeps the rotated tokens.
+      vault.bindOAuth(accountKey, undefined, "read");
+      expect(vault.getTokens(accountKey)?.refresh_token).toBe("rotated-refresh");
+    });
+
+    it("keeps tokens the new gateway already refreshed on the account", async () => {
+      const vault = seededVault();
+      const own = { access_token: "account-access", token_type: "Bearer", refresh_token: "account-refresh" };
+      const { run } = queueRefreshDuringCommit(vault, {
+        afterImport: async () => {
+          vault.setTokens(await linearAccountKey(), own);
+        },
+      });
+      expect((await importMcpServersFromToml(run)).vaultRecopies).toBe(0);
+      expect(vault.getTokens(await linearAccountKey())?.refresh_token).toBe("account-refresh");
+    });
+
+    it("copies nothing more when no old key changed", async () => {
+      const run = deps(seededVault());
+      expect((await importMcpServersFromToml(run)).vaultRecopies).toBe(0);
+      expect(run.persisted).toHaveLength(1);
+    });
+  });
+
+  it("names each setting that only looks secret, never its value", async () => {
+    writeSettings(
+      userDir,
+      "settings.toml",
+      `[[mcp.servers]]\nname = "runner"\ntransport = "stdio"\ncommand = "runner"\n[mcp.servers.env]\nAUTH_MODE = "browser-mode"\nSESSION_DIR = "/tmp/runner-dir"\nLOG_LEVEL = "info"\n`,
+    );
+    const report = await importMcpServersFromToml(deps(seededVault()));
+    expect(report.status).toBe("blocked");
+    expect(report.secretNames).toEqual([
+      { layer: "user", server: "runner", kind: "env", key: "AUTH_MODE" },
+      { layer: "user", server: "runner", kind: "env", key: "SESSION_DIR" },
+    ]);
+    const text = JSON.stringify(report);
+    expect(text).not.toContain("browser-mode");
+    expect(text).not.toContain("runner-dir");
+    expect(report.blocked).toHaveLength(2);
   });
 });

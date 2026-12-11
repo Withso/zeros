@@ -44,6 +44,8 @@ export type GitErrorCode =
   | "SETTINGS_REDACTED_VALUE"
   | "SETTINGS_REMOTE_KEY_DENIED"
   | "MCP_GATEWAY_DOWN"
+  // Dev build with the local MCP store on: This computer servers live in zeros.db, so TOML edits are refused.
+  | "MCP_SETTINGS_MOVING"
   | "SETTINGS_REMOTE_SECRET_ENV";
 
 export interface GitErrorOptions {

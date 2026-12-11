@@ -7,7 +7,7 @@ import { OrganizationMcpRuntime } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
-import { commitMcpCredentials, mcpSaveInputSchema } from "./settings/mcp-configuration";
+import { commitMcpCredentials, mcpSaveInputSchema, withMcpSettingsLock } from "./settings/mcp-configuration";
 import { importMcpServersFromToml } from "./settings/mcp-import";
 import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
 import { probeMcpServer } from "./agents/gateway/probe";
@@ -1233,6 +1233,7 @@ export class ZerosEngine {
         return result;
       } finally { this.vaultTransactionCount--; this.scheduleVaultPersist(); }
     });
+    this.workspace.setMcpSettingsLock(write => withMcpSettingsLock(() => this.ensureMcpVault(), write));
     this.workspace.setMcpProbe(async (server, changes, root, id, cancel) => {
       if (!id || id.length > 128) throw new Error("Invalid connection check.");
       this.mcpProbes.get(id)?.abort();
@@ -2418,18 +2419,26 @@ export class ZerosEngine {
           if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
           return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
         },
+        // Gateways move to the account keys before the import carries over any refresh that landed on an old key.
+        afterImport: async () => {
+          this.loadMcpRegistry();
+          this.reloadGateway();
+          await this.gatewayReloadChain;
+          this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"] }));
+        },
       });
       if (report.status === "blocked") {
+        // Once per boot, each reason by server and name (never a value), so a name that only looks secret is findable.
         console.warn(`[Zeros] MCP import is waiting: ${report.blocked.length} settings item(s) need attention; settings files stay in use.`);
+        for (const { layer, server, kind, key } of report.secretNames)
+          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} looks secret; save its value as a secret or rename it.`);
         return;
       }
       if (report.status !== "imported") return;
       console.log(
-        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.notes.length} note(s)`,
+        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
       );
-      this.loadMcpRegistry();
-      this.reloadGateway();
-      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"] }));
+      if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
     }
