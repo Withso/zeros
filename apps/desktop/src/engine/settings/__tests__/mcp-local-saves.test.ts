@@ -199,6 +199,23 @@ describe("This computer MCP saves with the local store active", () => {
     expect(existsInRepo()).toBe(false);
   });
 
+  it("saves a worktree's repository server under the main checkout's id, where the registry reads it", async () => {
+    const worktree = path.join(root, "app-feature");
+    git(app, "worktree", "add", "-q", "-b", "feature", worktree);
+    const server = { name: "search", transport: "http", url: "https://repo.example.test/search" };
+    const result = await saveMcpServer({ layer: "repo-local", repoRoot: worktree, previous: null, server }, writers());
+    const row = listMcpServers().find((r) => r.repoId !== null)!;
+    expect(row).toMatchObject({ name: "search", repoId: projectIdForRoot(app) });
+    expect((result.doc.mcp as { servers: unknown[] }).servers).toEqual([{ ...server, credential_id: row.id }]);
+    expect(withStoredMcpServers(opSettingsRead("repo-local", worktree), worktree).doc.mcp).toEqual({
+      servers: [{ ...server, credential_id: row.id }],
+    });
+    for (const folder of [app, worktree])
+      expect((await resolveMcpServersForRepo(folder)).servers.filter((s) => s.name === "search")).toEqual([
+        expect.objectContaining({ url: "https://repo.example.test/search" }),
+      ]);
+  });
+
   it("soft-deletes: the server leaves the registry at once and its vault entry stays for restore", async () => {
     const [account] = listMcpAccounts(FILES_ID);
     const result = await deleteMcpServer({ layer: "user", previous: entry("files") }, writers());
