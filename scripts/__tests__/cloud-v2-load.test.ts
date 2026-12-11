@@ -1,9 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { derive, routeOf, tallyTransactions } from "../load/lib/metrics.ts";
-import { describeTarget, driverDatabaseUrl, parseDuration, parseOptions, readDatabaseUrl, redact } from "../load/lib/options.ts";
+import { assertDisposable, describeTarget, driverDatabaseUrl, parseDuration, parseOptions, readDatabaseUrl, redact } from "../load/lib/options.ts";
+import { dialRefusable, nextStreamRetry } from "../load/lib/mac-sim.ts";
 import { publicToLoopback } from "../load/lib/server.ts";
 
 const scratch: string[] = [];
@@ -72,6 +76,62 @@ describe("cloud v2 load harness database URL", () => {
     expect(describeTarget("postgres://u:pw@branch.example.test/db?sslmode=require")).toMatchObject({ loopback: false, database: "db" });
   });
 
+  it("refuses a URL whose parameters could move node-postgres off its loopback host", () => {
+    for (const query of ["host=db.example.test", "hostaddr=192.0.2.1", "HOST=db.example.test", "port=6543", "database=other", "user=admin"])
+      expect(() => describeTarget(`postgres://u:pw@localhost/load?${query}`), query).toThrow(/may only carry/);
+    expect(() => describeTarget("postgres://u:pw@/load")).toThrow();
+    expect(() => describeTarget("postgres://u:pw@%2Ftmp/load")).toThrow(/one TCP host/);
+    expect(describeTarget("postgres://u:pw@localhost/load?sslmode=verify-full&application_name=x&connect_timeout=5")).toMatchObject({ loopback: true });
+  });
+
+  it("refuses a target holding users the harness did not create unless overridden", () => {
+    expect(() => assertDisposable(0, false)).not.toThrow();
+    expect(() => assertDisposable(3, false)).toThrow(/3 user\(s\).*--i-know-this-db-is-disposable/);
+    expect(() => assertDisposable(3, true)).not.toThrow();
+    expect(parseOptions(["--i-know-this-db-is-disposable"]).disposableOverride).toBe(true);
+    expect(parseOptions([]).disposableOverride).toBe(false);
+  });
+});
+
+describe("cloud v2 load harness Mac", () => {
+  it("reports a refused upgrade and releases its connection, as the desktop's dial does", async () => {
+    // The server keeps its side open after the 503, so the connection ends only if the client lets it go.
+    let open = 0, released!: () => void;
+    const allReleased = new Promise<void>(resolve => { released = resolve; });
+    const server = createServer((_request, response) => { response.writeHead(426).end(); });
+    server.on("connection", (socket: Socket) => { open++; socket.once("end", () => { if (--open === 0) released(); }); });
+    server.on("upgrade", (_request, socket) => { socket.write("HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: keep-alive\r\n\r\n"); });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const ws = dialRefusable(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/account-stream`, "p", { handshakeTimeout: 5_000 });
+      const status = await new Promise<number>(resolve => ws.on("refused", resolve));
+      expect(status).toBe(503);
+      await allReleased;
+    } finally { server.close(); }
+  });
+
+  it("reconnects like the desktop client after a refusal or close", () => {
+    const state = { attempt: 0, revoked: 0 };
+    expect(nextStreamRetry(state, 400, true)).toEqual({ action: "halt" });
+    expect(nextStreamRetry(state, 401, true)).toEqual({ action: "now", waitMs: 0 });
+    expect(nextStreamRetry(state, 401, true)).toEqual({ action: "later", waitMs: 1_000 });
+    expect(nextStreamRetry(state, 503, true)).toEqual({ action: "later", waitMs: 2_000 });
+    expect(nextStreamRetry(state, 1013, false)).toEqual({ action: "later", waitMs: 4_000 });
+    for (let index = 0; index < 8; index++) nextStreamRetry(state, 1013, false);
+    expect(nextStreamRetry(state, 1013, false)).toEqual({ action: "later", waitMs: 60_000 });
+    expect(nextStreamRetry({ attempt: 0, revoked: 0 }, 4001, false)).toEqual({ action: "now", waitMs: 0 });
+  });
+});
+
+describe("cloud v2 load harness types", () => {
+  it("type-checks with the control-plane and worker modules it imports", () => {
+    const root = join(import.meta.dirname, "..", "..");
+    execFileSync(join(root, "node_modules", ".bin", "tsgo"), ["--noEmit", "-p", join(root, "scripts", "load", "tsconfig.json")],
+      { cwd: root, stdio: "pipe", timeout: 120_000 });
+  }, 150_000);
+});
+
+describe("cloud v2 load harness output", () => {
   it("redacts URLs and tokens from output lines", () => {
     const line = redact(`connect postgres://u:pw@h.example.test/x failed; Authorization: Bearer abc.def token=zzz zw2a_${"k".repeat(24)}`);
     expect(line).not.toMatch(/pw@|abc\.def|zzz|kkkk/);

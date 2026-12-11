@@ -12,11 +12,11 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "../../apps/control-plane/node_modules/@types/pg/index.d.ts";
 import { startDelayProxy } from "./lib/delay-proxy.ts";
-import { describeTarget, driverDatabaseUrl, parseOptions, readDatabaseUrl, type PhaseName } from "./lib/options.ts";
+import { assertDisposable, describeTarget, driverDatabaseUrl, parseOptions, readDatabaseUrl, type PhaseName } from "./lib/options.ts";
 import { ExternalFakes } from "./lib/fakes.ts";
 import { derive, Recorder, tallyTransactions, type PhaseReport } from "./lib/metrics.ts";
 import { MacSim, MAC_PROFILE } from "./lib/mac-sim.ts";
-import { pgModule, seedUsers, type SeededUser } from "./lib/seed.ts";
+import { foreignUsers, pgModule, seedUsers, type SeededUser } from "./lib/seed.ts";
 import { ALPHA_FLAGS, CREDENTIAL_KEYS, HARNESS_ONLY, PUBLIC_HOST, publicToLoopback, startControlPlane, type ServerHandle } from "./lib/server.ts";
 import { WorkerSim } from "./lib/worker-sim.ts";
 
@@ -74,6 +74,8 @@ async function main(): Promise<void> {
     report.database = { version: version.version.split(" on ")[0], maxConnections: Number(version.max),
       rttMs: { p50: Math.round(rtt[10]! * 10) / 10, max: Math.round(rtt[19]! * 10) / 10 } };
     log(`database round trip p50 ${Math.round(rtt[10]!)} ms`);
+    // Before anything writes: the seed's rows are permanent and migrations change the schema.
+    assertDisposable(await foreignUsers(pool), options.disposableOverride);
     if (options.migrate) {
       const { runMigrations } = await import("../../apps/control-plane/src/migrate.ts");
       const migrator = new pgModule.Pool({ connectionString: databaseUrl, max: 1 }) as pg.Pool;
@@ -145,6 +147,38 @@ async function main(): Promise<void> {
     }, 5_000);
     sampler.unref();
 
+    // pg_stat_statements is read as before/after deltas: a reset would clear every database's statistics on the cluster.
+    const OBSERVER = "pg_stat_(activity|database|statements|wal)";
+    type StatementRow = { key: string; calls: number; totalMs: number };
+    const statementSnapshot = async (): Promise<Map<string, StatementRow> | null> => {
+      if (!statements) return null;
+      const result = await pool.query<{ key: string; calls: string; total_ms: string }>(`SELECT userid::text||':'||queryid::text||':'||toplevel::text AS key,
+          calls::text, total_exec_time::text AS total_ms FROM pg_stat_statements
+          WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query !~ '${OBSERVER}'`).catch(() => null);
+      return result ? new Map(result.rows.map(row => [row.key, { key: row.key, calls: Number(row.calls), totalMs: Number(row.total_ms) }])) : null;
+    };
+    const statementDelta = async (before: Map<string, StatementRow> | null) => {
+      const after = await statementSnapshot();
+      if (!before || !after) return null;
+      const rows = [...after.values()].map(row => ({ key: row.key, calls: row.calls - (before.get(row.key)?.calls ?? 0),
+        totalMs: row.totalMs - (before.get(row.key)?.totalMs ?? 0) })).filter(row => row.calls > 0);
+      const calls = rows.reduce((sum, row) => sum + row.calls, 0);
+      const top = rows.sort((a, b) => b.totalMs - a.totalMs).slice(0, 25);
+      const texts = top.length ? await pool.query<{ key: string; query: string }>(`SELECT userid::text||':'||queryid::text||':'||toplevel::text AS key,
+          left(regexp_replace(query,'\\s+',' ','g'),160) AS query FROM pg_stat_statements
+          WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND queryid::text = ANY($1)`,
+          [top.map(row => row.key.split(":")[1])]).then(result => new Map(result.rows.map(row => [row.key, row.query])), () => new Map<string, string>()) : new Map<string, string>();
+      return { calls, top: top.map(row => ({ calls: row.calls, total_ms: Math.round(row.totalMs * 10) / 10,
+        mean_ms: Math.round(row.totalMs / row.calls * 1000) / 1000, query: texts.get(row.key) ?? null })) };
+    };
+    // The control plane writes `[database] timing` when a 60 s window that began with its first span closes. A phase
+    // starts and ends on such a flush, so its per-flow tallies cover the same time as its commit counts.
+    const timingFlush = async (limitMs = 65_000) => {
+      const seen = server!.timing.length, until = Date.now() + limitMs;
+      while (server!.timing.length === seen && Date.now() < until) await delay(250);
+      await delay(250);
+    };
+
     const counters = async (): Promise<Counters> => {
       // WAL is cluster-wide (pg_stat_wal); a role that cannot read it still gets the database counters.
       const read = (wal: boolean) => pool.query<Record<string, string>>(`SELECT xact_commit, xact_rollback, blks_read, blks_hit,
@@ -155,25 +189,21 @@ async function main(): Promise<void> {
         tuplesWritten: Number(row.written), walBytes: row.wal === undefined ? null : Number(row.wal), dbCpuUs: cgroupUsageUs(options.dbCgroup), serverCpuMs: processCpuMs(server?.child.pid), lineIndex: server!.timing.length, observerQueries: ++observerQueries };
     };
     const measure = async (name: PhaseName, ms: number, during?: () => Promise<void>, extra: () => Record<string, unknown> = () => ({})) => {
-      if (statements) await pool.query("SELECT pg_stat_statements_reset()").catch(() => undefined);
+      await timingFlush();
+      const statementsBefore = await statementSnapshot();
       recorder.reset(); recorder.measuring = true; lag.reset(); maxConnections = 0;
       const cpuBefore = process.cpuUsage();
       const before = await counters();
       log(`phase ${name}: ${Math.round(ms / 1000)} s`);
       await Promise.all([delay(ms), during?.()]);
-      // The control plane reports `[database] timing` once a minute; wait for the window that holds this phase's end.
-      await delay(Math.min(61_000, 5_000 + ms / 10));
+      await timingFlush();
       const after = await counters();
       recorder.measuring = false;
       const minutes = (after.at - before.at) / 60_000;
       const commits = after.commits - before.commits - (after.observerQueries - before.observerQueries), rollbacks = after.rollbacks - before.rollbacks;
       const dbCpuMs = after.dbCpuUs !== null && before.dbCpuUs !== null ? (after.dbCpuUs - before.dbCpuUs) / 1000 : null;
       const serverCpuMs = after.serverCpuMs !== null && before.serverCpuMs !== null ? after.serverCpuMs - before.serverCpuMs : null;
-      const top = statements ? await pool.query(`SELECT calls, round(total_exec_time::numeric,1) AS total_ms, round(mean_exec_time::numeric,3) AS mean_ms,
-          left(regexp_replace(query,'\\s+',' ','g'),160) AS query FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())
-          ORDER BY total_exec_time DESC LIMIT 25`).then(result => result.rows, () => null) : null;
-      const statementCalls = statements ? await pool.query<{ calls: string | null }>(`SELECT sum(calls)::text AS calls FROM pg_stat_statements
-          WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database())`).then(result => Number(result.rows[0]!.calls ?? 0), () => null) : null;
+      const statementStats = await statementDelta(statementsBefore);
       const harnessCpu = process.cpuUsage(cpuBefore);
       const phase = {
         windowMs: after.at - before.at, commits, rollbacks, commitsPerMinute: Math.round(commits / minutes * 10) / 10,
@@ -185,9 +215,9 @@ async function main(): Promise<void> {
         harnessEventLoopP99Ms: Math.round(lag.percentile(99) / 1e6), maxConnections,
         blocksReadPerMinute: Math.round((after.blocksRead - before.blocksRead) / minutes), tuplesWrittenPerMinute: Math.round((after.tuplesWritten - before.tuplesWritten) / minutes),
         walBytesPerTransaction: after.walBytes !== null && before.walBytes !== null && commits > 0 ? Math.round((after.walBytes - before.walBytes) / commits) : null,
-        statementsPerTransaction: statementCalls !== null && commits > 0 ? Math.round(statementCalls / commits * 10) / 10 : null,
+        statementsPerTransaction: statementStats && commits > 0 ? Math.round(statementStats.calls / commits * 10) / 10 : null,
         instrumented: tallyTransactions(server!.timing.slice(before.lineIndex, after.lineIndex)),
-        client: recorder.snapshot(), statements: top, ...extra(),
+        client: recorder.snapshot(), statements: statementStats?.top ?? null, ...extra(),
       };
       (report.phases as Record<string, unknown>)[name] = phase;
       log(`phase ${name}: ${phase.commitsPerMinute} commits/min, db cpu ${phase.dbCpu?.vcpu ?? "n/a"} vCPU, server cpu ${phase.serverCpu?.vcpu ?? "n/a"} vCPU`);

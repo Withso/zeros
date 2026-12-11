@@ -10,6 +10,7 @@ import { createCloudGithubServices } from "../../../apps/control-plane/src/cloud
 import { DatabaseCloudAgentCredentialService } from "../../../apps/control-plane/src/agent-credentials/agent-credentials.ts";
 import { cloudAgentModels } from "../../../apps/control-plane/src/agent-credentials/agent-models.ts";
 import { grantTestPro } from "../../../apps/control-plane/src/test-pro.ts";
+import { HARNESS_EMAIL_PATTERN } from "./options.ts";
 
 const require = createRequire(new URL("../../../apps/control-plane/package.json", import.meta.url));
 export const pgModule = require("pg") as typeof import("../../../apps/control-plane/node_modules/@types/pg/index.d.ts");
@@ -33,6 +34,17 @@ export function githubReply(pathname: string): { status: number; body: unknown }
     return { status: 200, body: { id: 42, name: "project", full_name: "example/project", owner: { login: "example" }, default_branch: "main",
       private: true, archived: false, permissions: { pull: true, push: true, admin: false } } };
   return { status: 404, body: { message: "Not Found" } };
+}
+
+/** Users the harness did not create. A database without the `users` table (before `--migrate`) holds none. */
+export async function foreignUsers(pool: pg.Pool): Promise<number> {
+  try {
+    const result = await pool.query<{ n: string }>("SELECT count(*)::text AS n FROM users WHERE email IS NULL OR email NOT LIKE $1", [HARNESS_EMAIL_PATTERN]);
+    return Number(result.rows[0]!.n);
+  } catch (error) {
+    if ((error as { code?: string }).code === "42P01") return 0;
+    throw error;
+  }
 }
 
 export async function seedUsers(pool: pg.Pool, input: { users: number; runId: string; keys: CredentialKeys; agent: "cursor" | "claude" | "codex";

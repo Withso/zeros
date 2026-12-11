@@ -31,6 +31,30 @@ export const MAC_PROFILE: MacProfile = {
 
 type Turn = { userMessageId: string; turnMs: number };
 
+/** The desktop's dial (cloud-account-stream/install.ts): a refused upgrade is reported as `refused` with its HTTP status,
+ * and its request is destroyed. `ws` emits no `close` for a refused upgrade it has handed to a listener. */
+export function dialRefusable(url: string, protocols: string | string[], options: WebSocket.ClientOptions): WebSocket {
+  const ws = new WebSocket(url, protocols, options);
+  ws.on("unexpected-response", (request, response) => {
+    ws.emit("refused", response.statusCode ?? 0);
+    response.resume();
+    request.destroy();
+  });
+  return ws;
+}
+
+export type StreamRetry = { attempt: number; revoked: number };
+/** The desktop's reconnect (cloud-account-stream/client.ts `ended`/`retry`): a refused 400 waits for the next offer, a
+ * refused token or ended session reconnects at once the first time, and anything else backs off 1 s doubling to 60 s.
+ * `waitMs` is before jitter (±25%). */
+export function nextStreamRetry(state: StreamRetry, code: number, refused: boolean): { action: "halt" } | { action: "now" | "later"; waitMs: number } {
+  if (refused && code === 400) return { action: "halt" };
+  if ((code === 4001 || code === 4002 || code === 4004 || refused && code === 401) && state.revoked++ === 0) return { action: "now", waitMs: 0 };
+  const waitMs = Math.min(60_000, 1_000 * 2 ** state.attempt);
+  state.attempt = Math.min(state.attempt + 1, 6);
+  return { action: "later", waitMs };
+}
+
 export class MacSim {
   private readonly lifetime = new AbortController();
   private stream?: WebSocket;
@@ -43,6 +67,7 @@ export class MacSim {
   private readonly reading = new Map<string, Promise<void>>();
   private pending: { turn: Turn; done: () => void } | undefined;
   private requestId = 0;
+  private readonly streamRetry: StreamRetry = { attempt: 0, revoked: 0 };
   readonly chatId = `chat-${randomUUID().slice(0, 8)}`;
   busy = false;
   wakes = 0;
@@ -114,32 +139,39 @@ export class MacSim {
       { ...this.device_headers, "X-Zeros-Sync": "1", "X-Zeros-Sync-Wanted": "1" });
   }
 
-  private connectStream(attempt = 0): void {
+  private connectStream(): void {
     if (this.lifetime.signal.aborted) return;
     void (async () => {
       const token = await this.input.mint();
       this.token = token; this.tokenAt = Date.now();
       const started = performance.now();
-      const ws = new WebSocket(`${this.input.realtime}/v2/cloud/account-stream`, "zeros.cloud.v2.account-stream.v1",
+      const ws = dialRefusable(`${this.input.realtime}/v2/cloud/account-stream`, "zeros.cloud.v2.account-stream.v1",
         { headers: { authorization: `Bearer ${token}` }, perMessageDeflate: false, handshakeTimeout: 15_000, followRedirects: false });
       this.stream = ws;
       // client.ts: the backoff resets only after 60 s live, so a server that accepts then closes never sees a tight loop.
-      let stable: NodeJS.Timeout | undefined;
+      let stable: NodeJS.Timeout | undefined, ended = false;
+      const end = (code: number, refused: boolean) => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(stable);
+        this.input.recorder.event(`mac:stream-${refused ? "refused" : "close"}-${code}`);
+        if (this.lifetime.signal.aborted) return;
+        const next = nextStreamRetry(this.streamRetry, code, refused);
+        if (next.action === "halt") return;
+        if (next.action === "now") { this.connectStream(); return; }
+        setTimeout(() => this.connectStream(), next.waitMs * (0.75 + Math.random() / 2)).unref();
+      };
       ws.on("open", () => {
         this.input.recorder.request("WS /v2/cloud/account-stream", 101, performance.now() - started);
-        stable = setTimeout(() => { attempt = 0; }, 60_000); stable.unref();
+        stable = setTimeout(() => { this.streamRetry.attempt = 0; this.streamRetry.revoked = 0; }, 60_000); stable.unref();
       });
-      ws.on("unexpected-response", (_request, response) => { this.input.recorder.request("WS /v2/cloud/account-stream", response.statusCode ?? 0, performance.now() - started); });
+      ws.on("refused", (status: number) => {
+        this.input.recorder.request("WS /v2/cloud/account-stream", status, performance.now() - started);
+        end(status, true);
+      });
       ws.on("message", data => { void this.streamFrame(ws, JSON.parse(String(data)) as Record<string, unknown>).catch(() => undefined); });
       ws.on("error", () => this.input.recorder.event("mac:stream-error"));
-      ws.on("close", code => {
-        this.input.recorder.event(`mac:stream-close-${code}`);
-        clearTimeout(stable);
-        if (this.lifetime.signal.aborted) return;
-        // client.ts: 1 s doubling to 60 s, ±25%.
-        const wait = Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6)) * (0.75 + Math.random() / 2);
-        setTimeout(() => this.connectStream(Math.min(attempt + 1, 6)), wait).unref();
-      });
+      ws.on("close", code => end(code, false));
     })().catch(error => this.input.recorder.error("mac:stream", error));
   }
   private send(ws: WebSocket, frame: Record<string, unknown>): void { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame)); }
@@ -225,20 +257,24 @@ export class MacSim {
     const ticket = await this.connect(false);
     if (!ticket || this.lifetime.signal.aborted || !this.open) return;
     const started = performance.now();
-    const ws = new WebSocket(this.input.toLoopback(ticket.url.replace(/^https:/, "wss:")), ticket.protocols, { perMessageDeflate: false, handshakeTimeout: 15_000 });
+    const ws = dialRefusable(this.input.toLoopback(ticket.url.replace(/^https:/, "wss:")), ticket.protocols, { perMessageDeflate: false, handshakeTimeout: 15_000 });
     this.relay = ws;
     ws.on("open", () => {
       this.input.recorder.request("WS relay", 101, performance.now() - started);
       const hold = this.input.profile.relayHoldMs;
       if (Number.isFinite(hold)) setTimeout(() => ws.close(1000), hold).unref();
     });
-    ws.on("unexpected-response", (_request, response) => this.input.recorder.request("WS relay", response.statusCode ?? 0, performance.now() - started));
+    let ended = false;
+    const end = (event: string) => {
+      if (ended) return;
+      ended = true;
+      this.input.recorder.event(event);
+      if (this.open && !this.lifetime.signal.aborted && !Number.isFinite(this.input.profile.relayHoldMs)) setTimeout(() => void this.dialRelay(), 5_000 + Math.random() * 5_000).unref();
+    };
+    ws.on("refused", (status: number) => { this.input.recorder.request("WS relay", status, performance.now() - started); end(`mac:relay-refused-${status}`); });
     ws.on("message", () => this.input.recorder.event("mac:relay-frame"));
     ws.on("error", () => this.input.recorder.event("mac:relay-error"));
-    ws.on("close", code => {
-      this.input.recorder.event(`mac:relay-close-${code}`);
-      if (this.open && !this.lifetime.signal.aborted && !Number.isFinite(this.input.profile.relayHoldMs)) setTimeout(() => void this.dialRelay(), 5_000 + Math.random() * 5_000).unref();
-    });
+    ws.on("close", code => end(`mac:relay-close-${code}`));
   }
   private async readGrants(): Promise<void> {
     while (this.open && !this.lifetime.signal.aborted) {

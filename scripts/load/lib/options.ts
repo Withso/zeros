@@ -34,6 +34,8 @@ export type LoadOptions = {
   phases: PhaseName[];
   /** A non-loopback target must be named as disposable. */
   allowRemote: boolean;
+  /** Seed and migrate even though the target holds users the harness did not create. */
+  disposableOverride: boolean;
 };
 
 export const PHASES = ["empty", "idle", "wake", "busy"] as const;
@@ -43,7 +45,7 @@ const DEFAULTS: LoadOptions = {
   users: 10, busyFraction: 0.5, wakesPerMinute: 0, durationMs: 10 * 60_000, warmupMs: 2 * 60_000,
   turnMs: 4 * 60_000, turnGapMs: 60_000, githubTokenEveryMs: 15 * 60_000, migrate: false, dbCgroup: null,
   out: "cloud-v2-load-report.json", keepTimingLines: false, databaseUrlFile: null, label: "run",
-  viewing: 1, poolMax: null, dbDelayMs: 0, phases: [...PHASES], allowRemote: false,
+  viewing: 1, poolMax: null, dbDelayMs: 0, phases: [...PHASES], allowRemote: false, disposableOverride: false,
 };
 
 export function parseDuration(value: string): number {
@@ -80,6 +82,7 @@ export function parseOptions(argv: readonly string[]): LoadOptions {
       case "--keep-timing-lines": options.keepTimingLines = true; break;
       case "--database-url-file": options.databaseUrlFile = next() ?? null; break;
       case "--allow-remote": options.allowRemote = true; break;
+      case "--i-know-this-db-is-disposable": options.disposableOverride = true; break;
       case "--phases": {
         const phases = (next() ?? "").split(",").map(value => value.trim()).filter(Boolean);
         if (!phases.length || phases.some(phase => !(PHASES as readonly string[]).includes(phase))) throw new Error(`--phases takes a comma list of ${PHASES.join(", ")}`);
@@ -135,12 +138,28 @@ export function driverDatabaseUrl(databaseUrl: string): string {
   return url.toString();
 }
 
-/** What may be said about a target: its host class and database name, never credentials. */
+/** Query parameters node-postgres may read from the URL that cannot change where it connects or as whom. pg copies every
+ * other parameter into its config, so `?host=`, `?hostaddr=`, `?port=` or `?database=` would override the URL. */
+const SAFE_URL_PARAMETERS = new Set(["sslmode", "sslrootcert", "application_name", "connect_timeout"]);
+
+/** What may be said about a target: its host class and database name, never credentials. Refuses a URL whose effective
+ * host could differ from its authority, so the loopback check holds for the seed and observer pools too. */
 export function describeTarget(databaseUrl: string): { host: string; loopback: boolean; database: string } {
   const url = new URL(databaseUrl);
+  const unsafe = [...url.searchParams.keys()].filter(key => !SAFE_URL_PARAMETERS.has(key));
+  if (unsafe.length) throw new Error(`The database URL may only carry ${[...SAFE_URL_PARAMETERS].join(", ")} parameters`);
+  if (!url.hostname || url.hostname.includes("%") || url.hostname.includes(",")) throw new Error("The database URL must name one TCP host");
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   const loopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
   return { host, loopback, database: decodeURIComponent(url.pathname.replace(/^\//, "")) || "(default)" };
+}
+
+/** The seed's users are `load-<run>-<n>@example.test`. A database holding anyone else is not disposable: the seed writes
+ * permanent rows and `--migrate` changes its schema. */
+export const HARNESS_EMAIL_PATTERN = "load-%@example.test";
+export function assertDisposable(foreignUsers: number, override: boolean): void {
+  if (foreignUsers > 0 && !override)
+    throw new Error(`The target holds ${foreignUsers} user(s) the harness did not create. Use a fresh database, or pass --i-know-this-db-is-disposable`);
 }
 
 /** Replaces anything URL- or secret-shaped before a line reaches the console or a report. */

@@ -21,12 +21,21 @@ per flow, so you can size the database before real users arrive.
   (`lib/fakes.ts`). `lib/egress-guard.mjs` is preloaded into the control plane
   and sends `boat.dev`, `api.github.com` and `api.workos.com` to the fakes. It
   routes protected `*.on.boat.dev` hosts to a local proxy and refuses any
-  other non-loopback host except the target database. No external service is
-  called.
+  other non-loopback connection except the target database's host. No request
+  reaches Boat, GitHub or WorkOS. DNS is not intercepted: lookups for the
+  target host, and any the product makes before it connects, still go out.
+  The harness process itself is not guarded; its clients dial only loopback
+  and the target.
 - **Public origin.** The control plane is configured with the origin
   `https://cp.load.test`, the shape production requires. The harness's own
-  clients map that origin to loopback, so there are no certificates and no
-  product check is relaxed.
+  clients map that origin to loopback, so there are no certificates.
+- **One relaxation.** The control plane runs with `NODE_ENV=development`
+  (`HARNESS_ONLY` in `lib/server.ts`) so its auth issuer and JWKS can be
+  loopback HTTP fakes. `config.ts` then accepts loopback HTTP for its other
+  origin and service URLs too, and migrations skip the controlled-downtime
+  approval (`--migrate` runs in the harness process, normally without
+  `NODE_ENV=production`, so it skips that approval as well). Every
+  other check is the shipped one.
 - **Seed data.** Users, organizations, sessions, GitHub and agent connections,
   and stopped workspaces are written directly into the target database
   (`lib/seed.ts`).
@@ -48,8 +57,12 @@ Each phase records the following in the JSON report:
 - With `--db-cgroup`, the CPU of a local cgroup.
 - Control-plane CPU.
 - Per-label transactions from the control plane's own `[database] timing`
-  lines.
-- `pg_stat_statements` top statements, when the extension exists.
+  lines. Each phase starts and ends on one of these 60 s reports, so its
+  per-flow tallies cover the same window as its commit counts.
+- `pg_stat_statements` statements per transaction and top statements, when
+  the extension exists and the role can read it. They are before/after
+  deltas, never a reset (a reset is cluster-wide), and the harness's own
+  observer statements are left out.
 - Client latency p50/p99 per route, statuses and errors.
 
 ## Target and credentials
@@ -59,8 +72,14 @@ Each phase records the following in the JSON report:
   with mode 0600 or stricter.
 - A URL in argv is refused, and the URL is never printed. Error and log lines
   are redacted.
-- A non-loopback target also needs `--allow-remote`. Use it only for a
-  disposable branch, because the harness writes seed rows.
+- The URL may carry only `sslmode`, `sslrootcert`, `application_name` and
+  `connect_timeout`. node-postgres reads every other parameter into its
+  config, so `?host=` or `?hostaddr=` could send a "loopback" URL elsewhere.
+- A non-loopback target also needs `--allow-remote`.
+- Before it migrates or seeds, the harness refuses a database holding any
+  user that is not `load-…@example.test`, since its writes are permanent.
+  `--i-know-this-db-is-disposable` overrides that. Do not use it on a
+  database anyone else relies on.
 - `--migrate` applies the control-plane migrations first. It is needed for an
   empty branch.
 
@@ -73,6 +92,17 @@ node --import tsx scripts/load/cloud-v2-load.ts --database-url-file /path/url.en
 Use a fresh database for each run: leftover workspaces from earlier runs get
 reconciled and add load. The control plane uses up to about 14 connections
 from config-default pools, and the observer uses 2.
+
+`node_modules/.bin/tsgo --noEmit -p scripts/load/tsconfig.json` type-checks
+the harness with the product modules it imports; the harness test runs it.
+
+## Cleanup
+
+The harness removes its scratch directory and stops the control plane and
+fakes on exit. A run killed with SIGKILL can leave `$TMPDIR/cloud-v2-load-*`
+behind; remove it. Seeded rows stay in the target: drop the database (local)
+or delete the branch. On a shared database there is no row-level undo, which
+is why the disposable check exists.
 
 ## Options
 
@@ -90,6 +120,13 @@ from config-default pools, and the observer uses 2.
 | `--pool-max` | unset (6) | The control plane's API pool, to offset a distant target's round trip; label it in results |
 | `--db-delay-ms` | 0 | Delay each way between the control plane and a loopback Postgres (a slow link) |
 | `--db-cgroup` | unset | cgroup v2 directory of a local Postgres, for its CPU |
+| `--database-url-file` | unset | 0600 file holding the URL (otherwise `LOAD_DATABASE_URL`) |
+| `--allow-remote` | off | Permit a non-loopback target |
+| `--i-know-this-db-is-disposable` | off | Seed and migrate a target holding other users |
+| `--migrate` | off | Apply control-plane migrations before seeding |
+| `--out` | `cloud-v2-load-report.json` | JSON report path, rewritten after each phase |
+| `--label` | run | Name recorded in the report |
+| `--keep-timing-lines` | off | Keep the raw `[database] timing` lines in the report |
 
 ## Not reproduced
 
