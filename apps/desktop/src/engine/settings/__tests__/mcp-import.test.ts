@@ -21,6 +21,7 @@ import {
   withMcpSettingsLock,
   type McpSettingsCommit,
 } from "../mcp-configuration";
+import { saveMcpServer } from "../mcp-local-saves";
 
 const FILES_ID = "0b5f1c43-5a8e-4c43-9a55-61f1f0a0e7d2";
 const REPO_OAUTH_ID = "6f0d9a52-3c1b-4f7e-8a2d-9b4c1e5f7a30"; // gitleaks:allow — fake credential id
@@ -478,9 +479,11 @@ describe("one-time MCP TOML import", () => {
     const save = (vault: OAuthVault, name: string) => {
       const commit: McpSettingsCommit = (server, changes, root, write, previous) =>
         commitMcpCredentials(vault, server, changes, root, write, previous, async () => {});
-      return opMcpSaveServer({ layer: "user", previous: null, server: plain(name) }, commit, (write) =>
-        withMcpSettingsLock(() => vault, write),
-      );
+      return saveMcpServer({ layer: "user", previous: null, server: plain(name) }, {
+        commit,
+        serialize: (write) => withMcpSettingsLock(() => vault, write),
+        store: { vault: () => vault },
+      });
     };
     const userToml = () => readFileSync(path.join(userDir, "settings.toml"), "utf8");
 
@@ -496,18 +499,18 @@ describe("one-time MCP TOML import", () => {
       expect(listMcpServers({ repoId: null }).map((row) => row.name)).toContain("late");
     });
 
-    it("refuses a save queued behind the import instead of writing a file no longer read", async () => {
+    it("puts a save queued behind the import into zeros.db instead of a file no longer read", async () => {
       const vault = seededVault();
       const before = userToml();
       const pending = importMcpServersFromToml(deps(vault));
       const late = save(vault, "late");
       expect((await pending).status).toBe("imported");
-      await expect(late).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING", message: MCP_SETTINGS_MOVING_MESSAGE });
+      await late;
       expect(userToml()).toBe(before);
-      expect(listMcpServers().map((row) => row.name)).not.toContain("late");
+      expect(listMcpServers({ repoId: null }).map((row) => row.name)).toContain("late");
     });
 
-    it("refuses saves and deletes, with or without credentials, once the store is active", async () => {
+    it("still refuses a settings-file write from a caller wired without the store", async () => {
       const vault = seededVault();
       await importMcpServersFromToml(deps(vault));
       const before = userToml();
@@ -519,7 +522,8 @@ describe("one-time MCP TOML import", () => {
         name: "files", transport: "stdio", command: "npx", args: ["-y", "files-server"], credential_id: FILES_ID,
         env: { FILES_TOKEN: SECRET, LOG_LEVEL: "info" },
       };
-      await expect(save(vault, "new-one")).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
+      await expect(opMcpSaveServer({ layer: "user", previous: null, server: plain("new-one") }, commit, serialize))
+        .rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING", message: MCP_SETTINGS_MOVING_MESSAGE });
       await expect(opMcpSaveServer({ layer: "user", previous: files, server: { ...files, env: { ...files.env, LOG_LEVEL: "debug" } } }, commit, serialize))
         .rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });
       await expect(opMcpDeleteServer({ layer: "user", previous: tracker }, commit, serialize)).rejects.toMatchObject({ code: "MCP_SETTINGS_MOVING" });

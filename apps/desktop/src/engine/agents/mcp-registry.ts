@@ -481,37 +481,41 @@ function storedSource(row: McpServerRecord): SettingsLayerName {
  *  one without (legacy Keychain values) only drops its markers, as before. */
 function storedEntry(row: McpServerRecord, repoId: string | null): ComposeEntry {
   const account = mcpAccountForRepo(row.id, repoId ?? "");
+  return { raw: mcpStoredServerSettings(row, !!account), layer: storedSource(row), ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}) };
+}
+
+/** A stored row as a `[[mcp.servers]]` entry. Customize reads and edits this
+ *  same shape, so a save compares against exactly what the registry runs. */
+export function mcpStoredServerSettings(row: McpServerRecord, hasAccount: boolean): Record<string, unknown> {
   const off = Object.entries(row.toolPermissions.tools ?? {}).filter(([, value]) => value === "off").map(([tool]) => tool);
   const common = {
-    ...(account ? { credential_id: row.id } : {}),
+    ...(hasAccount ? { credential_id: row.id } : {}),
     name: row.name,
     ...(row.env ? { env: row.env } : {}),
     ...(row.enabled ? {} : { enabled: false }),
   };
-  const raw =
-    row.transport === "stdio"
-      ? {
-          ...common,
-          transport: "stdio",
-          command: row.command,
-          ...(row.cwd ? { cwd: row.cwd } : {}),
-          ...(row.listenUrl ? { listen_url: row.listenUrl } : {}),
-          ...(row.args ? { args: row.args } : {}),
-        }
-      : {
-          ...common,
-          transport: row.transport,
-          url: row.url,
-          ...(row.headers ? { headers: row.headers } : {}),
-          ...(row.auth !== "none" ? { auth: row.auth } : {}),
-          ...(row.headerName ? { header_name: row.headerName } : {}),
-          ...(row.headerNames ? { header_names: row.headerNames } : {}),
-          ...(row.oauthClientMode ? { oauth_client_mode: row.oauthClientMode } : {}),
-          ...(row.oauthClientId ? { oauth_client_id: row.oauthClientId } : {}),
-          ...(row.oauthScopes ? { oauth_scopes: row.oauthScopes } : {}),
-          ...(off.length ? { disabled_tools: off } : {}),
-        };
-  return { raw, layer: storedSource(row), ...(account ? { credentialKey: mcpAccountKey(account.id) } : {}) };
+  return row.transport === "stdio"
+    ? {
+        ...common,
+        transport: "stdio",
+        command: row.command,
+        ...(row.cwd ? { cwd: row.cwd } : {}),
+        ...(row.listenUrl ? { listen_url: row.listenUrl } : {}),
+        ...(row.args ? { args: row.args } : {}),
+      }
+    : {
+        ...common,
+        transport: row.transport,
+        url: row.url,
+        ...(row.headers ? { headers: row.headers } : {}),
+        ...(row.auth !== "none" ? { auth: row.auth } : {}),
+        ...(row.headerName ? { header_name: row.headerName } : {}),
+        ...(row.headerNames ? { header_names: row.headerNames } : {}),
+        ...(row.oauthClientMode ? { oauth_client_mode: row.oauthClientMode } : {}),
+        ...(row.oauthClientId ? { oauth_client_id: row.oauthClientId } : {}),
+        ...(row.oauthScopes ? { oauth_scopes: row.oauthScopes } : {}),
+        ...(off.length ? { disabled_tools: off } : {}),
+      };
 }
 
 function layerEntries(layer: SettingsLayerName, raw: unknown, secretRoot?: string): ComposeEntry[] {

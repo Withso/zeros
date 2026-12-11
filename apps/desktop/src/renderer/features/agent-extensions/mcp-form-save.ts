@@ -1,4 +1,4 @@
-import { draftError, newSecretsFromDraft, serverFromDraft, type Draft, type RawServer } from "./mcp-server-model";
+import { draftError, newSecretsFromDraft, readRawServers, serverFromDraft, type Draft, type RawServer } from "./mcp-server-model";
 
 export interface McpSecretChanges {
   env?: Record<string, string | null>;
@@ -41,4 +41,11 @@ export async function saveMcpDraft(input: {
   const error = mcpDraftError(input.draft, input.takenNames);
   if (error) throw new Error(error);
   await input.persist(serverFromDraft(input.draft, input.initial), secretChangesFromDraft(input.draft));
+}
+
+/** The entry a local save left, and the credential id to edit it by from now on. The engine reports `savedId`
+ * when the server kept another id than the one sent (an older entry keeps its id); without it, the sent id. */
+export function savedLocalServer(result: { doc?: Record<string, unknown>; savedId?: unknown }, sentId: string, server: RawServer): { id: string; saved: RawServer } {
+  const id = typeof result.savedId === "string" && result.savedId ? result.savedId : sentId;
+  return { id, saved: readRawServers(result.doc).find(row => row.credential_id === id) ?? { ...server, credential_id: id } };
 }
