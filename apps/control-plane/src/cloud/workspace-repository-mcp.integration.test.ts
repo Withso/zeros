@@ -1,0 +1,103 @@
+// Sign-in to the MCP servers of a workspace of several repositories: a server
+// is authorized for the repository that delivered it, as resolveWorkspaceMcpServers
+// delivers them, not only for the workspace's first repository.
+import { randomBytes, randomUUID } from "node:crypto";
+import pg from "pg";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { withSystemTx } from "../db.js";
+import { McpOAuth } from "../mcp/oauth.js";
+import { McpStore } from "../mcp/store.js";
+import { resetMigratedTestDatabase } from "../test-database.js";
+import { grantTestPro } from "../test-pro.js";
+import { CloudV2Store, type CloudV2Workspace } from "./store.js";
+import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+
+const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const config = { name: "service", transport: "http" as const, url: "https://mcp.example.test/mcp", auth: "oauth" as const };
+// fixture/other is the organization's but none of the workspace's.
+const catalog = [{ repository: "fixture/api", repositoryId: "42" }, { repository: "fixture/web", repositoryId: "43" },
+  { repository: "fixture/other", repositoryId: "44" }];
+
+d("MCP sign-in for a workspace of several repositories", () => {
+  let pool: pg.Pool, mcp: { store: McpStore; oauth: McpOAuth }, org: string, owner: string;
+  const fetcher: FetchLike = async (input, init) => {
+    const request = new Request(input, init), url = new URL(request.url);
+    if (url.hostname === "mcp.example.test" && url.pathname === "/mcp") return new Response(null, { status: 401 });
+    if (url.hostname === "mcp.example.test" && url.pathname.includes("oauth-protected-resource"))
+      return Response.json({ resource: config.url, authorization_servers: ["https://auth.example.test"] });
+    if (url.hostname === "auth.example.test" && url.pathname.includes(".well-known/")) return Response.json({
+      issuer: "https://auth.example.test", authorization_endpoint: "https://auth.example.test/authorize",
+      token_endpoint: "https://auth.example.test/token", response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"], client_id_metadata_document_supported: true, token_endpoint_auth_methods_supported: ["none"],
+    });
+    if (url.href === "https://auth.example.test/token")
+      return Response.json({ access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 3600 });
+    throw new Error("Unexpected fixture OAuth endpoint");
+  };
+  /** An OAuth server for `repository` (null: organization-wide), signed in by the owner. */
+  async function signedIn(repository: string | null, name = config.name) {
+    const id = randomUUID(), serverConfig = { ...config, name };
+    await mcp.store.put(org, owner, id, { kind: "mcp", owner: "organization", repository, expectedRevision: null, config: serverConfig });
+    const attempt = await mcp.oauth.start(org, owner, { config: serverConfig, extensionId: id, expectedRevision: 1 });
+    await mcp.oauth.callback(new URL(attempt.authorizationUrl).searchParams.get("state")!, "fixture-code");
+    return id;
+  }
+  async function workspace(repositories: "one" | "two"): Promise<CloudV2Workspace> {
+    const store = new CloudV2Store(pool), created = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: owner,
+      name: "workspace", repository: "fixture/api", sourceRepositoryId: "42", branch: "workspace/one", baseBranch: "main", computerBuildId: null });
+    if (repositories === "two") {
+      await pool.query("UPDATE cloud_v2_workspaces SET checkout_path='zeros-app/api', folder='zeros-app' WHERE id=$1", [created.id]);
+      await pool.query(`INSERT INTO cloud_v2_workspace_repositories (workspace_id, position, repository, folder, branch, base_branch)
+        VALUES ($1, 1, 'fixture/web', 'web', 'workspace/one', 'main')`, [created.id]);
+      await pool.query("INSERT INTO cloud_v2_github_sources (workspace_id, source_repository, repository_id) VALUES ($1, 'fixture/web', 43)", [created.id]);
+    }
+    return store.get(created.id, owner);
+  }
+  const delivered = (target: CloudV2Workspace) =>
+    withSystemTx(pool, async tx => (await resolveWorkspaceMcpServers(mcp.store, tx, target, owner, { repositoryId: "42" })).map(server => server.id));
+  const authorize = (target: CloudV2Workspace, id: string) => authorizeWorkspaceMcpServer(mcp, target, owner, { repositoryId: "42" }, id);
+
+  beforeAll(() => { pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL, max: 4 }); });
+  afterAll(async () => pool.end());
+  beforeEach(async () => {
+    await resetMigratedTestDatabase(pool);
+    [org, owner] = [randomUUID(), randomUUID()];
+    await pool.query("INSERT INTO users(id,email,display_name) VALUES($1,$2,'Fixture')", [owner, `${owner}@example.test`]);
+    await grantTestPro(pool, owner);
+    await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Fixture',$3,false,true)",
+      [org, `org-${org}`, owner]);
+    await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [org, owner]);
+    const keys = { currentKeyVersion: 1, keys: { 1: randomBytes(32).toString("base64url") } };
+    const store = new McpStore(pool, keys, async () => catalog);
+    mcp = { store, oauth: new McpOAuth(store, "https://api.example.test", fetcher) };
+  });
+
+  it("signs in to a server scoped to the second repository, which the workspace delivers", async () => {
+    const id = await signedIn("fixture/web"), target = await workspace("two");
+    expect(await delivered(target)).toEqual([id]);
+    expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+  });
+
+  it("signs in to a server both repositories deliver for the first repository, as delivery keeps it", async () => {
+    const id = await signedIn(null), target = await workspace("two");
+    const forRepository = vi.spyOn(mcp.oauth, "authorizationForRepository");
+    expect(await delivered(target)).toEqual([id]);
+    expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+    expect(forRepository.mock.calls.map(call => [call[2], call[5]])).toEqual([["fixture/api", { repositoryId: "42" }]]);
+  });
+
+  it("refuses a server neither repository delivers", async () => {
+    const elsewhere = await signedIn("fixture/other"), target = await workspace("two");
+    expect(await delivered(target)).toEqual([]);
+    await expect(authorize(target, elsewhere)).rejects.toMatchObject({ code: "not_found" });
+    await expect(authorize(target, randomUUID())).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("leaves a workspace of one repository as before: its own servers only", async () => {
+    const own = await signedIn("fixture/api"), later = await signedIn("fixture/web", "web"), target = await workspace("one");
+    expect(await delivered(target)).toEqual([own]);
+    expect((await authorize(target, own)).headers.Authorization).toBe("Bearer fixture-access");
+    await expect(authorize(target, later)).rejects.toMatchObject({ code: "not_found" });
+  });
+});
