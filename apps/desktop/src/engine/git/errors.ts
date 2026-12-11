@@ -46,6 +46,9 @@ export type GitErrorCode =
   | "MCP_GATEWAY_DOWN"
   // Dev build with the local MCP store on: This computer servers live in zeros.db, so TOML edits are refused.
   | "MCP_SETTINGS_MOVING"
+  // A This computer MCP server in zeros.db changed since the editor read it, or its name is taken in that scope.
+  | "MCP_SERVER_CHANGED"
+  | "MCP_SERVER_NAME_TAKEN"
   | "SETTINGS_REMOTE_SECRET_ENV";
 
 export interface GitErrorOptions {

@@ -1224,16 +1224,23 @@ export class ZerosEngine {
       await this.gatewayReloadChain;
       return this.mcpGateway;
     });
-    this.workspace.setMcpCommit(async (server, changes, root, write, previous) => {
+    this.workspace.setMcpCommit(async (server, changes, root, write, previous, settingsLocked) => {
       this.vaultTransactionCount++;
       if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
       try {
-        const result = await commitMcpCredentials(this.ensureMcpVault(), server, changes, root, write, previous, snapshot => this.vaultConfirmation.persist(snapshot));
+        const result = await commitMcpCredentials(this.ensureMcpVault(), server, changes, root, write, previous, snapshot => this.vaultConfirmation.persist(snapshot), settingsLocked);
         this.reloadGateway();
         return result;
       } finally { this.vaultTransactionCount--; this.scheduleVaultPersist(); }
     });
     this.workspace.setMcpSettingsLock(write => withMcpSettingsLock(() => this.ensureMcpVault(), write));
+    this.workspace.setMcpLocalStore({
+      vault: () => this.ensureMcpVault(),
+      persist: snapshot => this.vaultConfirmation.persist(snapshot),
+      holdVaultPersist: () => this.holdMcpVaultPersist(),
+      // zeros.db has no file watcher: reload as a settings-file save and its watcher do.
+      afterWrite: ({ credentials }) => { this.loadMcpRegistry(); this.reloadGateway(credentials); },
+    });
     this.workspace.setMcpProbe(async (server, changes, root, id, cancel) => {
       if (!id || id.length > 128) throw new Error("Invalid connection check.");
       this.mcpProbes.get(id)?.abort();
@@ -2404,6 +2411,13 @@ export class ZerosEngine {
     return this.mcpVault;
   }
 
+  /** Hold background vault persists while an acknowledged snapshot is in flight; returns the release. */
+  private holdMcpVaultPersist(): () => void {
+    this.vaultTransactionCount++;
+    if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
+    return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
+  }
+
   /** With the dev-only local store on, move This computer MCP servers from
    *  TOML into zeros.db once, then re-resolve so sessions and gateways read
    *  the store. Off, or after a refused vault write, TOML stays the source. */
@@ -2414,11 +2428,7 @@ export class ZerosEngine {
         vault: this.ensureMcpVault(),
         vaultSeeded: () => this.mcpVaultSeeded,
         persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
-        holdVaultPersist: () => {
-          this.vaultTransactionCount++;
-          if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
-          return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
-        },
+        holdVaultPersist: () => this.holdMcpVaultPersist(),
         // Gateways move to the account keys before the import carries over any refresh that landed on an old key.
         afterImport: async () => {
           this.loadMcpRegistry();
