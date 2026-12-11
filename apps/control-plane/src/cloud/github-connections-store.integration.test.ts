@@ -82,6 +82,19 @@ database("cloud GitHub connection ownership and rotation", () => {
       material,
     );
   }
+  /** A workspace's VM credential as the control plane grants it, over `on`, against a GitHub that admits it. */
+  const heldTarget = { repository: "former/project", repositoryId: "42" };
+  function heldTokens(on: CloudGithubConnectionStore) {
+    const github = vi.fn(async (input: string | URL | Request) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/user") return Response.json({ id: 123, login: "contributor" });
+      if (path === "/repositories/42/branches") return Response.json([]);
+      if (path === "/repositories/42") return Response.json({ id: 42, name: "project", owner: { login: "former" }, default_branch: "main",
+        private: true, archived: false, permissions: { push: true } });
+      throw new Error(`Unexpected fixture request ${path}`);
+    });
+    return createSelectedCloudGithubTokens(pool, new CloudGithubConnections(on, null, github), github);
+  }
   it.each(["pat", "github-app"] as const)("keeps %s and its selection intact on an identity mismatch", async first => {
     const initial = first === "pat" ? pat : app;
     const second = first === "pat" ? app : pat;
@@ -158,7 +171,13 @@ database("cloud GitHub connection ownership and rotation", () => {
     await pool.query(`UPDATE cloud_github_credentials SET refresh_lease_until=refresh_lease_until-interval '2 minutes',
       updated_at=updated_at-interval '2 minutes' WHERE org_id=$1`, [organizationId]);
     const started = Date.now();
-    expect((await other.credential(scope(), refresh, undefined, undefined, 11 * 60_000)).material.accessToken).toBe(ending.accessToken);
+    const served = await other.credential(scope(), refresh, undefined, undefined, 11 * 60_000);
+    expect(served.material.accessToken).toBe(ending.accessToken);
+    // GitHub may already have retired it: marked, so a held VM grant of it is two minutes, never a hold.
+    expect(served.renewalUncertain).toBe(true);
+    const granted = await heldTokens(other)(scope(), heldTarget, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000);
+    expect(granted.token).toBe(ending.accessToken);
+    expect(granted.expiresAt).toBeLessThanOrEqual(Date.now() + 120_000);
     expect((await other.credential(scope(), refresh)).material.accessToken).toBe(ending.accessToken);
     expect((await withSystemTx(pool, tx => other.currentCredential(tx, scope(), 11 * 60_000)))?.material.accessToken).toBe(ending.accessToken);
     expect(Date.now() - started).toBeLessThan(2_000);
@@ -244,15 +263,7 @@ database("cloud GitHub connection ownership and rotation", () => {
   });
   it("refuses a held VM credential whose renewal was claimed while its access was probed", async () => {
     await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 3 * 3_600_000 });
-    const github = vi.fn(async (input: string | URL | Request) => {
-      const path = new URL(String(input)).pathname;
-      if (path === "/user") return Response.json({ id: 123, login: "contributor" });
-      if (path === "/repositories/42/branches") return Response.json([]);
-      if (path === "/repositories/42") return Response.json({ id: 42, name: "project", owner: { login: "former" }, default_branch: "main",
-        private: true, archived: false, permissions: { push: true } });
-      throw new Error(`Unexpected fixture request ${path}`);
-    });
-    const tokens = createSelectedCloudGithubTokens(pool, new CloudGithubConnections(store, null, github), github);
+    const tokens = heldTokens(store);
     const other = new CloudGithubConnectionStore(pool, keys);
     let answer!: (value: typeof app) => void;
     const claimed = async () => {
@@ -263,13 +274,29 @@ database("cloud GitHub connection ownership and rotation", () => {
         .catch(() => {});
       await atGithub;
     };
-    const target = { repository: "former/project", repositoryId: "42" };
-    await expect(tokens(scope(), target, "user", "git", claimed, undefined, undefined, 2 * 60 * 60_000))
+    await expect(tokens(scope(), heldTarget, "user", "git", claimed, undefined, undefined, 2 * 60 * 60_000))
       .rejects.toMatchObject({ code: "github_refresh_pending" });
     answer({ ...app, accessToken: "synthetic-rotated-during-probe", expiresAt: Date.now() + 8 * 3_600_000 });
     await vi.waitFor(async () => expect((await withSystemTx(pool, tx => store.currentCredential(tx, scope())))?.material.accessToken)
       .toBe("synthetic-rotated-during-probe"));
-    expect((await tokens(scope(), target, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000)).token).toBe("synthetic-rotated-during-probe");
+    expect((await tokens(scope(), heldTarget, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000)).token).toBe("synthetic-rotated-during-probe");
+  });
+  it("refuses a token read before a renewal lease that appeared and lapsed, then serves it unheld", async () => {
+    await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 3 * 3_600_000 });
+    const other = new CloudGithubConnectionStore(pool, keys);
+    const read = await other.credential(scope());
+    expect(read.renewalUncertain).toBeUndefined();
+    // A renewal claimed after that read lost GitHub's answer, and its lease lapsed, before the read was handed out.
+    await pool.query(`UPDATE cloud_github_credentials SET refresh_lease=gen_random_uuid(),refresh_lease_until=clock_timestamp()-interval '1 second',
+      updated_at=updated_at-interval '2 minutes' WHERE org_id=$1`, [organizationId]);
+    await expect(read.assertCurrent()).rejects.toMatchObject({ status: 503, code: "github_refresh_pending" });
+    const again = await other.credential(scope());
+    expect(again.material.accessToken).toBe(app.accessToken);
+    expect(again.renewalUncertain).toBe(true);
+    await again.assertCurrent();
+    const granted = await heldTokens(other)(scope(), heldTarget, "user", "git", async () => {}, undefined, undefined, 2 * 60 * 60_000);
+    expect(granted.token).toBe(app.accessToken);
+    expect(granted.expiresAt).toBeLessThanOrEqual(Date.now() + 120_000);
   });
   it("never renews a cooling-down App pair early for a held grant", async () => {
     await store.save(scope(), await store.fingerprint(scope()), identity, { ...app, expiresAt: Date.now() + 10.5 * 60_000 });

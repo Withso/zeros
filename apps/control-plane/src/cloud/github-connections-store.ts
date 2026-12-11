@@ -20,7 +20,8 @@ export type CloudGithubConnectionScope = {
 export type CloudGithubAccount = { id: string; login: string; name?: string };
 const desktopAppRow = Symbol("desktopAppRow");
 type CredentialScope = CloudGithubConnectionScope & { [desktopAppRow]?: string };
-export type CloudGithubCredentialRow = { id: string; version: number };
+/** `leased`: a rotation lease was held when it was read (live or lapsed). */
+export type CloudGithubCredentialRow = { id: string; version: number; leased?: boolean };
 export interface CloudGithubCredentialSnapshot {
   material: CloudGithubCredential;
   identity: CloudGithubAccount;
@@ -213,7 +214,8 @@ function within<T>(work: Promise<T>, deadline: number): Promise<T> {
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(refreshPending()), Math.max(0, deadline - Date.now())); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
-const credentialRow = (row: Pick<Row, "id" | "version">): CloudGithubCredentialRow => ({ id: row.id, version: row.version });
+const credentialRow = (row: Pick<Row, "id" | "version" | "refresh_lease">): CloudGithubCredentialRow =>
+  ({ id: row.id, version: row.version, leased: row.refresh_lease !== null });
 
 export type GithubAccountIntent = "connect" | "reconnect" | "switch";
 const CLOUD_OAUTH_STATE_TTL_MS = 10 * 60_000;
@@ -330,12 +332,13 @@ export class CloudGithubConnectionStore {
   /** The generation and, per row, its version and whether a rotation lease on it is live (database time). */
   private async generationRows(tx: Tx, scope: CredentialScope) {
     const { organizationId, userId, actor } = await this.confirmedActor(tx, scope);
-    type Checked = FingerprintRow & { version: number; renewing: boolean | null };
+    type Checked = FingerprintRow & { version: number; leased: boolean; renewing: boolean | null };
     const rows = this.resolvesAccount(scope)
       ? (await this.accountRows<Checked>(tx,
-        "c.id,c.method,c.generation,c.github_user_id,c.version,c.refresh_lease IS NOT NULL AND c.refresh_lease_until>clock_timestamp() AS renewing", scope)).rows
+        `c.id,c.method,c.generation,c.github_user_id,c.version,c.refresh_lease IS NOT NULL AS leased,
+        c.refresh_lease IS NOT NULL AND c.refresh_lease_until>clock_timestamp() AS renewing`, scope)).rows
       : (await tx.query<Checked>(`SELECT id,method,generation,github_user_id,version,
-        refresh_lease IS NOT NULL AND refresh_lease_until>clock_timestamp() AS renewing
+        refresh_lease IS NOT NULL AS leased,refresh_lease IS NOT NULL AND refresh_lease_until>clock_timestamp() AS renewing
       FROM cloud_github_credentials WHERE org_id=$1 AND owner_user_id=$2 ORDER BY method`, [scope.organizationId, scope.userId])).rows;
     return { generation: fingerprintOf(organizationId,userId,actor,rows), rows };
   }
@@ -420,7 +423,8 @@ export class CloudGithubConnectionStore {
     return tx ? this.generation(tx, scope) : withSystemTx(this.pool, tx => this.generation(tx, scope));
   }
   /** `credentialRow`: the row a credential snapshot read. A rotation claimed on it since (GitHub may already have retired
-   * its access token) or saved since refuses the hand-out as `github_refresh_pending`; asking again waits for it. */
+   * its access token) or saved since refuses the hand-out as `github_refresh_pending`; asking again waits for it. So does
+   * a lease that appeared and lapsed in between: asked again, the token serves marked renewalUncertain (no hold). */
   async assertCurrent(
     scope: CloudGithubConnectionScope,
     generation: string,
@@ -435,7 +439,7 @@ export class CloudGithubConnectionStore {
     if (checked.generation !== generation) throw changed();
     const row = checked.rows.find(row => row.id === credentialRow.id);
     if (!row) throw changed();
-    if (row.version !== credentialRow.version || row.renewing) throw refreshPending();
+    if (row.version !== credentialRow.version || row.renewing || (row.leased && credentialRow.leased === false)) throw refreshPending();
   }
   async lockCurrent(
     tx: Tx,
