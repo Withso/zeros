@@ -63,7 +63,7 @@ beforeEach(() => {
   fixture.libraries = new Map([
     ["user", [
       { id: "review", name: "review", description: "Review changes", body: "Read the diff.", revision: "r1", sourcePath: "/u/review/SKILL.md", status: "available" },
-      { id: "broken", name: "broken", description: "", body: "---\nname: broken", revision: "rb", sourcePath: "/u/broken/SKILL.md", status: "invalid", statusDetail: "The front matter has no closing ---." },
+      { id: "broken", name: "broken", description: "", body: "---\nname: broken", revision: "rb", sourcePath: "/u/broken/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
       { id: "builtin:zeros-design", name: "zeros-design", description: "Design", body: "Frames.", sourcePath: "/app/zeros-design/SKILL.md", status: "available", sourceId: "builtin", readOnly: true },
     ]],
     ["/repo/a", []],
@@ -82,7 +82,8 @@ describe("the Skills tab", () => {
   it("lists this computer's skills, Needs attention, Built in and From other tools without a provider process", async () => {
     await render();
     expect(host.querySelector("h2")?.textContent).toBe("Skills on this computer");
-    expect(region("Needs attention")?.textContent).toContain("The front matter has no closing ---.");
+    expect(region("Needs attention")?.textContent).toContain("Front matter isn’t closed.");
+    expect(region("Your skills")?.textContent).not.toContain("broken");
     expect(region("Your skills")?.textContent).toContain("review");
     expect(region("Built in")?.textContent).toContain("zeros-design");
     expect(region("From other tools")?.textContent).toContain("Claude Code · Read PDFs");
@@ -106,6 +107,17 @@ describe("the Skills tab", () => {
     expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("pdf");
     expect(host.querySelector("[role=dialog]")?.textContent).toContain("zeros:pdf");
     expect(region("Your skills")?.textContent).toContain("pdf");
+  });
+
+  it("copies into a repository library under a name the user library doesn't use", async () => {
+    fixture.libraries.set("user", [...fixture.libraries.get("user")!, { id: "pdf", name: "pdf", description: "Mine", body: "Mine.", revision: "rp", sourcePath: "/u/pdf/SKILL.md", status: "available" }]);
+    await render("/repo/a");
+    await click(button(/^pdf/));
+    await click(button("Copy to mine"));
+    expect(fixture.calls.find((call) => call.op === "skills.saveZeros")?.params).toEqual({
+      name: "pdf-2", description: "Read PDFs", body: "Use pdftotext.", repoRoot: "/repo/a", expectedRevision: null,
+    });
+    expect(host.querySelector("[role=dialog] h2")?.textContent).toBe("pdf-2");
   });
 
   it("creates in the repository layer and removes after confirming", async () => {

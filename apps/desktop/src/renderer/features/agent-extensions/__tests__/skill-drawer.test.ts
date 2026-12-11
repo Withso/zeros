@@ -118,10 +118,10 @@ describe("the skill drawer", () => {
     expect(button("Remove")).toBeUndefined();
   });
 
-  it("opens a broken SKILL.md with its parse error and raw text, and saves it well-formed", async () => {
-    const broken = mine(entry({ status: "invalid", statusDetail: "The front matter has no closing ---.", description: "", body: "---\nname: review\nBody", revision: "rb" }));
+  it("opens a SKILL.md with unclosed front matter with its warning and whole text, and saves it well-formed", async () => {
+    const broken = mine(entry({ warning: "Front matter isn’t closed.", description: "", body: "---\nname: review\nBody", revision: "rb" }));
     await render(broken);
-    expect(host.textContent).toContain("The front matter has no closing ---.");
+    expect(host.textContent).toContain("Front matter isn’t closed.");
     expect((field("Instructions") as HTMLTextAreaElement).value).toBe("---\nname: review\nBody");
     await type(field("When to use it"), "Review changes");
     await type(field("Instructions"), "Body");

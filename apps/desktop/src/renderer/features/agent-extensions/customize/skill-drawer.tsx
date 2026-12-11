@@ -1,8 +1,9 @@
 // The skill drawers. A Zeros skill: When to use it and Instructions (saved
 // with its revision), Reload (re-read; "Changed on disk" when the file moved),
 // Remove with an inline confirm, and Metadata last. New skill: the same
-// fields plus Name, fixed once created. A broken SKILL.md opens with its parse
-// error and its raw text in Instructions, so saving rewrites it well-formed.
+// fields plus Name, fixed once created. A SKILL.md with unclosed front matter
+// opens with its warning and its whole text in Instructions, so saving
+// rewrites it well-formed; one that can't be read shows why.
 // Built-in and other tools' skills open read-only with a lock pill naming the
 // source; other tools' skills can be copied into this library.
 
@@ -110,7 +111,9 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
     if (!dirty && live) adopt(live);
   }, [moved, liveRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const invalid = live?.status === "invalid";
+  const issue = live?.status === "invalid"
+    ? live.statusDetail ?? "This SKILL.md can’t be read."
+    : live?.warning ?? null;
   const repairable = creating || base?.revision !== undefined;
   const title = creating ? "New skill" : row.entry.name;
 
@@ -177,9 +180,7 @@ export function SkillDrawerContent({ row, gone = false, busy, actions, repositor
           </p>
         ) : (
           <section aria-label="Status" className="flex flex-col gap-2">
-            {invalid ? (
-              <MessageRow tone="warning" role="status" flush>{live?.statusDetail ?? "This SKILL.md can’t be read."}</MessageRow>
-            ) : null}
+            {issue ? <MessageRow tone="warning" role="status" flush>{issue}</MessageRow> : null}
             {notice === "changed" ? (
               <MessageRow tone={dirty ? "warning" : "neutral"} role="status" flush
                 actions={dirty && live ? <Button variant="ghost" size="compact" onClick={() => { adopt(live); setNotice("changed"); }}>Use disk version</Button> : undefined}>

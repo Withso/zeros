@@ -619,4 +619,31 @@ describe("WorkspaceService settings ops", () => {
       ),
     ).toBe(true);
   });
+
+  it("refuses every skill and local-only extension read from a paired device, and a local-only read starts no provider", async () => {
+    let providerReads = 0;
+    svc.setNativeExtensionReader(async () => {
+      providerReads++;
+      return { entries: [], warnings: [] };
+    });
+    for (const [op, params] of [
+      ["extensions.list", { category: "skills", provider: "claude", localOnly: true }],
+      ["extensions.list", { category: "skills", provider: "zeros" }],
+      ["skills.listZeros", {}],
+      ["skills.saveZeros", { name: "x", description: "x", body: "x", expectedRevision: null }],
+      ["skills.removeZeros", { name: "x", expectedRevision: "r" }],
+    ] as const)
+      await expect(svc.handle(op, params, { remote: true })).rejects.toThrow("only on this device");
+    const home = process.env.HOME;
+    process.env.HOME = userDir;
+    try {
+      const local = (await svc.handle("extensions.list", { category: "skills", provider: "claude", localOnly: true })) as {
+        sources: unknown[];
+      };
+      expect(local.sources).toEqual([{ id: "local", kind: "local", state: "complete" }]);
+    } finally {
+      process.env.HOME = home;
+    }
+    expect(providerReads).toBe(0);
+  });
 });

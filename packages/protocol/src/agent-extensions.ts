@@ -46,13 +46,17 @@ export interface ExtensionEntry {
     | "found"
     | "needs-auth"
     | "unavailable"
-    /** A Zeros SKILL.md that can't be parsed; agents never receive it. */
+    /** A Zeros SKILL.md that can't be read or is too large; agents never
+     * received it. */
     | "invalid";
   /** Provider-reported limitation or guidance; never raw server errors or credentials. */
   statusDetail?: string;
   components?: string[];
   body?: string;
   revision?: string;
+  /** A Zeros skill agents still receive whose SKILL.md should be repaired,
+   * such as front matter that isn't closed. Customize only. */
+  warning?: string;
   /** Shipped with Zeros (`sourceId: "builtin"`): listed, never edited here. */
   readOnly?: boolean;
 }

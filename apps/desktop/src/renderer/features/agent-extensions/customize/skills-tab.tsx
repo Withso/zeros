@@ -4,7 +4,7 @@
 //
 // "Skills on this computer" (D27): the Zeros skills of the page's local
 // layer (the user library, or the repository chosen in the MCP view picker),
-// Needs attention for a SKILL.md that can't be parsed, then Built in and From
+// Needs attention for a SKILL.md that can't be read or should be repaired, then Built in and From
 // other tools, read-only (D15). Reads are keyed server state through the
 // shared extension cache (RULES §4): the Zeros library by layer, other tools'
 // skills by provider, layer and account revision, local declarations only so
@@ -199,10 +199,24 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
     }
     return saved;
   };
-  const copy = (row: SkillRow) => {
-    const result = copyInput(row, new Set([...lists.mine, ...lists.attention].map((mine) => mine.entry.id)));
+  const copy = async (row: SkillRow) => {
+    const taken = new Set([...lists.mine, ...lists.attention].map((mine) => mine.entry.id));
+    // A repository skill overrides the user skill of the same name, so a copy
+    // into a repository library avoids the user library's names too.
+    if (repoRoot && isLocal) {
+      const userKey = resource.key({ category: "skills", provider: "zeros" });
+      try {
+        const user = await resource.cache.load(userKey, () => resource.fetch(userKey), { maxAgeMs: 30_000 });
+        for (const entry of user.entries) if (!entry.readOnly) taken.add(entry.id);
+      } catch {
+        toast.error("Couldn’t check your skills. Try again.");
+        return;
+      }
+    }
+    const result = copyInput(row, taken);
     if ("error" in result) { toast.error(result.error); return; }
-    void create(result.input).then((saved) => { if (saved) toast.success(`Copied to ${saved.id}`); });
+    const saved = await create(result.input);
+    if (saved) toast.success(`Copied to ${saved.id}`);
   };
   // Reveals a SKILL.md on this computer; only the native app has Finder.
   const showFile = canOpenPathLocally("/")
@@ -231,7 +245,7 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
         >
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{row.entry.name}</span>
-            <span className={cn("truncate text-3xxs leading-4", row.invalid ? "text-yellow-text" : "text-fg3")}>{skillRowLine(row)}</span>
+            <span className={cn("truncate text-3xxs leading-4", row.attention ? "text-yellow-text" : "text-fg3")}>{skillRowLine(row)}</span>
           </span>
         </ListRow>
         {actions}
@@ -298,7 +312,7 @@ export function useCustomizeSkills({ repoRoot, repositoryName, active }: {
     const blocked = openRow.group === "other" ? copyInput(openRow, new Set()) : null;
     drawer = <ReadOnlySkillDrawerContent key={openRow.key} row={openRow} busy={busy}
       copyBlocked={blocked && "error" in blocked ? blocked.error : null}
-      {...(openRow.group === "other" ? { onCopy: () => copy(openRow) } : {})} />;
+      {...(openRow.group === "other" ? { onCopy: () => { void copy(openRow); } } : {})} />;
   } else if (openRow)
     drawer = <SkillDrawerContent key={openRow.key} row={openRow} busy={busy} repositoryName={repositoryName} actions={drawerActions(openRow)} />;
   else if (gone)

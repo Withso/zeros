@@ -43,13 +43,14 @@ interface SkillFile {
   revision: string;
 }
 
-/** Reads one SKILL.md. A readable file whose front matter is never closed is
- * broken: its raw text and revision are kept so it can be repaired. */
+/** Reads one SKILL.md as agents always have. A file whose front matter is
+ * never closed still parses (no description, the whole text as its body) and
+ * carries a warning; only an unreadable or oversized file fails. */
 function inspectSkillFile(
   file: string,
 ):
-  | { ok: true; skill: SkillFile }
-  | { ok: false; error: string; raw?: string; revision?: string } {
+  | { ok: true; skill: SkillFile; warning?: string }
+  | { ok: false; error: string } {
   let raw: string;
   try {
     raw = readBoundedUtf8FileSync(file, MAX_SKILL_BYTES).replace(/^\uFEFF/, "");
@@ -62,10 +63,7 @@ function inspectSkillFile(
           : "SKILL.md can’t be read.",
     };
   }
-  const revision = createHash("sha256").update(raw).digest("hex");
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
-  if (!match && /^---\r?\n/.test(raw))
-    return { ok: false, error: "The front matter has no closing ---.", raw, revision };
   const fields: Record<string, string> = {};
   const lines = match?.[1].split(/\r?\n/) ?? [];
   for (let index = 0; index < lines.length; index++) {
@@ -98,25 +96,17 @@ function inspectSkillFile(
           : path.basename(file, ".md")),
       description: fields.description || "",
       body: raw.slice(match?.[0].length ?? 0).trim(),
-      revision,
+      revision: createHash("sha256").update(raw).digest("hex"),
     },
+    ...(!match && /^---\r?\n/.test(raw)
+      ? { warning: "Front matter isn’t closed." }
+      : {}),
   };
 }
 
-/** Compare-and-save reads: any readable file has a revision, broken or not. */
 export function readSkillFile(file: string): SkillFile | null {
   const read = inspectSkillFile(file);
-  if (read.ok) return read.skill;
-  if (read.raw === undefined || read.revision === undefined) return null;
-  return {
-    name:
-      path.basename(file) === "SKILL.md"
-        ? path.basename(path.dirname(file))
-        : path.basename(file, ".md"),
-    description: "",
-    body: read.raw.trim(),
-    revision: read.revision,
-  };
+  return read.ok ? read.skill : null;
 }
 
 export function listSkillDirectory(
@@ -151,16 +141,8 @@ export function listSkillDirectory(
       if (!read.ok) {
         if (!existsSync(file)) return [];
         if (!options.includeInvalid) {
-          // Native inventories read a broken file as before and report an
-          // unreadable one as incomplete.
-          const legacy = readSkillFile(file);
-          if (!legacy) {
-            onIncomplete?.();
-            return [];
-          }
-          return [
-            { id, ...legacy, sourcePath: file, status: "available" as const },
-          ];
+          onIncomplete?.();
+          return [];
         }
         return [
           {
@@ -170,8 +152,6 @@ export function listSkillDirectory(
             sourcePath: file,
             status: "invalid" as const,
             statusDetail: read.error,
-            ...(read.raw !== undefined ? { body: read.raw } : {}),
-            ...(read.revision ? { revision: read.revision } : {}),
           },
         ];
       }
@@ -181,6 +161,9 @@ export function listSkillDirectory(
           ...read.skill,
           sourcePath: file,
           status: "available" as const,
+          ...(options.includeInvalid && read.warning
+            ? { warning: read.warning }
+            : {}),
         },
       ];
     })
@@ -195,11 +178,15 @@ export function listZerosSkills(repoRoot?: string): ExtensionEntry[] {
   });
 }
 
-/** The Zeros skills agents receive. A broken SKILL.md is listed for repair
- * but never delivered; a broken repository override leaves the user skill. */
+/** The Zeros skills agents receive, exactly as before Customize listed
+ * problems: an unreadable or oversized SKILL.md was never delivered (so a
+ * repository override falls back to the user skill), and Customize's warning
+ * is not part of the delivered entry. */
 export function effectiveZerosSkills(repoRoot?: string): ExtensionEntry[] {
   const usable = (skills: ExtensionEntry[]) =>
-    skills.filter((skill) => skill.status !== "invalid");
+    skills.flatMap(({ warning: _warning, ...skill }) =>
+      skill.status === "invalid" ? [] : [skill],
+    );
   const byId = new Map(
     usable(listZerosSkills()).map((skill) => [skill.id, skill]),
   );

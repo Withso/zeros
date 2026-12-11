@@ -37,14 +37,14 @@ upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A" });
 upsertProject({ repoRoot: "/fixture/repo-b", name: "Repo B" });
 const libraries = new Map<string, ExtensionEntry[]>();
 const redesignFixture = new URLSearchParams(location.search).get("servers") === "redesign";
-// `?servers=redesign` also seeds the Skills tab: a skill, a broken SKILL.md,
+// `?servers=redesign` also seeds the Skills tab: a skill, one whose front matter isn't closed,
 // the built-in skills and another tool's skill on disk.
 if (redesignFixture)
   libraries.set("user", [
     { id: "review-changes", name: "review-changes", description: "Review changed code for correctness", body: "Inspect the diff and check behavior.",
       revision: "r1", sourcePath: "/Users/fixture/.zeros/skills/review-changes/SKILL.md", status: "available" },
     { id: "release-notes", name: "release-notes", description: "", body: "---\nname: release-notes\ndescription: Draft release notes\n\nSummarize merged pull requests.",
-      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "invalid", statusDetail: "The front matter has no closing ---." },
+      revision: "rb", sourcePath: "/Users/fixture/.zeros/skills/release-notes/SKILL.md", status: "available", warning: "Front matter isn’t closed." },
   ]);
 const builtinSkills: ExtensionEntry[] = redesignFixture ? [
   { id: "builtin:zeros-design", name: "zeros-design", description: "Author and verify Zeros Design frames.", body: "# Zeros Design\n\nRead rules.md first.",

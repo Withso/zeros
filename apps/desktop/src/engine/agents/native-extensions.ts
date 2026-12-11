@@ -62,11 +62,18 @@ export function nativeExtensionInventory(
     if (!result.warnings.includes(warning)) result.warnings.push(warning);
   };
   // A local-only read keeps each skill's instructions (bounded) so another
-  // tool's skill can be shown and copied without a provider process.
+  // tool's skill can be shown and copied without a provider process. A
+  // SKILL.md that resolves to something other than a Markdown file (a link
+  // to a key or a dotfile) is listed without its text.
   let bodyBudget = MAX_LISTED_BODIES;
-  const listedBody = (body: string | undefined) => {
+  const listedBody = ({ body, sourcePath }: ExtensionEntry) => {
     if (!query.localOnly || !body || body.length > MAX_LISTED_BODY) return undefined;
     if (body.length > bodyBudget) return undefined;
+    try {
+      if (!/\.md$/i.test(realpathSync(sourcePath))) return undefined;
+    } catch {
+      return undefined;
+    }
     bodyBudget -= body.length;
     return body;
   };
@@ -179,7 +186,7 @@ export function nativeExtensionInventory(
       for (const entry of skills(skillRoot)) {
         add({
           ...entry,
-          body: listedBody(entry.body),
+          body: listedBody(entry),
           revision: undefined,
           id: entry.sourcePath,
           status:
@@ -395,7 +402,7 @@ export function nativeExtensionInventory(
         for (const skill of skills(skillRoot))
           add({
             ...skill,
-            body: listedBody(skill.body),
+            body: listedBody(skill),
             revision: undefined,
             id: skill.sourcePath,
             name: `${plugin.id}:${skill.name}`,

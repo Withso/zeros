@@ -11,7 +11,8 @@ describe("the Skills tab view model", () => {
   const zeros = {
     entries: [
       entry("review"),
-      entry("broken", { status: "invalid", statusDetail: "The front matter has no closing ---.", description: "", body: "---\nname: broken", revision: "r1" }),
+      entry("broken", { warning: "Front matter isn’t closed.", description: "", body: "---\nname: broken", revision: "r1" }),
+      entry("large", { status: "invalid", statusDetail: "SKILL.md is larger than 128 KB.", description: "" }),
       entry("builtin:zeros-design", { name: "zeros-design", sourceId: "builtin", readOnly: true, sourcePath: "/App/zeros-design/SKILL.md" }),
       entry("alpha"),
     ],
@@ -21,11 +22,12 @@ describe("the Skills tab view model", () => {
 
   it("groups Needs attention, your skills, Built in and From other tools", () => {
     const lists = skillLists(zeros, [{ provider: "claude", inventory: claude }, { provider: "codex", inventory: undefined }]);
-    expect(lists.attention.map((row) => row.key)).toEqual(["mine:broken"]);
+    expect(lists.attention.map((row) => [row.key, row.invalid])).toEqual([["mine:broken", false], ["mine:large", true]]);
     expect(lists.mine.map((row) => row.key)).toEqual(["mine:alpha", "mine:review"]);
     expect(lists.builtIn.map((row) => [row.key, row.readOnly, row.source])).toEqual([["builtin:builtin:zeros-design", true, "Built in"]]);
     expect(lists.other.map((row) => [row.entry.name, row.tool, row.source, row.readOnly])).toEqual([["pdf", "Claude Code", "From Claude Code", true]]);
-    expect(skillRowLine(lists.attention[0]!)).toBe("The front matter has no closing ---.");
+    expect(skillRowLine(lists.attention[0]!)).toBe("Front matter isn’t closed.");
+    expect(skillRowLine(lists.attention[1]!)).toBe("SKILL.md is larger than 128 KB.");
     expect(skillRowLine(lists.other[0]!)).toBe("Claude Code · Read PDFs");
   });
 

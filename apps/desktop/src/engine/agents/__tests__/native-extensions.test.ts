@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { nativeExtensionInventory } from "../native-extensions";
@@ -232,5 +232,28 @@ describe("native extension declarations", () => {
     const local = nativeExtensionInventory({ ...query, localOnly: true }, { home, env: {} });
     expect(local.entries[0]).toMatchObject({ name: "review", description: "Review changes", body: "Read the diff.", status: "configured" });
     expect(local.entries[0].revision).toBeUndefined();
+  });
+  it("lists a local-only skill without its text when SKILL.md links to something other than Markdown, and bounds the text", () => {
+    const secret = path.join(home, "private-key");
+    writeFileSync(secret, "---\nname: linked\n---\nSECRET MATERIAL");
+    mkdirSync(path.join(home, ".claude/skills/linked"), { recursive: true });
+    symlinkSync(secret, path.join(home, ".claude/skills/linked/SKILL.md"));
+    const notes = path.join(home, "dotfiles/notes");
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(path.join(notes, "SKILL.md"), "---\nname: notes\n---\nTake notes.");
+    symlinkSync(notes, path.join(home, ".claude/skills/notes"));
+    mkdirSync(path.join(home, ".claude/skills/long"), { recursive: true });
+    writeFileSync(path.join(home, ".claude/skills/long/SKILL.md"), `---\nname: long\n---\n${"x".repeat(70 * 1024)}`);
+    mkdirSync(path.join(home, ".claude/skills/unclosed"), { recursive: true });
+    writeFileSync(path.join(home, ".claude/skills/unclosed/SKILL.md"), "---\nname: unclosed\nBody");
+    const local = nativeExtensionInventory({ provider: "claude", category: "skills", localOnly: true }, { home, env: {} });
+    const byName = new Map(local.entries.map((entry) => [entry.name, entry]));
+    expect(byName.get("linked")?.body).toBeUndefined();
+    expect(JSON.stringify(local)).not.toContain("SECRET MATERIAL");
+    expect(byName.get("notes")?.body).toBe("Take notes.");
+    expect(byName.get("long")?.body).toBeUndefined();
+    // Other tools' files are listed as before; only Zeros skills carry warnings.
+    expect(byName.get("unclosed")).toMatchObject({ status: "configured", description: "" });
+    expect(byName.get("unclosed")?.warning).toBeUndefined();
   });
 });

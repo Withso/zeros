@@ -16,8 +16,8 @@ const row = (page, name) => page.getByRole("button", { name: new RegExp(`^${name
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/b6-${name}.png` }); };
 const skillShot = async (page, name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/b7-${name}.png` }); };
 
-/** The Skills tab: Skills on this computer, Needs attention for a broken
- * SKILL.md, the skill drawer, New skill, and read-only Built in and From
+/** The Skills tab: Skills on this computer, Needs attention for a SKILL.md
+ * whose front matter isn't closed, the skill drawer, New skill, and read-only Built in and From
  * other tools with Copy to mine. */
 async function runSkillsTabSmoke(page, check, url) {
   await page.goto(url);
@@ -25,7 +25,7 @@ async function runSkillsTabSmoke(page, check, url) {
   const skills = page.getByRole("region", { name: "Skills" });
   await expect(skills.getByRole("heading", { name: "Skills on this computer" })).toBeVisible();
   const attention = page.getByRole("region", { name: "Needs attention" });
-  await expect(attention.getByRole("button", { name: /^release-notes/ })).toContainText("The front matter has no closing ---.");
+  await expect(attention.getByRole("button", { name: /^release-notes/ })).toContainText("Front matter isn’t closed.");
   await expect(attention.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Built in" }).getByRole("button", { name: /^zeros-design/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "From other tools" }).getByRole("button", { name: /^pdf-reader/ })).toContainText("Claude Code");
@@ -81,14 +81,14 @@ async function runSkillsTabSmoke(page, check, url) {
   await expect(row(page, "triage-issues")).toBeFocused();
   check("New skill creates in the drawer and opens the saved skill", true);
 
-  // A broken SKILL.md: Edit here opens its raw text with the parse error.
+  // Unclosed front matter: Edit here opens its whole text with the warning.
   await attention.getByRole("button", { name: "Edit here", exact: true }).click();
   const broken = page.getByRole("dialog", { name: "release-notes", exact: true });
-  await expect(broken.getByRole("status").first()).toContainText("The front matter has no closing ---.");
+  await expect(broken.getByRole("status").first()).toContainText("Front matter isn’t closed.");
   await expect(broken.getByLabel("Instructions", { exact: true })).toHaveValue(/^---\nname: release-notes/);
   await settled(broken);
   await skillShot(page, "needs-attention");
-  check("Edit here opens a broken SKILL.md with its parse error and raw text", true);
+  check("Edit here opens a SKILL.md with unclosed front matter, its warning and whole text", true);
 
   // Read-only: a lock pill naming the source; another tool's skill copies to mine.
   await row(page, "zeros-design").click();

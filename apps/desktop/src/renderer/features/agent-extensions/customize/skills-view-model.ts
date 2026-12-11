@@ -6,7 +6,8 @@
 // layer (the user library, or a repository's personal library), then the
 // read-only groups (D15): Built in (zeros-design, zeros-local-cli) and From
 // other tools (their skills on disk, read without a provider process). A
-// SKILL.md the engine can't parse goes to Needs attention with its error.
+// SKILL.md the engine can't read, or one agents still receive with a
+// warning (front matter that isn't closed), goes to Needs attention.
 
 import { AGENT_PROVIDERS } from "@zeros/protocol/agent-providers";
 import {
@@ -30,7 +31,10 @@ export interface SkillRow {
   /** Metadata › Source, and the read-only drawer's lock pill. */
   source: string;
   readOnly: boolean;
+  /** Agents don't receive it: the SKILL.md can't be read or is too large. */
   invalid: boolean;
+  /** Listed under Needs attention: invalid, or carrying a warning. */
+  attention: boolean;
 }
 
 export interface SkillLists {
@@ -59,19 +63,20 @@ export function skillLists(
   const lists: SkillLists = { attention: [], mine: [], builtIn: [], other: [] };
   for (const entry of zeros?.entries ?? []) {
     if (entry.readOnly || entry.sourceId === "builtin") {
-      lists.builtIn.push({ key: `builtin:${entry.id}`, group: "builtin", provider: "zeros", entry, source: "Built in", readOnly: true, invalid: false });
+      lists.builtIn.push({ key: `builtin:${entry.id}`, group: "builtin", provider: "zeros", entry, source: "Built in", readOnly: true, invalid: false, attention: false });
       continue;
     }
+    const invalid = entry.status === "invalid";
     const row: SkillRow = {
-      key: mineKey(entry.id), group: "mine", provider: "zeros", entry, source: "Added by you", readOnly: false, invalid: entry.status === "invalid",
+      key: mineKey(entry.id), group: "mine", provider: "zeros", entry, source: "Added by you", readOnly: false, invalid, attention: invalid || !!entry.warning,
     };
-    (row.invalid ? lists.attention : lists.mine).push(row);
+    (row.attention ? lists.attention : lists.mine).push(row);
   }
   for (const { provider, inventory } of natives) {
     if (provider === "zeros") continue;
     const tool = toolName(provider);
     for (const entry of inventory?.entries ?? [])
-      lists.other.push({ key: `other:${provider}:${entry.id}`, group: "other", provider, entry, tool, source: `From ${tool}`, readOnly: true, invalid: false });
+      lists.other.push({ key: `other:${provider}:${entry.id}`, group: "other", provider, entry, tool, source: `From ${tool}`, readOnly: true, invalid: false, attention: false });
   }
   lists.attention.sort(byName);
   lists.mine.sort(byName);
@@ -80,9 +85,10 @@ export function skillLists(
   return lists;
 }
 
-/** The row's one line: the parse error, or what the skill is for. */
+/** The row's one line: what needs attention, or what the skill is for. */
 export function skillRowLine(row: SkillRow): string {
   if (row.invalid) return row.entry.statusDetail ?? "This SKILL.md can’t be read.";
+  if (row.attention && row.entry.warning) return row.entry.warning;
   if (row.group === "other") return row.entry.description ? `${row.tool} · ${row.entry.description}` : row.tool ?? "";
   return row.entry.description || "No description";
 }
