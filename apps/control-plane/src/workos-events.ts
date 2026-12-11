@@ -173,7 +173,9 @@ export async function applyWorkOSIdentityEventInTransaction(
     // globally denied and its Zeros-managed membership snapshot must remain
     // recoverable for the grace period. SCIM remains provider-authoritative and
     // is still removed, so a later account restore cannot resurrect directory-
-    // revoked access.
+    // revoked access. The account's own default organization goes with the
+    // account; a membership in anyone else's default organization is an
+    // ordinary collaborative membership and is revoked like one.
     const removed = await tx.query<{
       org_id: string;
       authorization_revision: string | number;
@@ -181,7 +183,8 @@ export async function applyWorkOSIdentityEventInTransaction(
       `WITH removed AS (
        DELETE FROM organization_members om
        USING organizations o
-       WHERE om.org_id = o.id AND om.user_id = $1 AND NOT o.is_personal
+       WHERE om.org_id = o.id AND om.user_id = $1
+         AND NOT (o.is_personal AND o.created_by = om.user_id)
          AND (NOT $2::boolean OR om.membership_source = 'scim')
          RETURNING om.org_id
        ), bumped AS (
