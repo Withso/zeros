@@ -1,10 +1,12 @@
 import type pg from "pg";
+import { z } from "zod";
 import { HttpError, roleAtLeast, type OrganizationRole } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
 import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
+import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   materializeMcp, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
@@ -12,11 +14,14 @@ import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSc
 export interface McpRow {
   id: string; org_id: string; owner_user_id: string | null; kind: "mcp"; repository: string | null; repository_id: string | null; repository_identity_revision: number | null; revision: number;
   config: McpConfig; secret_names: { env: string[]; headers: string[]; oauthClientSecret: boolean };
-  secret_envelope: McpEnvelope; oauth_binding: string; updated_at: Date; connected?: boolean;
+  secret_envelope: McpEnvelope; oauth_binding: string; updated_at: Date; connected?: boolean; legacy_grant?: boolean;
 }
 export interface McpExtension {
   id: string; kind: "mcp"; owner: "organization" | "user"; repository: string | null; revision: number; config: McpConfig;
   secrets: McpRow["secret_names"]; canEdit: boolean; updatedAt: string; oauth: { status: "connected" | "needs-auth" };
+  /** The caller's accounts on this server. Clients in the field parse this
+   * response loosely and ignore it; `oauth.status` stays the Default's. */
+  accounts: McpAccount[];
 }
 /** `toolPermissions` sends `tool_permissions`. Desktops and workers in the
  * field parse runtime servers strictly and cannot prompt, so by default they
@@ -26,6 +31,8 @@ export type AttachOAuth = (tx: Tx, organizationId: string, userId: string, attem
 export type CloudMcpRepositoryTarget = { repositoryId: string };
 export type CloudMcpRepositoryAdmission = (organizationId: string, userId: string, repository: string) => Promise<
   CloudMcpRepositoryTarget & { assertCurrent(tx: Tx): Promise<void> }>;
+const McpAccountInputSchema = z.object({ label: z.string().trim().min(1).max(128)
+  .refine(value => [...value].every(character => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127)).optional() }).strict();
 export const mcpNotFound = () => new HttpError(404, "not_found", "MCP configuration not found");
 export const mcpConflict = () => new HttpError(409, "revision_conflict", "MCP configuration changed. Reload it before saving.");
 export function uuid(value: string): string {
@@ -33,13 +40,15 @@ export function uuid(value: string): string {
   if (!result.success) throw mcpNotFound();
   return result.data.toLowerCase();
 }
-const publicRow = (row: McpRow, userId: string, role: OrganizationRole): McpExtension => ({
+const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[]): McpExtension => ({
   id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
   revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
   canEdit: row.owner_user_id === userId || (row.owner_user_id === null && roleAtLeast(role, "admin")),
-  updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" },
+  updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" }, accounts,
 });
-const connected = `g.refresh_claim IS NULL AND (g.access_expires_at IS NULL OR g.access_expires_at>clock_timestamp() OR g.refreshable)`;
+const connected = MCP_GRANT_CONNECTED;
+/** Until the grant key moves to account_id, a member has one account per server. */
+export const mcpAccountLimit = () => new HttpError(409, "mcp_account_limit", "Only one account per MCP server is available for now");
 
 export class McpStore {
   attachOAuth?: AttachOAuth;
@@ -122,11 +131,15 @@ export class McpStore {
     return withSystemTx(this.pool, async tx => {
       const role = await this.member(tx, organizationId, userId);
       const result = await tx.query<McpRow>(`SELECT e.*, EXISTS(SELECT 1 FROM organization_mcp_oauth g
-        WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND ${connected}) AS connected
+        WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.binding=e.oauth_binding AND ${connected}) AS connected,
+        EXISTS(SELECT 1 FROM organization_mcp_oauth g WHERE g.extension_id=e.id AND g.owner_user_id=$2 AND g.account_id IS NULL) AS legacy_grant
         FROM organization_extensions e WHERE e.org_id=$1 AND (e.owner_user_id IS NULL OR e.owner_user_id=$2)
         ORDER BY e.created_at,e.id LIMIT 129`, [organizationId, userId]);
       if (result.rows.length > 128) throw new HttpError(409, "mcp_limit", "Too many MCP configurations");
-      return result.rows.map(row => publicRow(row, userId, role));
+      // A sign-in an older replica saved has no account yet: it is the Default.
+      for (const row of result.rows) if (row.legacy_grant) await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      const accounts = await mcpAccounts(tx, userId, result.rows.map(row => row.id));
+      return result.rows.map(row => publicRow(row, userId, role, accounts.get(row.id) ?? []));
     });
   }
 
@@ -196,13 +209,33 @@ export class McpStore {
         }
         row.connected = (await tx.query<{ connected: boolean }>(`SELECT EXISTS(SELECT 1 FROM organization_mcp_oauth g
           WHERE g.extension_id=$1 AND g.owner_user_id=$2 AND g.binding=$3 AND ${connected}) AS connected`, [id, userId, row.oauth_binding])).rows[0]!.connected;
-        return publicRow(row, userId, role);
+        return publicRow(row, userId, role, (await mcpAccounts(tx, userId, [id])).get(id) ?? []);
       });
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "23505")
         throw new HttpError(409, "mcp_name_conflict", "That owner and project already have an MCP server with this name");
       throw error;
     }
+  }
+  /** Adds the caller's first account on an OAuth server; it becomes the
+   * Default and needs sign-in. A second account waits for the grant key to
+   * move to account_id, so any existing account or sign-in answers 409. */
+  async addAccount(organizationId: string, userId: string, id: string, raw: unknown): Promise<McpAccount> {
+    const parsed = McpAccountInputSchema.safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    return withSystemTx(this.pool, async tx => {
+      await this.mutation(tx, organizationId, userId);
+      const row = await this.read(tx, organizationId, userId, id, true);
+      const config = McpConfigSchema.parse(row.config);
+      if (config.transport === "stdio" || config.auth !== "oauth") throw new HttpError(422, "mcp_accounts_unsupported", "This MCP server does not use sign-in accounts");
+      userId = uuid(userId);
+      const existing = await tx.query(`SELECT 1 FROM organization_mcp_accounts WHERE extension_id=$1 AND owner_user_id=$2
+        UNION ALL SELECT 1 FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 LIMIT 1`, [row.id, userId]);
+      if (existing.rowCount) throw mcpAccountLimit();
+      const account = await defaultMcpAccount(tx, row.id, row.org_id, userId);
+      if (parsed.data.label !== undefined) await tx.query("UPDATE organization_mcp_accounts SET label=$2 WHERE id=$1", [account, parsed.data.label]);
+      return (await mcpAccounts(tx, userId, [row.id])).get(row.id)!.find(value => value.id === account)!;
+    });
   }
   async remove(organizationId: string, userId: string, id: string, revision: number): Promise<void> {
     await withSystemTx(this.pool, async tx => {

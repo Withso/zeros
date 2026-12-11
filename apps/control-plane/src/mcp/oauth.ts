@@ -10,16 +10,21 @@ import { openMcpMaterial, sealMcpMaterial, type McpEnvelope } from "./envelope.j
 import { McpOAuthProvider, MCP_CALLBACK_PATH, MCP_CLIENT_PATH, type OAuthMaterial } from "./oauth-provider.js";
 import { joinBasePath } from "../base-url.js";
 import { mcpPublicUrl, safeMcpFetch, withMcpSignal } from "./safe-fetch.js";
+import { defaultMcpAccount, mcpAccountBinding } from "./accounts.js";
 import { McpStore, mcpConflict, mcpNotFound, uuid, type McpRow } from "./store.js";
 import type { McpConfig, McpSecrets } from "./model.js";
 
 interface Attempt {
   id: string; org_id: string; owner_user_id: string; extension_id: string | null; expected_revision: number | null;
   binding: string; status: "preparing" | "pending" | "exchanging" | "connected" | "failed" | "cancelled" | "used";
-  envelope: McpEnvelope; expires_at: Date;
+  envelope: McpEnvelope; expires_at: Date; account_id: string | null;
 }
 interface AttemptMaterial { config: McpConfig; secrets: McpSecrets; material: OAuthMaterial; state: string }
-interface Grant { extension_id: string; org_id: string; owner_user_id: string; binding: string; revision: number; envelope: McpEnvelope; refresh_claim: string | null; refresh_started_at: Date | null }
+interface Grant {
+  extension_id: string; org_id: string; owner_user_id: string; binding: string; revision: number; envelope: McpEnvelope; refresh_claim: string | null; refresh_started_at: Date | null;
+  /** NULL: written by an older replica; it is the owner's Default account. */
+  account_id: string | null; envelope_binding: 1 | 2;
+}
 export interface McpAuthorization { headers: Record<string, string>; expiresAt?: number }
 const stateHash = (state: string) => createHash("sha256").update(state).digest();
 const authRequired = () => new HttpError(409, "mcp_auth_required", "Sign in to this MCP server");
@@ -39,6 +44,13 @@ export class McpOAuth {
   }
   private grantBinding(row: Grant) {
     return { organizationId: row.org_id, ownerUserId: row.owner_user_id, id: row.extension_id, revision: row.revision, purpose: "oauth" as const };
+  }
+  private openGrant(row: Grant): OAuthMaterial {
+    if (row.envelope_binding === 2 && row.account_id) {
+      try { return openMcpMaterial(row.envelope, mcpAccountBinding(row.org_id, row.owner_user_id, row.account_id, row.revision), this.store.keys) as OAuthMaterial; }
+      catch { /* An older replica's sign-in replaced the envelope but cannot reset envelope_binding. */ }
+    }
+    return openMcpMaterial(row.envelope, this.grantBinding(row), this.store.keys) as OAuthMaterial;
   }
   private provider(material: AttemptMaterial): McpOAuthProvider {
     return new McpOAuthProvider({ config: material.config, material: material.material, state: material.state,
@@ -171,7 +183,7 @@ export class McpOAuth {
         if (current.extension_id) {
           const server = await this.store.read(tx, current.org_id, current.owner_user_id, current.extension_id, true);
           if (server.revision !== current.expected_revision || server.oauth_binding !== current.binding) throw mcpConflict();
-          await this.saveGrant(tx, server, current.owner_user_id, provider.material);
+          await this.saveGrant(tx, server, current.owner_user_id, provider.material, current.account_id);
         }
         const envelope = sealMcpMaterial({ ...material, material: provider.material }, this.attemptBinding(attempt), this.store.keys);
         await tx.query("UPDATE organization_mcp_oauth_attempts SET status='connected',envelope=$2 WHERE id=$1", [attempt.id, envelope]);
@@ -184,24 +196,29 @@ export class McpOAuth {
   private async failAttempt(id: string): Promise<void> {
     await withSystemTx(this.store.pool, tx => tx.query("UPDATE organization_mcp_oauth_attempts SET status='failed',envelope='{}' WHERE id=$1 AND status IN ('preparing','pending','exchanging')", [id])).catch(() => {});
   }
-  private async saveGrant(tx: Tx, row: McpRow, userId: string, material: OAuthMaterial): Promise<void> {
+  private async saveGrant(tx: Tx, row: McpRow, userId: string, material: OAuthMaterial, accountId: string | null): Promise<void> {
     if (!material.tokens?.access_token || /[\r\n\0]/.test(material.tokens.access_token) ||
       material.tokens.access_token.length > 16384 || material.tokens.token_type.toLowerCase() !== "bearer") throw failed();
     const old = (await tx.query<Grant>("SELECT * FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 FOR UPDATE", [row.id, userId])).rows[0];
     const revision = (old?.revision ?? 0) + 1;
-    const envelope = sealMcpMaterial(material, { organizationId: row.org_id, ownerUserId: userId, id: row.id, revision, purpose: "oauth" }, this.store.keys);
-    await tx.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(extension_id,owner_user_id) DO UPDATE SET binding=excluded.binding,revision=excluded.revision,
+    // The grant key stays (extension, member) until the contract migration,
+    // so the sign-in always lands in that member's one account.
+    const account = accountId ?? old?.account_id ?? await defaultMcpAccount(tx, row.id, row.org_id, userId);
+    if (old?.account_id && old.account_id !== account) throw failed();
+    const envelope = sealMcpMaterial(material, mcpAccountBinding(row.org_id, userId, account, revision), this.store.keys);
+    await tx.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable,account_id,envelope_binding)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,2) ON CONFLICT(extension_id,owner_user_id) DO UPDATE SET binding=excluded.binding,revision=excluded.revision,
       envelope=excluded.envelope,access_expires_at=excluded.access_expires_at,refreshable=excluded.refreshable,
+      account_id=excluded.account_id,envelope_binding=excluded.envelope_binding,
       sign_in_revision=organization_mcp_oauth.sign_in_revision+1,refresh_claim=NULL,refresh_started_at=NULL`,
-    [row.id, userId, row.org_id, row.oauth_binding, revision, envelope, material.expiresAt === undefined ? null : new Date(material.expiresAt), !!material.tokens.refresh_token]);
+    [row.id, userId, row.org_id, row.oauth_binding, revision, envelope, material.expiresAt === undefined ? null : new Date(material.expiresAt), !!material.tokens.refresh_token, account]);
   }
   private async attach(tx: Tx, org: string, user: string, id: string, row: McpRow): Promise<void> {
     const attempt = (await tx.query<Attempt>(`SELECT * FROM organization_mcp_oauth_attempts
       WHERE id=$1 AND org_id=$2 AND owner_user_id=$3 AND status='connected' AND expires_at>clock_timestamp() FOR UPDATE`, [uuid(id), org, user])).rows[0];
     if (!attempt || attempt.binding !== row.oauth_binding || (attempt.extension_id && attempt.extension_id !== row.id)) throw failed();
     const material = openMcpMaterial(attempt.envelope, this.attemptBinding(attempt), this.store.keys) as AttemptMaterial;
-    await this.saveGrant(tx, row, user, material.material);
+    await this.saveGrant(tx, row, user, material.material, attempt.account_id);
     await tx.query("UPDATE organization_mcp_oauth_attempts SET status='used',envelope='{}' WHERE id=$1", [id]);
   }
 
@@ -255,7 +272,7 @@ export class McpOAuth {
       await this.store.member(tx, org, user);
       const grant = (await tx.query<Grant>("SELECT * FROM organization_mcp_oauth WHERE extension_id=$1 AND owner_user_id=$2 AND org_id=$3 AND binding=$4", [id, user, org, row.oauth_binding])).rows[0];
       if (!grant) throw authRequired();
-      const material = openMcpMaterial(grant.envelope, this.grantBinding(grant), this.store.keys) as OAuthMaterial;
+      const material = this.openGrant(grant);
       const usable = !force && material.tokens?.access_token && (material.expiresAt === undefined || material.expiresAt > Date.now() + 60_000);
       if (usable && !grant.refresh_claim) return { grant, material, refresh: false };
       if (grant.refresh_claim) {
@@ -285,12 +302,15 @@ export class McpOAuth {
           const current = await this.store.read(tx, org, user, id);
           if (current.revision !== row.revision || current.oauth_binding !== row.oauth_binding) throw mcpConflict();
           const revision = state.grant.revision + 1;
-          const envelope = sealMcpMaterial(material, { organizationId: org, ownerUserId: user, id, revision, purpose: "oauth" }, this.store.keys);
+          // Renewal re-seals the grant to its account; a grant an older
+          // replica saved without one joins the Default account first.
+          const account = state.grant.account_id ?? await defaultMcpAccount(tx, id, org, user);
+          const envelope = sealMcpMaterial(material, mcpAccountBinding(org, user, account, revision), this.store.keys);
           const updated = await tx.query(`UPDATE organization_mcp_oauth SET revision=$5,envelope=$6,refresh_claim=NULL,refresh_started_at=NULL,
-            access_expires_at=$8,refreshable=$9
-            WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$3 AND refresh_claim=$4 AND binding=$7`,
+            access_expires_at=$8,refreshable=$9,account_id=$10,envelope_binding=2
+            WHERE extension_id=$1 AND owner_user_id=$2 AND revision=$3 AND refresh_claim=$4 AND binding=$7 AND account_id=$10`,
           [id, user, state.grant.revision, claim, revision, envelope, row.oauth_binding,
-            material.expiresAt === undefined ? null : new Date(material.expiresAt), !!material.tokens?.refresh_token]);
+            material.expiresAt === undefined ? null : new Date(material.expiresAt), !!material.tokens?.refresh_token, account]);
           if (!updated.rowCount) throw mcpConflict();
         });
       } catch {
