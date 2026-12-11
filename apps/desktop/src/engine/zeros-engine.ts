@@ -8,6 +8,8 @@ import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { ScopedMcpGateways, sameGatewayBackends } from "./agents/gateway/scoped-gateways";
 import { commitMcpCredentials, mcpSaveInputSchema } from "./settings/mcp-configuration";
+import { importMcpServersFromToml } from "./settings/mcp-import";
+import { mcpLocalStoreEnabled } from "./settings/mcp-local-store";
 import { probeMcpServer } from "./agents/gateway/probe";
 import { claudeOrganizationStartupCode } from "@zeros/protocol/claude-startup-notice";
 import { conversationModePort } from "./design/conversation-mode";
@@ -858,6 +860,11 @@ export class ZerosEngine {
   private mcpVault: OAuthVault | null = null;
   /** Host restoration may arrive before the vault exists. */
   private mcpVaultSeed: VaultSnapshot | null = null;
+  private markMcpVaultSeeded: () => void = () => {};
+  /** Settles when the host's durable vault arrives; a host with nothing stored sends an empty seed. */
+  private readonly mcpVaultSeeded = new Promise<void>((resolve) => {
+    this.markMcpVaultSeeded = resolve;
+  });
   /** Debounce for the persist control-fd write (token refresh can fire often). */
   private vaultPersistTimer: ReturnType<typeof setTimeout> | null = null;
   private local: LocalTransport;
@@ -2396,6 +2403,38 @@ export class ZerosEngine {
     return this.mcpVault;
   }
 
+  /** With the dev-only local store on, move This computer MCP servers from
+   *  TOML into zeros.db once, then re-resolve so sessions and gateways read
+   *  the store. Off, or after a refused vault write, TOML stays the source. */
+  private async importMcpServersOnce(): Promise<void> {
+    if (!mcpLocalStoreEnabled()) return;
+    try {
+      const report = await importMcpServersFromToml({
+        vault: this.ensureMcpVault(),
+        vaultSeeded: () => this.mcpVaultSeeded,
+        persist: (snapshot) => this.vaultConfirmation.persist(snapshot),
+        holdVaultPersist: () => {
+          this.vaultTransactionCount++;
+          if (this.vaultPersistTimer) { clearTimeout(this.vaultPersistTimer); this.vaultPersistTimer = null; }
+          return () => { this.vaultTransactionCount--; this.scheduleVaultPersist(); };
+        },
+      });
+      if (report.status === "blocked") {
+        console.warn(`[Zeros] MCP import is waiting: ${report.blocked.length} settings item(s) need attention; settings files stay in use.`);
+        return;
+      }
+      if (report.status !== "imported") return;
+      console.log(
+        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.notes.length} note(s)`,
+      );
+      this.loadMcpRegistry();
+      this.reloadGateway();
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["settings"] }));
+    } catch (error) {
+      console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
+    }
+  }
+
   /** Coalesce a burst of vault writes (e.g. a refresh that rotates several
    *  tokens) into one control-fd message. */
   private scheduleVaultPersist(): void {
@@ -2838,6 +2877,8 @@ export class ZerosEngine {
     // joins this chain, so neither observes a half-started gateway.
     this.mcpGatewayRetired = false;
     this.gatewayReloadChain = this.gatewayReloadChain.then(() => this.startGateway());
+    // Off the reload chain: the import may wait for the host's vault seed.
+    void this.importMcpServersOnce();
 
     // 4. Start the retired selector-index watcher only with that subsystem.
     if (LEGACY_DESIGN_SELECTOR_INDEX_ENABLED) {
@@ -10028,8 +10069,11 @@ export class ZerosEngine {
         msg.data && typeof msg.data === "object" && !Array.isArray(msg.data)
           ? (msg.data as VaultSnapshot)
           : {};
-      if (this.mcpVault) this.mcpVault.restore(data);
-      else this.mcpVaultSeed = data;
+      // An empty seed only says nothing is stored; it must not drop what this engine already minted.
+      if (this.mcpVault) {
+        if (Object.keys(data).length) this.mcpVault.restore(data);
+      } else this.mcpVaultSeed = data;
+      this.markMcpVaultSeeded();
     }
   }
 
