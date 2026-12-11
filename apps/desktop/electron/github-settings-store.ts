@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { zerosDataDir } from "../src/engine/db/paths";
+import { readBoundedUtf8FileSync } from "../src/engine/files/bounded-read-sync";
 import {
   managedSettingsPath,
   readSettingsFile,
@@ -26,6 +27,8 @@ interface StoredFile {
   /** Set once settings.toml was copied in; later reads never look at it again. */
   imported: boolean;
   github: GithubSettings;
+  /** Choices removed while the copy was still waiting (a malformed settings.toml); the copy leaves them out. */
+  cleared?: GithubSettingKey[];
 }
 
 export function githubSettingsPath(dataDir = zerosDataDir()): string {
@@ -43,17 +46,28 @@ function pick(table: unknown): GithubSettings {
   return out;
 }
 
+class UnrecognizedGithubSettingsError extends Error {}
+
 function readStored(file: string): StoredFile | null {
   let text: string;
   try {
-    text = readFileSync(file, "utf8");
+    text = readBoundedUtf8FileSync(file, 64 * 1024, { noFollow: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw error;
   }
   const parsed = JSON.parse(text) as unknown;
-  if (!isPlainObject(parsed) || parsed.version !== 1) throw new Error("unrecognized GitHub settings file");
-  return { version: 1, imported: parsed.imported === true, github: pick(parsed.github) };
+  if (!isPlainObject(parsed) || parsed.version !== 1) throw new UnrecognizedGithubSettingsError();
+  const cleared = Array.isArray(parsed.cleared)
+    ? KEYS.filter((key) => (parsed.cleared as unknown[]).includes(key))
+    : [];
+  return {
+    version: 1,
+    imported: parsed.imported === true,
+    github: pick(parsed.github),
+    ...(cleared.length > 0 ? { cleared } : {}),
+  };
 }
 
 function writeStored(file: string, stored: StoredFile): void {
@@ -67,11 +81,40 @@ function writeStored(file: string, stored: StoredFile): void {
   }
 }
 
+const LOGGED_ERROR_CODES = new Set(["EACCES", "EPERM", "ELOOP", "EISDIR", "EINVAL", "EIO", "EBUSY", "EMFILE", "ENFILE", "ENOSPC", "EROFS"]);
+
+/** A closed category for logs: parser and file errors can carry the file's own text. */
+function failureCategory(error: unknown): string {
+  if (error instanceof SyntaxError) return "not valid JSON";
+  if (error instanceof UnrecognizedGithubSettingsError) return "unrecognized format";
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" && LOGGED_ERROR_CODES.has(code) ? code : "unreadable";
+}
+
 /** settings.toml is copied once; a malformed file is retried at the next launch rather than recorded as empty. */
 let importAttempted = false;
+/** The choices copied from settings.toml when saving the copy failed: reads keep them, and each read saves again. */
+let unsavedImport: GithubSettings | null = null;
 
 export function resetGithubSettingsStoreForTesting(): void {
   importAttempted = false;
+  unsavedImport = null;
+}
+
+/** Choices made in this file before the copy win over the older file's, and choices removed meanwhile stay removed. */
+function completeImport(file: string, stored: StoredFile, copied: GithubSettings): StoredFile {
+  const cleared = new Set(stored.cleared ?? []);
+  const kept: GithubSettings = {};
+  for (const key of KEYS) if (copied[key] !== undefined && !cleared.has(key)) kept[key] = copied[key];
+  const next: StoredFile = { version: 1, imported: true, github: { ...kept, ...stored.github } };
+  try {
+    writeStored(file, next);
+    unsavedImport = null;
+  } catch (error) {
+    unsavedImport = copied;
+    console.warn(`[github] could not save GitHub settings (${failureCategory(error)}); retrying on the next read`);
+  }
+  return next;
 }
 
 function loadStored(file = githubSettingsPath()): StoredFile {
@@ -80,22 +123,20 @@ function loadStored(file = githubSettingsPath()): StoredFile {
     stored = readStored(file) ?? { version: 1, imported: false, github: {} };
   } catch (error) {
     // A damaged file of ours reads as no choices; it must not bring back the older file's.
-    console.warn("[github] GitHub settings are unreadable; using defaults:", error instanceof Error ? error.message : String(error));
+    console.warn(`[github] GitHub settings are unreadable (${failureCategory(error)}); using defaults`);
     return { version: 1, imported: true, github: {} };
   }
-  if (stored.imported || importAttempted) return stored;
+  if (stored.imported) {
+    unsavedImport = null;
+    return stored;
+  }
+  if (unsavedImport) return completeImport(file, stored, unsavedImport);
+  if (importAttempted) return stored;
   importAttempted = true;
   seedUserSettingsFromLegacyRoot();
   const user = readSettingsFile(userSettingsPath());
   if (user.error) return stored;
-  // Choices made in this file before the copy win over the older file's.
-  const next: StoredFile = { version: 1, imported: true, github: { ...pick(user.doc.github), ...stored.github } };
-  try {
-    writeStored(file, next);
-  } catch (error) {
-    console.warn("[github] could not save GitHub settings:", error instanceof Error ? error.message : String(error));
-  }
-  return next;
+  return completeImport(file, stored, pick(user.doc.github));
 }
 
 /** Effective values: this Mac's choices with managed policy on top, as the settings resolver merges them. */
@@ -114,11 +155,20 @@ export function writeGithubSettings(patch: Partial<Record<GithubSettingKey, stri
   const file = githubSettingsPath();
   const stored = loadStored(file);
   const github: GithubSettings = { ...stored.github };
+  // Until settings.toml is copied, a removal is recorded so that copy cannot bring the choice back.
+  const cleared = new Set(stored.imported ? [] : (stored.cleared ?? []));
   for (const key of KEYS) {
     if (!Object.hasOwn(patch, key)) continue;
     const value = patch[key];
-    if (value === null || value === undefined) delete github[key];
-    else github[key] = value;
+    if (value === null || value === undefined) {
+      delete github[key];
+      if (!stored.imported) cleared.add(key);
+    } else github[key] = value;
   }
-  writeStored(file, { version: 1, imported: stored.imported, github });
+  writeStored(file, {
+    version: 1,
+    imported: stored.imported,
+    github,
+    ...(cleared.size > 0 ? { cleared: KEYS.filter((key) => cleared.has(key)) } : {}),
+  });
 }

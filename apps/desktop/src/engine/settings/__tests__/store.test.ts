@@ -11,6 +11,7 @@ import {
 import { projectIdForRoot } from "../../db/projects";
 import {
   configureWorkspaceSettingsKeyLookup,
+  deleteWorkspaceSettings,
   onSettingsCommit,
   patchSettingsLayer,
   readSettingsLayer,
@@ -102,6 +103,20 @@ describe("settings store", () => {
     expect(rows("workspace_settings").map((row) => [row.workspace_key, row.value])).toEqual([["ws-1", "b"]]);
     expect(readSettingsLayer({ layer: "workspace-local", checkout }).doc).toEqual({ git: { base_branch: "b" } });
     expect(readSettingsLayer({ layer: "user" }).exists).toBe(false);
+  });
+
+  it("does not bring back a deleted workspace's settings through its checkout's earlier path-keyed read", () => {
+    const checkout = path.join(dir, "kept-checkout");
+    let registered: string | null = null;
+    configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? registered : null));
+    const ref: SettingsLayerRef = { layer: "workspace-local", checkout };
+    writeSettingsLayer(ref, { git: { base_branch: "before-registration" } });
+    expect(readSettingsLayer(ref).doc).toEqual({ git: { base_branch: "before-registration" } });
+    registered = "ws-kept";
+    expect(readSettingsLayer(ref).doc).toEqual({ git: { base_branch: "before-registration" } });
+    deleteWorkspaceSettings("ws-kept");
+    registered = null;
+    expect(readSettingsLayer(ref)).toMatchObject({ doc: {}, exists: false });
   });
 
   it("serves reads from cache, invalidated by commits, and returns copies", () => {

@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { zerosDataDir } from "../db/paths";
-import { repoLocalSettingsPath, repoSettingsPath, writeSettingsFileRaw } from "./files";
-import { ensureLocalSettingsIgnored, workspaceSettingsPath } from "./personal-repo";
+import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
+import { repoLocalSettingsPath, writeSettingsFileRaw } from "./files";
+import { ensureLocalSettingsIgnored, personalWorkspaceRoot, workspaceSettingsPath } from "./personal-repo";
 import { deleteWorkspaceSettings } from "./store";
 
 /**
@@ -16,10 +17,26 @@ export function workspaceSettingsBackupPath(workspaceId: string): string {
   return path.join(zerosDataDir(), "workspace-settings", `${name}.toml`);
 }
 
-/** The checkout's settings file as it is; never renamed or created. */
-function existingWorkspaceSettingsFile(root: string): string | null {
-  for (const file of [repoSettingsPath(root), repoLocalSettingsPath(root)]) if (existsSync(file)) return file;
-  return null;
+/**
+ * The checkout's private settings file, as the workspace layer reads it, without renaming anything: the selected
+ * file (settings.local.toml when the branch tracks settings.toml), else an older settings.local.toml still in place.
+ */
+function selectedWorkspaceSettingsFile(root: string): string {
+  const checkout = personalWorkspaceRoot(root);
+  const selected = workspaceSettingsPath(checkout);
+  const legacy = repoLocalSettingsPath(checkout);
+  return selected !== legacy && !existsSync(selected) && existsSync(legacy) ? legacy : selected;
+}
+
+/** The file's bytes, opened once without following links; null when it does not exist. */
+function readPrivateSettingsFile(file: string): string | null {
+  try {
+    return readBoundedUtf8FileSync(file, 4 * 1024 * 1024, { noFollow: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
 }
 
 /** Keep workspace settings outside Git, including invalid TOML so archiving does not lose edits. */
@@ -28,9 +45,8 @@ export function backupWorkspaceSettings(
   root: string,
 ): void {
   if (!existsSync(root)) return; // retain the pre-hook recovery copy
-  const source = existingWorkspaceSettingsFile(root);
-  if (source)
-    writeSettingsFileRaw(workspaceSettingsBackupPath(workspaceId), readFileSync(source, "utf8"));
+  const text = readPrivateSettingsFile(selectedWorkspaceSettingsFile(root));
+  if (text !== null) writeSettingsFileRaw(workspaceSettingsBackupPath(workspaceId), text);
   else removeWorkspaceSettingsBackup(workspaceId);
 }
 
@@ -40,7 +56,7 @@ export function restoreWorkspaceSettings(
 ): void {
   const source = workspaceSettingsBackupPath(workspaceId);
   // On resumed restore, leave the published file alone so edits since the first restore survive.
-  if (!existsSync(source) || existingWorkspaceSettingsFile(root)) return;
+  if (!existsSync(source) || existsSync(selectedWorkspaceSettingsFile(root))) return;
   const target = workspaceSettingsPath(root);
   ensureLocalSettingsIgnored(
     root,

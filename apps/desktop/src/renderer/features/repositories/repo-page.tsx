@@ -21,10 +21,14 @@
 //          `.zeros/settings.local.toml` (MCP servers stay in that file).
 //
 //          Settings editing is personal-scope only — every write lands
-//          in this Mac's settings database, keyed to the repository (by its
-//          Git remote when it has one). Linked worktrees use that same owner.
-//          The retired shared and personal repo files are import input only; user defaults and any applicable
-//          managed/cloud policy retain their provenance tags.
+//          in this Mac's settings database, keyed to the repository folder
+//          (its main checkout; linked worktrees use that checkout's layer).
+//          The Git remote only helps recognise a moved folder; it is not the key.
+//          The retired shared and personal repo files are import input for the
+//          values the database holds. MCP servers and literal env values stay
+//          in the personal file, which is still read and written for them.
+//          User defaults and any applicable managed/cloud policy retain their
+//          provenance tags.
 //
 // Reached from a sidebar repository's settings and Configuration actions, its
 // context menu ("Repository Settings"), and the legacy `repo:<id>:<section>`

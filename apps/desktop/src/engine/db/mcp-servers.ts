@@ -570,7 +570,11 @@ export function moveMcpRepository(fromRepoId: string, toRepoId: string): McpRepo
       `UPDATE mcp_servers SET deleted_at = datetime('now'), version = version + 1, updated_at = datetime('now') WHERE id = ?`,
     );
     for (const row of removed) softDelete.run(row.id);
-    db.prepare("UPDATE mcp_servers SET repo_id = ?, updated_at = datetime('now') WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    // A new version, so a save read before the move fails its version check instead of writing the old id back.
+    db.prepare("UPDATE mcp_servers SET repo_id = ?, version = version + 1, updated_at = datetime('now') WHERE repo_id = ?").run(
+      toRepoId,
+      fromRepoId,
+    );
     db.prepare("UPDATE OR IGNORE mcp_account_repos SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
     db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
     return { removed };

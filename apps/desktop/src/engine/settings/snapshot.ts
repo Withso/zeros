@@ -30,15 +30,26 @@ export function settingsSnapshotFrom(userDoc: RawSettingsDoc): RawSettingsDoc {
   return Object.keys(providers).length > 0 ? { providers } : {};
 }
 
-export function writeSettingsSnapshot(doc: RawSettingsDoc, file = settingsSnapshotPath()): void {
+function writeSnapshotFile(content: Record<string, unknown>, file: string): void {
   mkdirSync(path.dirname(file), { recursive: true });
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, `${JSON.stringify({ version: SNAPSHOT_VERSION, settings: doc })}\n`, { mode: 0o600 });
+    writeFileSync(temp, `${JSON.stringify({ version: SNAPSHOT_VERSION, ...content })}\n`, { mode: 0o600 });
     renameSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
   }
+}
+
+export function writeSettingsSnapshot(doc: RawSettingsDoc, file = settingsSnapshotPath()): void {
+  writeSnapshotFile({ settings: doc }, file);
+}
+
+/** This Mac's settings are not known yet (settings.toml could not be imported): readers report an error, not defaults. */
+export const SETTINGS_SNAPSHOT_UNAVAILABLE = "This Mac's settings file could not be read.";
+
+export function writeUnavailableSettingsSnapshot(file = settingsSnapshotPath()): void {
+  writeSnapshotFile({ unavailable: true }, file);
 }
 
 export interface SettingsSnapshotRead {
@@ -58,7 +69,9 @@ export function readSettingsSnapshot(file = settingsSnapshotPath()): SettingsSna
     return { doc: {}, exists: true, error: String((error as Error).message ?? error) };
   }
   try {
-    const parsed = JSON.parse(text) as { version?: unknown; settings?: unknown };
+    const parsed = JSON.parse(text) as { version?: unknown; settings?: unknown; unavailable?: unknown };
+    if (parsed.version === SNAPSHOT_VERSION && parsed.unavailable === true)
+      return { doc: {}, exists: true, error: SETTINGS_SNAPSHOT_UNAVAILABLE };
     if (parsed.version !== SNAPSHOT_VERSION || !isPlainObject(parsed.settings))
       return { doc: {}, exists: true, error: "unrecognized settings snapshot" };
     return { doc: settingsSnapshotFrom(parsed.settings), exists: true };

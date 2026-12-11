@@ -3,7 +3,7 @@ import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
-import { resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
@@ -426,7 +426,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     ...(mcp ? { mcpAuthorization: async (context, check, id, force) => {
       const { workspace } = await execution.workspace(context.workspace_id, context.user_id!);
       const target = await github.identities.primary(workspace); await check();
-      const result = await mcp.oauth.authorizationForRepository(context.org_id, context.user_id!, workspace.repository, id, force, target);
+      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force);
       await check(); return result;
     } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAuthorization"> : {}),
     material: (context, check, transaction) => {
@@ -709,8 +709,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
-      return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
-        await github.identities.primary(workspace));
+      return authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, await github.identities.primary(workspace), id, force);
     } } : {}),
     promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",

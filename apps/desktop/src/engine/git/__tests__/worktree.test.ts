@@ -34,6 +34,10 @@ import { GitError } from "../errors";
 import * as contextArchive from "../../files/archived-contexts";
 import { opSettingsRead, opSettingsWrite } from "../../settings/ops";
 import { ensureLocalSettingsIgnored } from "../../settings/personal-repo";
+import {
+  backupWorkspaceSettings,
+  workspaceSettingsBackupPath,
+} from "../../settings/workspace-settings-backup";
 import { readSettingsLayer } from "../../settings/store";
 import { worktreeSeedPath } from "../../db/paths";
 import { tmpdir } from "node:os";
@@ -3798,6 +3802,14 @@ printf ran > '${sentinel}'
       { prompts: { general: "Workspace private override" } },
       created.path,
     );
+    // The private file beside the tracked one still holds what zeros.db does not (MCP servers).
+    const privateText =
+      '# private\n[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
+    ensureLocalSettingsIgnored(created.path, ".zeros/settings.local.toml");
+    await writeFile(
+      path.join(created.path, ".zeros/settings.local.toml"),
+      privateText,
+    );
     await archiveWorkspace({
       workspaceId: created.workspaceId,
       stashUncommitted: true,
@@ -3817,8 +3829,28 @@ printf ran > '${sentinel}'
       await readFile(path.join(restored.path, ".zeros/settings.toml"), "utf8"),
     ).toBe(sharedText);
     expect(
+      await readFile(
+        path.join(restored.path, ".zeros/settings.local.toml"),
+        "utf8",
+      ),
+    ).toBe(privateText);
+    expect(
       opSettingsRead("workspace-local", restored.path).doc.prompts,
     ).toEqual({ general: "Workspace private override" });
+  });
+
+  it("does not copy a symbolic link's target into the workspace settings backup", async () => {
+    const created = await createWorkspace({ repoRoot });
+    const outside = path.join(workdir, "outside-settings.toml");
+    await writeFile(outside, "# outside the checkout\n");
+    await mkdir(path.join(created.path, ".zeros"), { recursive: true });
+    await symlink(outside, path.join(created.path, ".zeros/settings.toml"));
+    expect(() =>
+      backupWorkspaceSettings(created.workspaceId, created.path),
+    ).toThrow();
+    expect(existsSync(workspaceSettingsBackupPath(created.workspaceId))).toBe(
+      false,
+    );
   });
 
   it("preserves private settings when an alias prevents Git from proving checkout ownership", async () => {
@@ -3827,7 +3859,7 @@ printf ran > '${sentinel}'
     await mkdir(stateRoot, { recursive: true });
     await symlink(actual, path.join(stateRoot, "worktrees"), "dir");
     const created = await createWorkspace({ repoRoot });
-    const before = '[mcp.servers.local]\ncommand = "echo"\n';
+    const before = '[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
     await mkdir(path.join(created.path, ".zeros"), { recursive: true });
     await writeFile(path.join(created.path, ".zeros/settings.toml"), before);
     await expect(
@@ -3847,7 +3879,7 @@ printf ran > '${sentinel}'
     // A file older builds left behind, still holding what zeros.db does not (MCP servers).
     // "wx" also proves a new workspace gets no settings file of its own.
     const contents =
-      '# private workspace preference\n[mcp.servers.local]\ncommand="echo"\n';
+      '# private workspace preference\n[[mcp.servers]]\nname = "local"\ncommand = "echo"\n';
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, contents, { flag: "wx" });
     ensureLocalSettingsIgnored(created.path, ".zeros/settings.toml");

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +12,12 @@ import {
   readLocalLayer,
   resetLocalSettingsLayersForTesting,
 } from "../local-layers";
-import { pendingSettingsFileCount, resetPendingSettingsFilesForTesting, setSettingsFileRenameForTesting } from "../files";
+import {
+  pendingSettingsFileCount,
+  pendingSettingsFilePath,
+  resetPendingSettingsFilesForTesting,
+  setSettingsFileRenameForTesting,
+} from "../files";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
 import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
@@ -181,6 +186,28 @@ describe("repository settings belong to the folder and follow it when it moves (
     expect(setup(fresh)).toBeUndefined();
   });
 
+  it("finds its settings again when a folder is renamed back after another name took them over", () => {
+    const first = repo("roundtrip", undefined, WIDGETS);
+    opSettingsWrite("repo-local", { scripts: { setup: "kept" } }, first);
+    const second = path.join(dir, "roundtrip-renamed");
+    renameSync(first, second);
+    expect(setup(second)).toBe("kept");
+    renameSync(second, first);
+    expect(setup(first)).toBe("kept");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(first)]));
+  });
+
+  it("adopts the settings a moved folder's unchanged imported file was saved over", () => {
+    const before = repo("carried", '[scripts]\nsetup = "old"\n', WIDGETS);
+    expect(setup(before)).toBe("old");
+    opSettingsWrite("repo-local", { scripts: { setup: "new" } }, before);
+    const after = path.join(dir, "carried-moved");
+    renameSync(before, after);
+    relaunch();
+    expect(setup(after)).toBe("new");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(after)]));
+  });
+
   it("shares the main checkout's settings with its worktrees", () => {
     const main = repo("main-checkout", undefined, WIDGETS);
     git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
@@ -270,6 +297,53 @@ describe("settings in zeros.db, a file held open by another program", () => {
     expect(pendingSettingsFileCount()).toBe(0);
   });
 
+  it("keeps a held file's values in an owner-only pending copy that outlives a restart", () => {
+    const root = repo("mcp-held-restart", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const before = readFileSync(file, "utf8");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+    patchLocalLayer(ref, { env: { LOCAL_VALUE: "kept-across-restart" } });
+    expect(statSync(pendingSettingsFilePath(file)).mode & 0o777).toBe(0o600);
+    expect(readdirSync(path.join(root, ".zeros"))).toEqual(["settings.local.toml"]);
+
+    relaunch();
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ LOCAL_VALUE: "kept-across-restart" });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    setSettingsFileRenameForTesting(null);
+    relaunch();
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ LOCAL_VALUE: "kept-across-restart" });
+    expect(readFileSync(file, "utf8")).toContain("kept-across-restart");
+    expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("reports a partial save, keeping zeros.db's commit, when not even a pending copy can be kept", () => {
+    const root = repo("mcp-held-nowhere", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const before = readFileSync(file, "utf8");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // A file where the pending folder belongs: the copy cannot be written either.
+    mkdirSync(path.dirname(path.dirname(pendingSettingsFilePath(file))), { recursive: true });
+    writeFileSync(path.dirname(pendingSettingsFilePath(file)), "");
+    setSettingsFileRenameForTesting(held("EPERM"));
+    let failure: unknown;
+    try {
+      patchLocalLayer(ref, { scripts: { setup: "make" }, env: { LOCAL_VALUE: "not-in-any-message" } });
+    } catch (error) {
+      failure = error;
+    }
+    expect(String(failure)).toMatch(/Settings were saved, but .* could not be updated \(EPERM\)/);
+    expect(String(failure)).not.toContain("not-in-any-message");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("not-in-any-message");
+    expect(readSettingsLayer(ref).doc.scripts).toMatchObject({ setup: "make" });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(readLocalLayer(ref).doc.env).toBeUndefined();
+  });
+
   it("builds the next save on the values a held file is still owed", () => {
     const root = repo("mcp-held-next", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
     const file = path.join(root, ".zeros", "settings.local.toml");
@@ -288,7 +362,7 @@ describe("settings in zeros.db, a file held open by another program", () => {
 });
 
 describe("settings in zeros.db", () => {
-  it("imports settings.toml once, then neither reads nor rewrites it", () => {
+  it("imports settings.toml once: later edits to the file do not replace stored Git settings, and saving them leaves the file as it is", () => {
     const file = path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
     writeFileSync(file, '[git]\nbase_branch = "develop"\n');
     importLocalSettingsAtBoot();
@@ -343,6 +417,30 @@ describe("settings in zeros.db", () => {
     expect(readLocalLayer(ref).doc).toMatchObject({
       scripts: { setup: "make" },
       mcp: { servers: [{ name: "search", command: "search-server" }] },
+    });
+  });
+
+  it("imports a repository file again once a malformed one is repaired, without a relaunch", () => {
+    const root = repo("repaired", "[scripts\n");
+    expect(opSettingsResolve(root).warnings.join(" ")).toMatch(/malformed/);
+    expect(setup(root)).toBeUndefined();
+    writeOwnFile(root, '[scripts]\nsetup = "repaired-setup"\n');
+    expect(setup(root)).toBe("repaired-setup");
+    expect(opSettingsResolve(root).warnings.join(" ")).not.toMatch(/malformed/);
+  });
+
+  it("reports settings as unavailable to Electron until a malformed settings.toml imports", () => {
+    const file = path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
+    writeFileSync(file, '[providers.claude]\nexecutable_path = "/opt/claude"\n[git\n');
+    importLocalSettingsAtBoot();
+    publishSettingsSnapshot();
+    expect(readSettingsSnapshot().error).toEqual(expect.any(String));
+
+    writeFileSync(file, '[providers.claude]\nexecutable_path = "/opt/claude/bin/claude"\n');
+    expect(opSettingsResolve().effective.providers).toMatchObject({ claude: { executable_path: "/opt/claude/bin/claude" } });
+    expect(readSettingsSnapshot()).toEqual({
+      doc: { providers: { claude: { executable_path: "/opt/claude/bin/claude" } } },
+      exists: true,
     });
   });
 

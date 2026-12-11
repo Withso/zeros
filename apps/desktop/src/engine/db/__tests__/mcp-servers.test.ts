@@ -299,11 +299,21 @@ describe("MCP rows of a moved repository", () => {
     // remove is, so Undo brings it back there under another name.
     expect(getMcpServer(clash.id)).toBeNull();
     const removed = getMcpServer(clash.id, { includeDeleted: true });
-    expect(removed).toMatchObject({ repoId: "proj_new", version: clash.version + 1 });
+    // Removed, then moved: each is a change of its own.
+    expect(removed).toMatchObject({ repoId: "proj_new", version: clash.version + 2 });
     expect(removed?.deletedAt).not.toBeNull();
     expect(listMcpServers({ repoId: "proj_old", includeDeleted: true }).filter((row) => row.repoId === "proj_old")).toEqual([]);
     expect(errorCode(() => restoreMcpServer(clash.id))).toBe("NAME_TAKEN");
     expect(restoreMcpServer(clash.id, { name: "search (moved)" })).toMatchObject({ repoId: "proj_new", deletedAt: null });
+  });
+
+  it("gives a moved server a new version, so a save read before the move is refused", () => {
+    freshDb();
+    const docs = insertMcpServer(http("docs", { repoId: "proj_old" }));
+    moveMcpRepository("proj_old", "proj_new");
+    expect(getMcpServer(docs.id)).toMatchObject({ repoId: "proj_new", version: docs.version + 1 });
+    expect(errorCode(() => updateMcpServer(docs.id, docs.version, { repoId: "proj_old" }))).toBe("STALE_VERSION");
+    expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
   });
 
   it("moves an already removed server without touching the new id's live one", () => {
