@@ -617,12 +617,15 @@ async function scheduleAccount(
       );
     }
 
+    // The default organization counts like any other: as its only owner with
+    // other members, the account must hand it over first.
     const owned = await tx.query<{
       id: string;
+      is_personal: boolean;
       member_count: string | number;
       owner_count: string | number;
     }>(
-      `SELECT o.id,
+      `SELECT o.id, o.is_personal,
               (
                 SELECT count(*)::integer
                 FROM organization_members members
@@ -636,7 +639,7 @@ async function scheduleAccount(
        FROM organizations o
        JOIN organization_members mine
          ON mine.org_id = o.id AND mine.user_id = $1 AND mine.role = 'owner'
-       WHERE NOT o.is_personal AND o.deleted_at IS NULL
+       WHERE o.deleted_at IS NULL
          AND o.lifecycle_status = 'active'
        ORDER BY o.id
        FOR UPDATE OF o`,
@@ -665,8 +668,10 @@ async function scheduleAccount(
 
     // A one-member Pro-style organization has no surviving owner, so it joins
     // the same grace period. Shared Business-style organizations remain owned
-    // by their other owners and keep all tenant data.
+    // by their other owners and keep all tenant data. The default organization
+    // cannot be scheduled on its own; the account purge settles it.
     for (const organization of owned.rows) {
+      if (organization.is_personal) continue;
       if (Number(organization.member_count) !== 1) continue;
       await scheduleOrganizationInTransaction(tx, {
         organizationId: organization.id,
@@ -1942,6 +1947,24 @@ export class DeletionLifecycleProcessor {
             OR email = $2::citext`,
         [subjects, account.rows[0].email],
       );
+      // Lock every default organization the account created or belongs to
+      // before the membership rows, in id order and matching the
+      // organization-then-member order of the membership routes, so no member
+      // can join between the count below and the delete. Membership matters
+      // too: a default organization retained for this account after its
+      // creator was purged has nobody else to settle it.
+      const defaultOrganizations = await tx.query<{ id: string }>(
+        `SELECT o.id FROM organizations o
+         WHERE o.is_personal
+           AND (o.created_by = $1
+                OR EXISTS (
+                  SELECT 1 FROM organization_members m
+                  WHERE m.org_id = o.id AND m.user_id = $1
+                ))
+         ORDER BY o.id
+         FOR UPDATE OF o`,
+        [request.target_user_id],
+      );
       await tx.query(`DELETE FROM team_members WHERE user_id = $1`, [
         request.target_user_id,
       ]);
@@ -1955,11 +1978,30 @@ export class DeletionLifecycleProcessor {
         `DELETE FROM security_notification_outbox WHERE user_id = $1`,
         [request.target_user_id],
       );
-      await tx.query(
-        `DELETE FROM organizations
-         WHERE created_by = $1 AND is_personal`,
-        [request.target_user_id],
-      );
+      // A default organization goes with the account only once nobody else
+      // belongs to it. Like a shared organization, one that still has
+      // other members keeps their data; scheduling already refused an
+      // account that was its only owner.
+      for (const organization of defaultOrganizations.rows) {
+        const remaining = await tx.query<{ count: number }>(
+          `SELECT count(*)::integer AS count
+           FROM organization_members WHERE org_id = $1`,
+          [organization.id],
+        );
+        if (remaining.rows[0]!.count > 0) {
+          await event(
+            tx,
+            request.id,
+            null,
+            "purge.default_organization_retained",
+            { organizationId: organization.id },
+          );
+          continue;
+        }
+        await tx.query(`DELETE FROM organizations WHERE id = $1`, [
+          organization.id,
+        ]);
+      }
       await tx.query("DELETE FROM cloud_v2_workspaces WHERE creator_user_id=$1 AND state='deleted'",[request.target_user_id]);
       await tx.query("DELETE FROM cloud_agent_credentials WHERE owner_user_id=$1",[request.target_user_id]);
       await tx.query("DELETE FROM cloud_agent_credential_mutations WHERE owner_user_id=$1",[request.target_user_id]);
