@@ -3,22 +3,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deviceProviderExecutable } from "../device-provider-path";
+import { settingsSnapshotPath, writeSettingsSnapshot } from "../snapshot";
 
 let device: string;
 let workspace: string;
+let dataDir: string;
 const settings = (path: string) => `[providers.antigravity]\nexecutable_path = "${path}"\n`;
+/** The engine publishes This Mac's executable paths; Electron reads them without opening zeros.db. */
+const publish = (path: string) => writeSettingsSnapshot({ providers: { antigravity: { executable_path: path } } });
 
 beforeEach(() => {
   device = mkdtempSync(join(tmpdir(), "zeros-provider-device-"));
   workspace = mkdtempSync(join(tmpdir(), "zeros-provider-workspace-"));
   vi.stubEnv("ZEROS_LOCAL_DEVELOPMENT", "0");
   vi.stubEnv("ZEROS_USER_SETTINGS_DIR", device);
+  dataDir = mkdtempSync(join(tmpdir(), "zeros-provider-data-"));
+  vi.stubEnv("ZEROS_DATA_DIR", dataDir);
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
   rmSync(device, { recursive: true, force: true });
   rmSync(workspace, { recursive: true, force: true });
+  rmSync(dataDir, { recursive: true, force: true });
 });
 
 describe("device provider executable", () => {
@@ -30,21 +37,31 @@ describe("device provider executable", () => {
     try {
       process.chdir(workspace);
       expect(deviceProviderExecutable("antigravity")).toBeUndefined();
-      writeFileSync(join(device, "settings.toml"), settings("  /device/agy  "));
+      publish("  /device/agy  ");
       expect(deviceProviderExecutable("antigravity")).toBe("/device/agy");
     } finally {
       process.chdir(cwd);
     }
   });
 
-  it("honors a managed override before the user override", () => {
+  it("no longer reads settings.toml once the engine stores it", () => {
     writeFileSync(join(device, "settings.toml"), settings("/device/agy"));
+    expect(deviceProviderExecutable("antigravity")).toBeUndefined();
+  });
+
+  it("honors a managed override before the user override", () => {
+    publish("/device/agy");
     writeFileSync(join(device, "settings.managed.toml"), settings("/managed/agy"));
     expect(deviceProviderExecutable("antigravity")).toBe("/managed/agy");
   });
 
-  it.each(["settings.toml", "settings.managed.toml"])("fails closed if %s is unreadable", file => {
-    writeFileSync(join(device, file), "[providers.antigravity\n");
+  it("fails closed if settings.managed.toml is unreadable", () => {
+    writeFileSync(join(device, "settings.managed.toml"), "[providers.antigravity\n");
+    expect(() => deviceProviderExecutable("antigravity")).toThrow("Couldn’t read the provider settings.");
+  });
+
+  it("fails closed if the published snapshot is unreadable", () => {
+    writeFileSync(settingsSnapshotPath(), "{");
     expect(() => deviceProviderExecutable("antigravity")).toThrow("Couldn’t read the provider settings.");
   });
 });
