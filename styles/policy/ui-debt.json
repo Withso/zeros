@@ -49,7 +49,6 @@
         "pl-[clamp(1.5rem,5vw,6.25rem)]": 1
       },
       "apps/desktop/src/renderer/features/repositories/repositories-panel.tsx": {
-        "leading-[1.6]": 3,
         "tracking-[0.25em]": 1
       },
       "apps/desktop/src/renderer/features/settings/code-theme-preview.tsx": {
@@ -303,8 +302,7 @@
         "button": 2
       },
       "apps/desktop/src/renderer/features/repositories/repositories-panel.tsx": {
-        "button": 3,
-        "textarea": 1
+        "button": 3
       },
       "apps/desktop/src/renderer/features/settings/github-section.tsx": {
         "button": 2,

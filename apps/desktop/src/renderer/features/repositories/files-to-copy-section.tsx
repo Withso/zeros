@@ -1,7 +1,7 @@
 // The repo page's Files to copy pane. A new workspace holds tracked files only,
 // so `.env`, local config and certificates must ride along. It is a checklist
 // of the engine's real ignored files first, with the pattern editor always
-// visible below; both write the same per-repo `.zeros/settings.local.toml`
+// visible below; both write the same personal per-repo
 // setting. The list is a folder tree, closed by default, where a selection is
 // never invisible. Pattern, row and tree logic lives in files-to-copy-model.ts.
 
@@ -214,7 +214,7 @@ export function FilesToCopySection({
           // The array is written even when empty: `null` deletes the key and hands the
           // repo back to the built-in `.env*`, so unticking everything would mean "copy
           // my .env". Returning to the inherited default means deleting the key from
-          // `.zeros/settings.local.toml`.
+          // the repository's personal settings.
           await writePatterns({ file_include_globs: patterns });
         } catch {
           toast.error("Couldn't save which files to copy");

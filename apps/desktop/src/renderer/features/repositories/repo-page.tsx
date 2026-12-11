@@ -9,10 +9,8 @@
 //          Files and Paths tabs. Scripts and run actions live INSIDE the
 //          Environment view (below Secrets). No inner section
 //          nav, no per-page sidebar; Paths carries the repo's identity/paths/
-//          remove-repository content. The only header chrome is the
-//          "Open settings.local.toml" button at the top right, which reveals
-//          the personal file in Finder (created on first use). Hand edits stay
-//          in the user's editor rather than an in-app raw-TOML editor.
+//          remove-repository content. There is no header chrome: settings
+//          live in this Mac's settings database, edited on these tabs.
 //
 //          Workspaces is a day-grouped list (Today / Yesterday / …), replacing
 //          the per-repo kanban.
@@ -20,12 +18,12 @@
 //          MCP is deliberately ABSENT from this page — per-repo (and user)
 //          MCP servers are managed on the Customize page (Home rail →
 //          Customize), which writes this repo's personal
-//          `.zeros/settings.local.toml`.
+//          `.zeros/settings.local.toml` (MCP servers stay in that file).
 //
 //          Settings editing is personal-scope only — every write lands
-//          in the main checkout's .zeros/settings.local.toml (locally excluded
-//          from Git). Linked worktrees use that same owner. The retired shared
-//          repo file is migration input only; user defaults and any applicable
+//          in this Mac's settings database, keyed to the repository (by its
+//          Git remote when it has one). Linked worktrees use that same owner.
+//          The retired shared and personal repo files are import input only; user defaults and any applicable
 //          managed/cloud policy retain their provenance tags.
 //
 // Reached from a sidebar repository's settings and Configuration actions, its
@@ -96,7 +94,6 @@ import { formatCompactAge } from "../agent/format-age";
 import type { Workspace } from "../../platform/git";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
-import { OpenSettingsFileButton } from "../../shared/ui/open-settings-file-button";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { prefetchFilesToCopyForRepo } from "./files-to-copy-section";
 import {
@@ -461,30 +458,6 @@ export function RepoWorkspacesList({ project }: { project: Project }) {
 
 // ── The page ─────────────────────────────────────────────
 
-/** First-write contents of a repo's `.zeros/settings.local.toml` — comments only
- *  (parses as an empty document), stating the scripts-only contract so a
- *  hand-editor knows what the file is for. */
-const REPO_LOCAL_SETTINGS_SEED = `# Zeros repo settings — personal to this Mac (gitignored).
-# Values you set on this repo's Settings tabs are saved here.
-`;
-
-/** The header button: reveal this repo's personal `.zeros/settings.local.toml`
- *  in Finder — the file the repository's Settings tabs actually write to:
- *  personal-lens only). Seeds it on first use so Finder has something to
- *  select. Same shape as the user Settings page's "Open settings.toml"; hand-
- *  edits happen in your own editor, not an in-app code box. */
-function OpenRepoSettingsButton({ repoRoot }: { repoRoot: string }) {
-  return (
-    <OpenSettingsFileButton
-      layer="repo-local"
-      repoRoot={repoRoot}
-      label="Open settings.local.toml"
-      tooltip=".zeros/settings.local.toml (personal, gitignored) — reveal in Finder"
-      seed={REPO_LOCAL_SETTINGS_SEED}
-    />
-  );
-}
-
 export function RepoPage({ project }: { project: Project }) {
   const pageSurfaceRef = useRef<HTMLDivElement | null>(null);
   const pageActive = useActivePage() === "repo";
@@ -573,13 +546,8 @@ export function RepoPage({ project }: { project: Project }) {
       ref={pageSurfaceRef}
       className="bg-bg1 flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden"
     >
-      {/* Header strip — only the Finder-open button, top right. */}
-      <div
-        className="flex shrink-0 items-center justify-end px-6 pt-4"
-        data-tauri-drag-region
-      >
-        <OpenRepoSettingsButton repoRoot={project.repoRoot} />
-      </div>
+      {/* Header strip — a window drag band above the page column. */}
+      <div className="h-10 shrink-0" data-tauri-drag-region aria-hidden="true" />
 
       {/* Left-aligned page column: logo + name, the tabs, then the
           active view. The left gutter is responsive, growing with the window

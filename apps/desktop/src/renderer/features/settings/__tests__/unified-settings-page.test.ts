@@ -139,7 +139,6 @@ vi.mock("../project-page", async (original) => ({
 vi.mock("../../../shell/add-project-provider", () => ({
   useAddProject: () => ({ openProject: vi.fn(), openGithubProject: vi.fn(), quickStart: vi.fn() }),
 }));
-vi.mock("../../../shared/ui/open-settings-file-button", () => ({ OpenSettingsFileButton: () => null }));
 
 import { ShellFrame } from "../../../shell/shell-frame";
 import { SettingsPage } from "../settings-page";
