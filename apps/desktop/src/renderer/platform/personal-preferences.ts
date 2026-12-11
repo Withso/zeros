@@ -1,6 +1,8 @@
 import {
+  PERSONAL_PREFERENCE_LEGACY_STORAGE,
   PERSONAL_PREFERENCE_STORAGE,
   personalPreferencesSchema,
+  readPersonalPreferences,
   type PersonalPreferenceKey,
 } from "@zeros/protocol/personal-preferences";
 
@@ -12,6 +14,7 @@ const keyByStorage = new Map(
 );
 const listeners = new Map<string, Set<() => void>>();
 const pendingListeners = new Set<() => void>();
+const acceptedListeners = new Set<() => void>();
 const cache = new Map<string, string | null>();
 const volatileKeys = new Set<string>();
 const OUTBOX = "zeros-personal-preferences-pending";
@@ -111,12 +114,21 @@ export function legacyPersonalPreferences(): Record<string, unknown> {
   const legacy: Record<string, unknown> = {};
   for (const [key, storage] of Object.entries(PERSONAL_PREFERENCE_STORAGE)) {
     try {
-      const value: unknown = JSON.parse(readPreferenceCache(storage) ?? "null");
-      if (
-        value !== null &&
-        personalPreferencesSchema.safeParse({ [key]: value }).success
-      )
-        legacy[key] = value;
+      const source =
+        PERSONAL_PREFERENCE_LEGACY_STORAGE[key as PersonalPreferenceKey];
+      const raw =
+        readPreferenceCache(storage) ??
+        (source ? readPreferenceCache(source) : null);
+      const value: unknown = JSON.parse(raw ?? "null");
+      // Parsed, so a source holding more than the preference (the theme's paint cache) sends only the preference.
+      const parsed =
+        value === null
+          ? null
+          : personalPreferencesSchema.shape[
+              key as PersonalPreferenceKey
+            ].safeParse(value);
+      if (parsed?.success && parsed.data !== undefined)
+        legacy[key] = parsed.data;
     } catch {
       /* invalid legacy values are retained in their cache */
     }
@@ -127,7 +139,8 @@ export function acceptPersonalPreferences(
   doc: unknown,
   sent: ReturnType<typeof pendingPreferences>,
 ): void {
-  const parsed = personalPreferencesSchema.parse(doc);
+  // A value this build cannot read (from a newer build) is left out, so it reads as unset.
+  const parsed = readPersonalPreferences(doc).preferences;
   for (const [key, entry] of sent)
     if (pending.get(key)?.version === entry.version) pending.delete(key);
   persistPending();
@@ -146,4 +159,14 @@ export function acceptPersonalPreferences(
     }
     for (const listener of listeners.get(storage) ?? []) listener();
   }
+  for (const listener of acceptedListeners) listener();
+}
+/** After every answer from the store: the caches now hold what it holds, apart from unsent edits. */
+export function onPersonalPreferencesAccepted(
+  listener: () => void,
+): () => void {
+  acceptedListeners.add(listener);
+  return () => {
+    acceptedListeners.delete(listener);
+  };
 }

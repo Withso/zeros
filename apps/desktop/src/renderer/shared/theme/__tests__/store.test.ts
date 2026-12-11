@@ -489,4 +489,83 @@ describe("saved colour theme", () => {
     await vi.waitFor(() => expect(store.getColorThemeState().theme).toEqual(ocean));
     await vi.waitFor(() => expect(dom.style.size).toBeGreaterThan(0));
   });
+
+  describe("kept in the store", () => {
+    const PREFERENCE_KEY = "zeros.appearance.colorTheme";
+    const ember = { base: { hue: 20, intensity: 40 }, accent: "#ff8800" as const, contrast: 0.6 }; // check:ui ignore-line -- test data: an accent colour input
+    const answer = async (doc: Record<string, unknown>) => {
+      const prefs = await import("../../../platform/personal-preferences");
+      prefs.acceptPersonalPreferences(doc, prefs.pendingPreferences());
+    };
+
+    it("saves the theme for the store without its generated values", async () => {
+      installDom({ stored: { mode: "dark" } });
+      const store = await freshStore();
+      await store.saveColorTheme(ocean, { custom: ember });
+      const prefs = await import("../../../platform/personal-preferences");
+      expect(prefs.pendingPreferences().get("color_theme")?.value).toEqual({ v: 1, theme: ocean, custom: ember });
+      await store.saveColorTheme(null);
+      // Back to the shipped palette, remembering the Custom tile's look.
+      expect(prefs.pendingPreferences().get("color_theme")?.value).toMatchObject({ v: 1, custom: ember });
+    });
+
+    it("paints the paint cache until the store answers, then follows the store", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK } } }));
+      const store = await freshStore();
+      expect(store.getColorThemeState().theme).toEqual(ocean);
+      await import("../theme-generator");
+      await answer({ color_theme: { v: 1, theme: ember } });
+      await vi.waitFor(() => expect(store.getColorThemeState().theme).toEqual(ember));
+      expect(readSaved(dom).theme).toEqual(ember);
+      await vi.waitFor(() => expect(readSaved(dom).vars.dark).toBeDefined());
+      expect(JSON.parse(dom.storage.get(PREFERENCE_KEY)!)).toEqual({ v: 1, theme: ember });
+    });
+
+    it("drops a theme only the paint cache still holds once the store answers without one", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK } } }));
+      const store = await freshStore();
+      expect(dom.style.size).toBe(1);
+      await answer({});
+      expect(store.getColorThemeState().theme).not.toEqual(ocean);
+      expect(dom.storage.has(THEME_KEY)).toBe(false);
+      expect(dom.style.size).toBe(0);
+    });
+
+    it("keeps the cached values that match the store's theme at load", async () => {
+      vi.doMock("../theme-generator", () => new Promise(() => {}));
+      try {
+        const dom = installDom({ stored: { mode: "dark" } });
+        dom.storage.set(THEME_KEY, JSON.stringify({ theme: ocean, vars: { dark: { "--nav-bg": CACHED_DARK } } }));
+        dom.storage.set(PREFERENCE_KEY, JSON.stringify({ v: 1, theme: ocean }));
+        await freshStore();
+        expect(Object.fromEntries(dom.style)).toEqual({ "--nav-bg": CACHED_DARK });
+      } finally {
+        vi.doUnmock("../theme-generator");
+      }
+    });
+
+    it("reads a corrupt or newer-build store value as no saved theme once the store answers", async () => {
+      for (const value of ["{not json", JSON.stringify({ v: 2, theme: { palette: "aurora" } })]) {
+        const dom = installDom({ stored: { mode: "dark" } });
+        dom.storage.set(PREFERENCE_KEY, value);
+        const store = await freshStore();
+        await answer({});
+        expect(store.getColorThemeState().theme.base.intensity).toBe(0);
+        expect(dom.style.size).toBe(0);
+      }
+    });
+
+    it("follows a theme another window saved in the store", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      const store = await freshStore();
+      await import("../theme-generator");
+      dom.storage.set(PREFERENCE_KEY, JSON.stringify({ v: 1, theme: ember }));
+      dom.fireStorage(PREFERENCE_KEY);
+      await vi.waitFor(() => expect(store.getColorThemeState().theme).toEqual(ember));
+      await vi.waitFor(() => expect(dom.style.size).toBeGreaterThan(0));
+    });
+  });
 });
+

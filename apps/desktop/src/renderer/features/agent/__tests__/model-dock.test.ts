@@ -209,3 +209,33 @@ describe("starter favorites and the default order", () => {
     expect(getFavorites().entries).not.toContainEqual(opus);
   });
 });
+
+describe("favorites kept in the store", () => {
+  it("saves each edit for the store, and follows Favorites the store answers with", async () => {
+    const { addFavorite, getFavorites, subscribeFavorites } = await fresh();
+    const prefs = await import("../../../platform/personal-preferences");
+    addFavorite(opus);
+    expect(prefs.pendingPreferences().get("model_favorites")?.value).toEqual({ v: 2, entries: [opus], seeded: [] });
+    const notified = vi.fn();
+    subscribeFavorites(notified);
+    // Another window or process saved a different list; the sync hands it over.
+    prefs.acceptPersonalPreferences({ model_favorites: { v: 2, entries: [sol, opus], seeded: ["codex"] } }, prefs.pendingPreferences());
+    expect(getFavorites().entries).toEqual([sol, opus]);
+    expect(notified).toHaveBeenCalled();
+    expect(JSON.parse(values.get("zeros-model-dock")!)).toEqual({ v: 2, entries: [sol, opus], seeded: ["codex"] });
+  });
+
+  it("starts from the default when the store holds a newer build's Favorites", async () => {
+    values.set("zeros-default-model-selection", JSON.stringify({ agentId: "claude", model: null }));
+    values.set("zeros-model-dock", JSON.stringify({ v: 3, tiles: [sol] }));
+    const { getFavorites } = await fresh();
+    expect(getFavorites()).toEqual({ entries: [opus], defaultIndex: 0 });
+  });
+
+  it("ignores a corrupt saved value", async () => {
+    values.set("zeros-default-model-selection", JSON.stringify({ agentId: "claude", model: null }));
+    values.set("zeros-model-dock", "{not json");
+    const { getFavorites } = await fresh();
+    expect(getFavorites()).toEqual({ entries: [opus], defaultIndex: 0 });
+  });
+});

@@ -1,5 +1,83 @@
 import { z } from "zod";
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The highest version of each versioned preference this build reads. A value
+ * written by a newer build is treated as absent here and is never overwritten. */
+export const PERSONAL_PREFERENCE_VERSIONS = {
+  color_theme: 1,
+  model_favorites: 2,
+} as const;
+
+/** Model Favorites hold at most this many models. */
+export const MODEL_FAVORITES_LIMIT = 7;
+
+const themeColorInputSchema = z.object({
+  base: z.object({
+    hue: z.number().min(0).max(360),
+    intensity: z.number().min(0).max(100),
+  }),
+  accent: z.union([
+    z.literal("auto"),
+    z.string().regex(/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i),
+  ]),
+  contrast: z.number().min(0).max(1),
+});
+
+/** A value saved before its preference carried a version is that preference's first version. */
+const unversioned = (version: number) => (value: unknown) =>
+  isRecord(value) && value.v === undefined ? { ...value, v: version } : value;
+
+/** Favorites written by earlier builds are kept as those builds read them:
+ * blank, duplicate and surplus entries are dropped, never the whole list.
+ * Version 1 had no starter list; it reads as one with nothing offered yet. */
+function tidyModelFavorites(value: unknown): unknown {
+  if (!isRecord(value) || !Array.isArray(value.entries)) return value;
+  const list: unknown[] = value.entries;
+  const raw =
+    value.v === undefined || value.v === 1
+      ? { ...value, v: PERSONAL_PREFERENCE_VERSIONS.model_favorites }
+      : value;
+  const entries: Array<{ agentId: string; model: string }> = [];
+  for (const item of list) {
+    if (!isRecord(item)) continue;
+    const { agentId, model } = item;
+    if (typeof agentId !== "string" || typeof model !== "string") continue;
+    const entry = { agentId: agentId.trim(), model: model.trim() };
+    if (!entry.agentId || !entry.model) continue;
+    if (entries.some((e) => e.agentId === entry.agentId && e.model === entry.model)) continue;
+    entries.push(entry);
+    if (entries.length === MODEL_FAVORITES_LIMIT) break;
+  }
+  const seeded = Array.isArray(raw.seeded)
+    ? [...new Set(raw.seeded.filter((s): s is string => typeof s === "string" && s.length > 0))]
+    : [];
+  return { ...raw, entries, seeded };
+}
+
+export const colorThemePreferenceSchema = z.preprocess(
+  unversioned(PERSONAL_PREFERENCE_VERSIONS.color_theme),
+  z.object({
+    v: z.literal(PERSONAL_PREFERENCE_VERSIONS.color_theme),
+    theme: themeColorInputSchema,
+    /** The last look that was not a built-in one, for Appearance's Custom tile. */
+    custom: themeColorInputSchema.optional(),
+  }),
+);
+
+export const modelFavoritesPreferenceSchema = z.preprocess(
+  tidyModelFavorites,
+  z.object({
+    v: z.literal(PERSONAL_PREFERENCE_VERSIONS.model_favorites),
+    entries: z
+      .array(z.object({ agentId: z.string().max(256), model: z.string().max(512) }))
+      .max(MODEL_FAVORITES_LIMIT),
+    /** Agent families whose starter model was already offered. */
+    seeded: z.array(z.string().max(256)).max(64),
+  }),
+);
+
 /** App preferences only. Navigation, chats, credentials, caches, and native
  * provider settings have separate owners and never enter this table. */
 export const personalPreferencesSchema = z
@@ -40,6 +118,12 @@ export const personalPreferencesSchema = z
     removed_terminal_agents: z.array(z.string()).max(256),
     analytics_opt_out: z.boolean(),
     analytics_notice_seen: z.boolean(),
+    // This Mac's colour theme from Settings → Appearance; the token values
+    // generated from it are a paint cache in browser storage, never stored here.
+    color_theme: colorThemePreferenceSchema,
+    // Model Favorites in the picker's order. The Default stamp is not stored
+    // here: it is the default model in the agent preferences (`models.default`).
+    model_favorites: modelFavoritesPreferenceSchema,
   })
   .partial();
 export type PersonalPreferences = z.infer<typeof personalPreferencesSchema>;
@@ -61,4 +145,39 @@ export const PERSONAL_PREFERENCE_STORAGE: Readonly<
   removed_terminal_agents: "zeros-terminal-agents:removed",
   analytics_opt_out: "zeros-analytics:opt-out",
   analytics_notice_seen: "zeros-analytics:notice-seen",
+  color_theme: "zeros.appearance.colorTheme",
+  model_favorites: "zeros-model-dock",
 };
+
+/** Where a preference lived before it had a cache of its own: read once, by the import, when its cache is empty. */
+export const PERSONAL_PREFERENCE_LEGACY_STORAGE: Readonly<
+  Partial<Record<PersonalPreferenceKey, string>>
+> = {
+  // Also the paint-only mirror the window's prepaint reads (index.html).
+  color_theme: "zeros.appearance.theme.v1",
+};
+
+/** Whether `value` was written by a newer build than this one. */
+export function isNewerPersonalPreference(key: string, value: unknown): boolean {
+  if (!Object.hasOwn(PERSONAL_PREFERENCE_VERSIONS, key) || !isRecord(value)) return false;
+  const supported = PERSONAL_PREFERENCE_VERSIONS[key as keyof typeof PERSONAL_PREFERENCE_VERSIONS];
+  return typeof value.v === "number" && value.v > supported;
+}
+
+/** Each preference on its own: one unreadable value (a hand edit, or one from a
+ * newer build) is left out without hiding the others. */
+export function readPersonalPreferences(value: unknown): {
+  preferences: PersonalPreferences;
+  ignored: PersonalPreferenceKey[];
+} {
+  const preferences: Record<string, unknown> = {};
+  const ignored: PersonalPreferenceKey[] = [];
+  if (!isRecord(value)) return { preferences, ignored };
+  for (const key of Object.keys(personalPreferencesSchema.shape) as PersonalPreferenceKey[]) {
+    if (!Object.hasOwn(value, key) || value[key] === undefined) continue;
+    const parsed = personalPreferencesSchema.shape[key].safeParse(value[key]);
+    if (parsed.success && parsed.data !== undefined) preferences[key] = parsed.data;
+    else ignored.push(key);
+  }
+  return { preferences: preferences as PersonalPreferences, ignored };
+}

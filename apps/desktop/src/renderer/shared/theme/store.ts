@@ -1,4 +1,9 @@
 import {
+  colorThemePreferenceSchema,
+  PERSONAL_PREFERENCE_STORAGE,
+} from "@zeros/protocol/personal-preferences";
+import {
+  onPersonalPreferencesAccepted,
   readPreferenceCache,
   writePreferenceCache,
   subscribePreferenceCache,
@@ -152,10 +157,16 @@ let variant: ThemeVariant = themeVariantForId(themeId);
 let prefs: AppearancePrefs = derivePrefs(stored, variant);
 const subscribers = new Set<() => void>();
 
-/** The colour theme picked in Settings → Appearance. Kept on this Mac only
- *  (plain localStorage, not a synced personal preference), with the token
- *  values last generated for each variant so the next launch paints them
- *  before the generator has loaded. */
+/** The colour theme picked in Settings → Appearance is a This Mac preference
+ *  kept in zeros.db (`color_theme`); this key is its synchronous cache. */
+export const COLOR_THEME_PREFERENCE_KEY = PERSONAL_PREFERENCE_STORAGE.color_theme;
+
+/** A paint-only cache of the saved theme, written from the store's value: the
+ *  same theme with the token values last generated for each variant, so the
+ *  window's prepaint (index.html) paints them before any script has loaded.
+ *  It is read as the theme only until the store first answers (the first
+ *  launch after an update, which imports it once, or a window with no local
+ *  engine). */
 export const COLOR_THEME_STORAGE_KEY = "zeros.appearance.theme.v1";
 
 interface SavedColorTheme {
@@ -173,7 +184,7 @@ function colorInput(raw: unknown): ThemeColorInput {
 const TOKEN_NAME = /^--[a-z0-9-]+$/;
 const TOKEN_COLOR = /^hsl\([\d.\s%/]+\)$/;
 
-function readSavedColorTheme(): SavedColorTheme | null {
+function readPaintCache(): SavedColorTheme | null {
   try {
     const raw = localStorage.getItem(COLOR_THEME_STORAGE_KEY);
     if (!raw) return null;
@@ -196,6 +207,52 @@ function readSavedColorTheme(): SavedColorTheme | null {
     return { theme, ...(custom ? { custom } : {}), vars: isDefaultPalette(theme) ? {} : vars };
   } catch {
     return null;
+  }
+}
+
+const sameInput = (a: ThemeColorInput | undefined, b: ThemeColorInput | undefined) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** True once the store has answered in this window; from then on a missing
+ *  preference means the shipped palette, whatever the paint cache holds. */
+let storeAnswered = false;
+
+/** The saved theme: the store's, with the paint cache's values when they were
+ *  generated from it. An unreadable value, or one from a newer build, reads as
+ *  none. */
+function readSavedColorTheme(): SavedColorTheme | null {
+  const cache = readPaintCache();
+  let raw: string | null = null;
+  try {
+    raw = readPreferenceCache(COLOR_THEME_PREFERENCE_KEY);
+  } catch {
+    raw = null;
+  }
+  let stored: { theme: unknown; custom?: unknown } | null = null;
+  if (raw !== null) {
+    try {
+      const parsed = colorThemePreferenceSchema.safeParse(JSON.parse(raw));
+      if (parsed.success) stored = parsed.data;
+    } catch {
+      stored = null;
+    }
+  }
+  if (!stored) return storeAnswered ? null : cache;
+  const theme = colorInput(stored.theme);
+  const custom = stored.custom ? colorInput(stored.custom) : undefined;
+  const vars = cache && sameInput(cache.theme, theme) && !isDefaultPalette(theme) ? cache.vars : {};
+  return { theme, ...(custom ? { custom } : {}), vars };
+}
+
+/** Save the theme in the store (through its cache); its values stay in the paint cache. */
+function writeColorThemePreference(next: SavedColorTheme | null): void {
+  try {
+    writePreferenceCache(
+      COLOR_THEME_PREFERENCE_KEY,
+      next ? JSON.stringify({ v: 1, theme: next.theme, ...(next.custom ? { custom: next.custom } : {}) }) : null,
+    );
+  } catch {
+    /* quota / private mode: the theme still applies for this session */
   }
 }
 
@@ -371,6 +428,7 @@ export async function saveColorTheme(input: unknown, options: { custom?: unknown
   if (request !== colorThemeRequest) return;
   // Going back to the shipped palette keeps the Custom tile's look.
   saved = next || custom ? { theme: next ?? DEFAULT_COLOR_THEME, ...(custom ? { custom } : {}), vars: {} } : null;
+  writeColorThemePreference(saved);
   // A theme is written by paint() below together with its generated values,
   // so a slider drag costs one write per step.
   if (!next) writeSavedColorTheme(saved);
@@ -482,17 +540,8 @@ if (typeof window !== "undefined") {
   // them here so both windows stay aligned without IPC plumbing. The
   // payload goes through the same normalizeStored as the load path.
   window.addEventListener("storage", (e) => {
-    if (e.key === COLOR_THEME_STORAGE_KEY) {
-      saved = readSavedColorTheme();
-      if (!colorThemeIsSaved) return;
-      colorTheme = saved?.theme ?? null;
-      if (colorTheme && !generator) {
-        void import("./theme-generator").then((g) => {
-          generator = g;
-          refresh();
-        });
-      }
-      refresh();
+    if (e.key === COLOR_THEME_PREFERENCE_KEY || e.key === COLOR_THEME_STORAGE_KEY) {
+      followSavedColorTheme();
       return;
     }
     if (e.key !== STORAGE_KEY || !e.newValue) return;
@@ -504,6 +553,37 @@ if (typeof window !== "undefined") {
     }
   });
 }
+
+/** Show the saved theme as the store (or another window) now has it, and
+ *  bring the paint cache in line. A session-only theme stays on screen. */
+function followSavedColorTheme(): void {
+  const next = readSavedColorTheme();
+  const changed =
+    !sameInput(next?.theme, saved?.theme) ||
+    !sameInput(next?.custom, saved?.custom) ||
+    JSON.stringify(next?.vars ?? {}) !== JSON.stringify(saved?.vars ?? {});
+  if (!changed) return;
+  saved = next;
+  if (!sameInput(readPaintCache()?.theme, saved?.theme) || !sameInput(readPaintCache()?.custom, saved?.custom))
+    writeSavedColorTheme(saved);
+  if (!colorThemeIsSaved) {
+    refresh();
+    return;
+  }
+  colorTheme = saved?.theme ?? null;
+  if (colorTheme && !generator) {
+    void import("./theme-generator").then((g) => {
+      generator ??= g;
+      refresh();
+    });
+  }
+  refresh();
+}
+
+onPersonalPreferencesAccepted(() => {
+  storeAnswered = true;
+  followSavedColorTheme();
+});
 
 subscribePreferenceCache(STORAGE_KEY, () => {
   stored = readStoredPrefs();
