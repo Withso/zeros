@@ -1,6 +1,6 @@
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, fstatSync } from "node:fs";
 import path from "node:path";
-import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
+import { openBoundedFileSync, readBoundedUtf8DescriptorSync, readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 
 /**
  * A repository's identity from its Git remote, stored beside a folder's settings so a moved or renamed folder is
@@ -29,13 +29,22 @@ export function remoteIdentityKey(url: string): string | null {
     host = parsed.hostname;
     rawPath = decodeURIComponentSafe(parsed.pathname);
   }
-  const repoPath = rawPath
-    .replace(/^\/+/, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "");
+  const repoPath = trimTrailingSlashes(trimTrailingSlashes(trimLeadingSlashes(rawPath)).replace(/\.git$/i, ""));
   if (!host || !repoPath || repoPath.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
   return `${host.toLowerCase()}/${repoPath.toLowerCase()}`;
+}
+
+/** Index scans, not `/\/+$/`: that regular expression backtracks over every run of slashes inside a hostile path. */
+function trimLeadingSlashes(value: string): string {
+  let start = 0;
+  while (start < value.length && value.charCodeAt(start) === 0x2f) start++;
+  return value.slice(start);
+}
+
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f) end--;
+  return value.slice(0, end);
 }
 
 function decodeURIComponentSafe(value: string): string {
@@ -71,17 +80,26 @@ export function remoteUrlsFromGitConfig(text: string): Map<string, string> {
   return urls;
 }
 
-/** The config file shared by every worktree of the checkout at `root`, or null when there is no Git metadata. */
+/**
+ * The config file shared by every worktree of the checkout at `root`, or null when there is no Git metadata. Each
+ * file is opened once without following links and read through that descriptor.
+ */
 function gitConfigFile(root: string): string | null {
   const dotGit = path.join(root, ".git");
   let gitDir = dotGit;
   try {
-    if (!statSync(dotGit).isDirectory()) {
-      const pointer = readBoundedUtf8FileSync(dotGit, 64 * 1024).trim();
+    const fd = openBoundedFileSync(dotGit);
+    let pointer: string | null = null;
+    try {
+      if (!fstatSync(fd).isDirectory()) pointer = readBoundedUtf8DescriptorSync(fd, 64 * 1024).trim();
+    } finally {
+      closeSync(fd);
+    }
+    if (pointer !== null) {
       if (!pointer.startsWith("gitdir: ")) return null;
       gitDir = path.resolve(root, pointer.slice(8));
       try {
-        gitDir = path.resolve(gitDir, readFileSync(path.join(gitDir, "commondir"), "utf8").trim());
+        gitDir = path.resolve(gitDir, readBoundedUtf8FileSync(path.join(gitDir, "commondir"), 64 * 1024, { noFollow: true }).trim());
       } catch {
         /* a submodule's own Git directory has no commondir */
       }
@@ -99,24 +117,35 @@ const CACHE_LIMIT = 256;
 export function repositoryIdentityForRoot(root: string): string | null {
   const file = gitConfigFile(root);
   if (!file) return null;
-  let signature: string;
+  let fd: number;
   try {
-    const info = statSync(file);
-    signature = `${file}:${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}`;
+    fd = openBoundedFileSync(file);
   } catch {
     return null;
   }
-  const cached = cache.get(root);
-  if (cached?.signature === signature) return cached.identity;
-  let identity: string | null = null;
   try {
-    const urls = remoteUrlsFromGitConfig(readBoundedUtf8FileSync(file, 1024 * 1024));
-    const url = urls.get("origin") ?? (urls.size === 1 ? [...urls.values()][0] : undefined);
-    identity = url ? remoteIdentityKey(url) : null;
-  } catch {
-    identity = null;
+    // The signature and the text come from the same descriptor, so they always describe the same file.
+    let signature: string;
+    try {
+      const info = fstatSync(fd);
+      signature = `${file}:${info.dev}:${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}`;
+    } catch {
+      return null;
+    }
+    const cached = cache.get(root);
+    if (cached?.signature === signature) return cached.identity;
+    let identity: string | null = null;
+    try {
+      const urls = remoteUrlsFromGitConfig(readBoundedUtf8DescriptorSync(fd, 1024 * 1024));
+      const url = urls.get("origin") ?? (urls.size === 1 ? [...urls.values()][0] : undefined);
+      identity = url ? remoteIdentityKey(url) : null;
+    } catch {
+      identity = null;
+    }
+    if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+    cache.set(root, { signature, identity });
+    return identity;
+  } finally {
+    closeSync(fd);
   }
-  if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value!);
-  cache.set(root, { signature, identity });
-  return identity;
 }
