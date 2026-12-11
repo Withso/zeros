@@ -18,6 +18,7 @@ import {
   McpStoreError,
   mcpServerIdsExcludedInRepo,
   listMcpServerExclusions,
+  moveMcpRepository,
   recordMcpChatNotice,
   removeMcpAccount,
   restoreMcpServer,
@@ -275,6 +276,26 @@ describe("MCP Used in exclusions", () => {
     expect(errorCode(() => setMcpServerUsedInRepo("00000000-0000-4000-8000-000000000000", "proj_a", false))).toBe(
       "NOT_FOUND",
     );
+  });
+});
+
+describe("MCP rows of a moved repository", () => {
+  it("move to the new repository id, keeping what the new id already has", () => {
+    freshDb();
+    const docs = insertMcpServer(http("docs", { repoId: "proj_old" }));
+    const clash = insertMcpServer(http("search", { repoId: "proj_old" }));
+    const kept = insertMcpServer(http("search", { repoId: "proj_new" }));
+    const shared = insertMcpServer(http("tracker"));
+    const account = addMcpAccount(shared.id, {});
+    setMcpAccountForRepo(account.id, "proj_old");
+    setMcpServerUsedInRepo(shared.id, "proj_old", false);
+
+    moveMcpRepository("proj_old", "proj_new");
+    expect(getMcpServer(docs.id)?.repoId).toBe("proj_new");
+    expect(getMcpServer(clash.id)?.repoId).toBe("proj_old");
+    expect(getMcpServer(kept.id)?.repoId).toBe("proj_new");
+    expect(listMcpAccountRepos(shared.id).map((row) => row.repoId)).toEqual(["proj_new"]);
+    expect(listMcpServerExclusions(shared.id)).toEqual(["proj_new"]);
   });
 });
 

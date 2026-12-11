@@ -132,6 +132,7 @@ function ensureScopeImported(ref: SettingsLayerRef): string | null {
         ...(registered ? { workspaceId: workspaceKey } : {}),
       });
     }
+    if (outcome.status === "adopted") console.log(`[Zeros] repository settings moved from ${outcome.from} to ${ref.layer === "repo-local" ? ref.repoRoot : ref.checkout}`);
     // A missing folder or Git metadata is not a problem with the file; anything else is reported as before.
     if (outcome.status === "deferred" && !/missing|has no \.git/.test(outcome.reason)) ignored = outcome.reason;
   } catch (error) {

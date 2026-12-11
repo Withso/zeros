@@ -542,6 +542,26 @@ export function mcpAccountForRepo(serverId: string, repoId: string): McpAccountR
   return row ? toAccount(row) : null;
 }
 
+// ── Moved repositories ──────────────────────────────────────────────────────
+
+/** A repository folder that moved: its repository-only servers, account choices and Used in choices follow its new
+ *  id. Runs inside the caller's transaction (the settings adoption). A live server whose name the new id already
+ *  uses, and a choice the new id already has, stay where they were. */
+export function moveMcpRepository(fromRepoId: string, toRepoId: string): void {
+  if (fromRepoId === toRepoId) return;
+  const db = openZerosDb();
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE mcp_servers SET repo_id = ?, updated_at = datetime('now')
+       WHERE repo_id = ? AND (deleted_at IS NOT NULL OR NOT EXISTS (
+         SELECT 1 FROM mcp_servers other
+         WHERE other.repo_id = ? AND other.deleted_at IS NULL AND lower(other.name) = lower(mcp_servers.name)))`,
+    ).run(toRepoId, fromRepoId, toRepoId);
+    db.prepare("UPDATE OR IGNORE mcp_account_repos SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+    db.prepare("UPDATE OR IGNORE mcp_server_repo_exclusions SET repo_id = ? WHERE repo_id = ?").run(toRepoId, fromRepoId);
+  })();
+}
+
 // ── Used in ─────────────────────────────────────────────────────────────────
 
 /** Used in: false turns the server off for that repository only. */

@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
+import { projectIdForRoot } from "../../db/projects";
 import {
   importLocalSettingsAtBoot,
   patchLocalLayer,
@@ -13,7 +14,7 @@ import {
 } from "../local-layers";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
-import { readSettingsLayer, repoSettingsIdForIdentity, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
+import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
 
 let dir: string;
 const saved = { settingsDir: process.env.ZEROS_USER_SETTINGS_DIR, dataDir: process.env.ZEROS_DATA_DIR };
@@ -33,16 +34,35 @@ function settingsDir(name: string): string {
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
 
-function repo(name: string, file?: string): string {
+function repo(name: string, file?: string, remote?: string): string {
   const root = path.join(dir, name);
   mkdirSync(root, { recursive: true });
   git(root, "init", "-q");
-  if (file !== undefined) {
-    mkdirSync(path.join(root, ".zeros"), { recursive: true });
-    writeFileSync(path.join(root, ".zeros", "settings.local.toml"), file);
-  }
+  if (remote) git(root, "remote", "add", "origin", remote);
+  if (file !== undefined) writeOwnFile(root, file);
   return root;
 }
+
+function writeOwnFile(root: string, text: string): void {
+  mkdirSync(path.join(root, ".zeros"), { recursive: true });
+  writeFileSync(path.join(root, ".zeros", "settings.local.toml"), text);
+}
+
+/** The next launch: the per-process import memo is gone, zeros.db stays. */
+function relaunch(): void {
+  resetSettingsStoreForTesting();
+  resetLocalSettingsLayersForTesting();
+}
+
+const setup = (root: string) => (opSettingsResolve(root).effective.scripts as { setup?: string } | undefined)?.setup;
+const repoRows = () =>
+  openZerosDb().prepare("SELECT repo_id, root_path, identity_key, key FROM repo_settings ORDER BY repo_id, key").all() as Array<{
+    repo_id: string;
+    root_path: string;
+    identity_key: string | null;
+    key: string;
+  }>;
+const WIDGETS = "git@github.com:acme/widgets.git";
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "zeros-local-layers-")));
@@ -62,6 +82,112 @@ afterEach(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("repository settings belong to the folder and follow it when it moves (D54)", () => {
+  it("keeps each clone's own settings and imports each clone's own file", () => {
+    const first = repo("first", '[scripts]\nsetup = "first-setup"\n', WIDGETS);
+    const second = repo("second", '[scripts]\nsetup = "second-setup"\n', "https://github.com/Acme/widgets.git");
+    importLocalSettingsAtBoot();
+    expect(setup(first)).toBe("first-setup");
+    expect(setup(second)).toBe("second-setup");
+
+    opSettingsWrite("repo-local", { scripts: { setup: "first-edit" } }, first);
+    expect(setup(first)).toBe("first-edit");
+    expect(setup(second)).toBe("second-setup");
+    expect(new Set(repoRows().map((row) => row.identity_key))).toEqual(new Set(["github.com/acme/widgets"]));
+  });
+
+  it("gives a downloaded tree that claims another repository's remote nothing while the real clone exists", () => {
+    const real = repo("real", undefined, WIDGETS);
+    opSettingsWrite("repo-local", { scripts: { setup: "real-setup" }, git: { base_branch: "develop" } }, real);
+    const downloaded = repo("Downloads/widgets", undefined, WIDGETS);
+    relaunch();
+    expect(setup(downloaded)).toBeUndefined();
+    expect(opSettingsResolve(downloaded).effective.git).toMatchObject({ base_branch: "main" });
+    expect(setup(real)).toBe("real-setup");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(real), projectIdForRoot(downloaded)]));
+  });
+
+  it("keeps edits through a remote rename, a remote change and a removed remote without re-importing the file", () => {
+    const root = repo("app", '[scripts]\nsetup = "from-file"\n', WIDGETS);
+    expect(setup(root)).toBe("from-file");
+    opSettingsWrite("repo-local", { scripts: { setup: "edited" } }, root);
+    const identities = () => [...new Set(repoRows().map((row) => row.identity_key))];
+
+    git(root, "remote", "rename", "origin", "upstream");
+    relaunch();
+    expect(setup(root)).toBe("edited");
+    expect(identities()).toEqual(["github.com/acme/widgets"]);
+
+    git(root, "remote", "set-url", "upstream", "git@github.com:acme/gadgets.git");
+    relaunch();
+    expect(setup(root)).toBe("edited");
+    expect(identities()).toEqual(["github.com/acme/gadgets"]);
+
+    git(root, "remote", "remove", "upstream");
+    relaunch();
+    expect(setup(root)).toBe("edited");
+    expect(identities()).toEqual([null]);
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(root)]));
+  });
+
+  it("moves a renamed folder's settings and its This computer MCP servers to the new folder", () => {
+    const before = repo("widgets", undefined, WIDGETS);
+    opSettingsWrite("repo-local", { scripts: { setup: "make" } }, before);
+    const oldId = projectIdForRoot(before);
+    const db = openZerosDb();
+    db.prepare("INSERT INTO mcp_servers (id, name, transport, command, repo_id, source) VALUES ('server-1', 'docs', 'stdio', 'docs-mcp', ?, 'added')").run(oldId);
+    db.prepare("INSERT INTO mcp_servers (id, name, transport, url, source) VALUES ('server-2', 'tracker', 'http', 'https://tracker.example.test', 'added')").run();
+    db.prepare("INSERT INTO mcp_server_repo_exclusions (server_id, repo_id) VALUES ('server-2', ?)").run(oldId);
+    db.prepare("INSERT INTO mcp_accounts (id, server_id) VALUES ('account-1', 'server-2')").run();
+    db.prepare("INSERT INTO mcp_account_repos (server_id, repo_id, account_id) VALUES ('server-2', ?, 'account-1')").run(oldId);
+
+    const after = path.join(dir, "widgets-renamed");
+    renameSync(before, after);
+    relaunch();
+    const resolved = opSettingsResolve(after);
+    expect(resolved.effective.scripts).toMatchObject({ setup: "make" });
+    expect(resolved.warnings.some((warning) => warning.includes(before))).toBe(true);
+    const newId = projectIdForRoot(after);
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([newId]));
+    expect(repoRows().every((row) => row.root_path === after)).toBe(true);
+    expect(db.prepare("SELECT repo_id FROM mcp_servers WHERE id = 'server-1'").get()).toEqual({ repo_id: newId });
+    expect(db.prepare("SELECT repo_id FROM mcp_server_repo_exclusions").all()).toEqual([{ repo_id: newId }]);
+    expect(db.prepare("SELECT repo_id FROM mcp_account_repos").all()).toEqual([{ repo_id: newId }]);
+  });
+
+  it("lets a moved folder's own file win over the settings it left behind", () => {
+    const before = repo("site", undefined, WIDGETS);
+    opSettingsWrite("repo-local", { scripts: { setup: "old-setup" } }, before);
+    const after = path.join(dir, "site-moved");
+    renameSync(before, after);
+    writeOwnFile(after, '[scripts]\nsetup = "own-file"\n');
+    relaunch();
+    expect(setup(after)).toBe("own-file");
+    expect(repoRows().filter((row) => row.repo_id === projectIdForRoot(before)).map((row) => row.key)).toContain("scripts_setup");
+  });
+
+  it("adopts nothing when two gone folders share the remote", () => {
+    const gone = ["one", "two"].map((name) => repo(name, undefined, WIDGETS));
+    for (const root of gone) opSettingsWrite("repo-local", { scripts: { setup: path.basename(root) } }, root);
+    for (const root of gone) rmSync(root, { recursive: true, force: true });
+    const fresh = repo("three", undefined, WIDGETS);
+    relaunch();
+    expect(setup(fresh)).toBeUndefined();
+  });
+
+  it("shares the main checkout's settings with its worktrees", () => {
+    const main = repo("main-checkout", undefined, WIDGETS);
+    git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "feature-worktree");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    opSettingsWrite("repo-local", { scripts: { setup: "shared" } }, worktree);
+    relaunch();
+    expect(setup(main)).toBe("shared");
+    expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "shared" });
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(main)]));
+  });
 });
 
 describe("settings in zeros.db, the file part", () => {
@@ -107,25 +233,6 @@ describe("settings in zeros.db", () => {
     expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "pnpm install" });
     writeFileSync(path.join(root, ".zeros", "settings.local.toml"), '[scripts]\nsetup = "npm ci"\n');
     expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "pnpm install" });
-  });
-
-  it("keys repository settings by Git remote and re-links folder-keyed rows when a remote appears (D54)", () => {
-    const root = repo("plain");
-    opSettingsWrite("repo-local", { scripts: { setup: "make" } }, root);
-    const keyed = () =>
-      openZerosDb().prepare("SELECT DISTINCT repo_id, identity_key FROM repo_settings WHERE deprecated_at IS NULL").all();
-    expect(keyed()).toEqual([{ repo_id: expect.not.stringMatching(/^remote:/), identity_key: null }]);
-
-    git(root, "remote", "add", "origin", "git@github.com:acme/widgets.git");
-    expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "make" });
-    expect(keyed()).toEqual([
-      { repo_id: repoSettingsIdForIdentity("github.com/acme/widgets"), identity_key: "github.com/acme/widgets" },
-    ]);
-
-    // Another clone of the same repository, wherever it lives, shares them.
-    const clone = repo("elsewhere/widgets-copy");
-    git(clone, "remote", "add", "origin", "https://github.com/Acme/widgets.git");
-    expect(opSettingsResolve(clone).effective.scripts).toMatchObject({ setup: "make" });
   });
 
   it("imports from each channel's own settings folder into its own database (D55)", () => {

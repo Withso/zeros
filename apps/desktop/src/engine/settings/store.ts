@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
 import type Database from "better-sqlite3";
 import { isZerosDbSealedForRuntimeHandoff, openZerosDb } from "../db/database";
 import { canonicalRepoRoot, projectIdForRoot } from "../db/projects";
@@ -10,6 +12,8 @@ import {
   rowsToDoc,
 } from "./registry";
 import { repositoryIdentityForRoot } from "./repo-identity";
+
+const MIGRATION_NOTES_KEY = "settings_migration_notes";
 import type { RawSettingsDoc } from "./schema";
 
 export type SettingsLayerRef =
@@ -49,25 +53,19 @@ interface Scope {
   id: string;
   rootPath: string;
   cacheKey: string;
-  /** Repository rows keyed by their Git remote; null keeps the folder-path key. */
-  identity?: string | null;
-  /** The folder-path key rows had before the repository had a remote. */
+  /** Workspace rows: the folder-path key rows had before the checkout was registered. */
   pathId?: string;
 }
 
 let workspaceKeyLookup: (checkout: string) => string | null = () => null;
-let repoIdentityLookup: (root: string) => string | null = repositoryIdentityForRoot;
 
-/** Tests may pin identities; production reads the checkout's Git config. */
-export function configureRepoSettingsIdentityLookup(lookup: ((root: string) => string | null) | null): void {
-  repoIdentityLookup = lookup ?? repositoryIdentityForRoot;
-  cache.clear();
-  relinked.clear();
-}
-
-/** Rows of a repository with a remote follow the remote, so a moved or renamed folder keeps them. */
-export function repoSettingsIdForIdentity(identity: string): string {
-  return `remote:${identity}`;
+/** The folder's remote identity, stored beside its rows only to recognise the folder after a move. */
+function repoIdentity(root: string): string | null {
+  try {
+    return repositoryIdentityForRoot(root);
+  } catch {
+    return null;
+  }
 }
 
 /** Injected so settings code does not import workspace state; unregistered checkouts fall back to their path. */
@@ -93,16 +91,10 @@ function scopeFor(ref: SettingsLayerRef): Scope {
     case "user":
       return { table: "settings", id: "", rootPath: "", cacheKey: "user" };
     case "repo-local": {
+      // Settings belong to the folder: each clone keeps its own, keyed like repos.id.
       const root = canonicalRepoRoot(ref.repoRoot);
-      const pathId = projectIdForRoot(root);
-      let identity: string | null = null;
-      try {
-        identity = repoIdentityLookup(root);
-      } catch {
-        identity = null;
-      }
-      const id = identity ? repoSettingsIdForIdentity(identity) : pathId;
-      return { table: "repo_settings", id, rootPath: root, cacheKey: `repo:${id}`, identity, pathId };
+      const id = projectIdForRoot(root);
+      return { table: "repo_settings", id, rootPath: root, cacheKey: `repo:${id}` };
     }
     case "workspace-local": {
       const root = canonicalRepoRoot(ref.checkout);
@@ -150,7 +142,7 @@ function upsertRow(db: Database.Database, scope: Scope, key: string, value: stri
        ON CONFLICT(repo_id, key) DO UPDATE SET value = excluded.value, root_path = excluded.root_path,
          identity_key = excluded.identity_key, version = repo_settings.version + 1, updated_at = datetime('now'),
          deprecated_at = NULL`,
-    ).run(scope.id, scope.identity ?? null, scope.rootPath, key, value);
+    ).run(scope.id, repoIdentity(scope.rootPath), scope.rootPath, key, value);
     return;
   }
   db.prepare(
@@ -161,42 +153,79 @@ function upsertRow(db: Database.Database, scope: Scope, key: string, value: stri
   ).run(scope.id, scope.rootPath, key, value);
 }
 
-/**
- * Rows keyed by folder path move to the stable key once there is one: a repository's remote identity, or a
- * checkout's workspace id once it is registered.
- */
+/** A checkout's rows keyed by its folder path move to its workspace id once it is registered. */
 function relinkRows(db: Database.Database, scope: Scope): boolean {
-  if (scope.table === "settings" || !scope.pathId || scope.pathId === scope.id) return false;
-  const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
+  if (scope.table !== "workspace_settings" || !scope.pathId || scope.pathId === scope.id) return false;
   const rows = db
-    .prepare(`SELECT key FROM ${scope.table} WHERE ${column} = ? AND deprecated_at IS NULL`)
+    .prepare("SELECT key FROM workspace_settings WHERE workspace_key = ? AND deprecated_at IS NULL")
     .all(scope.pathId) as Array<{ key: string }>;
   if (rows.length === 0) return false;
-  const taken = db.prepare(`SELECT 1 FROM ${scope.table} WHERE ${column} = ? AND key = ?`);
+  const taken = db.prepare("SELECT 1 FROM workspace_settings WHERE workspace_key = ? AND key = ?");
   for (const { key } of rows) {
     if (taken.get(scope.id, key)) {
-      // The stable key already has a value; keep this folder's copy, unread, rather than delete it.
-      db.prepare(`UPDATE ${scope.table} SET deprecated_at = datetime('now') WHERE ${column} = ? AND key = ?`).run(
+      // The workspace id already has a value; keep this folder's copy, unread, rather than delete it.
+      db.prepare("UPDATE workspace_settings SET deprecated_at = datetime('now') WHERE workspace_key = ? AND key = ?").run(
         scope.pathId,
         key,
       );
       continue;
     }
-    if (scope.table === "repo_settings")
-      db.prepare(
-        `UPDATE repo_settings SET repo_id = ?, identity_key = ?, root_path = ?, updated_at = datetime('now')
-         WHERE repo_id = ? AND key = ?`,
-      ).run(scope.id, scope.identity ?? null, scope.rootPath, scope.pathId, key);
-    else
-      db.prepare(
-        `UPDATE workspace_settings SET workspace_key = ?, root_path = ?, updated_at = datetime('now')
-         WHERE workspace_key = ? AND key = ?`,
-      ).run(scope.id, scope.rootPath, scope.pathId, key);
+    db.prepare(
+      `UPDATE workspace_settings SET workspace_key = ?, root_path = ?, updated_at = datetime('now')
+       WHERE workspace_key = ? AND key = ?`,
+    ).run(scope.id, scope.rootPath, scope.pathId, key);
   }
   return true;
 }
 
-/** Repositories this process already checked for path-keyed rows; one SELECT per repository and database. */
+export interface RepoSettingsAdoption {
+  /** The folder the settings belonged to, which no longer exists. */
+  from: string;
+  /** The repository ids (repos.id derivation) the rows moved from and to. */
+  fromId: string;
+  toId: string;
+}
+
+function appendMigrationNote(db: Database.Database, scope: Scope, note: string): void {
+  const row = db.prepare("SELECT value FROM repo_settings WHERE repo_id = ? AND key = ?").get(scope.id, MIGRATION_NOTES_KEY) as
+    | { value: string }
+    | undefined;
+  let notes: unknown[] = [];
+  try {
+    const parsed: unknown = row ? JSON.parse(row.value) : [];
+    if (Array.isArray(parsed)) notes = parsed;
+  } catch {
+    notes = [];
+  }
+  upsertRow(db, scope, MIGRATION_NOTES_KEY, JSON.stringify([...notes, note]));
+}
+
+/**
+ * A folder seen for the first time takes over the settings of a moved or renamed folder. The remote identity is
+ * read from a file anyone can write, so it only ever moves rows away from a folder that is gone: exactly one other
+ * folder with this identity holds rows, and that folder no longer exists. A second clone, or any doubt, adopts nothing.
+ */
+function adoptMovedRepoRows(db: Database.Database, scope: Scope): { from: string; fromId: string } | null {
+  if (scope.table !== "repo_settings") return null;
+  const identity = repoIdentity(scope.rootPath);
+  if (!identity) return null;
+  if (db.prepare("SELECT 1 FROM repo_settings WHERE repo_id = ? LIMIT 1").get(scope.id)) return null;
+  const candidates = db
+    .prepare("SELECT repo_id, MIN(root_path) AS root_path FROM repo_settings WHERE identity_key = ? AND repo_id <> ? GROUP BY repo_id")
+    .all(identity, scope.id) as Array<{ repo_id: string; root_path: string }>;
+  const [candidate] = candidates;
+  if (candidates.length !== 1 || !candidate || existsSync(candidate.root_path)) return null;
+  // A folder on a volume that is not mounted has not moved.
+  if (!existsSync(path.dirname(candidate.root_path))) return null;
+  db.prepare(
+    "UPDATE repo_settings SET repo_id = ?, root_path = ?, updated_at = datetime('now') WHERE repo_id = ?",
+  ).run(scope.id, scope.rootPath, candidate.repo_id);
+  db.prepare("UPDATE repo_settings SET identity_key = ? WHERE repo_id = ?").run(identity, scope.id);
+  appendMigrationNote(db, scope, `Repository settings moved here from ${candidate.root_path}, which no longer exists.`);
+  return { from: candidate.root_path, fromId: candidate.repo_id };
+}
+
+/** Checkouts this process already checked for path-keyed rows; one SELECT per checkout and database. */
 const relinked = new Map<string, Database.Database>();
 
 function deleteRow(db: Database.Database, scope: Scope, key: string): void {
@@ -260,17 +289,15 @@ export function resetSettingsStoreForTesting(): void {
   listeners.clear();
   relinked.clear();
   workspaceKeyLookup = () => null;
-  repoIdentityLookup = repositoryIdentityForRoot;
 }
 
 function needsRelink(db: Database.Database, scope: Scope): boolean {
-  if (scope.table === "settings" || !scope.pathId || scope.pathId === scope.id) return false;
-  const column = scope.table === "repo_settings" ? "repo_id" : "workspace_key";
+  if (scope.table !== "workspace_settings" || !scope.pathId || scope.pathId === scope.id) return false;
   const memo = `${scope.pathId}>${scope.id}`;
   if (relinked.get(memo) === db) return false;
   relinked.set(memo, db);
   return (
-    db.prepare(`SELECT 1 FROM ${scope.table} WHERE ${column} = ? AND deprecated_at IS NULL LIMIT 1`).get(scope.pathId) !==
+    db.prepare("SELECT 1 FROM workspace_settings WHERE workspace_key = ? AND deprecated_at IS NULL LIMIT 1").get(scope.pathId) !==
     undefined
   );
 }
@@ -298,18 +325,22 @@ export function readSettingsLayer(ref: SettingsLayerRef): StoredSettingsRead {
 
 /** One write session: every change commits atomically, then caches and listeners see it. */
 export interface SettingsTransaction {
-  /** Move path-keyed repository rows under the repository's remote identity; true when rows moved. */
+  /** Move a registered checkout's path-keyed rows under its workspace id; true when rows moved. */
   relink(ref: SettingsLayerRef): boolean;
+  /** A repository folder with no rows takes over those of the moved folder it replaces (see adoptMovedRepoRows). */
+  adoptMovedRepoSettings(ref: SettingsLayerRef): RepoSettingsAdoption | null;
+  /** Record the folder's current remote identity on its rows; metadata only, so nothing is announced. */
+  refreshRepoIdentity(ref: SettingsLayerRef): void;
+  /** Runs once the outermost transaction commits, before listeners; a failure is thrown to the caller. */
+  afterCommit(task: () => void): void;
+  /** Runs if the outermost transaction rolls back. */
+  onRollback(task: () => void): void;
   readLayer(ref: SettingsLayerRef): StoredSettingsRead;
   writeLayer(ref: SettingsLayerRef, doc: RawSettingsDoc): RawSettingsDoc;
   getMarker(ref: SettingsLayerRef, key: string): string | null;
   setMarker(ref: SettingsLayerRef, key: string, value: string): void;
   getFlag(key: string): string | null;
   setFlag(key: string, value: string): void;
-  /** Runs once the outermost transaction commits, before listeners; a failure is thrown to the caller. */
-  afterCommit(task: () => void): void;
-  /** Runs if the outermost transaction rolls back. */
-  onRollback(task: () => void): void;
 }
 
 export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T): T {
@@ -320,17 +351,31 @@ export function withSettingsTransaction<T>(work: (tx: SettingsTransaction) => T)
   const commitTasks: Array<() => void> = [];
   const rollbackTasks: Array<() => void> = [];
   const tx: SettingsTransaction = {
-    afterCommit(task) {
-      commitTasks.push(task);
-    },
-    onRollback(task) {
-      rollbackTasks.push(task);
-    },
     relink(ref) {
       const scope = scopeFor(ref);
       const moved = relinkRows(db, scope);
       if (moved) changed.set(scope.cacheKey, ref);
       return moved;
+    },
+    adoptMovedRepoSettings(ref) {
+      const scope = scopeFor(ref);
+      const adopted = adoptMovedRepoRows(db, scope);
+      if (!adopted) return null;
+      changed.set(scope.cacheKey, ref);
+      changed.set(`repo:${adopted.fromId}`, { layer: "repo-local", repoRoot: adopted.from });
+      return { ...adopted, toId: scope.id };
+    },
+    refreshRepoIdentity(ref) {
+      const scope = scopeFor(ref);
+      if (scope.table !== "repo_settings") return;
+      const identity = repoIdentity(scope.rootPath);
+      db.prepare("UPDATE repo_settings SET identity_key = ? WHERE repo_id = ? AND identity_key IS NOT ?").run(identity, scope.id, identity);
+    },
+    afterCommit(task) {
+      commitTasks.push(task);
+    },
+    onRollback(task) {
+      rollbackTasks.push(task);
     },
     readLayer(ref) {
       const scope = scopeFor(ref);

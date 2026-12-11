@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { openZerosDb } from "../db/database";
+import { moveMcpRepository } from "../db/mcp-servers";
 import { readSettingsFile, repoLocalSettingsPath, userSettingsPath } from "./files";
 import {
   assertRegularSettingsPath,
@@ -24,6 +25,8 @@ export const SCOPE_IMPORTED_MARKER = "_imported";
 
 export type SettingsImportOutcome =
   | { status: "imported"; source: string }
+  /** The settings of the moved folder this one replaces were taken over instead of importing. */
+  | { status: "adopted"; from: string }
   | { status: "empty" }
   | { status: "already" }
   | { status: "malformed"; source: string; error: string }
@@ -84,6 +87,15 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
   const { ref, outcome } = prepared;
   if (outcome.status !== "imported" && outcome.status !== "empty") return outcome;
   if (tx.getMarker(ref, SCOPE_IMPORTED_MARKER) !== null) return { status: "already" };
+  // Only a folder whose own file has nothing to import may take over a moved folder's settings.
+  if (outcome.status === "empty" && ref.layer === "repo-local") {
+    const adopted = tx.adoptMovedRepoSettings(ref);
+    if (adopted) {
+      // Same transaction: the folder's This computer MCP servers move with its settings, or neither does.
+      moveMcpRepository(adopted.fromId, adopted.toId);
+      return { status: "adopted", from: adopted.from };
+    }
+  }
   const doc = prepared.doc ? withoutSecretSettings(prepared.doc) : {};
   if (Object.keys(doc).length > 0) tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, doc));
   tx.setMarker(ref, SCOPE_IMPORTED_MARKER, JSON.stringify(outcome.status === "imported" ? { source: outcome.source } : {}));
@@ -195,10 +207,17 @@ function prepareWorkspace(target: WorkspaceImportTarget): PreparedImport {
   return { ref, outcome: { status: "deferred", reason: existsSync(target.checkout) ? "checkout has no .git" : "checkout is missing" } };
 }
 
-/** Lazy entry point for a repository first opened after the sweep: imports its personal file once. */
+/**
+ * Lazy entry point for a repository first opened after the sweep: imports its personal file once, or takes over a
+ * moved folder's settings. Once imported, it records the folder's current remote identity for a later move.
+ */
 export function importRepoLocalSettingsForRoot(root: string): SettingsImportOutcome {
   const main = personalRepoRoot(root);
-  if (hasMarker({ layer: "repo-local", repoRoot: main })) return { status: "already" };
+  const ref: SettingsLayerRef = { layer: "repo-local", repoRoot: main };
+  if (hasMarker(ref)) {
+    if (existsSync(main)) withSettingsTransaction((tx) => tx.refreshRepoIdentity(ref));
+    return { status: "already" };
+  }
   const prepared = prepareRepoLocal(main);
   return withSettingsTransaction((tx) => applyPrepared(tx, prepared));
 }

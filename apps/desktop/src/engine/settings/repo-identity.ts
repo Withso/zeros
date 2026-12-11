@@ -3,8 +3,9 @@ import path from "node:path";
 import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
 
 /**
- * A repository's identity from its Git remote, so its settings follow it when the folder moves or is renamed.
- * Read from the Git config file (no subprocess: settings resolve on every Git operation and agent spawn).
+ * A repository's identity from its Git remote, stored beside a folder's settings so a moved or renamed folder is
+ * recognised (settings stay keyed by folder). Read from the Git config file (no subprocess: settings resolve on every
+ * Git operation and agent spawn). Anyone can write that file, so an identity alone never grants a folder settings.
  */
 
 /** `host/owner/repo`, lowercased, without credentials, port, scheme or `.git`; null for local-path remotes. */
@@ -94,7 +95,7 @@ function gitConfigFile(root: string): string | null {
 const cache = new Map<string, { signature: string; identity: string | null }>();
 const CACHE_LIMIT = 256;
 
-/** `origin`, else the only remote; null without one, so settings fall back to the folder path. */
+/** `origin`, else the only remote; null without one (such a folder is never recognised after a move). */
 export function repositoryIdentityForRoot(root: string): string | null {
   const file = gitConfigFile(root);
   if (!file) return null;
