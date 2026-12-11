@@ -286,7 +286,9 @@ describe("MCP chat notices", () => {
     expect(recordMcpChatNotice(notice)).toBe(false);
     expect(recordMcpChatNotice({ ...notice, reason: "failed" })).toBe(true);
     expect(recordMcpChatNotice({ ...notice, chatId: "chat-2" })).toBe(true);
-    expect(listPendingMcpChatNotices("chat-1")).toEqual([
+    // The two notices may straddle a second boundary, so compare without order.
+    const pending = [...listPendingMcpChatNotices("chat-1")].sort((a, b) => a.reason.localeCompare(b.reason));
+    expect(pending).toEqual([
       { chatId: "chat-1", serverKey: "srv-1", reason: "failed", payload: null, createdAt: expect.any(String) },
       {
         chatId: "chat-1",
