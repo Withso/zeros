@@ -79,6 +79,57 @@ function tableColumnsForTest(
 }
 
 describe("Zeros DB — migration ladder data safety (forward-only)", () => {
+  it("v51 adds the This computer MCP tables without touching existing rows or cascading from repos", () => {
+    const db = new Database(":memory:");
+    try {
+      applyUpTo(db, 50);
+      db.prepare("INSERT INTO settings (key, value, scope) VALUES ('mcp_toml_import_complete', '0', 'local')").run();
+      db.prepare("INSERT INTO repos (id, canonical_id, root_path) VALUES ('proj_x', '11111111-1111-4111-8111-111111111111', '/r')").run();
+      db.prepare("INSERT INTO chats (id) VALUES ('chat-1')").run();
+      const before = {
+        settings: db.prepare("SELECT * FROM settings ORDER BY key").all(),
+        repos: db.prepare("SELECT * FROM repos").all(),
+        chats: db.prepare("SELECT * FROM chats").all(),
+      };
+      runMigrations(db);
+      expect(appliedVersions(db)).toContain(51);
+      expect(db.prepare("SELECT * FROM settings ORDER BY key").all()).toEqual(before.settings);
+      expect(db.prepare("SELECT * FROM repos").all()).toEqual(before.repos);
+      expect(db.prepare("SELECT * FROM chats").all()).toEqual(before.chats);
+      for (const table of ["mcp_servers", "mcp_accounts", "mcp_account_repos", "mcp_server_repo_exclusions", "mcp_chat_notices"]) {
+        expect(tableNames(db).has(table)).toBe(true);
+      }
+      expect(tableColumnsForTest(db, "mcp_servers")).toEqual(new Set([
+        "id", "name", "transport", "url", "command", "args_json", "cwd", "listen_url", "env_json", "headers_json",
+        "auth", "header_name", "header_names_json", "oauth_client_id", "oauth_scopes_json", "oauth_client_mode",
+        "repo_id", "logo_json", "enabled", "tool_permissions_json", "source", "version", "created_at", "updated_at",
+        "deleted_at",
+      ]));
+
+      db.pragma("foreign_keys = ON");
+      const server = "22222222-2222-4222-8222-222222222222";
+      db.prepare("INSERT INTO mcp_servers (id, name, transport, url, repo_id, source) VALUES (?, 'Linear', 'http', 'https://x.test/mcp', 'proj_x', 'added')").run(server);
+      db.prepare("INSERT INTO mcp_accounts (id, server_id, is_default) VALUES ('acct', ?, 1)").run(server);
+      db.prepare("INSERT INTO mcp_account_repos (server_id, repo_id, account_id) VALUES (?, 'proj_x', 'acct')").run(server);
+      db.prepare("INSERT INTO mcp_server_repo_exclusions (server_id, repo_id) VALUES (?, 'proj_y')").run(server);
+      db.prepare("INSERT INTO mcp_chat_notices (chat_id, server_key, reason) VALUES ('chat-1', ?, 'failed')").run(server);
+      // A pruned repos row keeps its repository-only servers and choices.
+      db.prepare("DELETE FROM repos WHERE id = 'proj_x'").run();
+      expect(db.prepare("SELECT COUNT(*) AS c FROM mcp_servers").get()).toEqual({ c: 1 });
+      expect(db.prepare("SELECT COUNT(*) AS c FROM mcp_account_repos").get()).toEqual({ c: 1 });
+      // Deleting a chat clears its notices.
+      db.prepare("DELETE FROM chats WHERE id = 'chat-1'").run();
+      expect(db.prepare("SELECT COUNT(*) AS c FROM mcp_chat_notices").get()).toEqual({ c: 0 });
+      // A hard delete of a server cascades to its accounts, choices and exclusions.
+      db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(server);
+      for (const table of ["mcp_accounts", "mcp_account_repos", "mcp_server_repo_exclusions"]) {
+        expect(db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get()).toEqual({ c: 0 });
+      }
+      // Shape checks: a remote server needs a URL and no command.
+      expect(() => db.prepare("INSERT INTO mcp_servers (id, name, transport, command, source) VALUES ('s', 'x', 'http', 'cmd', 'added')").run()).toThrow(/CHECK/);
+    } finally { db.close(); }
+  });
+
   it("v50 extends settings without touching internal rows and adds repository and workspace settings", () => {
     const db = new Database(":memory:");
     try {
@@ -89,7 +140,7 @@ describe("Zeros DB — migration ladder data safety (forward-only)", () => {
       insert.run("code-review.local-human.v1", '{"id":"human"}', "2026-01-03 00:00:00");
       const before = db.prepare("SELECT key, value, scope, rev, updated_at FROM settings ORDER BY key").all();
       runMigrations(db);
-      expect(appliedVersions(db).at(-1)).toBe(50);
+      expect(appliedVersions(db)).toContain(50);
       expect(db.prepare("SELECT key, value, scope, rev, updated_at FROM settings ORDER BY key").all()).toEqual(before);
       expect(db.prepare("SELECT key, version, created_at, deprecated_at, user_id FROM settings ORDER BY key").all()).toEqual([
         { key: "code-review.local-human.v1", version: 0, created_at: "2026-01-03 00:00:00", deprecated_at: null, user_id: null },

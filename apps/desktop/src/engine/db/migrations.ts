@@ -1825,6 +1825,110 @@ MIGRATIONS.push({
   `,
 });
 
+MIGRATIONS.push({
+  version: 51,
+  name: "This computer MCP servers, accounts, repository choices and chat notices",
+  up: `
+    -- Servers saved on this computer, the same in every organization. Secrets
+    -- stay in the vault: env and headers hold non-secret values and the
+    -- \${zeros.secret} marker only. repo_id (the repos.id derivation) marks a
+    -- repository-only server. Like repo_settings it has no FK to repos: a pruned
+    -- or re-added repos row must neither fail nor cascade-delete a person's
+    -- servers and choices. deleted_at is a soft delete kept for Undo.
+    CREATE TABLE mcp_servers (
+      id                    TEXT PRIMARY KEY,
+      name                  TEXT NOT NULL CHECK (length(trim(name)) > 0),
+      transport             TEXT NOT NULL CHECK (transport IN ('stdio', 'http', 'sse')),
+      url                   TEXT,
+      command               TEXT,
+      args_json             TEXT CHECK (args_json IS NULL OR json_valid(args_json)),
+      cwd                   TEXT,
+      listen_url            TEXT,
+      env_json              TEXT CHECK (env_json IS NULL OR json_valid(env_json)),
+      headers_json          TEXT CHECK (headers_json IS NULL OR json_valid(headers_json)),
+      auth                  TEXT NOT NULL DEFAULT 'none' CHECK (auth IN ('none', 'oauth', 'header')),
+      header_name           TEXT,
+      header_names_json     TEXT CHECK (header_names_json IS NULL OR json_valid(header_names_json)),
+      oauth_client_id       TEXT,
+      oauth_scopes_json     TEXT CHECK (oauth_scopes_json IS NULL OR json_valid(oauth_scopes_json)),
+      oauth_client_mode     TEXT CHECK (oauth_client_mode IS NULL OR oauth_client_mode IN ('auto', 'metadata', 'dynamic', 'custom')),
+      repo_id               TEXT,
+      logo_json             TEXT CHECK (logo_json IS NULL OR json_valid(logo_json)),
+      enabled               INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      tool_permissions_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(tool_permissions_json)),
+      source                TEXT NOT NULL,
+      version               INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+      created_at            TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at            TEXT NOT NULL DEFAULT (datetime('now')),
+      deleted_at            TEXT,
+      CHECK (CASE transport
+        WHEN 'stdio' THEN command IS NOT NULL AND url IS NULL
+        ELSE url IS NOT NULL AND command IS NULL END)
+    );
+    -- One live server per name for this computer and per repository; a removed
+    -- server frees its name.
+    CREATE UNIQUE INDEX idx_mcp_servers_live_name
+      ON mcp_servers(lower(name), ifnull(repo_id, '')) WHERE deleted_at IS NULL;
+    CREATE INDEX idx_mcp_servers_repo ON mcp_servers(repo_id) WHERE repo_id IS NOT NULL;
+
+    -- Sign-ins live in the vault under the account id; a row holds no token.
+    CREATE TABLE mcp_accounts (
+      id         TEXT PRIMARY KEY,
+      server_id  TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      label      TEXT,
+      identity   TEXT,
+      status     TEXT NOT NULL DEFAULT 'unknown',
+      is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+      version    INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (id, server_id)
+    );
+    CREATE INDEX idx_mcp_accounts_server ON mcp_accounts(server_id);
+    CREATE UNIQUE INDEX idx_mcp_accounts_one_default ON mcp_accounts(server_id) WHERE is_default = 1;
+
+    -- server_id repeats the account's server so the primary key allows one
+    -- account per server per repository; the composite FK keeps it truthful.
+    CREATE TABLE mcp_account_repos (
+      server_id  TEXT NOT NULL,
+      repo_id    TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (server_id, repo_id),
+      FOREIGN KEY (account_id, server_id) REFERENCES mcp_accounts(id, server_id) ON DELETE CASCADE
+    );
+    CREATE INDEX idx_mcp_account_repos_account ON mcp_account_repos(account_id, server_id);
+
+    -- Used in: a row turns the server off for that repository only.
+    CREATE TABLE mcp_server_repo_exclusions (
+      server_id  TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
+      repo_id    TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (server_id, repo_id)
+    );
+    CREATE INDEX idx_mcp_server_repo_exclusions_repo ON mcp_server_repo_exclusions(repo_id);
+
+    -- At most one toast per (chat, server, reason). server_key also names
+    -- servers that are not rows here (Myself, organization), so it has no FK;
+    -- chat_id has none either so a notice never fails a tool call, and the
+    -- trigger clears a deleted chat's rows.
+    CREATE TABLE mcp_chat_notices (
+      chat_id      TEXT NOT NULL,
+      server_key   TEXT NOT NULL,
+      reason       TEXT NOT NULL,
+      state        TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'shown')),
+      payload_json TEXT CHECK (payload_json IS NULL OR json_valid(payload_json)),
+      created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+      shown_at     TEXT,
+      PRIMARY KEY (chat_id, server_key, reason)
+    );
+    CREATE TRIGGER mcp_chat_notices_clear_on_chat_delete AFTER DELETE ON chats
+    BEGIN
+      DELETE FROM mcp_chat_notices WHERE chat_id = OLD.id;
+    END;
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
