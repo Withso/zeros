@@ -196,3 +196,21 @@ export function readPersonalPreferences(value: unknown): {
   }
   return { preferences: preferences as PersonalPreferences, ignored };
 }
+
+/** Orders the store's answers: `seq` advances on every committed settings
+ * change within one engine run (`boot`). A window drops an answer older than
+ * the newest one any window has applied, so a slow read cannot undo a newer
+ * write in the shared caches. Answers from different runs are not ordered. */
+export const personalPreferencesRevisionSchema = z.object({
+  boot: z.string().min(1).max(128),
+  seq: z.number().int().nonnegative(),
+});
+export type PersonalPreferencesRevision = z.infer<typeof personalPreferencesRevisionSchema>;
+
+/** Whether `answer` predates `applied`. */
+export function isOlderPersonalPreferencesRevision(
+  answer: PersonalPreferencesRevision,
+  applied: PersonalPreferencesRevision | null,
+): boolean {
+  return applied !== null && answer.boot === applied.boot && answer.seq < applied.seq;
+}

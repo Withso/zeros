@@ -84,7 +84,7 @@ function installDom(opts: { prefersDark?: boolean; stored?: unknown } = {}) {
       }
     },
     /** The window shows or takes focus again. */
-    fire(type: "visibilitychange" | "focus") {
+    fire(type: "visibilitychange" | "focus" | "blur") {
       for (const listener of pageListeners) {
         if (listener.type === type) listener.fn();
       }
@@ -546,15 +546,87 @@ describe("saved colour theme", () => {
       }
     });
 
-    it("reads a corrupt or newer-build store value as no saved theme once the store answers", async () => {
-      for (const value of ["{not json", JSON.stringify({ v: 2, theme: { palette: "aurora" } })]) {
+    it("reads a corrupt or newer-build store value as no saved theme", async () => {
+      // A newer build's value shaped like today's, so only its version says it cannot be read.
+      for (const value of ["{not json", JSON.stringify({ v: 2, theme: ember })]) {
         const dom = installDom({ stored: { mode: "dark" } });
-        dom.storage.set(PREFERENCE_KEY, value);
         const store = await freshStore();
-        await answer({});
+        await import("../theme-generator");
+        await answer({ color_theme: { v: 1, theme: ocean } });
+        await vi.waitFor(() => expect(store.getColorThemeState().theme).toEqual(ocean));
+        // Another window or process left the value in the shared cache.
+        dom.storage.set(PREFERENCE_KEY, value);
+        dom.fireStorage(PREFERENCE_KEY);
         expect(store.getColorThemeState().theme.base.intensity).toBe(0);
         expect(dom.style.size).toBe(0);
       }
+    });
+
+    it("saves a slider drag in the store once: when it ends, pauses, or the window loses focus", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      const store = await freshStore();
+      await import("../theme-generator");
+      const prefs = await import("../../../platform/personal-preferences");
+      const saves = vi.fn();
+      prefs.onPendingPreferences(saves);
+      const drag = async (from: number) => {
+        for (let hue = from; hue < from + 20; hue += 1)
+          await store.saveColorTheme({ ...ember, base: { hue, intensity: 40 } });
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await drag(10);
+        // Painted, and cached for the next launch, on every step.
+        expect(store.getColorThemeState().theme.base.hue).toBe(29);
+        expect(readSaved(dom).theme.base.hue).toBe(29);
+        expect(dom.style.size).toBeGreaterThan(0);
+        expect(saves).not.toHaveBeenCalled();
+        expect(prefs.preferencesToSend().has("color_theme")).toBe(false);
+        // The outbox already holds the latest step, so quitting now loses nothing.
+        expect(JSON.parse(dom.storage.get("zeros-personal-preferences-pending")!).color_theme.theme.base.hue).toBe(29);
+        store.flushColorThemeSave();
+        expect(saves).toHaveBeenCalledOnce();
+        expect(prefs.preferencesToSend().get("color_theme")?.value).toMatchObject({ theme: { base: { hue: 29 } } });
+
+        await drag(100);
+        vi.advanceTimersByTime(prefs.PREFERENCE_COALESCE_MS - 1);
+        expect(saves).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(1);
+        expect(saves).toHaveBeenCalledTimes(2);
+        expect(prefs.preferencesToSend().get("color_theme")?.value).toMatchObject({ theme: { base: { hue: 119 } } });
+
+        await drag(200);
+        dom.fire("blur");
+        expect(saves).toHaveBeenCalledTimes(3);
+        expect(prefs.preferencesToSend().get("color_theme")?.value).toMatchObject({ theme: { base: { hue: 219 } } });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps its own unsaved theme on screen when another window writes an older one", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      const store = await freshStore();
+      await import("../theme-generator");
+      await store.saveColorTheme(ember);
+      const painted = Object.fromEntries(dom.style);
+      // Another window's store answer, read before this window's drag was saved.
+      dom.storage.set(PREFERENCE_KEY, JSON.stringify({ v: 1, theme: ocean }));
+      dom.fireStorage(PREFERENCE_KEY);
+      expect(store.getColorThemeState().theme).toEqual(ember);
+      expect(Object.fromEntries(dom.style)).toEqual(painted);
+    });
+
+    it("caches both variants' values for the next launch when it follows the store behind a session theme", async () => {
+      const dom = installDom({ stored: { mode: "dark" } });
+      const store = await freshStore();
+      await import("../theme-generator");
+      await store.setColorTheme({ base: { hue: 300, intensity: 70 }, accent: "auto", contrast: 0.5 });
+      await answer({ color_theme: { v: 1, theme: ember } });
+      expect(store.getColorThemeState().saved).toBe(false);
+      await vi.waitFor(() => expect(readSaved(dom).theme).toEqual(ember));
+      expect(Object.keys(readSaved(dom).vars.dark ?? {}).length).toBeGreaterThan(0);
+      expect(Object.keys(readSaved(dom).vars.light ?? {}).length).toBeGreaterThan(0);
     });
 
     it("follows a theme another window saved in the store", async () => {

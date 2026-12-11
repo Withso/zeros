@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { modelFavoritesPreferenceSchema, readPersonalPreferences } from "../personal-preferences";
+import {
+  isOlderPersonalPreferencesRevision,
+  modelFavoritesPreferenceSchema,
+  readPersonalPreferences,
+} from "../personal-preferences";
 
 describe("model Favorites", () => {
   const sol = { agentId: "codex", model: "gpt-6.1-sol" };
@@ -21,5 +25,15 @@ describe("model Favorites", () => {
   it("keeps entries at the limits", () => {
     const longest = { agentId: "a".repeat(256), model: "m".repeat(512) };
     expect(modelFavoritesPreferenceSchema.parse({ v: 2, entries: [longest], seeded: [] }).entries).toEqual([longest]);
+  });
+});
+
+describe("store answer order", () => {
+  it("orders answers within one engine run only", () => {
+    const applied = { boot: "run-1", seq: 5 };
+    expect(isOlderPersonalPreferencesRevision({ boot: "run-1", seq: 4 }, applied)).toBe(true);
+    expect(isOlderPersonalPreferencesRevision({ boot: "run-1", seq: 5 }, applied)).toBe(false);
+    expect(isOlderPersonalPreferencesRevision({ boot: "run-2", seq: 0 }, applied)).toBe(false);
+    expect(isOlderPersonalPreferencesRevision({ boot: "run-1", seq: 0 }, null)).toBe(false);
   });
 });

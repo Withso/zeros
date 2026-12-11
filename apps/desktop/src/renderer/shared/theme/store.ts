@@ -3,6 +3,7 @@ import {
   PERSONAL_PREFERENCE_STORAGE,
 } from "@zeros/protocol/personal-preferences";
 import {
+  flushPreferenceWrites,
   onPersonalPreferencesAccepted,
   readPreferenceCache,
   writePreferenceCache,
@@ -244,12 +245,15 @@ function readSavedColorTheme(): SavedColorTheme | null {
   return { theme, ...(custom ? { custom } : {}), vars };
 }
 
-/** Save the theme in the store (through its cache); its values stay in the paint cache. */
+/** Save the theme in the store (through its cache); its values stay in the
+ *  paint cache. A slider drag saves on every step, so the store write is held
+ *  until the steps stop (or flushColorThemeSave); the outbox keeps it meanwhile. */
 function writeColorThemePreference(next: SavedColorTheme | null): void {
   try {
     writePreferenceCache(
       COLOR_THEME_PREFERENCE_KEY,
       next ? JSON.stringify({ v: 1, theme: next.theme, ...(next.custom ? { custom: next.custom } : {}) }) : null,
+      { coalesce: true },
     );
   } catch {
     /* quota / private mode: the theme still applies for this session */
@@ -437,6 +441,11 @@ export async function saveColorTheme(input: unknown, options: { custom?: unknown
   refresh();
 }
 
+/** Save the colour theme in the store now rather than when edits pause: a drag ended. */
+export function flushColorThemeSave(): void {
+  flushPreferenceWrites();
+}
+
 export function getPrefs(): AppearancePrefs {
   return prefs;
 }
@@ -565,7 +574,7 @@ function followSavedColorTheme(): void {
   if (!changed) return;
   saved = next;
   if (!sameInput(readPaintCache()?.theme, saved?.theme) || !sameInput(readPaintCache()?.custom, saved?.custom))
-    writeSavedColorTheme(saved);
+    writePaintCache();
   if (!colorThemeIsSaved) {
     refresh();
     return;
@@ -578,6 +587,29 @@ function followSavedColorTheme(): void {
     });
   }
   refresh();
+}
+
+/** The paint cache for the saved theme, with its values for both variants, so
+ *  the next launch's prepaint never starts from the shipped palette. paint()
+ *  only fills the variant on screen, and nothing while a session-only theme shows. */
+function writePaintCache(): void {
+  const theme = saved?.theme;
+  if (!saved || !theme || isDefaultPalette(theme)) {
+    writeSavedColorTheme(saved);
+    return;
+  }
+  if (!generator) {
+    writeSavedColorTheme(saved);
+    void import("./theme-generator").then((g) => {
+      generator ??= g;
+      if (saved && sameInput(saved.theme, theme)) writePaintCache();
+    });
+    return;
+  }
+  const vars = { ...saved.vars };
+  for (const v of ["dark", "light"] as const) vars[v] ??= generator.generateTheme(theme, v).vars;
+  saved = { ...saved, vars };
+  writeSavedColorTheme(saved);
 }
 
 onPersonalPreferencesAccepted(() => {
