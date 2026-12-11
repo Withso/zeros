@@ -12,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   consumed: [] as string[],
   rows: [] as unknown[],
   authStarts: 0,
+  role: "member",
 }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => null, useBridgeStatus: () => "connected" }));
 vi.mock("../../settings/use-settings", async (original) => ({
@@ -22,7 +23,7 @@ vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => nu
 vi.mock("../../auth/use-auth", () => ({ useAuth: () => ({ status: "authenticated", startBrowserSignIn: async () => ({ ok: true }) }) }));
 vi.mock("../../team/team-store", async (original) => ({
   ...await original<typeof import("../../team/team-store")>(),
-  useActiveOrganization: () => ({ id: ORG, name: "Acme", slug: "acme", role: "member", isPersonal: false, logo: null }),
+  useActiveOrganization: () => ({ id: ORG, name: "Acme", slug: "acme", role: fixture.role, isPersonal: false, logo: null }),
   useTeams: () => ({ me: null, presentation: null, status: "ready", error: null, reload: async () => null }),
 }));
 vi.mock("../../agent/cloud-failure-navigation", () => ({
@@ -69,6 +70,7 @@ beforeEach(() => {
   fixture.consumed.length = 0;
   cloudMcpCache.clear();
   fixture.authStarts = 0;
+  fixture.role = "member";
   fixture.rows = [{
     id: SERVER, kind: "mcp", owner: "organization", repository: null, revision: 1,
     config: { name: "shared", transport: "http", url: "https://shared.example/mcp", auth: "oauth" },
@@ -108,5 +110,20 @@ describe("cloud MCP failure recovery in the redesign", () => {
     expect(host.textContent).toContain("This MCP server is no longer available in this organization.");
     expect(host.querySelector('[role="dialog"]')).toBeNull();
     expect(fixture.consumed).toEqual(["r2"]);
+  });
+
+  it.each([["member", false], ["admin", true]])("an empty organization view is one quiet row; Share only for an admin (%s)", async (role, share) => {
+    fixture.role = role;
+    fixture.rows = [];
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "org");
+    await render();
+    await render();
+    const empty = host.querySelector("[data-customize-empty]")!;
+    expect(empty.textContent).toBe(share ? "No shared servers yet.Share a server" : "No shared servers yet.");
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent === "Add server")).toBe(share);
+    if (!share) return;
+    await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
+    expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Add to Acme");
   });
 });

@@ -12,11 +12,12 @@ let host: HTMLDivElement;
 let root: Root;
 let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> };
 
-const render = (row: McpRow, extra: { tools?: string[]; locked?: string | null } = {}) => act(async () => root.render(
+const render = (row: McpRow, extra: { tools?: string[]; locked?: string | null; checking?: boolean; without?: (keyof McpServerDrawerActions)[] } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
-      row, organizationName: "Acme", busy: false, signingIn: false, signInWaiting: false,
-      tools: extra.tools, locked: extra.locked ?? null, actions: actions as unknown as McpServerDrawerActions,
+      row, organizationName: "Acme", busy: false, signingIn: false, signInWaiting: false, checking: extra.checking ?? false,
+      tools: extra.tools, locked: extra.locked ?? null,
+      actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
 const button = (name: string) => [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === name);
@@ -34,7 +35,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
-    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
+    onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
   };
   host = document.createElement("div");
   document.body.append(host);
@@ -120,5 +121,50 @@ describe("the server drawer", () => {
     expect(section("Use")).toBeUndefined();
     await act(async () => button("Add to mine")!.click());
     expect(actions.onAddToMine).toHaveBeenCalled();
+  });
+
+  it("checks a This computer server on demand, and Retry stays for gateway servers", async () => {
+    const row = localRow({ name: "files", transport: "stdio", command: "npx", args: ["files-mcp"] });
+    await render(row);
+    await act(async () => button("Check connection")!.click());
+    expect(actions.onCheck).toHaveBeenCalledTimes(1);
+    await render(row, { checking: true });
+    expect(button("Check connection")!.disabled).toBe(true);
+    // Without a check action (a gateway or cloud server), a failure offers Retry.
+    const failed = localRows({
+      servers: [{ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header" }],
+      gateway: { running: true, error: null, servers: [{ name: "docs", url: "https://docs.example/mcp", state: "error", toolCount: 0, detail: "503" }] },
+      view: "local", storage: "local", canEdit: true,
+    })[0]!;
+    await render(failed, { without: ["onCheck"] });
+    expect(button("Check connection")).toBeUndefined();
+    await act(async () => button("Retry")!.click());
+    expect(actions.onRetry).toHaveBeenCalled();
+  });
+
+  it("pages a long tool catalog 50 at a time, and search starts over", async () => {
+    const tools = Array.from({ length: 120 }, (_, index) => `tool_${String(index).padStart(3, "0")}`);
+    await render(localRow({ name: "big", transport: "http", url: "https://big.example/mcp" }), { tools });
+    const listed = () => section("Tools")!.querySelectorAll("li").length;
+    expect(listed()).toBe(50);
+    await act(async () => button("Show 50 more")!.click());
+    expect(listed()).toBe(100);
+    await act(async () => button("Show 20 more")!.click());
+    expect(listed()).toBe(120);
+    expect(button("Show 20 more")).toBeUndefined();
+    await type(host.querySelector<HTMLInputElement>("input[aria-label='Search tools']")!, "tool_0");
+    expect(listed()).toBe(50);
+    expect(button("Show 50 more")).toBeDefined();
+  });
+
+  it("keeps a saved OAuth client secret unless it is removed", async () => {
+    await render(localRow({ name: "crm", transport: "http", url: "https://crm.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client" }));
+    const secret = host.querySelector<HTMLInputElement>("input[type='password'][placeholder^='Leave blank']");
+    expect(secret).not.toBeNull();
+    expect(secret!.value).toBe("");
+    await act(async () => button("Remove saved client secret")!.click());
+    expect(button("Keep saved client secret")).toBeDefined();
+    await act(async () => button("Save changes")!.click());
+    expect((actions.onSaveConnection.mock.calls[0]![0] as Draft).clearOAuthClientSecret).toBe(true);
   });
 });

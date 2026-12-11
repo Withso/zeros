@@ -1,9 +1,11 @@
 // "Install MCPs for [view] in <Org>": This computer, Myself, the organization
 // and a searchable Repositories submenu. A view needing attention carries one
-// amber dot beside its label (D24, D32): no count, and a spoken label.
+// amber dot right beside its label (D24, D32): no count, and a spoken label.
+// The current view is named by the trigger; its row has the selected fill and
+// no tick (D24).
 
 import { useState } from "react";
-import { Check, ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 
 import { cn } from "../../../shared/ui/cn";
 import { Button } from "../../../shared/ui/primitives/button";
@@ -20,6 +22,7 @@ import {
 } from "../../../shared/ui/primitives/dropdown-menu";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "../../../shared/ui/primitives/command";
 import type { Project } from "../../../state/projects-store";
+import { prefetchSettingsForRepo } from "../../settings/use-settings";
 import { RepositoryIcon } from "../../repositories/repository-icon";
 import type { CustomizeViewId } from "./customize-view-model";
 
@@ -60,7 +63,7 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
   return (
     <DropdownMenu open={open} onOpenChange={(next) => { setOpen(next); if (!next) setQuery(""); }}>
       <DropdownMenuTrigger asChild>
-        <Button variant="secondary" size="compact" aria-label={`Install MCPs for ${label}`} className="max-w-60 gap-1.5">
+        <Button variant="secondary" size="compact" aria-label={`Install MCPs for ${label}${otherAttention ? ", another view needs attention" : ""}`} className="max-w-60 gap-1.5">
           <span className="min-w-0 truncate">{label}</span>
           {otherAttention ? <AttentionDot /> : null}
           <ChevronDownIcon aria-hidden="true" />
@@ -69,7 +72,7 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
       <DropdownMenuContent align="start" className="w-64">
         <DropdownMenuRadioGroup value={view} onValueChange={(next) => choose(next as CustomizeViewId)}>
           {top.map((item) => (
-            <DropdownMenuRadioItem key={item.id} value={item.id} className="gap-2">
+            <DropdownMenuRadioItem key={item.id} value={item.id} indicator="selected" className="gap-1.5">
               <span className="min-w-0 truncate">{item.label}</span>
               {attention.has(item.id) ? <AttentionDot /> : null}
             </DropdownMenuRadioItem>
@@ -96,13 +99,15 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                     {localRepos.map((project) => {
                       const id = `repo:${project.id}` as const;
                       return (
-                        <CommandItem key={id} value={`${project.name} ${project.repoSlug} ${id}`} onSelect={() => choose(id)} className="gap-2">
+                        <CommandItem key={id} value={`${project.name} ${project.repoSlug} ${id}`} current={view === id} onSelect={() => choose(id)}
+                          onPointerEnter={() => prefetchSettingsForRepo(project.repoRoot)} className="gap-2">
                           <span className="bg-bg2-hover inline-flex size-3.5 shrink-0 items-center justify-center rounded-sm" aria-hidden="true">
                             <RepositoryIcon project={project} className="size-full rounded-sm" />
                           </span>
-                          <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                          {attention.has(id) ? <AttentionDot /> : null}
-                          {view === id ? <Check className="text-fg1 size-3.5" aria-label="Current" /> : null}
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="min-w-0 truncate">{project.name}</span>
+                            {attention.has(id) ? <AttentionDot /> : null}
+                          </span>
                         </CommandItem>
                       );
                     })}
@@ -113,10 +118,9 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
                     {githubRepos.map((repo) => {
                       const id = `gh:${repo.value}` as const;
                       return (
-                        <CommandItem key={id} value={`${repo.label} ${id}`} onSelect={() => choose(id)} className="gap-2">
-                          <span className="min-w-0 flex-1 truncate">{repo.label}</span>
+                        <CommandItem key={id} value={`${repo.label} ${id}`} current={view === id} onSelect={() => choose(id)} className="gap-1.5">
+                          <span className="min-w-0 truncate">{repo.label}</span>
                           {attention.has(id) ? <AttentionDot /> : null}
-                          {view === id ? <Check className="text-fg1 size-3.5" aria-label="Current" /> : null}
                         </CommandItem>
                       );
                     })}

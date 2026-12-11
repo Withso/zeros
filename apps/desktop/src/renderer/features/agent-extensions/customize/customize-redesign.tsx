@@ -23,8 +23,10 @@ import { SideDrawer, sideDrawerMode } from "../../../shared/ui/primitives/side-d
 import { useElementWidth } from "../../../shared/ui/use-element-width";
 import { useScrollMemoryRef } from "../../../shell/scroll-memory";
 import { getSetting, removeSetting, setSetting } from "../../../platform/settings";
-import { bridgeMcpValidateWorkingDirectory } from "../../../platform/bridge/workspace-bridge";
+import { bridgeMcpValidateWorkingDirectory, workspaceOp } from "../../../platform/bridge/workspace-bridge";
+import { runtimeExecutionKey } from "../../../platform/bridge/ws-client";
 import { useProjects } from "../../../state/use-projects";
+import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { useAuth } from "../../auth/use-auth";
 import { useActiveOrganization, useTeams } from "../../team/team-store";
 import { cloudOrganizationFor } from "../../team/personal-cloud";
@@ -39,6 +41,7 @@ import { saveMcpDraft } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
 import { probeCloudMcp } from "../mcp-cloud-api";
 import { mcpConnectionView } from "../mcp-connection-view";
+import type { McpProbeResult } from "../mcp-server-editor";
 import { asString, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
 import {
   customizeViewKey,
@@ -91,6 +94,26 @@ function subscribeOnline(listener: () => void): () => void {
 }
 const onlineSnapshot = () => typeof navigator === "undefined" || navigator.onLine !== false;
 
+/** The projects with a checkout on this computer. */
+export function localProjects<T extends { repoRoot: string }>(projects: readonly T[]): T[] {
+  return projects.filter((project) => !isCloudWorkspace(project.repoRoot));
+}
+
+/** ↑ ↓ Home End move between the server rows of the page, in order, across
+ * its groups (Cust-Keyboard). Returns the row focused, if any. */
+export function moveRowFocus(container: HTMLElement | null, from: Element, key: string): HTMLElement | null {
+  if (!container || !["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return null;
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-customize-row]")];
+  if (!rows.length) return null;
+  const index = rows.indexOf(from as HTMLElement);
+  const next = key === "Home" ? rows[0]
+    : key === "End" ? rows.at(-1)
+      : key === "ArrowDown" ? rows[Math.min(rows.length - 1, index + 1)]
+        : rows[Math.max(0, index - 1)];
+  next?.focus();
+  return next ?? null;
+}
+
 type Opened = { kind: "server"; owner: string; key: string } | { kind: "add"; owner: string; view: CustomizeViewId };
 
 /** The redesigned Customize page (dev channel). */
@@ -114,7 +137,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const organizationName = cloudOrganization?.name ?? null;
   const canAdmin = cloudOrganization?.role === "owner" || cloudOrganization?.role === "admin";
   const online = useSyncExternalStore(subscribeOnline, onlineSnapshot, onlineSnapshot);
-  const { projects } = useProjects();
+  // Repositories on this computer only: a cloud project's root would route
+  // its settings reads and writes to that workspace's VM.
+  const { projects: allProjects } = useProjects();
+  const projects = useMemo(() => localProjects(allProjects), [allProjects]);
   const viewOwner = customizeViewOwner(organization);
 
   // ── Last view per organization (D23) ──
@@ -129,8 +155,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const repositories = useCloudRepositories(cloud.key, mcpActive && (warmRepos || rawGithub));
   const githubRepos = useMemo(() => repositories.data ? new Set(repositories.data.map((row) => row.value.toLowerCase())) : null, [repositories.data]);
   const localRepoIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects]);
-  const sawProjects = useRef(projects.length > 0);
-  if (projects.length > 0) sawProjects.current = true;
+  const sawProjects = useRef(allProjects.length > 0);
+  if (allProjects.length > 0) sawProjects.current = true;
   const { view, prune } = resolveCustomizeView(raw, {
     localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.key ? githubRepos : new Set(),
   });
@@ -229,6 +255,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       headingRef.current?.focus({ preventScroll: true });
   }, [vanished, surfaceActive]);
   const drawerOpen = !!openRow || addOpen;
+  const openAdd = () => { lastOpenKey.current = null; setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); };
   const covered = drawerOpen && mode === "full";
 
   // ── Sign-in, one at a time ──
@@ -335,13 +362,21 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   }, "Couldn’t add this MCP server.");
   const [importing, setImporting] = useState(false);
 
-  // ── Cloud tools: one check per server definition while its drawer is open ──
+  // ── Connection checks: the last check of the open server's exact owner and
+  // definition. Cloud servers check once when the drawer opens; This computer
+  // servers check on demand through the Mac engine, as today's editor does.
   const cloudToolsKey = openRow?.storage === "cloud" && cloud.key && openRow.cloud
     ? mcpConnectionKey(cloud.key, openRow.server, openRow.cloud) : null;
-  const cloudCheck = useSyncExternalStore(
-    useCallback((listener: () => void) => cloudToolsKey ? mcpConnectionCache.subscribe(cloudToolsKey, listener) : () => {}, [cloudToolsKey]),
-    useCallback(() => cloudToolsKey ? mcpConnectionCache.getSnapshot(cloudToolsKey).data : undefined, [cloudToolsKey]),
+  const openLocalSource = openRow && (openRow.storage === "local" || openRow.storage === "repo-local") ? (openRow.repoRoot ? repoLocal : local) : null;
+  // Gateway-managed servers (sign-in, API key) report through the gateway.
+  const localCheckable = !!openLocalSource && !!openRow && openRow.server.auth !== "oauth" && openRow.server.auth !== "header";
+  const localCheckKey = localCheckable && openLocalSource.statusKey ? mcpConnectionKey(openLocalSource.statusKey, openRow.server) : null;
+  const checkKey = cloudToolsKey ?? localCheckKey;
+  const lastCheck = useSyncExternalStore(
+    useCallback((listener: () => void) => checkKey ? mcpConnectionCache.subscribe(checkKey, listener) : () => {}, [checkKey]),
+    useCallback(() => checkKey ? mcpConnectionCache.getSnapshot(checkKey).data : undefined, [checkKey]),
   );
+  const cloudCheck = cloudToolsKey ? lastCheck : undefined;
   const checkRow = openRow?.storage === "cloud" && openRow.server.enabled !== false && transportOf(openRow.server) !== "stdio" ? openRow : null;
   useEffect(() => {
     if (!mcpActive || !checkRow?.cloud || !cloud.key || !cloudToolsKey || cloudCheck || offline) return;
@@ -353,11 +388,46 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     return () => abort.abort();
   }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, offline]);
 
+  const [checking, setChecking] = useState<string | null>(null);
+  const checkAbort = useRef<AbortController | null>(null);
+  // Another server, a hidden page or an unmount cancels a running check.
+  const openKey = openRow?.key ?? null;
+  useEffect(() => () => {
+    checkAbort.current?.abort();
+    checkAbort.current = null;
+    if (mounted.current) setChecking(null);
+  }, [openKey, mcpActive]);
+  const checkLocal = async (row: McpRow) => {
+    const source = row.repoRoot ? repoLocal : local;
+    const { bridge, execution, statusKey } = source;
+    if (!bridge || !statusKey || checkAbort.current) return;
+    const abort = new AbortController();
+    checkAbort.current = abort;
+    const requestId = crypto.randomUUID();
+    const cancel = () => { void workspaceOp(bridge, "mcp.cancelProbe", { requestId }).catch(() => {}); };
+    abort.signal.addEventListener("abort", cancel, { once: true });
+    setChecking(row.key);
+    try {
+      const result = await workspaceOp(bridge, "mcp.probe", {
+        requestId, ...(row.repoRoot ? { repoRoot: row.repoRoot } : {}), server: row.server, secrets: {},
+      }, 16_000) as McpProbeResult;
+      // A reply for another engine connection is not this server's status.
+      if (abort.signal.aborted || runtimeExecutionKey(bridge.executionIdentity) !== execution) return;
+      rememberMcpConnection(statusKey, row.server, result);
+    } catch (error) {
+      if (!abort.signal.aborted && mounted.current) toast.error(error instanceof Error && error.message ? error.message : "Couldn’t check this MCP server.");
+    } finally {
+      abort.signal.removeEventListener("abort", cancel);
+      if (checkAbort.current === abort) checkAbort.current = null;
+      if (mounted.current) setChecking((current) => current === row.key ? null : current);
+    }
+  };
+
   // A finished check is the open server's status, as in today's editor;
-  // sign-in servers keep the control plane's account status.
-  const checkedRow = openRow && cloudCheck && openRow.server.auth !== "oauth" ? (() => {
-    const status = mcpConnectionView(openRow.server, cloudCheck);
-    return { ...openRow, status, tone: status.tone, ...(cloudCheck.toolCount !== undefined ? { toolCount: cloudCheck.toolCount } : {}) };
+  // sign-in servers keep their account status.
+  const checkedRow = openRow && lastCheck && openRow.server.auth !== "oauth" && (cloudToolsKey || localCheckable) ? (() => {
+    const status = mcpConnectionView(openRow.server, lastCheck);
+    return { ...openRow, status, tone: status.tone, ...(lastCheck.toolCount !== undefined ? { toolCount: lastCheck.toolCount } : {}) };
   })() : null;
 
   // ── Cloud failure recovery: open that server's drawer ──
@@ -414,7 +484,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
           selected={selected}
           aria-haspopup="dialog"
           aria-expanded={selected}
+          data-customize-row=""
+          data-zeros-arrow-navigation=""
           onClick={() => open(row)}
+          onKeyDown={(event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+            if (moveRowFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
+          }}
         >
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{name}</span>
@@ -437,6 +513,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const ownLoading = cloudView ? !cloud.data && !cloud.error : view === "local" ? local.loading : repoLocal.loading;
   const ownError = cloudView ? (cloud.error && !cloud.data ? "Couldn’t load MCP servers." : null) : view === "local" ? local.error : repoLocal.error;
   const emptyText = view === "org" ? "No shared servers yet." : "No servers yet.";
+  // Skills follow a local repository view, as today's repository scope did;
+  // every other view lists the skills on this computer.
+  const skillsQuery = useMemo(() => repoProject ? { ...USER_SKILLS_QUERY, repoRoot: repoProject.repoRoot } : USER_SKILLS_QUERY, [repoProject]);
   const currentLabel = viewLabel(view, {
     organization: organizationName,
     repository: repoProject?.name ?? githubRepo ?? undefined,
@@ -458,8 +537,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <TabsTrigger
                   key={id}
                   value={id}
-                  onPointerEnter={() => { if (surfaceActive && id === "skills") prefetchExtensions(USER_SKILLS_QUERY); }}
-                  onFocus={() => { if (surfaceActive && id === "skills") prefetchExtensions(USER_SKILLS_QUERY); }}
+                  onPointerEnter={() => { if (surfaceActive && id === "skills") prefetchExtensions(skillsQuery); }}
+                  onFocus={() => { if (surfaceActive && id === "skills") prefetchExtensions(skillsQuery); }}
                 >
                   {CATEGORY_LABELS[id]}
                 </TabsTrigger>
@@ -486,7 +565,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 </p>
                 {canAdd ? (
                   <Button ref={addButton} variant="primary" size="compact" className="shrink-0" disabled={busy}
-                    onClick={() => { lastOpenKey.current = null; setOpened({ kind: "add", owner: (cloudView ? cloud.key : localOwner) ?? "", view }); }}>
+                    onClick={openAdd}>
                     <Plus aria-hidden="true" />Add server
                   </Button>
                 ) : null}
@@ -524,7 +603,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                       </MessageRow>
                     ) : null}
                     {ownLoading && lists.own.length === 0 ? skeleton
-                      : restRows.length === 0 && attentionRows.length === 0 && !ownError ? <p className="text-fg2 m-0 text-xs leading-4.5">{emptyText}</p>
+                      : restRows.length === 0 && attentionRows.length === 0 && !ownError ? (
+                        // One quiet row; only someone who can share gets the action (D31).
+                        <div className="flex min-h-8 items-center justify-between gap-4" data-customize-empty="">
+                          <p className="text-fg2 m-0 text-xs leading-4.5">{emptyText}</p>
+                          {view === "org" && canAdd ? <Button variant="ghost" size="compact" disabled={busy} onClick={openAdd}>Share a server</Button> : null}
+                        </div>
+                      )
                         : restRows.length === 0 ? <p className="text-fg3 m-0 text-3xxs leading-4">Nothing else here.</p>
                           : restRows.map(renderRow)}
                   </SettingsList>
@@ -537,7 +622,10 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               )}
             </section>
           ) : (
-            <CustomizeExtensionsSection query={USER_SKILLS_QUERY} surfaceActive={surfaceActive} />
+            <section aria-label="Skills" className="flex flex-col gap-4">
+              {repoProject ? <p className="text-fg2 m-0 text-xs leading-4.5">Skills in {repoProject.name}</p> : null}
+              <CustomizeExtensionsSection key={repoProject?.repoRoot ?? "user"} query={skillsQuery} surfaceActive={surfaceActive} />
+            </section>
           )}
         </div>
       </div>
@@ -558,7 +646,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             busy={busy}
             signingIn={signIn.signingIn === openRow.key}
             signInWaiting={signIn.busy && signIn.signingIn !== openRow.key}
-            tools={openRow.tools ?? cloudCheck?.tools}
+            tools={openRow.tools ?? lastCheck?.tools}
+            checking={checking === openRow.key}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, allow) => setTool(openRow, tool, allow),
@@ -576,6 +665,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 onSignOut: () => { const target = signInTarget(openRow); if (target?.kind === "local") void signIn.signOut(target); },
               } : { onRetry: () => { if (cloudToolsKey) mcpConnectionCache.forget(cloudToolsKey); cloud.refresh(); } }),
               onCancelSignIn: signIn.cancel,
+              ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
             }}
           />

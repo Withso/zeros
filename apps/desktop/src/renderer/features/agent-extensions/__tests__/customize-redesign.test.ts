@@ -20,6 +20,7 @@ const fixture = vi.hoisted(() => {
     doc: { mcp: { servers: [] as Record<string, unknown>[] } } as Record<string, unknown>,
     composed: new Map<string, ComposedMcpServerWire[] | Error>(),
     resolveComposed: vi.fn(),
+    workspaceOp: vi.fn(),
     auth: { status: "unauthenticated", startBrowserSignIn: vi.fn(async () => ({ ok: true })) },
   };
 });
@@ -28,6 +29,7 @@ vi.mock("../../../platform/bridge/workspace-bridge", async (original) => ({
   ...await original<typeof import("../../../platform/bridge/workspace-bridge")>(),
   bridgeMcpGatewayStatus: async () => ({ running: true, error: null, servers: [] }),
   bridgeMcpResolveComposed: fixture.resolveComposed,
+  workspaceOp: fixture.workspaceOp,
 }));
 vi.mock("../../settings/use-settings", async (original) => ({
   ...await original<typeof import("../../settings/use-settings")>(),
@@ -36,7 +38,8 @@ vi.mock("../../settings/use-settings", async (original) => ({
 vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
 vi.mock("../../auth/use-auth", () => ({ useAuth: () => fixture.auth }));
 
-const { CustomizeRedesign } = await import("../customize/customize-redesign");
+const { CustomizeRedesign, localProjects, moveRowFocus } = await import("../customize/customize-redesign");
+const { mcpConnectionCache } = await import("../mcp-connection-status");
 const { removeSetting, setSetting } = await import("../../../platform/settings");
 
 const CLOUD_B: Identity = {
@@ -71,6 +74,8 @@ beforeEach(() => {
   fixture.doc = { mcp: { servers: [{ name: "docs", transport: "http", url: "https://docs.example/mcp" }] } };
   fixture.composed = new Map([["local:sidecar", inherited("https://a.example/mcp")], ["cloud", inherited("https://b.example/mcp")]]);
   fixture.resolveComposed.mockReset();
+  fixture.workspaceOp.mockReset();
+  mcpConnectionCache.clear();
   fixture.resolveComposed.mockImplementation(async (bridge: typeof fixture.bridge) => {
     const rows = fixture.composed.get(bridge.executionIdentity.kind === "local" ? "local:sidecar" : "cloud");
     if (rows instanceof Error) throw rows;
@@ -173,5 +178,62 @@ describe("the Customize redesign", () => {
     await render();
     expect(host.querySelector("[data-customize-signed-out]")).toBeNull();
     expect(rowButton("docs")).toBeDefined();
+  });
+
+  it("moves between server rows with the arrow keys, Home and End", async () => {
+    await render();
+    const docs = rowButton("docs")!, shared = rowButton("shared")!;
+    docs.focus();
+    const key = (target: HTMLElement, name: string) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    });
+    await key(docs, "ArrowDown");
+    expect(document.activeElement).toBe(shared);
+    await key(shared, "ArrowDown");
+    expect(document.activeElement).toBe(shared);
+    await key(shared, "Home");
+    expect(document.activeElement).toBe(docs);
+    await key(docs, "End");
+    expect(document.activeElement).toBe(shared);
+    await key(shared, "ArrowUp");
+    expect(document.activeElement).toBe(docs);
+    // Other keys are left alone.
+    expect(moveRowFocus(host, docs, "a")).toBeNull();
+  });
+
+  it("checks a This computer server through the Mac engine and lists its tools", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "files", transport: "stdio", command: "npx", args: ["files-mcp"] }] } };
+    fixture.workspaceOp.mockImplementation(async (_bridge: unknown, op: string) => op === "mcp.probe"
+      ? { status: "connected", toolCount: 2, tools: ["read_file", "write_file"], stages: [] } : {});
+    await render();
+    await act(async () => rowButton("files")!.click());
+    const check = [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!;
+    await act(async () => check.click());
+    await flush();
+    const probe = fixture.workspaceOp.mock.calls.find(([, op]) => op === "mcp.probe")!;
+    // No workspace, cwd or cloud key: the runtime sends it to the Mac engine.
+    expect(probe[0]).toBe(fixture.bridge);
+    expect(Object.keys(probe[2] as object).sort()).toEqual(["requestId", "secrets", "server"]);
+    expect(dialog()!.textContent).toContain("2 tools");
+    expect([...dialog()!.querySelectorAll("li")].map((item) => item.textContent?.slice(0, 9))).toEqual(["read_file", "write_fil"]);
+  });
+
+  it("drops a check reply that arrives after the engine connection changed", async () => {
+    fixture.doc = { mcp: { servers: [{ name: "files", transport: "stdio", command: "npx" }] } };
+    let reply!: (value: unknown) => void;
+    fixture.workspaceOp.mockImplementation((_bridge: unknown, op: string) => op === "mcp.probe" ? new Promise((resolve) => { reply = resolve; }) : Promise.resolve({}));
+    await render();
+    await act(async () => rowButton("files")!.click());
+    await act(async () => [...dialog()!.querySelectorAll("button")].find((button) => button.textContent === "Check connection")!.click());
+    await switchOwner(CLOUD_B);
+    await act(async () => reply({ status: "connected", toolCount: 1, tools: ["stale"], stages: [] }));
+    await switchOwner({ kind: "local" });
+    expect(fixture.workspaceOp.mock.calls.some(([, op]) => op === "mcp.cancelProbe")).toBe(true);
+    await act(async () => rowButton("files")!.click());
+    expect(dialog()!.textContent).not.toContain("stale");
+  });
+
+  it("lists only repositories with a checkout on this computer", () => {
+    expect(localProjects([{ repoRoot: "/repos/app" }, { repoRoot: "cloud://org/ws" }]).map((project) => project.repoRoot)).toEqual(["/repos/app"]);
   });
 });

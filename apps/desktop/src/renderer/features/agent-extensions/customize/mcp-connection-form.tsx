@@ -55,11 +55,14 @@ const KIND_OPTIONS = [
   { value: "command", label: "Command" },
 ] as const;
 
-export function McpConnectionForm({ value, onChange, legacyTransport, disabled = false, showName = true, nameAutoFocus = false }: {
+export function McpConnectionForm({ value, onChange, legacyTransport, savedClientSecret = false, disabled = false, showName = true, nameAutoFocus = false }: {
   value: ConnectionDraft;
   onChange: (next: ConnectionDraft) => void;
   /** The saved transport, so an existing legacy SSE server keeps it. */
   legacyTransport?: Transport | null;
+  /** An existing server: a blank client secret keeps the saved one, and it
+   * can be removed explicitly. */
+  savedClientSecret?: boolean;
   disabled?: boolean;
   showName?: boolean;
   nameAutoFocus?: boolean;
@@ -171,8 +174,14 @@ export function McpConnectionForm({ value, onChange, legacyTransport, disabled =
                 <SettingsField label="Client secret" htmlFor={`${id}-secret`}>
                   <Input id={`${id}-secret`} type="password" autoComplete="new-password" value={draft.oauthClientSecret}
                     onChange={(event) => onChange({ draft: { ...draft, oauthClientSecret: event.target.value, clearOAuthClientSecret: false }, args })}
-                    placeholder="Optional" className={fieldCls} />
+                    placeholder={savedClientSecret ? (draft.clearOAuthClientSecret ? "Removed on save" : "Leave blank to keep saved value") : "Optional"} className={fieldCls} />
                 </SettingsField>
+                {savedClientSecret ? (
+                  <Button variant="ghost" className="self-start"
+                    onClick={() => onChange({ draft: { ...draft, clearOAuthClientSecret: !draft.clearOAuthClientSecret, oauthClientSecret: "" }, args })}>
+                    {draft.clearOAuthClientSecret ? "Keep saved client secret" : "Remove saved client secret"}
+                  </Button>
+                ) : null}
               </>
             ) : null}
             <SettingsField label="Scopes" htmlFor={`${id}-scopes`} hint="Optional, space-separated.">

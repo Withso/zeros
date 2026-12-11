@@ -167,6 +167,10 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(menu.getByRole("menuitemradio", { name: /^Myself/ }).locator("[data-attention-dot]")).toHaveCount(1);
     await expect(menu.getByRole("menuitemradio", { name: /^Myself/ })).toContainText("Needs attention");
     await expect(menu.getByRole("menuitemradio", { name: /^Acme/ }).locator("[data-attention-dot]")).toHaveCount(0);
+    // The trigger names the current view; its row has the selected fill and no tick (D24).
+    await expect(menu.getByRole("menuitemradio", { name: /^This computer/ })).toHaveAttribute("aria-checked", "true");
+    await expect(menu.getByRole("menuitemradio").locator("svg")).toHaveCount(0);
+    check("The view menu draws no tick or count", true);
     await menu.getByRole("menuitem", { name: /^Repositories/ }).hover();
     const search = page.getByRole("combobox", { name: "Search repositories" });
     await expect(search).toBeVisible();

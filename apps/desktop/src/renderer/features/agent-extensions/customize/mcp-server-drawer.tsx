@@ -24,6 +24,8 @@ const STATUS_TEXT: Record<McpRow["tone"], string> = {
   error: "text-red-text",
 };
 const TOOL_SEARCH_FROM = 12;
+/** Long catalogs show this many tools at a time, as today's editor pages them. */
+export const TOOL_PAGE = 50;
 const TOOL_OPTIONS = [
   { value: "off", label: "Off" },
   { value: "allow", label: "Allow" },
@@ -59,11 +61,14 @@ export interface McpServerDrawerActions {
   onSignInWithoutBrowser?: () => void;
   onCancelSignIn: () => void;
   onRetry?: () => void;
+  /** Check the saved connection now and list its tools (This computer
+   * servers that don't report through the gateway). */
+  onCheck?: () => void;
   onSignOut?: () => void;
   onAddToMine?: () => void;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, tools, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -73,6 +78,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   signingIn: boolean;
   /** Another server's sign-in is in progress (one at a time). */
   signInWaiting: boolean;
+  /** A connection check for this server is running. */
+  checking?: boolean;
   tools?: readonly string[];
   actions: McpServerDrawerActions;
 }) {
@@ -92,7 +99,9 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const [toolQuery, setToolQuery] = useState("");
   const disabled = new Set(disabledToolsOf(row.server));
   const toolList = tools ?? [];
-  const shownTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
+  const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
+  const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
+  const shownTools = matchingTools.slice(0, toolLimit);
 
   const save = async () => {
     const draft = usableConnectionDraft(connection);
@@ -123,7 +132,11 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             {signingIn ? "Waiting for the browser…" : statusLine(row)}
           </p>
           <p className="text-fg3 m-0 text-3xxs leading-4 break-words">{row.detail ?? row.status.hint}</p>
-          {row.status.tone === "error" && actions.onRetry && !oauth ? (
+          {actions.onCheck ? (
+            <Button variant="secondary" size="compact" className="self-start" loading={checking} disabled={busy || !enabled} onClick={actions.onCheck}>
+              {row.status.tone === "error" ? "Check again" : "Check connection"}
+            </Button>
+          ) : row.status.tone === "error" && actions.onRetry && !oauth ? (
             <Button variant="secondary" size="compact" className="self-start" disabled={busy} onClick={actions.onRetry}>Retry</Button>
           ) : null}
         </section>
@@ -168,7 +181,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
         {toolList.length > 0 && row.storage !== "found" && row.storage !== "inherited" ? (
           <Section title="Tools">
             {toolList.length >= TOOL_SEARCH_FROM ? (
-              <Input aria-label="Search tools" placeholder="Search tools" value={toolQuery} onChange={(event) => setToolQuery(event.target.value)}
+              <Input aria-label="Search tools" placeholder="Search tools" value={toolQuery} onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_PAGE); }}
                 className="text-fg1 font-sans text-xs" spellCheck={false} />
             ) : null}
             <ul className="m-0 flex list-none flex-col p-0">
@@ -186,12 +199,18 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               ))}
               {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
             </ul>
+            {matchingTools.length > shownTools.length ? (
+              <Button variant="ghost" size="compact" className="self-start" onClick={() => setToolLimit((limit) => limit + TOOL_PAGE)}>
+                {`Show ${Math.min(TOOL_PAGE, matchingTools.length - shownTools.length)} more`}
+              </Button>
+            ) : null}
           </Section>
         ) : null}
 
         {editable ? (
           <Section title="Connection">
-            <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} disabled={saving || busy} />
+            <McpConnectionForm value={connection} onChange={setConnection} legacyTransport={transportOf(row.server)} savedClientSecret
+              disabled={saving || busy} />
             {formError ? <MessageRow tone="error" role="alert" flush>{formError}</MessageRow> : null}
             {dirty ? (
               <div className="flex items-center justify-end gap-2">
