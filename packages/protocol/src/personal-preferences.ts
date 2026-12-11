@@ -12,6 +12,9 @@ export const PERSONAL_PREFERENCE_VERSIONS = {
 
 /** Model Favorites hold at most this many models. */
 export const MODEL_FAVORITES_LIMIT = 7;
+const FAVORITE_AGENT_ID_MAX = 256;
+const FAVORITE_MODEL_MAX = 512;
+const FAVORITES_SEEDED_LIMIT = 64;
 
 const themeColorInputSchema = z.object({
   base: z.object({
@@ -30,7 +33,7 @@ const unversioned = (version: number) => (value: unknown) =>
   isRecord(value) && value.v === undefined ? { ...value, v: version } : value;
 
 /** Favorites written by earlier builds are kept as those builds read them:
- * blank, duplicate and surplus entries are dropped, never the whole list.
+ * blank, over-long, duplicate and surplus entries are dropped, never the whole list.
  * Version 1 had no starter list; it reads as one with nothing offered yet. */
 function tidyModelFavorites(value: unknown): unknown {
   if (!isRecord(value) || !Array.isArray(value.entries)) return value;
@@ -46,12 +49,19 @@ function tidyModelFavorites(value: unknown): unknown {
     if (typeof agentId !== "string" || typeof model !== "string") continue;
     const entry = { agentId: agentId.trim(), model: model.trim() };
     if (!entry.agentId || !entry.model) continue;
+    if (entry.agentId.length > FAVORITE_AGENT_ID_MAX || entry.model.length > FAVORITE_MODEL_MAX) continue;
     if (entries.some((e) => e.agentId === entry.agentId && e.model === entry.model)) continue;
     entries.push(entry);
     if (entries.length === MODEL_FAVORITES_LIMIT) break;
   }
   const seeded = Array.isArray(raw.seeded)
-    ? [...new Set(raw.seeded.filter((s): s is string => typeof s === "string" && s.length > 0))]
+    ? [
+        ...new Set(
+          raw.seeded.filter(
+            (s): s is string => typeof s === "string" && s.length > 0 && s.length <= FAVORITE_AGENT_ID_MAX,
+          ),
+        ),
+      ].slice(0, FAVORITES_SEEDED_LIMIT)
     : [];
   return { ...raw, entries, seeded };
 }
@@ -71,10 +81,15 @@ export const modelFavoritesPreferenceSchema = z.preprocess(
   z.object({
     v: z.literal(PERSONAL_PREFERENCE_VERSIONS.model_favorites),
     entries: z
-      .array(z.object({ agentId: z.string().max(256), model: z.string().max(512) }))
+      .array(
+        z.object({
+          agentId: z.string().max(FAVORITE_AGENT_ID_MAX),
+          model: z.string().max(FAVORITE_MODEL_MAX),
+        }),
+      )
       .max(MODEL_FAVORITES_LIMIT),
     /** Agent families whose starter model was already offered. */
-    seeded: z.array(z.string().max(256)).max(64),
+    seeded: z.array(z.string().max(FAVORITE_AGENT_ID_MAX)).max(FAVORITES_SEEDED_LIMIT),
   }),
 );
 
