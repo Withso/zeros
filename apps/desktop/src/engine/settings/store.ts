@@ -208,8 +208,9 @@ function errorCode(error: unknown): string | undefined {
  * Whether the folder rows were saved under is now `newRoot` (already canonical). Any doubt answers no:
  * - A case-only rename on a case-insensitive volume: the old spelling still resolves, to exactly the new folder.
  * - Otherwise only a definite ENOENT counts as gone; EACCES, ESTALE (NFS) or any other error is not a move.
- * - The old parent must still exist on the new folder's device and not be empty: an unmounted volume leaves
- *   its empty mount-point directory behind, on another device or on the root volume.
+ * - The old parent must still exist on the new folder's device. On Linux it must also not be empty: an
+ *   unmounted fstab volume leaves its empty mount-point directory behind on the root volume. macOS and
+ *   Windows remove an unmounted volume's folder, so a real move that empties its old parent still counts.
  */
 export function repoFolderMovedTo(oldRoot: string, newRoot: string): boolean {
   if (oldRoot === newRoot) return false;
@@ -229,7 +230,7 @@ export function repoFolderMovedTo(oldRoot: string, newRoot: string): boolean {
   try {
     const parent = path.dirname(oldRoot);
     if (statSync(parent).dev !== statSync(newRoot).dev) return false;
-    return readdirSync(parent).length > 0;
+    return process.platform !== "linux" || readdirSync(parent).length > 0;
   } catch {
     return false;
   }

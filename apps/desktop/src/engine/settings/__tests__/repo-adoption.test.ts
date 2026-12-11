@@ -101,11 +101,29 @@ describe("a moved repository folder takes over its settings only when the old fo
     expect(openZerosDb().prepare("SELECT DISTINCT repo_id FROM repo_settings").all()).toEqual([{ repo_id: projectIdForRoot(before) }]);
   });
 
-  it("adopts nothing when the old folder's parent is left empty, as an unmounted mount point is", () => {
-    const before = savedIn("mnt/data/widgets");
-    const after = move(before, "home/widgets");
-    expect(actualFs.readdirSync(path.dirname(before))).toEqual([]);
-    expect(adopt(after)).toBeNull();
+  it("adopts nothing on Linux when the old folder's parent is left empty, as an unmounted mount point is", () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    try {
+      const before = savedIn("mnt/data/widgets");
+      const after = move(before, "home/widgets");
+      expect(actualFs.readdirSync(path.dirname(before))).toEqual([]);
+      expect(adopt(after)).toBeNull();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  it("adopts on macOS when a move leaves the old parent empty", () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    try {
+      const before = savedIn("old-projects/widgets");
+      const after = move(before, "code/widgets");
+      expect(actualFs.readdirSync(path.dirname(before))).toEqual([]);
+      expect(adopt(after)).toMatchObject({ from: before });
+      expect(setup(after)).toBe("make");
+    } finally {
+      platform.mockRestore();
+    }
   });
 
   it("adopts nothing when the old folder's parent is on another device", () => {
