@@ -11,6 +11,7 @@ import type { Agents, OutboxAssignment } from "./agents";
 import type { InboxEntry, SessionStore } from "./sessions/session-store";
 import type { PromptOperation, PromptRequest } from "./transport";
 import { WorkspaceError } from "./workspace/scope";
+import { equalJitter } from "./retry-jitter";
 
 const ack = z.object({ state: CloudV2PromptStateSchema }).strict();
 const begin = ack.extend({ dispatch: z.boolean() });
@@ -98,7 +99,7 @@ export class PromptInbox {
       catch (error) {
         if (httpStatus(error) === 401) { this.fence(); throw error; }
         if ([400, 403, 404, 409].includes(Number(httpStatus(error)))) throw error;
-        await delay(Math.min(2_000, 100 * 2 ** Math.min(attempt++, 5)), undefined, { signal: this.lifetime.signal, ref: false });
+        await delay(equalJitter(Math.min(2_000, 100 * 2 ** Math.min(attempt++, 5))), undefined, { signal: this.lifetime.signal, ref: false });
       }
     }
     throw new Error("Prompt delivery stopped.");
@@ -248,7 +249,8 @@ export class PromptInbox {
         // An older control plane's schema caps the wait at 25 s: fall back for a bounded time and retry at once.
         if (httpStatus(error) === 400 && lastWait > CLOUD_V2_PROMPT_POLL_MS) { this.longPollRefusedUntil = Date.now() + PUSH_POLL_FALLBACK_MS; continue; }
         if (hintAbortedPoll && (this.hinted || this.pauses.size)) continue;
-        try { await delay(Math.min(5_000, 250 * 2 ** Math.min(attempt++, 5)), undefined, { signal: this.lifetime.signal, ref: false }); }
+        // Jittered: a control-plane deploy drops every VM's relay at once, and each pull then falls back to HTTPS.
+        try { await delay(equalJitter(Math.min(5_000, 250 * 2 ** Math.min(attempt++, 5))), undefined, { signal: this.lifetime.signal, ref: false }); }
         catch { break; }
       } finally { this.receiving = false; }
     }

@@ -21,6 +21,7 @@ import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, C
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
 import { CloudV2CheckoutFailureSchema, PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER, type CloudV2CheckoutFailure } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
+import { equalJitter } from "./retry-jitter";
 
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
@@ -29,6 +30,8 @@ interface Options {
   runtimeHandoff?: { id: string; bootId: string };
   publicKeys?: readonly string[]; publicKeysFile?: string; port?: number; fetch?: typeof fetch;
   retryBaseMs?: number; retryMaxMs?: number; onStatus?: (status: HybridStatus) => void;
+  /** The reconnect jitter's [0, 1) source; Math.random by default. */
+  random?: () => number;
   /** The safety heartbeat's phase (epoch ms); random per boot by default. Tests pin it so no heartbeat lands mid-test. */
   heartbeatPhase?: number;
   /** Worker journal lines from the inbound bridge (sync sockets): short ids and codes only. */
@@ -771,7 +774,8 @@ export class HybridTransport implements Transport {
     // An unregistered boot keeps retrying rather than exiting: hello records the boot before it configures, and a
     // recorded boot blocks token re-delivery, the only path that restarts a unit past systemd's start limit.
     if (this.retry) return;
-    const delay = Math.min(this.options.retryMaxMs ?? 30_000, (this.options.retryBaseMs ?? 1000) * 2 ** Math.min(this.attempt++, 5));
+    // Jittered: every VM loses the control plane at once on a deploy, an outage or a database failover.
+    const delay = equalJitter(Math.min(this.options.retryMaxMs ?? 30_000, (this.options.retryBaseMs ?? 1000) * 2 ** Math.min(this.attempt++, 5)), this.options.random);
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
