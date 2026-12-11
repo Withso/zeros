@@ -126,6 +126,14 @@ d("account, organization, and operator deletion lifecycle", () => {
     );
   };
 
+  const defaultOrganizationOf = async (user: AuthedUser): Promise<string> => {
+    const organization = await pool.query<{ id: string }>(
+      `SELECT id FROM organizations WHERE created_by = $1 AND is_personal`,
+      [user.id],
+    );
+    return organization.rows[0]!.id;
+  };
+
   const scheduleAccount = async (user: AuthedUser) => {
     asActor(user);
     const response = await request("/v1/account/deletion", {
@@ -324,6 +332,98 @@ d("account, organization, and operator deletion lifecycle", () => {
     expect(restored.status).toBe(200);
   });
 
+  it("treats a default organization with other members like a shared organization", async () => {
+    const creator = await signup("DefaultCreator");
+    const colleague = await signup("DefaultColleague");
+    const defaultOrganizationId = await defaultOrganizationOf(creator);
+    await addOrganizationMember(defaultOrganizationId, colleague, "member");
+
+    const blocked = await scheduleAccount(creator);
+    expect(blocked.response.status).toBe(409);
+    expect(blocked.body).toMatchObject({
+      error: { code: "ownership_transfer_required" },
+    });
+    await expect(
+      pool.query(`SELECT auth_status FROM users WHERE id = $1`, [creator.id]),
+    ).resolves.toMatchObject({ rows: [{ auth_status: "active" }] });
+
+    await pool.query(
+      `UPDATE organization_members SET role = 'owner'
+       WHERE org_id = $1 AND user_id = $2`,
+      [defaultOrganizationId, colleague.id],
+    );
+    const scheduled = await scheduleAccount(creator);
+    expect(scheduled.response.status).toBe(202);
+    const requestId = scheduled.body.deletion.id;
+    await expect(
+      pool.query(
+        `SELECT lifecycle_status, deletion_request_id
+         FROM organizations WHERE id = $1`,
+        [defaultOrganizationId],
+      ),
+    ).resolves.toMatchObject({
+      rows: [{ lifecycle_status: "active", deletion_request_id: null }],
+    });
+
+    await pool.query(
+      `UPDATE workos_command_outbox
+       SET state = 'succeeded', completed_at = now(), updated_at = now()
+       WHERE user_id = $1 AND operation = 'sessions.revoke_all'
+         AND state = 'queued'`,
+      [creator.id],
+    );
+    await makeDue(requestId);
+    const processor = new DeletionLifecycleProcessor(pool, {
+      workerId: "test-default-organization-retained",
+      logger: { warn: () => undefined, error: () => undefined },
+    });
+    expect(await processor.tick(1)).toBe(1);
+    await succeedPurgeCommand(requestId);
+    expect(await processor.tick(1)).toBe(1);
+    await expect(
+      pool.query(`SELECT state FROM deletion_requests WHERE id = $1`, [
+        requestId,
+      ]),
+    ).resolves.toMatchObject({ rows: [{ state: "purged" }] });
+
+    await expect(
+      pool.query(
+        `SELECT user_id, role FROM organization_members
+         WHERE org_id = $1 ORDER BY user_id`,
+        [defaultOrganizationId],
+      ),
+    ).resolves.toMatchObject({
+      rows: [{ user_id: colleague.id, role: "owner" }],
+    });
+    await expect(
+      pool.query(
+        `SELECT metadata->>'organizationId' AS organization_id
+         FROM deletion_request_events
+         WHERE deletion_request_id = $1
+           AND action = 'purge.default_organization_retained'`,
+        [requestId],
+      ),
+    ).resolves.toMatchObject({
+      rows: [{ organization_id: defaultOrganizationId }],
+    });
+  });
+
+  it("still refuses to schedule a default organization on its own", async () => {
+    const creator = await signup("DefaultPermanent");
+    const colleague = await signup("DefaultPermanentColleague");
+    const defaultOrganizationId = await defaultOrganizationOf(creator);
+    await addOrganizationMember(defaultOrganizationId, colleague, "owner");
+    asActor(creator);
+    const response = await request(
+      `/v1/organizations/${defaultOrganizationId}`,
+      { method: "DELETE", body: { confirmation: "DefaultPermanent" } },
+    );
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { code: "personal_organization" },
+    });
+  });
+
   it("lists an owner's recoverable organizations by name, and only to owners", async () => {
     const owner = await signup("RecoverableOwner");
     const member = await signup("RecoverableMember");
@@ -362,6 +462,7 @@ d("account, organization, and operator deletion lifecycle", () => {
 
   it("waits for WorkOS user deletion before final account erasure and completion notification", async () => {
     const customer = await signup("AccountPurge");
+    const defaultOrganizationId = await defaultOrganizationOf(customer);
     const installationId = randomUUID();
     await pool.query(`INSERT INTO ios_push_installations(user_id,installation_id,provider,provider_session_id,bundle_id,
       apns_environment,app_version,device_box,device_mac,destination_tags) VALUES($1,$2,'workos',$3,'build.zeros.ios.alpha','sandbox','1.0.0','{}',$4,ARRAY[$5::bytea])`,
@@ -539,6 +640,11 @@ d("account, organization, and operator deletion lifecycle", () => {
         },
       ],
     });
+    await expect(
+      pool.query(`SELECT 1 FROM organizations WHERE id = $1`, [
+        defaultOrganizationId,
+      ]),
+    ).resolves.toMatchObject({ rows: [] });
     await expect(pool.query(`SELECT 1 FROM ios_push_installations WHERE user_id=$1
       UNION ALL SELECT 1 FROM ios_push_activities WHERE user_id=$1`, [customer.id])).resolves.toMatchObject({ rows: [] });
     await expect(
