@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import type Database from "better-sqlite3";
@@ -6,6 +7,7 @@ import {
   applySettingsPatch,
   readSettingsFile,
   repoLocalSettingsPath,
+  repoSettingsPath,
   seedUserSettingsFromLegacyRoot,
   stageSettingsFileUpdate,
   userSettingsPath,
@@ -30,7 +32,7 @@ import {
   type PersonalSettingsPath,
 } from "./personal-repo";
 import { cloneSettingsDoc } from "./registry";
-import { settingsSnapshotFrom, writeSettingsSnapshot } from "./snapshot";
+import { settingsSnapshotFrom, writeSettingsSnapshot, writeUnavailableSettingsSnapshot } from "./snapshot";
 import { SCHEMA_URL_REPO, SCHEMA_URL_USER, SCHEMA_URL_WORKSPACE, type RawSettingsDoc } from "./schema";
 import {
   readSettingsLayer,
@@ -81,16 +83,53 @@ export function settingsLayerRoot(ref: SettingsLayerRef): string | undefined {
 // ── One-time import, lazily per database and per repository or workspace ──
 
 let importedDb: Database.Database | null = null;
-/** Scopes tried this process, with why a file was left out (tracked by Git, a symbolic link), until the next launch. */
-const attempted = new Map<string, string | null>();
+/**
+ * Scopes tried this process, with why a file was left out (tracked by Git, a symbolic link). An import that did not
+ * complete (a malformed file, a missing folder, an error) keeps the signature of its inputs and is tried again once
+ * they change; one that completed is not tried again until the next launch.
+ */
+const attempted = new Map<string, { ignored: string | null; retryUnless?: string }>();
+/** settings.toml did not import (malformed, or the import failed): its signature then, tried again once it changes. */
+let userImportRetry: string | null = null;
 
 export function resetLocalSettingsLayersForTesting(): void {
   importedDb = null;
   attempted.clear();
+  userImportRetry = null;
 }
 
 function logImportFailure(what: string, error: unknown): void {
-  console.warn(`[Zeros] settings import (${what}) failed; it will retry next launch:`, error instanceof Error ? error.message : String(error));
+  console.warn(`[Zeros] settings import (${what}) failed; it will retry when its file changes or at next launch:`, error instanceof Error ? error.message : String(error));
+}
+
+/**
+ * Cheap identity of what an import reads; any change to a settings file (created, edited, replaced, removed) gives
+ * another value. For `.git` only its kind counts: every Git command touches that folder.
+ */
+function inputsSignature(files: readonly string[]): string {
+  return files
+    .map((file) => {
+      try {
+        const info = lstatSync(file);
+        if (path.basename(file) === ".git") return info.isDirectory() ? "dir" : info.isFile() ? "file" : "other";
+        return `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code ?? "error";
+      }
+    })
+    .join("|");
+}
+
+/** True when settings.toml is in zeros.db (or there was none to import). */
+function importUserFile(): boolean {
+  try {
+    const outcome = importUserSettingsToml();
+    if (outcome.status === "imported") console.log("[Zeros] imported settings.toml into the local database (one-time)");
+    return outcome.status !== "malformed";
+  } catch (error) {
+    logImportFailure("user", error);
+    return false;
+  }
 }
 
 /** The first read of each database imports settings.toml (after the legacy-root seed); a sealed database imports nothing. */
@@ -102,25 +141,41 @@ function ensureUserImported(): boolean {
   } catch {
     return false;
   }
-  if (db === importedDb) return true;
+  if (db === importedDb) {
+    const signature = userImportRetry === null ? null : inputsSignature([userSettingsPath()]);
+    if (signature !== null && signature !== userImportRetry) {
+      if (importUserFile()) {
+        userImportRetry = null;
+        // Electron was told settings are unavailable; give it the imported values now.
+        publishSettingsSnapshot();
+      } else userImportRetry = signature;
+    }
+    return true;
+  }
   importedDb = db;
   attempted.clear();
   seedUserSettingsFromLegacyRoot();
-  try {
-    const outcome = importUserSettingsToml();
-    if (outcome.status === "imported") console.log("[Zeros] imported settings.toml into the local database (one-time)");
-  } catch (error) {
-    logImportFailure("user", error);
-  }
+  const signature = inputsSignature([userSettingsPath()]);
+  userImportRetry = importUserFile() ? null : signature;
   return true;
+}
+
+/** What a repository or checkout import reads: its Git metadata and both settings file names. */
+function scopeInputs(folder: string): string[] {
+  return [path.join(folder, ".git"), repoSettingsPath(folder), repoLocalSettingsPath(folder)];
 }
 
 /** A repository or checkout first read after the boot sweep imports its own file once (its marker row records it). */
 function ensureScopeImported(ref: SettingsLayerRef): string | null {
   if (!ensureUserImported() || ref.layer === "user") return null;
-  const key = ref.layer === "repo-local" ? `repo:${ref.repoRoot}` : `workspace:${ref.checkout}`;
-  if (attempted.has(key)) return attempted.get(key) ?? null;
+  const folder = ref.layer === "repo-local" ? ref.repoRoot : ref.checkout;
+  const key = ref.layer === "repo-local" ? `repo:${folder}` : `workspace:${folder}`;
+  const previous = attempted.get(key);
+  if (previous && (previous.retryUnless === undefined || previous.retryUnless === inputsSignature(scopeInputs(folder))))
+    return previous.ignored;
+  const signature = inputsSignature(scopeInputs(folder));
   let ignored: string | null = null;
+  let complete = false;
   try {
     let outcome: SettingsImportOutcome;
     if (ref.layer === "repo-local") outcome = importRepoLocalSettingsForRoot(ref.repoRoot);
@@ -132,13 +187,18 @@ function ensureScopeImported(ref: SettingsLayerRef): string | null {
         ...(registered ? { workspaceId: workspaceKey } : {}),
       });
     }
-    if (outcome.status === "adopted") console.log(`[Zeros] repository settings moved from ${outcome.from} to ${ref.layer === "repo-local" ? ref.repoRoot : ref.checkout}`);
+    if (outcome.status === "adopted") {
+      console.log(`[Zeros] repository settings moved from ${outcome.from} to ${folder}`);
+      // The folder the rows left has none now: if it comes back, it must look for them again.
+      attempted.delete(`repo:${outcome.from}`);
+    }
     // A missing folder or Git metadata is not a problem with the file; anything else is reported as before.
     if (outcome.status === "deferred" && !/missing|has no \.git/.test(outcome.reason)) ignored = outcome.reason;
+    complete = outcome.status !== "malformed" && outcome.status !== "deferred";
   } catch (error) {
     logImportFailure(ref.layer, error);
   }
-  attempted.set(key, ignored);
+  attempted.set(key, complete ? { ignored } : { ignored, retryUnless: signature });
   return ignored;
 }
 
@@ -286,7 +346,10 @@ export function publishSettingsSnapshot(): void {
   try {
     const user = readLocalLayer({ layer: "user" });
     if (user.error) return;
-    writeSettingsSnapshot(settingsSnapshotFrom(user.doc));
+    // Before settings.toml is imported, zeros.db does not hold this Mac's choices: an empty snapshot would let
+    // Electron pick the bundled executable instead of reporting the settings problem.
+    if (userImportRetry !== null) writeUnavailableSettingsSnapshot();
+    else writeSettingsSnapshot(settingsSnapshotFrom(user.doc));
   } catch (error) {
     console.warn("[Zeros] could not publish the settings snapshot:", error instanceof Error ? error.message : String(error));
   }

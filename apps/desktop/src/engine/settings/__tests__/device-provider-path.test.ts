@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deviceProviderExecutable } from "../device-provider-path";
-import { settingsSnapshotPath, writeSettingsSnapshot } from "../snapshot";
+import { settingsSnapshotPath, writeSettingsSnapshot, writeUnavailableSettingsSnapshot } from "../snapshot";
 
 let device: string;
 let workspace: string;
@@ -53,6 +53,11 @@ describe("device provider executable", () => {
     publish("/device/agy");
     writeFileSync(join(device, "settings.managed.toml"), settings("/managed/agy"));
     expect(deviceProviderExecutable("antigravity")).toBe("/managed/agy");
+  });
+
+  it("fails closed while the engine reports This Mac's settings as unavailable", () => {
+    writeUnavailableSettingsSnapshot();
+    expect(() => deviceProviderExecutable("antigravity")).toThrow("Couldn’t read the provider settings.");
   });
 
   it("fails closed if settings.managed.toml is unreadable", () => {

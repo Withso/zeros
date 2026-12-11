@@ -181,6 +181,17 @@ describe("repository settings belong to the folder and follow it when it moves (
     expect(setup(fresh)).toBeUndefined();
   });
 
+  it("finds its settings again when a folder is renamed back after another name took them over", () => {
+    const first = repo("roundtrip", undefined, WIDGETS);
+    opSettingsWrite("repo-local", { scripts: { setup: "kept" } }, first);
+    const second = path.join(dir, "roundtrip-renamed");
+    renameSync(first, second);
+    expect(setup(second)).toBe("kept");
+    renameSync(second, first);
+    expect(setup(first)).toBe("kept");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(first)]));
+  });
+
   it("shares the main checkout's settings with its worktrees", () => {
     const main = repo("main-checkout", undefined, WIDGETS);
     git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
@@ -343,6 +354,30 @@ describe("settings in zeros.db", () => {
     expect(readLocalLayer(ref).doc).toMatchObject({
       scripts: { setup: "make" },
       mcp: { servers: [{ name: "search", command: "search-server" }] },
+    });
+  });
+
+  it("imports a repository file again once a malformed one is repaired, without a relaunch", () => {
+    const root = repo("repaired", "[scripts\n");
+    expect(opSettingsResolve(root).warnings.join(" ")).toMatch(/malformed/);
+    expect(setup(root)).toBeUndefined();
+    writeOwnFile(root, '[scripts]\nsetup = "repaired-setup"\n');
+    expect(setup(root)).toBe("repaired-setup");
+    expect(opSettingsResolve(root).warnings.join(" ")).not.toMatch(/malformed/);
+  });
+
+  it("reports settings as unavailable to Electron until a malformed settings.toml imports", () => {
+    const file = path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
+    writeFileSync(file, '[providers.claude]\nexecutable_path = "/opt/claude"\n[git\n');
+    importLocalSettingsAtBoot();
+    publishSettingsSnapshot();
+    expect(readSettingsSnapshot().error).toEqual(expect.any(String));
+
+    writeFileSync(file, '[providers.claude]\nexecutable_path = "/opt/claude/bin/claude"\n');
+    expect(opSettingsResolve().effective.providers).toMatchObject({ claude: { executable_path: "/opt/claude/bin/claude" } });
+    expect(readSettingsSnapshot()).toEqual({
+      doc: { providers: { claude: { executable_path: "/opt/claude/bin/claude" } } },
+      exists: true,
     });
   });
 
