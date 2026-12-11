@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { projectIdForRoot } from "../../db/projects";
 import {
@@ -12,6 +12,7 @@ import {
   readLocalLayer,
   resetLocalSettingsLayersForTesting,
 } from "../local-layers";
+import { pendingSettingsFileCount, resetPendingSettingsFilesForTesting, setSettingsFileRenameForTesting } from "../files";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
 import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
@@ -72,6 +73,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSettingsFileRenameForTesting(null);
+  resetPendingSettingsFilesForTesting();
+  vi.restoreAllMocks();
   setZerosDbPathForTesting(null);
   resetSettingsStoreForTesting();
   resetLocalSettingsLayersForTesting();
@@ -209,6 +213,77 @@ describe("settings in zeros.db, the file part", () => {
 
     patchLocalLayer(ref, { mcp: { servers: [{ name: "search", command: "search-server" }] } });
     expect(readFileSync(file, "utf8")).toContain("search-server");
+  });
+});
+
+describe("settings in zeros.db, a file held open by another program", () => {
+  const held = (code: string) => () => {
+    throw Object.assign(new Error(`${code}: operation not permitted`), { code });
+  };
+
+  it("retries a busy rename and puts the file in place", () => {
+    const root = repo("mcp-busy", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    let failures = 2;
+    setSettingsFileRenameForTesting((from, to) => {
+      if (failures-- > 0) held("EBUSY")();
+      renameSync(from, to);
+    });
+    patchLocalLayer(ref, { mcp: { servers: [{ name: "search", command: "search-server" }] } });
+    expect(failures).toBe(-1);
+    expect(readFileSync(file, "utf8")).toContain("search-server");
+    expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("keeps a committed save when the file stays held, and writes the file on its next read", () => {
+    const root = repo("mcp-held", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const before = readFileSync(file, "utf8");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+
+    const saved = patchLocalLayer(ref, {
+      scripts: { setup: "make" },
+      env: { API_TOKEN: "literal-value" },
+      mcp: { servers: [{ name: "search", command: "search-server" }] },
+    });
+    // zeros.db committed; the save reports what it saved rather than an error for half of it.
+    expect(saved.scripts).toMatchObject({ setup: "make" });
+    expect(readSettingsLayer(ref).doc.scripts).toMatchObject({ setup: "make" });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(readdirSync(path.join(root, ".zeros"))).toEqual(["settings.local.toml"]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain("EPERM");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("literal-value");
+    // Reads see the saved file values while the file is still held.
+    expect(readLocalLayer(ref).doc.mcp).toEqual({ servers: [{ name: "search", command: "search-server" }] });
+    expect(readFileSync(file, "utf8")).toBe(before);
+
+    setSettingsFileRenameForTesting(null);
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ API_TOKEN: "literal-value" });
+    expect(readFileSync(file, "utf8")).toContain("search-server");
+    expect(readFileSync(file, "utf8")).toContain("literal-value");
+    expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("builds the next save on the values a held file is still owed", () => {
+    const root = repo("mcp-held-next", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EBUSY"));
+    patchLocalLayer(ref, { env: { FIRST_VALUE: "one" } });
+    patchLocalLayer(ref, { env: { SECOND_VALUE: "two" } });
+    setSettingsFileRenameForTesting(null);
+    patchLocalLayer(ref, { env: { THIRD_VALUE: "three" } });
+    const text = readFileSync(file, "utf8");
+    for (const value of ["docs-server", '"one"', '"two"', '"three"']) expect(text).toContain(value);
+    expect(pendingSettingsFileCount()).toBe(0);
   });
 });
 

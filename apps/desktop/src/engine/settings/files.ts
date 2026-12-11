@@ -93,6 +93,8 @@ export interface ReadSettingsResult {
 }
 
 export function readSettingsFile(filePath: string): ReadSettingsResult {
+  const pending = flushPendingText(filePath);
+  if (pending !== null) return parseSettingsText(pending);
   let text: string;
   try {
     text = readBoundedUtf8FileSync(filePath, 4 * 1024 * 1024, { noFollow: true });
@@ -113,8 +115,12 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
       error: String((err as Error).message ?? err),
     };
   }
+  return parseSettingsText(text);
+}
+
+function parseSettingsText(source: string): ReadSettingsResult {
   // Strip a Windows editor BOM before smol-toml parses the file.
-  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const text = source.charCodeAt(0) === 0xfeff ? source.slice(1) : source;
   try {
     return { doc: parseToml(text) as RawSettingsDoc, exists: true, text };
   } catch (err) {
@@ -237,6 +243,78 @@ export interface StagedSettingsFile {
   discard(): void;
 }
 
+/** Windows reports a file another process holds open (an editor, antivirus, the indexer) as busy, briefly. */
+const TRANSIENT_RENAME_ERRORS = new Set(["EPERM", "EBUSY", "EACCES"]);
+const RENAME_RETRY_DELAYS_MS = [50, 100, 200];
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Injected by tests to simulate a held file; production renames with fs.renameSync. */
+let renameFile: (from: string, to: string) => void = renameSync;
+
+export function setSettingsFileRenameForTesting(rename: ((from: string, to: string) => void) | null): void {
+  renameFile = rename ?? renameSync;
+}
+
+function renameWithRetry(from: string, to: string, delays: readonly number[] = RENAME_RETRY_DELAYS_MS): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameFile(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const delay = delays[attempt];
+      if (delay === undefined || !code || !TRANSIENT_RENAME_ERRORS.has(code)) throw err;
+      sleepSync(delay);
+    }
+  }
+}
+
+/**
+ * Text a committed save could not put in place (the file stayed held after the retries). It is what the file
+ * should say: reads see it, and the next read or write of the file tries to put it in place first. Kept in this
+ * process only, since it may hold MCP servers and env values that never go to zeros.db.
+ */
+const pendingText = new Map<string, string>();
+
+export function pendingSettingsFileCount(): number {
+  return pendingText.size;
+}
+
+export function resetPendingSettingsFilesForTesting(): void {
+  pendingText.clear();
+}
+
+function writeText(filePath: string, text: string, delays?: readonly number[]): void {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
+    renameWithRetry(tmp, filePath, delays);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+  pendingText.delete(filePath);
+}
+
+/** One attempt, no waiting: reads must not stall while the file stays held. */
+function flushPendingText(filePath: string): string | null {
+  const text = pendingText.get(filePath);
+  if (text === undefined) return null;
+  try {
+    writeText(filePath, text, []);
+    return null;
+  } catch {
+    return text;
+  }
+}
+
 function stageText(filePath: string, text: string): StagedSettingsFile {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
@@ -253,12 +331,16 @@ function stageText(filePath: string, text: string): StagedSettingsFile {
     throw err;
   }
   return {
+    // Runs after zeros.db committed, so it does not throw: the save stands and the file catches up later.
     commit() {
       try {
-        renameSync(tmp, filePath);
+        renameWithRetry(tmp, filePath);
+        pendingText.delete(filePath);
       } catch (err) {
         discard();
-        throw err;
+        pendingText.set(filePath, text);
+        const code = (err as NodeJS.ErrnoException).code ?? "error";
+        console.warn(`[Zeros] could not replace ${filePath} (${code}); it will be written on its next read or save`);
       }
     },
     discard,
@@ -270,23 +352,12 @@ export function writeSettingsFile(
   doc: RawSettingsDoc,
   opts: WriteSettingsOptions = {},
 ): void {
-  stageText(filePath, settingsFileText(doc, opts)).commit();
+  writeText(filePath, settingsFileText(doc, opts));
 }
 
 /** The raw write bypasses serialization; the caller must validate the TOML. */
 export function writeSettingsFileRaw(filePath: string, text: string): void {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, filePath);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-    }
-    throw err;
-  }
+  writeText(filePath, text);
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
