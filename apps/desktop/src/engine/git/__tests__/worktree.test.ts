@@ -3844,12 +3844,12 @@ printf ran > '${sentinel}'
   it("creates private workspace overrides and restores their exact bytes without committing them", async () => {
     const created = await createWorkspace({ repoRoot });
     const file = path.join(created.path, ".zeros/settings.toml");
-    expect(existsSync(file)).toBe(false);
     // A file older builds left behind, still holding what zeros.db does not (MCP servers).
+    // "wx" also proves a new workspace gets no settings file of its own.
     const contents =
       '# private workspace preference\n[mcp.servers.local]\ncommand="echo"\n';
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, contents);
+    await writeFile(file, contents, { flag: "wx" });
     ensureLocalSettingsIgnored(created.path, ".zeros/settings.toml");
     const { stdout: before } = await execFileAsync("git", [
       "-C",
