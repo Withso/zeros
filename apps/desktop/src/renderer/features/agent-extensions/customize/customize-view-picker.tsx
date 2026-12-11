@@ -84,7 +84,13 @@ export function CustomizeViewPicker({ view, label, organizationName, localRepos,
             <span className="min-w-0 truncate">Repositories</span>
             {repoAttention ? <AttentionDot /> : null}
           </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="w-72 p-0">
+          <DropdownMenuSubContent
+            className="w-72 p-0"
+            // Opening from the keyboard focuses the submenu itself (Radix
+            // replaces any open-focus handler); hand that focus to the search
+            // so typing filters and cmdk owns the arrows and Enter.
+            onFocus={(event) => { if (event.target === event.currentTarget) event.currentTarget.querySelector<HTMLInputElement>("[data-slot='command-input']")?.focus(); }}
+          >
             <Command
               loop
               // The menu would take letters for typeahead and arrows for its

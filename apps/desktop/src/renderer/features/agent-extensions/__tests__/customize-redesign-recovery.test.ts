@@ -13,6 +13,16 @@ const fixture = vi.hoisted(() => ({
   rows: [] as unknown[],
   authStarts: 0,
   role: "member",
+  authStatus: "authenticated",
+  features: new Set<string>(),
+  readCloudMcp: null as null | ((key: string) => Promise<unknown[]>),
+  repositories: (async () => []) as (key: string) => Promise<{ value: string; label: string }[]>,
+  probe: null as null | ((...args: unknown[]) => Promise<unknown>),
+  saves: [] as string[],
+}));
+vi.mock("../../../config/release-channel", async (original) => ({
+  ...await original<typeof import("../../../config/release-channel")>(),
+  isFeatureEnabled: (feature: string) => fixture.features.has(feature),
 }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridge: () => null, useBridgeStatus: () => "connected" }));
 vi.mock("../../settings/use-settings", async (original) => ({
@@ -20,7 +30,7 @@ vi.mock("../../settings/use-settings", async (original) => ({
   useSettingsLayer: () => ({ layer: { doc: {} }, loading: false, error: null }),
 }));
 vi.mock("../customize-extensions", () => ({ CustomizeExtensionsSection: () => null }));
-vi.mock("../../auth/use-auth", () => ({ useAuth: () => ({ status: "authenticated", startBrowserSignIn: async () => ({ ok: true }) }) }));
+vi.mock("../../auth/use-auth", () => ({ useAuth: () => ({ status: fixture.authStatus, startBrowserSignIn: async () => ({ ok: true }) }) }));
 vi.mock("../../team/team-store", async (original) => ({
   ...await original<typeof import("../../team/team-store")>(),
   useActiveOrganization: () => ({ id: ORG, name: "Acme", slug: "acme", role: fixture.role, isPersonal: false, logo: null }),
@@ -39,21 +49,25 @@ vi.mock("../mcp-cloud-api", async () => {
   const { KeyedAsyncCache } = await import("../../../shared/lib/keyed-async-cache");
   return {
     cloudMcpCache: new KeyedAsyncCache(8),
-    cloudMcpKey: (organizationId: string) => `key:${organizationId}`,
-    readCloudMcp: async () => fixture.rows,
-    readCloudMcpRepositories: async () => [],
-    probeCloudMcp: () => new Promise(() => {}),
+    cloudMcpKey: (organizationId: string, placement = "local") => `key:${organizationId}:${placement}`,
+    readCloudMcp: async (key: string) => fixture.readCloudMcp ? fixture.readCloudMcp(key) : fixture.rows,
+    readCloudMcpRepositories: (key: string) => fixture.repositories(key),
+    probeCloudMcp: (...args: unknown[]) => fixture.probe ? fixture.probe(...args) : new Promise(() => {}),
     startCloudMcpAuth: () => { fixture.authStarts++; return new Promise(() => {}); },
     cancelCloudMcpAuth: async () => {},
     cloudMcpAuthStatus: async () => ({ status: "pending" }),
-    saveCloudMcp: vi.fn(),
+    saveCloudMcp: vi.fn(async (key: string, input: { id: string }) => { fixture.saves.push(key); return { ...(fixture.rows[0] as object), id: input.id }; }),
     removeCloudMcp: vi.fn(),
   };
 });
 
 const { CustomizeRedesign } = await import("../customize/customize-redesign");
-const { setSetting } = await import("../../../platform/settings");
+const { getSetting, removeSetting, setSetting } = await import("../../../platform/settings");
 const { cloudMcpCache } = await import("../mcp-cloud-api");
+const { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } = await import("../mcp-connection-status");
+const { cloudRepositoriesCache } = await import("../customize/mcp-view-sources");
+const KEY = `key:${ORG}:local`;
+const flush = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
 
 let host: HTMLDivElement;
 let root: Root;
@@ -71,6 +85,16 @@ beforeEach(() => {
   cloudMcpCache.clear();
   fixture.authStarts = 0;
   fixture.role = "member";
+  fixture.authStatus = "authenticated";
+  fixture.features = new Set();
+  fixture.readCloudMcp = null;
+  fixture.repositories = async () => [];
+  fixture.probe = null;
+  fixture.saves = [];
+  fixture.recovery = null;
+  cloudRepositoriesCache.clear();
+  mcpConnectionCache.clear();
+  removeSetting(`customize:github-placement:${ORG}`);
   fixture.rows = [{
     id: SERVER, kind: "mcp", owner: "organization", repository: null, revision: 1,
     config: { name: "shared", transport: "http", url: "https://shared.example/mcp", auth: "oauth" },
@@ -125,5 +149,134 @@ describe("cloud MCP failure recovery in the redesign", () => {
     if (!share) return;
     await act(async () => [...empty.querySelectorAll("button")].find((button) => button.textContent === "Share a server")!.click());
     expect(host.querySelector('[role="dialog"]')!.textContent).toContain("Add to Acme");
+  });
+
+  it("keeps the request while a retained list refreshes, and opens the server the refresh finds", async () => {
+    cloudMcpCache.setData(KEY, []);
+    fixture.recovery = { id: "r3", serverId: SERVER, organizationId: ORG };
+    await render();
+    await render();
+    expect(host.textContent).not.toContain("no longer available");
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain("shared");
+    expect(fixture.consumed).toEqual(["r3"]);
+  });
+
+  it("a failed list read offers Retry without consuming the request", async () => {
+    cloudMcpCache.setData(KEY, []);
+    fixture.readCloudMcp = async () => { throw new Error("offline"); };
+    fixture.recovery = { id: "r4", serverId: SERVER, organizationId: ORG };
+    await render();
+    await render();
+    expect(fixture.consumed).toEqual([]);
+    expect(host.textContent).not.toContain("no longer available");
+    const alert = [...host.querySelectorAll('[role="alert"]')].find((node) => node.textContent?.includes("Couldn’t load this MCP server."))!;
+    fixture.readCloudMcp = null;
+    await act(async () => [...alert.querySelectorAll("button")].find((button) => button.textContent === "Retry")!.click());
+    await render();
+    expect(fixture.consumed).toEqual(["r4"]);
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain("shared");
+  });
+});
+
+describe("repositories in the redesign", () => {
+  const repoServer = {
+    id: SERVER, kind: "mcp", owner: "user", repository: "acme/app", revision: 1,
+    config: { name: "repo-docs", transport: "http", url: "https://docs.example/mcp" },
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z",
+  };
+  const catalogKeys: string[] = [];
+  beforeEach(() => {
+    catalogKeys.length = 0;
+    fixture.repositories = async (key) => {
+      catalogKeys.push(key);
+      return key.endsWith(":cloud") ? [{ value: "acme/app", label: "acme/app" }] : [];
+    };
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+  });
+
+  it("keeps a remembered repository view while the account is still settling", async () => {
+    fixture.authStatus = "loading";
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await render();
+    expect(getSetting(`customize:view:${ORG}`, null)).toBe("gh:acme/app");
+    expect(host.querySelector("button[aria-label^='Install MCPs for']")!.getAttribute("aria-label")).toBe("Install MCPs for acme/app");
+  });
+
+  it("reads the catalog and writes repository servers through the chosen GitHub placement", async () => {
+    fixture.features = new Set(["cloud-workspaces"]);
+    fixture.rows = [repoServer];
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    setSetting(`customize:github-placement:${ORG}`, "cloud");
+    await render();
+    await render();
+    // Cloud placement: the organization's Cloud GitHub catalog admits the view.
+    expect(catalogKeys).toEqual([`key:${ORG}:cloud`]);
+    expect(getSetting(`customize:view:${ORG}`, null)).toBe("gh:acme/app");
+    const tabs = host.querySelector("[aria-label='GitHub connection for repository selection']")!;
+    expect(tabs.querySelector("[data-state='active']")!.textContent).toBe("Cloud");
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes("repo-docs"))!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[role="dialog"] [role="switch"]')!.click());
+    await flush();
+    expect(fixture.saves).toEqual([`key:${ORG}:cloud`]);
+
+    // On this Mac keeps the Mac path and is remembered for this organization.
+    const mac = [...tabs.querySelectorAll<HTMLElement>("[role='tab']")].find((tab) => tab.textContent === "On this Mac")!;
+    await act(async () => mac.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 })));
+    await render();
+    expect(getSetting(`customize:github-placement:${ORG}`, null)).toBe("local");
+    expect(catalogKeys).toContain(`key:${ORG}:local`);
+  });
+
+  it("offers no placement where the cloud-workspaces feature is off, and keeps the Mac path", async () => {
+    fixture.rows = [repoServer];
+    setSetting(`customize:view:${ORG}`, "user");
+    setSetting(`customize:github-placement:${ORG}`, "cloud");
+    await render();
+    expect(host.querySelector("[aria-label='GitHub connection for repository selection']")).toBeNull();
+  });
+});
+
+describe("tool checks in the redesign", () => {
+  const oauthServer = {
+    id: SERVER, kind: "mcp", owner: "user", repository: null, revision: 1,
+    config: { name: "linear", transport: "http", url: "https://linear.example/mcp", auth: "oauth" },
+    secrets: { env: [], headers: [], oauthClientSecret: false }, canEdit: true, updatedAt: "2026-01-01T00:00:00Z", oauth: { status: "connected" },
+  };
+  const openServer = async () => {
+    await render();
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")].find((button) => button.textContent?.includes("linear"))!.click());
+    await flush();
+  };
+  beforeEach(() => {
+    setSetting("customize:selection", { category: "mcp", provider: "zeros" });
+    setSetting(`customize:view:${ORG}`, "user");
+    fixture.rows = [oauthServer];
+  });
+
+  it("loads tools after a sign-in that recorded only the account status", async () => {
+    const results = [
+      { status: "needs-auth", stages: [] },
+      { status: "connected", stages: [], toolCount: 1, tools: ["create_issue"] },
+    ];
+    const probe = vi.fn(async () => results.shift()!);
+    fixture.probe = probe;
+    await openServer();
+    expect(probe).toHaveBeenCalledTimes(1);
+    // What a completed sign-in records: connected, no tool list.
+    await act(async () => rememberMcpConnection(KEY, oauthServer.config, { status: "connected", stages: [] }, oauthServer));
+    await flush();
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect([...host.querySelectorAll('[role="dialog"] li > span')].map((item) => item.textContent)).toEqual(["create_issue"]);
+    await flush();
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("a confirmed empty inventory for the exact key needs no check", async () => {
+    const probe = vi.fn(async () => ({ status: "connected", stages: [] }));
+    fixture.probe = probe;
+    mcpConnectionCache.setData(mcpConnectionKey(KEY, oauthServer.config, oauthServer), { status: "connected", stages: [], toolCount: 0, tools: [] });
+    await openServer();
+    expect(probe).not.toHaveBeenCalled();
   });
 });

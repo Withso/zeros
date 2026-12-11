@@ -41,3 +41,13 @@ export function mcpRowIds(servers: readonly RawServer[], prefix: string): string
     return `${prefix}:${count === 0 ? name : `${name}~${count}`}`;
   });
 }
+
+/** Whether a tool set to Off is withheld from agents. The cloud and the Mac
+ * gateway (API key or sign-in servers) apply `disabled_tools`; a This computer
+ * server registered directly (stdio, or HTTP without gateway auth) does not
+ * carry them yet (engine `mcp-registry` toRegistration), so its tool access
+ * is shown read-only rather than claiming a restriction. */
+export function toolAccessEnforced(row: { storage: McpAvailability["storage"]; server: RawServer }): boolean {
+  if (row.storage === "cloud") return true;
+  return transportOf(row.server) !== "stdio" && (row.server.auth === "oauth" || row.server.auth === "header");
+}

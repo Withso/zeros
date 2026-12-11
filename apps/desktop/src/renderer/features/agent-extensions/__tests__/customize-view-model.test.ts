@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   availableToLabel,
+  customizeOwnerSettingKeys,
   customizeViewKey,
   customizeViewOwner,
+  decodeGithubPlacement,
   findDuplicateAddress,
   isCloudView,
   mcpAddress,
@@ -21,6 +23,15 @@ const context = (over: Partial<CustomizeViewContext> = {}): CustomizeViewContext
   localReposConfirmed: true,
   githubRepos: new Set(["acme/app"]),
   ...over,
+});
+
+describe("GitHub placement", () => {
+  it("is Cloud only when stored as Cloud, and is forgotten with its owner", () => {
+    expect(decodeGithubPlacement("cloud")).toBe("cloud");
+    expect(decodeGithubPlacement("local")).toBe("local");
+    expect(decodeGithubPlacement({ junk: true })).toBe("local");
+    expect(customizeOwnerSettingKeys("org-a")).toEqual(["customize:view:org-a", "customize:github-placement:org-a"]);
+  });
 });
 
 describe("Customize view ids", () => {

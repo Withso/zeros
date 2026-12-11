@@ -47,7 +47,7 @@ import {
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
 import { mcpRowIds } from "./mcp-drawer-model";
-import { rowNeedsAttention, type CustomizeViewId, type McpAvailability } from "./customize-view-model";
+import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
   /** Unique across views and stable while the server exists. */
@@ -302,10 +302,13 @@ export function foundServerEntry(row: McpRow): { server: RawServer; secrets: Mcp
 // ── Myself and the organization ──────────────────────────
 
 /** The control-plane read for one organization. `null` organization (signed
- * out, or no cloud) reads nothing. */
-export function useCloudMcpSource(input: { organizationId: string | null; active: boolean; editable: boolean }) {
-  const { organizationId, active, editable } = input;
+ * out, or no cloud) reads nothing. `repositoryKey` carries the chosen GitHub
+ * placement: the repository catalog and repository writes use it, so Cloud
+ * uses the organization's Cloud GitHub and This Mac keeps the Mac path. */
+export function useCloudMcpSource(input: { organizationId: string | null; githubPlacement?: GithubPlacement; active: boolean; editable: boolean }) {
+  const { organizationId, githubPlacement = "local", active, editable } = input;
   const key = organizationId ? cloudMcpKey(organizationId, "local") : null;
+  const repositoryKey = organizationId ? cloudMcpKey(organizationId, githubPlacement) : null;
   const read = useRecoveringRead(cloudMcpCache, key, readCloudMcp, { enabled: active, maxAgeMs: 30_000 });
   const refresh = read.refresh;
   useEffect(() => {
@@ -315,7 +318,10 @@ export function useCloudMcpSource(input: { organizationId: string | null; active
     return () => window.removeEventListener("focus", onFocus);
   }, [active, key, refresh]);
   const rows = useMemo(() => cloudRows(read.data, { editable }), [read.data, editable]);
-  return { key, rows, data: read.data, loading: read.loading, error: read.error, refresh, updatedAt: read.updatedAt };
+  return {
+    key, repositoryKey, rows, data: read.data, loading: read.loading, refreshing: read.refreshing,
+    error: read.error, readError: read.readError, refresh, updatedAt: read.updatedAt,
+  };
 }
 
 export const cloudRepositoriesCache = new KeyedAsyncCache<{ value: string; label: string }[]>(8);

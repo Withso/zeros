@@ -82,4 +82,27 @@ describe("the Install MCPs for menu", () => {
     expect(document.querySelectorAll('[data-slot="command-item"] svg')).toHaveLength(0);
     expect(document.querySelector('[aria-label="Current"]')).toBeNull();
   });
+
+  it("moves focus into the repository search when the submenu opens from the keyboard", async () => {
+    const onChange = vi.fn();
+    await act(async () => root.render(createElement(CustomizeViewPicker, {
+      view: "local", label: "This computer", organizationName: "Acme", localRepos: [project],
+      githubRepos: [{ value: "acme/app", label: "acme/app" }], attention: new Set<CustomizeViewId>(), onChange, onWarmRepositories: () => {},
+    })));
+    await openMenu();
+    const sub = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((node) => node.textContent?.startsWith("Repositories"))!;
+    await act(async () => {
+      sub.focus();
+      sub.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    const search = document.querySelector<HTMLInputElement>("input[aria-label='Search repositories']")!;
+    expect(document.activeElement).toBe(search);
+    // cmdk keeps the arrows and Enter: the second row is chosen.
+    const key = (name: string) => act(async () => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    });
+    await key("ArrowDown");
+    await key("Enter");
+    expect(onChange).toHaveBeenCalledWith("gh:acme/app");
+  });
 });

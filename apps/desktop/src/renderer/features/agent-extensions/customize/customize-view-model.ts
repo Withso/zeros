@@ -31,6 +31,26 @@ export function customizeViewKey(owner: string): string {
   return `${CUSTOMIZE_VIEW_KEY_PREFIX}${owner}`;
 }
 
+/** Where an organization's repository servers run, as the legacy page's
+ * "Repository connection" chooses: the Mac's GitHub connection or the
+ * organization's Cloud GitHub. It selects the repository catalog and the
+ * admission a repository write is checked against. */
+export type GithubPlacement = "local" | "cloud";
+export const CUSTOMIZE_PLACEMENT_KEY_PREFIX = "customize:github-placement:";
+
+export function customizePlacementKey(owner: string): string {
+  return `${CUSTOMIZE_PLACEMENT_KEY_PREFIX}${owner}`;
+}
+
+export function decodeGithubPlacement(raw: unknown): GithubPlacement {
+  return raw === "cloud" ? "cloud" : "local";
+}
+
+/** Every setting remembered for one owner, removed together on eviction. */
+export function customizeOwnerSettingKeys(owner: string): string[] {
+  return [customizeViewKey(owner), customizePlacementKey(owner)];
+}
+
 export function isCloudView(view: CustomizeViewId): boolean {
   return view === "user" || view === "org" || view.startsWith("gh:");
 }

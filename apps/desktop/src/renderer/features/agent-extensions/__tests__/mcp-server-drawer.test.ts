@@ -72,7 +72,8 @@ describe("the server drawer", () => {
   });
 
   it("switches Use, sets tools Off or Allow, and removes", async () => {
-    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp", disabled_tools: ["write"] }), { tools: ["read", "write"] });
+    // The gateway enforces tool access for servers it fronts (API key, sign-in).
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "header", disabled_tools: ["write"] }), { tools: ["read", "write"] });
     await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
     expect(actions.onToggle).toHaveBeenCalledWith(false);
     const groups = [...host.querySelectorAll('[role="radiogroup"]')].filter((node) => node.getAttribute("aria-label") !== "Server type");
@@ -84,6 +85,19 @@ describe("the server drawer", () => {
     await act(async () => button("Remove")!.click());
     expect(actions.onRemove).toHaveBeenCalled();
     expect(host.querySelector("dl")!.textContent).toContain("This computer");
+  });
+
+  it.each([
+    ["a stdio server", { name: "files", transport: "stdio", command: "npx", disabled_tools: ["write"] }],
+    ["an HTTP server without gateway auth", { name: "docs", transport: "http", url: "https://docs.example/mcp", disabled_tools: ["write"] }],
+  ])("lists tools without Off or Allow for %s, which runs directly", async (_name, server) => {
+    // Direct registrations do not carry disabled_tools, so Off would not apply.
+    await render(localRow(server), { tools: ["read", "write"] });
+    const tools = section("Tools")!;
+    expect([...tools.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["read", "write"]);
+    expect(tools.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(tools.textContent).toContain("Tool limits aren’t supported here yet.");
+    expect(button("Remove")).toBeDefined();
   });
 
   it("is read-only for a member viewing an organization server", async () => {

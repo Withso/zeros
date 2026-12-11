@@ -23,6 +23,7 @@ import { SideDrawer, sideDrawerMode } from "../../../shared/ui/primitives/side-d
 import { useElementWidth } from "../../../shared/ui/use-element-width";
 import { useScrollMemoryRef } from "../../../shell/scroll-memory";
 import { getSetting, removeSetting, setSetting } from "../../../platform/settings";
+import { isFeatureEnabled } from "../../../config/release-channel";
 import { bridgeMcpValidateWorkingDirectory, workspaceOp } from "../../../platform/bridge/workspace-bridge";
 import { runtimeExecutionKey } from "../../../platform/bridge/ws-client";
 import { useProjects } from "../../../state/use-projects";
@@ -31,7 +32,7 @@ import { useAuth } from "../../auth/use-auth";
 import { useActiveOrganization, useTeams } from "../../team/team-store";
 import { cloudOrganizationFor } from "../../team/personal-cloud";
 import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRecovery } from "../../agent/cloud-failure-navigation";
-import { SettingsGroup, SettingsList } from "../../settings/settings-ui";
+import { SettingsGroup, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
 import { CustomizeExtensionsSection } from "../customize-extensions";
 import { prefetchExtensions } from "../extensions-cache";
@@ -39,14 +40,17 @@ import { HeadlessAuthModal } from "../customize-mcp";
 import { McpImportDialog } from "../mcp-import-dialog";
 import { saveMcpDraft } from "../mcp-form-save";
 import { mcpConnectionCache, mcpConnectionKey, rememberMcpConnection } from "../mcp-connection-status";
-import { probeCloudMcp } from "../mcp-cloud-api";
+import { cloudMcpCache, probeCloudMcp } from "../mcp-cloud-api";
 import { mcpConnectionView } from "../mcp-connection-view";
 import type { McpProbeResult } from "../mcp-server-editor";
 import { asString, transportOf, withToggled, withToolDisabled, type Draft, type RawServer } from "../mcp-server-model";
 import {
+  customizeOwnerSettingKeys,
+  customizePlacementKey,
   customizeViewKey,
   customizeViewOwner,
   CUSTOMIZE_VIEW_OWNERS_KEY,
+  decodeGithubPlacement,
   findDuplicateAddress,
   githubRepoOfView,
   isCloudView,
@@ -57,6 +61,7 @@ import {
   viewLabel,
   viewsNeedingAttention,
   type CustomizeViewId,
+  type GithubPlacement,
   type McpAddressEntry,
 } from "./customize-view-model";
 import { AttentionDot, CustomizeViewPicker } from "./customize-view-picker";
@@ -147,29 +152,46 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const [stored, setStored] = useState(() => ({ owner: viewOwner, raw: getSetting<unknown>(customizeViewKey(viewOwner), "local") }));
   const raw = stored.owner === viewOwner ? stored.raw : getSetting<unknown>(customizeViewKey(viewOwner), "local");
 
+  // ── Repository placement per organization, as the legacy page offers it:
+  // repository servers use the Mac's GitHub connection or Cloud GitHub.
+  const placementChoice = isFeatureEnabled("cloud-workspaces") && !!organization && !organization.isPersonal && !!cloudOrganization;
+  const [storedPlacement, setStoredPlacement] = useState(() => ({ owner: viewOwner, raw: getSetting<unknown>(customizePlacementKey(viewOwner), "local") }));
+  const rawPlacement = storedPlacement.owner === viewOwner ? storedPlacement.raw : getSetting<unknown>(customizePlacementKey(viewOwner), "local");
+  const githubPlacement: GithubPlacement = placementChoice ? decodeGithubPlacement(rawPlacement) : "local";
+
   const mcpActive = surfaceActive && category === "mcp";
-  const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, active: mcpActive, editable: online });
+  const cloud = useCloudMcpSource({ organizationId: signedIn ? cloudOrganization?.id ?? null : null, githubPlacement, active: mcpActive, editable: online });
   const offline = !online || (!!cloud.error && !!cloud.data);
   const [warmRepos, setWarmRepos] = useState(false);
   const rawGithub = typeof raw === "string" && raw.startsWith("gh:");
-  const repositories = useCloudRepositories(cloud.key, mcpActive && (warmRepos || rawGithub));
+  const repositories = useCloudRepositories(cloud.repositoryKey, mcpActive && (warmRepos || rawGithub));
   const githubRepos = useMemo(() => repositories.data ? new Set(repositories.data.map((row) => row.value.toLowerCase())) : null, [repositories.data]);
   const localRepoIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects]);
   const sawProjects = useRef(allProjects.length > 0);
   if (allProjects.length > 0) sawProjects.current = true;
+  // No catalog key yet (account still settling at startup) is unknown, not
+  // empty: a remembered repository view stays until its catalog is read.
   const { view, prune } = resolveCustomizeView(raw, {
-    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.key ? githubRepos : new Set(),
+    localRepoIds, localReposConfirmed: sawProjects.current, githubRepos: cloud.repositoryKey ? githubRepos : null,
   });
 
   const [opened, setOpened] = useState<Opened | null>(null);
+  const rememberOwner = useCallback(() => {
+    const remembered = rememberViewOwner(getSetting<unknown>(CUSTOMIZE_VIEW_OWNERS_KEY, []), viewOwner);
+    setSetting(CUSTOMIZE_VIEW_OWNERS_KEY, remembered.owners);
+    for (const owner of remembered.evicted) for (const key of customizeOwnerSettingKeys(owner)) removeSetting(key);
+  }, [viewOwner]);
   const chooseView = useCallback((next: CustomizeViewId) => {
     setStored({ owner: viewOwner, raw: next });
     setSetting(customizeViewKey(viewOwner), next);
-    const remembered = rememberViewOwner(getSetting<unknown>(CUSTOMIZE_VIEW_OWNERS_KEY, []), viewOwner);
-    setSetting(CUSTOMIZE_VIEW_OWNERS_KEY, remembered.owners);
-    for (const owner of remembered.evicted) removeSetting(customizeViewKey(owner));
+    rememberOwner();
     setOpened(null);
-  }, [viewOwner]);
+  }, [viewOwner, rememberOwner]);
+  const choosePlacement = (next: GithubPlacement) => {
+    setStoredPlacement({ owner: viewOwner, raw: next });
+    setSetting(customizePlacementKey(viewOwner), next);
+    rememberOwner();
+  };
   // A stale stored repository falls back to This computer and is written back.
   useEffect(() => {
     if (!prune) return;
@@ -182,7 +204,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     const pruned = pruneViewOwners(getSetting<unknown>(CUSTOMIZE_VIEW_OWNERS_KEY, []), liveOwners);
     if (!pruned.evicted.length) return;
     setSetting(CUSTOMIZE_VIEW_OWNERS_KEY, pruned.owners);
-    for (const owner of pruned.evicted) removeSetting(customizeViewKey(owner));
+    for (const owner of pruned.evicted) for (const key of customizeOwnerSettingKeys(owner)) removeSetting(key);
   }, [liveOwners]);
 
   // ── This computer and local repositories ──
@@ -287,8 +309,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   };
   const writeRow = (row: McpRow, server: RawServer | null, secrets?: Parameters<typeof writeLocalServer>[2]["secrets"]) => async () => {
     if (row.storage === "cloud") {
-      if (!cloud.key) throw new Error("Sign in to change this server.");
-      if (server) await writeCloudServer(cloud.key, { row, owner: row.owner ?? "user", repository: row.repository ?? null, config: server, secrets });
+      if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to change this server.");
+      // A repository server is admitted against the chosen GitHub placement.
+      if (server) await writeCloudServer(row.repository ? cloud.repositoryKey : cloud.key, { row, owner: row.owner ?? "user", repository: row.repository ?? null, config: server, secrets });
       else await deleteCloudServer(cloud.key, row);
       cloud.refresh();
       return;
@@ -344,8 +367,8 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const addServer = (draft: Draft) => run(async () => {
     await saveMcpDraft({ draft, initial: null, takenNames: takenNamesFor(addTargetRows), persist: async (server, secrets) => {
       if (cloudView) {
-        if (!cloud.key) throw new Error("Sign in to add a server here.");
-        await writeCloudServer(cloud.key, { row: null, owner: view === "org" ? "organization" : "user", repository: githubRepo, config: server, secrets });
+        if (!cloud.key || !cloud.repositoryKey) throw new Error("Sign in to add a server here.");
+        await writeCloudServer(githubRepo ? cloud.repositoryKey : cloud.key, { row: null, owner: view === "org" ? "organization" : "user", repository: githubRepo, config: server, secrets });
         cloud.refresh();
         return;
       }
@@ -378,15 +401,25 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   );
   const cloudCheck = cloudToolsKey ? lastCheck : undefined;
   const checkRow = openRow?.storage === "cloud" && openRow.server.enabled !== false && transportOf(openRow.server) !== "stdio" ? openRow : null;
+  // Results this page's own tool checks stored. A sign-in records the
+  // account as connected without tools; that status is not an inventory, so
+  // the tools still load unless this exact key has one (an empty list counts).
+  const toolChecks = useRef(new WeakSet<object>());
+  const needsToolCheck = !cloudCheck || (cloudCheck.tools === undefined && !toolChecks.current.has(cloudCheck));
   useEffect(() => {
-    if (!mcpActive || !checkRow?.cloud || !cloud.key || !cloudToolsKey || cloudCheck || offline) return;
+    if (!mcpActive || !checkRow?.cloud || !cloud.key || !cloudToolsKey || !needsToolCheck || offline) return;
     const abort = new AbortController();
-    const key = cloud.key, extension = checkRow.cloud;
+    const key = cloud.key, extension = checkRow.cloud, checkKey = cloudToolsKey;
     void probeCloudMcp(key, extension.config, {}, extension, abort.signal)
-      .then((result) => { if (!abort.signal.aborted) rememberMcpConnection(key, extension.config, result, extension); })
+      .then((result) => {
+        if (abort.signal.aborted) return;
+        rememberMcpConnection(key, extension.config, result, extension);
+        const stored = mcpConnectionCache.getSnapshot(checkKey).data;
+        if (stored) toolChecks.current.add(stored);
+      })
       .catch(() => {});
     return () => abort.abort();
-  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, offline]);
+  }, [mcpActive, checkRow, cloud.key, cloudToolsKey, cloudCheck, needsToolCheck, offline]);
 
   const [checking, setChecking] = useState<string | null>(null);
   const checkAbort = useRef<AbortController | null>(null);
@@ -436,14 +469,31 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     useCallback(() => recoveryOrg ? cloudMcpRecoverySnapshot(recoveryOrg) : null, [recoveryOrg]));
   const [missingServer, setMissingServer] = useState(false);
   const recoverySignIn = useRef<string | null>(null);
+  // The list read a missing server's absence must come from: one that
+  // finished after the request was first seen for this exact key.
+  const recoveryBaseline = useRef<{ id: string; key: string; after: number } | null>(null);
   const recover = useRef(() => {});
   recover.current = () => {
     if (!surfaceActive || !recovery) return;
     // The MCP list reads only while its tab shows.
     if (category !== "mcp") { selectCategory("mcp"); return; }
-    if (!cloud.key || !cloud.data || cloud.loading) return;
+    if (!cloud.key) return;
+    // The read hook can start revalidation earlier in this same effect flush.
+    const snapshot = cloudMcpCache.getSnapshot(cloud.key);
+    if (recoveryBaseline.current?.id !== recovery.id || recoveryBaseline.current.key !== cloud.key) {
+      recoveryBaseline.current = { id: recovery.id, key: cloud.key, after: snapshot.data ? snapshot.updatedAt : -1 };
+      // A retained list may predate the server: read it again.
+      if (snapshot.data && !snapshot.loading && !snapshot.refreshing) cloud.refresh();
+    }
+    if (!cloud.data) return;
     const row = cloud.rows.find((candidate) => candidate.cloud?.id === recovery.serverId);
-    if (row) {
+    if (!row) {
+      // Absent only once a fresh exact-key read confirms it. A failed read
+      // keeps the request for Retry.
+      if (snapshot.data !== cloud.data || snapshot.loading || snapshot.refreshing || snapshot.error ||
+          snapshot.updatedAt <= recoveryBaseline.current.after) return;
+      setMissingServer(true);
+    } else {
       const target: CustomizeViewId = row.owner === "organization" ? "org" : "user";
       if (view !== target) { chooseView(target); return; }
       setMissingServer(false);
@@ -454,11 +504,14 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         const target = signInTarget(row);
         if (target) void signIn.signIn(target);
       }
-    } else setMissingServer(true);
+    }
     consumeCloudMcpRecovery(recovery);
   };
   // Runs once the destination's list is confirmed, then consumes the request.
-  useEffect(() => recover.current(), [surfaceActive, recovery, cloud.key, cloud.data, cloud.loading, category, view]);
+  useEffect(() => recover.current(), [surfaceActive, recovery, cloud.key, cloud.data, cloud.loading, cloud.refreshing, cloud.readError, cloud.updatedAt, category, view]);
+  // A cloud view without a list already offers Retry for the whole list.
+  const recoveryFailed = !!recovery && !!cloud.readError && !cloud.refreshing && !cloud.loading &&
+    !(isCloudView(view) && !cloud.data) && !cloud.rows.some((row) => row.cloud?.id === recovery.serverId);
 
   const scrollMemoryRef = useScrollMemoryRef(`customize:redesign:${category}:${viewOwner}:${view}`);
   const listRefs = useCallback((node: HTMLDivElement | null) => {
@@ -572,6 +625,11 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               </div>
 
               {missingServer ? <MessageRow tone="warning" role="status" flush>This MCP server is no longer available in this organization.</MessageRow> : null}
+              {recoveryFailed ? (
+                <MessageRow tone="error" role="alert" flush actions={<Button variant="ghost" size="compact" onClick={cloud.refresh}>Retry</Button>}>
+                  Couldn’t load this MCP server.
+                </MessageRow>
+              ) : null}
 
               {cloudView && !signedIn ? (
                 <div className="flex flex-col items-center gap-3 py-12 text-center" data-customize-signed-out="">
@@ -584,6 +642,18 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
                 <p className="text-fg2 m-0 py-12 text-center text-xs leading-4.5">This organization has no cloud.</p>
               ) : (
                 <>
+                  {placementChoice && cloudView ? (
+                    <SettingsList>
+                      <SettingsRow label="Repository connection" hint="Where repository servers run.">
+                        <Tabs value={githubPlacement} onValueChange={(value) => choosePlacement(value === "cloud" ? "cloud" : "local")}>
+                          <TabsList aria-label="GitHub connection for repository selection">
+                            <TabsTrigger value="local">On this Mac</TabsTrigger>
+                            <TabsTrigger value="cloud">Cloud</TabsTrigger>
+                          </TabsList>
+                        </Tabs>
+                      </SettingsRow>
+                    </SettingsList>
+                  ) : null}
                   {locked ? <MessageRow tone="neutral" role="status" flush>{locked}</MessageRow> : null}
                   {githubRepo && repositories.data && githubRepos && !githubRepos.has(githubRepo.toLowerCase())
                     ? <MessageRow tone="warning" flush>This repository is no longer connected.</MessageRow> : null}

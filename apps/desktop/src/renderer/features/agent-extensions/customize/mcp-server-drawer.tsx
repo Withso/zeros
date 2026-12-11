@@ -1,6 +1,7 @@
-// The server drawer: Use, the one account, Tools (Off / Allow), the
-// connection for servers you can edit, Remove, and Metadata last. Changes
-// save as you go; only the connection fields wait for Save.
+// The server drawer: Use, the one account, Tools (Off / Allow where the
+// runtime enforces it, otherwise a list), the connection for servers you can
+// edit, Remove, and Metadata last. Changes save as you go; only the
+// connection fields wait for Save.
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 
@@ -14,7 +15,7 @@ import { SideDrawerBody, SideDrawerHeader } from "../../../shared/ui/primitives/
 import { mcpDraftError } from "../mcp-form-save";
 import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
-import { mcpServerMetadata } from "./mcp-drawer-model";
+import { mcpServerMetadata, toolAccessEnforced } from "./mcp-drawer-model";
 import type { McpRow } from "./mcp-view-sources";
 
 const STATUS_TEXT: Record<McpRow["tone"], string> = {
@@ -98,6 +99,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const dirty = draftSignature(connection) !== draftSignature(initial);
   const [toolQuery, setToolQuery] = useState("");
   const disabled = new Set(disabledToolsOf(row.server));
+  const toolControls = toolAccessEnforced(row);
   const toolList = tools ?? [];
   const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
   const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
@@ -180,6 +182,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
 
         {toolList.length > 0 && row.storage !== "found" && row.storage !== "inherited" ? (
           <Section title="Tools">
+            {!toolControls ? <p className="text-fg3 m-0 text-3xxs leading-4">Tool limits aren’t supported here yet.</p> : null}
             {toolList.length >= TOOL_SEARCH_FROM ? (
               <Input aria-label="Search tools" placeholder="Search tools" value={toolQuery} onChange={(event) => { setToolQuery(event.target.value); setToolLimit(TOOL_PAGE); }}
                 className="text-fg1 font-sans text-xs" spellCheck={false} />
@@ -188,13 +191,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
               {shownTools.map((tool) => (
                 <li key={tool} className="flex min-h-8 items-center justify-between gap-4">
                   <span className="text-fg2 min-w-0 truncate font-mono text-3xxs leading-4">{tool}</span>
-                  <SegmentedControl
-                    aria-label={tool}
-                    value={disabled.has(tool) ? "off" : "allow"}
-                    options={TOOL_OPTIONS}
-                    disabled={!editable || busy}
-                    onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
-                  />
+                  {toolControls ? (
+                    <SegmentedControl
+                      aria-label={tool}
+                      value={disabled.has(tool) ? "off" : "allow"}
+                      options={TOOL_OPTIONS}
+                      disabled={!editable || busy}
+                      onValueChange={(value) => actions.onToolChange(tool, value === "allow")}
+                    />
+                  ) : null}
                 </li>
               ))}
               {shownTools.length === 0 ? <li className="text-fg3 text-3xxs leading-4">No tools match.</li> : null}
