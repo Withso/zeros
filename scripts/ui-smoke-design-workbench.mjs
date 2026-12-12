@@ -28,7 +28,7 @@ async function exerciseDesignWorkbench({ page, check }) {
   const url = `${origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?workbench`;
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(url, { waitUntil: "networkidle" });
-  const designTab = page.getByRole("tab", { name: "Design", exact: true });
+  const designTab = page.locator('[data-workbench-tab][aria-label="Design"]');
   const filesTab = page.getByRole("tab", { name: "Files", exact: true });
   const canvas = page.locator(
     '[data-design-retained-workspace="ws_design_harness"]',
@@ -139,7 +139,7 @@ async function exerciseDesignWorkbench({ page, check }) {
       .count()) === 0,
   );
   await page.goto(`${url}&conflicts`, { waitUntil: "networkidle" });
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
+  await page.locator('[data-workbench-tab][aria-label="Design"]').click();
   await page
     .locator("[data-design-conflict-pause]")
     .waitFor({ state: "visible" });

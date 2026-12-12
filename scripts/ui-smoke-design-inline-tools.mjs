@@ -211,7 +211,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
   async function css(patch, id = "home-hero") {
     const before = await saved(id);
     // Every tab panel stays mounted; only the selected tab is showing.
-    const cssTab = page.getByRole("tab", { name: "CSS", exact: true });
+    const cssTab = page.getByRole("tab", { name: "Code", exact: true });
     if ((await cssTab.getAttribute("aria-selected")) !== "true") await cssTab.click();
     const editor = page.locator(
       '.cm-content[aria-label="Computed CSS declarations"]',
@@ -262,7 +262,7 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
         "CSS inspector finished saving",
       );
     }
-    await page.getByRole("tab", { name: "Style", exact: true }).click();
+    await page.locator("[data-design-inspector]").getByRole("tab", { name: "Design", exact: true }).click();
     await painted();
   }
 

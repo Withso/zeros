@@ -19,11 +19,11 @@ A frame is an artboard: one HTML file rendered at its canvas size. HTML and CSS 
 
 ## Styles
 
-Style lives in three places, and the Style panel shows each one differently.
+Style lives in three places, and the properties panel shows each one differently.
 
 - **Tokens** are the custom properties in `tokens.css` or a style source; themes give them other values (`[data-zd-theme="dark"]`). A value written as `var(--token)` appears as that token in the panel and follows the theme. A literal that equals a token appears as a plain value.
 - **Shared classes** in the folder's stylesheets or a style source are the style library. The panel lists them under "Styled by", and changing one changes every frame that uses it. A class defined inside one frame is not part of the library, so the panel cannot attribute it and the checks report it.
-- **A layer's own `style` attribute** holds one-off values. It is also where people's Style panel edits land, so the values in it are often a person's work.
+- **A layer's own `style` attribute** holds one-off values. It is also where people's properties panel edits land, so the values in it are often a person's work.
 
 ## Components
 

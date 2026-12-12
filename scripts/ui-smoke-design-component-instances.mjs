@@ -280,7 +280,7 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
     lockBrief.text.slice(0, 300));
   // On the main's root the card also opens the Controls tab.
   await selectMain();
-  await page.locator('[data-design-inspector] [role="tab"]').filter({ hasText: "Style" }).click();
+  await page.locator('[data-design-inspector] [role="tab"]').filter({ hasText: "Design" }).click();
   // The root's own gap declaration is Gap's: More styles shows the Gap
   // control in that row, and the auto-layout gap field (row-gap, a longhand
   // of the bound gap) is locked with the lock mark and no Detach.
@@ -304,15 +304,15 @@ export async function runDesignComponentInstancesSmoke({ page, check }) {
 
   // The root selected as a layer, as a restored or programmatic selection
   // names it ({ frame, nodeId: root }), is still the main: Controls and
-  // Style, no CSS tab.
+  // Design, no Code tab.
   await page.evaluate(async () => {
     const ui = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
     ui.useDesignWorkspaceUiStore.getState().setSelection("ws_design_harness", "pricing.html", "cc-root");
   });
   await expect(section).toHaveAttribute("data-design-component-options", "main");
   const rootTabs = await page.locator('[data-design-inspector] [role="tab"]').allInnerTexts();
-  check("the main's root selected as a layer (a restored selection) is still the main, with Controls and Style and no CSS tab",
-    rootTabs.join(",") === "Controls,Style", rootTabs.join(","));
+  check("the main's root selected as a layer (a restored selection) is still the main, with Controls and Design and no Code tab",
+    rootTabs.join(",") === "Controls,Design", rootTabs.join(","));
 
   // ── An instance in another frame ──
   await selectInstance();
@@ -880,7 +880,7 @@ export async function runDesignGatedSizeSmoke({ page, check }) {
     if ((await frameRow("pricing.html").getAttribute("aria-selected")) !== "true") await frameRow("pricing.html").click();
     await expect(section).toHaveAttribute("data-design-component-options", "main", { timeout: 2_000 });
   }).toPass();
-  await inspector.locator('[role="tab"]').filter({ hasText: "Style" }).click();
+  await inspector.locator('[role="tab"]').filter({ hasText: "Design" }).click();
   const stylePanel = page.locator("[data-design-style-panel]");
   await expect(stylePanel.locator('[data-design-size-axis="y"]')).toHaveCount(0);
   const writesBeforeMain = await writes();

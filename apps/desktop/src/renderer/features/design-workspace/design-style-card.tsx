@@ -556,7 +556,7 @@ const DesignStyleCardContent = React.forwardRef<
     onClose: () => void;
     onReset: () => void;
     onUseToken: () => void;
-    /** Edit in CSS has somewhere to go. */
+    /** Edit in Code has somewhere to go. */
     cssAvailable: boolean;
     onEditInCss: () => void;
     onAskAgent: () => void;
@@ -739,7 +739,7 @@ export function designStyleCardContent(
     const notes = [lock.why, ...themeNotes];
     const actions: DesignStyleCardText["actions"] = readOnly
       ? []
-      : [lock.kind === "computed" && css ? { kind: "css", label: "Edit in CSS" } : { kind: "agent", label: "Ask agent to change" },
+      : [lock.kind === "computed" && css ? { kind: "css", label: "Edit in Code" } : { kind: "agent", label: "Ask agent to change" },
           ...(lock.openControls ? [{ kind: "controls" as const, label: "Open in Controls" }] : [])];
     return { label, rows, notes, foot: origin?.card.foot, actions };
   }

@@ -1684,8 +1684,8 @@ const NO_BOUND_STYLES: Readonly<Record<string, readonly string[]>> = Object.free
 const SHARED_HEIGHT = <span key="size:y" data-design-size-axis-shared="y" hidden />;
 /** What the inspector edits for a selection. A control is the only way to
  * change a component from outside, so an instance shows its size and Controls,
- * a part or slot its instance's Controls, and a main Controls and Style with
- * no CSS tab; plain layers keep Style and CSS. */
+ * a part or slot its instance's Controls, and a main Controls and Design with
+ * no Code tab; plain layers keep Design and Code. */
 export type DesignInspectorSelectionKind =
   | "ordinary"
   | "main-root"
@@ -4136,9 +4136,9 @@ export const DesignInspector = React.memo(function DesignInspector({
           <PanelHeader data-design-style-panel-header="" size="window">
             <TabsList aria-label="Inspector" className="h-7">
               {inspectorTabs.includes("options") ? <TabsTrigger value="options">Controls</TabsTrigger> : null}
-              <TabsTrigger value="style">Style</TabsTrigger>
+              <TabsTrigger value="style">Design</TabsTrigger>
               {inspectorTabs.includes("css") ? (
-                <TabsTrigger value="css" disabled={!styleContext && !cssActive}>CSS</TabsTrigger>
+                <TabsTrigger value="css" disabled={!styleContext && !cssActive}>Code</TabsTrigger>
               ) : null}
             </TabsList>
           </PanelHeader>
