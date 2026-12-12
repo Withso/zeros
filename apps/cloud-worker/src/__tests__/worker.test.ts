@@ -173,12 +173,12 @@ describe("worker bridge routing through a fake relay", () => {
     expect(await op("messages.window", { chatId: "chat" }, CLIENT_B)).toMatchObject({ result: { messages: [], historyState: { revision: 1 } } });
   });
 
-  it.each(["claude", "codex", "cursor"] as const)("keeps manual compaction unavailable for cloud %s", async provider => {
+  it.each(["claude", "codex", "cursor"] as const)("refuses manual compaction before a cloud %s chat has history, without a prompt", async provider => {
     const { relay, chat, drivers } = await setup(undefined, provider);
     const sessionId = await chat();
     const request = browserFrame("AGENT_COMPACT", { agentId: provider, sessionId });
     await relay.request(CLIENT_A, request);
-    expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "CLOUD_V2_UNSUPPORTED", message: expect.stringContaining("not available in cloud") });
+    expect(relay.response(request.id)).toMatchObject({ type: "AGENT_ERROR", code: "VALIDATION_FAILED", message: "There is nothing to compact yet." });
     expect(drivers[0].prompts).toHaveLength(0);
   });
   it("reports the relay's later reconfiguration separately from the initial configuration", async () => {

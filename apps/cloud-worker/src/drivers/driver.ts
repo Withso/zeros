@@ -92,6 +92,10 @@ export interface Driver {
    *  this one is asked for (the mode itself, or a stricter allowed one), or
    *  null when policy allows neither. */
   effectiveMode?(modeId: string): string | null;
+  /** Optional provider compaction outside a turn, as Local's Compact now. Resolves
+   *  once the provider accepted it; `settled` resolves when it ends, fails, is
+   *  stopped or the driver is disposed. Its compaction row is ordinary events. */
+  compact?(): Promise<{ settled: Promise<void> }>;
   /** Optional native live settings; credentials never enter this courier. */
   updateConfig?(config: { model?: string; effort?: string; fast: boolean; speed?: ChatSpeed; context?: string; commitCredit?: boolean }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
