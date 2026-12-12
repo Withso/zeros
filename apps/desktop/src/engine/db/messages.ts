@@ -470,6 +470,47 @@ export function windowOlderChatMessages(
   return windowChatMessages(chatId, limit, cursor.ord);
 }
 
+/** Most prompts the index returns, and the characters of text kept per prompt.
+ *  The control plane's mirror read (cloud/history.ts) uses the same numbers. */
+export const PROMPT_INDEX_MAX_ROWS = 2000;
+export const PROMPT_INDEX_TEXT_CHARS = 200;
+
+export interface ChatPromptIndexEntry {
+  msgId: string;
+  text: string;
+  createdAt: number;
+}
+
+/** Every prompt the checkpoint rail lists, oldest-first: user text rows that
+ *  the renderer's turn grouping shows as a prompt (no local notes or resume
+ *  markers). Reads only id, time and the opening of the text, so the rail can
+ *  list prompts whose rows have not been paged in. The newest rows win at the
+ *  cap, because the renderer joins the index to its loaded tail. */
+export function listChatPromptIndex(chatId: string): ChatPromptIndexEntry[] {
+  flushStreamingChatMessages(chatId);
+  const rows = openZerosDb()
+    .prepare(
+      `SELECT msg_id, created_at,
+              substr(ifnull(json_extract(payload, '$.text'), ''), 1, ?) AS text
+       FROM chat_messages
+       WHERE chat_id = ? AND kind = 'text'
+         AND json_extract(payload, '$.role') = 'user'
+         AND ifnull(json_type(payload, '$.localNote'), 'null') <> 'object'
+         AND ifnull(json_extract(payload, '$.resumeBoundary'), 0) <> 1
+       ORDER BY ord DESC LIMIT ?`,
+    )
+    .all(PROMPT_INDEX_TEXT_CHARS, chatId, PROMPT_INDEX_MAX_ROWS) as Array<{
+    msg_id: string;
+    created_at: number;
+    text: unknown;
+  }>;
+  return rows.reverse().map((row) => ({
+    msgId: row.msg_id,
+    text: typeof row.text === "string" ? row.text : "",
+    createdAt: row.created_at,
+  }));
+}
+
 /** Delete a chat's entire transcript (reset). The FTS triggers keep the index
  *  in sync. Returns the number of rows removed. */
 export function clearChatMessages(chatId: string): number {

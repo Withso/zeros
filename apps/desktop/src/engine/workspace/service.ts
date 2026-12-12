@@ -374,6 +374,7 @@ import {
   WINDOW_MAX_ROWS,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  listChatPromptIndex,
   upsertChatMessagesBulk,
   searchMessages,
   clearChatMessages,
@@ -1187,6 +1188,7 @@ const REMOTE_READABLE = new Set<string>([
   // Transcripts
   "messages.window",
   "messages.windowOlder",
+  "messages.prompts",
   "messages.search",
   // Files. `file.ignored` is deliberately NOT here — see its handler.
   "file.tree",
@@ -4304,6 +4306,9 @@ export class WorkspaceService {
             : messages,
         };
       }
+      // The checkpoint rail's index of every prompt (id, time, opening text).
+      case "messages.prompts":
+        return { prompts: listChatPromptIndex(reqStr(params, "chatId")) };
       // Import legacy transcripts into the engine so the web sees a chat's full
       // history. The user's
       // own data; idempotent (upsert by msg_id). The messages.import op is

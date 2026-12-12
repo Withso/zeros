@@ -875,6 +875,27 @@ function messageWindowSnapshot(bridge: RuntimeClient, chatId: string, r: Message
   return { messages: r?.messages ?? [], source, ...(historyState ? { historyState } : {}), ...(turnOpening ? { turnOpening } : {}) };
 }
 
+export interface ChatPromptIndexEntry {
+  msgId: string;
+  text: string;
+  createdAt: number;
+}
+
+/** Every prompt of a chat, oldest-first, as id, time and opening text. Rows
+ *  that do not have this shape are dropped. */
+export async function bridgeMessagePrompts(
+  bridge: RuntimeClient,
+  chatId: string,
+): Promise<ChatPromptIndexEntry[]> {
+  const r = (await workspaceOp(bridge, "messages.prompts", { chatId })) as { prompts?: unknown } | null;
+  if (!Array.isArray(r?.prompts)) throw new Error("Could not read the chat's prompts");
+  return r.prompts.filter((row): row is ChatPromptIndexEntry => {
+    const entry = row as Partial<ChatPromptIndexEntry> | null;
+    return typeof entry?.msgId === "string" && entry.msgId.length > 0 &&
+      typeof entry.text === "string" && Number.isFinite(entry.createdAt);
+  });
+}
+
 export async function bridgeMessageWindowSnapshot(
   bridge: RuntimeClient,
   chatId: string,

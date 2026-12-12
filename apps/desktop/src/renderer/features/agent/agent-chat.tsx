@@ -52,6 +52,7 @@ import {
   canApplyHistoryPage,
   captureHistoryPageScrollPosition,
   prependHistoryPage,
+  readHistoryThrough,
   scheduleHistoryPageScrollRestore,
   bottomTrimPatch,
 } from "./transcript-paging";
@@ -329,6 +330,7 @@ import {
   sameCheckpoints,
   type Checkpoint,
 } from "./checkpoint-rail";
+import { invalidateChatPromptIndex, mergePromptIndex, useChatPromptIndex } from "./chat-prompt-index";
 import {
   usePendingLocalTurnId,
   useSessionsStore,
@@ -417,6 +419,15 @@ function TranscriptRetryButton({ retryAt, retry }: { retryAt?: number; retry: ()
   return <Button variant="ghost" size="compact" disabled={seconds > 0} onClick={retry}>
     {seconds > 0 ? `Retrying in ${seconds}s` : "Retry"}
   </Button>;
+}
+
+/** One older page before `cursor`: a provisional cloud copy reads the native
+ * cache it was painted from, anything else reads history over the bridge. */
+async function readOlderHistoryPage(chatId: string, slot: AgentSessionState, cursor: string, limit: number) {
+  const cached = slot.transcriptState === "loading" && isCloudWorkspace(slot.cwd) ? slot.transcriptPresentation?.cloudCache : undefined;
+  if (!cached) return { older: await ipcWindowOlderMessages(chatId, limit, cursor), cachedPage: null };
+  const cachedPage = await ipcCachedWindowOlderMessages(chatId, limit, cursor, cached);
+  return { older: cachedPage?.messages ?? [], cachedPage };
 }
 
 export function AgentChat(props: AgentChatProps) {
@@ -736,6 +747,9 @@ function AgentChatBody({
   // effect can light the right tick before first paint.
   const checkpointRecomputeRef = useRef<(() => void) | null>(null);
   const checkpointNavigateRef = useRef<((direction: MessageNavigation) => boolean) | null>(null);
+  const checkpointJumpRef = useRef<((id: string) => void) | null>(null);
+  // A prompt paged in from the rail's index, jumped to once its turn renders.
+  const pendingCheckpointJumpRef = useRef<string | null>(null);
   // A count, not a flag: several queued sends can await their turn, and each new
   // last checkpoint consumes one (see the last-checkpoint effect below).
   const pendingSendScrollCountRef = useRef(0);
@@ -2757,6 +2771,8 @@ function AgentChatBody({
   // reader nears the top. loadOlder keeps an anchor so tail growth is not
   // mistaken for the prepend's height.
   const LOAD_OLDER_PAGE = 200;
+  // A jump to an indexed prompt reads at most this many pages (20,000 rows).
+  const LOAD_THROUGH_MAX_PAGES = 100;
   const [loadingOlder, setLoadingOlder] = useState(false);
   const olderPageRequestRef = useRef<object | null>(null);
   const olderPageEpochRef = useRef(0);
@@ -2775,6 +2791,7 @@ function AgentChatBody({
     return () => {
       olderPageEpochRef.current += 1;
       olderPageRequestRef.current = null;
+      pendingCheckpointJumpRef.current = null;
       olderScrollCancelRef.current();
     };
   }, [
@@ -2908,13 +2925,7 @@ function AgentChatBody({
     olderPageRequestRef.current = request;
     setLoadingOlder(true);
     try {
-      const cached = slot.transcriptState === "loading" && isCloudWorkspace(slot.cwd) ? slot.transcriptPresentation?.cloudCache : undefined;
-      const cachedPage = cached ? await ipcCachedWindowOlderMessages(chatId, LOAD_OLDER_PAGE, oldest.id, cached) : null;
-      const older = cached ? cachedPage?.messages ?? [] : await ipcWindowOlderMessages(
-        chatId,
-        LOAD_OLDER_PAGE,
-        oldest.id,
-      );
+      const { older, cachedPage } = await readOlderHistoryPage(chatId, slot, oldest.id, LOAD_OLDER_PAGE);
       if (
         olderPageRequestRef.current !== request ||
         !surfaceActiveRef.current
@@ -2995,6 +3006,57 @@ function AgentChatBody({
       if (!awaitingRestore) finishRequest();
     }
   }, [chatId, loadingOlder, scrollEl, settleScroll]);
+  // Selecting a prompt the rail lists from the index pages history in through
+  // it, publishes the pages at once and then jumps there. It holds loadOlder's
+  // request lock and fences, so auto-paging cannot interleave with it.
+  const loadThroughCheckpoint = useCallback(async (id: string) => {
+    if (!chatId || !surfaceActiveRef.current || olderPageRequestRef.current) return;
+    const slot = useSessionsStore.getState().sessions[chatId];
+    const oldest = slot?.messages[0];
+    if (!oldest || !canApplyHistoryPage(slot, slot)) return;
+    const request = {};
+    const epoch = olderPageEpochRef.current;
+    const current = () =>
+      olderPageRequestRef.current === request && olderPageEpochRef.current === epoch && surfaceActiveRef.current;
+    olderPageRequestRef.current = request;
+    setLoadingOlder(true);
+    try {
+      const read = await readHistoryThrough(
+        (cursor) => readOlderHistoryPage(chatId, slot, cursor, LOAD_OLDER_PAGE),
+        { cursor: oldest.id, targetId: id, pageSize: LOAD_OLDER_PAGE, maxPages: LOAD_THROUGH_MAX_PAGES, isCurrent: current },
+      );
+      if (!read) return;
+      const { found, exhausted, cachedPage } = read;
+      const latest = useSessionsStore.getState().sessions[chatId];
+      if (!canApplyHistoryPage(slot, latest)) return;
+      if (exhausted) setHasOlder(false);
+      if (!found) {
+        // The index named a prompt history no longer holds (an edit since the read).
+        invalidateChatPromptIndex(chatId);
+        return;
+      }
+      const messages = prependHistoryPage(latest.messages, read.older);
+      if (messages === latest.messages) {
+        checkpointJumpRef.current?.(id);
+        return;
+      }
+      pendingCheckpointJumpRef.current = id;
+      useSessionsStore.getState().patchSession(chatId, {
+        messages,
+        ...(cachedPage ? { leadingPrompt: cachedPage.leadingPrompt,
+          transcriptState: latest.transcriptState, transcriptPresentation: latest.transcriptPresentation,
+          transcriptDirty: latest.transcriptDirty } : {}),
+        historyExpanded: true,
+      });
+    } catch (err) {
+      if (current()) console.warn("[Zeros] load-through-checkpoint failed:", err);
+    } finally {
+      if (olderPageRequestRef.current === request) {
+        olderPageRequestRef.current = null;
+        setLoadingOlder(false);
+      }
+    }
+  }, [chatId]);
   // Auto-page older history near the top. Each prepend pushes the viewport down,
   // and the next scroll event re-evaluates nearTop, so loading chains only while
   // the reader keeps pulling up.
@@ -3069,6 +3131,16 @@ function AgentChatBody({
     stableCheckpointsRef.current = next;
     return next;
   }, [turns]);
+  const promptIndex = useChatPromptIndex(chatId ?? null, surfaceActive && hasOlder, checkpoints[0]?.id);
+  const railCheckpoints = useMemo(() => mergePromptIndex(promptIndex, checkpoints), [promptIndex, checkpoints]);
+  // The rail's own list-change effect runs first (child effects precede this
+  // one), so the jump's pin is not cleared by the prepend it follows.
+  useEffect(() => {
+    const id = pendingCheckpointJumpRef.current;
+    if (!id || !checkpoints.some((checkpoint) => checkpoint.id === id)) return;
+    pendingCheckpointJumpRef.current = null;
+    checkpointJumpRef.current?.(id);
+  }, [checkpoints]);
 
   // A send only guarantees the prompt is seen: when the new turn renders out of
   // view, scroll to the bottom. Keyed on the last checkpoint id, not the count,
@@ -5214,11 +5286,13 @@ function AgentChatBody({
         <CheckpointRail
           active={surfaceActive}
           scrollEl={scrollEl}
-          checkpoints={checkpoints}
+          checkpoints={railCheckpoints}
           bottomSpacerPx={checkpointSpacerPx}
           onBottomSpacerChange={setCheckpointSpacerPx}
           recomputeRef={checkpointRecomputeRef}
           navigateRef={checkpointNavigateRef}
+          onLoadCheckpoint={loadThroughCheckpoint}
+          jumpRef={checkpointJumpRef}
         />
       </div>
 
