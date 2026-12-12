@@ -30,6 +30,8 @@ import { localWorkShowsEverywhere } from "./organization-capabilities";
 import { APP_BASE_URL, organizationDashboardUrl } from "./organization-links";
 import { useActiveOrganization, useOrganizations } from "./team-store";
 import type { OrganizationSummary } from "./control-plane";
+import { organizationInvitationsOpen } from "./organization-summary";
+import { requestUserSettingsSection } from "../settings/settings-navigation";
 import {
   desktopOrganizationChoices,
   isDeviceOrganizationEntry,
@@ -85,16 +87,28 @@ export function organizationDisplayName(
   return organization.name.trim() || (organization.isPersonal ? personalName?.trim() || "Personal" : "Organization");
 }
 
+/** The device entry is a person (or this Mac); every organization, a default
+ * one included, is a building. */
 function OrganizationIcon({
   organization,
 }: {
-  organization: Pick<OrganizationSummary, "isPersonal"> | null;
+  organization: Pick<OrganizationSummary, "id"> | null;
 }) {
-  return organization?.isPersonal ? (
+  return !organization || isDeviceOrganizationEntry(organization) ? (
     localWorkShowsEverywhere() ? <UserRound strokeWidth={1.5} /> : <LaptopMinimal strokeWidth={1.5} />
   ) : (
     <Building2 strokeWidth={1.5} />
   );
+}
+
+/** Where "Manage" leads: the account for the device entry; Settings for an
+ * organization whose members are listed there (it takes no invitations yet,
+ * D58, and the web dashboard does not show it); the web dashboard otherwise. */
+export function organizationManagement(
+  organization: Pick<OrganizationSummary, "id" | "isPersonal" | "invitations"> | null | undefined,
+): "account" | "settings" | "web" {
+  if (!organization || isDeviceOrganizationEntry(organization)) return "account";
+  return organizationInvitationsOpen(organization) ? "web" : "settings";
 }
 
 export function OrganizationSwitcher({
@@ -149,6 +163,7 @@ export function OrganizationSwitcher({
     ? availableOrganizations
     : desktopOrganizationChoices(null);
   const personalName = me?.user.displayName;
+  const manage = organizationManagement(active);
   const label = active
     ? organizationDisplayName(active, personalName)
     : organizationStatus === "loading"
@@ -229,20 +244,22 @@ export function OrganizationSwitcher({
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
-              onSelect={() =>
-                openDashboard({
-                  ...(active && !active.isPersonal
-                    ? { organizationId: active.id }
-                    : {}),
-                  section: active?.isPersonal ? "profile" : "general",
-                })
-              }
+              onSelect={() => {
+                if (manage === "settings") {
+                  requestUserSettingsSection("org-members");
+                  onOpenSettings?.();
+                } else if (manage === "web" && active) {
+                  openDashboard({ organizationId: active.id, section: "general" });
+                } else {
+                  openDashboard({ section: "profile" });
+                }
+              }}
             >
               <Building2 />
               <span>
-                {active?.isPersonal ? "Manage account" : "Manage organization"}
+                {manage === "account" ? "Manage account" : "Manage organization"}
               </span>
-              <ArrowUpRight className="text-fg3 ml-auto" />
+              {manage !== "settings" && <ArrowUpRight className="text-fg3 ml-auto" />}
             </DropdownMenuItem>
             {multipleAccounts && (
               <>

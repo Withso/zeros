@@ -7,8 +7,10 @@ vi.mock("../../../config/release-channel", async (original) => ({
     feature === "unified-workspaces" ? flags.unified : true,
 }));
 
-import { organizationDisplayName } from "../organization-switcher";
+import { organizationDisplayName, organizationManagement } from "../organization-switcher";
 import { PERSONAL_ORGANIZATION } from "../personal-organization";
+import { normalizeOrganizationSummary } from "../organization-summary";
+import { defaultOrganizationRow, teamOrganizationRow } from "../../../harnesses/default-organization-fixture";
 
 beforeEach(() => {
   flags.unified = true;
@@ -32,5 +34,20 @@ describe("the Personal entry's name", () => {
     flags.unified = false;
     expect(organizationDisplayName(PERSONAL_ORGANIZATION, "Arun Kumar")).toBe("Local");
     expect(organizationDisplayName({ id: "org_1", isPersonal: false, name: "Withso" }, "Arun Kumar")).toBe("Withso");
+  });
+});
+
+describe("where Manage leads", () => {
+  it("manages a default organization as an organization, in Settings while it takes no invitations", () => {
+    expect(organizationManagement(normalizeOrganizationSummary(defaultOrganizationRow()))).toBe("settings");
+    // A control plane before invitation availability refused the default organization's too.
+    expect(organizationManagement(normalizeOrganizationSummary(defaultOrganizationRow({ olderServer: true })))).toBe("settings");
+  });
+
+  it("keeps organizations on the web dashboard and the device entry on the account", () => {
+    expect(organizationManagement(normalizeOrganizationSummary(teamOrganizationRow()))).toBe("web");
+    expect(organizationManagement(normalizeOrganizationSummary(teamOrganizationRow({ olderServer: true })))).toBe("web");
+    expect(organizationManagement(PERSONAL_ORGANIZATION)).toBe("account");
+    expect(organizationManagement(null)).toBe("account");
   });
 });
