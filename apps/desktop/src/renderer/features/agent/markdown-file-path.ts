@@ -44,3 +44,21 @@ export function fileRefPath(raw: string, explicit = false, { allowHome = false }
   if (!FILE_PATH_RE.test(path) && !(explicit && /^[\p{L}\p{N}_ .()/@+%&,;=!-]+$/u.test(path))) return null;
   return s;
 }
+
+/** A 1-based line, and optionally column, cited by a file reference. */
+export interface FileRefLocation {
+  line: number;
+  column?: number;
+}
+
+/** The `:line[:col]` suffix of a reference {@link fileRefPath} accepts, or
+ *  undefined when it cites no line. Line 0 is treated as no line. */
+export function fileRefLocation(raw: string): FileRefLocation | undefined {
+  let s = raw.trim();
+  try { s = decodeURIComponent(s); } catch { return undefined; }
+  const match = /:(\d{1,9})(?::(\d{1,9}))?$/.exec(s);
+  const line = match ? Number(match[1]) : 0;
+  if (line < 1) return undefined;
+  const column = match?.[2] ? Number(match[2]) : 0;
+  return column > 0 ? { line, column } : { line };
+}

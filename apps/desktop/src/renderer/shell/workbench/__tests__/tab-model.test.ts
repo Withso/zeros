@@ -58,6 +58,12 @@ describe("tab factories", () => {
     expect(restore(false)).toBeUndefined();
     expect(blankFixedFilesTab(tab).diffView).toBeUndefined();
   });
+  it("never restores or blanks into a one-shot line reveal", () => {
+    const tab = { ...createFilesTab("src/app.ts"), fileReveal: { path: "src/app.ts", line: 4, nonce: 1 } };
+    expect(normalizeWorkbenchTabs(JSON.parse(JSON.stringify([tab]))).find(item => item.id === tab.id)?.fileReveal)
+      .toBeUndefined();
+    expect(blankFixedFilesTab(tab).fileReveal).toBeUndefined();
+  });
   it("retains and validates a historical comparison when a file tab is restored", () => {
     const diffHistory = {
       kind: "turn-range" as const,
