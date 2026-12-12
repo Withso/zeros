@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import ZerosCore
 
@@ -173,3 +174,4 @@ actor FixtureTransport: ShellTransport {
         return try decode("FixturePrompts")
     }
 }
+#endif
