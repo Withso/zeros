@@ -163,6 +163,13 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await state()).toBe("running");
   });
 
+  it("skips a cooling-down candidate before the limit, and the stop's recheck does not", async () => {
+    await silent("message");
+    expect(await f.cp.store.silentWorkers(before(), 1, [f.workspace.id])).toEqual([]);
+    expect((await f.cp.store.silentWorkers(before(), 1, [randomUUID()])).map(row => row.id)).toEqual([f.workspace.id]);
+    expect(await f.cp.store.stopSilentWorker(f.workspace.id, before())).toBe(true);
+  });
+
   it("names a silent message as a message beside a turn that waits for a person", async () => {
     // Chat a: a turn waiting for a person (not silent). Chat b: a message no pull took.
     await f.dispatch(f.prompt());

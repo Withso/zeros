@@ -90,7 +90,7 @@ export const CLOUD_V2_IDLE_STOP_MS = 15 * 60_000;
  * (CLOUD_INPUT_TIMEOUT_MS) ends it, five minutes inside this deadline. */
 export const CLOUD_V2_SILENT_WORKER_MS = 20 * 60_000;
 const SILENT_WORKER_BATCH = 4;
-/** A worker that answered the probe is left alone this long: it is alive, whatever its reports say. */
+/** A candidate whose probe gave no proof of absence is left alone this long. */
 const SILENT_WORKER_ANSWERED_MS = 10 * 60_000;
 /** Sweeps further apart than this (a stalled process) restart the clean-sweep clock, as a failed sweep does. */
 const SWEEP_PAUSE_MS = 3 * 60_000;
@@ -559,7 +559,8 @@ export class CloudV2Lifecycle {
   private lastLeaseScan = -Infinity;
   private lastSilentWorkerScan = -Infinity;
   private silentScan: Promise<void> | null = null;
-  /** Workspaces whose worker answered the silent-worker probe, until when they are left alone. */
+  /** Silent candidates whose probe gave no proof of absence (an answer, a timeout or an error), until when they are
+   * left alone. */
   private readonly answered = new Map<string, number>();
   /** When this process's current run of clean sweeps began: its first sweep, or the last failed or late one. */
   private cleanSince: number | null = null;
@@ -750,7 +751,8 @@ export class CloudV2Lifecycle {
     if (!silentWorkers || !stopSilentWorker) return;
     for (const [id, until] of this.answered) if (until <= now) this.answered.delete(id);
     const before = new Date(now - CLOUD_V2_SILENT_WORKER_MS);
-    const candidates = (await silentWorkers.call(store, before, SILENT_WORKER_BATCH)).filter(candidate => !this.answered.has(candidate.id));
+    const candidates = (await silentWorkers.call(store, before, SILENT_WORKER_BATCH, [...this.answered.keys()]))
+      .filter(candidate => !this.answered.has(candidate.id));
     await Promise.all(candidates.map(async candidate => {
       if (!await absent(candidate.id).catch(() => false)) {
         if (this.answered.size < 1024) this.answered.set(candidate.id, now + SILENT_WORKER_ANSWERED_MS);

@@ -1803,12 +1803,13 @@ export class CloudV2Store {
   }
 
   /** Running workspaces whose worker went silent with work pending since before `before`, longest silent first:
-   * `pending` is a turn when a silent turn matched (the same term as the selection), else a message. */
-  async silentWorkers(before: Date, limit = 4): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> {
+   * `pending` is a turn when a silent turn matched (the same term as the selection), else a message. `exclude` (the
+   * caller's cooling-down candidates) is skipped before the limit, so they cannot fill every batch. */
+  async silentWorkers(before: Date, limit = 4, exclude: readonly string[] = []): Promise<{ id: string; silentSince: string; pending: "turn" | "message" }[]> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ id: string; silent_since: Date; turn: boolean }>(
       `SELECT w.id,greatest(coalesce(w.active_at,w.updated_at),coalesce(w.running_at,w.updated_at)) AS silent_since,
          ${SILENT_TURN(sql`$1`).text} AS turn
-       ${cloudV2SilentWorkers(sql`$1`).text} ORDER BY silent_since LIMIT $2`, [before, limit]));
+       ${cloudV2SilentWorkers(sql`$1`).text} AND NOT w.id=ANY($3::uuid[]) ORDER BY silent_since,w.id LIMIT $2`, [before, limit, [...exclude]]));
     return rows.map(row => ({ id: row.id, silentSince: row.silent_since.toISOString(), pending: row.turn ? "turn" : "message" }));
   }
 
