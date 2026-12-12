@@ -3,7 +3,7 @@ import { ControlPlaneError } from "../../features/team/control-plane";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { resetSidebarListPreferencesForTests, setSidebarRepositoryIds, sidebarRepositoryFilterOwner, sidebarRepositoryIds } from "../sidebar-list-preferences";
 import { changedSidebarWorkspaceFolders } from "../../shell/sidebar-workspace-activity";
-import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
+import { notifyProjectsChanged, peekProjects, peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { cloudGithubPrCatalogContext, hasCloudGithubPrCapability } from "../../platform/cloud-github-pr-capability";
 import { cloudV2Document, CloudV2WorkspaceReplySchema } from "../../platform/cloud-v2";
@@ -1062,6 +1062,39 @@ describe("a workspace of several repositories", () => {
     // One workspace from before projects.
     acceptCloudWorkspaceDocument(one(second, 2, project));
     expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+  });
+
+  it("ignores a deleted workspace from another project", () => {
+    const other = { ...doc(1), id: "55555555-5555-4555-8555-555555555555", project: { id: "66666666-6666-4666-8666-666666666666", name: "Other" } };
+    acceptCloudWorkspaceDocument({ ...doc(1), project });
+    acceptCloudWorkspaceDocument(other);
+    expect(getCloudProjects().map(group => group.cloudProjectName)).toEqual([undefined]);
+    acceptCloudWorkspaceDocument({ ...other, version: 2, deletedAt: "2026-09-26T00:00:09Z", status: "deleted" });
+    expect(getCloudProjects().map(group => group.cloudProjectName)).toEqual(["Zeros App"]);
+  });
+
+  it("repaints the registry's label on each transition", () => {
+    const label = () => {
+      notifyProjectsChanged();
+      return peekProjects().filter(group => group.id.startsWith("cloud-repository:")).map(group => group.cloudProjectName ?? group.name);
+    };
+    const second = { ...doc(1), id: "55555555-5555-4555-8555-555555555555" };
+    // The registry the UI reads: Local folders (none here), then the catalog's groups.
+    api.projects.mockImplementation(() => [...getCloudProjects()]);
+    try {
+      acceptCloudWorkspaceDocument({ ...doc(1), project });
+      expect(label()).toEqual(["Zeros App"]);
+      acceptCloudWorkspaceDocument({ ...doc(2), project: { ...project, name: "Renamed" } });
+      expect(label()).toEqual(["Renamed"]);
+      acceptCloudWorkspaceDocument({ ...second, project: { id: "66666666-6666-4666-8666-666666666666", name: "Other" } });
+      expect(label()).toEqual(["fixture"]);
+      acceptCloudWorkspaceDocument({ ...second, version: 2, deletedAt: "2026-09-26T00:00:09Z", status: "deleted" });
+      expect(label()).toEqual(["Renamed"]);
+    } finally {
+      api.projects.mockReset();
+      api.projects.mockReturnValue([]);
+      notifyProjectsChanged();
+    }
   });
 
   it("reads a malformed repository list as one repository, never as a misplaced folder", () => {
