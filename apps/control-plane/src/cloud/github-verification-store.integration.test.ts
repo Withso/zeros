@@ -81,6 +81,21 @@ database("durable cloud GitHub permission observations", () => {
     expect(JSON.stringify(await store.read(scope))).not.toContain("synthetic upstream detail");
   });
 
+  it("claims with the shared backoff read in one transaction, and never while another repository backs off", async () => {
+    const otherRepository = { ...scope, repositoryId: "99" };
+    const first = await store.backoffThenClaim(otherRepository);
+    expect(first.backoff).toBeNull();
+    expect(first.claim?.claimId).toBeTruthy();
+    // Another replica's claim on the same repository is refused, as claim() refuses it.
+    expect((await new PostgresGithubVerificationStore(pool).backoffThenClaim(otherRepository)).claim).toBeNull();
+    await store.finish(otherRepository, first.claim!.claimId!, { allowed: false, temporary: true,
+      error: new HttpError(503, "github_unavailable", "unavailable"), retryAfterMs: 300_000 });
+    const blocked = await store.backoffThenClaim(scope);
+    expect(blocked.backoff?.failure).toMatchObject({ code: "github_unavailable" });
+    expect(blocked).not.toHaveProperty("claim");
+    expect(await store.read(scope)).toBeNull();
+  });
+
   it("withdraws positive evidence on confirmed denial instead of retaining outage grace", async () => {
     await allow(); await age();
     const claim = await store.claim(scope);

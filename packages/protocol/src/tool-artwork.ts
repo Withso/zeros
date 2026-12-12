@@ -5,6 +5,30 @@ export interface ToolArtwork {
   name?: string;
 }
 
+const QUOTES = "\"'";
+const isSpace = (char: string | undefined) => char !== undefined && /\s/.test(char);
+
+/** Whether every CSS `url(…)` in `svg` names a fragment (`url(#id)`) or is
+ * empty. One pass, linear in the input, because the SVG comes from a tool or
+ * server. */
+function onlyFragmentUrls(svg: string): boolean {
+  const word = /url/gi;
+  for (let found = word.exec(svg); found; found = word.exec(svg)) {
+    let index = found.index + 3;
+    while (isSpace(svg[index])) index++;
+    if (svg[index] !== "(") continue;
+    let start = ++index;
+    while (isSpace(svg[index])) index++;
+    if (svg[index] !== undefined && QUOTES.includes(svg[index]!)) start = ++index;
+    while (isSpace(svg[index])) index++;
+    const first = svg[index];
+    if (first === "#") continue;
+    const ended = first === undefined || first === ")" || QUOTES.includes(first);
+    if (!ended || index > start) return false;
+  }
+  return true;
+}
+
 /** Render only as an image, never inline markup. Allow approved image data or anonymous HTTPS; reject credentials, IP literals, and local hostnames. */
 export function safeToolImageSource(value: unknown): string | undefined {
   if (typeof value !== "string") return;
@@ -31,12 +55,7 @@ export function safeToolImageSource(value: unknown): string | undefined {
           ].some((match) => !match[1]?.trim().startsWith("#"))
         )
           return;
-        if (
-          [...svg.matchAll(/url\s*\(\s*(["']?)([^)"']+)\1\s*\)/gi)].some(
-            (match) => !match[2]?.trim().startsWith("#"),
-          )
-        )
-          return;
+        if (!onlyFragmentUrls(svg)) return;
         return value;
       } catch {
         return;

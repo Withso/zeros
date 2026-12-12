@@ -2623,6 +2623,13 @@ export interface GatewayBackendStatusWire {
   /** Pre-filter tool names are needed so users can re-enable excluded tools. */
   tools?: string[];
   detail?: string;
+  /** Icons the server reported when it connected (`serverInfo.icons`). */
+  icons?: McpServerIconWire[];
+}
+/** A server-reported icon: an anonymous https URL or approved image data. */
+export interface McpServerIconWire {
+  src: string;
+  theme?: "light" | "dark";
 }
 export interface McpGatewayStatusWire {
   running: boolean;

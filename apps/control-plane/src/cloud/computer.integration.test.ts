@@ -613,6 +613,14 @@ d("cloud v2 Cloud Computer builds", () => {
     expect(install).toBe(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url(runtime.sha256), publicKeys }));
   });
 
+  it("installs the worker watchdog into its image only when it is enabled", async () => {
+    const boat = compute();
+    await computers.enqueue(org, admin, recipe);
+    await new CloudV2ComputerBuilder({ computers, compute: boat, channel: "alpha", runtime, workerWatchdog: true, cloneToken: async () => "ghs_token" }).tick();
+    const install = vi.mocked(boat.exec).mock.calls.map(([, command]) => command).find(command => command.includes("zeros-worker.service"));
+    expect(install).toBe(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url() }, { watchdog: true }));
+  });
+
   it("installs the runtime a refresh was queued for, even when a process on another pin runs it", async () => {
     const boat = compute();
     await computers.enqueue(org, admin, recipe);

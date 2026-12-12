@@ -132,7 +132,69 @@ final class LaunchTests: XCTestCase {
         XCTAssertTrue(app.buttons["Copy loaded transcript"].exists)
         app.buttons["Empty session"].tap()
         XCTAssertTrue(app.staticTexts["No messages yet"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Send"].exists)
+        XCTAssertTrue(app.staticTexts["View only"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["composer"].exists)
+    }
+
+    @MainActor
+    func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
+        let app = fixtureApp()
+        app.launch()
+        app.open(try XCTUnwrap(URL(string: "build.zeros.ios.alpha://workspace/22222222-2222-4222-8222-222222222222/33333333-aaaa-4333-8333-333333333333")))
+        app.buttons["Planning session"].tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["stop"].exists)
+        composer.tap()
+        composer.typeText("Run the parity tests")
+        app.buttons["send"].tap()
+        let card = app.buttons["queue-card"]
+        expect(card, label: "Waiting for agent")
+        XCTAssertTrue(app.buttons["stop"].exists)
+
+        composer.tap()
+        composer.typeText("Then open a PR")
+        app.buttons["send"].tap()
+        expect(card, label: "1 queued")
+        // Scrolling the chat puts the keyboard away.
+        let timeline = app.scrollViews["transcript-timeline"]
+        timeline.swipeUp()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        // The transcript's Dynamic Type is audited in testExpandToolsAndSwitchReadOnlyTranscripts. Once the timeline has
+        // scrolled, the audit flags varying transcript rows, so here only the composer area is judged for Dynamic Type.
+        let composerTop = card.frame.minY
+        try app.performAccessibilityAudit { issue in
+            issue.auditType == .dynamicType && (issue.element?.frame.maxY ?? .infinity) < composerTop
+        }
+
+        app.buttons["stop"].tap()
+        expect(card, label: "Paused after Stop")
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.exists)
+        let paused = XCTAttachment(screenshot: app.screenshot())
+        paused.name = "Queue paused after Stop"
+        paused.lifetime = .keepAlways
+        add(paused)
+        resume.tap()
+        expect(card, label: "Waiting for agent")
+        XCTAssertFalse(resume.exists)
+
+        // A read that shows the turn ended lets the chat take the next message.
+        pullToRefresh(timeline)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+    }
+
+    /// A slow drag; a fast swipe doesn't always pull far enough to refresh.
+    @MainActor private func pullToRefresh(_ scrollView: XCUIElement) {
+        let top = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        top.press(forDuration: 0.1, thenDragTo: scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+    }
+
+    @MainActor private func expect(_ element: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
+        let match = NSPredicate(format: "label CONTAINS %@", label)
+        let found = XCTNSPredicateExpectation(predicate: match, object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 5), .completed, "Expected “\(label)” in “\(element.label)”",
+                       file: file, line: line)
     }
 
     @MainActor

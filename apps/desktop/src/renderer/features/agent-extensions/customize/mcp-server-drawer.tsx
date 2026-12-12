@@ -27,6 +27,7 @@ import {
   usedInSummary,
   type ThisComputerOnly,
 } from "./mcp-drawer-model";
+import { McpLogo } from "./mcp-logo";
 import type { McpRow } from "./mcp-view-sources";
 
 const STATUS_TEXT: Record<McpRow["tone"], string> = {
@@ -186,7 +187,12 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
 
   return (
     <>
-      <SideDrawerHeader title={name} />
+      <SideDrawerHeader title={(
+        <span className="flex min-w-0 items-center gap-2">
+          <McpLogo server={row.server} size="header" />
+          <span className="min-w-0 truncate">{name}</span>
+        </span>
+      )} />
       <SideDrawerBody>
         <section aria-label="Status" className="flex flex-col gap-1">
           <p className={cn("m-0 text-xs leading-4.5 font-medium", STATUS_TEXT[row.tone])} role="status">

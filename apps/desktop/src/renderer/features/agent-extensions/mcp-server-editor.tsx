@@ -13,6 +13,7 @@ import { SettingsField, SettingsGroup, SettingsList, SettingsRow } from "../sett
 import { Badge } from "../../shared/ui/primitives/badge";
 import { mcpDraftError } from "./mcp-form-save";
 import { mcpConnectionView } from "./mcp-connection-view";
+import type { McpServerIconWire } from "../../platform/bridge/workspace-bridge";
 
 /** An HTTP server's variables only fill ${NAME} in its headers, so they apply
  * exactly where the Headers field is shown. */
@@ -44,6 +45,8 @@ export interface McpProbeResult {
   tools?: string[];
   protocolVersion?: string;
   message?: string;
+  /** Icons the server reported when it connected (`serverInfo.icons`). */
+  icons?: McpServerIconWire[];
 }
 export interface McpProjectOption { value: string; label: string }
 export interface McpSavedConnection {

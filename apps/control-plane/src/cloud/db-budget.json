@@ -42,6 +42,10 @@
     "worker.mcp-authorization(turn)": 18,
     "worker.mcp-authorization(creator)": 11
   },
+  "creatorGithubTokenRenewal": {
+    "worker.github-token(due)": 15,
+    "worker.github-token(expired)": 14
+  },
   "idle": {
     "device.presence-minute(snapshot)": {
       "transactions": 1,

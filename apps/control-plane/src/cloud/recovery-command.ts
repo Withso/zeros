@@ -66,6 +66,6 @@ export function recoveryCheckpointCommand(input: Binding & Omit<Parameters<typeo
   return `bash -c ${quote([
     ...fence(input),
     "[ -f \"$receipt\" ] && [ \"$(cat \"$receipt\")\" = \"$expected\" ] && stopped || refuse",
-    `${checkpointCommand({ ...input, reuse: null })} >&3`,
+    `${checkpointCommand({ ...input, reuse: null, installLockHeld: true })} >&3`,
   ].join("\n"))}`;
 }

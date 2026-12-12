@@ -6,12 +6,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  backupProbeCommand, CHECKPOINT_SAVED_REPORT, checkpointArchiveSteps, checkpointCommand, checkpointRestoreSteps, cloudV2CheckpointObject, environmentRestoreSteps, ignoredBaselineCommand, openCheckpointKey, parseBackupProbe, parseEnvironmentRestore, WORKER_SERVICE_OFF,
+  backupProbeCommand, CHECKPOINT_SAVED_REPORT, checkpointArchiveSteps, checkpointCommand, checkpointRestoreSteps, cloudV2CheckpointObject, environmentRestoreSteps, ignoredBaselineCommand, openCheckpointKey, parseBackupProbe, parseEnvironmentRestore, WORKER_OFF_COMMAND, WORKER_SERVICE_OFF,
   heldSubmodulesCommand, parseCheckpointResult, parseRestoreResult, parseSubmoduleRestore, parseUnrestoredSubmodules, restoreCommand, sealCheckpointKey, SUBMODULE_PUSH_REFUSED, type CheckpointReuse, type RestoreInput,
   type RestoreSubmodule,
 } from "./checkpoint.js";
 import { OFFLINE_GIT_ENV, pinnedEnv, pinnedPath } from "./__fixtures__/offline-git.js";
 import { restoreBranchCommand } from "./lifecycle.js";
+import { recoveryCheckpointCommand } from "./recovery-command.js";
 import { fetchPlannedSubmodules } from "../../../cloud-worker/src/workspace/submodules.js";
 
 const roots: string[] = [];
@@ -160,12 +161,14 @@ describe("cloud v2 checkpoints", () => {
     for (const [path, content] of Object.entries(saved)) w.write(join(w.oldHome, path), content);
     w.write(join(w.oldHome, state, "recovery-turn-hold"), "");
     w.write(join(w.oldHome, state, "restored-from-checkpoint"), "recovery");
+    w.write(join(w.oldHome, state, "heartbeat/beat"), "pid=4242 seq=17\n");
     expect(checkpoint({ home: w.oldHome, repo: w.oldRepo, key, out: archive }, w.env).parsed.ok).toBe(true);
     w.git(w.root, "clone", "-q", w.origin, w.newRepo);
     expect(restore({ home: w.newHome, repo: w.newRepo, key, sha256: sha(archive), from: archive, ...{ recovery } }, w.env).parsed)
       .toEqual({ ok: true });
     for (const [path, content] of Object.entries(saved)) expect(readFileSync(join(w.newHome, path), "utf8")).toBe(content);
     expect(existsSync(join(w.newHome, state, "recovery-turn-hold"))).toBe(false);
+    expect(existsSync(join(w.newHome, state, "heartbeat"))).toBe(false);
     expect(readFileSync(join(w.newHome, state, "restored-from-checkpoint"), "utf8")).toBe(recovery ? "recovery" : "");
   });
 
@@ -1143,6 +1146,8 @@ describe("cloud v2 checkpoint reuse", () => {
     w.write(join(w.oldRepo, "node_modules/dep/index.js"), "rebuilt dependency\n");
     w.write(join(w.state, "workspace-setup/w.json"), "{\"state\":\"running\"}");
     w.write(join(w.state, "attachment-uploads/upload.part"), "partial");
+    w.write(join(w.state, "heartbeat/beat"), "pid=4242 seq=17\n");
+    w.write(join(w.state, "heartbeat/beat.4242.next"), "pid=4242 seq=18\n");
     w.write(join(w.oldHome, ".claude/projects/p/.credentials.json"), "secret");
     w.write(join(w.oldHome, ".config/zeros/worker-token"), "secret");
     // Main moved on and the worker fetched it: the old checkpoint's base is still an ancestor.
@@ -1600,6 +1605,57 @@ process.exit(result.status??1);
   });
 });
 
+describe("switching the worker off", () => {
+  const PIN = { checkoutPath: "/home/user/acme/app", home: "/home/user", baseBranch: "main", key: Buffer.alloc(32, 7), uploadUrl: "https://r2.example.test/upload?sig=1" };
+  /** Runs the worker-off step with the install lock and the watchdog's units relocated; systemctl records whether the
+   * lock was held at each call. `busy`: another process holds the lock throughout. Reports the step's stderr and how
+   * long it took. */
+  function switchOff(command: string, options: { lock?: boolean; watchdog?: boolean; busy?: boolean } = {}) {
+    const root = mkdtempSync(join(tmpdir(), "zeros-worker-off-")), bin = join(root, "bin"), lock = join(root, "runtime/.install.lock"), units = join(root, "units");
+    try {
+      mkdirSync(bin); mkdirSync(dirname(lock)); mkdirSync(units);
+      if (options.lock !== false) writeFileSync(lock, "");
+      if (options.watchdog !== false) for (const unit of ["service", "timer"]) writeFileSync(join(units, `zeros-worker-watchdog.${unit}`), "");
+      writeFileSync(join(bin, "sudo"), '#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n', { mode: 0o755 });
+      writeFileSync(join(bin, "systemctl"), `#!/bin/sh\nif [ -f ${lock} ] && ! flock -n ${lock} true; then held=held; else held=free; fi\necho "$1 $held" >> ${root}/calls\n`, { mode: 0o755 });
+      const lines = execFileSync("bash", ["-c", `set -- ${command.slice("bash -c ".length)}; printf %s "$1"`], { encoding: "utf8" }).split("\n");
+      // Only the worker-off step: everything up to and including the disable, then the lock's release if any.
+      const disable = lines.findIndex(line => line.startsWith("sudo -n systemctl disable zeros-worker.service"));
+      const step = lines.slice(0, disable + 1 + (lines[disable + 1]?.startsWith("exec 8<&-") ? 1 : 0)).join("\n")
+        .replaceAll("/opt/zeros/runtime", join(root, "runtime")).replaceAll("/etc/systemd/system", units);
+      const busy = options.busy ? `(exec 7<${lock}; flock -x 7; exec sleep 30) & holder=$!; until ! flock -n ${lock} true; do sleep 0.05; done\n` : "";
+      const result = spawnSync("bash", ["-c", `${busy}started=$(date +%s%N)\n${step}\necho "$(( ($(date +%s%N) - started) / 1000000 ))" > ${root}/ms\necho after >&2${options.busy ? "\nkill $holder" : ""}`],
+        { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+      expect(result.status).toBe(0);
+      return { calls: readFileSync(join(root, "calls"), "utf8"), stderr: result.stderr, ms: Number(readFileSync(join(root, "ms"), "utf8")) };
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+
+  it.each([["the stop checkpoint", checkpointCommand(PIN)], ["a retention backup", checkpointCommand({ ...PIN, backup: true })],
+    ["the worker-off step", WORKER_OFF_COMMAND]])("switches %s off under the install lock, so the watchdog never kills a stopping worker", (_name, command) => {
+    expect(switchOff(command)).toMatchObject({ calls: "stop held\ndisable held\n", stderr: "after\n" });
+    // A VM without the lock still switches its worker off, quietly, and later commands keep their stderr.
+    expect(switchOff(command, { lock: false })).toMatchObject({ calls: "stop free\ndisable free\n", stderr: "after\n" });
+  });
+
+  it.each([["the stop checkpoint", checkpointCommand(PIN)], ["the worker-off step", WORKER_OFF_COMMAND]])(
+    "switches %s off without the install lock, and without waiting for it, on a VM without the watchdog", (_name, command) => {
+      expect(switchOff(command, { watchdog: false }).calls).toBe("stop free\ndisable free\n");
+      // Background runtime staging holding the lock costs the shutdown none of its command budget.
+      const busy = switchOff(command, { watchdog: false, busy: true });
+      expect(busy.calls).toBe("stop held\ndisable held\n");
+      expect(busy.ms).toBeLessThan(2_000);
+      expect(busy.stderr).toBe("after\n");
+    });
+
+  it("never takes the install lock again inside recovery's capture, which already holds it", () => {
+    const recovery = recoveryCheckpointCommand({ id: randomUUID(), bootId: randomUUID(), deadline: Date.now() + 60_000, ...PIN });
+    expect(recovery.split(".install.lock")).toHaveLength(2);
+    expect(checkpointCommand(PIN).split(".install.lock")).toHaveLength(2);
+    expect(WORKER_OFF_COMMAND.split(".install.lock")).toHaveLength(2);
+  });
+});
+
 describe("retention backups and the stop probe", () => {
   const PIN = { checkoutPath: "/home/user/acme/app", home: "/home/user", baseBranch: "main", key: Buffer.alloc(32, 7), uploadUrl: "https://r2.example.test/upload?sig=1" };
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -1611,10 +1667,11 @@ describe("retention backups and the stop probe", () => {
     // The commands from before retention backups existed, changed once by the errexit fix: unhide's failure is its own,
     // and each later repository's part runs with errexit on (both change the fingerprint template, hence every digest).
     // Later repositories capture their own seeded environment files (environment.tar, left out of ignored.tar).
+    // The worker's liveness heartbeat is left out of the session paths, and the worker goes off under the install lock where the watchdog is installed.
     expect([digest(checkpointCommand(PIN)), digest(several), digest(reused)]).toEqual([
-      "b7eabab230886643483f17ab8ca3f1621ca989372b253197e7e45efff2232d4e",
-      "c1437d45491dd1fa41735a8ff5d489ec410b18de87e570da87eda4efed2338d9",
-      "f044f7a1204cbfbb15231d78e9f0a7c64b9dddb96a8218f2a2b748aecd33e152"]);
+      "43b23b6ed37a82f3994e72f41b4fb3337f830c6d53bcf5ecf09ed30dc20407d7",
+      "154abe6a3fbecf37f8964e161e10f4e2036e03bcaeeb41e33b9c841dfb0d6cb7",
+      "96f89be4606a623b7ae3639121f7156d83eee2c0fd44f7a1b26d45714a3c8f2c"]);
     expect(checkpointCommand({ ...PIN, backup: false })).toBe(checkpointCommand(PIN));
     // The stop checkpoint switches the worker off before anything is read; a retention stop does it as its own step.
     expect(checkpointCommand(PIN).indexOf(WORKER_SERVICE_OFF[1])).toBeLessThan(checkpointCommand(PIN).indexOf("git"));
@@ -1825,7 +1882,7 @@ it("pins the single-repository capture, probe and restore commands", () => {
     restore: digest(restoreCommand({ checkoutPath: "/home/user/acme/app", home: "/home/user", key, sha256: "a".repeat(64),
       downloadUrl: "https://r2.example.test/get?sig=1", repositoryUrl: "https://github.com/acme/app.git", githubToken: "synthetic-token-0123456789" })),
   }).toEqual({
-    archive: "053903c2aaf430b5845c9e74fe6da3a4d85995634a99facd3504a3be28678efe",
+    archive: "b5023da88217feb5f0f1e168aa8ab540350a1d2a94788b41e155e84fc6d196c6",
     probe: "d13797b8ef26c61aa72a8b30c2bf83c8189448e7e3c8a97d2a5a5afef435f7ef",
     restore: "c8230ec89cc5af0d45c54c506bc1c2ead7969ce14e8baf8c5865a89b4acc999b",
   });

@@ -289,7 +289,7 @@ struct StoreTests {
         await store.load()
         #expect(store.documents.isEmpty && store.page?.value?.nextCursor == "next+1")
         await store.load(next: true)
-        let document = try #require(store.documents.first)
+        let document = try #require(store.documents.first { $0.id != FixtureTransport.writableID })
         #expect(store.page?.value?.confirmedAt == now)
         #expect(document.access(for: owner.account.accountID).allowsExecution == false)
         await store.load(next: true)
@@ -299,7 +299,7 @@ struct StoreTests {
         #expect(store.documents.map(\.name) == ["Archived workspace"])
         #expect(store.document(owner.workspace(document.id))?.name == document.name)
         store.filter.archived = .exclude
-        #expect(store.documents.count == 2 && store.documents.first?.id == document.id)
+        #expect(store.documents.count == 2 && store.documents.contains { $0.id == document.id })
         #expect(await transport.queries.map(\.cursor) == [nil, "next+1", nil])
         #expect(await transport.queries.map(\.archived) == [.exclude, .exclude, .only])
     }
@@ -520,6 +520,11 @@ private actor ListTransport: ShellTransport {
     }
 
     func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
+        throw ShellError.missingFixture
+    }
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome { .refused("unexpected_send") }
+
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
         throw ShellError.missingFixture
     }
 }
