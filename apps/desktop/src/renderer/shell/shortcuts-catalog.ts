@@ -227,6 +227,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["model", "fast", "speed"],
       },
       {
+        id: "cycle-permission-mode",
+        label: "Cycle the agent's mode (in composer)",
+        keys: ["⇧Tab"],
+        keywords: ["permission", "plan", "mode", "approval", "bypass"],
+      },
+      {
         id: "composer-line-boundary",
         label: "Move caret to start or end of line",
         keys: ["⌘←", "⌘→"],

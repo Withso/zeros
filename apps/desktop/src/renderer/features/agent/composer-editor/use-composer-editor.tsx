@@ -169,6 +169,9 @@ export interface UseComposerEditorOpts {
   onArrowUp?: () => boolean;
   onArrowDown?: () => boolean;
   onDeleteKey?: () => boolean;
+  /** Shift+Tab while no picker is open; return false to keep the browser's
+   *  backward focus move. */
+  onShiftTab?: () => boolean;
   /** Inline-action slash commands (returns true if it ran the action). */
   onSlashCommand?: (name: string) => boolean;
   /** Request live commands when the picker first opens, without sending text. */
@@ -703,6 +706,11 @@ export function useComposerEditor(
     [],
   );
 
+  const handleShiftTab = useCallback(() => {
+    if (store.isOpen) return false;
+    return optsRef.current.onShiftTab?.() ?? false;
+  }, [store]);
+
   const [isEmpty, setIsEmpty] = useState(true);
 
   const extensions = useMemo(
@@ -722,6 +730,7 @@ export function useComposerEditor(
         onArrowUp: handleArrowUp,
         onArrowDown: handleArrowDown,
         onDeleteKey: handleDeleteKey,
+        onShiftTab: handleShiftTab,
       }),
       ComposerSuggestions.configure({
         store,
