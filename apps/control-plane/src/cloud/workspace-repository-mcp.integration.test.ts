@@ -94,6 +94,35 @@ d("MCP sign-in for a workspace of several repositories", () => {
     await expect(authorize(target, randomUUID())).rejects.toMatchObject({ code: "not_found" });
   });
 
+  it("keeps a server excluded from the first repository through the second, and signs in through the second", async () => {
+    const id = await signedIn(null);
+    await mcp.store.setUsedIn(org, owner, id, { repository: "fixture/api", used: false });
+    const forRepository = vi.spyOn(mcp.oauth, "authorizationForRepository");
+    expect(await delivered(await workspace("one"))).toEqual([]);
+    await expect(authorize(await workspace("one"), id)).rejects.toMatchObject({ code: "not_found" });
+    const target = await workspace("two");
+    expect(await delivered(target)).toEqual([id]);
+    expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+    expect(forRepository.mock.calls.at(-1)?.slice(2, 6)).toEqual(["fixture/web", id, undefined, { repositoryId: "43" }]);
+  });
+
+  it("issues no token for a server its member turned off", async () => {
+    const id = await signedIn(null), target = await workspace("two");
+    await mcp.store.setUse(org, owner, id, { use: false });
+    expect(await delivered(target)).toEqual([]);
+    await expect(authorize(target, id)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("signs in with the account the delivering repository uses", async () => {
+    const id = await signedIn("fixture/web"), target = await workspace("two"), second = randomUUID();
+    await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$2,$3,$4,false)", [second, id, org, owner]);
+    // One sign-in per member and server until the grant key moves: it is the second account's now.
+    await pool.query("UPDATE organization_mcp_oauth SET account_id=$2 WHERE extension_id=$1", [id, second]);
+    await expect(authorize(target, id)).rejects.toMatchObject({ code: "mcp_auth_required" });
+    await mcp.store.setAccountRepository(org, owner, id, { repository: "fixture/web", accountId: second });
+    expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+  });
+
   it("leaves a workspace of one repository as before: its own servers only", async () => {
     const own = await signedIn("fixture/api"), later = await signedIn("fixture/web", "web"), target = await workspace("one");
     expect(await delivered(target)).toEqual([own]);
