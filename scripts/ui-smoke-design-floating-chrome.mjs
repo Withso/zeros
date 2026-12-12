@@ -30,7 +30,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     const layersViewport = layers.locator("[data-radix-scroll-area-viewport]");
     const inspector = page.locator("[data-design-inspector]");
     const toggle = page.getByRole("button", {
-      name: "Toggle Layers and Inspector",
+      name: "Toggle properties panel",
     });
     const fold = layers.locator("[data-design-layers-fold]");
     const split = page.getByRole("separator", { name: "Resize Layers panel" });
@@ -80,38 +80,38 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         JSON.stringify(g),
       );
       check(
-        `${label}: full-width toolbar and panel attach to the workbench edges`,
+        `${label}: full-width toolbar attaches to the workbench edges and the panel floats 8px inside the canvas`,
         near(g.pill.x, g.surface.x) &&
           near(g.pill.y, g.surface.y) &&
           near(g.pill.width, g.surface.width) &&
           near(g.pill.height, 40) &&
           near(g.canvas.y, g.pill.bottom) &&
-          near(g.panel.right, g.canvas.right) &&
-          near(g.panel.y, g.canvas.y) &&
-          near(g.panel.bottom, g.canvas.bottom) &&
+          near(g.panel.right, g.canvas.right - 8) &&
+          near(g.panel.y, g.canvas.y + 8) &&
+          near(g.panel.bottom, g.canvas.bottom - 8) &&
           near(g.layers.width, g.inspector.width) &&
           near(g.inspector.bottom, g.layers.top) &&
           near(g.layers.bottom, g.panel.bottom),
       );
       check(
-        `${label}: vertical tools sit inside the viewport and center above Motion`,
+        `${label}: tools sit bottom centre of the space beside the panel, above Motion`,
         (await page
           .getByRole("toolbar", { name: "Canvas tools" })
           .evaluate(
             (element) =>
-              element.getAttribute("aria-orientation") === "vertical" &&
+              element.getAttribute("aria-orientation") === "horizontal" &&
               !!element.closest("[data-design-canvas-viewport]"),
           )) &&
-          near(g.toolbar.x, g.canvas.x + 8) &&
-          near(g.toolbar.width, 36) &&
+          near(g.toolbar.height, 36) &&
           near(
-            g.toolbar.y + g.toolbar.height / 2,
-            g.rail.y + g.rail.height / 2,
+            g.toolbar.x + g.toolbar.width / 2,
+            (g.canvas.x + g.panel.left) / 2,
           ) &&
-          g.toolbar.top >= g.pill.bottom + 8 &&
+          g.toolbar.left >= g.canvas.left + 8 &&
+          g.toolbar.right <= g.panel.left - 8 &&
           (motion
-            ? near(g.rail.bottom, g.timeline.top - 8)
-            : near(g.rail.bottom, g.canvas.bottom - 8)),
+            ? near(g.toolbar.bottom, g.timeline.top - 8)
+            : near(g.toolbar.bottom, g.canvas.bottom - 8)),
       );
       if (motion)
         check(
@@ -124,17 +124,28 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
     };
     await checkGeometry("1440x900");
     check(
-      "attached properties panel has no rounded corners or floating shadow",
+      "floating properties panel has rounded corners and a shadow",
       await panel.evaluate((element) => {
         const style = getComputedStyle(element);
-        return style.borderRadius === "0px" && style.boxShadow === "none";
+        return style.borderRadius === "12px" && style.boxShadow !== "none";
       }),
     );
-    check(
-      "panel toggle is at the left of the directory picker",
-      (await toggle.boundingBox()).x + (await toggle.boundingBox()).width <=
-        (await page.getByRole("button", { name: "Choose Design directory" }).boundingBox()).x,
-    );
+    {
+      const boxes = [];
+      for (const control of [
+        page.getByRole("button", { name: "Choose Design directory" }),
+        page.getByRole("button", { name: /^Canvas zoom/ }),
+        page.getByRole("button", { name: "Open theme editor" }),
+        toggle,
+      ])
+        boxes.push(await control.boundingBox());
+      check(
+        "the Design toolbar reads directory, then zoom, Design system and the panel toggle at its right end",
+        boxes.every((box, index) => index === 0 || boxes[index - 1].x + boxes[index - 1].width <= box.x) &&
+          boxes.slice(1).every((box) => box.y >= 0 && box.y + box.height <= 40),
+        JSON.stringify(boxes),
+      );
+    }
     for (const [separator, cursor] of [[split, "ns-resize"], [seam, "ew-resize"]]) {
       await separator.hover();
       await page.waitForTimeout(600);

@@ -138,22 +138,6 @@ const cases = [
     },
   },
   {
-    file: "features/design-workspace/design-canvas.tsx",
-    site: 7399,
-    component: "ClassAlias",
-    tag: "div",
-    original:
-      "zd-design-tools-rail pointer-events-none absolute left-2 z-40 flex items-center",
-    className:
-      "zd-design-tools-rail pointer-events-none absolute left-2 z-chrome flex items-center",
-    literal:
-      "zd-design-tools-rail pointer-events-none absolute left-2 z-chrome flex items-center",
-    alias: {
-      before: "z-40",
-      after: "z-chrome",
-    },
-  },
-  {
     file: "features/agent/renderers/event-stripe.tsx",
     site: 148,
     component: "ListRow",

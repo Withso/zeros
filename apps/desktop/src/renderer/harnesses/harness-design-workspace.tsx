@@ -1,7 +1,7 @@
 // Standalone development harness — NOT part of the shipped app.
 //
 // Serves the real DesignWorkspaceColumn — the full-bleed canvas with its
-// floating directory pill, tool rail, and Layers + Inspector panel — with a
+// directory toolbar, bottom tool bar and properties panel — with a
 // warm aggregate snapshot so browser QA can inspect layout and local
 // interactions without an Electron preload or engine. An in-memory bridge
 // persists fixture mutations while rendering, selection, and editing use the
@@ -1210,6 +1210,12 @@ async function main() {
       headingDetails,
       HOME_SOURCE_VERSION,
     );
+  // The suites read the inspector, which the product keeps closed until asked.
+  if (
+    !new URLSearchParams(window.location.search).has("panelClosed") &&
+    !useDesignWorkspaceUiStore.getState().byWorkspace[workspaceId]
+  )
+    useDesignWorkspaceUiStore.getState().setPanels(workspaceId, { propertiesOpen: true });
   if (!pagesHarness) useDesignWorkspaceUiStore
     .getState()
     .setSelection(workspaceId, "home.html", "home-heading");

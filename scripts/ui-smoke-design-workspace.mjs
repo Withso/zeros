@@ -210,7 +210,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   const designDirectoryNameBox = await designDirectoryName.boundingBox();
   const initialCanvasBox = await page.locator("[data-design-canvas-area]").boundingBox();
   check(
-    "the open Layers drawer sits at the foot of the attached panel at its default height",
+    "the open Layers drawer sits at the foot of the floating panel at its default height",
     !!initialLayersSlotBox && !!initialPanelBox &&
       Math.abs(initialLayersSlotBox.height - 240) < 1 &&
       Math.abs(
@@ -220,11 +220,11 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       initialPanelBox.height > 800,
   );
   check(
-    "Style and Layers share the default 280px attached panel",
+    "Style and Layers share the default 280px floating panel",
     !!initialStylePanelBox && !!initialLayersBox && !!initialPanelBox &&
       Math.abs(initialPanelBox.width - 280) < 0.5 &&
       Math.abs(initialStylePanelBox.width - initialLayersBox.width) < 0.5 &&
-      Math.abs(initialStylePanelBox.width - (initialPanelBox.width - 1)) < 0.5,
+      Math.abs(initialStylePanelBox.width - initialPanelBox.width) < 0.5,
   );
   check(
     "Design directory name lives in the full-width toolbar above the canvas",
@@ -639,12 +639,12 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .locator("[data-design-canvas-viewport]")
     .boundingBox();
   check(
-    "compact Design keeps the canvas below the toolbar and the panel attached",
+    "compact Design keeps the canvas below the toolbar and the panel floating 8px inside it",
     !!compactPanelBox && !!compactCanvasBox &&
       compactCanvasBox.width === 700 && compactCanvasBox.height === 660 &&
       compactCanvasBox.y === 40 &&
-      compactPanelBox.width === 280 && compactPanelBox.x === 420 &&
-      compactPanelBox.y === 40 && compactPanelBox.height === 660,
+      compactPanelBox.width === 280 && compactPanelBox.x === 412 &&
+      compactPanelBox.y === 48 && compactPanelBox.height === 644,
     JSON.stringify({ canvas: compactCanvasBox, panel: compactPanelBox }),
   );
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -726,7 +726,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     );
   };
   const stylePanelHeader = page.locator("[data-design-style-panel-header]");
-  const styleZoomButton = stylePanelHeader.getByRole("button", {
+  const styleZoomButton = page.locator("[data-design-directory-header]").getByRole("button", {
     name: /^Canvas zoom \d+%$/,
   });
   const fitAllFrames = async () => {
@@ -1147,7 +1147,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "design-page-background-return-to-layer",
   );
   check(
-    "Style panel has one icon-free zoom menu and no property search",
+    "the Design toolbar has one icon-free zoom menu and Style has no property search",
     (await stylePanelHeader.getByText("Style", { exact: true }).count()) ===
       1 &&
       (await styleZoomButton.locator("svg").count()) === 0 &&
@@ -1162,7 +1162,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     "design-zoom-menu-percentage-selected",
   );
   check(
-    "Style zoom menu has Figma's percentage field, zoom in/out, fit, selection and 50/100/200% steps",
+    "the zoom menu has Figma's percentage field, zoom in/out, fit, selection and 50/100/200% steps",
     (await styleZoomMenu.getByRole("menuitem").count()) === zoomMenuItems.length &&
       (await Promise.all(zoomMenuItems.map((name) => styleZoomMenu.getByRole("menuitem", { name, exact: true }).count()))).every((count) => count === 1),
   );
@@ -3634,7 +3634,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     { steps: 4 },
   );
   check(
-    "dragging motion height recenters the tool rail immediately through the canvas variable",
+    "dragging motion height moves the tools immediately through the canvas variable",
     await motionTimeline.evaluate(async (element) => {
       // Pointer gestures coalesce their last sample into the next frame. Read
       // that frame's geometry rather than racing the pending paint callback.

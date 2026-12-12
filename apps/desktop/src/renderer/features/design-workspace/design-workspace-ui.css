@@ -877,11 +877,12 @@
 }
 
 /* ── Canvas chrome ──────────────────────────────────────────────────────
- * The secondary toolbar sits above the canvas. The properties panel attaches
- * to the right edge; tools and Motion float 8px inside the remaining space. */
+ * The secondary toolbar sits above the canvas. The tools, the properties
+ * panel and Motion all float 8px inside it. */
 
 /* The panel's resolved width, and the distance from the surface's right edge
- * to the panel's left edge, shared with the chrome that must end beside it.
+ * to the floating panel's left edge, shared with the chrome that must end
+ * beside it.
  * Percentages resolve against the full-bleed Design surface. */
 [data-design-canvas-area] {
   --zd-design-panel-width: clamp(
@@ -893,7 +894,7 @@
 }
 
 [data-design-workspace-surface][data-design-panel="open"] > [data-design-canvas-area] {
-  --zd-design-panel-inset: var(--zd-design-panel-width);
+  --zd-design-panel-inset: calc(var(--zd-design-panel-width) + 8px);
 }
 
 /* The canvas tools follow the shared Toolbar: a 36px floating bar of 28px
@@ -920,39 +921,22 @@
   background-color: var(--border2);
 }
 
-/* Vertical at the canvas's left edge: 36px wide, as tall as its tools. */
-.zd-canvas-toolbar[aria-orientation="vertical"] {
-  width: 36px;
-  height: auto;
-}
-
-.zd-canvas-toolbar[aria-orientation="vertical"] .zd-canvas-toolbar-divider {
-  width: 16px;
-  height: 1px;
-  margin-block: 2px;
-  margin-inline: 0;
-}
-
-/* The rail spans the canvas height above an open Motion timeline. */
+/* Bottom centre of the space beside the panel, above an open Motion
+ * timeline. */
 .zd-design-tools-rail {
-  top: 8px;
   bottom: 8px;
-  flex-direction: column;
+  left: calc((100% - var(--zd-design-panel-inset)) / 2);
+  max-width: calc(100% - var(--zd-design-panel-inset) - 16px);
+  transform: translateX(-50%);
   transition: bottom var(--duration-slow) ease-out;
 }
 
-.zd-design-tools-rail::before,
-.zd-design-tools-rail::after {
-  flex: 1 1 0;
-  content: "";
-}
-
-/* Frame presets open beside the Frame tool, outside the rail's flow, so the
- * toolbar never shifts. */
+/* Frame presets open above the Frame tool, outside the toolbar's flow, so
+ * the toolbar never shifts. */
 .zd-design-frame-presets {
   position: absolute;
-  top: 30px;
-  left: calc(100% + 8px);
+  bottom: calc(100% + 8px);
+  left: 0;
   white-space: nowrap;
 }
 
@@ -1012,12 +996,11 @@
 }
 
 /* The agent activity chip: what a Local agent is writing on this canvas.
- * Bottom centre of the space beside the panel, clear of the 40px tool rail
- * on both sides, and above an open Motion timeline. */
+ * Centred one row above the tools. */
 .zd-design-agent-activity {
-  bottom: 8px;
+  bottom: 52px;
   left: calc((100% - var(--zd-design-panel-inset)) / 2);
-  max-width: calc(100% - var(--zd-design-panel-inset) - 112px);
+  max-width: calc(100% - var(--zd-design-panel-inset) - 16px);
   height: 36px;
   gap: 2px;
   padding: calc(var(--spacing) * 0.75);
@@ -1027,7 +1010,7 @@
 }
 
 .zd-design-agent-activity[data-motion-open] {
-  bottom: calc(var(--zeros-design-motion-height, 240px) + 16px);
+  bottom: calc(var(--zeros-design-motion-height, 240px) + 60px);
 }
 
 .zd-design-agent-activity-status {
@@ -1049,13 +1032,18 @@
   color: var(--fg3);
 }
 
-/* The Layers + Inspector panel meets the right, top and bottom content edges. */
+/* The properties panel floats over the canvas, 8px inside its edges. Its
+ * edge is a ring, not a border, so the narrowest panel keeps all its width
+ * for the fields. */
 .zd-design-floating-panel {
-  top: 0;
-  right: 0;
-  bottom: 0;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
   width: var(--zd-design-panel-width);
-  border-left: 1px solid var(--border1);
+  border-radius: var(--radius-xl);
+  box-shadow:
+    0 0 0 1px var(--border2),
+    var(--shadow-dropdown);
 }
 
 /* The open Layers drawer takes the height the person drags from its top

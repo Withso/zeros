@@ -85,7 +85,7 @@ async function exerciseDesignWorkbench({ page, check }) {
   await exerciseSharedLayersHeight({ page, check, canvas });
   await canvas.locator("[data-design-layers-fold]").click();
   await canvas
-    .getByRole("button", { name: "Toggle Layers and Inspector" })
+    .getByRole("button", { name: "Toggle properties panel" })
     .click();
   await filesTab.click();
   await page.reload({ waitUntil: "networkidle" });
@@ -103,7 +103,7 @@ async function exerciseDesignWorkbench({ page, check }) {
       .locator("[data-design-layers-fold]")
       .getAttribute("aria-expanded")) === "false" &&
       (await canvas
-        .getByRole("button", { name: "Toggle Layers and Inspector" })
+        .getByRole("button", { name: "Toggle properties panel" })
         .getAttribute("aria-pressed")) === "false" &&
       (await canvas
         .locator("[data-design-floating-panel]")
@@ -202,6 +202,9 @@ async function exerciseSharedLayersHeight({ page, check, canvas }) {
   const height = async (owner) => Math.round((await owner.locator("[data-design-layers-slot]").boundingBox()).height);
   // Each workspace keeps its own drawer state; the height is app-wide.
   const openDrawer = async (owner) => {
+    // A workspace first opens with its properties panel closed.
+    const toggle = owner.getByRole("button", { name: "Toggle properties panel" });
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     const fold = owner.locator("[data-design-layers-fold]");
     if ((await fold.getAttribute("aria-expanded")) !== "true") await fold.click();
     await split(owner).waitFor();

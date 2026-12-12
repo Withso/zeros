@@ -1,6 +1,6 @@
 // ============================================
 // COMPONENT: DesignFloatingPanel
-// PURPOSE: The attached right panel of the Design canvas: the Style
+// PURPOSE: The floating right panel of the Design canvas: the Style
 //          inspector on top and the Layers drawer at its foot, with a
 //          draggable width and a draggable drawer height
 // USED IN: DesignWorkspaceColumn

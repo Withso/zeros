@@ -237,6 +237,9 @@ export async function runDesignPanelSharedWidthSmoke({ page, check }) {
           Math.round(element.getBoundingClientRect().width),
         );
     await activate("_second");
+    // A workspace first opens with its properties panel closed.
+    const toggle = owner("_second").getByRole("button", { name: "Toggle properties panel" });
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
     await activate("");
     await owner("")
       .getByRole("separator", { name: "Resize Style panel" })

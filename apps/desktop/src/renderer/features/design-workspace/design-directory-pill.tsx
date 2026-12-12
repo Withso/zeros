@@ -1,12 +1,13 @@
 // ============================================
 // COMPONENT: DesignDirectoryPill
-// PURPOSE: Secondary Design toolbar: Layers + Inspector toggle and directory
-//          switcher. The component name and DOM hooks remain compatible.
+// PURPOSE: Secondary Design toolbar: the directory switcher on the left; zoom,
+//          Design system and the Properties toggle on the right. The
+//          component name and DOM hooks remain compatible.
 // USED IN: DesignWorkspaceColumn
 // ============================================
 
 import React from "react";
-import { PanelRight } from "lucide-react";
+import { SlidersHorizontal } from "lucide-react";
 
 import type { Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -16,6 +17,8 @@ import {
 } from "../../state/design-directory-target";
 
 import { DesignDirectoryMenu } from "./design-directory-menu";
+import { DesignZoomMenu } from "./design-zoom-menu";
+import type { DesignCanvasZoomActions } from "./design-workspace-types";
 import { IconButton, PanelHeader, Tooltip } from "../../shared/ui/primitives";
 import { WorkbenchTabToolbar } from "../../shell/workbench/tab-status";
 
@@ -24,12 +27,17 @@ export function DesignDirectoryPill({
   active,
   panelVisible,
   onTogglePanel,
+  zoomActionsRef,
+  onActionsSlot,
 }: {
   workspace: Workspace;
   /** Hidden retained surfaces keep their directory read and menu inert. */
   active: boolean;
   panelVisible: boolean;
   onTogglePanel: () => void;
+  zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
+  /** Where the canvas mounts the tools it owns: their state lives with it. */
+  onActionsSlot: (slot: HTMLElement | null) => void;
 }) {
   const directory = useDesignDirectoryTarget(
     designDirectoryTargetKeyForWorkspace(workspace.id),
@@ -46,33 +54,41 @@ export function DesignDirectoryPill({
         data-design-controls=""
         className="zd-design-directory-pill min-w-0"
       >
-        <Tooltip
-          label={
-            panelVisible
-              ? "Hide panels · ⌘\\"
-              : "Show panels · ⌘\\"
-          }
-          side="bottom"
-        >
-          <IconButton
-            label="Toggle Layers and Inspector"
-            size="standard"
-            className="hover:bg-bg1-hover"
-            aria-pressed={panelVisible}
-            aria-controls={`design-panel-${workspace.id}`}
-            disabled={!active}
-            aria-keyshortcuts={"Meta+\\ Control+\\"}
-            onClick={onTogglePanel}
-          >
-            <PanelRight />
-          </IconButton>
-        </Tooltip>
         <DesignDirectoryMenu
           key={isCloudWorkspace(workspace.id) ? workspace.id : undefined}
           workspace={workspace}
           active={active}
           name={directory.data?.directory ?? "Design"}
         />
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <DesignZoomMenu
+            workspaceId={workspace.id}
+            disabled={!active}
+            zoomActionsRef={zoomActionsRef}
+          />
+          <span ref={onActionsSlot} data-design-header-actions="" className="contents" />
+          <Tooltip
+            label={
+              panelVisible
+                ? "Hide properties · ⌘\\"
+                : "Properties · ⌘\\"
+            }
+            side="bottom"
+          >
+            <IconButton
+              label="Toggle properties panel"
+              size="standard"
+              className="hover:bg-bg1-hover"
+              aria-pressed={panelVisible}
+              aria-controls={`design-panel-${workspace.id}`}
+              disabled={!active}
+              aria-keyshortcuts={"Meta+\\ Control+\\"}
+              onClick={onTogglePanel}
+            >
+              <SlidersHorizontal />
+            </IconButton>
+          </Tooltip>
+        </div>
       </PanelHeader>
     </WorkbenchTabToolbar>
   );

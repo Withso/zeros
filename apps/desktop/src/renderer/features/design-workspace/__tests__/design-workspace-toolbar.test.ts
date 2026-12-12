@@ -12,6 +12,8 @@ const styleEditorSource = readFileSync(
   ),
   "utf8",
 );
+const [directoryPillSource, zoomMenuSource] = ["design-directory-pill.tsx", "design-zoom-menu.tsx"].map((file) =>
+  readFileSync(resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace", file), "utf8"));
 const floatingPanelSource = readFileSync(
   resolve(
     process.cwd(),
@@ -69,7 +71,7 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).not.toContain('aria-label="Delete frame"');
   });
 
-  it("keeps the Inspector tabs and zoom bar fixed above the inspector scroller", () => {
+  it("keeps the Inspector tabs fixed above the inspector scroller and the zoom in the Design toolbar", () => {
     const inspector = source.match(
       /<aside[\s\S]*?data-design-inspector=""[\s\S]*?<\/aside>/,
     )?.[0];
@@ -79,17 +81,15 @@ describe("design workspace inspector toolbar", () => {
     expect(inspector).toContain('<TabsList aria-label="Inspector"');
     expect(inspector).toContain('<TabsTrigger value="style">Style</TabsTrigger>');
     expect(inspector).toContain('<TabsTrigger value="css"');
-    // The zoom is one menu: in the tab bar, or in the header row when there are no tabs.
-    expect(inspector).toContain("{zoomMenu}");
-    expect(source.match(/const zoomMenu = \([\s\S]*?\n {2}\);/)?.[0]).toContain("<DesignZoomMenu");
-    const zoomMenu = source.match(/function DesignZoomMenu\([\s\S]*?\n\}\n/)?.[0] ?? "";
+    expect(inspector).not.toContain("DesignZoomMenu");
+    expect(directoryPillSource).toContain("<DesignZoomMenu");
+    const zoomMenu = zoomMenuSource.match(/function DesignZoomMenu\([\s\S]*?\n\}\n/)?.[0] ?? "";
     expect(zoomMenu).toContain("<DropdownMenuTrigger asChild>");
     for (const item of ["Zoom percentage", "Zoom in", "Zoom out", "Zoom to fit", "Zoom to selection"]) {
       expect(zoomMenu).toContain(`aria-label="${item}"`);
     }
     expect(zoomMenu).toContain("zoomActionsRef.current?.zoomTo(value / 100)");
-    expect(source).toContain("const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;");
-    expect(source.match(/const inspectorSelectionHeader = \([\s\S]*?\n {2}\);/)?.[0]).toContain("zoomMenu");
+    expect(zoomMenuSource).toContain("const DESIGN_ZOOM_MENU_STEPS = [0.5, 1, 2] as const;");
     expect(inspector!.indexOf("data-design-style-panel-header")).toBeLessThan(
       inspector!.indexOf("<ScrollArea"),
     );

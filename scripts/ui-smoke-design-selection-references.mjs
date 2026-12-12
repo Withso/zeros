@@ -76,7 +76,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
       const { useDesignWorkspaceUiStore } =
         await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
       const store = useDesignWorkspaceUiStore.getState();
-      store.setPanels("ws_design_harness", { inspectorVisible: false });
+      store.setPanels("ws_design_harness", { propertiesOpen: false });
       store.setViewport("ws_design_harness", {
         zoom: 0.25,
         panX: 64,
@@ -135,7 +135,7 @@ export async function runDesignSelectedFrameDeletionSmoke({ page, check }) {
     await page.goto(`${new URL(page.url()).origin}/apps/desktop/src/renderer/harnesses/harness-design-workspace.html?selectionReferences${scoped ? "&scopedMutations&measureContinuity&engineDelayMs=0" : ""}`, { waitUntil: "networkidle" });
     await page.evaluate(async () => {
       const { useDesignWorkspaceUiStore } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
-      useDesignWorkspaceUiStore.getState().setPanels("ws_design_harness", { inspectorVisible: true, layersDrawerOpen: true });
+      useDesignWorkspaceUiStore.getState().setPanels("ws_design_harness", { propertiesOpen: true, layersDrawerOpen: true });
     });
     await openLayersDrawer(page);
     await page.locator('[data-design-frame-row="home.html"]').click();
@@ -172,7 +172,7 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
     cache.designWorkspaceSnapshotCache.setData("ws_design_harness", { ...snapshot, frames, pages: undefined });
     const store = useDesignWorkspaceUiStore.getState();
     store.setSelectedTargets("ws_design_harness", []);
-    store.setPanels("ws_design_harness", { inspectorVisible: false, layersDrawerOpen: false });
+    store.setPanels("ws_design_harness", { propertiesOpen: false, layersDrawerOpen: false });
     store.setViewport("ws_design_harness", { zoom: 0.7, panX: 100, panY: 130 });
   });
   const first = await page.locator('[data-design-frame="probe-00.html"]').boundingBox();

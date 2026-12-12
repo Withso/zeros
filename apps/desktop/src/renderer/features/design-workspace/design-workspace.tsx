@@ -1,7 +1,7 @@
 // ============================================
 // COMPONENT: DesignWorkspaceColumn
-// PURPOSE: Live HTML/CSS canvas with a secondary directory toolbar, floating
-//          tool rail, and attached Layers + Inspector panel
+// PURPOSE: Live HTML/CSS canvas with a secondary directory toolbar, a
+//          bottom tool bar, and a floating properties panel (closed by default)
 // USED IN: DesignWorkbenchSurface (the workbench's Design tab)
 // ============================================
 
@@ -122,17 +122,15 @@ export function DesignWorkspaceColumn({
   } | null>(null);
   const motionPropertyRequestIdRef = useRef(0);
   const zoomActionsRef = useRef<DesignCanvasZoomActions | null>(null);
+  const [headerActions, setHeaderActions] = useState<HTMLElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const workspaceId = workspace?.id ?? null;
   const agentPageFollowRef = useRef<DesignAgentPageFollowMemory | null>(null);
-  // Serialized names predate the floating panel: `inspectorVisible` now puts
-  // the whole Style + Layers panel away, and `layersDrawerOpen` opens the
-  // Layers drawer at its foot (the older `layersVisible` no longer applies).
   const panelVisible = useDesignWorkspaceUiStore((state) =>
     workspaceId
-      ? (state.byWorkspace[workspaceId]?.inspectorVisible ?? true)
-      : true,
+      ? (state.byWorkspace[workspaceId]?.propertiesOpen ?? false)
+      : false,
   );
   const layersExpanded = useDesignWorkspaceUiStore((state) =>
     workspaceId
@@ -466,7 +464,7 @@ export function DesignWorkspaceColumn({
   const togglePanel = useCallback(() => {
     if (!workspaceId) return;
     const store = useDesignWorkspaceUiStore.getState();
-    const visible = store.byWorkspace[workspaceId]?.inspectorVisible ?? true;
+    const visible = store.byWorkspace[workspaceId]?.propertiesOpen ?? false;
     // Focus never stays behind in a panel that is being put away: it returns
     // to the canvas, where the keyboard keeps working.
     if (visible && panelRef.current?.contains(document.activeElement)) {
@@ -474,7 +472,7 @@ export function DesignWorkspaceColumn({
         ?.querySelector<HTMLElement>("[data-design-canvas-viewport]")
         ?.focus({ preventScroll: true });
     }
-    store.setPanels(workspaceId, { inspectorVisible: !visible });
+    store.setPanels(workspaceId, { propertiesOpen: !visible });
   }, [workspaceId]);
 
   const setLayersExpanded = useCallback(
@@ -591,6 +589,8 @@ export function DesignWorkspaceColumn({
           active={surfaceActive}
           panelVisible={panelVisible}
           onTogglePanel={togglePanel}
+          zoomActionsRef={zoomActionsRef}
+          onActionsSlot={setHeaderActions}
         />
       ) : null}
       <div
@@ -614,6 +614,7 @@ export function DesignWorkspaceColumn({
           onMotionPropertiesChange={publishMotionProperties}
           onDeleteFrame={deleteFrame}
           zoomActionsRef={zoomActionsRef}
+          headerActions={headerActions}
           onOpenFile={onOpenFile}
         />
         <DesignFloatingPanel
