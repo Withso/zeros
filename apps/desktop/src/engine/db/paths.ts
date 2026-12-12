@@ -108,6 +108,7 @@ export function zerosRendererProfileDir(): string {
 /** A new Local identity's log folder, else null (main.ts keeps every other
  *  launch's log folder). */
 export function zerosLocalLogDir(): string | null {
+  if (process.env.ZEROS_LOG_DIR) return process.env.ZEROS_LOG_DIR;
   const local = localV2();
   if (!local) return null;
   return process.platform === "darwin" ? local.logDir : path.join(zerosDataDir(), "logs");
@@ -149,6 +150,7 @@ export function zerosDotDirName(): string {
 }
 
 export function zerosStateRoot(): string {
+  if (process.env.ZEROS_STATE_ROOT) return process.env.ZEROS_STATE_ROOT;
   if (isLocalDevelopmentRuntime()) {
     return localInstanceStateRoot(devInstanceSlug());
   }

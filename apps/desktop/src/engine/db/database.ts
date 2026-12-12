@@ -6,7 +6,7 @@ import path from "node:path";
 import { openSqlite } from "./sqlite";
 import { zerosDbPath } from "./paths";
 import { latestSchemaVersion, runMigrations } from "./migrations";
-import { backupBeforeMigrations } from "./migration-backup";
+import { backupBeforeMigrations, prepareMigrationBackup } from "./migration-backup";
 import { restoreWorkspaceNumberFloor } from "./workspace-number-floor";
 
 let db: Database.Database | null = null;
@@ -26,7 +26,11 @@ export function setZerosDbPathForTesting(p: string | null): void {
   }
 }
 
-export function openZerosDb(): Database.Database {
+export class MigrationBackupRequiredError extends Error {
+  readonly code = "MIGRATION_BACKUP_FAILED";
+}
+
+export function openZerosDb(options: { requireMigrationBackup?: boolean } = {}): Database.Database {
   if (runtimeHandoffSealed) throw new Error("SQLite is sealed for runtime handoff");
   if (db) return db;
   const file = pathOverride ?? zerosDbPath();
@@ -39,12 +43,24 @@ export function openZerosDb(): Database.Database {
   handle.pragma("synchronous = NORMAL");
   handle.pragma("foreign_keys = ON");
   handle.pragma("busy_timeout = 5000");
-  backupBeforeMigrations(handle, file, latestSchemaVersion());
+  if (options.requireMigrationBackup) {
+    const backup = prepareMigrationBackup(handle, file, latestSchemaVersion());
+    if (backup.outcome === "failed") {
+      handle.close();
+      throw new MigrationBackupRequiredError(`The database was not migrated because its backup failed: ${backup.error.message}`);
+    }
+  } else {
+    backupBeforeMigrations(handle, file, latestSchemaVersion());
+  }
   runMigrations(handle);
   // A database recreated beside a surviving floor resumes its numbering.
   restoreWorkspaceNumberFloor(handle, file);
   db = handle;
   return handle;
+}
+
+export function isZerosDbOpen(): boolean {
+  return db !== null;
 }
 
 export function zerosDbFile(): string {

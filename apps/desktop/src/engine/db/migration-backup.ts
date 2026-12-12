@@ -1,4 +1,5 @@
-// Local migrations are forward-only; this recovery copy is best effort and must not block launch.
+// Local migrations are forward-only; the desktop's recovery copy is best effort and must not block launch.
+// A foreground host requires it (database.ts requireMigrationBackup).
 
 import type Database from "better-sqlite3";
 import { chmodSync, readdirSync, rmSync } from "node:fs";
@@ -30,20 +31,34 @@ export function migrationBackups(file: string): string[] {
   return names.filter(name => pattern.test(name)).sort((a, b) => stamp(a).localeCompare(stamp(b))).map(name => path.join(dir, name));
 }
 
-export function backupBeforeMigrations(db: Database.Database, file: string, latest: number, now = () => new Date()): string | null {
-  if (file === ":memory:") return null;
+export type MigrationBackup =
+  | { outcome: "not-needed" }
+  | { outcome: "created"; file: string }
+  | { outcome: "failed"; error: Error };
+
+/** A pre-migration copy, or why none was made: a fresh or current database needs none. */
+export function prepareMigrationBackup(db: Database.Database, file: string, latest: number, now = () => new Date()): MigrationBackup {
+  if (file === ":memory:") return { outcome: "not-needed" };
   try {
     const applied = appliedVersion(db);
-    if (applied === 0 || applied >= latest) return null;
+    if (applied === 0 || applied >= latest) return { outcome: "not-needed" };
     const stamp = now().toISOString().replace(/[-:.]/g, "");
     const target = `${file}.pre-migration-v${applied}-${stamp}.bak`;
     // VACUUM INTO writes a consistent single-file copy, WAL contents included.
     db.prepare("VACUUM INTO ?").run(target);
     chmodSync(target, 0o600);
     for (const old of migrationBackups(file).slice(0, -KEEP)) rmSync(old, { force: true });
-    return target;
+    return { outcome: "created", file: target };
   } catch (error) {
-    console.warn(`[zeros-db] copy before migrations skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return { outcome: "failed", error: error instanceof Error ? error : new Error(String(error)) };
+  }
+}
+
+export function backupBeforeMigrations(db: Database.Database, file: string, latest: number, now = () => new Date()): string | null {
+  const backup = prepareMigrationBackup(db, file, latest, now);
+  if (backup.outcome === "failed") {
+    console.warn(`[zeros-db] copy before migrations skipped: ${backup.error.message}`);
     return null;
   }
+  return backup.outcome === "created" ? backup.file : null;
 }
