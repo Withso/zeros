@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openSqlite } from "../../db/sqlite";
-import { closeZerosDb, closeZerosDbStrict, isZerosDbOpen, MigrationBackupRequiredError, openZerosDb, setZerosDbPathForTesting, UnsupportedDatabaseSchemaError, zerosDbFile } from "../../db/database";
+import { closeZerosDb, closeZerosDbStrict, DatabaseCloseUncertainError, isZerosDbOpen, MigrationBackupRequiredError, openZerosDb, setZerosDbPathForTesting, UnsupportedDatabaseSchemaError, zerosDbFile } from "../../db/database";
 import { backupBeforeMigrations } from "../../db/migration-backup";
 import { latestSchemaVersion, MIGRATIONS } from "../../db/migrations";
 import { zerosDataDir, zerosDbPath, zerosDesignWorkspacesRoot, zerosLocalLogDir, zerosStateRoot, zerosWorkspacesRoot } from "../../db/paths";
@@ -493,6 +493,15 @@ describe("opening a host profile", () => {
     const roots = captureDesktopRoots({}, { cwd: base, profileRoots: [], appData });
     expect(roots).toContain(path.join(appData, "com.zeros.local.other"));
     expect(() => assertNoDesktopOverlap(hostProfileLayout(path.join(base, "host")), roots)).not.toThrow();
+  });
+
+  it("keeps the profile owned when host.db fails to open and then to close", () => {
+    const root = path.join(temp(), "profile");
+    const uncertain = () => { throw new DatabaseCloseUncertainError(new Error("host.db refused"), new Error("close failed")); };
+    expect(() => openHostProfile({ root }, { openHostDb: uncertain })).toThrow(DatabaseCloseUncertainError);
+    expect(isZerosDbOpen()).toBe(false);
+    expect(() => acquireHostProfileLock(hostProfileLayout(root))).toThrow(HostProfileBusyError);
+    expect(process.env.ZEROS_DATA_DIR).toBe(hostProfileLayout(root).dataDir);
   });
 
   it("refuses to share a process whose database is already open", () => {

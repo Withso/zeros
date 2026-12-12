@@ -17,7 +17,7 @@ import {
   type RemotePrincipal,
 } from "@zeros/protocol/remote-host";
 import type Database from "better-sqlite3";
-import { UnsupportedDatabaseSchemaError } from "../../db/database";
+import { DatabaseCloseUncertainError, UnsupportedDatabaseSchemaError } from "../../db/database";
 import { openSqlite } from "../../db/sqlite";
 import { HostWorkspaceBindings, WorkspaceBindingConflictError } from "../bindings";
 import { latestHostSchemaVersion, openHostStateDb } from "../host-db";
@@ -206,6 +206,54 @@ describe("host database schema", () => {
     expect((check.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number }).v).toBe(latestHostSchemaVersion() + 1);
     expect(check.prepare("SELECT 1 FROM sqlite_master WHERE name = 'remote_receipts'").get()).toBeUndefined();
     check.close();
+  });
+
+  const journalMode = (file: string) => {
+    const db = openSqlite(file, { readonly: true });
+    try { return db.pragma("journal_mode", { simple: true }); }
+    finally { db.close(); }
+  };
+  const existing = (sql: string) => {
+    const file = tempFile();
+    const db = openSqlite(file);
+    db.exec(sql);
+    db.close();
+    return file;
+  };
+
+  it.each(["0", "-1", "1.5", "'one'", "NULL"])("refuses a migration record holding %s before changing the journal", value => {
+    const file = existing(`CREATE TABLE schema_migrations (version, name TEXT); INSERT INTO schema_migrations VALUES (${value}, 'odd'); CREATE TABLE remote_receipts (operation_id TEXT)`);
+    expect(() => openHostStateDb(file, { bootId: randomUUID() })).toThrow(/version this engine cannot read/);
+    expect(journalMode(file)).toBe("delete");
+  });
+
+  it("counts a table that only looks like SQLite's own, and leaves the journal unchanged", () => {
+    const file = existing("CREATE TABLE sqliteX (id TEXT)");
+    expect(() => openHostStateDb(file, { bootId: randomUUID() })).toThrow(/no migration record/);
+    expect(journalMode(file)).toBe("delete");
+  });
+
+  it("leaves a newer schema's journal unchanged", () => {
+    const file = existing(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT); INSERT INTO schema_migrations VALUES (${latestHostSchemaVersion() + 1}, 'future')`);
+    expect(() => openHostStateDb(file, { bootId: randomUUID() })).toThrow(/newer than this engine/);
+    expect(journalMode(file)).toBe("delete");
+  });
+
+  it("reports both failures when a refused database also fails to close", () => {
+    const file = existing("CREATE TABLE chats (id TEXT)");
+    let handle: Database.Database | undefined;
+    const open = (target: string) => {
+      handle = openSqlite(target);
+      const close = handle.close.bind(handle);
+      handle.close = () => { handle!.close = close; throw new Error("close failed"); };
+      return handle;
+    };
+    let thrown: unknown;
+    try { openHostStateDb(file, { bootId: randomUUID(), open }); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(DatabaseCloseUncertainError);
+    expect((thrown as Error).message).toMatch(/no migration record.*close failed/);
+    expect(handle?.open).toBe(true);
+    handle?.close();
   });
 
   it("opens a fresh database at the latest schema without a backup, and reopens it unchanged", () => {

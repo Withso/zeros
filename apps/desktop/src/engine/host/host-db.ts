@@ -2,8 +2,8 @@
 // database so the desktop's zeros.db schema and migration chain never change.
 
 import type Database from "better-sqlite3";
-import { MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
-import { prepareMigrationBackup } from "../db/migration-backup";
+import { DatabaseCloseUncertainError, MigrationBackupRequiredError, UnsupportedDatabaseSchemaError } from "../db/database";
+import { classifyDatabaseSchema, prepareMigrationBackup, type DatabaseSchema } from "../db/migration-backup";
 import { openSqlite } from "../db/sqlite";
 
 interface HostMigration {
@@ -105,32 +105,50 @@ export function recoverInterruptedReceipts(db: Database.Database, bootId: string
       .run(now, bootId).changes);
 }
 
+function unsupportedHostSchema(schema: Extract<DatabaseSchema, { kind: "unrecognized" }>, latest: number): UnsupportedDatabaseSchemaError {
+  return new UnsupportedDatabaseSchemaError(
+    schema.reason === "newer"
+      ? `The host database is at schema ${schema.version}, newer than this engine supports (${latest}).`
+      : schema.reason === "invalid-version"
+        ? "The host database's migration record holds a version this engine cannot read, so it cannot be migrated safely."
+        : "The host database has tables but no migration record, so it cannot be migrated safely.",
+  );
+}
+
 /**
- * Opens the host database with the same rules as a host's zeros.db: a schema
- * this engine cannot identify, or a required backup that fails, stops before
- * any migration. Interrupted receipts from earlier runs are recovered before
- * the handle is returned.
+ * Opens the host database with the same rules as a host's zeros.db: the
+ * schema is admitted before any journal change, and a schema this engine
+ * cannot identify, or a required backup that fails, stops before any
+ * migration. Interrupted receipts from earlier runs are recovered before the
+ * handle is returned. A handle that fails to open and then to close is
+ * reported as uncertain, so the caller keeps the profile owned.
  */
-export function openHostStateDb(file: string, { bootId, now = Date.now }: { bootId: string; now?: () => number }): Database.Database {
-  const handle = openSqlite(file);
+export function openHostStateDb(
+  file: string,
+  { bootId, now = Date.now, open = openSqlite }: { bootId: string; now?: () => number; open?: typeof openSqlite },
+): Database.Database {
+  const handle = open(file);
   try {
+    const latest = latestHostSchemaVersion();
+    const schema = classifyDatabaseSchema(handle, latest);
+    if (schema.kind === "unrecognized") throw unsupportedHostSchema(schema, latest);
     handle.pragma("journal_mode = WAL");
     // A receipt must survive a power loss once claimed, or a retry could run the work twice.
     handle.pragma("synchronous = FULL");
     handle.pragma("foreign_keys = ON");
     handle.pragma("busy_timeout = 5000");
-    const latest = latestHostSchemaVersion();
     const backup = prepareMigrationBackup(handle, file, latest);
     if (backup.outcome === "failed")
       throw new MigrationBackupRequiredError(`The host database was not migrated because its backup failed: ${backup.error.message}`);
-    if (backup.outcome === "unrecognized")
-      throw new UnsupportedDatabaseSchemaError(backup.reason === "newer"
-        ? `The host database is at schema ${backup.version}, newer than this engine supports (${latest}).`
-        : "The host database has tables but no migration record, so it cannot be migrated safely.");
+    if (backup.outcome === "unrecognized") throw unsupportedHostSchema({ kind: "unrecognized", reason: backup.reason, version: backup.version }, latest);
     runHostMigrations(handle);
     recoverInterruptedReceipts(handle, bootId, now());
   } catch (error) {
-    try { handle.close(); } catch { /* the original failure is the one to report */ }
+    try {
+      handle.close();
+    } catch (closeError) {
+      throw new DatabaseCloseUncertainError(error, closeError);
+    }
     throw error;
   }
   return handle;

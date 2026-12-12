@@ -39,6 +39,7 @@ type OpenHostProfileDeps = {
   closeDb?: () => void;
   desktop?: DesktopRootsInput;
   closeHostDb?: (db: Database.Database) => void;
+  openHostDb?: typeof openHostStateDb;
 };
 
 /** Every root the engine will actually use must be the profile's own. */
@@ -88,8 +89,9 @@ export function openHostProfile({ root }: { root: string }, deps: OpenHostProfil
     const closeDb = deps.closeDb ?? closeZerosDbStrict;
     let hostDb: Database.Database;
     try {
-      hostDb = openHostStateDb(hostStateDbFile(layout), { bootId: ownership.bootId });
+      hostDb = (deps.openHostDb ?? openHostStateDb)(hostStateDbFile(layout), { bootId: ownership.bootId });
     } catch (error) {
+      if (error instanceof DatabaseCloseUncertainError) ownedUntilExit = true;
       try {
         closeDb();
       } catch (closeError) {
