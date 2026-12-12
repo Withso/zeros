@@ -313,7 +313,13 @@ export function useAnnotateSession({
     if (!annotating || !pageKey) return;
     const stashedFrom = stashedFromRef.current;
     stashedFromRef.current = null;
-    if (stashedFrom && annotatePageKey(stashedFrom) !== pageKey) {
+    // Only while that draft is still there: one reopened and sent since has
+    // nothing to go back to.
+    if (
+      stashedFrom &&
+      annotatePageKey(stashedFrom) !== pageKey &&
+      annotateDraftFor(scope, stashedFrom)
+    ) {
       showCard({
         tone: "neutral",
         title: `Draft note kept on ${annotatePageLabel(stashedFrom, pageUrl)}`,
@@ -518,10 +524,12 @@ export function useAnnotateSession({
 
   const onItemsRemoved = useCallback((itemIds: string[]) => {
     const current = noteRef.current;
-    for (const id of itemIds) {
-      const index = pickIdsRef.current.indexOf(id);
-      if (index !== -1) webviewRef.current.removeSelectedElementAt(index);
-    }
+    // Last first: each removal shifts the picks after it, on the page and here.
+    const indexes = itemIds
+      .map((id) => pickIdsRef.current.indexOf(id))
+      .filter((index) => index !== -1)
+      .sort((a, b) => b - a);
+    for (const index of indexes) webviewRef.current.removeSelectedElementAt(index);
     if (current && current.baseItems.some((item) => itemIds.includes(item.id))) {
       setNote({
         ...current,

@@ -278,4 +278,25 @@ describe("Annotate session", () => {
     });
     expect(itemIds()).toHaveLength(1);
   });
+
+  it("unpicks several deleted pills last first, so each index still names its pick", () => {
+    picksNow([pick("#h2", 0), pick("#p", 1), pick("#a", 2)], "toggle");
+    const [first, , third] = itemIds();
+    act(() => session.onItemsRemoved([first, third]));
+    const calls = vi.mocked(webview.removeSelectedElementAt).mock.calls.map(([index]) => index);
+    expect(calls).toEqual([2, 0]);
+  });
+
+  it("says nothing about a draft that was reopened and sent before leaving the page", () => {
+    picksNow([pick("#h2", 0)], "click");
+    type("Half a thought ");
+    picksNow([], "reset");
+    expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+    picksNow([pick("#h2", 0)], "click");
+    act(() => session.submitNote());
+    expect(annotateDraftFor(SCOPE, PAGE)).toBeNull();
+    pageUrl = "http://localhost:3000/settings";
+    draw();
+    expect(session.card?.title ?? "").not.toContain("Draft note kept");
+  });
 });
