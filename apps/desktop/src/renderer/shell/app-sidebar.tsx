@@ -59,6 +59,7 @@ import {
   usePrefetchSettings,
 } from "../features/settings/use-settings";
 import { filterRowsForOrganization, localWorkShowsEverywhere, personalCloudApplicabilityState } from "../features/team/organization-capabilities";
+import { isDeviceOrganizationEntry } from "../features/team/personal-organization";
 import { OrganizationSwitcher } from "../features/team/organization-switcher";
 import { getActiveOrganizationIdSnapshot, getTeamStoreState, useActiveOrganizationContext } from "../features/team/team-store";
 import { useMyUserId, useSharingOrganization } from "../platform/team-sharing-state";
@@ -437,8 +438,9 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
       : null;
   // Team sharing: the sidebar lists Pinned, the viewer's own and Following;
   // other teammates' workspaces stay on Home (and keep no sidebar effects).
+  // Any organization, a default one included: the server says whether it shares.
   const sharingOrganizationId =
-    activeOrganization && !activeOrganization.isPersonal ? activeOrganization.id : null;
+    activeOrganization && !isDeviceOrganizationEntry(activeOrganization) ? activeOrganization.id : null;
   const sharing = useSharingOrganization(sharingOrganizationId);
   const me = useMyUserId();
   const sectionOf = useSharingSections(me);

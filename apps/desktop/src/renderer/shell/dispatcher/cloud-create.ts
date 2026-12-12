@@ -3,6 +3,7 @@ import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../state/use-cached-read";
 import { getActiveCloudOrganizationIdSnapshot, useActiveOrganization } from "../../features/team/team-store";
 import { cloudOrganizationFor } from "../../features/team/cloud-owner";
+import { isDeviceOrganizationEntry } from "../../features/team/personal-organization";
 import { AuthContext } from "../../features/auth/auth-context";
 import { canCreateWorkspaceIn, cloudCreateSeatReason } from "../../features/team/organization-capabilities";
 import { cloudWorkspaceCapability } from "../../platform/cloud-capability";
@@ -38,8 +39,8 @@ export function useCloudCreateAvailability(active: boolean) {
   const canCreateCloud = canCreateWorkspaceIn(selected, "cloud");
   const readCloud = active && canCreateCloud;
   const capability = useCachedRead(capabilityCache, readCloud ? "desktop" : null, cloudWorkspaceCapability, { maxAgeMs: Infinity });
-  // Personal's cloud needs an account: signed out, say so (the tray offers sign-in).
-  const signedOut = useContext(AuthContext)?.status === "unauthenticated" && !!selected?.isPersonal;
+  // Cloud needs an account: signed out (only the device entry), say so (the tray offers sign-in).
+  const signedOut = useContext(AuthContext)?.status === "unauthenticated" && isDeviceOrganizationEntry(selected);
   const reason = !canCreateCloud ? signedOut ? SIGN_IN_FOR_CLOUD : cloudCreateSeatReason(cloudOrganizationFor(selected)) ?? "Select an organization with Cloud access."
     : !capability.data?.enabled ? capability.loading ? "Checking Cloud availability…" : "Cloud workspaces are not enabled in this desktop build."
     : null;

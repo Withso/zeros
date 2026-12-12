@@ -183,7 +183,7 @@ export function requireLocalOwner(
   if (owner === "foreign") {
     throw new LocalOrchestrationError(
       "NOT_LOCAL",
-      "This chat is not in a Local workspace. Zeros Local CLI works only in Local (Personal) workspaces.",
+      "This chat is not in a Local workspace. Zeros Local CLI works only in Local workspaces on this computer.",
     );
   }
   if (!owner) {
