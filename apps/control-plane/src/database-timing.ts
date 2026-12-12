@@ -46,6 +46,8 @@ export type RequestDatabaseTiming = Readonly<{
   /** A multiplexed route's fixed operation (allowlisted by its route), when it named one. */
   operation?: string;
   spans: readonly DatabaseTimingSpan[]; droppedSpans: number;
+  /** Helper transactions the request began, including any whose spans were dropped past the per-request cap. */
+  transactions?: number;
 }>;
 
 // Disjoint histogram buckets. The final null means >60s, never a finite p99.
@@ -61,15 +63,18 @@ const statusClass = (status: number | "error"): RequestSeries["status"] =>
   status === "error" ? "error" : status >= 200 && status < 600 ? `${Math.floor(status / 100)}xx` as RequestSeries["status"] : "other";
 
 /** Whole series packed greedily into lines under `maxLineBytes`, each line numbered `part` of `parts`. */
-function packLines<T>(all: T[], maxLineBytes: number, line: (part: number, parts: number, chunk: T[]) => string): string[] {
-  // The part numbers are placeholders of the widest final width while measuring.
+function packLines<T>(all: T[], maxLineBytes: number,
+  line: (part: number, parts: number, chunk: T[], first: boolean) => string): string[] {
+  // The part numbers are placeholders of the widest final width while measuring; the first line carries the window's
+  // dropped count, so it is measured with it.
   const chunks: T[][] = [[]];
   for (const entry of all) {
     const current = chunks[chunks.length - 1]!;
-    if (current.length && Buffer.byteLength(line(all.length, all.length, [...current, entry])) > maxLineBytes) chunks.push([entry]);
+    if (current.length && Buffer.byteLength(line(all.length, all.length, [...current, entry], chunks.length === 1)) > maxLineBytes)
+      chunks.push([entry]);
     else current.push(entry);
   }
-  return chunks.map((chunk, index) => line(index + 1, chunks.length, chunk));
+  return chunks.map((chunk, index) => line(index + 1, chunks.length, chunk, index === 0));
 }
 
 /** One bounded, payload-free histogram report per active minute, and beside it the minute's completed requests by
@@ -97,11 +102,11 @@ export function createDatabaseTimingReporter(options: {
     const counted = [...requests.values()], uncounted = droppedRequests;
     series.clear(); droppedSpans = 0; requests.clear(); droppedRequests = 0;
     const lines = [
-      ...all.length || dropped ? packLines(all, maxLineBytes, (part, parts, chunk) => `[database] timing ${JSON.stringify({ version: 1,
+      ...all.length || dropped ? packLines(all, maxLineBytes, (part, parts, chunk, first) => `[database] timing ${JSON.stringify({ version: 1,
         scope: "transaction-helpers-and-provider-locks", windowMs, part, parts, bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS,
-        series: chunk, droppedSpans: part === 1 ? dropped : 0 })}`) : [],
-      ...counted.length || uncounted ? packLines(counted, maxLineBytes, (part, parts, chunk) => `[http] requests ${JSON.stringify({ version: 1,
-        windowMs, part, parts, series: chunk, droppedRequests: part === 1 ? uncounted : 0 })}`) : [],
+        series: chunk, droppedSpans: first ? dropped : 0 })}`) : [],
+      ...counted.length || uncounted ? packLines(counted, maxLineBytes, (part, parts, chunk, first) => `[http] requests ${JSON.stringify({ version: 1,
+        windowMs, part, parts, series: chunk, droppedRequests: first ? uncounted : 0 })}`) : [],
     ];
     try { lines.forEach(entry => log(entry)); }
     catch { /* Telemetry cannot break a request or timer. */ }
@@ -118,7 +123,7 @@ export function createDatabaseTimingReporter(options: {
       requests.set(key, value);
     }
     value.count++;
-    value.transactions += request.spans.filter(span => span.kind === "transaction").length;
+    value.transactions += request.transactions ?? request.spans.filter(span => span.kind === "transaction").length;
   };
   const observe = (request: RequestDatabaseTiming) => {
     if (!timer) { started = performance.now(); timer = setTimeout(flush, intervalMs); timer.unref(); }

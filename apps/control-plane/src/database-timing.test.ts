@@ -208,6 +208,19 @@ describe("database histogram reporting", () => {
     expect(new Set(reports.map(report => report.windowMs)).size).toBe(1);
   });
 
+  it("keeps the first line under the limit with the window's dropped count on it, for both reports", () => {
+    for (let pad = 0; pad < 120; pad++) {
+      const log = vi.fn(), reporter = createDatabaseTimingReporter({ log, maxLineBytes: 1_000, maxRequestSeries: 12 });
+      for (let index = 0; index < 12; index++)
+        reporter.observe({ ...request(`/v1/${"r".repeat(pad)}-${index}`), droppedSpans: index === 0 ? 1e12 : 0 });
+      for (let index = 0; index < 100_000; index += 997) reporter.observe({ ...request(`/v1/extra-${index}`), spans: [] });
+      reporter.flush();
+      const lines = log.mock.calls.map(call => call[0] as string);
+      for (const line of lines) expect(Buffer.byteLength(line), line.slice(0, 40)).toBeLessThanOrEqual(1_000);
+      expect(lines.filter(line => line.startsWith("[http] requests ")).map(line => JSON.parse(line.slice(16)).droppedRequests)[0]).toBe(101);
+    }
+  });
+
   it("counts every completed request once per window, with or without database work, by route, client and status class", () => {
     const log = vi.fn(), reporter = createDatabaseTimingReporter({ log });
     const transaction = { kind: "transaction", offsetMs: 0, durationMs: 3, purpose: null, failed: false } as const;

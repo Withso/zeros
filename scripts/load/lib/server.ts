@@ -79,6 +79,7 @@ export async function startControlPlane(input: { databaseUrl: string; allowedHos
     const line = redact(raw);
     tail.push(line); if (tail.length > 8) tail.shift();
     if (line.includes("[database] timing ")) timing.push(line);
+    else if (line.includes("[http] requests ")) { /* Per-minute request counts; their status classes are not errors. */ }
     else if (/\b(ERROR|error|FATAL|unhandled)\b/.test(line)) { handle.errorLines++; errors.push(line.slice(0, 600)); if (errors.length > 40) errors.shift(); }
     if (line.includes("[control-plane] listening on")) ready();
     input.onLine?.(line);

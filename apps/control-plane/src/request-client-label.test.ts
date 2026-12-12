@@ -66,6 +66,18 @@ describe("client label in the per-minute database report", () => {
   const report = (lines: string[]): Part => lines.filter(line => line.startsWith("[database] timing ")).map(line => JSON.parse(line.slice("[database] timing ".length)) as Part)
     .reduce((all, part) => ({ series: [...all.series, ...part.series], droppedSpans: all.droppedSpans + part.droppedSpans }));
 
+  it("counts every helper transaction of a request beyond its retained spans", async () => {
+    const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
+    const app = new Hono();
+    app.use("*", requestTiming({ slowMs: 60_000, log: () => {}, timingObserver: reporter.observe }));
+    app.get("/v1/busy", c => { for (let n = 0; n < 40; n++) recordTransactionTiming(1, 5); return c.text("ok"); });
+    await app.request("/v1/busy");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    reporter.flush();
+    const counted = lines.filter(line => line.startsWith("[http] requests ")).map(line => JSON.parse(line.slice("[http] requests ".length)));
+    expect(counted.flatMap(part => part.series)).toEqual([expect.objectContaining({ route: "/v1/busy", count: 1, transactions: 40 })]);
+  });
+
   it("keeps one series per client of the same route", () => {
     const lines: string[] = [], reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
     for (const client of ["ios", "desktop", "ios", "web", "other"] as const) reporter.observe(timing("/v1/me", client));
