@@ -30,6 +30,13 @@ describe("cloud agent options", () => {
     expect(agent(document, "claude").models[0]).toMatchObject({ defaultEffort: "medium" });
   });
 
+  it("resolves the catalog's aliases in an account list, as the desktop does", () => {
+    const document = cloudAgentOptions(id, { mode: "active", agentLogins: { cursor: true, claude: true },
+      agentModels: { cursor: ["auto"], claude: ["opus-5.5"] } });
+    expect(agent(document, "cursor")).toMatchObject({ available: true, defaultModel: "default", models: [{ id: "default", label: "Auto" }] });
+    expect(agent(document, "claude").models.map(model => model.id)).toEqual(["claude-opus-5-5[1m]"]);
+  });
+
   it("leaves out rows only the worker's live discovery can offer, as the desktop does", () => {
     const document = cloudAgentOptions(id, { mode: "active", agentLogins: { cursor: true, codex: true },
       agentModels: { cursor: [...cloudAgentModels("cursor")], codex: [...cloudAgentModels("codex")] } });

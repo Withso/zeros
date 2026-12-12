@@ -71,6 +71,20 @@ database("GET /v1/cloud-v2/workspaces/:id/agent-options", () => {
     expect(refused.status).toBeGreaterThanOrEqual(400);
   });
 
+  it.each([false, true])("leaves out an expired Cursor key (activated: %s)", async activated => {
+    await f.login(f.creator, "cursor");
+    if (activated) await f.activate();
+    const user = activated ? f.viewer : f.creator;
+    const cursor = async () => (await options(user)).agents.find(row => row.id === "cursor")!;
+    expect((await cursor()).available).toBe(true);
+    const expire = (at: string) => pool.query(`UPDATE cloud_agent_credential_versions v SET material_expires_at=${at}
+      FROM cloud_agent_credentials k WHERE v.credential_id=k.id AND k.owner_user_id=$1 AND k.kind='cursor-api-key'`, [f.creator.id]);
+    await expire("now() - interval '1 minute'");
+    expect(await cursor()).toMatchObject({ available: false, models: [] });
+    await expire("now() + interval '1 day'");
+    expect((await cursor()).available).toBe(true);
+  });
+
   it("follows an all-models selection and a disconnect", async () => {
     await f.login(f.creator, "cursor"); await f.activate();
     await select("cursor", [cloudAgentModels("cursor")[0]!], true);

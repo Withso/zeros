@@ -14,7 +14,7 @@ describe("standalone control-plane provider catalog", () => {
     const catalog = JSON.parse(readFileSync(new URL("../../../../catalogs/models-v1.json", import.meta.url), "utf8"));
     type Row = { value: string; label: string; effortLevels?: string[]; defaultEffort?: string; liveRequired?: boolean };
     expect(cloudAgentPickerCatalog()).toEqual(Object.entries(catalog.families).map(([agent, models]) => ({ agent,
-      defaultModel: catalog.defaultFavorites[agent],
+      defaultModel: catalog.defaultFavorites[agent], aliases: catalog.aliases?.[agent] ?? {},
       models: (models as Row[]).map(model => ({ id: model.value, label: model.label,
         ...(model.effortLevels?.length ? { effortLevels: model.effortLevels } : {}),
         ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),

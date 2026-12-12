@@ -4,9 +4,11 @@
 type CloudAgentCatalogModel = { id: string; label: string; effortLevels?: readonly string[]; defaultEffort?: string;
   /** The desktop lists it only once live discovery says the execution can send it (curated `liveRequired`). */
   liveRequired?: true };
-type CloudAgentCatalogFamily = { agent: string; defaultModel: string; models: readonly CloudAgentCatalogModel[] };
+type CloudAgentCatalogFamily = { agent: string; defaultModel: string; aliases: Readonly<Record<string, string>>; models: readonly CloudAgentCatalogModel[] };
 const catalog: readonly CloudAgentCatalogFamily[] = [
-  { agent: "claude", defaultModel: "claude-opus-5-5[1m]", models: [
+  { agent: "claude", defaultModel: "claude-opus-5-5[1m]",
+    aliases: { "opus": "claude-opus-4-8", "sonnet": "claude-sonnet-5", "haiku": "claude-haiku-4-5", "haiku-5.5": "claude-haiku-5-5", "fable": "claude-fable-5-2", "best": "claude-opus-5-5", "default": "claude-opus-4-8", "opus-4.8": "claude-opus-4-8", "opus-5": "claude-opus-5", "opus-5.5": "claude-opus-5-5", "sonnet-5": "claude-sonnet-5", "sonnet-5.5": "claude-sonnet-5-5", "fable-5": "claude-fable-5", "fable-5.1": "claude-fable-5-1", "fable-5.2": "claude-fable-5-2" },
+    models: [
     { id: "claude-fable-5-2[1m]", label: "Claude Fable 5.2", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"], defaultEffort: "medium" },
     { id: "claude-fable-5-1[1m]", label: "Claude Fable 5.1", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "claude-fable-5[1m]", label: "Claude Fable 5", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
@@ -18,7 +20,9 @@ const catalog: readonly CloudAgentCatalogFamily[] = [
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", effortLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "medium" },
     { id: "claude-haiku-4-5", label: "Claude Haiku 4.5" }
   ] },
-  { agent: "codex", defaultModel: "gpt-6.1-sol", models: [
+  { agent: "codex", defaultModel: "gpt-6.1-sol",
+    aliases: {},
+    models: [
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     { id: "gpt-6-astra", label: "GPT-6 Astra", effortLevels: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
@@ -29,7 +33,9 @@ const catalog: readonly CloudAgentCatalogFamily[] = [
     { id: "gpt-daybreak-blue-latest", label: "Daybreak Blue", effortLevels: ["low", "medium", "high", "xhigh"], liveRequired: true },
     { id: "gpt-daybreak-red-latest", label: "Daybreak Red", effortLevels: ["low", "medium", "high", "xhigh"], liveRequired: true }
   ] },
-  { agent: "cursor", defaultModel: "grok-4.7", models: [
+  { agent: "cursor", defaultModel: "grok-4.7",
+    aliases: { "auto": "default", "grok-4.5-xhigh": "grok-4.5" },
+    models: [
     { id: "default", label: "Auto" },
     { id: "grok-4.7", label: "Grok 4.7", effortLevels: ["low", "medium", "high", "xhigh"], defaultEffort: "xhigh" },
     { id: "grok-4.6", label: "Grok 4.6", effortLevels: ["low", "medium", "high", "xhigh"] },

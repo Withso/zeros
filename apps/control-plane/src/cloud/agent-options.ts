@@ -1,10 +1,12 @@
 import { z } from "zod";
 import type pg from "pg";
-import { withSystemTx } from "../db.js";
+import type { AuthedUser } from "../auth.js";
+import { withSystemTx, type Tx } from "../db.js";
 import { cloudAgentPickerCatalog } from "../agent-credentials/agent-models.js";
 import { CLOUD_V2_AGENTS, CloudV2AgentSchema, type CloudV2Agent } from "./agent-providers.js";
 import { selectedAgentLoginAvailability, type CloudExecutionLogins } from "./execution/logins.js";
-import type { CloudV2Workspace } from "./store.js";
+import { cloudV2OwnedWorkspace } from "./store.js";
+import type { CloudExecutionContexts } from "./execution/store.js";
 
 /** The values CloudV2PromptSchema.permissionMode accepts, labelled as the desktop's cloud mode menu
  * (protocol agent-modes.ts cloudSessionModes). An omitted permissionMode runs as bypass. */
@@ -29,8 +31,11 @@ export type CloudAgentPresentation =
   | { mode: "active"; agentLogins: Partial<Record<CloudV2Agent, true>>; agentModels: Partial<Record<CloudV2Agent, readonly string[]>> }
   | { mode: "creator"; agentLogins: Partial<Record<CloudV2Agent, true>> };
 
-// The desktop's normalizeModelSlug without its alias table: account lists hold catalog ids.
-const slug = (id: string) => id.trim().toLowerCase().replace(/\[[^\]]*\]\s*$/, "").replace(/-\d{8}$/, "");
+// The desktop's normalizeModelSlug (model-catalog.ts).
+const slug = (aliases: Readonly<Record<string, string>>, id: string) => {
+  const value = id.trim().toLowerCase().replace(/\[[^\]]*\]\s*$/, "").replace(/-\d{8}$/, "");
+  return Object.hasOwn(aliases, value) ? aliases[value]! : value;
+};
 
 /** The desktop cloud picker's rows (model-catalog.ts catalogModels) for what the server knows without the worker.
  * liveRequired rows need the worker's live discovery, which a sleeping workspace cannot give, so they are left out;
@@ -42,9 +47,10 @@ export function cloudAgentOptions(workspaceId: string, presentation: CloudAgentP
     agents: CLOUD_V2_AGENTS.map(agent => {
       const family = families.get(agent);
       const available = presentation.agentLogins[agent] === true;
-      const allowed = presentation.mode === "active" ? new Set((presentation.agentModels[agent] ?? []).map(slug)) : null;
+      const aliases = family?.aliases ?? {};
+      const allowed = presentation.mode === "active" ? new Set((presentation.agentModels[agent] ?? []).map(id => slug(aliases, id))) : null;
       const models = !available || !family ? [] : family.models
-        .filter(model => !model.liveRequired && (!allowed || allowed.has(slug(model.id))))
+        .filter(model => !model.liveRequired && (!allowed || allowed.has(slug(aliases, model.id))))
         .map(model => ({ id: model.id, label: model.label, effortLevels: [...(model.effortLevels ?? [])],
           ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}) }));
       const defaultModel = models.find(model => model.id === family?.defaultModel)?.id ?? models[0]?.id ?? null;
@@ -55,16 +61,37 @@ export function cloudAgentOptions(workspaceId: string, presentation: CloudAgentP
   };
 }
 
-/** Reads the database only: never the worker, so a sleeping workspace stays asleep. The caller has already
- * authorized the person for this workspace. */
-export async function readCloudAgentOptions(pool: pg.Pool, logins: Pick<CloudExecutionLogins, "presentation">,
-  workspace: Pick<CloudV2Workspace, "id" | "organizationId" | "creatorUserId">): Promise<CloudAgentOptions> {
-  const presentation = await withSystemTx(pool, async (tx): Promise<CloudAgentPresentation> => {
-    const mode = (await tx.query<{ execution_mode: string }>("SELECT execution_mode FROM cloud_v2_workspaces WHERE id=$1",
-      [workspace.id])).rows[0]?.execution_mode;
-    if (mode === "active") return { mode: "active", ...await logins.presentation(workspace.id, tx) };
-    return { mode: "creator", agentLogins: workspace.creatorUserId
-      ? await selectedAgentLoginAvailability(tx, workspace.organizationId, workspace.creatorUserId) : {} };
+type ReadDeps = { pool: pg.Pool; logins: Pick<CloudExecutionLogins, "presentation">;
+  execution?: Pick<CloudExecutionContexts, "active" | "workspace"> };
+
+/** One read-only snapshot holds the access check and everything it returns, so a removal either precedes the
+ * read (refused) or follows it. Database only: the worker is never asked, so a sleeping workspace stays asleep.
+ * Access is a send's: an activated workspace admits its members, any other only its creator (the API's owned()). */
+export async function readCloudAgentOptions(deps: ReadDeps, workspaceId: string, user: AuthedUser): Promise<CloudAgentOptions> {
+  const presentation = await withSystemTx(deps.pool, async (tx): Promise<CloudAgentPresentation> => {
+    if (deps.execution && await deps.execution.active(workspaceId, tx, user.id)) {
+      const { workspace } = await deps.execution.workspace(workspaceId, user.id, user, tx);
+      return withoutExpired(tx, { mode: "active", ...await deps.logins.presentation(workspaceId, tx) },
+        workspace.organizationId, workspace.creatorUserId);
+    }
+    const workspace = await cloudV2OwnedWorkspace(tx, workspaceId, user.id);
+    return withoutExpired(tx, { mode: "creator", agentLogins: workspace.creatorUserId
+      ? await selectedAgentLoginAvailability(tx, workspace.organizationId, workspace.creatorUserId) : {} },
+    workspace.organizationId, workspace.creatorUserId);
   }, { consistentRead: true });
-  return CloudAgentOptionsSchema.parse(cloudAgentOptions(workspace.id, presentation));
+  return CloudAgentOptionsSchema.parse(cloudAgentOptions(workspaceId, presentation));
+}
+
+/** An expired Cursor key refuses every new turn (worker providerAvailability, execution login selection); Codex
+ * account logins renew, so only Cursor's stored expiry counts. */
+async function withoutExpired(tx: Tx, presentation: CloudAgentPresentation, organizationId: string, creatorUserId: string | null) {
+  if (!presentation.agentLogins.cursor || !creatorUserId) return presentation;
+  const expired = (await tx.query(`SELECT 1 FROM cloud_agent_organization_connections c
+    JOIN cloud_agent_credentials k ON k.id=c.credential_id AND k.owner_user_id=c.owner_user_id
+    JOIN cloud_agent_credential_versions v ON v.credential_id=k.id AND v.version=k.current_version
+    WHERE c.org_id=$1 AND c.owner_user_id=$2 AND c.provider='cursor' AND v.material_expires_at<=statement_timestamp()`,
+  [organizationId, creatorUserId])).rowCount;
+  if (!expired) return presentation;
+  const { cursor: _expired, ...agentLogins } = presentation.agentLogins;
+  return { ...presentation, agentLogins };
 }
