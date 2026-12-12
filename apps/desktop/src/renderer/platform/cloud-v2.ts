@@ -273,6 +273,8 @@ export async function createCloudV2Workspace(input: {
   sourceBranch?: string;
   /** Projects: the project to create from (`repository` is its first), and a base branch for any of its other repositories. */
   projectId?: string; repositories?: readonly { repository: string; baseBranch: string }[];
+  /** Settings › Git's namespace for a new branch (null: none); omitted, the server's own. */
+  branchPrefix?: string | null;
 }, idempotencyKey: string = key()): Promise<CloudV2Workspace> {
   return (await createCloudV2WorkspaceReply(input, idempotencyKey)).workspace;
 }
@@ -292,18 +294,27 @@ export async function createCloudV2WorkspaceReply(input: Parameters<typeof creat
     ...(input.sourceBranch !== undefined ? { sourceBranch: input.sourceBranch } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories.map(entry => ({ repository: entry.repository, baseBranch: entry.baseBranch })) } : {}),
     ...(input.name ? { name: input.name } : {}),
+    ...(input.branchPrefix !== undefined ? { branchPrefix: input.branchPrefix ?? "" } : {}),
+  };
+  const send = (sent: Record<string, unknown>, sentKey: string) =>
+    cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body: sent, idempotencyKey: sentKey }, workspaceTitleFeatures);
+  const refused = (error: unknown) => error instanceof ControlPlaneError && error.status === 400 && error.code === "invalid_request";
+  // A control plane that predates a field rejects it before creating anything, so each retry asks the previous way
+  // under a distinct key that cannot match the refused request. Without branchPrefix, that server names the branch.
+  const { branchPrefix: _branchPrefix, ...unprefixed } = body;
+  const previous = (error: unknown, sent: Record<string, unknown>, sentKey: string) => {
+    // Without sourceBranch: a new branch from the source, which is that server's behaviour.
+    if (input.sourceBranch === undefined || !refused(error)) throw error;
+    const { sourceBranch: _sourceBranch, ...rest } = sent;
+    return send({ ...rest, baseBranch: input.sourceBranch }, `${sentKey}:previous`);
   };
   try {
-    return await cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
+    return await send(body, idempotencyKey);
   } catch (error) {
-    // A control plane that predates sourceBranch rejects the unknown field before creating anything. Ask it the
-    // previous way: a new branch from the source, which is that server's behaviour. A distinct key keeps the
-    // retry from matching the refused request.
-    if (input.sourceBranch === undefined || !(error instanceof ControlPlaneError) || error.status !== 400 || error.code !== "invalid_request")
-      throw error;
-    const { sourceBranch: _sourceBranch, ...previous } = body;
-    return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema,
-      { body: { ...previous, baseBranch: input.sourceBranch }, idempotencyKey: `${idempotencyKey}:previous` }, workspaceTitleFeatures);
+    if (input.branchPrefix === undefined) return previous(error, body, idempotencyKey);
+    if (!refused(error)) throw error;
+    const unprefixedKey = `${idempotencyKey}:unprefixed`;
+    return send(unprefixed, unprefixedKey).catch(retried => previous(retried, unprefixed, unprefixedKey));
   }
 }
 

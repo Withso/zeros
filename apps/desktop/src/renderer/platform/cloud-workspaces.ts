@@ -256,6 +256,8 @@ export async function createCloudWorkspaceDocument(input: {
   /** Projects: the project to create from, and a base branch for any of its other repositories. */
   projectId?: string;
   repositories?: readonly { repository: string; baseBranch: string }[];
+  /** Settings › Git's namespace for a new branch (null: none); omitted, the server's own. */
+  branchPrefix?: string | null;
   /** Client-only: the project holds several repositories, so its pending row is grouped under the project. Never sent. */
   severalRepositories?: boolean;
   idempotencyKey: string;
@@ -272,6 +274,7 @@ export async function createCloudWorkspaceDocument(input: {
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories } : {}),
     ...(input.name ? { name: input.name } : {}),
+    ...(input.branchPrefix !== undefined ? { branchPrefix: input.branchPrefix } : {}),
   }, input.idempotencyKey);
   if (epoch !== getOrganizationStoreGeneration())
     throw new Error("Your account changed while creating the cloud workspace");

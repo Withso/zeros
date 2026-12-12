@@ -108,6 +108,30 @@ export function joinBranchPrefix(
   return prefix ? `${prefix}${BRANCH_PREFIX_SEPARATOR}${name}` : name;
 }
 
+/** The namespace for a new workspace branch, from the Settings → Git type
+ *  (`branch_prefix_type`), its custom prefix and the connected GitHub login.
+ *  Null is the `none` setting. Anything unusable — an unknown type, a custom
+ *  prefix or login git would reject, no login — falls back to `zeros`. Local
+ *  creation and the cloud create request both answer with this. */
+export function branchPrefixFor(
+  type: unknown,
+  customPrefix: string | null | undefined,
+  githubLogin: string | null | undefined,
+): string | null {
+  switch (type) {
+    case "none":
+      return null;
+    case "custom":
+      return normalizeBranchPrefix(customPrefix ?? undefined) ?? DEFAULT_BRANCH_PREFIX;
+    case "zeros":
+      return DEFAULT_BRANCH_PREFIX;
+    case "github":
+    default:
+      // Unset means `github`, the default type.
+      return normalizeBranchPrefix(githubLogin ?? undefined) ?? DEFAULT_BRANCH_PREFIX;
+  }
+}
+
 /** The allocators' name shapes — a numbered workspace's `w-<n>` (with a
  *  `-<k>` variant when that name was taken), or a legacy capitalized colour,
  *  optionally `-vN`. Their distinctiveness is what lets branchDisplayName strip
