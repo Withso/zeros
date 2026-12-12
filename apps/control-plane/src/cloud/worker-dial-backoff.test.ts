@@ -30,6 +30,36 @@ describe("worker dial backoff", () => {
     expect(backoff.blocked(route("w"))).toBe(false);
   });
 
+  it.each([
+    ["sandbox", { workspace: { id: "w", boatSandboxId: "bx_test2" } as CloudV2Workspace }],
+    ["port token", { token: "synthetic-port-token-2" }],
+    ["worker token hash", { workerTokenHash: "b".repeat(64) }],
+  ])("does not hold back a route whose %s changed", (_field, change) => {
+    const backoff = new WorkerDialBackoff({ now: () => 0 });
+    const failed = { ...route("w"), workerTokenHash: "a".repeat(64) };
+    backoff.failed(failed);
+    expect(backoff.blocked(failed)).toBe(true);
+    expect(backoff.blocked({ ...failed, ...change })).toBe(false);
+  });
+
+  it("drops a failure observed before a later proof of life", () => {
+    const backoff = new WorkerDialBackoff({ now: () => 0 });
+    const beforeDial = backoff.mark();
+    backoff.clear("w");
+    expect(backoff.failed(route("w"), beforeDial)).toBe(0);
+    expect(backoff.blocked(route("w"))).toBe(false);
+    expect(backoff.failed(route("w"), backoff.mark())).toBeGreaterThan(0);
+    expect(backoff.blocked(route("w"))).toBe(true);
+  });
+
+  it("scales its window from configured bounds and reports what remains", () => {
+    let now = 0;
+    const backoff = new WorkerDialBackoff({ now: () => now, random: () => 1, baseMs: 20, maxMs: 300 });
+    expect(Array.from({ length: 6 }, () => backoff.failed(route("w")))).toEqual([20, 40, 80, 160, 300, 300]);
+    now = 100;
+    expect(backoff.remaining(route("w"))).toBe(200);
+  });
+
   it("forgets a failure after proof of life or five quiet minutes", () => {
     let now = 0;
     const backoff = new WorkerDialBackoff({ now: () => now, random: () => 1 });

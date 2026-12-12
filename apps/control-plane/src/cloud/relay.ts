@@ -139,6 +139,8 @@ type Room = {
   retryNow?: () => void; readyHinted?: boolean;
   /** An explicit open (a wake ticket) dials once through the worker dial backoff. */
   dialBypass?: boolean;
+  /** Waiting out a dial hold; worker activity or an explicit open ends the wait early. */
+  holding?: boolean;
   readyWaitAbort?: AbortController;
   clients: Map<string, RelayClient>; queued: Map<string, unknown[]>;
   admitting: Map<string, WebSocket>;
@@ -348,7 +350,11 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
 
   /** An authenticated outbound request from the worker: the next open dials instead of waiting out a backoff. */
-  workerActive(workspaceId: string): void { this.dialBackoff.clear(workspaceId); }
+  workerActive(workspaceId: string): void {
+    this.dialBackoff.clear(workspaceId);
+    const room = this.rooms.get(workspaceId);
+    if (room?.holding) room.retryNow?.();
+  }
 
   /** Used by lifecycle replicas too: Stop must work when no app is attached. */
   async stopWorkspace(workspace: CloudV2Workspace, timeoutMs = 25_000): Promise<boolean> {
@@ -584,7 +590,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       finally { if (room.readyWaitAbort === abort) delete room.readyWaitAbort; }
     }
     const readyWaitMs = Math.max(0, (this.deps.now?.() ?? Date.now()) - waiting);
-    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure } | undefined, backoffChecked = false;
+    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure; mark: number } | undefined, backoffChecked = false;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline; attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
       if (reread) { snapshot = undefined; reread = false; }
@@ -611,20 +617,35 @@ export class CloudV2Relay implements PromptReceiptSink {
           snapshot = route;
         }
         if (route.url && route.token && bootId && (route.workspace.state === "running" || (route.workspace.state === "stopping" && room.stops.size))) {
-          // Opens of a route whose last connect window failed end as that window did, without dialing it again.
-          // Stop keeps its own deadline. Retries inside this window are not held back.
+          // Opens of a route whose last connect window failed stay admitted and wait, inside this open's own
+          // deadline, for the hold to end or for proof of life, then dial once for every waiting open. Only this
+          // window's deadline closes them, as today. Stop keeps its own deadline; retries in a window are not held.
           if (!backoffChecked && !room.stops.size) {
             backoffChecked = true;
             const bypass = room.dialBypass; delete room.dialBypass;
-            if (!bypass && this.dialBackoff.blocked(route)) { this.metrics.count(room.workspace.id, "dialsHeldBack"); break; }
+            let hold = bypass ? 0 : this.dialBackoff.remaining(route);
+            if (hold > 0) {
+              this.metrics.count(room.workspace.id, "dialsHeldBack");
+              while (hold > 0 && this.wanted(room) && Date.now() < deadline) {
+                room.holding = true;
+                try { await this.retryWait(room, Math.min(hold, Math.max(0, deadline - Date.now()))); }
+                finally { delete room.holding; }
+                if (room.dialBypass) { delete room.dialBypass; hold = 0; }
+                else hold = this.dialBackoff.remaining(route);
+              }
+              // Re-read: the proof may have come from a new boot or route.
+              reread = boundedRoute; attempt = -1;
+              continue;
+            }
           }
+          const mark = this.dialBackoff.mark();
           const dialStarted = this.deps.now?.() ?? Date.now();
           try {
             ws = await dialWorker(route, this.deps.mintWorkerToken(room.workspace.id, bootId),
               { timeoutMs: Math.max(0, deadline - Date.now()), signal: room.abort.signal });
           } catch (error) {
             if (error instanceof WorkerConnectionFailure) {
-              lastFailure = { route, error };
+              lastFailure = { route, error, mark };
               if (error.reason === "gateway") { gatewayFailures++; gatewayStarted ??= dialStarted; }
               this.deps.logger?.warn("[cloud-v2] carrier dial", { workspaceId: room.workspace.id.slice(0, 8), reason: error.reason,
                 atMs: this.deps.now?.() ?? Date.now(), bootId,
@@ -699,8 +720,10 @@ export class CloudV2Relay implements PromptReceiptSink {
       // A worker that has just become ready is retried from the base delay.
       if (await this.retryWait(room, Math.min(ms, Math.max(0, deadline - Date.now())))) attempt = -1;
     }
-    if (lastFailure && !room.revoked && !room.stops.size && lastFailure.route.workspace.state === "running" &&
-        BACKOFF_REASONS.has(lastFailure.error.reason)) this.dialBackoff.failed(lastFailure.route);
+    // Only a window that ran out while opens still wanted the worker is evidence; one they abandoned is not.
+    if (lastFailure && !room.revoked && room.clients.size && !room.stops.size && Date.now() >= deadline &&
+        lastFailure.route.workspace.state === "running" && BACKOFF_REASONS.has(lastFailure.error.reason))
+      this.dialBackoff.failed(lastFailure.route, lastFailure.mark);
     if (!room.revoked && this.wanted(room)) {
       if (lastFailure && room.clients.size) void this.deps.liveRecovery?.exhausted(lastFailure.route, lastFailure.error).catch(() => {});
       const reason = room.workspace.errorCode === LIVE_CONNECTION_UNAVAILABLE ? LIVE_CONNECTION_UNAVAILABLE : "workspace_starting";
@@ -1088,7 +1111,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
       else {
         if (wake && !explicitWake(ws)) { room.wakeAllowed = true; this.wake(room); }
-        if (wake) room.dialBypass = true;
+        if (wake) { room.dialBypass = true; if (room.holding) room.retryNow?.(); }
         this.ensureConnected(room);
       }
     }).catch(() => this.closeApp(ws, 1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
