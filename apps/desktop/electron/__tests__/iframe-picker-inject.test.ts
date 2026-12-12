@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const commands = vi.hoisted(
   () => new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
@@ -22,9 +22,11 @@ vi.mock("../iframe-favicon", () => ({
 }));
 
 import {
+  CAPTURE_ABANDONED_MAX,
   registerIframePickerCommands,
   reinjectBrowserPicker,
 } from "../ipc/iframe-picker";
+import { CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
 import { PICKER_SCRIPT } from "../iframe-picker-script";
 import { screen } from "electron";
 
@@ -272,5 +274,74 @@ describe("iframe-picker:capture-region (main-side clamp)", () => {
       ),
     ).toMatchObject({ ok: false });
     expect(capturePage).not.toHaveBeenCalled();
+  });
+
+  describe("a capture that never answers", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const args = { frameName: "zeros-browser-a", x: 0, y: 0, width: 100, height: 100 };
+
+    it("fails after the capture deadline and frees main for the next one", async () => {
+      vi.useFakeTimers();
+      const { handler, ownedEvent, capturePage } = setup({ left: 0, top: 0, right: 1280, bottom: 800 });
+      let release!: () => void;
+      capturePage.mockImplementationOnce(
+        () => new Promise(resolve => { release = () => resolve({ toDataURL: () => "data:image/png;base64,AAAA" }); }),
+      );
+      const first = handler(args, ownedEvent) as Promise<unknown>;
+      await vi.advanceTimersByTimeAsync(CAPTURE_PAGE_TIMEOUT_MS - 1);
+      let settled = false;
+      void first.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await first).toEqual({ ok: false, error: "capture timed out" });
+      expect(vi.getTimerCount()).toBe(0);
+      // The next capture runs, and the hung one's late picture goes nowhere.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await handler(args, ownedEvent)).toEqual({ ok: true, dataUrl: "data:image/png;base64,AAAA" });
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await handler(args, ownedEvent)).toEqual({ ok: true, dataUrl: "data:image/png;base64,AAAA" });
+    });
+
+    it("bounds how many hung captures main leaves behind", async () => {
+      vi.useFakeTimers();
+      const { handler, ownedEvent, capturePage } = setup({ left: 0, top: 0, right: 1280, bottom: 800 });
+      const releases: Array<() => void> = [];
+      capturePage.mockImplementation(
+        () => new Promise(resolve => { releases.push(() => resolve({ toDataURL: () => "data:image/png;base64,AAAA" })); }),
+      );
+      for (let index = 0; index < CAPTURE_ABANDONED_MAX; index += 1) {
+        const pending = handler(args, ownedEvent);
+        await vi.advanceTimersByTimeAsync(CAPTURE_PAGE_TIMEOUT_MS);
+        expect(await pending).toEqual({ ok: false, error: "capture timed out" });
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(await handler(args, ownedEvent)).toEqual({ ok: false, error: "capture unavailable" });
+      expect(capturePage).toHaveBeenCalledTimes(CAPTURE_ABANDONED_MAX);
+      // Once a hung capture finally answers, captures run again.
+      releases.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+      const next = handler(args, ownedEvent);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(capturePage).toHaveBeenCalledTimes(CAPTURE_ABANDONED_MAX + 1);
+      releases.at(-1)!();
+      expect(await next).toEqual({ ok: true, dataUrl: "data:image/png;base64,AAAA" });
+    });
+
+    it("fails cleanly when the tab's frame goes while the capture hangs", async () => {
+      vi.useFakeTimers();
+      const env = setup({ left: 0, top: 0, right: 1280, bottom: 800 });
+      env.capturePage.mockImplementationOnce(() => new Promise(() => undefined));
+      const pending = env.handler(args, env.ownedEvent);
+      await vi.advanceTimersByTimeAsync(0);
+      env.mainFrame.framesInSubtree = [env.mainFrame];
+      await vi.advanceTimersByTimeAsync(CAPTURE_PAGE_TIMEOUT_MS);
+      expect(await pending).toEqual({ ok: false, error: "capture timed out" });
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });

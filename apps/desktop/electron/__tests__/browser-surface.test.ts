@@ -47,6 +47,7 @@ import {
   parseBrowserKeyChord,
   safeBrowserSvgFavicon,
 } from "../browser/surface";
+import { CAPTURE_PAGE_TIMEOUT_MS } from "../capture-page-timeout";
 import {
   browserControlBarCopy,
   canonicalBrowserOriginGrantKey,
@@ -325,6 +326,36 @@ describe("Zeros native browser surface", () => {
         resolvingGeneration: null,
       }),
     ).toBe(false);
+  });
+
+  it("gives up on a page snapshot that never answers and ignores it later", async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: (image: { toDataURL(): string; toJPEG(): Buffer }) => void;
+      const contents = {
+        capturePage: vi.fn(
+          () => new Promise<{ toDataURL(): string; toJPEG(): Buffer }>((resolve) => { release = resolve; }),
+        ),
+      };
+      const pending = captureBrowserSurface(contents, 1_000);
+      await vi.advanceTimersByTimeAsync(CAPTURE_PAGE_TIMEOUT_MS);
+      expect(await pending).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+      release({ toDataURL: () => "data:image/png;base64,LATE", toJPEG: () => Buffer.from("") });
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns a page snapshot taken within the deadline", async () => {
+    const contents = {
+      capturePage: vi.fn(async () => ({
+        toDataURL: () => "data:image/png;base64,AAAA",
+        toJPEG: () => Buffer.from(""),
+      })),
+    };
+    expect(await captureBrowserSurface(contents, 1_000)).toBe("data:image/png;base64,AAAA");
   });
 
   it("shares concurrent native load waits and releases the key after settlement", async () => {

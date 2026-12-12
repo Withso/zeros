@@ -8,6 +8,7 @@ import {
 } from "@zeros/protocol/browser-tools";
 
 import { browserError } from "./errors";
+import { captureWithin } from "../capture-page-timeout";
 
 export interface BrowserViewBounds {
   x: number;
@@ -808,16 +809,16 @@ interface BrowserSurfaceCapturable {
   ): Promise<BrowserSurfaceCaptureImage>;
 }
 
-/** Chromium sometimes refuses the copy ("UnknownVizError"). Callers keep the
- * image they already have either way, so that is no capture rather than a
- * failed command. */
+/** Chromium sometimes refuses the copy ("UnknownVizError") or never answers.
+ * Callers keep the image they already have either way, so that is no capture
+ * rather than a failed command. */
 export async function captureBrowserSurface(
   contents: BrowserSurfaceCapturable,
   maximumBytes: number,
 ): Promise<string | null> {
-  const image = await contents
-    .capturePage(undefined, { stayHidden: true, stayAwake: true })
-    .catch(() => null);
+  const image = await captureWithin(
+    contents.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+  ).catch(() => null);
   return image ? browserSurfaceCaptureDataUrl(image, maximumBytes) : null;
 }
 
