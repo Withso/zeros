@@ -388,20 +388,26 @@ describe("settings in zeros.db", () => {
   });
 
   it("imports from each channel's own settings folder into its own database (D55)", () => {
-    writeFileSync(path.join(settingsDir("stable-settings"), "settings.toml"), '[git]\nbase_branch = "stable"\n');
+    // git.branch_prefix lives in zeros.db for this layer: a shared database would leak Beta's edit into Stable.
+    writeFileSync(path.join(settingsDir("stable-settings"), "settings.toml"), '[git]\nbranch_prefix = "stable"\n');
     useDb("stable");
     importLocalSettingsAtBoot();
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "stable" });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "stable" });
 
-    writeFileSync(path.join(settingsDir("beta-settings"), "settings.toml"), '[git]\nbase_branch = "beta"\n');
+    writeFileSync(path.join(settingsDir("beta-settings"), "settings.toml"), '[git]\nbranch_prefix = "beta"\n');
     useDb("beta");
     importLocalSettingsAtBoot();
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "beta" });
-    opSettingsWrite("user", { git: { base_branch: "beta-edit" } });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "beta" });
+    opSettingsWrite("user", { git: { branch_prefix: "beta-edit" } });
 
     process.env.ZEROS_USER_SETTINGS_DIR = path.join(dir, "stable-settings");
     useDb("stable");
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "stable" });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "stable" });
+
+    process.env.ZEROS_USER_SETTINGS_DIR = path.join(dir, "beta-settings");
+    useDb("beta");
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "beta-edit" });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "beta-edit" } });
   });
 
   it("keeps MCP servers in the repository file while other values go to zeros.db", () => {
@@ -559,12 +565,13 @@ describe("settings that have no screen yet stay in the file (D62)", () => {
     const ref = { layer: "workspace-local" as const, checkout: worktree };
 
     opSettingsWrite("workspace-local", { design: { directory: "designs" }, scripts: { setup: "ws-setup" } }, worktree);
-    const file = workspaceSettingsPath(worktree);
+    const file = path.join(worktree, ".zeros", "settings.toml");
+    expect(workspaceSettingsPath(worktree)).toBe(file);
     expect(readFileSync(file, "utf8")).toContain('setup = "ws-setup"');
     expect(readFileSync(file, "utf8")).not.toContain("designs");
     expect(readSettingsLayer(ref).doc).toEqual({ design: { directory: "designs" } });
 
-    writeFileSync(file, '[design]\ndirectory = "edited"\n[scripts]\nsetup = "edited-setup"\n');
+    writeFileSync(file, '[design]\ndirectory = "edited"\n[scripts]\nsetup = "edited-setup"\n', { mode: 0o600 });
     expect(opSettingsResolve(worktree, main).effective.design).toMatchObject({ directory: "designs" });
     expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "edited-setup" });
   });
