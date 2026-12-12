@@ -267,12 +267,24 @@ suite("history positions of a long chat, read from either end of the position in
       await expect(apply(["DROP INDEX cloud_v2_messages_position", system, rows(50_001)])).rejects.toEqual(refusal(/more than 50,000 rows/));
     }, 60_000);
 
-    it("refuses the same way when another session's lock outlasts the size check", async () => {
+    /** Running out of time or being cancelled says so, apart from a table too large or a wrong index. */
+    const contended = expect.objectContaining({ code: "55P03", message: expect.stringMatching(/within 4 s, or was cancelled/),
+      hint: expect.stringMatching(/another transaction's lock.*CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position/) });
+
+    it.each([["outlasts the size check", false], ["is cancelled while waiting", true]])(
+      "refuses as contention when another session's lock %s", async (_name, cancel) => {
       await pool.query("DROP INDEX cloud_v2_messages_position");
       const blocker = await pool.connect();
       try {
         await blocker.query("BEGIN; LOCK TABLE cloud_v2_messages IN ACCESS EXCLUSIVE MODE");
-        await expect(apply()).rejects.toEqual(refusal(/within 4 s/));
+        const applying = apply();
+        if (cancel) {
+          // The migration's text starts with its phase header; the statement waits on the blocker's lock.
+          for (let cancelled = 0, deadline = Date.now() + 3_000; !cancelled && Date.now() < deadline;)
+            cancelled = (await pool.query(`SELECT count(pg_cancel_backend(pid))::int AS n FROM pg_stat_activity
+              WHERE wait_event_type='Lock' AND query LIKE '-- zeros-migration: expand%' AND pid<>pg_backend_pid()`)).rows[0].n;
+        }
+        await expect(applying).rejects.toEqual(contended);
       } finally {
         await blocker.query("ROLLBACK"); blocker.release();
         await pool.query("CREATE INDEX IF NOT EXISTS cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id)");

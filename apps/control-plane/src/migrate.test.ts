@@ -500,11 +500,20 @@ describe("migration runner connection boundary", () => {
       + "or cloud_v2_messages_position is invalid or defined differently. Build it first without blocking writes, dropping a different "
       + "or invalid one with DROP INDEX CONCURRENTLY cloud_v2_messages_position: CREATE INDEX CONCURRENTLY IF NOT EXISTS "
       + "cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id); then run the migration again.");
-    // Only that file's refusal carries it: another failure of the file, or the same state from another file, stays bare.
-    for (const [target, code] of [[file, "57014"], [LADDER[0]!, "55000"]] as const) {
+    // Running out of time or being cancelled, usually behind another transaction's lock, has its own instruction.
+    const contended = await fail(file, "55P03");
+    expect(contended).toBeInstanceOf(MigrationOperatorError);
+    expect(contended.message).toBe(`Migration ${file} failed (SQLSTATE 55P03). cloud_v2_messages_position was not checked and built `
+      + "within 4 s, or was cancelled, most likely while waiting for another transaction's lock on cloud_v2_messages. Find and end "
+      + "long-running transactions on that table (pg_stat_activity, pg_locks), then run the migration again. Only if it still runs "
+      + "out of time on a large table, build the index first: CREATE INDEX CONCURRENTLY IF NOT EXISTS cloud_v2_messages_position ON "
+      + "cloud_v2_messages (workspace_id, chat_id, ord, msg_id).");
+    // Only that file's refusals carry one: another failure of the file, an inherited property name, or the same state from
+    // another file stays bare.
+    for (const [target, code] of [[file, "57014"], [file, "constructor"], [file, "toString"], [LADDER[0]!, "55000"], [LADDER[0]!, "55P03"]] as const) {
       const other = await fail(target, code);
       expect(other).not.toBeInstanceOf(MigrationOperatorError);
-      expect(other.message).toBe(`Migration ${target} failed (SQLSTATE ${code}).`);
+      expect(other.message).toBe(`Migration ${target} failed${/^[0-9A-Z]{5}$/.test(code) ? ` (SQLSTATE ${code})` : ""}.`);
     }
   });
 

@@ -11,9 +11,10 @@ SET LOCAL statement_timeout = '4s';
 --
 -- The runner wraps each migration in a transaction, so the build here cannot be CONCURRENTLY. It runs only on a table
 -- of at most 50,000 rows, counted exactly: about 0.15 s on a development machine, so a slower database stays well
--- inside 4 s. A larger table, a size check or build that runs out of time, or an index of this name with another
--- definition or left invalid by a failed concurrent build fails the migration with SQLSTATE 55000 and writes nothing;
--- the runner then prints its fixed instruction (src/migrate.ts MIGRATION_OPERATOR_INSTRUCTIONS). Production's row
+-- inside 4 s. A larger table, or an index of this name with another definition or left invalid by a failed concurrent
+-- build, fails the migration with SQLSTATE 55000 and writes nothing. A check or build that runs out of time or is
+-- cancelled, most likely behind another transaction's lock, fails with 55P03: end that transaction and run it again.
+-- The runner prints a fixed instruction for each (src/migrate.ts MIGRATION_OPERATOR_INSTRUCTIONS). Production's row
 -- count is confirmed before deploy. Build the index outside the migration, which blocks no writes, and run it again;
 -- an index with exactly this definition makes this migration a no-op:
 --   DROP INDEX CONCURRENTLY IF EXISTS cloud_v2_messages_position;  -- only when one with another definition exists
@@ -44,7 +45,10 @@ BEGIN
     END IF;
     CREATE INDEX cloud_v2_messages_position ON cloud_v2_messages (workspace_id, chat_id, ord, msg_id);
   EXCEPTION WHEN query_canceled THEN
-    RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'cloud_v2_messages_position was not checked and built within 4 s', HINT = remedy;
+    -- Usually another transaction's lock, rarely a large table's build: its own state, so its own instruction.
+    RAISE EXCEPTION USING ERRCODE = '55P03', MESSAGE = 'cloud_v2_messages_position was not checked and built within 4 s, or was cancelled',
+      HINT = 'Most likely another transaction''s lock on cloud_v2_messages: end it and run the migration again. Only if it still '
+        || 'runs out of time on a large table: ' || remedy;
   END;
 END
 $$;
