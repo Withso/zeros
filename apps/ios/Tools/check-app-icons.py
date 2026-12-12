@@ -27,10 +27,10 @@ def check(app: Path) -> None:
         check=True, capture_output=True, text=True).stdout)
     entries = [entry for entry in catalog if isinstance(entry, dict)]
     names = {entry.get("Name") for entry in entries}
-    # App Store Connect rejects a 1024 px icon that has an alpha channel.
+    # App Store Connect rejects a 1024 px icon that has an alpha channel. A neutral
+    # icon such as Production's white-on-graphite compiles to a grey rendition.
     if not any(entry.get("Name") == expected and entry.get("AssetType") == "Icon Image"
-               and "Appearance" not in entry and entry.get("ColorModel") == "RGB"
-               and entry.get("Opaque") and entry.get("PixelWidth") == entry.get("PixelHeight") == 1024
+               and "Appearance" not in entry and entry.get("Opaque") and entry.get("PixelWidth") == entry.get("PixelHeight") == 1024
                for entry in entries):
         sys.exit(f"error: {bundle} Assets.car has no opaque 1024 px {expected} image")
     others = set(ICONS.values()) - {expected}
