@@ -9,7 +9,7 @@ export function localWorkspaceCreationError(input: {
   return input.organizationId?.trim() || input.placement === "cloud"
     ? new GitError({
         code: "VALIDATION_FAILED",
-        message: "Organization workspaces must be created in the cloud. Select Personal for a local workspace.",
+        message: "Organization workspaces must be created in the cloud. Local workspaces belong to this computer, not to an organization.",
       })
     : null;
 }

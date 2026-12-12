@@ -83,7 +83,7 @@ describe("paused cloud entry points", () => {
   });
 
   it("opens the Local General, with computer use in it, for a saved Computer use page", () => {
-    state.organization = { id: "personal", isPersonal: true } as OrganizationSummary;
+    state.organization = { id: "local-personal", isPersonal: true } as OrganizationSummary;
     state.section = "user:computer-use";
     const html = settings();
     expect(html).toMatch(/<h1[^>]*>General<\/h1>/);

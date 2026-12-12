@@ -152,11 +152,11 @@ export function DispatcherPage(props: DispatcherPageProps) {
 }
 
 /** Where "Manage repositories" leads: the Cloud Computer before connection levels; the
- * organization's Connections page for every member of a multi-person organization;
- * otherwise Personal → Integrations, which holds both groups. */
-export function githubManageSection(leveled: boolean, connections: { solo: boolean } | null | undefined, personal: boolean) {
+ * organization's Connections page for every member of a multi-person organization (a
+ * default one included); otherwise Integrations, which holds both groups. */
+export function githubManageSection(leveled: boolean, connections: { solo: boolean } | null | undefined) {
   if (!leveled) return "cloud-computer" as const;
-  return connections && !connections.solo && !personal ? "org-github" as const : "integrations" as const;
+  return connections && !connections.solo ? "org-github" as const : "integrations" as const;
 }
 
 function ActiveDispatcherPage({
@@ -295,8 +295,9 @@ function ActiveDispatcherPage({
   const computerIdentity = cloud.computerOwner ? JSON.parse(cloud.computerOwner) as [string, string] : null;
   // The Cloud side offers what the organization's cloud runs (its connected cloud logins), never this Mac's logins.
   const cloudAgents = useCloudCreateAgents(computerIdentity?.[0] ?? null, computerIdentity?.[1] ?? null, active && placement === "cloud", agents);
-  // The personal home has no Cloud Computer yet; its cloud side keeps a device draft so the prompt survives a flip.
-  const personalHome = Boolean(unified && cloud.organization?.isPersonal && !cloud.cloudOrganization);
+  // An owner with no cloud of its own (the device entry, or a default organization
+  // without cloud) keeps a device draft on its cloud side so the prompt survives a flip.
+  const personalHome = Boolean(unified && cloud.organization && !cloud.cloudOrganization);
   const draftOwnerFor = (target: CreatePlacement) =>
     target === "cloud" && !computerIdentity ? (personalHome ? "local" : null) : createComposerDraftOwner({
       backend: CONTROL_PLANE_URL,
@@ -673,7 +674,7 @@ function ActiveDispatcherPage({
   const leveled = (cloud.computerRepositories ?? []).some(repository => repository.level);
   const githubLevels = useGithubLevels(me?.user.id ?? "", cloudOrganizationFor(activeOrganization)?.id ?? "",
     active && unified && leveled && !!me);
-  const manageSection = githubManageSection(leveled, githubLevels.connections, !!activeOrganization?.isPersonal);
+  const manageSection = githubManageSection(leveled, githubLevels.connections);
   const openManageRepositories = () => {
     requestUserSettingsSection(manageSection);
     dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
@@ -752,7 +753,7 @@ function ActiveDispatcherPage({
               selected={cloud.project}
               rememberedId={cloud.rememberedProjectId}
               organizationName={projectOwner?.name ?? "Organization"}
-              personal={projectOwner?.isPersonal === true}
+              personal={cloud.githubLevels.connections?.solo === true}
               active={active}
               open={projectMenuOpen}
               onOpenChange={setProjectMenuOpen}

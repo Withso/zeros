@@ -133,7 +133,7 @@ const changed = () =>
 const METHOD_NAMES = { "github-app": "GitHub App", pat: "personal access token" } as const;
 function githubAccountMismatchMessage(method: CloudGithubMethod, login: string, peerMethod: CloudGithubMethod, peerLogin: string): string {
   return `This ${METHOD_NAMES[method]} is for @${login}, but your ${METHOD_NAMES[peerMethod]} is for @${peerLogin}. `
-    + `Use one GitHub account for both, or disconnect the ${METHOD_NAMES[peerMethod]} in Personal → Integrations → GitHub.`;
+    + `Use one GitHub account for both, or disconnect the ${METHOD_NAMES[peerMethod]} in Settings → Integrations → GitHub.`;
 }
 function assertMethodIdentity(value: Snapshot, method: CloudGithubMethod, identity: CloudGithubAccount): void {
   const peer = value.rows.find(row => row.method !== method);

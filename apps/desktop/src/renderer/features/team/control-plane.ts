@@ -59,6 +59,9 @@ export type OrganizationSummary = {
   seat?: OrganizationSeat;
   /** §16: "membership" once every member may open the organization's cloud workspaces; absent from an older control plane. */
   workspaceAccess?: "membership";
+  /** Whether people can be invited now; a default organization's wait for
+   * team plans (D58). Absent from an older control plane. */
+  invitations?: { available: boolean };
 };
 export type TeamSummary = OrganizationSummary;
 

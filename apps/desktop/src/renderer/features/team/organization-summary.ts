@@ -14,6 +14,7 @@ export type OrganizationSummaryWire = {
   workspaceCapabilities?: { local?: boolean; cloud?: boolean };
   teamCapabilities?: { multiple?: boolean; canCreate?: boolean };
   seat?: OrganizationSeat;
+  invitations?: { available?: unknown };
 };
 
 /**
@@ -56,5 +57,16 @@ export function normalizeOrganizationSummary(
     workspaceCapabilities: { local: isPersonal, cloud },
     teamCapabilities: { multiple: false, canCreate: false },
     ...(seat ? { seat } : {}),
+    ...(typeof value.invitations?.available === "boolean"
+      ? { invitations: { available: value.invitations.available } }
+      : {}),
   };
+}
+
+/** Whether this organization takes invitations now. An older control plane
+ * omits the answer; it refused every default organization's (409). */
+export function organizationInvitationsOpen(
+  organization: Pick<OrganizationSummary, "isPersonal" | "invitations">,
+): boolean {
+  return organization.invitations?.available ?? !organization.isPersonal;
 }

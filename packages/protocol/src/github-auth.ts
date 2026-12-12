@@ -378,5 +378,5 @@ export function githubAccountMismatchMessage(
 ): string {
   const who = (value: string | undefined) => value ? `@${value}` : "another account";
   return `This ${GITHUB_METHOD_NAMES[method]} is for ${who(login)}, but your ${GITHUB_METHOD_NAMES[peerMethod]} is for ${who(peerLogin)}. `
-    + `Use one GitHub account for both, or disconnect the ${GITHUB_METHOD_NAMES[peerMethod]} in Personal → Integrations → GitHub.`;
+    + `Use one GitHub account for both, or disconnect the ${GITHUB_METHOD_NAMES[peerMethod]} in Settings → Integrations → GitHub.`;
 }

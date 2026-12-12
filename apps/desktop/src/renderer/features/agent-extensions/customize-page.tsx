@@ -1,5 +1,7 @@
 import { useActiveOrganization, useTeams, getOrganizationStoreGeneration } from "../team/team-store";
 import { OrganizationMcpPage } from "./mcp-organization-page";
+import { usableCloudOrganization } from "../team/cloud-owner";
+import type { OrganizationSummary } from "../team/control-plane";
 // ──────────────────────────────────────────────────────────
 // Customize page — agent capabilities, scoped User / per-repo
 // ──────────────────────────────────────────────────────────
@@ -335,6 +337,13 @@ function LocalCustomizePage({
   );
 }
 
+/** An organization whose MCP servers the control plane keeps gets their page;
+ * the device entry, and a default organization without its cloud (the server
+ * keeps none for it then), edit this computer's servers. */
+export function customizeOwnerPage(organization: OrganizationSummary | null | undefined): "organization" | "device" {
+  return usableCloudOrganization(organization) ? "organization" : "device";
+}
+
 export function CustomizePage({ surfaceActive = true }: { surfaceActive?: boolean }) {
   const organization = useActiveOrganization();
   const { me } = useTeams();
@@ -342,7 +351,7 @@ export function CustomizePage({ surfaceActive = true }: { surfaceActive?: boolea
   // organization gets a fresh instance so no state crosses owners.
   if (isFeatureEnabled("customize-redesign"))
     return <CustomizeRedesign key={`${getOrganizationStoreGeneration()}:${me?.user.id ?? ""}:${organization?.id ?? "local"}`} surfaceActive={surfaceActive} />;
-  return organization && !organization.isPersonal
+  return customizeOwnerPage(organization) === "organization" && organization
     ? <OrganizationMcpPage key={`${getOrganizationStoreGeneration()}:${me?.user.id}:${organization.id}`} organization={organization} surfaceActive={surfaceActive} />
     : <LocalCustomizePage surfaceActive={surfaceActive} />;
 }

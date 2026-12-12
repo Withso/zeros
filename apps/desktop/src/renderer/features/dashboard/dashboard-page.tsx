@@ -150,6 +150,7 @@ import {
   localWorkShowsEverywhere,
   personalCloudApplicabilityState,
 } from "../team/organization-capabilities";
+import { isDeviceOrganizationEntry } from "../team/personal-organization";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useFolderWorkspaces } from "../../state/use-folder-workspaces";
 import type { Project } from "../../state/projects-store";
@@ -215,9 +216,9 @@ export function DashboardPage() {
   );
   const activePage = useActivePage();
   const active = useDocumentActive(activePage === "dashboard");
-  const owner = activeOrganization?.isPersonal
+  const owner = !activeOrganization || isDeviceOrganizationEntry(activeOrganization)
     ? "local"
-    : (activeOrganization?.id ?? "local");
+    : activeOrganization.id;
   const preferences = useDashboardPreferences();
   const includesArchives = preferences.archive !== "active";
   const personalCloudApplicability = personalCloudApplicabilityState({
@@ -252,9 +253,10 @@ export function DashboardPage() {
   const [search, setSearch] = useState({ owner, query: "" });
   const query = search.owner === owner ? search.query : "";
   const setQuery = (value: string) => setSearch({ owner, query: value });
-  // Team sharing: By (anyone, me, a person) and the Creator's name, only for an organization that shares.
+  // Team sharing: By (anyone, me, a person) and the Creator's name, only for an
+  // organization the server says shares; a default organization's once others share in it.
   const sharingOrganizationId =
-    activeOrganization && !activeOrganization.isPersonal ? activeOrganization.id : null;
+    activeOrganization && !isDeviceOrganizationEntry(activeOrganization) ? activeOrganization.id : null;
   const sharing = useSharingOrganization(sharingOrganizationId);
   const roster = useOrganizationRoster(sharingOrganizationId, sharing && active);
   const me = useMyUserId();
@@ -275,7 +277,7 @@ export function DashboardPage() {
     [sharing, sharingOrganizationId, byValue, setBy, roster, me],
   );
   const ownerName = (workspace: Workspace) => {
-    if (!workspace.organizationId || activeOrganization?.isPersonal)
+    if (!workspace.organizationId || isDeviceOrganizationEntry(activeOrganization))
       return localWorkShowsEverywhere() ? "You" : "Local";
     const creator = sharing ? creatorOf(workspace) : null;
     if (creator) return creator === me ? "You" : memberName(roster, creator);

@@ -20,8 +20,9 @@ export function defaultOrganizationRow(
     logo: null,
     role: "owner",
     isPersonal: true,
-    // A control plane before `isDefault` sends only `isPersonal`.
-    ...(options.olderServer ? {} : { isDefault: true }),
+    // A control plane before `isDefault` sends only `isPersonal`. Invitations
+    // wait for team plans (D58).
+    ...(options.olderServer ? {} : { isDefault: true, invitations: { available: false } }),
     defaultTeamId: null,
     workspaceCapabilities: { local: true, cloud },
     teamCapabilities: { multiple: false, canCreate: false },
@@ -39,7 +40,7 @@ export function teamOrganizationRow(
     logo: null,
     role: options.role ?? "admin",
     isPersonal: false,
-    ...(options.olderServer ? {} : { isDefault: false }),
+    ...(options.olderServer ? {} : { isDefault: false, invitations: { available: true } }),
     defaultTeamId: null,
     workspaceCapabilities: { local: false, cloud: options.cloud ?? true },
     teamCapabilities: { multiple: false, canCreate: false },

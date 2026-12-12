@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   GITHUB_AUTH_METHODS,
+  githubAccountMismatchMessage,
   githubCredentialToken,
   isGithubAuthMethod,
   sanitizeGithubCredential,
@@ -137,5 +138,13 @@ describe("account-mode GitHub App cache", () => {
   it("rejects an unknown source or a malformed connection id", () => {
     expect(sanitizeGithubCredential({ ...cache, source: "legacy" })).toBeNull();
     expect(sanitizeGithubCredential({ ...cache, connectionId: "bad id\n" })).toBeNull();
+  });
+});
+
+describe("the GitHub account mismatch message", () => {
+  it("points to Settings, which every organization has, not a Personal group", () => {
+    const message = githubAccountMismatchMessage("github-app", "ada", "pat", "grace");
+    expect(message).toContain("in Settings → Integrations → GitHub.");
+    expect(message).not.toContain("Personal");
   });
 });
