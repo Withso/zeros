@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import type { Options, Query, Settings, SDKUserMessage, PermissionResult, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, Query, Settings, SDKUserMessage, PermissionResult, PermissionUpdate, UserDialogRequest, UserDialogResult } from "@anthropic-ai/claude-agent-sdk";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeAvailableCommands, claudeQuestionHookOutput, formatAnswerForClaude, claudePermissionMode, claudeRequiresExplicitApproval, type QuestionResponse, type ContentBlock, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
@@ -64,6 +64,21 @@ interface Process {
 }
 interface Turn extends Deferred<PromptResponse> { uuids: Set<string>; model?: string; observed?: boolean }
 interface Receipt extends Deferred<SteerOutcome> { timer?: ReturnType<typeof setTimeout> }
+/** Local's edit family: the SDK suggests only a mode change for these, so the
+ * workspace choice saves one explicit allow rule per edit tool. Bash and other
+ * tools never get a synthesized tool-wide rule. */
+const EDIT_TOOLS = ["Write", "Edit", "MultiEdit", "NotebookEdit"] as const;
+
+/** The rule "Allow for this workspace" saves, written to the checkout's
+ * `.claude/settings.local.json` in this VM only. */
+function claudeWorkspaceRules(name: string, suggestions: PermissionUpdate[] | undefined): { name: string; rules: PermissionUpdate[] } | undefined {
+  const scoped = (suggestions ?? []).filter(update => update.type === "addRules" && update.behavior === "allow")
+    .map(update => ({ ...update, destination: "localSettings" as const }));
+  if (scoped.length) return { name: "Allow for this workspace", rules: scoped };
+  if (!(EDIT_TOOLS as readonly string[]).includes(name)) return undefined;
+  return { name: "Allow all edits in this workspace",
+    rules: [{ type: "addRules", rules: EDIT_TOOLS.map(toolName => ({ toolName })), behavior: "allow", destination: "localSettings" }] };
+}
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** One persistent SDK query owns a conversation, including native background
@@ -416,15 +431,30 @@ export class ClaudeDriver implements Driver {
     }
     const session = this.input!, nativeId = options.toolUseID ?? randomUUID();
     const signal = AbortSignal.any([process.abort.signal, options.signal]);
-    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, allowLocalPolicies: false,
-      ...(claudeRequiresExplicitApproval(options) ? { requiresExplicitApproval: true } : {}), ...claudeAutoUncheckedGate(options),
+    const native = claudeRequiresExplicitApproval(options), unchecked = claudeAutoUncheckedGate(options);
+    // Like Local: a plan exit and an explicit native gate stay once-only.
+    // Otherwise the chat choice is the renderer's chat policy, and the
+    // workspace choice saves Claude's scoped rule in this VM's local settings.
+    const broad = !native && !unchecked.requiresExplicitApproval && name !== "ExitPlanMode";
+    const workspace = broad ? claudeWorkspaceRules(name, options.suggestions) : undefined;
+    const request = { sessionId: session.sessionId, nativeRequestId: nativeId, ...(broad ? {} : { allowLocalPolicies: false }),
+      ...(native ? { requiresExplicitApproval: true } : {}), ...unchecked,
       toolCall: { toolCallId: this.mapper!.toolCallIdFor(nativeId) ?? nativeId, nativeToolCallId: nativeId, title: name,
         kind: name === "ExitPlanMode" ? "switch_mode" as const : "other" as const, rawInput: payload, status: "pending" as const },
       options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" as const },
+        ...(broad ? [{ optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" as const }] : []),
+        ...(workspace ? [{ optionId: "allow_project", name: workspace.name, kind: "allow_always_project" as const }] : []),
         { optionId: "reject_once", name: "Deny", kind: "reject_once" as const }] };
     const response = await nativeInputResponse(session.onPermission ? () => session.onPermission!(cleanInteraction(request, session), signal) : undefined,
       signal, { outcome: { outcome: "cancelled" } } as import("@zeros/protocol/agent-events").RequestPermissionResponse);
-    if (response.outcome.outcome === "selected" && response.outcome.optionId === "allow_once") {
+    const optionId = response.outcome.outcome === "selected" ? response.outcome.optionId : undefined;
+    // A stale choice must not grant more than this request offered.
+    if (!request.options.some(option => option.optionId === optionId)) return { behavior: "deny", message: "User denied this tool call." };
+    if (optionId === "allow_project" && workspace) {
+      this.mapper!.noteProjectRuleTool(options.toolUseID);
+      return { behavior: "allow", updatedInput: payload, updatedPermissions: workspace.rules };
+    }
+    if (optionId === "allow_once" || optionId === "allow_always") {
       if (name === "ExitPlanMode") process.planExitApproved = true;
       return { behavior: "allow", updatedInput: payload };
     }
