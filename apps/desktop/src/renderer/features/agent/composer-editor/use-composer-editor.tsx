@@ -24,7 +24,8 @@ import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import { Placeholder, UndoRedo } from "@tiptap/extensions";
 import { closeHistory } from "@tiptap/pm/history";
-import { TextSelection } from "@tiptap/pm/state";
+import { TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { X as XIcon } from "lucide-react";
 
 import "./composer-editor.css";
@@ -45,7 +46,12 @@ import { serializeComposer, type ComposerSerialized } from "./serialize";
 import { filesToAttachments, textFileAttachment } from "./attachment-io";
 import { registerAttachmentSourceOwner } from "../attachment-source-retention";
 import { classifyComposerPaste, longPasteToAttachment } from "./long-paste";
-import { copyComposerSelection, pasteComposerClipboard } from "./clipboard";
+import {
+  copyComposerSelection,
+  pasteComposerClipboard,
+  type PlacedCloudAttachmentTransfer,
+} from "./clipboard";
+import { readCloudAttachmentFile } from "../cloud-attachment-copy";
 import {
   collectAttachmentIds,
   collectSourceKeys,
@@ -258,6 +264,29 @@ export function removeBySourceKey(ed: Editor, sourceKey: string): boolean {
   return true;
 }
 
+function pastedPathIntact(doc: ProseMirrorNode, range: { from: number; to: number; text: string }): boolean {
+  return range.from >= 0 && range.to <= doc.content.size && range.from <= range.to &&
+    doc.textBetween(range.from, range.to, "\n") === range.text;
+}
+
+/** Swap a cross-workspace paste's path text for its copied chips, as its own
+ *  undo step. False once the user has edited that text. The side store must
+ *  already hold the bytes. */
+export function replacePastedPathWithAttachments(
+  ed: Editor,
+  range: { from: number; to: number; text: string; groupName?: string },
+  attachments: readonly ComposerAttachment[],
+): boolean {
+  if (attachments.length === 0 || !pastedPathIntact(ed.state.doc, range)) return false;
+  const { schema } = ed.state;
+  const nodes = attachmentNodeContent(attachments, range.groupName)
+    .filter(node => node.type === "attachment")
+    .map(node => schema.nodeFromJSON(node));
+  ed.view.dispatch(closeHistory(ed.state.tr.replaceWith(range.from, range.to, nodes)));
+  ed.view.dispatch(closeHistory(ed.state.tr));
+  return true;
+}
+
 /** Insert attachments just after besideId's node (a video's key frames), as
  *  their own undo step, so ⌘Z removes them and keeps the video. The caret maps
  *  through the insert. False once that node is gone. The side store must
@@ -325,6 +354,7 @@ export function useComposerEditor(
   const videoReadsRef = useRef(
     new Map<string, { read: Promise<void>; controller: AbortController }>(),
   );
+  const cloudCopiesRef = useRef(new Map<Promise<void>, AbortController>());
   useEffect(() => registerAttachmentSourceOwner(() => [...attachmentMapRef.current.values()]), []);
   // Seed staged attachment bytes from the initial content ONCE (draft/edit).
   const seededRef = useRef(false);
@@ -732,6 +762,7 @@ export function useComposerEditor(
     (files: FileList | File[] | null | undefined) => Promise<void>
   >(async () => {});
   const insertPastedTextRef = useRef<(text: string) => void>(() => {});
+  const copyCloudAttachmentsRef = useRef<(placed: PlacedCloudAttachmentTransfer[]) => void>(() => {});
   const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
   const ime = imeRef.current ??= createImeEnterGuard();
 
@@ -754,7 +785,8 @@ export function useComposerEditor(
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
       handlePaste: (view, event) => {
-        if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current)) return true;
+        if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current,
+          placed => copyCloudAttachmentsRef.current(placed))) return true;
         const payload = classifyComposerPaste(event.clipboardData);
         if (!payload) {
           // A paste is its own undo step: never merged with the typing just
@@ -907,12 +939,83 @@ export function useComposerEditor(
       .map(([, { read }]) => read);
   }, []);
   const hasPendingAttachmentReads = useCallback(
-    () => videoReadsInDocument().length > 0,
+    () => videoReadsInDocument().length > 0 || cloudCopiesRef.current.size > 0,
     [videoReadsInDocument],
   );
   const waitForAttachmentReads = useCallback(async () => {
-    await Promise.allSettled(videoReadsInDocument());
+    await Promise.allSettled([...videoReadsInDocument(), ...cloudCopiesRef.current.keys()]);
   }, [videoReadsInDocument]);
+
+  // A chip pasted from another cloud workspace lands as its source path. Read
+  // each file from that workspace and swap the untouched path text for a fresh
+  // upload; on failure the path stays and a toast names the file.
+  const abandonCloudCopies = useCallback(() => {
+    for (const controller of cloudCopiesRef.current.values()) controller.abort();
+    cloudCopiesRef.current.clear();
+  }, []);
+  useEffect(() => abandonCloudCopies, [abandonCloudCopies, cwd]);
+  const copyCloudAttachments = useCallback(
+    (placed: PlacedCloudAttachmentTransfer[]) => {
+      const ed = editorRef.current;
+      if (!ed || ed.isDestroyed) return;
+      const capturedCwd = optsRef.current.cwd;
+      const controller = new AbortController();
+      const { signal } = controller;
+      const ranges = placed.map(transfer => ({ ...transfer }));
+      const track = ({ transaction, appendedTransactions = [] }: { transaction: Transaction; appendedTransactions?: Transaction[] }) => {
+        for (const { mapping } of [transaction, ...appendedTransactions])
+          for (const range of ranges) {
+            range.from = mapping.map(range.from, 1);
+            range.to = Math.max(range.from, mapping.map(range.to, -1));
+          }
+      };
+      ed.on("transaction", track);
+      const current = () =>
+        !signal.aborted && !ed.isDestroyed && editorRef.current === ed && optsRef.current.cwd === capturedCwd;
+      const untouched = (range: (typeof ranges)[number]) => pastedPathIntact(ed.state.doc, range);
+      const copy = (async () => {
+        const read = await Promise.all(ranges.map(async range => {
+          try {
+            return { range, files: await Promise.all(range.attachments.map(a => readCloudAttachmentFile(a, signal))) };
+          } catch (error) {
+            if (current() && untouched(range)) {
+              const name = range.groupName ?? range.attachments.map(a => a.name).join(", ");
+              const reason = error instanceof Error && error.message ? error.message.replace(/\.?$/, ".") : "";
+              toast.error(`Couldn't copy ${name}`, { description: `${reason} Its path was pasted instead.`.trim() });
+            }
+            return null;
+          }
+        }));
+        if (!current()) return;
+        const v = optsRef.current;
+        let replaced = false;
+        // Replace from the end so earlier positions stay valid.
+        for (const item of read.filter(Boolean).sort((a, b) => b!.range.from - a!.range.from)) {
+          const { range, files } = item!;
+          if (!untouched(range)) continue;
+          const atts = await filesToAttachments(files, {
+            agentName: v.agentName,
+            agentSupportsImage: v.agentSupportsImage,
+            modelId: v.modelId,
+            portableSources: v.portableAttachmentSources,
+          });
+          if (!current() || !untouched(range)) continue;
+          // The side store must hold the bytes before onUpdate stages the nodes.
+          for (const a of atts) attachmentMapRef.current.set(a.id, a);
+          replaced = replacePastedPathWithAttachments(ed, range, atts) || replaced;
+        }
+        if (!replaced) return;
+        setIsEmpty(ed.isEmpty);
+        syncSourceKeys(ed);
+      })().catch(() => {}).finally(() => {
+        ed.off("transaction", track);
+        cloudCopiesRef.current.delete(copy);
+      });
+      cloudCopiesRef.current.set(copy, controller);
+    },
+    [syncSourceKeys],
+  );
+  copyCloudAttachmentsRef.current = copyCloudAttachments;
 
   const insertFiles = useCallback(
     async (files: FileList | File[] | null | undefined, options?: { focus?: boolean; atEnd?: boolean; groupName?: string }) => {
