@@ -33,7 +33,7 @@ struct IdentityTests {
         #expect(Bundle.main.object(forInfoDictionaryKey: "ITSAppUsesNonExemptEncryption") as? Bool == false)
         let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
         let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
-        #expect(primary?["CFBundleIconName"] as? String == "AppIcon")
+        #expect(primary?["CFBundleIconName"] as? String == "AppIconAlpha")
     }
 
     @Test func installedAppSupportsOnlyIPhoneWithDefaultOrientations() throws {

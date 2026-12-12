@@ -49,6 +49,22 @@ database("local commands and notifications follow the active turn's person", () 
     expect(await response.json()).toMatchObject({ state: "pending", mac: f.creator.id });
   });
 
+  it("gives the same person's iPhone turn no Mac, then restores the Mac for their next desktop turn", async () => {
+    const mac = await register(), first = f.prompt(), sessionId = `session_${randomUUID()}`;
+    await pool.query(`INSERT INTO auth_sessions(provider,provider_session_id,provider_sub,user_id,client_kind,status,provider_session_expires_at)
+      VALUES('workos',$1,$2,$3,'ios','active',now()+interval '1 day')`, [sessionId, f.creator.identity.subject, f.creator.id]);
+    f.actors.set("creator-ios", { ...f.creator, authentication: { ...f.creator.authentication, sessionId, clientKind: "ios" } });
+    expect((await send(first, f.creator, mac.headers)).status).toBe(201);
+    await end(await f.dispatch(first));
+    const fromIos = f.prompt(); expect((await send(fromIos, f.creator, { "x-test-actor": "creator-ios" })).status).toBe(201);
+    const phone = await f.dispatch(fromIos), refused = await command(phone.begun.contextId, randomUUID(), f.creator.id);
+    expect(refused.status).toBe(201); expect(await refused.json()).toMatchObject({ state: "terminal", result: { outcome: "no_target" } });
+    expect((await pool.query("SELECT sender_device_id FROM cloud_v2_execution_contexts WHERE id=$1", [phone.begun.contextId])).rows[0].sender_device_id).toBeNull();
+    await end(phone);
+    const again = await f.dispatch(f.prompt()), response = await command(again.begun.contextId);
+    expect(response.status).toBe(201); expect(await response.json()).toMatchObject({ state: "pending", mac: f.creator.id });
+  });
+
   it("gives no target to a person who never sent a desktop-bound message, even with an explicit Mac", async () => {
     const aMac = await register(); await register(f.viewer);
     const input = f.prompt(); expect((await send(input, f.creator, aMac.headers)).status).toBe(201);
