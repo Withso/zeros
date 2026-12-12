@@ -9,13 +9,17 @@ import { visualizationSnapshot } from "./visualization-result";
 
 type Kit = typeof import("../../../shared/visualize/html");
 
-function Viewer({ doc }: { doc: Visualization }) {
+// Leaving a chat unmounts its cards, so each card's view outlives it here.
+const views = new Map<string, unknown>();
+const viewLimit = 64;
+
+function Viewer({ doc, id }: { doc: Visualization; id: string }) {
   const [bundle, setBundle] = useState<{ html: string; kit: Kit }>();
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [height, setHeight] = useState(360);
   const frame = useRef<HTMLIFrameElement>(null);
-  const state = useRef<unknown>(null);
+  const state = useRef<unknown>(views.get(id) ?? null);
   const variant = useThemeVariant();
   const revision = useAppThemeRevision();
 
@@ -34,11 +38,14 @@ function Viewer({ doc }: { doc: Visualization }) {
       if (event.data?.type === "zeros-visualization-close") setExpanded(false);
       if (event.data?.type !== "zeros-visualization") return;
       state.current = event.data.state;
+      views.delete(id);
+      views.set(id, event.data.state);
+      if (views.size > viewLimit) views.delete(views.keys().next().value!);
       if (Number.isFinite(event.data.height)) setHeight(Math.max(160, Math.min(660, event.data.height)));
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, []);
+  }, [id]);
 
   useEffect(() => {
     if (bundle) frame.current?.contentWindow?.postMessage({
@@ -100,5 +107,6 @@ export function VisualizationCard({ message, ctx }: { message: AgentToolMessage;
   const doc = useMemo(() => parseVisualization(snapshot), [snapshot]);
   if (ctx.attachmentImagesActive === false) return null;
   if (!doc) return <p className="text-red-text">Incomplete visualization. Ask the agent to compile and present it again.</p>;
-  return <Viewer key={JSON.stringify([ctx.chatId, ctx.attachmentCwd, message.id, message.resultRevision, snapshot])} doc={doc} />;
+  const id = JSON.stringify([ctx.chatId, ctx.attachmentCwd, message.id, message.resultRevision, snapshot]);
+  return <Viewer key={id} id={id} doc={doc} />;
 }
