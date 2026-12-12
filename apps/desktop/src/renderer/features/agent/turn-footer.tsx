@@ -940,7 +940,11 @@ export const TurnFooter = memo(function TurnFooter({
 
       {!readOnly && confirmOpen && (
         <Dialog open onOpenChange={(o) => !o && setConfirmOpen(false)}>
-          <DialogContent className="max-w-md">
+          <DialogContent
+            className="max-w-md"
+            onSubmitShortcut={() => void runReset()}
+            submitDisabled={resetting}
+          >
             <DialogHeader>
               <DialogTitle>Reset changes?</DialogTitle>
             </DialogHeader>
@@ -957,13 +961,16 @@ export const TurnFooter = memo(function TurnFooter({
               >
                 Cancel
               </Button>
-              <Button
-                variant="destructive"
-                onClick={runReset}
-                disabled={resetting}
-              >
-                Reset changes
-              </Button>
+              <Tooltip label="Reset changes" shortcut="⌘↩">
+                <Button
+                  variant="destructive"
+                  onClick={runReset}
+                  disabled={resetting}
+                  aria-keyshortcuts="Meta+Enter Control+Enter"
+                >
+                  Reset changes
+                </Button>
+              </Tooltip>
             </DialogFooter>
           </DialogContent>
         </Dialog>
