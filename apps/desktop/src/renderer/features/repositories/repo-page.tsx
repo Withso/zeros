@@ -25,8 +25,10 @@
 //          (its main checkout; linked worktrees use that checkout's layer).
 //          The Git remote only helps recognise a moved folder; it is not the key.
 //          The retired shared and personal repo files are import input for the
-//          values the database holds. MCP servers and literal env values stay
-//          in the personal file, which is still read and written for them.
+//          values the database holds. MCP servers, literal env values and
+//          settings that have no screen yet (such as personal Design style
+//          builds) stay in the personal file, which is still read and written
+//          for them.
 //          User defaults and any applicable managed/cloud policy retain their
 //          provenance tags.
 //

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { DEFAULT_SETTINGS } from "./resolve";
 import { RETIRED_BROWSER_KEYS, RETIRED_COMPUTER_USE_KEYS } from "./retired-agent-control";
@@ -144,6 +145,26 @@ const SPECS: readonly Spec[] = [
   ["settings_migration_notes", "json", ["repo-local", "workspace-local"], "repo", "internal"],
 ];
 
+/**
+ * Settings that have no screen yet (D62): zeros.db does not hold them. Like MCP servers and literal env values, the
+ * TOML file of each layer stays their live source, read on every resolve and written by `settings.write`, so a
+ * person keeps editing them there. A key leaves this list when it gets a screen; its file value is then imported once
+ * like every other setting.
+ */
+export const FILE_HELD_UNTIL_SCREEN: readonly string[] = [
+  "scripts.archive_required",
+  "scripts.archive_timeout_seconds",
+  "prompts.code_review",
+  "prompts.create_pr",
+  "prompts.fix_errors",
+  "prompts.rename_branch",
+  "prompts.resolve_merge_conflicts",
+  "design.repository_style_builds",
+  "design.style_builds",
+  "env_files",
+  "tool_approvals_enabled",
+];
+
 function lookupDefault(path: readonly string[]): unknown {
   let node: unknown = DEFAULT_SETTINGS;
   for (const part of path) {
@@ -170,6 +191,82 @@ export const SETTINGS_REGISTRY: readonly SettingKey[] = SPECS.map(([dotted, kind
 });
 
 const BY_KEY = new Map(SETTINGS_REGISTRY.map((entry) => [entry.key, entry]));
+
+const FILE_HELD_PATHS: ReadonlyArray<readonly string[]> = FILE_HELD_UNTIL_SCREEN.map((dotted) => {
+  const entry = SETTINGS_REGISTRY.find((candidate) => candidate.path.join(".") === dotted);
+  if (!entry) throw new Error(`FILE_HELD_UNTIL_SCREEN names an unregistered setting: ${dotted}`);
+  return entry.path;
+});
+
+/** The values of `doc` that live in its file because they have no screen yet; empty when it has none. */
+export function settingsHeldUntilScreen(doc: RawSettingsDoc): RawSettingsDoc {
+  const out: RawSettingsDoc = {};
+  for (const path of FILE_HELD_PATHS) {
+    const value = readPath(doc, path);
+    if (value === undefined || value === null) continue;
+    writePath(out, path, cloneSettingsValue(value, false));
+  }
+  return out;
+}
+
+/** `doc` without the values that have no screen yet, for zeros.db. */
+export function withoutSettingsHeldUntilScreen(doc: RawSettingsDoc): RawSettingsDoc {
+  const out = cloneSettingsDoc(doc);
+  for (const path of FILE_HELD_PATHS) if (readPath(out, path) !== undefined) removePath(out, path);
+  return out;
+}
+
+/**
+ * `stored` with every value that has no screen yet taken from `file` alone: a copy zeros.db kept from an earlier
+ * import is ignored, so removing a value from the file removes it.
+ */
+export function withSettingsHeldUntilScreen(stored: RawSettingsDoc, file: RawSettingsDoc): RawSettingsDoc {
+  const out = withoutSettingsHeldUntilScreen(stored);
+  for (const path of FILE_HELD_PATHS) {
+    const value = readPath(file, path);
+    if (value !== undefined && value !== null) writePath(out, path, cloneSettingsValue(value, false));
+  }
+  return out;
+}
+
+/**
+ * A file patch turning `before`'s values that have no screen yet into `after`'s; null when they are the same.
+ * A removed value is a `null` leaf; a table value is replaced, not merged, so its removed keys go too.
+ */
+export function settingsHeldUntilScreenPatch(before: RawSettingsDoc, after: RawSettingsDoc): RawSettingsDoc | null {
+  const patch: RawSettingsDoc = {};
+  let changed = false;
+  for (const path of FILE_HELD_PATHS) {
+    const from = readPath(before, path) ?? null;
+    const to = readPath(after, path) ?? null;
+    if (isDeepStrictEqual(from, to)) continue;
+    writePath(patch, path, replacementPatch(from, to));
+    changed = true;
+  }
+  return changed ? patch : null;
+}
+
+function replacementPatch(previous: unknown, next: unknown): unknown {
+  if (!isPlainObject(next)) return cloneSettingsValue(next, false);
+  const old = isPlainObject(previous) ? previous : {};
+  const out: Record<string, unknown> = {};
+  for (const key of new Set([...Object.keys(old), ...Object.keys(next)])) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    out[key] = Object.hasOwn(next, key) ? replacementPatch(old[key], next[key]) : null;
+  }
+  // A table that was not one before replaces the old value wholesale.
+  return isPlainObject(previous) ? out : cloneSettingsValue(next, false);
+}
+
+/** Set a leaf, creating the tables on its path; a non-table in the way is replaced. */
+function writePath(doc: RawSettingsDoc, path: readonly string[], value: unknown): void {
+  let node: Record<string, unknown> = doc;
+  for (const part of path.slice(0, -1)) {
+    if (!isPlainObject(node[part])) node[part] = {};
+    node = node[part] as Record<string, unknown>;
+  }
+  node[path[path.length - 1]!] = value;
+}
 
 export function settingKey(key: string): SettingKey | undefined {
   return BY_KEY.get(key);

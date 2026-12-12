@@ -2925,8 +2925,9 @@ export class ZerosEngine {
     // Settings TOML watcher: external edits (editor, git checkout, an agent)
     // to any settings.toml nudge every client to re-resolve. Stat-poll —
     // bun-safe, immune to phantom FSEvents (full metadata-signature guard).
-    // The files still hold MCP servers and literal env values, so their
-    // edits keep reaching the registry and clients as before.
+    // The files still hold MCP servers, literal env values and settings that
+    // have no screen yet, so their edits keep reaching the registry and
+    // clients as before.
     this.settingsWatcher = startSettingsWatcher(
       () => this.workspace.settingsRepoRoots(),
       (changedPaths) => this.settingsChanged(this.settingsReconcileScope(changedPaths)),

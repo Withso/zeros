@@ -14,7 +14,7 @@ import {
   workspaceSettingsPath,
   type PersonalSettingsPath,
 } from "./personal-repo";
-import { cloneSettingsDoc } from "./registry";
+import { cloneSettingsDoc, withoutSettingsHeldUntilScreen } from "./registry";
 import type { RawSettingsDoc } from "./schema";
 import { SECRET_VALUE_MARKER, withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
 import { workspaceSettingsBackupPath } from "./workspace-settings-backup";
@@ -61,9 +61,10 @@ export function fillMissingSettings(current: RawSettingsDoc, incoming: RawSettin
  * Secrets never enter zeros.db. MCP servers carry literal env and header values and move to their own tables later,
  * and the env vault lives in the app's Keychain, which the engine cannot write; so this import leaves `mcp.servers`
  * and literal `env` values in their files (read-only here) for that later import, and copies only vault markers.
+ * Settings that have no screen yet (FILE_HELD_UNTIL_SCREEN) stay in their files too, edited there until they get one.
  */
 export function withoutSecretSettings(doc: RawSettingsDoc): RawSettingsDoc {
-  const out = cloneSettingsDoc(doc);
+  const out = withoutSettingsHeldUntilScreen(doc);
   if (isPlainObject(out.mcp) && Object.hasOwn(out.mcp, "servers")) {
     delete out.mcp.servers;
     if (Object.keys(out.mcp).length === 0) delete out.mcp;
@@ -86,7 +87,7 @@ interface PreparedImport {
   digest?: string;
 }
 
-/** Hash of the values an import stores (never the MCP servers or literal env values a file keeps). */
+/** Hash of the values an import stores (never the MCP servers, literal env values or settings without a screen a file keeps). */
 function importDigest(doc: RawSettingsDoc): string {
   return createHash("sha256").update(JSON.stringify(withoutSecretSettings(doc))).digest("hex");
 }
