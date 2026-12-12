@@ -4868,9 +4868,10 @@ export class WorkspaceService {
       case "git.pull":
         return pull({
           workspaceId: reqStr(params, "workspaceId"),
-          strategy: (optStr(params, "strategy") ?? "rebase") as
+          strategy: optStr(params, "strategy") as
             | "rebase"
-            | "merge",
+            | "merge"
+            | undefined,
           autoStash: optBool(params, "autoStash") ?? false,
           remote: optStr(params, "remote"),
         });

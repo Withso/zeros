@@ -1004,6 +1004,39 @@ describe("write ops", () => {
     expect(b).toBe("b\n");
   });
 
+  it.each([
+    [undefined, 1],
+    ["false", 2],
+    ["true", 1],
+  ] as const)(
+    "pull without a strategy follows pull.rebase=%s",
+    async (pullRebase, parents) => {
+      const ws = getWorkspace(workspaceId);
+      await push({ workspaceId });
+      const teammate = path.join(workdir, `teammate-pull-${pullRebase ?? "unset"}`);
+      await execFileAsync("git", ["clone", "-q", bareRemote, teammate]);
+      await execFileAsync("git", ["-C", teammate, "config", "user.email", "t2@t"]);
+      await execFileAsync("git", ["-C", teammate, "config", "user.name", "t2"]);
+      await execFileAsync("git", ["-C", teammate, "checkout", "-q", ws.branch]);
+      await writeFile(path.join(teammate, "theirs.txt"), "theirs\n");
+      await execFileAsync("git", ["-C", teammate, "add", "."]);
+      await execFileAsync("git", ["-C", teammate, "commit", "-q", "-m", "theirs"]);
+      await execFileAsync("git", ["-C", teammate, "push", "-q"]);
+
+      await writeFile(path.join(ws.path, "ours.txt"), "ours\n");
+      await stagePaths({ workspaceId, paths: ["ours.txt"] });
+      await commit({ workspaceId, message: "ours" });
+      if (pullRebase)
+        await execFileAsync("git", ["-C", ws.path, "config", "pull.rebase", pullRebase]);
+
+      const result = await pull({ workspaceId, autoStash: true });
+      expect(result.conflicts).toEqual([]);
+      const { stdout } = await execFileAsync("git", ["-C", ws.path, "rev-list", "--parents", "-n", "1", "HEAD"]);
+      expect(stdout.trim().split(" ")).toHaveLength(parents + 1);
+      expect(await readFile(path.join(ws.path, "theirs.txt"), "utf8")).toBe("theirs\n");
+    },
+  );
+
   it("pulls code-only commits while an untracked Design draft stays live", async () => {
     const ws = getWorkspace(workspaceId);
     await push({ workspaceId });
