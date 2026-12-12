@@ -10,6 +10,7 @@ const Organization = z.object({
   logo: z.string().max(64 * 1024).nullable(),
   role: z.enum(["owner", "admin", "member"]),
   isPersonal: z.boolean(),
+  isDefault: z.boolean().optional(),
   legacyFlat: z.boolean().optional(),
   defaultTeamId: z.string().max(256).nullable(),
   workspaceCapabilities: z.object({ local: z.boolean(), cloud: z.boolean() }),

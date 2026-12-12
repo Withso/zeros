@@ -4,7 +4,7 @@ import { getSetting, setSetting } from "../../platform/settings";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspace-contract";
 import { CONTROL_PLANE_URL } from "../team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getTeamStoreState, subscribeOrganizationSnapshots } from "../team/team-store";
-import { personalCloudOrganization } from "../team/personal-cloud";
+import { desktopOrganizationChoices } from "../team/personal-organization";
 import { requestUserSettingsSection } from "./settings-navigation";
 
 const key = "settings:environment-selection:v1";
@@ -44,7 +44,6 @@ export function requestCloudEnvironmentSettings(workspace: CloudWorkspaceDocumen
 subscribeOrganizationSnapshots(() => {
   const me = getTeamStoreState().me;
   if (!me) return;
-  const personal = personalCloudOrganization(me);
-  const organizations = new Set([...(me.organizations ?? me.teams).filter(org => !org.isPersonal).map(org => org.id), ...(personal ? [personal.id] : [])]);
+  const organizations = new Set(desktopOrganizationChoices(me).map(org => org.id));
   setSetting(key, entries().filter(row => row.backend !== CONTROL_PLANE_URL || row.user !== me.user.id || organizations.has(row.organization)));
 });

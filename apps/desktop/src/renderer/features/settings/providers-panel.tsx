@@ -49,7 +49,7 @@ import { ProviderConnectionDialog } from "./provider-connection-dialog";
 import { BedrockConnectionFields } from "./bedrock-connection-fields";
 import { CloudAgentConnection, CloudProviderConnections } from "./cloud-provider-connections";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import {
   connectionLabel,
   connectionMethod,

@@ -7,7 +7,7 @@ import { Badge, CodeTextarea, Pill } from "../../shared/ui/primitives";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { assertComputerOwner, computerKey, computers, MAX_REPOSITORIES, message, publishRecipe, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { SettingsGroup, SettingsRow, SettingsSection } from "./settings-ui";
 import { BuildHistoryItem } from "./build-history";

@@ -5,7 +5,7 @@ import {
   UNIFIED_PERSONAL_SECTIONS,
 } from "./settings-section-availability";
 import { CloudRetentionRule } from "./cloud-retention-rule";
-import { cloudOrganizationFor } from "../team/personal-cloud";
+import { cloudOrganizationFor } from "../team/cloud-owner";
 import { LocalStoragePanel } from "./local-storage-panel";
 import {
   cancelLocalStorageMeasurement,
@@ -143,7 +143,8 @@ import { JoinTeamDialog } from "../team/join-team-dialog";
 import { OrganizationSwitcher } from "../team/organization-switcher";
 import { useShellSlots } from "../../shell/shell-frame";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { isDeviceOrganizationEntry } from "../team/personal-organization";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { WorkspaceApiAccessSetting } from "./workspace-api-access-setting";
 import { AlwaysAllowLocalCommands } from "./local-commands-settings";
 import { organizationGeneralSections, unifiedOrganizationGeneralSections } from "./organization-general";
@@ -446,10 +447,10 @@ const HINT_CLS = "m-0 text-3xxs leading-4 text-fg3";
 
 const VALID_STATIC_SECTIONS: SectionId[] = SECTIONS.map((s) => s.id);
 
-function loadInitialSection(owner: string, unified: boolean): string {
+function loadInitialSection(owner: string, personal: boolean, unified: boolean): string {
   const sel = parseSelection(
-    readScopedSettingsSelection(owner, "section", owner === "local" ? "user:general" : "user:providers"),
-    owner === "local" ? "general" : "providers",
+    readScopedSettingsSelection(owner, "section", personal ? "user:general" : "user:providers"),
+    personal ? "general" : "providers",
     unified,
   );
   return sel.scope === "user"
@@ -476,16 +477,17 @@ const ORGANIZATION_SECTION_DESCRIPTIONS: Partial<Record<SectionId, string>> = {
 export function SettingsPage() {
   const organization = useActiveOrganization();
   const { me } = useTeams();
-  const organizationId = organization?.isPersonal ? null : organization?.id ?? getActiveOrganizationIdSnapshot();
+  const organizationId = organization ? isDeviceOrganizationEntry(organization) ? null : organization.id : getActiveOrganizationIdSnapshot();
   const owner = settingsOwnerKey(me?.user.id ?? "pending", organizationId);
   // Remount on owner changes so retained panels, secrets and drafts cannot cross owners.
-  return <ScopedSettingsPage key={owner} owner={owner} />;
+  // A default organization keeps the Personal pages until Settings shows one list.
+  return <ScopedSettingsPage key={owner} owner={owner} personal={owner === "local" || organization?.isPersonal === true} />;
 }
 
 const PERSONAL_CLOUD_SECTIONS: readonly string[] = [...UNIFIED_PERSONAL_SECTIONS, "cloud-computer"];
 
-function ScopedSettingsPage({ owner }: { owner: string }) {
-  const local = owner === "local";
+function ScopedSettingsPage({ owner, personal }: { owner: string; personal: boolean }) {
+  const local = personal;
   const cloudEnabled = isFeatureEnabled("cloud-workspaces");
   const unified = isFeatureEnabled("unified-workspaces");
   const organization = useActiveOrganization();
@@ -495,7 +497,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const pageActive = useActivePage() === "settings";
   const { sidebarNav } = useShellSlots();
   const { projects } = useOrganizationProjects();
-  const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, unified));
+  const [active, setActiveState] = useState<string>(() => loadInitialSection(owner, personal, unified));
   const [providerDirectory, showProviderDirectory] = useState<SectionId | null>(null);
   const setActive = useCallback((next: string) => {
     showProviderDirectory(null);

@@ -30,7 +30,7 @@ import { useProjects } from "../../../state/use-projects";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { useAuth } from "../../auth/use-auth";
 import { useActiveOrganization, useTeams } from "../../team/team-store";
-import { cloudOrganizationFor } from "../../team/personal-cloud";
+import { cloudOrganizationFor } from "../../team/cloud-owner";
 import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRecovery } from "../../agent/cloud-failure-navigation";
 import { SettingsGroup, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";

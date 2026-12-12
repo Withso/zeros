@@ -34,7 +34,7 @@ import {
 import { upsertProject } from "../../state/projects-store";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { getActiveOrganizationSnapshot, getOrganizationStoreGeneration, useActiveOrganization, useTeams } from "../../features/team/team-store";
-import { cloudOrganizationFor } from "../../features/team/personal-cloud";
+import { cloudOrganizationFor } from "../../features/team/cloud-owner";
 import { parseRemote } from "../pr/github-url";
 import { createCloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { useCloudCreateAvailability } from "../dispatcher/cloud-create";

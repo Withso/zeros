@@ -32,6 +32,7 @@ import { useActiveOrganization, useOrganizations } from "./team-store";
 import type { OrganizationSummary } from "./control-plane";
 import {
   desktopOrganizationChoices,
+  isDeviceOrganizationEntry,
   PERSONAL_ORGANIZATION,
 } from "./personal-organization";
 
@@ -72,15 +73,16 @@ export function organizationSwitcherSessionActions(
  * live on this machine. The selection id and model name stay unchanged. */
 export const LOCAL_ORGANIZATION_LABEL = "Local";
 
-/** With unified-workspaces Local work shows in every organization, so the
- * Personal entry is the person's home: their name, else "Personal". */
+/** The device entry is "Local", or with unified-workspaces the person's
+ * name, else "Personal". Every organization, a default one included, shows
+ * its own name, which its owner can change. */
 export function organizationDisplayName(
-  organization: Pick<OrganizationSummary, "isPersonal" | "name">,
+  organization: Pick<OrganizationSummary, "id" | "isPersonal" | "name">,
   personalName?: string | null,
 ): string {
-  if (organization.isPersonal)
+  if (organization.isPersonal && (isDeviceOrganizationEntry(organization) || !localWorkShowsEverywhere()))
     return localWorkShowsEverywhere() ? personalName?.trim() || "Personal" : LOCAL_ORGANIZATION_LABEL;
-  return organization.name.trim() || "Organization";
+  return organization.name.trim() || (organization.isPersonal ? personalName?.trim() || "Personal" : "Organization");
 }
 
 function OrganizationIcon({

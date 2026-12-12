@@ -57,9 +57,11 @@ function renderArchivedColumn(archivesComplete: boolean): string {
 
 describe("Dashboard archive empty output", () => {
   it("keeps a quiet accessible busy region with reserved geometry while archives are incomplete", () => {
+    // The account's default organization, selected directly, with cloud.
     const incompleteCloudPersonal = archivedWorkspaceListCompleteForOrganization(true, false, {
       ...PERSONAL_ORGANIZATION,
-      cloudOrganization: { ...PERSONAL_ORGANIZATION, id: "cloud-personal" },
+      id: "cloud-personal",
+      workspaceCapabilities: { local: true, cloud: true },
     });
     const markup = render(incompleteCloudPersonal, true);
     const pendingClass = markup.match(/<div class="([^"]+)"/)?.[1];

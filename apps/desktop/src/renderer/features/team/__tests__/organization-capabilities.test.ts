@@ -34,6 +34,11 @@ function organization(
   };
 }
 
+/** The device entry: what Personal is without unified-workspaces. */
+function device(): OrganizationSummary {
+  return organization({ id: "local-personal", isPersonal: true, workspaceCapabilities: { local: true, cloud: false } });
+}
+
 describe("organization workspace capabilities", () => {
   it("requires the selected organization's Cloud source before declaring its archive list empty", () => {
     const owner = organization();
@@ -47,7 +52,7 @@ describe("organization workspace capabilities", () => {
   });
 
   it("does not wait for Personal Cloud when unified workspaces are disabled", () => {
-    const personal = organization({ isPersonal: true, cloudOrganization: organization({ id: "personal-cloud" }) });
+    const personal = device();
     const applicability = personalCloudApplicabilityState({
       unifiedWorkspacesEnabled: false,
       cloudWorkspacesEnabled: true,
@@ -86,7 +91,7 @@ describe("organization workspace capabilities", () => {
     ["signed out", { authStatus: "unauthenticated" }],
     ["an unconfigured Control Plane", { controlPlaneAvailable: false }],
   ] as const)("does not wait for a cached Personal Cloud owner in %s", (_name, overrides) => {
-    const personal = organization({ isPersonal: true, cloudOrganization: organization({ id: "personal-cloud" }) });
+    const personal = device();
     const applicability = personalCloudApplicabilityState({
       unifiedWorkspacesEnabled: true,
       cloudWorkspacesEnabled: true,
@@ -102,7 +107,7 @@ describe("organization workspace capabilities", () => {
   });
 
   it("keeps pending and failed Personal applicability incomplete, but respects confirmed and unavailable modes", () => {
-    const personal = organization({ isPersonal: true });
+    const personal = device();
     const pending = personalCloudApplicabilityState({
       unifiedWorkspacesEnabled: true,
       cloudWorkspacesEnabled: true,
@@ -119,7 +124,8 @@ describe("organization workspace capabilities", () => {
       accountStatus: "error",
       accountSnapshotConfirmed: false,
     });
-    const cloudOwner = organization({ isPersonal: true, cloudOrganization: organization({ id: "personal-cloud" }) });
+    // A default organization whose row offers cloud.
+    const cloudOwner = organization({ id: "personal-cloud", isPersonal: true });
 
     expect(archivedWorkspaceListCompleteForOrganization(true, true, personal, pending)).toBe(false);
     expect(archivedWorkspaceListCompleteForOrganization(true, true, personal, failed)).toBe(false);
@@ -158,7 +164,7 @@ describe("organization workspace capabilities", () => {
     const malformed = {repoRoot:"cloud://invalid"};
     const rows = [local,cloud,other,malformed];
     expect(filterProjectsForOrganization(rows,null)).toEqual([local]);
-    expect(filterProjectsForOrganization(rows,organization({isPersonal:true}))).toEqual([local]);
+    expect(filterProjectsForOrganization(rows,device())).toEqual([local]);
     expect(filterProjectsForOrganization(rows,organization({id:orgId}))).toEqual([cloud]);
     expect(filterProjectsForOrganization(rows,null,orgId)).toEqual([cloud]);
     const locals=[local];expect(filterProjectsForOrganization(locals,null)).toBe(locals);

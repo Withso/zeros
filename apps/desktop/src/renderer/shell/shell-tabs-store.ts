@@ -43,9 +43,9 @@ import {
   type SidebarHistoryScope,
 } from "./sidebar-navigation-history";
 import { registerShellTabsActions } from "./shell-tabs-actions";
+import { SHELL_TABS_STORAGE_PREFIX } from "./shell-tabs-storage";
 import { requestWorkbenchLayout } from "./workbench/workbench-visibility-controller";
 
-const STORAGE_PREFIX = "zeros:shell-tabs:v1:";
 
 let organizationKey = getActiveTeamId() ?? "personal";
 let state: ShellTabsState = load(organizationKey);
@@ -60,7 +60,7 @@ let conversationRatio: number | null = null;
 
 function load(key: string): ShellTabsState {
   try {
-    return parseShellTabs(localStorage.getItem(STORAGE_PREFIX + key));
+    return parseShellTabs(localStorage.getItem(SHELL_TABS_STORAGE_PREFIX + key));
   } catch {
     return EMPTY_SHELL_TABS;
   }
@@ -68,7 +68,7 @@ function load(key: string): ShellTabsState {
 
 function save(): void {
   try {
-    localStorage.setItem(STORAGE_PREFIX + organizationKey, serializeShellTabs(state));
+    localStorage.setItem(SHELL_TABS_STORAGE_PREFIX + organizationKey, serializeShellTabs(state));
   } catch {
     /* persistence is best-effort */
   }

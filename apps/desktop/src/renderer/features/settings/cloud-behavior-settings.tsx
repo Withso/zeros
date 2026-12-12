@@ -7,7 +7,7 @@ import { toast } from "../../shared/ui/primitives/elements";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { modelsForAgent } from "../agent/model-catalog";
 import { BehaviorRows } from "../repositories/repository-behavior-settings";
-import { usableCloudOrganization } from "../team/personal-cloud";
+import { usableCloudOrganization } from "../team/cloud-owner";
 import { useActiveOrganization, useTeams } from "../team/team-store";
 import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "./cloud-provider-connection";
 import { settingsOwnerKey } from "./settings-scope";

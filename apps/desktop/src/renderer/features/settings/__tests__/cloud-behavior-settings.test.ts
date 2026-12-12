@@ -8,7 +8,7 @@ const fixture = vi.hoisted(() => ({ personal: false, reads: [] as string[] }));
 vi.mock("../../team/team-store", () => ({
   useTeams: () => ({ me: { user: { id: "current-user" } } }),
   useActiveOrganization: () => fixture.personal
-    ? { isPersonal: true, cloudOrganization: { isPersonal: true, seat: "pro", id: "personal-cloud" } }
+    ? { isPersonal: true, seat: "pro", id: "personal-cloud", workspaceCapabilities: { local: true, cloud: true } }
     : { isPersonal: false, id: "team-cloud" },
 }));
 vi.mock("../../../state/use-recovering-read", () => ({

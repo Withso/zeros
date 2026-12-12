@@ -6,6 +6,11 @@ const mocks = vi.hoisted(() => ({
   native: true,
   storageWritable: true,
   reassign: vi.fn(),
+  unified: true,
+}));
+vi.mock("../../../config/release-channel", async (original) => ({
+  ...(await original<typeof import("../../../config/release-channel")>()),
+  isFeatureEnabled: (feature: string) => feature === "unified-workspaces" ? mocks.unified : true,
 }));
 vi.mock("../../../platform/settings", () => ({
   getSetting: (key: string, fallback: unknown) =>
@@ -56,10 +61,12 @@ describe("device-local Personal", () => {
     mocks.storage.clear();
     mocks.native = true;
     mocks.storageWritable = true;
+    mocks.unified = true;
     mocks.reassign.mockReset().mockResolvedValue({ changes: 0, repoSlugs: [] });
   });
 
-  it("keeps exactly one identically named Personal before login and across accounts", async () => {
+  it("keeps exactly one identically named Personal before login and across accounts without unified-workspaces", async () => {
+    mocks.unified = false;
     const { desktopOrganizationChoices, PERSONAL_ORGANIZATION } =
       await import("../personal-organization");
     const a = account("a", ["org_a"]);
@@ -78,6 +85,41 @@ describe("device-local Personal", () => {
     expect(desktopOrganizationChoices(account("c"))).toBe(
       desktopOrganizationChoices(null),
     );
+  });
+
+  it("selects each account's own default organization directly, first, with one device entry signed out", async () => {
+    const { desktopOrganizationChoices, PERSONAL_ORGANIZATION, selectableDefaultOrganization } =
+      await import("../personal-organization");
+    const a = account("a", ["org_a"]);
+    const b = account("b", ["org_b"]);
+    expect(desktopOrganizationChoices(null)).toEqual([PERSONAL_ORGANIZATION]);
+    expect(selectableDefaultOrganization(null)).toBeNull();
+    expect(desktopOrganizationChoices(a).map((org) => org.id)).toEqual(["personal_a", "org_a"]);
+    expect(desktopOrganizationChoices(b).map((org) => org.id)).toEqual(["personal_b", "org_b"]);
+    expect(desktopOrganizationChoices(a)[0]).toMatchObject({ name: "Account display name", role: "owner" });
+    expect(selectableDefaultOrganization(a)?.id).toBe("personal_a");
+    // A one-member default organization is a choice of its own, with no other organizations.
+    expect(desktopOrganizationChoices(account("c")).map((org) => org.id)).toEqual(["personal_c"]);
+    expect(desktopOrganizationChoices(a)).toBe(desktopOrganizationChoices(a));
+  });
+
+  it("keeps the device entry while a snapshot names no default organization", async () => {
+    const { desktopOrganizationChoices, PERSONAL_ORGANIZATION } =
+      await import("../personal-organization");
+    const flat: Me = { ...account("a"), organizations: [organization("org_a", false)], teams: [organization("org_a", false)] };
+    expect(desktopOrganizationChoices(flat).map((org) => org.id)).toEqual([PERSONAL_ORGANIZATION.id, "org_a"]);
+    const empty: Me = { ...account("a"), organizations: [], teams: [] };
+    expect(desktopOrganizationChoices(empty)).toEqual([PERSONAL_ORGANIZATION]);
+  });
+
+  it("names the account's default organization by isDefault, else by its one Personal row", async () => {
+    const { accountDefaultOrganization } = await import("../personal-organization");
+    const own = { ...organization("personal_a", true), isDefault: true };
+    const theirs = { ...organization("personal_z", true), isDefault: false };
+    expect(accountDefaultOrganization({ organizations: [theirs, own], teams: [] })?.id).toBe("personal_a");
+    expect(accountDefaultOrganization({ organizations: [theirs], teams: [] })).toBeNull();
+    expect(accountDefaultOrganization({ organizations: [organization("personal_a", true)], teams: [] })?.id).toBe("personal_a");
+    expect(accountDefaultOrganization(null)).toBeNull();
   });
 
   it("migrates Personal IDs learned before upgrade without a current account", async () => {

@@ -24,6 +24,7 @@ import { AgentIcon } from "../agent/agent-icon";
 import { getOpenCodeModelSelection, getOpenCodeSelectedModels, setOpenCodeModelSelection, subscribeOpenCodeModelSelection } from "../agent/opencode-model-selection";
 import { getKnownPersonalOrganizationIds } from "../team/organization-membership-history";
 import { PERSONAL_ORGANIZATION_ID } from "../team/personal-organization";
+import { localWorkShowsEverywhere } from "../team/organization-capabilities";
 import { ProviderAdvanced, ProviderCatalogSettings, ProviderKeysDialog, ProviderModelsDialog } from "./acp-provider-settings";
 import { ProviderSettingsError, useProviderSettingsAction } from "./acp-provider-settings-action";
 import { getProviderPrefs, setProviderPrefs, subscribeProviderPreferences } from "./provider-prefs";
@@ -86,11 +87,13 @@ function localCheckout(workspace: Workspace | null, owner: string): Checkout | u
   if (owner === "local") {
     if (workspace.organizationId && organizationId !== PERSONAL_ORGANIZATION_ID &&
       !getKnownPersonalOrganizationIds().includes(organizationId)) return undefined;
-  } else {
-    const [, selectedOrganization] = JSON.parse(owner) as [string, string];
-    if (organizationId !== selectedOrganization) return undefined;
+    return { id: workspace.id, owner: organizationId };
   }
-  return { id: workspace.id, owner: organizationId };
+  const [, selectedOrganization] = JSON.parse(owner) as [string, string];
+  // unified-workspaces: a device-owned checkout shows under every organization;
+  // the engine keys its models by the selected one.
+  if (!workspace.organizationId && localWorkShowsEverywhere()) return { id: workspace.id, owner: selectedOrganization };
+  return organizationId === selectedOrganization ? { id: workspace.id, owner: organizationId } : undefined;
 }
 
 function checkExecutablePath({ executablePath }: RuntimeScope) {

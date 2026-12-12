@@ -151,7 +151,8 @@ function CommandPaletteSession({
   const openBrowser = useOpenBrowserInWorkbench(revealWorkbench);
   const organization = useActiveOrganization();
   const ownerId = getActiveOrganizationIdSnapshot();
-  const localOwner = ownerId === null;
+  // A default organization keeps the Personal commands until Settings shows one list.
+  const localOwner = ownerId === null || organization?.isPersonal === true;
   const { projects } = useProjects();
   const live = useLiveWorkspaces();
   const archives = useArchivedWorkspaces();

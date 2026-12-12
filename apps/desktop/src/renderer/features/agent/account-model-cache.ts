@@ -58,6 +58,21 @@ export function saveAccountModels(agentId: string, owner: string, list: AccountM
   for (const listener of listeners) listener();
 }
 
+/** Lists saved for `from` become `to`'s, each unless `to` has its own. */
+export function adoptAccountModelsOwner(from: string, to: string): void {
+  const current = read();
+  let next: Cache | null = null;
+  for (const [key, value] of Object.entries(current)) {
+    if (!key.startsWith(`${from}/`)) continue;
+    const target = cacheKey(key.slice(from.length + 1), to);
+    if (!Object.hasOwn(current, target)) (next ??= { ...current })[target] = value;
+  }
+  if (!next) return;
+  snapshot = next;
+  setSetting(CACHE_KEY, next);
+  for (const listener of listeners) listener();
+}
+
 export function getAccountModels(agentId: string, owner: string): AccountModels | null {
   return read()[cacheKey(agentId, owner)] ?? null;
 }
