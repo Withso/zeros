@@ -23,8 +23,12 @@ import {
   prefetchReviewLiveData,
 } from "../shell/workbench/tabs/review-data";
 import { ReviewView } from "../shell/workbench/tabs/review-tab";
+import { resetSavedReviewSnapshotsForTesting } from "../shell/workbench/tabs/review-saved-snapshot";
 import type { ReviewSubtab } from "../shell/workbench/tab-model";
 import { GitStatusCard } from "../shell/pr/git-status-card";
+
+// Each scenario opens a cold Review; a copy saved by an earlier scenario would warm it.
+resetSavedReviewSnapshotsForTesting();
 
 const workspaceId = "review-comparison-fixture";
 const cwd = "/fixture/review-comparison";
