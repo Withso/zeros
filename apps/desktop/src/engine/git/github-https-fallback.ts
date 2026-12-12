@@ -37,12 +37,24 @@ const MAX_URLS_PER_REPOSITORY = 16;
 
 let httpsBase = GITHUB_HTTPS_BASE;
 let storePathOverride: string | null = null;
-let memoryStore: StoreFile | null = null;
+// The engine is the file's only writer, so one read per process is enough.
+let cachedStore: { file: string | null; store: StoreFile } | null = null;
 const declinedRepositories = new Set<string>();
 const offers = new Map<
   string,
-  { repository: string; sshUrl: string; expiresAt: number }
+  { repository: string; checkout: string; sshUrl: string; expiresAt: number }
 >();
+const sshConfigProbes = new Map<string, Promise<GithubSshConfig | null>>();
+
+/** A github.com SSH remote as one network command resolves it. */
+export interface GithubSshRemote {
+  /** The argument Git resolves: a configured remote name or a URL. */
+  remote: string;
+  named: boolean;
+  /** A push resolves the remote's push URL. */
+  push: boolean;
+  sshUrl: string;
+}
 
 type GitRunner = (
   args: string[],
@@ -60,9 +72,41 @@ export function setGithubHttpsBaseForTesting(base: string | null): void {
 
 export function setGithubHttpsStorePathForTesting(file: string | null): void {
   storePathOverride = file;
-  memoryStore = null;
+  cachedStore = null;
   declinedRepositories.clear();
   offers.clear();
+  sshConfigProbes.clear();
+}
+
+export interface GithubSshConfig {
+  /** ProxyCommand or ProxyJump: the connection and banner go through a proxy. */
+  proxy: boolean;
+  /** The person set their own ConnectTimeout. */
+  connectTimeout: boolean;
+}
+
+/** `ssh -G github.com`, once per ssh executable per process. Null when it
+ * cannot be read; callers then leave SSH exactly as configured. */
+export function githubSshConfig(
+  sshBinary: string,
+  run: (command: string, args: string[]) => Promise<{ stdout: string }>,
+): Promise<GithubSshConfig | null> {
+  let probe = sshConfigProbes.get(sshBinary);
+  if (!probe) {
+    probe = run(sshBinary, ["-G", "github.com"]).then(({ stdout }) => {
+      const set = (key: string) =>
+        stdout.split("\n").some((line) => {
+          const [name, ...value] = line.trim().split(/\s+/);
+          return name?.toLowerCase() === key && value.length > 0 && value.join(" ").toLowerCase() !== "none";
+        });
+      return {
+        proxy: set("proxycommand") || set("proxyjump"),
+        connectTimeout: set("connecttimeout"),
+      };
+    }, () => null);
+    sshConfigProbes.set(sshBinary, probe);
+  }
+  return probe;
 }
 
 /** The HTTPS form of a github.com SSH remote, or null for anything else. */
@@ -97,7 +141,10 @@ export function githubHttpsHost(): { protocol: "http" | "https"; host: string; a
 /** An SSH connection that never reached GitHub: timed out, refused, or cut
  * at the key exchange on port 22. Authentication, host-key and DNS failures
  * are not network blocks, and HTTPS would not help a machine that is offline. */
-export function isSshConnectBlocked(stderr: string): boolean {
+export function isSshConnectBlocked(
+  stderr: string,
+  config: GithubSshConfig | null,
+): boolean {
   if (
     /permission denied \(|host key verification failed|remote host identification has changed|could not resolve hostname|network is unreachable/i.test(
       stderr,
@@ -105,10 +152,14 @@ export function isSshConnectBlocked(stderr: string): boolean {
   ) {
     return false;
   }
-  return (
+  const direct =
     /ssh: connect to host \S+ port 22: (?:connection timed out|operation timed out|connection refused)/i.test(
       stderr,
-    ) ||
+    );
+  // Through a proxy (or an SSH config that could not be read), a slow or
+  // closed banner may be the proxy or its login, not a blocked port 22.
+  if (direct || !config || config.proxy) return direct;
+  return (
     /connection (?:timed out during banner exchange|(?:reset|closed) by \S+ port 22)/i.test(
       stderr,
     ) ||
@@ -130,7 +181,13 @@ function emptyStore(): StoreFile {
 
 function readStore(): StoreFile {
   const file = storePath();
-  if (!file) return memoryStore ?? emptyStore();
+  if (cachedStore?.file !== file) {
+    cachedStore = { file, store: file ? readStoreFile(file) : emptyStore() };
+  }
+  return cachedStore.store;
+}
+
+function readStoreFile(file: string): StoreFile {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<StoreFile>;
     if (parsed?.version !== 1 || typeof parsed.repositories !== "object" || !parsed.repositories) {
@@ -151,10 +208,8 @@ function readStore(): StoreFile {
 
 function writeStore(store: StoreFile): void {
   const file = storePath();
-  if (!file) {
-    memoryStore = store;
-    return;
-  }
+  cachedStore = { file, store };
+  if (!file) return;
   try {
     mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
@@ -169,7 +224,7 @@ function updateRepository(
   repository: string,
   update: (urls: string[]) => string[],
 ): void {
-  const store = readStore();
+  const store = structuredClone(readStore());
   const urls = update(store.repositories[repository]?.urls ?? []);
   if (urls.length) store.repositories[repository] = { urls: urls.slice(-MAX_URLS_PER_REPOSITORY) };
   else delete store.repositories[repository];
@@ -217,10 +272,11 @@ export async function githubHttpsRemembered(
   sshUrl: string,
   git: GitRunner,
 ): Promise<boolean> {
-  if (!Object.keys(readStore().repositories).length) return false;
+  const store = readStore();
+  if (!Object.keys(store.repositories).length) return false;
   const repository = await githubHttpsRepositoryKey(cwd, git);
   if (!repository) return false;
-  const urls = readStore().repositories[repository]?.urls;
+  const urls = store.repositories[repository]?.urls;
   if (!urls?.length) return false;
   const configured = await configuredRemoteUrls(cwd, git);
   if (!configured) return false;
@@ -229,26 +285,35 @@ export async function githubHttpsRemembered(
   return current.includes(sshUrl);
 }
 
+/** HTTPS was refused (for example, a deploy-key-only repository): go back to
+ * SSH and do not ask again this session. */
 export async function forgetGithubHttps(
   cwd: string,
   sshUrl: string,
   git: GitRunner,
 ): Promise<void> {
   const repository = await githubHttpsRepositoryKey(cwd, git);
-  if (repository) updateRepository(repository, (urls) => urls.filter((url) => url !== sshUrl));
+  if (!repository) return;
+  declinedRepositories.add(repository);
+  updateRepository(repository, (urls) => urls.filter((url) => url !== sshUrl));
 }
 
-/** The URL Git would use for `remote` with the HTTPS rewrite, or null when
- * the person's own config would still route it elsewhere. */
+/** The URL Git would use for this remote with the HTTPS rewrite, or null
+ * when the person's own config would still route it elsewhere. */
 export async function githubHttpsEffectiveUrl(
   cwd: string,
-  remote: string,
+  target: Pick<GithubSshRemote, "remote" | "named" | "push">,
   git: GitRunner,
 ): Promise<string | null> {
-  if (!remote || remote.startsWith("-")) return null;
+  if (!target.remote || target.remote.startsWith("-")) return null;
   try {
     const { stdout } = await git(
-      [...githubHttpsRewriteArgs(), "ls-remote", "--get-url", remote],
+      [
+        ...githubHttpsRewriteArgs(),
+        ...(target.named
+          ? ["remote", "get-url", ...(target.push ? ["--push"] : []), target.remote]
+          : ["ls-remote", "--get-url", target.remote]),
+      ],
       cwd,
     );
     const url = stdout.trim();
@@ -270,7 +335,7 @@ function pruneOffers(now: number): void {
  * person's Zeros GitHub sign-in, otherwise null. */
 export async function githubHttpsOffer(
   cwd: string,
-  target: { remote: string; sshUrl: string },
+  target: GithubSshRemote,
   git: GitRunner,
 ): Promise<string | null> {
   const repository = await githubHttpsRepositoryKey(cwd, git);
@@ -279,22 +344,50 @@ export async function githubHttpsOffer(
   const repositoryPath = githubSshHttpsUrl(target.sshUrl)?.slice(GITHUB_HTTPS_BASE.length);
   if (!repositoryPath) return null;
   if (!(await hasZerosGitCredential({ contextId: `cwd:${cwd}`, ...host, path: repositoryPath }))) return null;
-  if (!(await githubHttpsEffectiveUrl(cwd, target.remote, git))) return null;
+  if (!(await githubHttpsEffectiveUrl(cwd, target, git))) return null;
+  let checkout: string;
+  try {
+    checkout = realpathSync(cwd);
+  } catch {
+    return null;
+  }
   const now = Date.now();
   pruneOffers(now);
   const id = randomUUID();
-  offers.set(id, { repository, sshUrl: target.sshUrl, expiresAt: now + OFFER_LIFETIME_MS });
+  offers.set(id, {
+    repository,
+    checkout,
+    sshUrl: target.sshUrl,
+    expiresAt: now + OFFER_LIFETIME_MS,
+  });
   return id;
 }
 
-/** Use HTTPS from now on, or stop asking for this repository this session. */
-export function answerGithubHttpsOffer(id: string, choice: "https" | "not-now"): void {
+/** Use HTTPS from now on, or stop asking for this repository this session.
+ * Only the checkout whose command produced the offer may answer it. */
+export function answerGithubHttpsOffer(
+  id: string,
+  choice: "https" | "not-now",
+  checkout: string,
+): void {
   pruneOffers(Date.now());
   const offer = offers.get(id);
   if (!offer) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message: "This HTTPS offer has expired. Try the Git operation again.",
+    });
+  }
+  let answering: string | null = null;
+  try {
+    answering = realpathSync(checkout);
+  } catch {
+    // An unreadable checkout cannot own the offer.
+  }
+  if (answering !== offer.checkout) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "This HTTPS offer belongs to another workspace.",
     });
   }
   offers.delete(id);

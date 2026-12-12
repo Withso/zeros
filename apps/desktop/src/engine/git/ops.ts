@@ -821,7 +821,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   const remote = opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "push.remote");
   if (opts.firstCommitTo !== undefined) {
-    const destination = await probePushDestination(ws.path, remote);
+    const destination = await probePushDestination(ws.path, remote, { offerGithubHttps: true });
     const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
     const target = opts.firstCommitTo;
     if (!destination || (destination.empty && destination.branch !== target))
@@ -847,6 +847,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
       await runGit(ws.path, ["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head.trim()}:${ref}`], {
         timeoutMs: 60_000,
         mapErrorCode: (stderr) => classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+        offerGithubHttps: true,
       });
     } catch (error) {
       const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
@@ -898,6 +899,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
       timeoutMs: 60_000,
       mapErrorCode: (stderr) =>
         classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+      offerGithubHttps: true,
     });
   } catch (error) {
     const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
@@ -982,6 +984,7 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
     timeoutMs: 60_000,
     mapErrorCode: (stderr) =>
       classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+    offerGithubHttps: true,
   });
   const [headAfterFetch, branchAfterFetch] = await Promise.all([
     currentHead(ws.path),

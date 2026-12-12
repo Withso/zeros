@@ -36,6 +36,8 @@ import {
 } from "..";
 import { gitIndexFingerprint } from "../index-fingerprint";
 import * as gitCommands from "../git-exec";
+import { setGitCredentialSourceForTesting } from "../credential-broker";
+import { setGithubHttpsStorePathForTesting } from "../github-https-fallback";
 import { designDirectoryNameFor } from "../../design/directory-registry";
 import { ensureLocalSettingsIgnored } from "../../settings/personal-repo";
 
@@ -804,6 +806,32 @@ describe("write ops", () => {
       }
     },
   );
+
+  it("offers HTTPS for a first push whose GitHub SSH probe is blocked", async () => {
+    const ssh = path.join(workdir, "blocked-github-ssh");
+    await writeFile(ssh, [
+      "#!/bin/sh",
+      'for value in "$@"; do if [ "$value" = -G ]; then echo "connecttimeout none"; exit 0; fi; done',
+      "echo 'ssh: connect to host github.com port 22: Connection refused' >&2",
+      "exit 255",
+    ].join("\n") + "\n", { mode: 0o700 });
+    vi.stubEnv("ZEROS_TEST_GIT_SSH_COMMAND", ssh);
+    setGithubHttpsStorePathForTesting(path.join(workdir, "github-https.json"));
+    setGitCredentialSourceForTesting({
+      supports: ({ host }) => host === "github.com",
+      getCredential: async () => ({ username: "x-access-token", password: "token" }),
+    });
+    try {
+      await execFileAsync("git", ["remote", "set-url", "origin", "git@github.com:team/empty.git"], { cwd: repoRoot });
+      await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toMatchObject({
+        context: { githubHttpsOffer: expect.any(String) },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      setGitCredentialSourceForTesting(null);
+      setGithubHttpsStorePathForTesting(null);
+    }
+  });
 
   it("guards an empty GitHub destination on an ordinary push without asking for the default branch", async () => {
     const url = "https://github.com/team/empty.git";

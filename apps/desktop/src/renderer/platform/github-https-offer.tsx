@@ -4,8 +4,11 @@ import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 
 export type GithubHttpsChoice = "https" | "not-now";
 
+/** Closes just before the engine's ten-minute offer expires. */
+export const GITHUB_HTTPS_PROMPT_LIFETIME_MS = 9.5 * 60_000;
+
 // One question per workspace at a time; concurrent failures share the answer.
-const asking = new Map<string, Promise<GithubHttpsChoice>>();
+const asking = new Map<string, Promise<GithubHttpsChoice | "expired">>();
 
 /** The engine's offer id on a Local Git failure whose GitHub SSH connection
  * was blocked, if any. */
@@ -16,19 +19,21 @@ export function githubHttpsOfferId(error: unknown): string | null {
   return typeof offer === "string" && offer.length > 0 ? offer : null;
 }
 
-function askGithubHttps(workspaceId: string): Promise<GithubHttpsChoice> {
+function askGithubHttps(workspaceId: string): Promise<GithubHttpsChoice | "expired"> {
   const existing = asking.get(workspaceId);
   if (existing) return existing;
   const id = `github-https:${workspaceId}`;
-  const asked = new Promise<GithubHttpsChoice>((resolve) => {
+  const asked = new Promise<GithubHttpsChoice | "expired">((resolve) => {
     let settled = false;
-    const settle = (choice: GithubHttpsChoice) => {
+    const settle = (choice: GithubHttpsChoice | "expired") => {
       if (settled) return;
       settled = true;
+      clearTimeout(expiry);
       asking.delete(workspaceId);
       toast.dismiss(id);
       resolve(choice);
     };
+    const expiry = setTimeout(() => settle("expired"), GITHUB_HTTPS_PROMPT_LIFETIME_MS);
     toast.warning("GitHub over SSH is blocked on this network", {
       id,
       duration: Infinity,
@@ -46,6 +51,15 @@ function askGithubHttps(workspaceId: string): Promise<GithubHttpsChoice> {
   return asked;
 }
 
+/** The original failure, explaining that its HTTPS offer is no longer open. */
+function expiredOffer(error: unknown): Error {
+  const original = error as { code?: unknown; message?: unknown };
+  return Object.assign(new Error(typeof original.message === "string" ? original.message : "Git failed"), {
+    code: typeof original.code === "string" ? original.code : "NETWORK_ERROR",
+    remediation: "GitHub over SSH is blocked on this network, and the HTTPS offer expired. Try again to be asked again.",
+  });
+}
+
 /** Run a Local network Git operation; when the engine offers HTTPS because
  * GitHub over SSH is blocked, ask once and, if accepted, retry it once. */
 export async function withGithubHttpsOffer<T>(
@@ -59,10 +73,11 @@ export async function withGithubHttpsOffer<T>(
     const offerId = githubHttpsOfferId(error);
     if (!offerId || isCloudWorkspace(workspaceId)) throw error;
     const choice = await askGithubHttps(workspaceId);
+    if (choice === "expired") throw expiredOffer(error);
     try {
       await answer(offerId, choice);
     } catch {
-      throw error;
+      throw expiredOffer(error);
     }
     if (choice !== "https") throw error;
     return run();

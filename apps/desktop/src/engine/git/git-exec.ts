@@ -36,8 +36,10 @@ import {
   githubHttpsOffer,
   githubHttpsRemembered,
   githubHttpsRewriteArgs,
+  githubSshConfig,
   githubSshHttpsUrl,
   isSshConnectBlocked,
+  type GithubSshRemote,
 } from "./github-https-fallback";
 // Pure leaf module (node:path only) — no cycle back into git/.
 import { pruneLauncherScriptEnv } from "../env/launcher-env";
@@ -350,6 +352,9 @@ export interface RunGitOptions {
   env?: Record<string, string | undefined>;
   /** Revoke an in-flight integration operation with its boundary. */
   signal?: AbortSignal;
+  /** A person's own push, pull or fetch: when GitHub over SSH is blocked,
+   * attach an offer to use HTTPS. Internal probes leave this off. */
+  offerGithubHttps?: boolean;
   /** This invocation only observes repository state. Git status normally writes
    * refreshed stat data back to the index; background UI reads opt out so they
    * cannot contend with agent/terminal writes or wake Git metadata watchers. */
@@ -1755,8 +1760,7 @@ interface NetworkTarget {
   transport: "http" | "ssh" | null;
   request: GitCredentialRequest | null;
   hasEmbeddedCredential: boolean;
-  /** A github.com SSH remote: `remote` is the argument Git resolves. */
-  github?: { remote: string; sshUrl: string };
+  github?: GithubSshRemote;
   /** This repository chose HTTPS for that remote. */
   githubHttps?: boolean;
 }
@@ -1793,15 +1797,18 @@ async function networkCredentialRequest(
     };
   }
   const remoteArgument = target;
+  let named = false;
 
   if (command === "clone") {
     embeddedCredentialBeforeRewrite = hasEmbeddedRemoteCredential(target);
     target = await resolveCloneUrlWithInsteadOf(cwd, target);
   } else if (!isNetworkRemote(target)) {
+    named = true;
     try {
+      // A push goes to the remote's push URL when one is configured.
       const resolved = await runFile(
         "git",
-        ["-C", cwd, "remote", "get-url", target],
+        ["-C", cwd, "remote", "get-url", ...(command === "push" ? ["--push"] : []), target],
         { timeoutMs: 5_000, env: gitChildEnv() },
       );
       target = resolved.stdout.trim();
@@ -1818,13 +1825,13 @@ async function networkCredentialRequest(
   const hasEmbeddedCredential =
     embeddedCredentialBeforeRewrite || hasEmbeddedRemoteCredential(target);
   // Clone runs before a repository exists, outside the engine's sign-in.
-  const github =
+  const github: GithubSshRemote | undefined =
     command !== "clone" && githubSshHttpsUrl(target)
-      ? { remote: remoteArgument, sshUrl: target }
+      ? { remote: remoteArgument, named, push: command === "push", sshUrl: target }
       : undefined;
   let githubHttps = false;
   if (github && (await githubHttpsRemembered(cwd, github.sshUrl, githubHttpsGit))) {
-    const effective = await githubHttpsEffectiveUrl(cwd, github.remote, githubHttpsGit);
+    const effective = await githubHttpsEffectiveUrl(cwd, github, githubHttpsGit);
     if (effective) {
       target = effective;
       githubHttps = true;
@@ -1967,13 +1974,22 @@ export async function runGit(
     // Policy probes must share this release boundary: a config failure can
     // occur before the final Git command starts.
     const baseChildEnv = gitChildEnv(opts.env);
+    // The rewrite moves only github.com URLs; another host's SSH push URL on
+    // the same remote keeps working.
+    const allowSsh = networkTarget.transport === "ssh" || Boolean(networkTarget.githubHttps);
+    const githubSsh =
+      networkTarget.transport === "ssh" && networkTarget.github
+        ? await githubSshConfig(engineSshBinary(), (command, args) =>
+            runFile(command, args, { timeoutMs: 5_000 }),
+          )
+        : null;
     const policyArgs = await engineGitPolicyArgs(
       cwd,
       parsedCommand.globalArgs,
       baseChildEnv,
       parsedCommand.command,
-      networkTarget.transport === "ssh",
-      networkTarget.transport === "ssh" && Boolean(networkTarget.github),
+      allowSsh,
+      Boolean(githubSsh && !githubSsh.proxy && !githubSsh.connectTimeout),
     );
     const childArgs = [
       ...parsedCommand.globalArgs,
@@ -1987,7 +2003,7 @@ export async function runGit(
     const controlledEnv: Record<string, string | undefined> = {
       ...(opts.readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
       ...(networkTarget.network ? { GIT_TERMINAL_PROMPT: "0" } : {}),
-      ...(networkTarget.transport === "ssh" &&
+      ...(allowSsh &&
       process.env.SSH_AUTH_SOCK &&
       path.isAbsolute(process.env.SSH_AUTH_SOCK) &&
       !process.env.SSH_AUTH_SOCK.includes("\0")
@@ -2079,7 +2095,10 @@ export async function runGit(
           await forgetGithubHttps(cwd, github.sshUrl, githubHttpsGit);
         }
         const githubHttpsOfferId =
-          github && !networkTarget.githubHttps && isSshConnectBlocked(stderr)
+          opts.offerGithubHttps &&
+          github &&
+          !networkTarget.githubHttps &&
+          isSshConnectBlocked(stderr, githubSsh)
             ? await githubHttpsOffer(cwd, github, githubHttpsGit)
             : null;
         const code = opts.mapErrorCode?.(stderr) ?? "GIT_COMMAND_FAILED";

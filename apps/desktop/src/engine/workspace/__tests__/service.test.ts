@@ -5677,10 +5677,12 @@ describe("WorkspaceService", () => {
     }
   });
 
-  it("answers a GitHub HTTPS offer only with a known offer and choice", async () => {
-    await expect(svc.handle("git.githubHttps", { offerId: "unknown", choice: "https" }))
-      .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: expect.stringMatching(/expired/) });
-    await expect(svc.handle("git.githubHttps", { offerId: "unknown", choice: "always" }))
+  it("answers a GitHub HTTPS offer only for a known workspace, offer and choice", async () => {
+    await expect(svc.handle("git.githubHttps", { workspaceId: "missing", offerId: "unknown", choice: "https" }))
+      .rejects.toThrow();
+    await expect(svc.handle("git.githubHttps", { workspaceId: dir, offerId: "unknown", choice: "https" }))
+      .rejects.toThrow();
+    await expect(svc.handle("git.githubHttps", { workspaceId: dir, offerId: "unknown", choice: "always" }))
       .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 

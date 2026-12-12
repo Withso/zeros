@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +7,9 @@ import { promisify } from "node:util";
 
 import {
   answerGithubHttpsOffer,
+  forgetGithubHttps,
   githubHttpsOffer,
+  githubSshConfig,
   githubHttpsRemembered,
   githubSshHttpsUrl,
   isSshConnectBlocked,
@@ -17,6 +19,8 @@ import { setGitCredentialSourceForTesting } from "../credential-broker";
 
 const execFileAsync = promisify(execFile);
 const git = (args: string[], cwd: string) => execFileAsync("git", ["-C", cwd, ...args]);
+const direct = { proxy: false, connectTimeout: false };
+const origin = (sshUrl: string) => ({ remote: "origin", named: true, push: false, sshUrl });
 
 describe("GitHub SSH block detection", () => {
   it("offers on an SSH connect timeout or refusal", () => {
@@ -27,7 +31,7 @@ describe("GitHub SSH block detection", () => {
       "Connection timed out during banner exchange",
       "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 140.82.112.3 port 22",
     ]) {
-      expect(isSshConnectBlocked(stderr)).toBe(true);
+      expect(isSshConnectBlocked(stderr, direct)).toBe(true);
     }
   });
 
@@ -39,8 +43,35 @@ describe("GitHub SSH block detection", () => {
       "ssh: connect to host github.com port 22: Network is unreachable",
       "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to github.com port 443",
     ]) {
-      expect(isSshConnectBlocked(stderr)).toBe(false);
+      expect(isSshConnectBlocked(stderr, direct)).toBe(false);
     }
+  });
+
+  it("counts only a direct port 22 failure through a proxy or unknown SSH config", () => {
+    for (const config of [{ proxy: true, connectTimeout: false }, null]) {
+      expect(isSshConnectBlocked("Connection timed out during banner exchange", config)).toBe(false);
+      expect(isSshConnectBlocked("kex_exchange_identification: Connection closed by remote host", config)).toBe(false);
+      expect(isSshConnectBlocked("ssh: connect to host github.com port 22: Connection refused", config)).toBe(true);
+    }
+  });
+
+  it("reads ProxyCommand, ProxyJump and ConnectTimeout from ssh -G once per executable", async () => {
+    setGithubHttpsStorePathForTesting(null);
+    const outputs: Record<string, string> = {
+      plain: "hostname github.com\nconnecttimeout none\nproxycommand none\n",
+      command: "hostname github.com\nproxycommand cloudflared access ssh --hostname %h\n",
+      jump: "hostname github.com\nproxyjump bastion\n",
+      timeout: "hostname github.com\nconnecttimeout 60\n",
+    };
+    const run = vi.fn(async (binary: string) => ({ stdout: outputs[binary]! }));
+    expect(await githubSshConfig("plain", run)).toEqual({ proxy: false, connectTimeout: false });
+    expect(await githubSshConfig("command", run)).toEqual({ proxy: true, connectTimeout: false });
+    expect(await githubSshConfig("jump", run)).toEqual({ proxy: true, connectTimeout: false });
+    expect(await githubSshConfig("timeout", run)).toEqual({ proxy: false, connectTimeout: true });
+    expect(await githubSshConfig("plain", run)).toEqual({ proxy: false, connectTimeout: false });
+    expect(run).toHaveBeenCalledTimes(4);
+    expect(run).toHaveBeenCalledWith("plain", ["-G", "github.com"]);
+    expect(await githubSshConfig("broken", async () => { throw new Error("no ssh"); })).toBeNull();
   });
 
   it("recognizes only github.com SSH remotes", () => {
@@ -85,9 +116,10 @@ describe("remembered HTTPS choice", () => {
     const url = "git@github.com:owner/one.git";
     const first = await repository("first", url);
     const second = await repository("second", url);
-    const offer = await githubHttpsOffer(first, { remote: "origin", sshUrl: url }, git);
+    const offer = await githubHttpsOffer(first, origin(url), git);
     expect(offer).toEqual(expect.any(String));
-    answerGithubHttpsOffer(offer!, "https");
+    expect(() => answerGithubHttpsOffer(offer!, "https", second)).toThrow(/another workspace/);
+    answerGithubHttpsOffer(offer!, "https", first);
 
     expect(await githubHttpsRemembered(first, url, git)).toBe(true);
     expect(await githubHttpsRemembered(second, url, git)).toBe(false);
@@ -108,11 +140,21 @@ describe("remembered HTTPS choice", () => {
   it("does not ask again this session after Not now", async () => {
     const url = "git@github.com:owner/one.git";
     const repo = await repository("repo", url);
-    const offer = await githubHttpsOffer(repo, { remote: "origin", sshUrl: url }, git);
-    answerGithubHttpsOffer(offer!, "not-now");
-    expect(await githubHttpsOffer(repo, { remote: "origin", sshUrl: url }, git)).toBeNull();
+    const offer = await githubHttpsOffer(repo, origin(url), git);
+    answerGithubHttpsOffer(offer!, "not-now", repo);
+    expect(await githubHttpsOffer(repo, origin(url), git)).toBeNull();
     expect(await githubHttpsRemembered(repo, url, git)).toBe(false);
-    expect(() => answerGithubHttpsOffer(offer!, "https")).toThrow(/expired/);
+    expect(() => answerGithubHttpsOffer(offer!, "https", repo)).toThrow(/expired/);
+  });
+
+  it("does not ask again this session after HTTPS is refused", async () => {
+    const url = "git@github.com:owner/deploy-key-only.git";
+    const repo = await repository("repo", url);
+    answerGithubHttpsOffer((await githubHttpsOffer(repo, origin(url), git))!, "https", repo);
+    expect(await githubHttpsRemembered(repo, url, git)).toBe(true);
+    await forgetGithubHttps(repo, url, git);
+    expect(await githubHttpsRemembered(repo, url, git)).toBe(false);
+    expect(await githubHttpsOffer(repo, origin(url), git)).toBeNull();
   });
 
   it("does not offer without a Zeros GitHub sign-in", async () => {
@@ -122,16 +164,16 @@ describe("remembered HTTPS choice", () => {
       supports: (request) => request.host === "github.com",
       getCredential: async () => null,
     });
-    expect(await githubHttpsOffer(repo, { remote: "origin", sshUrl: url }, git)).toBeNull();
+    expect(await githubHttpsOffer(repo, origin(url), git)).toBeNull();
     setGitCredentialSourceForTesting(null);
-    expect(await githubHttpsOffer(repo, { remote: "origin", sshUrl: url }, git)).toBeNull();
+    expect(await githubHttpsOffer(repo, origin(url), git)).toBeNull();
   });
 
   it("does not offer when the person's own config would still route the remote elsewhere", async () => {
     const repo = await repository("repo", "https://github.com/owner/one.git");
     await git(["config", "url.git@github.com:.insteadOf", "https://github.com/"], repo);
     expect(
-      await githubHttpsOffer(repo, { remote: "origin", sshUrl: "git@github.com:owner/one.git" }, git),
+      await githubHttpsOffer(repo, origin("git@github.com:owner/one.git"), git),
     ).toBeNull();
   });
 });

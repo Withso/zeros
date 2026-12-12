@@ -4886,7 +4886,11 @@ export class WorkspaceService {
         if (choice !== "https" && choice !== "not-now") {
           throw new GitError({ code: "VALIDATION_FAILED", message: "choice must be https or not-now" });
         }
-        answerGithubHttpsOffer(reqStr(params, "offerId"), choice);
+        answerGithubHttpsOffer(
+          reqStr(params, "offerId"),
+          choice,
+          this.resolveReadCwd(reqStr(params, "workspaceId"), false),
+        );
         return { ok: true };
       }
       case "git.fetch":

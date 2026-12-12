@@ -11,7 +11,7 @@ vi.mock("../../shared/ui/primitives/elements", () => ({
 }));
 
 import { cloudWorkspaceKey } from "../bridge/cloud-workspace-key";
-import { withGithubHttpsOffer } from "../github-https-offer";
+import { GITHUB_HTTPS_PROMPT_LIFETIME_MS, withGithubHttpsOffer } from "../github-https-offer";
 
 const offerError = { name: "GitError", code: "NETWORK_ERROR", message: "git push failed", context: { githubHttpsOffer: "offer-1" } };
 
@@ -74,12 +74,33 @@ describe("GitHub HTTPS offer", () => {
     expect(state.shown).toEqual([]);
   });
 
-  it("shows the normal error when the engine cannot record the answer", async () => {
+  it("says the offer expired when the engine no longer has it", async () => {
     const run = vi.fn().mockRejectedValue(offerError);
     const result = withGithubHttpsOffer("ws-1", run, vi.fn().mockRejectedValue(new Error("expired")));
     await shown();
     click("Use HTTPS");
-    await expect(result).rejects.toBe(offerError);
+    await expect(result).rejects.toMatchObject({ code: "NETWORK_ERROR", remediation: expect.stringMatching(/HTTPS offer expired/) });
     expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes with the offer and releases the operation with an expiry error", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn().mockRejectedValue(offerError);
+      const answer = vi.fn();
+      const result = withGithubHttpsOffer("ws-1", run, answer);
+      const settled = expect(result).rejects.toMatchObject({
+        code: "NETWORK_ERROR",
+        remediation: expect.stringMatching(/HTTPS offer expired/),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.shown).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(GITHUB_HTTPS_PROMPT_LIFETIME_MS);
+      await settled;
+      expect(state.dismissed).toEqual(["github-https:ws-1"]);
+      expect(answer).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
