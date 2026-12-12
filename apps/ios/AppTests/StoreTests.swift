@@ -29,6 +29,31 @@ struct StoreTests {
         #expect(read.value == 1 && !read.failed)
     }
 
+    @Test func homeStatusesFollowLiveTurnsAndAFinishIsUnreadUntilOpened() async throws {
+        let app = AppDependencies.fixture()
+        await app.session.open()
+        let store = try #require(app.session.scope).workspaces
+        await store.load()
+        let row = try #require(store.documents.first { !$0.machineFailed && !$0.setupFailed })
+        let id = row.id.lowercased()
+        #expect(store.status(of: row) == .idle)
+        store.setLive([id: ["chat": .working]])
+        #expect(store.status(of: row) == .working)
+        store.setLive([id: ["chat": .waiting]])
+        #expect(store.status(of: row) == .needsYou)
+        store.setLive([id: ["chat": .working]])
+        store.setLive([:])
+        #expect(store.status(of: row) == .needsYou)
+        store.showing(row.id)
+        #expect(store.status(of: row) == .idle)
+        store.setLive([id: ["chat": .working]])
+        store.setLive([:])
+        #expect(store.status(of: row) == .idle)
+        let groups = store.repositoryGroups()
+        #expect(groups.flatMap(\.rows).count == store.documents(store.activeFilter).count)
+        #expect(groups.contains { $0.repository == row.repository && $0.rows.contains { $0.id == row.id } })
+    }
+
     @Test func switchingOrganizationsReplacesScopeEvenWhenReturningToFirst() async throws {
         let app = AppDependencies.fixture()
         await app.session.open()

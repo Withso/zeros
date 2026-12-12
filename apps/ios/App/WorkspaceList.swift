@@ -1,0 +1,217 @@
+import SwiftUI
+import ZerosCore
+
+/// One of Home's lists: a status, a repository, or the archived workspaces.
+struct WorkspaceList: View {
+    let scope: OrganizationStores
+    let list: HomeList
+
+    private var store: WorkspaceStore { scope.workspaces }
+    private var filter: ListFilter { list == .archived ? store.archivedFilter : store.activeFilter }
+
+    private var rows: [CloudWorkspaceDocument] {
+        let rows = store.documents(filter)
+        switch list {
+        case .status(let status): return rows.filter { status.includes(store.status(of: $0)) }
+        case .repository(let repository): return rows.filter { $0.repository == repository }
+        case .archived: return rows
+        }
+    }
+
+    private var grouping: WorkspaceGrouping {
+        if case .repository = list, store.grouping == .repository { return .none }
+        return store.grouping
+    }
+
+    var body: some View {
+        let rows = rows
+        let page = store.page(filter)
+        List {
+            ForEach(sections(rows), id: \.title) { section in
+                Section {
+                    ForEach(section.rows, id: \.id) { row in WorkspaceRowLink(scope: scope, row: row) }
+                } header: {
+                    if let title = section.title { Text(title) }
+                }
+            }
+            if page?.value?.nextCursor != nil && page?.failed != true {
+                Button("Load more") { Task { await store.load(next: true, filter: filter) } }
+            }
+        }
+        .overlay {
+            if rows.isEmpty {
+                if page?.failed == true {
+                    ContentUnavailableView {
+                        Label("Couldn’t load workspaces", systemImage: "exclamationmark.circle")
+                    } description: {
+                        Text("Your work isn’t affected.")
+                    } actions: {
+                        Button("Try again") { Task { await store.load(filter: filter) } }.buttonStyle(.glass)
+                    }
+                } else if page?.value == nil {
+                    ProgressView()
+                } else if page?.value?.nextCursor == nil {
+                    ContentUnavailableView(emptyTitle, systemImage: list == .archived ? "archivebox" : "checkmark.circle")
+                }
+            }
+        }
+        .refreshable { await store.load(filter: filter) }
+        .navigationTitle(title)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) } }
+        .safeAreaInset(edge: .bottom) {
+            if list == .archived { QuietBar(text: "Archived", systemImage: "archivebox") }
+        }
+    }
+
+    private var title: Text {
+        switch list {
+        case .status(let status): Text(status.title)
+        case .repository(let repository): Text(repository.repositoryName)
+        case .archived: Text("Archived")
+        }
+    }
+
+    private var emptyTitle: LocalizedStringKey {
+        switch list {
+        case .status(let status): status.emptyTitle
+        case .repository: "No workspaces"
+        case .archived: "Nothing archived"
+        }
+    }
+
+    private struct RowSection { let title: String?; let rows: [CloudWorkspaceDocument] }
+
+    private func sections(_ rows: [CloudWorkspaceDocument]) -> [RowSection] {
+        switch grouping {
+        case .none: return [RowSection(title: nil, rows: rows)]
+        case .repository:
+            var order: [String] = [], groups: [String: [CloudWorkspaceDocument]] = [:]
+            for row in rows {
+                if groups[row.repository] == nil { order.append(row.repository) }
+                groups[row.repository, default: []].append(row)
+            }
+            return order.map { RowSection(title: $0.repositoryName, rows: groups[$0] ?? []) }
+        case .status:
+            return WorkspaceAgentStatus.allCases.compactMap { status in
+                let matching = rows.filter { store.status(of: $0) == status }
+                return matching.isEmpty ? nil : RowSection(title: status.title, rows: matching)
+            }
+        }
+    }
+}
+
+extension WorkspaceAgentStatus {
+    var title: String {
+        switch self {
+        case .needsYou: String(localized: "Needs you")
+        case .working: String(localized: "Working")
+        case .idle: String(localized: "Idle")
+        }
+    }
+}
+
+/// A workspace row as in the Mac sidebar: the repository's logo, live work in its place, and the status on the line below.
+struct WorkspaceRowLink: View {
+    let scope: OrganizationStores
+    let row: CloudWorkspaceDocument
+
+    var body: some View {
+        let status = scope.workspaces.status(of: row)
+        NavigationLink(value: Route.workspace(scope.key.workspace(row.id))) {
+            HStack(spacing: 12) {
+                lead(status)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title ?? row.name).font(.body.weight(.medium))
+                    detail(status).font(.subheadline)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if let date = row.activityDate {
+                    Text(date, format: .relative(presentation: .numeric, unitsStyle: .narrow))
+                        .font(.footnote).monospacedDigit()
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("workspace-" + row.id)
+    }
+
+    @ViewBuilder private func lead(_ status: WorkspaceAgentStatus) -> some View {
+        if status == .working {
+            RunStream().frame(width: 24, height: 24)
+        } else {
+            RepositoryLogo(repository: row.repository)
+                .overlay(alignment: .topTrailing) {
+                    if status == .needsYou {
+                        StatusDot(color: row.machineFailed || row.setupFailed ? .red : .orange)
+                            .padding(1.5)
+                            .background(Color(uiColor: .systemBackground), in: .circle)
+                            .offset(x: 4, y: -4)
+                    }
+                }
+        }
+    }
+
+    private func detail(_ status: WorkspaceAgentStatus) -> Text {
+        if row.machineFailed { return Text("Failed").foregroundStyle(.red) }
+        if row.setupFailed { return Text("Setup failed").foregroundStyle(.red) }
+        let live = scope.workspaces.live[row.id.lowercased()]?.values
+        if live?.contains(.waiting) == true { return Text("Needs you").foregroundStyle(.orange) }
+        switch status {
+        case .working: return Text("Working")
+        case .needsYou: return Text("Finished")
+        case .idle:
+            if row.archivedAt != nil { return Text("Archived") }
+            return Text(verbatim: row.repository.repositoryName + " · " + row.branch)
+        }
+    }
+}
+
+/// Until the server sends the Mac's repository logo (Decision 17), rows show the repository's initial.
+struct RepositoryLogo: View {
+    let repository: String
+
+    var body: some View {
+        let letter = repository.repositoryName.lowercased().first.map(String.init) ?? ""
+        let symbol = letter.count == 1 && ("a"..."z").contains(letter) ? letter + ".square.fill" : "folder.fill"
+        Image(systemName: symbol)
+            .font(.title3)
+            .accessibilityHidden(true)
+    }
+}
+
+struct StatusDot: View {
+    let color: Color
+
+    var body: some View {
+        Circle().fill(color).frame(width: 10, height: 10).frame(width: 20, height: 20).accessibilityHidden(true)
+    }
+}
+
+/// The Mac's Run stream: an agent at work.
+struct RunStream: View {
+    var body: some View {
+        Image(systemName: "waveform")
+            .font(.body)
+            .foregroundStyle(.yellow)
+            .symbolEffect(.variableColor.iterative, options: .repeating)
+            .accessibilityLabel("Working")
+    }
+}
+
+/// One quiet line where the composer sits when this place can't be written to.
+struct QuietBar: View {
+    let text: LocalizedStringKey
+    let systemImage: String
+
+    var body: some View {
+        Label(text, systemImage: systemImage)
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .glassEffect(.regular, in: .capsule)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
+            .accessibilityElement(children: .combine)
+    }
+}

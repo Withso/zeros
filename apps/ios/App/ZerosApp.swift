@@ -42,7 +42,9 @@ private struct SessionRoot: View {
         Group {
             if let account = session.native, case .upgradeRequired(let version) = account.phase {
                 UpgradeRequiredView(account: account, minimum: version)
-            } else if let account = session.native, account.phase != .signedIn || session.scope == nil {
+            } else if let account = session.native, account.phase != .signedIn {
+                SignInScreen(account: account)
+            } else if let account = session.native, session.scope == nil {
                 NativeAccountView(account: account)
             } else if let scope = session.scope {
                 WorkspaceShell(session: session, link: $link, scope: scope)

@@ -17,12 +17,16 @@ struct WorkspaceShell: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            WorkspaceHome(session: session, scope: scope)
+            WorkspaceHome(session: session, scope: scope, open: { path.append($0) })
             .navigationDestination(for: Route.self) { route in
                 if scope.authorizes(route) {
                     switch route {
+                    #if DEBUG
                     case .newWorkspace:
                         NewWorkspace(store: scope.workspaces)
+                    #endif
+                    case .list(_, let list):
+                        WorkspaceList(scope: scope, list: list)
                     case .workspace(let key):
                         WorkspaceSessions(scope: scope, key: key, showStatus: { sheet = .status(key) })
                     case .chat(let key):
@@ -76,12 +80,32 @@ struct WorkspaceShell: View {
             link = nil
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { scope.workspaces.backgrounded() }
+            if phase == .background {
+                scope.workspaces.backgrounded()
+                reads.hide()
+            }
+        }
+        .onChange(of: streamTargets, initial: true) { _, targets in
+            guard let native = session.native else { return }
+            native.streamEffects = { [weak scope, reads] effect in scope?.apply(effect, visibleChat: reads.visible) }
+            native.stream?.follow(targets)
         }
         .task(id: scenePhase == .active ? VisibleRead(route: path.last, filter: path.isEmpty ? scope.workspaces.readFilter : nil) : nil) {
             guard scenePhase == .active else { return }
             await reads.open(path.last, in: scope, live: session.native != nil)
         }
+    }
+}
+
+extension WorkspaceShell {
+    private var streamTargets: [AccountStreamTarget] {
+        let open: ChatCacheKey.Workspace?
+        switch path.last {
+        case .workspace(let key): open = key
+        case .chat(let key): open = key.workspace
+        default: open = nil
+        }
+        return scope.workspaces.followTargets(open: open)
     }
 }
 
@@ -92,19 +116,42 @@ private struct VisibleRead: Equatable {
 
 @MainActor final class WorkspaceReads {
     private var last: VisibleRead?
+    private weak var visibleChat: ChatStore?
+    var visible: ChatStore? { visibleChat }
+
+    func hide() {
+        visibleChat?.isVisible = false
+        visibleChat = nil
+    }
 
     func open(_ route: Route?, in scope: OrganizationStores, live: Bool) async {
         let next = VisibleRead(route: route, filter: route == nil ? scope.workspaces.readFilter : nil)
-        let refresh = scope.workspaces.resumedAfterLongBackground()
-        guard !Task.isCancelled, !live || refresh || last != next else { return }
-        last = next
-        if refresh, route != nil { await scope.workspaces.load() }
+        let resumed = scope.workspaces.resumed()
         switch route {
-        case nil: await scope.workspaces.openHome(refresh: refresh || !live)
+        case .workspace(let key): scope.workspaces.showing(key.workspaceID)
+        case .chat(let key): scope.workspaces.showing(key.workspace.workspaceID)
+        default: scope.workspaces.showing(nil)
+        }
+        var chat: ChatStore?
+        if case .chat(let key) = route, scope.authorizes(.chat(key)) { chat = scope.chats.store(for: key) }
+        if visibleChat !== chat { hide() }
+        visibleChat = chat
+        guard !Task.isCancelled, !live || resumed.long || last != next else {
+            // Within a minute nothing is reread; only a change the stream announced meanwhile is.
+            await chat?.shown()
+            return
+        }
+        chat?.isVisible = true
+        last = next
+        if resumed.long, route != nil { await scope.workspaces.load() }
+        switch route {
+        case nil: await scope.workspaces.openHome(refresh: resumed.long || !live)
         case .workspace(let key): await scope.workspaces.openWorkspace(key)
-        case .chat(let key):
-            if scope.authorizes(.chat(key)) { await scope.chats.store(for: key)?.open() }
+        case .chat: await chat?.open()
+        case .list(_, let list): await scope.workspaces.openList(list)
+        #if DEBUG
         case .newWorkspace: break
+        #endif
         }
     }
 }

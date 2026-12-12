@@ -14,6 +14,10 @@ final class ChatStore {
     let transcript = Resource<TranscriptPage>()
     let queue = Resource<CloudChatPromptPages>()
     var selection = ComposerSelection()
+    /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
+    var isVisible = false
+    private var wantedRevision = 0
+    private var catchingUp = false
     var metadata: CloudChatSummary? { lookup(key) }
     private let cache: any ChatCache
     private let transport: any ShellTransport
@@ -43,6 +47,25 @@ final class ChatStore {
         }
     }
 
+    /// A notice names a committed history revision. Notices that arrive during a read raise the target of the one
+    /// follow-up read instead of starting their own.
+    /// Back on screen: catch up only if a change was announced while hidden.
+    func shown() async {
+        isVisible = true
+        await noticed(revision: wantedRevision)
+    }
+
+    func noticed(revision: Int) async {
+        wantedRevision = max(wantedRevision, revision)
+        guard isVisible, !catchingUp else { return }
+        catchingUp = true
+        defer { catchingUp = false }
+        while let held = transcript.value?.read.snapshot?.revision, held < wantedRevision, !Task.isCancelled {
+            await open()
+            guard let reached = transcript.value?.read.snapshot?.revision, reached > held else { return }
+        }
+    }
+
     func loadQueue(next: Bool = false) async {
         let prior = next ? queue.value : nil
         if next && prior?.nextAfter == nil { return }
@@ -63,6 +86,8 @@ final class ChatStore {
         markdown = TranscriptMarkdownCache()
         queue.invalidate()
         selection = ComposerSelection()
+        isVisible = false
+        wantedRevision = 0
     }
 }
 
@@ -100,6 +125,18 @@ final class ChatRegistry {
         if recent.count > capacity { recent.removeFirst() }
         entries[key] = WeakStore(store: store)
         return store
+    }
+
+    /// A store that is already open, for change notices. Never creates one.
+    func existing(_ key: ChatCacheKey) -> ChatStore? {
+        guard valid else { return nil }
+        return entries[key]?.store
+    }
+
+    func invalidate(workspace: ChatCacheKey.Workspace) {
+        for (key, entry) in entries where key.workspace == workspace { entry.store?.invalidate() }
+        entries = entries.filter { $0.key.workspace != workspace }
+        recent.removeAll { $0.key.workspace == workspace }
     }
 
     func invalidate() {
