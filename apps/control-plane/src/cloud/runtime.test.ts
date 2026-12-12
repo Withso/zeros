@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -180,7 +180,7 @@ describe("cloud v2 worker watchdog", () => {
   const quoted = execStart.slice("ExecStart=/bin/sh -c '".length, -1);
   // systemd's ExecStart unescaping: `$$` and `%%` are literal; a lone `$` or `%` would be expanded by systemd.
   const script = quoted.replace(/\$\$|%%/g, match => match[0]!);
-  const heartbeat = `/home/user/${CLOUD_V2_WORKER_STATE}/heartbeat/beat`;
+  const heartbeat = `/home/user/${CLOUD_V2_WORKER_STATE}/heartbeat`;
 
   it("keeps the script literal under systemd's ExecStart expansion and runs as root from a timer", () => {
     expect(execStart.endsWith("'")).toBe(true);
@@ -194,13 +194,16 @@ describe("cloud v2 worker watchdog", () => {
   });
 
   it("reads the worker's heartbeat, inside the state the checkpoint leaves out, only as the workspace user", () => {
-    expect(script).toContain(`hb=${heartbeat};`);
+    expect(script).toContain(`hd=${heartbeat}; hb=$hd/beat;`);
     expect(script.split('"$hb"')).toHaveLength(2);
+    expect(script.split('"$hd"')).toHaveLength(2);
     expect(script).toContain('as_user head -c 64 -- "$hb"');
+    expect(script).toContain('as_user test -w "$hd"');
     expect(script).not.toContain("systemctl kill");
   });
 
-  type Run = { active?: string; mains?: number[]; beat?: string | null; uptime: number };
+  /** `beats`: what successive heartbeat reads in this run return, the last repeating. */
+  type Run = { active?: string; mains?: number[]; beat?: string | null; beats?: string[]; uptime: number };
   const children: ChildProcess[] = [];
   afterEach(() => { for (const child of children.splice(0)) child.kill("SIGKILL"); });
   const sleeper = () => { const child = spawn("sleep", ["600"], { stdio: "ignore" }); children.push(child); return child; };
@@ -221,15 +224,22 @@ describe("cloud v2 worker watchdog", () => {
       "  *) exit 1 ;;",
       "esac"].join("\n"));
     stub("id", "echo 1000");
-    if (reader === "setpriv" || reader === "runuser")
-      stub(reader, `echo ${reader} >> ${root}/reads\nwhile [ "$1" != -- ]; do shift; done; shift\nexec "$@"`);
+    // The sandbox user overrides file permissions, so an unwritable heartbeat folder is a flag the reader honours.
+    if (reader === "setpriv" || reader === "runuser") stub(reader, [
+      `echo ${reader} >> ${root}/reads`, 'while [ "$1" != -- ]; do shift; done; shift',
+      'case "$1" in',
+      `  test) [ ! -f ${root}/unwritable ] || exit 1 ;;`,
+      `  head) n=$(($(cat ${root}/heads) + 1)); echo $n > ${root}/heads; [ ! -f ${root}/beat.$n ] || exec cat ${root}/beat.$n ;;`,
+      "esac", 'exec "$@"'].join("\n"));
     if (reader === "refused") stub("setpriv", "exit 1");
     // A logging kill, so a signal the script must not send is visible without racing the target's death.
     const local = `kill() { echo "$*" >> ${root}/kills; command kill "$@"; }; ${script.replaceAll("/run/zeros-worker-watchdog", join(root, "state"))
-      .replaceAll(heartbeat, join(root, "heartbeat/beat")).replaceAll("/proc/uptime", join(root, "uptime")).replaceAll("/opt/zeros/runtime/.install.lock", lock)}`;
+      .replaceAll(heartbeat, join(root, "heartbeat")).replaceAll("/proc/uptime", join(root, "uptime")).replaceAll("/opt/zeros/runtime/.install.lock", lock)}`;
     const worker = sleeper();
-    const run = ({ active = "active", mains = [worker.pid!], beat, uptime }: Run) => {
-      writeFileSync(join(root, "active"), `${active}\n`);
+    const run = ({ active = "active", mains = [worker.pid!], beat, beats = [], uptime }: Run) => {
+      writeFileSync(join(root, "active"), `${active}\n`); writeFileSync(join(root, "heads"), "0\n");
+      for (const name of readdirSync(root).filter(name => /^beat\.\d+$/.test(name))) rmSync(join(root, name));
+      beats.forEach((text, index) => writeFileSync(join(root, `beat.${index + 1}`), text));
       writeFileSync(join(root, "mains"), `${mains.join("\n")}\n`); writeFileSync(join(root, "shows"), "0\n");
       writeFileSync(join(root, "uptime"), `${uptime}.37 ${uptime * 2}.10\n`);
       if (beat === null) rmSync(join(root, "heartbeat"), { recursive: true, force: true });
@@ -237,7 +247,7 @@ describe("cloud v2 worker watchdog", () => {
       return execFileSync("/bin/sh", ["-c", local], { encoding: "utf8", env: { PATH: bin } });
     };
     const lines = (name: string) => existsSync(join(root, name)) ? readFileSync(join(root, name), "utf8").trim().split("\n") : [];
-    return { root, lock, worker, run, kills: () => lines("kills"), unitKills: () => lines("unit-kills"), reads: () => lines("reads"),
+    return { root, lock, worker, run, writable: (value: boolean) => value ? rmSync(join(root, "unwritable"), { force: true }) : writeFileSync(join(root, "unwritable"), ""), kills: () => lines("kills"), unitKills: () => lines("unit-kills"), reads: () => lines("reads"),
       state: () => existsSync(join(root, "state")) ? readFileSync(join(root, "state"), "utf8") : null,
       beat: (seq: number, pid = worker.pid!) => `pid=${pid} seq=${seq}\n`, close: () => rmSync(root, { recursive: true, force: true }) };
   }
@@ -277,6 +287,32 @@ describe("cloud v2 worker watchdog", () => {
       expect(vm.kills()).toEqual([]);
       expect(vm.unitKills()).toEqual([]);
       expect([vm.worker.exitCode, replacement.exitCode, replacement.signalCode]).toEqual([null, null, null]);
+    } finally { vm.close(); }
+  });
+
+  it("never kills a worker whose heartbeat advanced between the count and the kill", () => {
+    const vm = watchdog();
+    try {
+      stall(vm);
+      expect(vm.run({ beats: [vm.beat(7), vm.beat(8)], uptime: 180 })).toBe("");
+      expect(vm.kills()).toEqual([]);
+      for (const [index, uptime] of [210, 240, 270, 300].entries()) vm.run({ beat: vm.beat(9 + index), uptime });
+      expect(vm.kills()).toEqual([]);
+    } finally { vm.close(); }
+  });
+
+  it("treats a beat the worker can no longer replace or remove as no evidence, and counts again once it can", () => {
+    const vm = watchdog();
+    try {
+      vm.run({ beat: vm.beat(7), uptime: 60 });
+      vm.writable(false);
+      for (const uptime of [90, 120, 150, 180, 210, 240]) expect(vm.run({ uptime })).toBe("");
+      expect(vm.kills()).toEqual([]);
+      expect(vm.state()).toBeNull();
+      vm.writable(true);
+      for (const uptime of [270, 300, 330, 360]) expect(vm.run({ uptime })).toBe("");
+      expect(vm.run({ uptime: 390 })).toContain("runs=4");
+      expect(vm.kills()).toEqual([`-KILL ${vm.worker.pid}`]);
     } finally { vm.close(); }
   });
 

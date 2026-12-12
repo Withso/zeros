@@ -77,19 +77,20 @@ const WATCHDOG_STATE = "/run/zeros-worker-watchdog";
  * jumps the clocks, so a stall is counted in runs at least 20 s of uptime apart, never by the heartbeat's
  * age: a resumed worker beats within 10 s, long before a fourth run. State on tmpfs starts clean at boot. */
 const WATCHDOG_SCRIPT = [
-  `st=${WATCHDOG_STATE}; hb=/home/user/.local/share/zeros/cloud-worker/heartbeat/beat; lock=${RUNTIMES}/.install.lock;`,
+  `st=${WATCHDOG_STATE}; hd=/home/user/.local/share/zeros/cloud-worker/heartbeat; hb=$hd/beat; lock=${RUNTIMES}/.install.lock;`,
   `reset() { rm -f "$st"; exit 0; };`,
   // setpriv opens no PAM session, so it logs nothing each run; runuser is the fallback. Neither present: never kill.
   `as_user() { u=$(id -u user) && g=$(id -g user) || return 1; case "$u.$g" in *[!0-9.]*|.*|*.) return 1;; esac;`
   + ` if command -v setpriv >/dev/null; then timeout 5 setpriv --reuid="$u" --regid="$g" --clear-groups -- "$@";`
   + ` elif command -v runuser >/dev/null; then timeout 5 runuser -u user -- "$@"; else return 1; fi; };`,
-  // An older runtime never beats, and a starting or deliberately stopped worker is not the one that beat.
+  // An older runtime never beats, and a starting or deliberately stopped worker is not the one that beat. A worker
+  // removes a beat it cannot replace; one it can neither replace nor remove is no evidence of a stall.
   `observe() { [ "$(systemctl is-active zeros-worker.service 2>/dev/null)" = active ] || return 1;`
   + ` main=$(systemctl show -p MainPID --value zeros-worker.service 2>/dev/null) || return 1;`
   + ` case "$main" in ""|0|*[!0-9]*) return 1;; esac;`
   + ` beat=$(as_user head -c 64 -- "$hb" 2>/dev/null) || return 1;`
   + ` case "$beat" in "pid=$main seq="*) seq=\${beat#"pid=$main seq="};; *) return 1;; esac;`
-  + ` case "$seq" in ""|*[!0-9]*) return 1;; esac; };`,
+  + ` case "$seq" in ""|*[!0-9]*) return 1;; esac; as_user test -w "$hd" || return 1; };`,
   `observe || reset;`,
   `read -r up _ < /proc/uptime || exit 0; up=\${up%.*};`,
   `case "$up" in ""|*[!0-9]*) exit 0;; esac;`,

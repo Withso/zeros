@@ -692,11 +692,17 @@ export const CHECKPOINT_SAVED_REPORT = "report \"zeros-checkpoint-saved bytes=$b
  * which would run the worker on its stale credential until token delivery
  * restarts it; delivery re-enables it. Assumes a disabled unit stays off across
  * stop and resume (boat-fake.ts BOAT_FAKE_ASSUMPTIONS, "worker unit stays
- * disabled"). */
+ * disabled"). The install lock keeps the VM's worker watchdog (runtime.ts)
+ * from killing a worker during its shutdown; the worker goes off anyway when the
+ * lock is missing or still held after a bounded wait. */
 export const WORKER_SERVICE_OFF = [
+  "exec 8</opt/zeros/runtime/.install.lock 2>/dev/null && flock -w 5 -x 8 || true",
   "sudo -n systemctl stop zeros-worker.service >/dev/null 2>&1 || true",
   "sudo -n systemctl disable zeros-worker.service >/dev/null 2>&1 || true",
+  "exec 8<&-",
 ] as const;
+/** For a caller that already holds the install lock (recovery-command.ts): taking it again would wait on itself. */
+const WORKER_SERVICE_OFF_LOCKED = WORKER_SERVICE_OFF.slice(1, 3);
 
 /** Run on a backup fork before anything is read. A fork is a fresh boot that
  * starts every enabled unit, so a worker unit left enabled by its source would
@@ -945,7 +951,7 @@ export function parseBackupProbe(stdout: string): BackupProbe {
 
 /** Stops the worker, then builds the checkpoint and uploads it, or reports
  * that the one `reuse` describes still holds everything. */
-export function checkpointCommand(input: ArchiveInput & { uploadUrl: string }): string {
+export function checkpointCommand(input: ArchiveInput & { uploadUrl: string; installLockHeld?: true }): string {
   const url = https(input.uploadUrl);
   const script = [
     ...checkpointArchiveSteps(input),
@@ -957,7 +963,7 @@ export function checkpointCommand(input: ArchiveInput & { uploadUrl: string }): 
   // terminals and anything they started before the files are read. Boat's
   // resume starts enabled units, which would run the worker on its stale
   // credential until token delivery restarts it; delivery re-enables it.
-  return `bash -c ${quote([...WORKER_SERVICE_OFF, ...script].join("\n"))}`;
+  return `bash -c ${quote([...input.installLockHeld ? WORKER_SERVICE_OFF_LOCKED : WORKER_SERVICE_OFF, ...script].join("\n"))}`;
 }
 
 export type RestoreInput = CheckpointPaths & { key: Buffer; sha256: string; githubToken?: string; repositoryUrl?: string; active?: boolean; recovery?: boolean;
