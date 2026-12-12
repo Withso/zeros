@@ -15,7 +15,8 @@ type Row = { revision: string; resync_revision: string; message_count: string; h
  * `messages.since` (history-cache.ts `mirrorMessageDelta`) as one statement in one round trip, for the account stream's
  * watched chats. It reads no access: the stream releases what it returns only under the proofs its notice needs. Null
  * wherever `messages.since` would answer `resync: true` or not find the chat; `too_large` without aggregating any
- * payload where the changed rows' payloads alone exceed `maxBytes`.
+ * payload where the changed rows' payloads alone exceed `maxBytes`. Positions are counted back from the end to the earliest
+ * changed row, as `messages.since` counts them.
  */
 export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string, chatId: string, fromRevision: number,
   senders: boolean, maxBytes: number = ACCOUNT_STREAM_DELTA_LIMITS.deltaBytes): Promise<AccountStreamDelta | "too_large" | null> {
@@ -36,9 +37,11 @@ export async function readAccountStreamDelta(pool: pg.Pool, workspaceId: string,
     ok AS (SELECT 1 FROM s WHERE ${from} BETWEEN s.resync_revision AND s.revision AND (SELECT count(*) FROM ch)<=500),
     sz AS (SELECT coalesce(sum(octet_length(m.payload)),0) AS bytes FROM cloud_v2_messages m
       WHERE m.workspace_id=${workspace} AND m.chat_id=${chat} AND m.msg_id IN (SELECT msg_id FROM ch) AND EXISTS (SELECT 1 FROM ok)),
-    pos AS (SELECT msg_id,row_number() OVER (ORDER BY ord,msg_id)-1 AS idx FROM cloud_v2_messages
-      WHERE workspace_id=${workspace} AND chat_id=${chat} AND EXISTS (SELECT 1 FROM ok) AND EXISTS (SELECT 1 FROM ch)
-        AND (SELECT bytes FROM sz)<=${limit}),
+    pos AS (SELECT msg_id,idx FROM (SELECT msg_id,(SELECT message_count FROM s)-row_number() OVER (ORDER BY ord DESC,msg_id DESC) AS idx
+      FROM cloud_v2_messages WHERE workspace_id=${workspace} AND chat_id=${chat} AND EXISTS (SELECT 1 FROM ok) AND (SELECT bytes FROM sz)<=${limit}
+        AND (ord,msg_id)>=(SELECT m.ord,m.msg_id FROM cloud_v2_messages m WHERE m.workspace_id=${workspace} AND m.chat_id=${chat}
+          AND m.msg_id IN (SELECT msg_id FROM ch) ORDER BY m.ord,m.msg_id LIMIT 1)) a
+      WHERE msg_id IN (SELECT msg_id FROM ch)),
     r AS (SELECT p.idx,m.msg_id,m.kind,m.payload,m.created_at_ms,o.creator_user_id AS sender
       FROM pos p JOIN cloud_v2_messages m ON m.workspace_id=${workspace} AND m.chat_id=${chat} AND m.msg_id=p.msg_id
       LEFT JOIN cloud_v2_prompt_outbox o ON ${SqlFragment.boolean(senders)} AND o.workspace_id=${workspace} AND o.chat_id=${chat}
