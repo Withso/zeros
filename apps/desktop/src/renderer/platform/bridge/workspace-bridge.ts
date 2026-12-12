@@ -2435,6 +2435,8 @@ export interface SettingsReadWire {
   error?: string;
   /** Raw TOML stays on desktop because it can carry unmasked secret-shaped values. */
   text?: string;
+  /** This layer's MCP servers come from zeros.db (the local MCP store), where removing one can be undone. */
+  mcpServersInLocalStore?: true;
 }
 
 export interface SettingsWriteWire {

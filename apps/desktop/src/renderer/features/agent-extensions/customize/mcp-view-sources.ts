@@ -18,6 +18,7 @@ import { useEffect, useMemo, useRef } from "react";
 
 import {
   bridgeMcpScanNative,
+  bridgeSettingsRead,
   workspaceOp,
   type ComposedMcpServerWire,
   type DiscoveredMcpSourceWire,
@@ -46,7 +47,7 @@ import {
   saveCloudMcp,
   type CloudMcpExtension,
 } from "../mcp-cloud-api";
-import { mcpRowIds } from "./mcp-drawer-model";
+import { cloudSecretsOf, mcpRowIds } from "./mcp-drawer-model";
 import { rowNeedsAttention, type CustomizeViewId, type GithubPlacement, type McpAvailability } from "./customize-view-model";
 
 export interface McpRow extends McpAvailability {
@@ -180,6 +181,8 @@ export interface LocalSource {
   rows: McpRow[];
   loading: boolean;
   error: string | null;
+  /** Its servers live in zeros.db, where a removal can be undone and a server can move to Zeros. */
+  inLocalStore: boolean;
   gatewayUpdatedAt: number;
   refreshGateway: () => void;
 }
@@ -215,7 +218,7 @@ export function useLocalMcpSource(input: {
   }), [servers, gatewayRead.data, view, repoRoot, repositoryName, canEdit]);
   return {
     bridge, execution, statusKey, servers, rows,
-    loading: loading && !layer, error: error ?? null,
+    loading: loading && !layer, error: error ?? null, inLocalStore: layer?.mcpServersInLocalStore === true,
     gatewayUpdatedAt: gatewayRead.updatedAt, refreshGateway,
   };
 }
@@ -264,16 +267,75 @@ export function localWriteParams(input: { repoRoot?: string; previous: RawServer
   };
 }
 
+export interface LocalWriteResult {
+  servers: RawServer[];
+  /** The id the saved entry reads back with (`mcp.saveServer`). */
+  savedId?: string;
+  /** Set only by the local MCP store, whose removals `mcp.restoreServer` can undo. */
+  removedId?: string;
+}
+
 /** Writes one server in a local layer, compared against the entry it
  * replaces so hand-written fields round-trip. Throws when the engine
  * connection changed underneath. */
-export async function writeLocalServer(bridge: RuntimeClient, execution: string, input: Parameters<typeof localWriteParams>[0]): Promise<RawServer[]> {
+export async function writeLocalServer(bridge: RuntimeClient, execution: string, input: Parameters<typeof localWriteParams>[0]): Promise<LocalWriteResult> {
   if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before saving.");
   const params = localWriteParams(input);
-  const result = await workspaceOp(bridge, input.server ? "mcp.saveServer" : "mcp.deleteServer", params) as Pick<SettingsReadWire, "path" | "doc">;
+  const result = await workspaceOp(bridge, input.server ? "mcp.saveServer" : "mcp.deleteServer", params) as Pick<SettingsReadWire, "path" | "doc"> & { savedId?: unknown; removedId?: unknown };
   if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before saving.");
   primeSettingsLayer(params.layer, input.repoRoot, result);
-  return readRawServers(result.doc);
+  return {
+    servers: readRawServers(result.doc),
+    ...(typeof result.savedId === "string" ? { savedId: result.savedId } : {}),
+    ...(typeof result.removedId === "string" ? { removedId: result.removedId } : {}),
+  };
+}
+
+/** Undo for a removed This computer server. The layer is read again here, not
+ * by the page, because the toast can outlive it. */
+export async function restoreLocalServer(bridge: RuntimeClient, input: { id: string; repoRoot?: string }): Promise<void> {
+  await workspaceOp(bridge, "mcp.restoreServer", { id: input.id });
+  const layer = input.repoRoot ? "repo-local" as const : "user" as const;
+  primeSettingsLayer(layer, input.repoRoot, await bridgeSettingsRead(bridge, layer, input.repoRoot));
+}
+
+/** This computer → Myself in one engine step (`mcp.moveToCloud`): the engine
+ * uploads the server with its vault values over the private host pipe, so they
+ * never reach the renderer, then soft-deletes it here. */
+export async function moveLocalServerToCloud(bridge: RuntimeClient, execution: string, input: { previous: RawServer; organizationId: string; key: string }): Promise<void> {
+  if (runtimeExecutionKey(bridge.executionIdentity) !== execution) throw new Error("The connection changed. Reopen this server before moving it.");
+  const result = await workspaceOp(bridge, "mcp.moveToCloud", {
+    previous: input.previous, organizationId: input.organizationId, serverId: crypto.randomUUID(),
+  }, 60_000) as Pick<SettingsReadWire, "path" | "doc">;
+  primeSettingsLayer("user", undefined, result);
+  cloudMcpCache.invalidate(input.key);
+}
+
+/** The This computer entry for a Myself server. Only a server without stored
+ * secrets moves (their values never leave the control plane), and tool
+ * choices the settings entry can't hold refuse the move. */
+export function localServerFromCloud(row: McpRow): RawServer {
+  const { tool_permissions: permissions, credential_id: _id, ...server } = row.server;
+  if (cloudSecretsOf(row)) throw new Error("Its API keys can’t be copied to this Mac yet.");
+  if (permissions && typeof permissions === "object" && Object.values((permissions as { tools?: Record<string, unknown> }).tools ?? {}).includes("ask"))
+    throw new Error("Its tool permissions can’t move yet.");
+  return { ...server, credential_id: crypto.randomUUID() };
+}
+
+/** Myself → This computer: write the copy here first, then remove it from
+ * Zeros; if that fails, take the copy here back out so one remains. */
+export async function moveCloudServerToLocal(bridge: RuntimeClient, execution: string, input: { key: string; row: McpRow }): Promise<void> {
+  const server = localServerFromCloud(input.row);
+  const saved = await writeLocalServer(bridge, execution, { previous: null, server });
+  try {
+    await deleteCloudServer(input.key, input.row);
+  } catch (error) {
+    const id = saved.savedId ?? server.credential_id;
+    const entry = saved.servers.find((candidate) => candidate.credential_id === id);
+    const rolledBack = entry ? await writeLocalServer(bridge, execution, { previous: entry, server: null }).then(() => true, () => false) : false;
+    if (!rolledBack) throw new Error("This server is now on this computer and still in Zeros. Remove one of them.");
+    throw error;
+  }
 }
 
 /** A connection edit gets a credential id, as the full editor does, and an

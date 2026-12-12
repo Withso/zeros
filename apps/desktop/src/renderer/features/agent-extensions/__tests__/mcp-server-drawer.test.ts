@@ -6,17 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SideDrawer } from "../../../shared/ui/primitives/side-drawer";
 import { McpServerDrawerContent, type McpServerDrawerActions } from "../customize/mcp-server-drawer";
 import { cloudRows, localRows, type McpRow } from "../customize/mcp-view-sources";
+import type { ThisComputerOnly } from "../customize/mcp-drawer-model";
 import type { Draft } from "../mcp-server-model";
 
 let host: HTMLDivElement;
 let root: Root;
 let actions: { [K in keyof McpServerDrawerActions]-?: ReturnType<typeof vi.fn> };
 
-const render = (row: McpRow, extra: { tools?: string[]; locked?: string | null; checking?: boolean; without?: (keyof McpServerDrawerActions)[] } = {}) => act(async () => root.render(
+const render = (row: McpRow, extra: { tools?: string[]; locked?: string | null; checking?: boolean; placement?: ThisComputerOnly | null; without?: (keyof McpServerDrawerActions)[] } = {}) => act(async () => root.render(
   createElement(SideDrawer, { open: true, mode: "side", onClose: () => {} },
     createElement(McpServerDrawerContent, {
       row, organizationName: "Acme", busy: false, signingIn: false, signInWaiting: false, checking: extra.checking ?? false,
-      tools: extra.tools, locked: extra.locked ?? null,
+      tools: extra.tools, locked: extra.locked ?? null, placement: extra.placement ?? null,
       actions: Object.fromEntries(Object.entries(actions).filter(([name]) => !extra.without?.includes(name as keyof McpServerDrawerActions))) as unknown as McpServerDrawerActions,
     })),
 ));
@@ -36,6 +37,7 @@ beforeEach(() => {
   actions = {
     onToggle: vi.fn(), onToolChange: vi.fn(), onSaveConnection: vi.fn(async () => true), onRemove: vi.fn(), onSignIn: vi.fn(),
     onSignInWithoutBrowser: vi.fn(), onCancelSignIn: vi.fn(), onRetry: vi.fn(), onCheck: vi.fn(), onSignOut: vi.fn(), onAddToMine: vi.fn(),
+    onMove: vi.fn(async () => true),
   };
   host = document.createElement("div");
   document.body.append(host);
@@ -180,5 +182,29 @@ describe("the server drawer", () => {
     expect(button("Keep saved client secret")).toBeDefined();
     await act(async () => button("Save changes")!.click());
     expect((actions.onSaveConnection.mock.calls[0]![0] as Draft).clearOAuthClientSecret).toBe(true);
+  });
+
+  it("moves only after the inline confirm, and Cancel leaves it where it is", async () => {
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }), { placement: { checked: true, lock: null } });
+    const box = section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    expect(box.checked).toBe(true);
+    await act(async () => box.click());
+    expect(section("Storage")!.textContent).toContain("Its API keys are uploaded to Zeros");
+    expect(actions.onMove).not.toHaveBeenCalled();
+    await act(async () => button("Cancel")!.click());
+    expect(section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(true);
+    expect(button("Move")).toBeUndefined();
+    await act(async () => section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    await act(async () => button("Move")!.click());
+    expect(actions.onMove).toHaveBeenCalledExactlyOnceWith(false);
+    expect(button("Move")).toBeUndefined();
+  });
+
+  it("locks the choice with its reason, and hides it where it doesn't apply", async () => {
+    await render(localRow({ name: "dev", transport: "http", url: "http://localhost:3000/mcp" }), { placement: { checked: true, lock: "Its address only works on this Mac." } });
+    expect(section("Storage")!.querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+    expect(section("Storage")!.textContent).toContain("Its address only works on this Mac.");
+    await render(localRow({ name: "docs", transport: "http", url: "https://docs.example/mcp" }));
+    expect(section("Storage")).toBeUndefined();
   });
 });

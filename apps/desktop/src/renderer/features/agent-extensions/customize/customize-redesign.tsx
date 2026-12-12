@@ -68,10 +68,14 @@ import { McpServerDrawerContent, statusLine } from "./mcp-server-drawer";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
+import { thisComputerOnly } from "./mcp-drawer-model";
 import {
   deleteCloudServer,
   foundServerEntry,
+  moveCloudServerToLocal,
+  moveLocalServerToCloud,
   prepareLocalConnectionSave,
+  restoreLocalServer,
   useCloudMcpSource,
   useCloudRepositories,
   useLocalExtraRows,
@@ -83,6 +87,8 @@ import {
 
 const CATEGORY_LABELS: Record<CustomizeCategory, string> = { mcp: "MCP servers", skills: "Skills" };
 const SELECTION_SETTING_KEY = "customize:selection";
+/** How long a removal's Undo stays offered (D39). */
+const UNDO_TOAST_MS = 6000;
 const USER_SKILLS_QUERY = { category: "skills", provider: "zeros" } as const;
 
 const TONE_TEXT: Record<McpRow["tone"], string> = {
@@ -328,10 +334,47 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const toggle = (row: McpRow, enabled: boolean) => void run(writeRow(row, row.storage === "cloud"
     ? { ...row.server, enabled } : withToggled([row.server], 0, enabled)[0]!), "Couldn’t update this MCP server.");
   const setTool = (row: McpRow, tool: string, allow: boolean) => void run(writeRow(row, withToolDisabled([row.server], 0, tool, !allow)[0]!), "Couldn’t update this MCP server.");
+  // Removing takes effect at once (D3). This computer servers in the local
+  // store are soft-deleted, so Undo brings back their secrets and sign-ins
+  // (D50); Zeros deletes for good, so its servers get no Undo.
   const remove = (row: McpRow) => void run(async () => {
-    await writeRow(row, null)();
-    toast.success("MCP server removed");
+    const name = asString(row.server.name) || "MCP server";
+    if (row.storage === "cloud") {
+      await writeRow(row, null)();
+      toast.success("MCP server removed");
+      return;
+    }
+    const source = row.repoRoot ? repoLocal : local;
+    const bridge = source.bridge;
+    if (!bridge) throw new Error("Connect to the local engine to change this server.");
+    const { removedId } = await writeLocalServer(bridge, source.execution, { repoRoot: row.repoRoot, previous: row.server, server: null });
+    source.refreshGateway();
+    if (!removedId) { toast.success("MCP server removed"); return; }
+    const repoRoot = row.repoRoot;
+    toast(`Removed ${name}`, {
+      duration: UNDO_TOAST_MS,
+      action: {
+        label: "Undo",
+        onClick: () => void restoreLocalServer(bridge, { id: removedId, ...(repoRoot ? { repoRoot } : {}) })
+          .catch((error: unknown) => toast.error(error instanceof Error && error.message ? error.message : "Couldn’t restore this MCP server.")),
+      },
+    });
   }, "Couldn’t remove this MCP server.");
+  // This computer ↔ Myself (D18–D20): the new copy is written before the old
+  // one is removed, and a failed removal takes the new copy back out.
+  const move = (row: McpRow, toThisComputer: boolean) => run(async () => {
+    const name = asString(row.server.name) || "MCP server";
+    if (!local.bridge) throw new Error("Connect to the local engine to move this server.");
+    if (!cloud.key || !cloudOrganization) throw new Error("Sign in to move this server.");
+    if (toThisComputer) await moveCloudServerToLocal(local.bridge, local.execution, { key: cloud.key, row });
+    else await moveLocalServerToCloud(local.bridge, local.execution, { previous: row.server, organizationId: cloudOrganization.id, key: cloud.key });
+    cloud.refresh();
+    local.refreshGateway();
+    toast.success(toThisComputer ? `Moved ${name} to This computer` : `Moved ${name} to Myself`);
+  }, "Couldn’t move this MCP server.");
+  const placementContext = {
+    localStore: local.inLocalStore, signedIn, cloud: !!cloudOrganization && !!cloud.key, online, localEngine: !!local.bridge,
+  };
   const takenNamesFor = (rows: readonly McpRow[], except?: McpRow) =>
     new Set(rows.filter((row) => row !== except).map((row) => asString(row.server.name)));
   const saveConnection = (row: McpRow, draft: Draft) => run(async () => {
@@ -719,6 +762,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             signInWaiting={signIn.busy && signIn.signingIn !== openRow.key}
             tools={openRow.tools ?? lastCheck?.tools}
             checking={checking === openRow.key}
+            placement={thisComputerOnly(openRow, placementContext)}
             actions={{
               onToggle: (enabled) => toggle(openRow, enabled),
               onToolChange: (tool, allow) => setTool(openRow, tool, allow),
@@ -738,6 +782,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
               onCancelSignIn: signIn.cancel,
               ...(localCheckable ? { onCheck: () => void checkLocal(openRow) } : {}),
               ...(openRow.storage === "found" || openRow.storage === "inherited" ? { onAddToMine: () => addToMine(openRow) } : {}),
+              onMove: (toThisComputer) => move(openRow, toThisComputer),
             }}
           />
         ) : addOpen ? (

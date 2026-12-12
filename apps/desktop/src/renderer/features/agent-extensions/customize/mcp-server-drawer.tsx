@@ -9,13 +9,14 @@ import { cn } from "../../../shared/ui/cn";
 import { Input } from "../../../shared/ui";
 import { Button } from "../../../shared/ui/primitives/button";
 import { Switch } from "../../../shared/ui/primitives/switch";
+import { Checkbox } from "../../../shared/ui/primitives/checkbox";
 import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
 import { SideDrawerBody, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
 import { mcpDraftError } from "../mcp-form-save";
 import { asString, disabledToolsOf, isEnabled, secureDraftFromServer, transportOf, type Draft } from "../mcp-server-model";
 import { connectionDraftFrom, McpConnectionForm, usableConnectionDraft, type ConnectionDraft } from "./mcp-connection-form";
-import { mcpServerMetadata, toolAccessEnforced } from "./mcp-drawer-model";
+import { mcpServerMetadata, moveConfirmText, toolAccessEnforced, type ThisComputerOnly } from "./mcp-drawer-model";
 import type { McpRow } from "./mcp-view-sources";
 
 const STATUS_TEXT: Record<McpRow["tone"], string> = {
@@ -67,9 +68,11 @@ export interface McpServerDrawerActions {
   onCheck?: () => void;
   onSignOut?: () => void;
   onAddToMine?: () => void;
+  /** Move between This computer and Myself, after the inline confirm. */
+  onMove?: (toThisComputer: boolean) => Promise<boolean>;
 }
 
-export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, actions }: {
+export function McpServerDrawerContent({ row, organizationName, locked, busy, signingIn, signInWaiting, checking = false, tools, placement = null, actions }: {
   row: McpRow;
   organizationName: string | null;
   /** Why this server can't be changed now, such as being offline. */
@@ -82,6 +85,8 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   /** A connection check for this server is running. */
   checking?: boolean;
   tools?: readonly string[];
+  /** The "This computer only" choice, where it applies (D18). */
+  placement?: ThisComputerOnly | null;
   actions: McpServerDrawerActions;
 }) {
   const name = asString(row.server.name) || "(unnamed)";
@@ -104,6 +109,16 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
   const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
   const shownTools = matchingTools.slice(0, toolLimit);
+  // The move waits for an inline confirm; null when none is open.
+  const [confirmMove, setConfirmMove] = useState<boolean | null>(null);
+  const [moving, setMoving] = useState(false);
+  const confirm = confirmMove === null ? null : moveConfirmText(row.server, confirmMove);
+  const move = async (toThisComputer: boolean) => {
+    if (!actions.onMove) return;
+    setMoving(true);
+    try { await actions.onMove(toThisComputer); }
+    finally { setMoving(false); setConfirmMove(null); }
+  };
 
   const save = async () => {
     const draft = usableConnectionDraft(connection);
@@ -163,6 +178,29 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
             </div>
           </Section>
         )}
+
+        {placement && actions.onMove ? (
+          <Section title="Storage">
+            <Checkbox
+              checked={confirmMove ?? placement.checked}
+              disabled={!!placement.lock || moving || busy || signingIn}
+              onChange={() => setConfirmMove((open) => open === null ? !placement.checked : null)}
+              label="This computer only"
+            />
+            {/* Outside the box's label, which dims when disabled. */}
+            {placement.lock ? <p className="text-fg3 m-0 text-3xxs leading-4">{placement.lock}</p> : null}
+            {confirm ? (
+              <div role="group" aria-label={confirm.title} className="flex flex-col gap-2">
+                <p className="text-fg1 m-0 text-xs leading-4.5 font-medium">{confirm.title}</p>
+                <p className="text-fg2 m-0 text-3xxs leading-4">{confirm.body}</p>
+                <div className="flex items-center justify-end gap-2">
+                  <Button variant="ghost" size="compact" disabled={moving} onClick={() => setConfirmMove(null)}>Cancel</Button>
+                  <Button variant="primary" size="compact" loading={moving} onClick={() => void move(confirmMove!)}>Move</Button>
+                </div>
+              </div>
+            ) : null}
+          </Section>
+        ) : null}
 
         {oauth && row.storage !== "found" && row.storage !== "inherited" ? (
           <Section title="Account">
