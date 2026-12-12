@@ -143,11 +143,18 @@ d("MCP sign-in for a workspace of several repositories", () => {
 
   it("delivers a required server over its person's own same-name server to a cloud workspace without both run", async () => {
     const id = await signedIn(null), copy = randomUUID(), target = await workspace("two");
-    await mcp.store.put(org, owner, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config });
-    expect(await delivered(target)).toEqual([copy]);
+    await mcp.store.put(org, owner, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: { ...config, enabled: false } });
+    // A switched-off copy holds the name until the server is required.
+    expect(await delivered(target)).toEqual([]);
+    await expect(authorize(target, id)).rejects.toMatchObject({ code: "not_found" });
     await mcp.store.setRequired(org, owner, id, { required: true });
     expect(await delivered(target)).toEqual([id]);
     expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+    // A switched-on copy gives way too, and takes the name back once the server is no longer required.
+    await mcp.store.put(org, owner, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: 1, config });
+    expect(await delivered(target)).toEqual([id]);
+    await mcp.store.setRequired(org, owner, id, { required: false });
+    expect(await delivered(target)).toEqual([copy]);
   });
 
   it("signs in with the account the delivering repository uses", async () => {
