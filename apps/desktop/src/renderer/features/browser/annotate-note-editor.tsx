@@ -16,6 +16,8 @@ import {
   useEditor,
   type ReactNodeViewProps,
 } from "@tiptap/react";
+import { closeHistory } from "@tiptap/pm/history";
+import { Fragment, Slice, type Node as PmNode, type Schema } from "@tiptap/pm/model";
 import { NodeSelection } from "@tiptap/pm/state";
 import { TriangleAlert, Unlink } from "lucide-react";
 
@@ -148,6 +150,21 @@ function docItemIds(editor: Editor): string[] {
   return ids;
 }
 
+/** The note's words as they are kept: lines joined with a newline, so the
+ * length limit matches what the stored note holds. */
+export function annotateDocTextLength(doc: PmNode): number {
+  return doc.textBetween(0, doc.content.size, "\n").length;
+}
+
+/** Pasted words as a slice of plain lines: no markup and no pills. */
+export function annotatePlainTextSlice(schema: Schema, text: string): Slice {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const paragraphs = lines.map((line) =>
+    schema.nodes.paragraph.create(null, line ? schema.text(line) : undefined),
+  );
+  return new Slice(Fragment.fromArray(paragraphs), 1, 1);
+}
+
 function docHasText(editor: Editor): boolean {
   return editor.state.doc.textContent.trim().length > 0;
 }
@@ -276,7 +293,24 @@ export const AnnotateNoteEditor = React.forwardRef<
         }
         return false;
       },
-      // Pasted text arrives as plain words; the note carries no markup.
+      // Pasted text arrives as plain words; the note carries no markup. The
+      // clipboard's plain text is used even when it also holds HTML (any copy
+      // from a web page), which would otherwise parse to nothing.
+      handlePaste: (view, event) => {
+        const text = event.clipboardData?.getData("text/plain") ?? "";
+        event.preventDefault();
+        if (!text) return true;
+        view.dispatch(closeHistory(view.state.tr));
+        view.dispatch(
+          view.state.tr
+            .replaceSelection(annotatePlainTextSlice(view.state.schema, text))
+            .setMeta("uiEvent", "paste")
+            .scrollIntoView(),
+        );
+        if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr));
+        return true;
+      },
+      // Dropped HTML (never pills copied from another note) adds nothing.
       transformPastedHTML: () => "",
     },
     onCreate: ({ editor: created }) => {
@@ -287,7 +321,7 @@ export const AnnotateNoteEditor = React.forwardRef<
       const removed = idsRef.current.filter((id) => !ids.includes(id));
       idsRef.current = ids;
       // Over the length limit the edit is undone: a note is a short request.
-      if (updated.state.doc.textContent.length > ANNOTATE_NOTE_TEXT_MAX) {
+      if (annotateDocTextLength(updated.state.doc) > ANNOTATE_NOTE_TEXT_MAX) {
         updated.commands.undo();
         return;
       }
@@ -343,6 +377,9 @@ export const AnnotateNoteEditor = React.forwardRef<
         for (const range of ranges.reverse()) tr.delete(range.from, range.to);
         // Removed by the page: not the user's deletion, so no echo back.
         idsRef.current = idsRef.current.filter((id) => id !== itemId);
+        // Nor an edit to undo: ⌘Z must not bring back a pill whose pick is
+        // gone, which would sit in the words with nothing to show.
+        tr.setMeta("addToHistory", false);
         editor.view.dispatch(tr);
       },
       setSegments: (segments) => {

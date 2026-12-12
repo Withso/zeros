@@ -15,6 +15,7 @@ import {
   resetAnnotateNotesForTesting,
   setAnnotateMultiEdit,
 } from "../annotate-notes-store";
+import { ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
 import { AnnotateFrameLayer } from "../annotate-ui";
 import { useAnnotateSession, type AnnotateSession, type AnnotateWebview } from "../use-annotate-session";
 import type { PicksChangeReason, SelectedElement } from "../use-iframe-webview";
@@ -95,6 +96,33 @@ function type(text: string) {
     session.onNoteChange(current.getSegments());
   });
   draw();
+}
+
+function field(): HTMLElement {
+  return host.querySelector<HTMLElement>("[data-annotate-note] [contenteditable]")!;
+}
+
+function paste(data: Record<string, string>) {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: { getData: (type: string) => data[type] ?? "", types: Object.keys(data), files: [] },
+  });
+  act(() => {
+    field().dispatchEvent(event);
+  });
+}
+
+function noteText(): string {
+  return session.editorRef.current!
+    .getSegments()
+    .map((segment) => (segment.type === "text" ? segment.text : ""))
+    .join("");
+}
+
+function itemIds(): string[] {
+  return session.editorRef.current!
+    .getSegments()
+    .flatMap((segment) => (segment.type === "item" ? [segment.itemId] : []));
 }
 
 beforeEach(() => {
@@ -223,5 +251,31 @@ describe("Annotate session", () => {
     annotating = false;
     picksNow([], "reset");
     expect(annotateDraftFor(SCOPE, PAGE)).not.toBeNull();
+  });
+
+  it("pastes the words of a copy that also carries HTML", () => {
+    picksNow([pick("#h2", 0)], "click");
+    paste({ "text/plain": "Make it red\nand bold", "text/html": "<b>Make it red</b><br>and bold" });
+    expect(noteText()).toContain("Make it red\nand bold");
+  });
+
+  it("refuses a paste whose lines take the note over its length", () => {
+    picksNow([pick("#h2", 0)], "click");
+    const lines = Array.from({ length: 20 }, () => "x".repeat(ANNOTATE_NOTE_TEXT_MAX / 20 - 1));
+    paste({ "text/plain": lines.join("\n") + "\n" });
+    expect(noteText().length).toBeLessThanOrEqual(ANNOTATE_NOTE_TEXT_MAX);
+  });
+
+  it("does not bring back with undo a pill whose pick the page dropped", () => {
+    picksNow([pick("#h2", 0), pick("#p", 1)], "toggle");
+    picksNow([pick("#h2", 0)], "toggle");
+    expect(itemIds()).toHaveLength(1);
+    const mac = /Mac|iP(hone|[oa]d)/.test(navigator.platform);
+    act(() => {
+      field().dispatchEvent(
+        new KeyboardEvent("keydown", { key: "z", [mac ? "metaKey" : "ctrlKey"]: true, bubbles: true, cancelable: true }),
+      );
+    });
+    expect(itemIds()).toHaveLength(1);
   });
 });
