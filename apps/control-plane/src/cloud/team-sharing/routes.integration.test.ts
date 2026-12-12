@@ -236,4 +236,18 @@ database("opt-in cloud team sharing through the real router", () => {
     const busy = await f.call(`${path()}/chats/chat/edit`,"POST",{ archived: true },f.admin);
     expect(busy.status).toBe(409); expect(await busy.json()).toMatchObject({ error: { code: "session_busy" } });
   });
+
+  it.each([true,false])("answers a Personal history read that falls through to the creator route (Content-Length %s)", async withLength => {
+    await f.sharing.signals.close();
+    f = await teamSharingFixture(pool,{ personal: true });
+    await pool.query("INSERT INTO cloud_v2_chats(workspace_id,chat_id,row) VALUES($1,'chat',$2)",[f.workspace.id,{ id: "chat",title: "Personal chat" }]);
+    const payload = JSON.stringify({ op: "chats.list",params: {} });
+    // A streamed body carries no Content-Length, as from a client that does not set one.
+    const response = await f.app.request(`${path()}/history`,{ method: "POST",duplex: "half",
+      headers: { "x-test-actor": f.creator.id,"X-Zeros-Team-Sharing": "1","Content-Type": "application/json",
+        ...(withLength ? { "Content-Length": String(Buffer.byteLength(payload)) } : {}) },
+      body: withLength ? payload : new Blob([payload]).stream() } as RequestInit);
+    expect(response.status,await response.clone().text()).toBe(200);
+    expect(JSON.stringify(await response.json())).toContain("Personal chat");
+  });
 });
