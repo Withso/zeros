@@ -1,9 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ webFrameMain: { fromId: () => null } }));
+const electronMocks = vi.hoisted(() => ({
+  frames: new Map<string, unknown>(),
+  emitted: [] as Array<{ name: string; payload: unknown }>,
+}));
 
+vi.mock("electron", () => ({
+  webFrameMain: {
+    fromId: (processId: number, routingId: number) =>
+      electronMocks.frames.get(`${processId}:${routingId}`) ?? null,
+  },
+}));
+vi.mock("../ipc/events", () => ({
+  emitEvent: (name: string, payload: unknown) =>
+    electronMocks.emitted.push({ name, payload }),
+}));
+
+import type { BrowserWindow } from "electron";
 import {
   BrowserFrameNamePins,
+  attachIframeLoadFailureReporter,
   browserFrameLoadFailure,
 } from "../ipc/iframe-load-failures";
 
@@ -54,5 +70,32 @@ describe("Browser iframe load failures", () => {
     for (let id = 0; id < 600; id += 1) pins.pin(id, `zeros-browser-tab-${id}`);
     expect(pins.name(0)).toBeNull();
     expect(pins.name(599)).toBe("zeros-browser-tab-599");
+  });
+
+  it("reports an error page's failure on did-fail-provisional-load, which Electron emits first", () => {
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    const mainFrame = { parent: null };
+    const frame = { parent: mainFrame, frameTreeNodeId: 41, name: "zeros-browser-tab-1" };
+    electronMocks.frames.set("9:3", frame);
+    electronMocks.emitted.length = 0;
+    const win = {
+      webContents: {
+        mainFrame,
+        on: (name: string, handler: (...args: unknown[]) => void) => handlers.set(name, handler),
+      },
+      on: () => undefined,
+    } as unknown as BrowserWindow;
+    attachIframeLoadFailureReporter(win);
+    handlers.get("frame-created")?.({}, { frame });
+    handlers.get("did-fail-provisional-load")?.(
+      {}, -102, "ERR_CONNECTION_REFUSED", "http://localhost:3000/", false, 9, 3,
+    );
+    expect(electronMocks.emitted).toEqual([
+      {
+        name: "browser-frame-load-failed",
+        payload: { frameName: "zeros-browser-tab-1", url: "http://localhost:3000/", errorCode: -102 },
+      },
+    ]);
+    expect(handlers.has("did-fail-load")).toBe(true);
   });
 });

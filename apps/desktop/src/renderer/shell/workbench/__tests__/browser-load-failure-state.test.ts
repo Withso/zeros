@@ -92,6 +92,8 @@ describe("Browser load failure state", () => {
     const buttons = state!.querySelectorAll("button");
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.textContent).toContain("Try again");
+    // Chromium's error page under it is out of reach by keyboard.
+    expect(host.querySelector(`iframe[name="${frameName}"]`)?.hasAttribute("inert")).toBe(true);
 
     await act(async () => {
       buttons[0]!.click();
@@ -100,6 +102,26 @@ describe("Browser load failure state", () => {
     expect(failureState()?.querySelector("button")?.getAttribute("aria-busy")).toBe("true");
     emit("browser-frame-navigated", { frameName, url: "http://localhost:3000/", loading: true });
     expect(failureState()).not.toBeNull();
+    emit("browser-frame-navigated", { frameName, url: "http://localhost:3000/", loading: false, title: "My app" });
+    expect(failureState()).toBeNull();
+    expect(host.querySelector(`iframe[name="${frameName}"]`)?.hasAttribute("inert")).toBe(false);
+  });
+
+  it("clears the state when Try again loads after Stop", async () => {
+    native.invoke.mockResolvedValue({ ok: true });
+    const tab = createBrowserTab({ url: "http://localhost:3000/" });
+    const frameName = `zeros-browser-${tab.id}`;
+    await render(tab);
+    emit("browser-frame-load-failed", { frameName, url: "http://localhost:3000/", errorCode: -102 });
+    emit("browser-frame-navigated", { frameName, url: "http://localhost:3000/", loading: false });
+    await act(async () => {
+      failureState()!.querySelector("button")!.click();
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="Stop"]')!.click();
+    });
+    expect(failureState()?.querySelector("button")?.hasAttribute("aria-busy")).toBe(false);
+    // The frame's own stop can't cancel the reload main started; it loads.
     emit("browser-frame-navigated", { frameName, url: "http://localhost:3000/", loading: false, title: "My app" });
     expect(failureState()).toBeNull();
   });

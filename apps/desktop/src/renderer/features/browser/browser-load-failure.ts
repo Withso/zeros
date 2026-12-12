@@ -8,6 +8,10 @@ export interface IframeLoadFailure {
   errorCode?: number;
   timedOut?: boolean;
   retrying?: boolean;
+  /** Stop ended Try again in the tab, but Chromium may still finish that
+   * reload (a frame's own stop can't cancel a reload main started), so the
+   * attempt's own report at this URL still decides. */
+  settling?: boolean;
 }
 
 export type BrowserLoadFailureKind = "not-responding" | "timed-out" | "not-found";
@@ -101,14 +105,25 @@ export type IframeLoadFailureEvent =
 
 /** One failure per frame, replaced only by a new attempt's outcome. After a
  * failed load, Chromium finishes loading its error page at the same URL, so a
- * same-URL report clears the failure only when it answers Try again or a
- * load that had timed out. */
+ * same-URL report clears the failure only when it answers Try again (also
+ * one Stop ended in the tab) or a load that had timed out. */
 export function nextIframeLoadFailure(
   previous: IframeLoadFailure | null,
   event: IframeLoadFailureEvent,
 ): IframeLoadFailure | null {
   switch (event.type) {
     case "failed":
+      // Main reports one failure on both of Electron's failure events.
+      if (
+        previous &&
+        previous.url === event.url &&
+        previous.errorCode === event.errorCode &&
+        !previous.retrying &&
+        !previous.timedOut &&
+        !previous.settling
+      ) {
+        return previous;
+      }
       return { url: event.url, errorCode: event.errorCode };
     case "timed-out":
       return event.url ? { url: event.url, timedOut: true } : previous;
@@ -117,14 +132,20 @@ export function nextIframeLoadFailure(
     case "retry":
       return previous ? { ...previous, retrying: true } : null;
     case "stopped":
-      return previous?.retrying ? { ...previous, retrying: false } : previous;
+      return previous?.retrying
+        ? { ...previous, retrying: false, settling: true }
+        : previous;
     case "navigated":
       if (!previous) return null;
       if (event.cancelled) {
-        return previous.retrying ? { ...previous, retrying: false } : previous;
+        return previous.retrying || previous.settling
+          ? { ...previous, retrying: false, settling: undefined }
+          : previous;
       }
       if (event.url !== previous.url) return null;
       if (event.loading) return previous;
-      return previous.retrying || previous.timedOut ? null : previous;
+      return previous.retrying || previous.timedOut || previous.settling
+        ? null
+        : previous;
   }
 }

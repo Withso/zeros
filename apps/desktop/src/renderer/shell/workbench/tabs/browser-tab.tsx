@@ -2264,6 +2264,9 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   // microphone to visited sites; the main-process permission
                   // handler denies them anyway. Keep only low-risk features.
                   allow="clipboard-write; fullscreen"
+                  // Under the failure state, Chromium's error page stays out
+                  // of Tab order and the accessibility tree.
+                  {...(failureCopy ? { inert: "" } : {})}
                 />
                 {failureCopy && (
                   <BrowserLoadFailureState

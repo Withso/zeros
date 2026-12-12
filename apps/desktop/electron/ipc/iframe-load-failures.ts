@@ -76,7 +76,10 @@ function isTopLevelChildFrame(
 
 /** Attach before the picker's navigation listeners (registration order is
  * Electron's dispatch order): the renderer then hears the failure before the
- * failed navigation's terminal URL event. */
+ * failed navigation's terminal URL event. For an error page Electron emits
+ * did-fail-provisional-load first, then did-fail-load, and the picker reports
+ * its terminal URL on the first of them, so both are heard here. A repeated
+ * report of the same failure changes nothing in the renderer. */
 export function attachIframeLoadFailureReporter(win: BrowserWindow): void {
   const pins = new BrowserFrameNamePins();
   win.webContents.on("frame-created", (_event, details) => {
@@ -86,29 +89,28 @@ export function attachIframeLoadFailureReporter(win: BrowserWindow): void {
     }
     pins.pin(frame.frameTreeNodeId, frame.name);
   });
-  win.webContents.on(
-    "did-fail-load",
-    (
-      _event,
+  const report = (
+    _event: unknown,
+    errorCode: number,
+    _errorDescription: string,
+    validatedUrl: string,
+    isMainFrame: boolean,
+    frameProcessId: number,
+    frameRoutingId: number,
+  ) => {
+    if (isMainFrame) return;
+    const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+    if (!frame || !isTopLevelChildFrame(frame, win.webContents.mainFrame)) {
+      return;
+    }
+    const failure = browserFrameLoadFailure({
+      frameName: pins.name(frame.frameTreeNodeId),
       errorCode,
-      _errorDescription,
       validatedUrl,
-      isMainFrame,
-      frameProcessId,
-      frameRoutingId,
-    ) => {
-      if (isMainFrame) return;
-      const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
-      if (!frame || !isTopLevelChildFrame(frame, win.webContents.mainFrame)) {
-        return;
-      }
-      const failure = browserFrameLoadFailure({
-        frameName: pins.name(frame.frameTreeNodeId),
-        errorCode,
-        validatedUrl,
-      });
-      if (failure) emitEvent("browser-frame-load-failed", failure);
-    },
-  );
+    });
+    if (failure) emitEvent("browser-frame-load-failed", failure);
+  };
+  win.webContents.on("did-fail-provisional-load", report);
+  win.webContents.on("did-fail-load", report);
   win.on("closed", () => pins.clear());
 }

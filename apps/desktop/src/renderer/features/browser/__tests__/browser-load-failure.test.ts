@@ -81,11 +81,40 @@ describe("nextIframeLoadFailure", () => {
 
   it("returns from Trying again to the failure on Stop or a cancelled attempt", () => {
     const retrying = { ...failed, retrying: true };
-    expect(nextIframeLoadFailure(retrying, { type: "stopped" })).toEqual({ ...failed, retrying: false });
+    expect(nextIframeLoadFailure(retrying, { type: "stopped" })).toMatchObject({ ...failed, retrying: false });
     expect(
       nextIframeLoadFailure(retrying, { type: "navigated", url: LOCAL, loading: false, cancelled: true }),
     ).toEqual({ ...failed, retrying: false });
     expect(nextIframeLoadFailure(failed, { type: "stopped" })).toBe(failed);
+  });
+
+  it("lets a reload that Stop could not cancel still settle the failure", () => {
+    // A frame's own stop can't cancel the reload main started for Try again.
+    const stopped = nextIframeLoadFailure(
+      nextIframeLoadFailure(failed, { type: "retry" }),
+      { type: "stopped" },
+    );
+    expect(stopped?.retrying).toBe(false);
+    expect(nextIframeLoadFailure(stopped, { type: "navigated", url: LOCAL, loading: false })).toBeNull();
+    // The same reload failing again shows its failure, which the error page's
+    // own report then keeps.
+    let state = nextIframeLoadFailure(stopped, { type: "failed", url: LOCAL, errorCode: -102 });
+    state = nextIframeLoadFailure(state, { type: "navigated", url: LOCAL, loading: false });
+    expect(state).toEqual(failed);
+  });
+
+  it("keeps one failure that main reports on both of Electron's failure events", () => {
+    const once = nextIframeLoadFailure(null, { type: "failed", url: LOCAL, errorCode: -102 });
+    expect(nextIframeLoadFailure(once, { type: "failed", url: LOCAL, errorCode: -102 })).toBe(once);
+    // Try again failing: did-fail-provisional-load's failure arrives before
+    // the picker's terminal URL report, so the state never drops in between.
+    let state = nextIframeLoadFailure(once, { type: "retry" });
+    state = nextIframeLoadFailure(state, { type: "failed", url: LOCAL, errorCode: -102 });
+    expect(state).toEqual(failed);
+    state = nextIframeLoadFailure(state, { type: "navigated", url: LOCAL, loading: false });
+    state = nextIframeLoadFailure(state, { type: "failed", url: LOCAL, errorCode: -102 });
+    state = nextIframeLoadFailure(state, { type: "navigated", url: LOCAL, loading: false });
+    expect(state).toEqual(failed);
   });
 
   it("clears when the frame moves to another address", () => {
