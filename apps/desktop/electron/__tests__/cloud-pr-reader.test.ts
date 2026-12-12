@@ -104,6 +104,16 @@ describe("cloud PR status read on the Mac", () => {
     expect(projectCloudPrStatus(data).checks.checks[0]!.reason).toBe("Tests failed");
   });
 
+  it("names each check run by its GitHub ID so its annotations can be read", () => {
+    const node = { __typename: "CheckRun", id: "CR_x", name: "x", status: "COMPLETED", conclusion: "FAILURE", detailsUrl: null,
+      startedAt: null, completedAt: null, isRequired: false, checkSuite: null };
+    const data = (nodes: unknown[]) => graph({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: {
+      totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes } } } }] } });
+    const ids = projectCloudPrStatus(data([{ ...node, databaseId: 9001 }, { ...node, name: "y", databaseId: "9002" }]))
+      .checks.checks.map((check) => check.checkRunId);
+    expect(ids).toEqual([9001, undefined]);
+  });
+
   it("asks the rollup for titles only and reads summaries just for the runs whose reason shows", async () => {
     const { reader, githubFetch } = harness();
     // A passed run's report summary near GitHub's 64 KiB limit, on every one of a full page of runs, would pass the
@@ -129,7 +139,7 @@ describe("cloud PR status read on the Mac", () => {
     expect(read.checks?.checks.filter((check) => check.reason !== undefined)).toHaveLength(1);
     const bodies = githubFetch.mock.calls.map(([, init]) => JSON.parse(String(init!.body)) as { query: string; variables: { ids?: string[] } });
     expect(bodies).toHaveLength(2);
-    expect(bodies[0]!.query).toMatch(/\.\.\. on CheckRun\{id name status conclusion title /);
+    expect(bodies[0]!.query).toMatch(/\.\.\. on CheckRun\{id databaseId name status conclusion title /);
     expect(bodies[0]!.query).not.toMatch(/\bsummary\b/);
     expect(bodies[1]!.variables.ids).toEqual(["CR_fail"]);
   });
@@ -865,5 +875,57 @@ describe("hop timings for the census", () => {
     githubFetch.mockImplementationOnce(async () => { now += 15_000; throw new DOMException("timeout", "TimeoutError"); });
     await expect(reader.read({ ...request, prNumber: 57 })).rejects.toMatchObject({ code: "GITHUB_API_ERROR" });
     expect(timing.mock.calls.slice(2)).toEqual([["github", 15_000]]);
+  });
+});
+
+describe("a cloud PR's check annotations read on the Mac", () => {
+  const ask = { ...request, checkRunId: 9001 };
+  const annotations = [
+    { annotation_level: "warning", title: "", message: "Node.js 16 actions are deprecated.", path: ".github" },
+    { annotation_level: "failure", title: "", message: "The job was not started because recent account payments have failed." },
+  ];
+  function annotated(reply: () => Response = () => Response.json(annotations)) {
+    const h = harness();
+    h.githubFetch.mockImplementation(async (url) => String(url).includes("/check-runs/") ? reply() : Response.json({ data: graph() }));
+    return h;
+  }
+
+  it("checks the PR is the pinned branch's own, then reads the run's first page as one reason", async () => {
+    const { reader, githubFetch } = annotated();
+    await expect(reader.annotations(ask)).resolves.toEqual({
+      reason: "The job was not started because recent account payments have failed.\nNode.js 16 actions are deprecated.",
+    });
+    const urls = githubFetch.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual(["https://api.github.com/graphql",
+      "https://api.github.com/repos/withso/zeros-dev-fixture/check-runs/9001/annotations?per_page=20"]);
+    const init = githubFetch.mock.calls[1]![1]!;
+    expect(init).toMatchObject({ method: "GET", redirect: "error" });
+    expect((init.headers as Record<string, string>).accept).toBe("application/vnd.github+json");
+  });
+
+  it("answers no reason for a run without annotations", async () => {
+    const { reader } = annotated(() => Response.json([]));
+    await expect(reader.annotations(ask)).resolves.toEqual({ reason: null });
+  });
+
+  it("leaves another branch's PR, another account's token and an odd reply to the control plane", async () => {
+    const other = harness();
+    other.githubFetch.mockImplementation(async () => Response.json({ data: graph({ headRefName: "other" }) }));
+    expect(await code(other.reader.annotations(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(other.githubFetch).toHaveBeenCalledTimes(1);
+    expect(await code(annotated(() => Response.json({ message: "x" })).reader.annotations(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(harness({ credential: { accessToken: "ghu_synthetic_other_padding", githubUserId: "78" } }).reader.annotations(ask)))
+      .toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(harness().reader.annotations({ ...ask, checkRunId: 0 }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("names GitHub's failure and rate limit by their fixed codes", async () => {
+    const failed = annotated(() => new Response(null, { status: 404 }));
+    const error = await failed.reader.annotations(ask).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "GITHUB_API_ERROR", failure: { lookup: "annotations", cause: "status", status: 404 } });
+    expect(describeCloudPrFailure("cloud_pr_check_annotations", ask, error))
+      .toBe("github_failed command=cloud_pr_check_annotations reads=gh.prCheckAnnotations step=annotations cause=status status=404");
+    const limited = annotated(() => new Response(null, { status: 429, headers: { "retry-after": "30" } }));
+    expect(await code(limited.reader.annotations(ask))).toBe("GITHUB_RATE_LIMITED");
   });
 });

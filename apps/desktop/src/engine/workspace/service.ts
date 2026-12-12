@@ -141,6 +141,7 @@ import {
   fetch,
   getAuthStatus,
   getPrChecks,
+  getCheckRunAnnotations,
   rerunFailedPrChecks,
   getPrCommits,
   getPrReviews,
@@ -1219,6 +1220,7 @@ const REMOTE_READABLE = new Set<string>([
   "gh.branchList",
   "gh.prGet",
   "gh.prChecks",
+  "gh.prCheckAnnotations",
   "gh.prCommits",
   "gh.prReviews",
   "gh.prInlineReview",
@@ -5030,6 +5032,12 @@ export class WorkspaceService {
           workspaceId: reqStr(params, "workspaceId"),
           prNumber: reqNum(params, "prNumber"),
         });
+      case "gh.prCheckAnnotations": {
+        const checkRunId = reqNum(params, "checkRunId");
+        if (!Number.isSafeInteger(checkRunId) || checkRunId <= 0)
+          throw new GitError({ code: "VALIDATION_FAILED", message: "gh.prCheckAnnotations requires a check run ID" });
+        return getCheckRunAnnotations({ workspaceId: reqStr(params, "workspaceId"), checkRunId });
+      }
       case "gh.prRerunFailed": {
         const headSha = reqStr(params, "headSha");
         if (!/^[a-f0-9]{40}$/.test(headSha))
