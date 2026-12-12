@@ -57,11 +57,13 @@ export const CloudPrStatusRequestSchema = z.object({
   /** What the views asking together need; absent is the status (details and checks) alone. */
   parts: z.array(z.enum(["status", "commits", "timeline", "inline"])).min(1).max(4)
     .refine(parts => new Set(parts).size === parts.length).optional(),
+  /** An explicit Retry of the Review diff: one GitHub could not produce for this revision is read once more. */
+  retry: z.literal(true).optional(),
 }).strict();
 export type CloudPrPart = "status" | "commits" | "timeline" | "inline";
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 /** A cloud workspace repository's branch, to find its PR: the status request without a PR. */
-export const CloudPrDiscoverRequestSchema = CloudPrStatusRequestSchema.omit({ prNumber: true, parts: true }).strict();
+export const CloudPrDiscoverRequestSchema = CloudPrStatusRequestSchema.omit({ prNumber: true, parts: true, retry: true }).strict();
 type TargetRequest = z.infer<typeof CloudPrDiscoverRequestSchema>;
 /** What main reads: the control plane's pin for that repository and the cloud connection's GitHub account. */
 type ReadTarget = { repository: string; repositoryId: string; branch: string; githubUserId: string };
@@ -116,7 +118,9 @@ function locate(reply: unknown, request: TargetRequest): { repository: string; g
   return { repository, github };
 }
 
-export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "GITHUB_API_ERROR";
+export type CloudPrReadCode = "MAC_READ_UNAVAILABLE" | "GITHUB_RATE_LIMITED" | "GITHUB_API_ERROR" | "GITHUB_DIFF_UNAVAILABLE";
+/** Why GitHub cannot produce a PR's diff (406): `too_large` only when its error body says so. */
+export type CloudPrDiffUnavailable = "too_large" | "diff_unavailable";
 /** Which of a command's GitHub requests failed (`lookup`), and why, as closed names: the request timed out, the fetch
  * itself failed, GitHub answered a non-OK `status`, or its reply could not be read. */
 export type CloudPrLookupName = "status" | "summaries" | "discover" | "revision" | "diff" | "sources";
@@ -126,13 +130,15 @@ export class CloudPrReadError extends Error {
   /** `reason`: why a MAC_READ_UNAVAILABLE was declined; `failure`: why a GITHUB_API_ERROR happened. Both for main's
    * census and log only; never sent to the renderer. */
   constructor(readonly code: CloudPrReadCode, message: string, readonly reason?: CloudPrDeclineReason,
-    readonly failure?: CloudPrFailure) { super(message); this.name = "CloudPrReadError"; }
+    readonly failure?: CloudPrFailure, readonly unproducible?: CloudPrDiffUnavailable) { super(message); this.name = "CloudPrReadError"; }
 }
 const failure = {
   fallback: (reason: CloudPrDeclineReason = "inexact") =>
     new CloudPrReadError("MAC_READ_UNAVAILABLE", "This pull request is read through Zeros.", reason),
   limited: () => new CloudPrReadError("GITHUB_RATE_LIMITED", "GitHub's rate limit was reached. Pull request status will resume shortly."),
   unavailable: (why: CloudPrFailure) => new CloudPrReadError("GITHUB_API_ERROR", "GitHub could not be reached. Try again.", undefined, why),
+  unproducible: (why: CloudPrDiffUnavailable) => new CloudPrReadError("GITHUB_DIFF_UNAVAILABLE", "GitHub could not be reached. Try again.",
+    undefined, { cause: "status", status: 406, lookup: "diff" }, why),
 };
 /** A fetch or body read that threw: AbortSignal.timeout rejects with a TimeoutError. */
 const thrown = (error: unknown): CloudPrFailure["cause"] => (error as { name?: unknown } | null)?.name === "TimeoutError" ? "timeout" : "fetch";
@@ -605,6 +611,18 @@ const REVISION_QUERY = `query($owner:String!,$name:String!,$number:Int!){
  * with the same message. */
 const MAX_DIFF_BYTES = 2 * 1024 * 1024;
 export type CloudPrReviewDiff = { headSha: string; baseSha: string; patch: string };
+/** A diff GitHub cannot produce for this revision: permanent until the head or base moves. */
+export type CloudPrReviewDiffUnavailable = { unavailable: CloudPrDiffUnavailable; headSha: string; baseSha: string };
+/** GitHub's 406 body names an oversized diff as `{ errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }] }`;
+ * its REST docs list the 406 without a body. Only this much of it is read, and none of it is kept. */
+const MAX_DIFF_ERROR_BYTES = 4 * 1024;
+async function unproducibleDiff(response: Response): Promise<CloudPrDiffUnavailable> {
+  const text = await boundedText(response, MAX_DIFF_ERROR_BYTES).catch(() => null);
+  let body: unknown = null;
+  try { body = text ? JSON.parse(text) : null; } catch { /* not GitHub's error envelope */ }
+  const errors = record(body)?.errors;
+  return Array.isArray(errors) && errors.some(error => record(error)?.code === "too_large") ? "too_large" : "diff_unavailable";
+}
 
 /** A cloud create's source picker: an organization and one repository, before any workspace exists. */
 export const CloudSourceRequestSchema = z.object({
@@ -706,6 +724,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const restart = Symbol("restart");
   const flights = new Map<string, Array<{ parts: ReadonlySet<CloudPrPart>; read: Promise<CloudPrRead> }>>();
   const discoveries = new Map<string, Promise<CloudPrFound | null>>();
+  /** Review diffs GitHub could not produce, by GitHub account, repository, branch, PR, head and base: not read again
+   * for that revision unless the person retries. */
+  const unproducible = new Map<string, CloudPrDiffUnavailable>();
   /** GitHub's backoff per GitHub account: one account's exhausted quota never blocks another's reads. */
   const blocked = new Map<string, number>();
   /** The GitHub account a credential proves, or the token itself when the credential names none. */
@@ -900,6 +921,11 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       block(identity(held), until);
       throw failure.limited();
     }
+    if (response.status === 406 && lookup.diffPath) {
+      const why = await unproducibleDiff(response);
+      current();
+      throw failure.unproducible(why);
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw failure.unavailable({ cause: "status", status: response.status, lookup: lookup.name });
@@ -1070,15 +1096,30 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       return answered;
     },
     /** The PR's published diff, as the control plane's `gh.prReviewDiff` reads it: the head and base must not move
-     * while the patch is read. */
-    async diff(value: unknown): Promise<CloudPrReviewDiff> {
+     * while the patch is read. A diff GitHub cannot produce (406) is that revision's answer, not a fallback. */
+    async diff(value: unknown): Promise<CloudPrReviewDiff | CloudPrReviewDiffUnavailable> {
       const parsed = CloudPrStatusRequestSchema.safeParse(value);
       if (!parsed.success) throw failure.fallback("invalid_request");
       const started = epoch, prNumber = parsed.data.prNumber;
       const resolved = await target(parsed.data);
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       const before = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
-      const patch = await run(resolved.read, diffLookup(prNumber), started);
+      const revision = JSON.stringify([resolved.read.githubUserId, resolved.read.repositoryId, resolved.read.branch, prNumber,
+        before.headSha, before.baseSha]);
+      if (parsed.data.retry) unproducible.delete(revision);
+      const unavailable = async (why: CloudPrDiffUnavailable): Promise<CloudPrReviewDiffUnavailable> => {
+        if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
+        unproducible.delete(revision); unproducible.set(revision, why);
+        while (unproducible.size > 64) unproducible.delete(unproducible.keys().next().value!);
+        return { unavailable: why, ...before };
+      };
+      const known = unproducible.get(revision);
+      if (known) return unavailable(known);
+      const patch = await run(resolved.read, diffLookup(prNumber), started).catch((error: unknown) => {
+        if (error instanceof CloudPrReadError && error.unproducible) return unavailable(error.unproducible);
+        throw error;
+      });
+      if (typeof patch !== "string") return patch;
       const after = await run(resolved.read, revisionLookup(resolved.read, prNumber), started);
       if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
@@ -1106,7 +1147,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */
     clear(): void {
-      epoch++; flights.clear(); discoveries.clear(); accounts.clear(); documents.clear(); blocked.clear();
+      epoch++; flights.clear(); discoveries.clear(); accounts.clear(); documents.clear(); blocked.clear(); unproducible.clear();
     },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
     credentialChanged(): void { credentialEpoch++; },

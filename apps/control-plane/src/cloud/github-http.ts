@@ -40,6 +40,33 @@ const unavailable = () =>
     "GitHub could not be reached. Try again.",
   );
 
+/** GitHub cannot produce this diff (406): a permanent answer for the revision, not an outage. `reason` is `too_large`
+ * only when GitHub's error body says so (`errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }]`); its
+ * REST docs list the 406 without a body. At most 4 KB of that body is read, and none of it is kept. */
+export const GITHUB_DIFF_UNAVAILABLE = "github_diff_unavailable";
+async function githubDiffUnavailable(response: Response): Promise<HttpError> {
+  let text = "";
+  const reader = response.body?.getReader();
+  if (reader) {
+    const decoder = new TextDecoder();
+    try {
+      for (let bytes = 0; ;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > 4 * 1024) { text = ""; break; }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } catch { text = ""; }
+    finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+  }
+  let errors: unknown;
+  try { errors = (JSON.parse(text) as { errors?: unknown } | null)?.errors; } catch { /* not GitHub's error envelope */ }
+  const tooLarge = Array.isArray(errors) && errors.some(error => (error as { code?: unknown } | null)?.code === "too_large");
+  return new HttpError(422, GITHUB_DIFF_UNAVAILABLE, "GitHub cannot show this pull request's diff. Open it on GitHub.",
+    { reason: tooLarge ? "too_large" : "diff_unavailable" });
+}
+
 const readScope = new AsyncLocalStorage<Map<string, Promise<unknown>>>();
 /** Within `work` (one create, say), each GitHub read (a GET with one token and
  * URL) is made at most once: later identical reads share its answer, success or
@@ -174,6 +201,7 @@ export class CloudGithubHttp {
       rememberConditional(cacheKey, cached.etag, cached.text);
       return input.text ? cached.text : JSON.parse(cached.text) as unknown;
     }
+    if (response.status === 406 && input.text) throw await githubDiffUnavailable(response);
     if (!response.ok) {
       const limited = await githubRateLimit(response);
       void response.body?.cancel().catch(() => {});

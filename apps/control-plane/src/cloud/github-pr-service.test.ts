@@ -170,6 +170,24 @@ describe("cloud PR service authority", () => {
       },
     });
   });
+  // Run 12: 94 `gh.prReviewDiff` requests in an hour answered 503 for PRs whose diff GitHub refuses (406).
+  it("answers a Review diff GitHub cannot produce as 422 github_diff_unavailable with its revision, after the same checks", async () => {
+    const { service, fetch, deps } = fixture();
+    fetch.mockImplementation(async (url: string | URL | Request, input?: RequestInit) => {
+      const path = new URL(String(url)).pathname;
+      if (path === "/repositories/42") return Response.json(repository);
+      if (new Headers(input?.headers).get("accept") === "application/vnd.github.diff")
+        return new Response(JSON.stringify({ errors: [{ resource: "PullRequest", field: "diff", code: "too_large" }] }), { status: 406 });
+      return Response.json(pull);
+    });
+    await expect(service.execute("workspace", "creator", { op: "gh.prReviewDiff", params: { prNumber: 7 } }))
+      .rejects.toMatchObject({ status: 422, code: "github_diff_unavailable", details: { reason: "too_large", headSha: head, baseSha: base } });
+    expect(deps.mutate).not.toHaveBeenCalled();
+    fetch.mockClear();
+    await expect(service.execute("workspace", "other", { op: "gh.prReviewDiff", params: { prNumber: 7 } }))
+      .rejects.toMatchObject({ status: 404 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("reads a stopped workspace entirely through GitHub without a lifecycle mutation", async () => {
     const { service, deps } = fixture();
     await expect(

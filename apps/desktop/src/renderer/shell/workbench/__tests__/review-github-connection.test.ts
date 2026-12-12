@@ -160,6 +160,18 @@ describe.each([
   });
 });
 
+describe("Review retry of a published diff the host could not produce", () => {
+  it.each([["Local Personal", LOCAL], ["cloud", CLOUD]])("reads it again only on the person's Retry (%s)", async (_owner, workspaceId) => {
+    const retryDiff = vi.fn();
+    const { source } = await primaryBanner(provider(`github:retry-diff:${workspaceId}`, { retryDiff }), workspaceId);
+    await source.retry?.({ explicit: false });
+    await source.retry?.();
+    expect(retryDiff).not.toHaveBeenCalled();
+    await source.retry?.({ explicit: true });
+    expect(retryDiff).toHaveBeenCalledExactlyOnceWith({ workspaceId, hostOrigin: "github.com", reviewRef: "42" });
+  });
+});
+
 describe("Review GitHub connection banner (cloud)", () => {
   it("names the cloud connection instead of the Mac's GitHub methods", async () => {
     // The Mac's App needs re-authorization; that must not describe the cloud.

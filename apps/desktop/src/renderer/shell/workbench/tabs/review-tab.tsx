@@ -502,7 +502,9 @@ export function ReviewView({
               : sub === "activity"
                 ? snap.timeline !== null
                 : true),
-      retry: async () => {
+      retry: async (request) => {
+        // Only the person's Retry reads again a published diff the host could not produce for this revision.
+        if (request?.explicit) provider.retryDiff?.({ workspaceId, hostOrigin: provider.hostOrigin, reviewRef: String(prNumber) });
         reviewFilesMeta.delete(filesKey);
         setFilesReloadNonce((n) => n + 1);
         await refresh();

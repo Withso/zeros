@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import {
   CloudGithubHttp,
+  GITHUB_DIFF_UNAVAILABLE,
   githubDate,
   githubActorLogin,
   githubId,
@@ -495,7 +496,12 @@ export class CloudGithubApi {
     const patch = (await this.http.request(
       `${repoPath(repo)}/pulls/${number}`,
       { text: true },
-    )) as string;
+    ).catch((error: unknown) => {
+      // The revision GitHub could not produce, so a client asks again only once the head or base moves.
+      if (error instanceof HttpError && error.code === GITHUB_DIFF_UNAVAILABLE)
+        throw new HttpError(422, error.code, error.message, { ...error.details, headSha: pull.head.sha, baseSha: pull.base.sha });
+      throw error;
+    })) as string;
     await this.sameRevision(target, repo, pull);
     return { headSha: pull.head.sha, baseSha: pull.base.sha, patch };
   }
