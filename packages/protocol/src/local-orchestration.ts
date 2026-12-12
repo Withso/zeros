@@ -367,7 +367,7 @@ export interface CreateLink {
 
 const REPOSITORY = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.\.?$)[A-Za-z0-9._-]{1,100}$/;
 // Git ref-name rules a branch from a link must meet; no full refs.
-const BRANCH = /^(?![-/.])(?!refs\/)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$)[^\s~^:?*[\\\x00-\x1f\x7f]+$/;
+const BRANCH = /^(?![-/.])(?!refs\/)(?!.*\.\.)(?!.*\/\/)(?!.*@\{)(?!.*\/\.)(?!.*\.lock(?:\/|$))(?!.*[/.]$)[^\s~^:?*[\\\p{Cc}]+$/u;
 const PARAMS = new Set(["repo", "branch"]);
 
 export function isCreateLinkRepository(value: string): boolean {
