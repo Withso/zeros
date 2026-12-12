@@ -55,42 +55,74 @@ type Series = {
   count: number; failed: number; unknownOutcome: number; sumMs: number; maxMs: number; buckets: number[];
 };
 
-/** One bounded, payload-free histogram report per active minute. No DB query
- * or idle polling; raw spans are delivered only to an injected local observer.
- * Quantiles derived from buckets are upper bounds, not exact latency samples. */
+type RequestSeries = { method: string; route: string; operation?: string; client: RequestClient;
+  status: "2xx" | "3xx" | "4xx" | "5xx" | "other" | "error"; count: number; transactions: number };
+const statusClass = (status: number | "error"): RequestSeries["status"] =>
+  status === "error" ? "error" : status >= 200 && status < 600 ? `${Math.floor(status / 100)}xx` as RequestSeries["status"] : "other";
+
+/** Whole series packed greedily into lines under `maxLineBytes`, each line numbered `part` of `parts`. */
+function packLines<T>(all: T[], maxLineBytes: number, line: (part: number, parts: number, chunk: T[]) => string): string[] {
+  // The part numbers are placeholders of the widest final width while measuring.
+  const chunks: T[][] = [[]];
+  for (const entry of all) {
+    const current = chunks[chunks.length - 1]!;
+    if (current.length && Buffer.byteLength(line(all.length, all.length, [...current, entry])) > maxLineBytes) chunks.push([entry]);
+    else current.push(entry);
+  }
+  return chunks.map((chunk, index) => line(index + 1, chunks.length, chunk));
+}
+
+/** One bounded, payload-free histogram report per active minute, and beside it the minute's completed requests by
+ * route template, client and status class (`[http] requests`), with or without database work. No DB query or idle
+ * polling; raw spans are delivered only to an injected local observer. Quantiles derived from buckets are upper
+ * bounds, not exact latency samples. */
 export function createDatabaseTimingReporter(options: {
-  log?: (line: string) => void; intervalMs?: number; maxSeries?: number;
+  log?: (line: string) => void; intervalMs?: number; maxSeries?: number; maxRequestSeries?: number;
   /** Railway truncates a log line at 8,000 bytes, which cut busy-minute reports; each line stays under this. */
   maxLineBytes?: number;
 } = {}) {
   const log = options.log ?? ((line: string) => console.info(line));
-  const intervalMs = options.intervalMs ?? 60_000, maxSeries = options.maxSeries ?? 128, maxLineBytes = options.maxLineBytes ?? 7_500;
-  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || !Number.isSafeInteger(maxSeries) || maxSeries < 1 || maxSeries > 128 ||
+  const intervalMs = options.intervalMs ?? 60_000, maxSeries = options.maxSeries ?? 384, maxLineBytes = options.maxLineBytes ?? 7_500;
+  const maxRequestSeries = options.maxRequestSeries ?? 384;
+  if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || !Number.isSafeInteger(maxSeries) || maxSeries < 1 || maxSeries > 1024 ||
+      !Number.isSafeInteger(maxRequestSeries) || maxRequestSeries < 1 || maxRequestSeries > 1024 ||
       !Number.isSafeInteger(maxLineBytes) || maxLineBytes < 1_000)
     throw new RangeError("Invalid database timing bounds");
-  const series = new Map<string, Series>();
-  let timer: ReturnType<typeof setTimeout> | undefined, started = 0, droppedSpans = 0;
+  const series = new Map<string, Series>(), requests = new Map<string, RequestSeries>();
+  let timer: ReturnType<typeof setTimeout> | undefined, started = 0, droppedSpans = 0, droppedRequests = 0;
   const flush = () => {
     clearTimeout(timer); timer = undefined;
-    if (!series.size && !droppedSpans) return;
+    if (!series.size && !droppedSpans && !requests.size && !droppedRequests) return;
     const windowMs = Math.max(0, performance.now() - started), all = [...series.values()], dropped = droppedSpans;
-    series.clear(); droppedSpans = 0;
-    const line = (part: number, parts: number, chunk: Series[]) => `[database] timing ${JSON.stringify({ version: 1,
-      scope: "transaction-helpers-and-provider-locks", windowMs, part, parts, bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS,
-      series: chunk, droppedSpans: part === 1 ? dropped : 0 })}`;
-    // Pack whole series greedily; the part numbers are placeholders of the widest final width while measuring.
-    const chunks: Series[][] = [[]];
-    for (const entry of all) {
-      const current = chunks[chunks.length - 1]!;
-      if (current.length && Buffer.byteLength(line(all.length, all.length, [...current, entry])) > maxLineBytes) chunks.push([entry]);
-      else current.push(entry);
-    }
-    try { chunks.forEach((chunk, index) => log(line(index + 1, chunks.length, chunk))); }
+    const counted = [...requests.values()], uncounted = droppedRequests;
+    series.clear(); droppedSpans = 0; requests.clear(); droppedRequests = 0;
+    const lines = [
+      ...all.length || dropped ? packLines(all, maxLineBytes, (part, parts, chunk) => `[database] timing ${JSON.stringify({ version: 1,
+        scope: "transaction-helpers-and-provider-locks", windowMs, part, parts, bucketUpperBoundsMs: DATABASE_TIMING_BUCKETS_MS,
+        series: chunk, droppedSpans: part === 1 ? dropped : 0 })}`) : [],
+      ...counted.length || uncounted ? packLines(counted, maxLineBytes, (part, parts, chunk) => `[http] requests ${JSON.stringify({ version: 1,
+        windowMs, part, parts, series: chunk, droppedRequests: part === 1 ? uncounted : 0 })}`) : [],
+    ];
+    try { lines.forEach(entry => log(entry)); }
     catch { /* Telemetry cannot break a request or timer. */ }
   };
+  const count = (request: RequestDatabaseTiming) => {
+    if (request.status === "background") return;
+    const status = statusClass(request.status), client = request.client ?? "other";
+    const key = JSON.stringify([request.method, request.route, request.operation ?? null, client, status]);
+    let value = requests.get(key);
+    if (!value) {
+      if (requests.size >= maxRequestSeries) { droppedRequests++; return; }
+      value = { method: request.method, route: request.route, ...(request.operation ? { operation: request.operation } : {}),
+        client, status, count: 0, transactions: 0 };
+      requests.set(key, value);
+    }
+    value.count++;
+    value.transactions += request.spans.filter(span => span.kind === "transaction").length;
+  };
   const observe = (request: RequestDatabaseTiming) => {
-    if (!request.spans.length && !request.droppedSpans) return;
     if (!timer) { started = performance.now(); timer = setTimeout(flush, intervalMs); timer.unref(); }
+    count(request);
     droppedSpans += request.droppedSpans;
     for (const span of request.spans) {
       const key = JSON.stringify([request.method, request.route, request.operation ?? null, request.client, span.kind, span.purpose]);
