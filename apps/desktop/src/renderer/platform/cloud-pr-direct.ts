@@ -76,10 +76,11 @@ export function resetCloudPrDirect(): void {
 
 /** Why GitHub cannot produce a PR's Review diff (406): `too_large` only when GitHub's own error says so. */
 export type CloudPrDiffUnavailable = "too_large" | "diff_unavailable";
-/** A Review diff GitHub cannot produce for this revision. It keeps the GitHub error's copy until the Review names this
- * condition itself; `category` is for that view. */
+/** A Review diff GitHub cannot produce for this revision. The Review names it by `category`; the message is diagnostic. */
 const diffUnavailable = (category: CloudPrDiffUnavailable) =>
-  Object.assign(new Error("GitHub could not be reached. Try again."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
+  Object.assign(new Error(category === "too_large"
+    ? "GitHub reports this pull request's diff is too large."
+    : "GitHub can't produce this pull request's diff."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
 const sha = (value: unknown): string | null => typeof value === "string" && /^[a-f0-9]{40}$/.test(value) ? value : null;
 /** Review diffs GitHub could not produce, by read key (account, connection, pin, checkout lifetime, PR), with the head
  * and base they were read at and when that read started. Not read again, on this Mac or through Zeros, until the head
@@ -291,11 +292,24 @@ export function readCloudPrReviewDiff<T>(workspaceId: string, prNumber: number, 
   return reused(workspaceId, prNumber, "diff", () => readCloudPrReviewDiffOnce(workspaceId, prNumber, server));
 }
 
+/** The control plane's answer for a diff GitHub cannot produce (`gh.prReviewDiff`, 422), as this module names it. */
+function serverDiffUnavailable(error: unknown): { category: CloudPrDiffUnavailable; headSha?: unknown; baseSha?: unknown } | null {
+  const refused = error as { code?: unknown; details?: { reason?: unknown; headSha?: unknown; baseSha?: unknown } } | null;
+  if (refused?.code !== "github_diff_unavailable") return null;
+  return { category: refused.details?.reason === "too_large" ? "too_large" : "diff_unavailable",
+    headSha: refused.details?.headSha, baseSha: refused.details?.baseSha };
+}
+
 function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
+  // Read only through Zeros (no pin, no lifetime, or not on the Mac app): nothing to remember it against, but the Review
+  // still names a diff GitHub cannot produce.
   const unreadable = () => {
     const read = server();
     if (read) cloudRequestCensus.prRead("diff", "not_readable");
-    return read;
+    return read?.catch((error: unknown) => {
+      const unavailable = serverDiffUnavailable(error);
+      throw unavailable ? diffUnavailable(unavailable.category) : error;
+    }) ?? null;
   };
   if (!isElectron()) return unreadable();
   let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
@@ -326,9 +340,9 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
     if (read) cloudRequestCensus.prRead("diff", why);
     // The control plane's answer for a diff GitHub cannot produce (`gh.prReviewDiff`, 422) holds for this revision too.
     return read?.catch((error: unknown) => {
-      const refused = error as { code?: unknown; details?: { reason?: unknown; headSha?: unknown; baseSha?: unknown } } | null;
-      if (refused?.code !== "github_diff_unavailable") throw error;
-      throw remember(refused.details?.reason, refused.details?.headSha, refused.details?.baseSha);
+      const unavailable = serverDiffUnavailable(error);
+      if (!unavailable) throw error;
+      throw remember(unavailable.category, unavailable.headSha, unavailable.baseSha);
     }) ?? Promise.reject(declinedReply());
   };
   if ((declined.get(key) ?? 0) > Date.now()) return throughZeros("declined_recently");

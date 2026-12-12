@@ -550,13 +550,14 @@ describe("a Review diff GitHub cannot produce", () => {
     f.invoke.mockResolvedValue(unproducible());
     const server = vi.fn(async () => ({ headSha: H, baseSha: B, patch: "" }));
     await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large",
-      message: "GitHub could not be reached. Try again." });
+      message: "GitHub reports this pull request's diff is too large." });
     await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large" });
     expect(f.invoke).toHaveBeenCalledOnce();
     expect(server).not.toHaveBeenCalled();
     expect(counted()).toEqual(["diff.permanent", "diff.permanent"]);
     f.invoke.mockResolvedValue(unproducible("anything else"));
-    await expect(readCloudPrReviewDiff(id, 8, server)).rejects.toMatchObject({ category: "diff_unavailable" });
+    await expect(readCloudPrReviewDiff(id, 8, server)).rejects.toMatchObject({ category: "diff_unavailable",
+      message: "GitHub can't produce this pull request's diff." });
   });
 
   it("reads again for a new head, and once the PR's base moves", async () => {
@@ -618,10 +619,23 @@ describe("a Review diff GitHub cannot produce", () => {
       code: "github_diff_unavailable", details: { reason: "too_large" } });
     const server = vi.fn(async () => { throw refusal(); });
     await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large",
-      message: "GitHub could not be reached. Try again." });
+      message: "GitHub reports this pull request's diff is too large." });
     await expect(readCloudPrReviewDiff(id, 7, server)).rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large" });
     expect(server).toHaveBeenCalledOnce();
     expect(counted()).toEqual(["diff.declined", "diff.permanent"]);
+  });
+
+  it("names the control plane's github_diff_unavailable when this Mac reads only through Zeros", async () => {
+    f.pin.mockReturnValue(null);
+    const refusal = (reason: unknown) => Object.assign(new Error("GitHub cannot show this pull request's diff."), { status: 422,
+      code: "github_diff_unavailable", details: { reason } });
+    await expect(readCloudPrReviewDiff(id, 7, async () => { throw refusal("too_large"); }))
+      .rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "too_large" });
+    await expect(readCloudPrReviewDiff(id, 8, async () => { throw refusal("other"); }))
+      .rejects.toMatchObject({ code: "GITHUB_DIFF_UNAVAILABLE", category: "diff_unavailable" });
+    const other = Object.assign(new Error("unavailable"), { status: 503, code: "cloud_workspace_unavailable" });
+    await expect(readCloudPrReviewDiff(id, 9, async () => { throw other; })).rejects.toBe(other);
+    expect(f.invoke).not.toHaveBeenCalled();
   });
 
   it("keeps a transient GitHub error on its one read through Zeros", async () => {

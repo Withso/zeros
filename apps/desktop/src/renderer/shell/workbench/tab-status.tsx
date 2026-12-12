@@ -138,6 +138,19 @@ export function WorkbenchTabBanner({
           {status?.message}
         </span>
       </span>
+      {status?.action === "Retry" && status.command && (
+        <Button
+          variant="ghost"
+          size="compact"
+          className="shrink-0 font-normal"
+          disabled={busy || !active}
+          aria-busy={busy || undefined}
+          aria-label={`Retry loading ${type === "files" && singleFile ? "this file" : WORKBENCH_STATUS_ADAPTERS[type].noun}`}
+          onClick={retry}
+        >
+          {busy ? "Retrying…" : "Retry"}
+        </Button>
+      )}
       {(status?.action || noticeAction) && (
         <Button
           variant="ghost"
