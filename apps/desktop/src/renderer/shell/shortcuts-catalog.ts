@@ -167,6 +167,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["session", "subagent", "branch", "handoff", "parent"],
       },
       {
+        id: "copy-chat",
+        label: "Copy chat as Markdown",
+        keys: ["⌥⌘C"],
+        keywords: ["transcript", "clipboard", "export", "share"],
+      },
+      {
         id: "previous-chat",
         label: "Previous chat tab (outside composer)",
         keys: ["⌘←"],

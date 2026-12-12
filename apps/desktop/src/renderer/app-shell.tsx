@@ -28,6 +28,7 @@ import { resolveBootActiveChatId } from "./state/boot-active-chat";
 import { rowToThread, threadToRow } from "./state/chat-row-wire";
 import { ChatEngineMirror } from "./state/chat-engine-mirror";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
+import { useCopyChatHotkey } from "./shell/use-copy-chat-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
@@ -862,6 +863,8 @@ function MainShellBody({
   // enabled. Mounted here so neither shortcut fires from Settings.
   useNewTabHotkeys(activePage === "workspace" && workspaceToolsAvailable);
   useAddChildSessionHotkey(activePage === "workspace" && workspaceToolsAvailable);
+  // Read-only history copies too, as the chat menus do.
+  useCopyChatHotkey(activePage === "workspace");
   // With no repositories, Home and the workspace page open the Create page
   // beside the sidebar (its start banners add the first repository); so does
   // the workspace page with nothing chosen. Routing only: the saved page is
