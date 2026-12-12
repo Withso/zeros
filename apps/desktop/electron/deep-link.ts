@@ -13,6 +13,7 @@ import {
   formatCloudWorkspaceLink,
   parseCloudWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import { holdSingleInstanceLock } from "./single-instance-lock";
 import {
@@ -94,6 +95,13 @@ export async function handleUrl(rawUrl: string): Promise<void> {
       return;
     }
     emitLocalNavigation(formatParsedLocalLink(link));
+    return;
+  }
+
+  // No remote host is reachable from a link yet. Never let one open as a Local
+  // chat, a project path or a renderer-handled action.
+  if (action === "remote") {
+    console.warn("[Zeros] deep-link: remote workspace links are not supported");
     return;
   }
 
@@ -226,6 +234,10 @@ export async function handleUrl(rawUrl: string): Promise<void> {
         root: null,
         reason: "The link didn't include a folder to open.",
       });
+      return;
+    }
+    if (isRemoteDestinationValue(pathParam)) {
+      console.warn("[Zeros] deep-link: remote workspace links are not supported");
       return;
     }
     try {

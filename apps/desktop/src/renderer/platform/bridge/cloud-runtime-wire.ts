@@ -10,6 +10,7 @@ import {
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { turnIdentitySchema } from "@zeros/protocol/changes-history";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 
 export type WireRecord = Record<string, unknown>;
 export interface CloudRuntimeScope extends CloudWorkspaceTarget {
@@ -32,9 +33,7 @@ export function cloudReplyOwnership(cwd: string | null | undefined, chatId: stri
 
 /** Only envelope identities select a runtime. Prompt text, tools, provider
  * bindings and arbitrary file content are never traversed or interpreted. */
-export function cloudRequestTarget(
-  message: WireRecord,
-): CloudWorkspaceTarget | null {
+export function requestIdentityValues(message: WireRecord): unknown[] {
   const candidates: unknown[] = [];
   const collect = (value: WireRecord) => {
     for (const key of [
@@ -48,9 +47,12 @@ export function cloudRequestTarget(
       "destinationChatId",
       "sessionId",
       "executionId",
+      "excludeChatId",
       "id",
     ])
       candidates.push(value[key]);
+    for (const key of ["chatIds", "sessionIds"])
+      if (Array.isArray(value[key])) candidates.push(...(value[key] as unknown[]));
   };
   collect(message);
   const params = record(message.params);
@@ -65,6 +67,22 @@ export function cloudRequestTarget(
       collect(record(record(params.history).to));
     }
   }
+  return candidates;
+}
+
+export const REMOTE_UNAVAILABLE_MESSAGE = "Remote workspaces aren't available yet";
+
+export function remoteUnavailableError(): Error {
+  return Object.assign(new Error(REMOTE_UNAVAILABLE_MESSAGE), { code: "REMOTE_UNAVAILABLE" });
+}
+
+export function cloudRequestTarget(
+  message: WireRecord,
+): CloudWorkspaceTarget | null {
+  const candidates = requestIdentityValues(message);
+  // A remote value belongs to another machine. No host adapter exists yet, so
+  // it fails here instead of reaching the Local engine or a Cloud peer.
+  if (candidates.some(isRemoteDestinationValue)) throw remoteUnavailableError();
   let target: CloudWorkspaceTarget | null = null;
   for (const value of candidates) {
     const next = cloudTargetForValue(value);

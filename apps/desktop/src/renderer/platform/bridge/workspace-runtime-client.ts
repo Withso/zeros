@@ -23,9 +23,12 @@ import {
   cloudOutgoing,
   cloudRequestTarget,
   record,
+  remoteUnavailableError,
+  requestIdentityValues,
   type CloudRuntimeScope,
   type WireRecord,
 } from "./cloud-runtime-wire";
+import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 
 type Message = Partial<BridgeMessage> & { type: string };
 const MAX_CLOUD_CONNECTIONS = 16;
@@ -97,6 +100,17 @@ export { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 class CloudAdmissionGenerationChangedError extends Error {
   constructor(readonly generation: number) { super("Cloud workspace generation changed during admission"); }
 }
+/** The Local engine never owns a remote workspace; a row naming one is dropped
+ * rather than shown as Local. */
+function withoutRemoteRows(result: WireRecord): WireRecord {
+  const keep = (row: unknown) => !isRemoteDestinationValue(row) && !isRemoteDestinationValue(record(row).path) &&
+    !requestIdentityValues(record(row)).some(isRemoteDestinationValue);
+  const out = { ...result };
+  for (const key of ["chats", "chatDeletions", "workspaces"])
+    if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).filter(keep);
+  return out;
+}
+
 function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: string): Error {
   if (response.type !== "WORKSPACE_ERROR") return new Error(invalidResponseMessage);
   return Object.assign(new Error(response.message), {
@@ -443,7 +457,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       throw Object.assign(new Error("Local engine changed while loading the workspace snapshot"), { code: "WORKSPACE_READ_SUPERSEDED" });
     if (!local?.result && !hasCloud() && !cloudOnly)
       throw local?.error ?? new Error("No confirmed workspace snapshot is available");
-    const result = local?.result ?? {};
+    const result = withoutRemoteRows(local?.result ?? {});
     const confirmedLocal = !!local?.result && local.epoch === this.localEpoch &&
       local.confirmedMutation === local.mutation && !local.error;
     // A retained list is not a new confirmation; preserve newer consumer mutation receipts by surfacing failure.
@@ -494,6 +508,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
    * never opens a connection or wakes a VM to discover its filesystem root. */
   fileReferencePath(cwd: string, path: string): string | null {
     try {
+      if (isRemoteDestinationValue(cwd)) return null;
       const target = parseCloudWorkspaceKey(cwd);
       if (!target) return relativeWorkspaceFilePath(cwd, path);
       const peer = this.peers.get(cloudWorkspaceKey(target));
@@ -616,11 +631,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   /** Long-lived file sources and transfers fence each chunk against the exact
    * account/placement/generation captured at admission, including A → B → A. */
   workspaceExecutionKey(cwd: string): string {
+    if (isRemoteDestinationValue(cwd)) throw remoteUnavailableError();
     const target = parseCloudWorkspaceKey(cwd);
     return target ? `${cloudWorkspaceKey(target)}:${this.identity(target)}` : runtimeExecutionKey(this.executionIdentity);
   }
 
   workspaceAccessKey(cwd: string): string {
+    if (isRemoteDestinationValue(cwd)) throw remoteUnavailableError();
     const target = parseCloudWorkspaceKey(cwd);
     if (!target) return runtimeExecutionKey(this.executionIdentity);
     const owner = this.routing.wakeOwner?.(target);
@@ -977,6 +994,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   statusForWorkspace(folder?: string | null): ConnectionStatus {
+    if (isRemoteDestinationValue(folder)) return "disconnected";
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.status;
     const key = cloudWorkspaceKey(target);
@@ -998,6 +1016,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   override supportsEngineCapability(capability: string, workspaceId?: string): boolean {
+    if (isRemoteDestinationValue(workspaceId)) return false;
     const target = parseCloudWorkspaceKey(workspaceId);
     if (!target) return super.supportsEngineCapability(capability);
     return this.passivePeer(target)?.client.supportsEngineCapability(capability) === true;
@@ -1042,6 +1061,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   onWorkspaceStatusChange(folder: string, listener: () => void): () => void {
+    if (isRemoteDestinationValue(folder)) return () => {};
     const target = parseCloudWorkspaceKey(folder);
     if (!target) return this.onStatusChange(listener);
     const key = cloudWorkspaceKey(target);

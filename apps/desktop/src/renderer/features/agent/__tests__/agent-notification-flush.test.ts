@@ -22,6 +22,7 @@ import {
 } from "../agent-update-flush-scheduler";
 import { cloudReplyOwnership } from "../../../platform/bridge/cloud-runtime-wire";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import { isRemoteSession } from "../remote-session";
 import { claudeSessionWritesLostToast } from "../claude-session-writes-lost";
 
 const ast = ts.createSourceFile(
@@ -97,7 +98,7 @@ function harness() {
   const toast = { info: vi.fn(), error: vi.fn() };
   const context: Record<string, unknown> = {
     cloudPrompts: { observe: vi.fn() },
-    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
+    bridge, document, flushLocalNotificationsRef, isCloudWorkspace, isRemoteSession, useSessionsStore, canBatchLocalTranscriptUpdate, permissionPolicyOption, cloudReplyOwnership, agentUpdateFlushMode, isQuietProviderUpdate, HARNESS_SWITCH_TOOL_KIND,
     takePrebindDirty, markPrebindDirty, createAgentUpdateFlushScheduler, AGENT_UPDATE_BACKLOG_LIMIT,
     markPrebindGoalSnapshot: vi.fn(), trackAgentPermissionDecided: vi.fn(), trackAgentPromptFinished: vi.fn(),
     trackAgentFirstResponse: vi.fn(), finishCloudFirstText: vi.fn(), peekAgentPromptId: () => undefined,
@@ -232,6 +233,17 @@ describe("agent notifications while animation frames are suspended", () => {
       response: { outcome: { outcome: "selected", optionId: "allow-always" } },
     });
     expect(slot(placement.chat).pendingPermission).toBeNull();
+  });
+
+  it("never answers a chat-policy permission for a remote session", () => {
+    const remote = { owner: "remote", cwd: "remote://44444444-4444-4444-8444-444444444444/55555555-5555-4555-8555-555555555555",
+      chat: "remote-chat", route: "remote-execution" };
+    open(remote);
+    allowShell(remote);
+    const h = start();
+    h.emit("AGENT_PERMISSION_REQUEST", permission(remote, "permission-1"));
+    expect(h.send).not.toHaveBeenCalled();
+    expect(slot(remote.chat).pendingPermission).toBeNull();
   });
 
   it.each(placements)("$owner raises one error toast when Claude couldn't save its session", (placement) => {

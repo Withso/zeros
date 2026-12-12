@@ -1,6 +1,7 @@
 // The Local CLI and in-process zeros_local tool share the engine's call contract.
 
 import { z } from "zod";
+import { isRemoteDestinationValue } from "./remote-host";
 
 /** Bumped when a request, result or error shape changes incompatibly. */
 export const LOCAL_ORCHESTRATION_PROTOCOL = 1 as const;
@@ -288,7 +289,7 @@ function parseNumberedLink(text: string): LocalLink | null {
   } catch {
     return null;
   }
-  if (!LOCAL_LINK_ID.test(session)) return null;
+  if (!LOCAL_LINK_ID.test(session) || isRemoteDestinationValue(session)) return null;
   return { scheme: match[1] as LocalLinkScheme, kind: "chat", id: session, address };
 }
 
@@ -305,7 +306,8 @@ export function parseLocalLink(text: string): LocalLink | null {
   } catch {
     return null;
   }
-  if (!LOCAL_LINK_ID.test(id)) return null;
+  // A remote host's chat or workspace is never navigable as a Local link.
+  if (!LOCAL_LINK_ID.test(id) || isRemoteDestinationValue(id)) return null;
   return { scheme: match[1] as LocalLinkScheme, kind: match[2] as LocalLinkKind, id };
 }
 

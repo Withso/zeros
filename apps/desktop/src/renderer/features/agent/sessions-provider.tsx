@@ -63,7 +63,8 @@ import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
-import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
+import { cloudReplyOwnership, REMOTE_UNAVAILABLE_MESSAGE } from "../../platform/bridge/cloud-runtime-wire";
+import { isRemoteSession } from "./remote-session";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -404,6 +405,10 @@ const PROMPT_INACTIVITY_TIMEOUT_MS = 30 * 60_000;
  *  forever. Far beyond any real turn: a safety net, not a UX cap. */
 const PROMPT_ABSOLUTE_TIMEOUT_MS = 6 * 60 * 60_000;
 
+function notifyRemoteUnavailable(chatId: string): void {
+  toast.error(REMOTE_UNAVAILABLE_MESSAGE, { id: `remote-unavailable-${chatId}` });
+}
+
 /** How long to wait for AGENT_QUESTION_SETTLED, the answer's delivery receipt.
  *  No echo means the answer may be lost (ws-client drops sends mid-reconnect),
  *  and the turn would otherwise sit loading until the inactivity timeout. */
@@ -684,6 +689,7 @@ export function AgentSessionsProvider({
           // resolved. Never render a card or send a duplicate response.
           continue;
         }
+        if (isRemoteSession(chatId, chatId ? store.sessions[chatId]?.cwd : undefined)) continue;
         const policyOption = chatId ? permissionPolicyOption(policies, p.request) : null;
         if (policyOption) {
           bridge.send({
@@ -4407,6 +4413,10 @@ export function AgentSessionsProvider({
       // awaiting a rebuild or resume has no session id to address a cancel at, so
       // recording the intent is a local counter bump.
       bumpCancelGeneration(cancelGenerationsRef.current, chatId);
+      if (isRemoteSession(chatId, getStore().sessions[chatId]?.cwd)) {
+        notifyRemoteUnavailable(chatId);
+        return;
+      }
       // Stop publishes the entire received Local tail before marking it final.
       // The callback filters by exact chat and leaves cloud scheduling intact.
       flushLocalNotificationsRef.current(chatId);
@@ -4717,6 +4727,10 @@ export function AgentSessionsProvider({
       const current = getStore().sessions[chatId];
       const pending = current?.pendingPermission;
       if (!pending) return;
+      if (isRemoteSession(chatId, current.cwd)) {
+        notifyRemoteUnavailable(chatId);
+        return;
+      }
       const reply = {
         type: "AGENT_PERMISSION_RESPONSE",
         ...cloudReplyOwnership(current.cwd, chatId, pending.request),
@@ -4758,6 +4772,10 @@ export function AgentSessionsProvider({
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
       if (!head || !bridge) return;
+      if (isRemoteSession(chatId, current.cwd)) {
+        notifyRemoteUnavailable(chatId);
+        return;
+      }
       const cloud = isCloudWorkspace(current.cwd);
       const queueOptionalAnswer = () => {
         if (head.request.blocking || response.outcome.outcome !== "answered") return;

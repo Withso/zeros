@@ -10,6 +10,7 @@ import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { isRemoteSession } from "../remote-session";
 import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
 import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
@@ -145,6 +146,8 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     restoreDeferredLocalPrompt,
     definitiveCloudStopFailure,
     isCloudWorkspace,
+    isRemoteSession,
+    notifyRemoteUnavailable: () => {},
     parseCloudWorkspaceKey,
     cloudComputerV2: false,
     cloudCatalogGeneration: () => "account",
