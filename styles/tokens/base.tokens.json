@@ -741,8 +741,8 @@
     "annotate-1-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.6352941176470588, 0.7686274509803922, 1.0]
+        "colorSpace": "hsl",
+        "components": [218.06, 100.0, 81.76]
       },
       "$description": "words on an Annotate pill of pick colour 1: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -759,8 +759,8 @@
     "annotate-2-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.9490196078431372, 0.6431372549019608, 0.7803921568627451]
+        "colorSpace": "hsl",
+        "components": [333.08, 75.0, 79.61]
       },
       "$description": "words on an Annotate pill of pick colour 2: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -777,8 +777,8 @@
     "annotate-3-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.5882352941176471, 0.8235294117647058, 0.6862745098039216]
+        "colorSpace": "hsl",
+        "components": [145.0, 40.0, 70.59]
       },
       "$description": "words on an Annotate pill of pick colour 3: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -795,8 +795,8 @@
     "annotate-4-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.9725490196078431, 0.7529411764705882, 0.5882352941176471]
+        "colorSpace": "hsl",
+        "components": [25.71, 87.5, 78.04]
       },
       "$description": "words on an Annotate pill of pick colour 4: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -813,8 +813,8 @@
     "annotate-5-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.7725490196078432, 0.6823529411764706, 0.9803921568627451]
+        "colorSpace": "hsl",
+        "components": [258.16, 88.37, 83.14]
       },
       "$description": "words on an Annotate pill of pick colour 5: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -831,8 +831,8 @@
     "annotate-6-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.5254901960784314, 0.8235294117647058, 0.8235294117647058]
+        "colorSpace": "hsl",
+        "components": [180.0, 45.78, 67.45]
       },
       "$description": "words on an Annotate pill of pick colour 6: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -849,8 +849,8 @@
     "annotate-7-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.9490196078431372, 0.6431372549019608, 0.6509803921568628]
+        "colorSpace": "hsl",
+        "components": [358.46, 75.0, 79.61]
       },
       "$description": "words on an Annotate pill of pick colour 7: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -867,8 +867,8 @@
     "annotate-8-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.8941176470588236, 0.8, 0.5019607843137255]
+        "colorSpace": "hsl",
+        "components": [45.6, 64.94, 69.8]
       },
       "$description": "words on an Annotate pill of pick colour 8: the pick colour lifted toward white so it reads on its own tint",
       "$extensions": {
@@ -2546,8 +2546,8 @@
     "annotate-1": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.26666666666666666, 0.5372549019607843, 1.0]
+        "colorSpace": "hsl",
+        "components": [217.86, 100.0, 63.33]
       },
       "$description": "Annotate pick colour 1, the same #4489ff the page draws its pick in; theme independent",
       "$extensions": {
@@ -2564,8 +2564,8 @@
     "annotate-2": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.8980392156862745, 0.2823529411764706, 0.5607843137254902]
+        "colorSpace": "hsl",
+        "components": [332.87, 75.12, 59.02]
       },
       "$description": "Annotate pick colour 2, the same #e5488f the page draws its pick in; theme independent",
       "$extensions": {
@@ -2582,8 +2582,8 @@
     "annotate-3": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.1803921568627451, 0.6470588235294118, 0.37254901960784315]
+        "colorSpace": "hsl",
+        "components": [144.71, 56.4, 41.37]
       },
       "$description": "Annotate pick colour 3, the same #2ea55f the page draws its pick in; theme independent",
       "$extensions": {
@@ -2600,8 +2600,8 @@
     "annotate-4": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.9411764705882353, 0.5019607843137255, 0.17254901960784313]
+        "colorSpace": "hsl",
+        "components": [25.71, 86.73, 55.69]
       },
       "$description": "Annotate pick colour 4, the same #f0802c the page draws its pick in; theme independent",
       "$extensions": {
@@ -2618,8 +2618,8 @@
     "annotate-5": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.5450980392156862, 0.3607843137254902, 0.9647058823529412]
+        "colorSpace": "hsl",
+        "components": [258.31, 89.53, 66.27]
       },
       "$description": "Annotate pick colour 5, the same #8b5cf6 the page draws its pick in; theme independent",
       "$extensions": {
@@ -2636,8 +2636,8 @@
     "annotate-6": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.054901960784313725, 0.6470588235294118, 0.6431372549019608]
+        "colorSpace": "hsl",
+        "components": [179.6, 84.36, 35.1]
       },
       "$description": "Annotate pick colour 6, the same #0ea5a4 the page draws its pick in; theme independent",
       "$extensions": {
@@ -2654,8 +2654,8 @@
     "annotate-7": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.8980392156862745, 0.2823529411764706, 0.30196078431372547]
+        "colorSpace": "hsl",
+        "components": [358.09, 75.12, 59.02]
       },
       "$description": "Annotate pick colour 7, the same #e5484d the page draws its pick in; theme independent",
       "$extensions": {
@@ -2672,8 +2672,8 @@
     "annotate-8": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.788235294117647, 0.6039215686274509, 0.0]
+        "colorSpace": "hsl",
+        "components": [45.97, 100.0, 39.41]
       },
       "$description": "Annotate pick colour 8, the same #c99a00 the page draws its pick in; theme independent",
       "$extensions": {

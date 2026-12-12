@@ -1027,8 +1027,8 @@
     "annotate-1-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.13333333333333333, 0.26666666666666666, 0.5019607843137255]
+        "colorSpace": "hsl",
+        "components": [218.3, 58.02, 31.76]
       },
       "$description": "words on an Annotate pill of pick colour 1: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1045,8 +1045,8 @@
     "annotate-2-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.4470588235294118, 0.1411764705882353, 0.2823529411764706]
+        "colorSpace": "hsl",
+        "components": [332.31, 52.0, 29.41]
       },
       "$description": "words on an Annotate pill of pick colour 2: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1063,8 +1063,8 @@
     "annotate-3-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.09019607843137255, 0.3215686274509804, 0.18823529411764706]
+        "colorSpace": "hsl",
+        "components": [145.42, 56.19, 20.59]
       },
       "$description": "words on an Annotate pill of pick colour 3: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1081,8 +1081,8 @@
     "annotate-4-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.47058823529411764, 0.25098039215686274, 0.08627450980392157]
+        "colorSpace": "hsl",
+        "components": [25.71, 69.01, 27.84]
       },
       "$description": "words on an Annotate pill of pick colour 4: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1099,8 +1099,8 @@
     "annotate-5-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.27450980392156865, 0.1803921568627451, 0.4823529411764706]
+        "colorSpace": "hsl",
+        "components": [258.7, 45.56, 33.14]
       },
       "$description": "words on an Annotate pill of pick colour 5: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1117,8 +1117,8 @@
     "annotate-6-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.027450980392156862, 0.3215686274509804, 0.3215686274509804]
+        "colorSpace": "hsl",
+        "components": [180.0, 84.27, 17.45]
       },
       "$description": "words on an Annotate pill of pick colour 6: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1135,8 +1135,8 @@
     "annotate-7-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.4470588235294118, 0.1411764705882353, 0.14901960784313725]
+        "colorSpace": "hsl",
+        "components": [358.46, 52.0, 29.41]
       },
       "$description": "words on an Annotate pill of pick colour 7: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
@@ -1153,8 +1153,8 @@
     "annotate-8-text": {
       "$type": "color",
       "$value": {
-        "colorSpace": "srgb",
-        "components": [0.39215686274509803, 0.30196078431372547, 0.0]
+        "colorSpace": "hsl",
+        "components": [46.2, 100.0, 19.61]
       },
       "$description": "words on an Annotate pill of pick colour 8: the pick colour taken toward black so it reads on its own tint",
       "$extensions": {
