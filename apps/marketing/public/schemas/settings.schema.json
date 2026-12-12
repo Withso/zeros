@@ -359,6 +359,154 @@
         },
         "analytics_notice_seen": {
           "type": "boolean"
+        },
+        "color_theme": {
+          "type": "object",
+          "properties": {
+            "v": {
+              "type": "number",
+              "const": 1
+            },
+            "theme": {
+              "type": "object",
+              "properties": {
+                "base": {
+                  "type": "object",
+                  "properties": {
+                    "hue": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 360
+                    },
+                    "intensity": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    }
+                  },
+                  "required": [
+                    "hue",
+                    "intensity"
+                  ]
+                },
+                "accent": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "auto"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^#(?:[0-9a-f]{3}|[0-9a-f]{6})$"
+                    }
+                  ]
+                },
+                "contrast": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "required": [
+                "base",
+                "accent",
+                "contrast"
+              ]
+            },
+            "custom": {
+              "type": "object",
+              "properties": {
+                "base": {
+                  "type": "object",
+                  "properties": {
+                    "hue": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 360
+                    },
+                    "intensity": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 100
+                    }
+                  },
+                  "required": [
+                    "hue",
+                    "intensity"
+                  ]
+                },
+                "accent": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "auto"
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^#(?:[0-9a-f]{3}|[0-9a-f]{6})$"
+                    }
+                  ]
+                },
+                "contrast": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              },
+              "required": [
+                "base",
+                "accent",
+                "contrast"
+              ]
+            }
+          },
+          "required": [
+            "v",
+            "theme"
+          ]
+        },
+        "model_favorites": {
+          "type": "object",
+          "properties": {
+            "v": {
+              "type": "number",
+              "const": 2
+            },
+            "entries": {
+              "maxItems": 7,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "agentId": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "model": {
+                    "type": "string",
+                    "maxLength": 512
+                  }
+                },
+                "required": [
+                  "agentId",
+                  "model"
+                ]
+              }
+            },
+            "seeded": {
+              "maxItems": 64,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 256
+              }
+            }
+          },
+          "required": [
+            "v",
+            "entries",
+            "seeded"
+          ]
         }
       }
     },

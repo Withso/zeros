@@ -1,8 +1,10 @@
 // Favorites: up to seven models the picker lists, in the user's order. One
 // of them usually carries the Default stamp that starts new chats.
 //
-// The order lives here (a Mac setting, like the default it sits beside). The
-// stamp is NOT stored twice: it is the one global default-model selection that
+// The order is a This Mac preference kept in zeros.db (`model_favorites`,
+// personal-preferences-sync.ts); the `zeros-model-dock` browser key is its
+// synchronous cache, so the picker reads it without waiting. The stamp is NOT
+// stored twice: it is the one global default-model selection that
 // every new-chat path already reads (model-favorites.ts), so Favorites only say
 // which entry that selection points at. Entries name exact models, never "the
 // provider's fallback", so a catalog update cannot move them.
@@ -14,6 +16,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import { MODEL_FAVORITES_LIMIT, modelFavoritesPreferenceSchema } from "@zeros/protocol/personal-preferences";
+import { subscribePreferenceCache } from "../../platform/personal-preferences";
 import { getSetting, setSetting } from "../../platform/settings";
 import { agentFamily, effectiveFavoriteModel, getFavoriteSelection, resolveModelOption, type ModelOption } from "./model-catalog";
 import { subscribeFavoriteSelection } from "./model-favorites";
@@ -22,7 +26,7 @@ import { starFavoriteModel } from "./new-chat-defaults";
 import type { ChatEffort } from "../../state/store";
 
 export const MODEL_DOCK_KEY = "model-dock";
-export const FAVORITES_SIZE = 7;
+export const FAVORITES_SIZE = MODEL_FAVORITES_LIMIT;
 /** @deprecated Use FAVORITES_SIZE. */
 export const MODEL_DOCK_SIZE = FAVORITES_SIZE;
 
@@ -69,22 +73,11 @@ interface Stored {
   seeded: string[];
 }
 
+/** Unreadable or newer-build favorites read as none, so the starters apply. */
 function sanitize(value: unknown): Stored | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const raw = value as { entries?: unknown; seeded?: unknown };
-  if (!Array.isArray(raw.entries)) return null;
-  const entries: DockEntry[] = [];
-  for (const item of raw.entries) {
-    if (!item || typeof item !== "object") continue;
-    const { agentId, model } = item as Record<string, unknown>;
-    if (typeof agentId !== "string" || typeof model !== "string") continue;
-    const entry = { agentId: agentId.trim(), model: model.trim() };
-    if (!entry.agentId || !entry.model || entries.some((e) => sameEntry(e, entry))) continue;
-    entries.push(entry);
-    if (entries.length === FAVORITES_SIZE) break;
-  }
-  const seeded = Array.isArray(raw.seeded) ? raw.seeded.filter((s): s is string => typeof s === "string") : [];
-  return { entries, seeded };
+  const parsed = modelFavoritesPreferenceSchema.safeParse(value);
+  if (!parsed.success) return null;
+  return { entries: parsed.data.entries, seeded: parsed.data.seeded };
 }
 
 /** The saved default may be an alias ("opus"). Favorites hold the catalog
@@ -311,6 +304,9 @@ export function setImplicitDefault(entry: DockEntry | null): void {
 
 // The stamp follows the default selection wherever it is set.
 subscribeFavoriteSelection(refresh);
+
+// The store answered with Favorites saved by another window or process.
+subscribePreferenceCache(`zeros-${MODEL_DOCK_KEY}`, refresh);
 
 // Another window edited its Favorites.
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
