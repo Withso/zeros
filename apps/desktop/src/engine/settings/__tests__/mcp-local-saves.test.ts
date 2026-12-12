@@ -402,13 +402,13 @@ describe("moving a This computer server to Zeros with the local store active", (
     const result = await moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload }));
     expect(calls.save).toEqual([{
       organizationId: ORG, serverId: CLOUD_ID,
-      config: { name: "files", transport: "stdio", command: "npx", args: ["-y", "files-server"], env: { FILES_TOKEN: SECRET, LOG_LEVEL: "info" } },
-      secrets: { env: { FILES_TOKEN: FILES_VALUE } },
+      config: { name: "files", transport: "stdio", command: "npx", args: ["-y", "files-server"], env: { FILES_TOKEN: SECRET, LOG_LEVEL: SECRET } },
+      secrets: { env: { FILES_TOKEN: FILES_VALUE, LOG_LEVEL: "info" } },
     }]);
     expect(result).toMatchObject({ removedId: FILES_ID, extension: { id: CLOUD_ID, revision: 1 }, mcpServersInLocalStore: true });
     expect(getMcpServer(FILES_ID)).toBeNull();
     expect(getMcpServer(FILES_ID, { includeDeleted: true })?.deletedAt).not.toBeNull();
-    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE });
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE, LOG_LEVEL: "info" });
     expect(calls.remove).toEqual([]);
     expect(reloads).toEqual([{ credentials: true }]);
   });
