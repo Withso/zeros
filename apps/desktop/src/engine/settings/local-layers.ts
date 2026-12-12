@@ -104,6 +104,8 @@ export function resetLocalSettingsLayersForTesting(): void {
   importedDb = null;
   attempted.clear();
   userImportRetry = null;
+  publishedSnapshot = null;
+  snapshotStale = false;
 }
 
 function logImportFailure(what: string, error: unknown): void {
@@ -157,7 +159,7 @@ function ensureUserImported(): boolean {
         // Electron was told settings are unavailable; give it the imported values now.
         publishSettingsSnapshot();
       } else userImportRetry = signature;
-    }
+    } else if (snapshotStale && !publishing) publishSettingsSnapshot();
     return true;
   }
   importedDb = db;
@@ -358,6 +360,11 @@ export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): 
     tx.onRollback(staged.discard);
     tx.afterCommit(staged.commit);
   });
+  // Electron reads this Mac's executable paths from the snapshot: the save is not done until it says what was saved.
+  if (ref.layer === "user" && !openZerosDb().inTransaction && !publishSettingsSnapshot())
+    throw new Error(
+      "Settings were saved, but the copy of them Zeros uses to start sign-in could not be updated, so it may still use the previous program. Check that Zeros can write its data folder; it will retry.",
+    );
   return readLocalLayer(ref).doc;
 }
 
@@ -367,16 +374,41 @@ export function patchLocalLayer(ref: SettingsLayerRef, patch: RawSettingsDoc): R
   return replaceLocalLayer(ref, applySettingsPatch(current.doc, patch));
 }
 
-/** Publish what Electron's main process reads without opening zeros.db; best effort, retried on the next commit. */
-export function publishSettingsSnapshot(): void {
+/** What this process last wrote to the snapshot, so a commit that leaves it unchanged does not rewrite it. */
+let publishedSnapshot: string | null = null;
+/** The last publication failed: reads retry it, so recovery does not wait for another settings change. */
+let snapshotStale = false;
+let publishing = false;
+
+function failSnapshotPublication(reason: string): false {
+  if (!snapshotStale) console.warn(`[Zeros] could not publish the settings snapshot (${reason}); retrying on the next settings read`);
+  snapshotStale = true;
+  return false;
+}
+
+/** Publish what Electron's main process reads without opening zeros.db; false when it could not be published. */
+export function publishSettingsSnapshot(): boolean {
+  if (publishing) return !snapshotStale;
+  publishing = true;
   try {
     const user = readLocalLayer({ layer: "user" });
-    if (user.error) return;
+    if (user.error) return failSnapshotPublication("settings are unavailable");
     // Before settings.toml is imported, zeros.db does not hold this Mac's choices: an empty snapshot would let
     // Electron pick the bundled executable instead of reporting the settings problem.
-    if (userImportRetry !== null) writeUnavailableSettingsSnapshot();
-    else writeSettingsSnapshot(settingsSnapshotFrom(user.doc));
+    const unavailable = userImportRetry !== null;
+    const doc = unavailable ? null : settingsSnapshotFrom(user.doc);
+    const content = JSON.stringify(doc);
+    if (content !== publishedSnapshot) {
+      if (doc === null) writeUnavailableSettingsSnapshot();
+      else writeSettingsSnapshot(doc);
+      publishedSnapshot = content;
+    }
+    if (snapshotStale) console.log("[Zeros] published the settings snapshot");
+    snapshotStale = false;
+    return true;
   } catch (error) {
-    console.warn("[Zeros] could not publish the settings snapshot:", error instanceof Error ? error.message : String(error));
+    return failSnapshotPublication((error as NodeJS.ErrnoException | null)?.code ?? "error");
+  } finally {
+    publishing = false;
   }
 }

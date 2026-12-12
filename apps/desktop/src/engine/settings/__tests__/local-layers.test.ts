@@ -590,6 +590,29 @@ describe("settings in zeros.db", () => {
   });
 });
 
+describe("the snapshot Electron reads", () => {
+  it("is published before a user save returns, and a save it does not reach is reported and retried", () => {
+    opSettingsWrite("user", { providers: { claude: { executable_path: "/opt/claude/a" } } });
+    expect(readSettingsSnapshot().doc).toEqual({ providers: { claude: { executable_path: "/opt/claude/a" } } });
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // A folder where the snapshot belongs: it cannot be replaced.
+    rmSync(settingsSnapshotPath());
+    mkdirSync(path.join(settingsSnapshotPath(), "occupied"), { recursive: true });
+    expect(() => opSettingsWrite("user", { providers: { claude: { executable_path: "/opt/claude/b" } } })).toThrow(
+      /Settings were saved, but the copy of them Zeros uses to start sign-in could not be updated/,
+    );
+    expect(readSettingsLayer({ layer: "user" }).doc).toMatchObject({ providers: { claude: { executable_path: "/opt/claude/b" } } });
+    opSettingsResolve();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    rmSync(settingsSnapshotPath(), { recursive: true });
+    // Any later read publishes it; no other settings change is needed.
+    opSettingsResolve();
+    expect(readSettingsSnapshot().doc).toEqual({ providers: { claude: { executable_path: "/opt/claude/b" } } });
+  });
+});
+
 describe("settings that have no screen yet stay in the file (D62)", () => {
   const userFile = () => path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
   const build = (output: string, command: string) => `[[design.style_builds]]\noutput = "${output}"\ncommand = "${command}"\n`;

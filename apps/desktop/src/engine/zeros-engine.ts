@@ -2933,8 +2933,11 @@ export class ZerosEngine {
       (changedPaths) => this.settingsChanged(this.settingsReconcileScope(changedPaths)),
     );
     // Every committed zeros.db change, from the bridge, boot migrations or
-    // Design operations, takes the same path, batched per tick.
+    // Design operations, takes the same path, batched per tick. The snapshot
+    // Electron reads is published at once, before the change is acknowledged
+    // or the engine stops; reloads and broadcasts wait for the batch.
     this.stopSettingsCommits = onSettingsCommit((refs) => {
+      if (this.running && refs.some((ref) => ref.layer === "user")) publishSettingsSnapshot();
       if (this.pendingSettingsCommit) {
         this.pendingSettingsCommit.push(...refs);
         return;
@@ -2944,7 +2947,6 @@ export class ZerosEngine {
         const batch = this.pendingSettingsCommit ?? [];
         this.pendingSettingsCommit = null;
         if (!this.running) return;
-        if (batch.some((ref) => ref.layer === "user")) publishSettingsSnapshot();
         this.settingsChanged(this.settingsCommitScope(batch));
       }, 0);
     });
