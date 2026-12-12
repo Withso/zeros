@@ -84,11 +84,11 @@ public enum TranscriptEffect: Equatable, Sendable {
     case readSince(Int), readTail(atLeast: Int, messageCount: Int?)
 }
 
-public enum ChatCacheCommit: Sendable {
+public enum ChatCacheCommit: Equatable, Sendable {
     case committed, conflict(heldRevision: Int), invalidated
 }
 
-public enum ChatCacheError: Error { case accountPurged }
+public enum ChatCacheError: Error { case accountPurged, workspacePurged }
 
 public protocol ChatCache: Sendable {
     func read(_ key: ChatCacheKey) async throws -> ChatCacheRead
@@ -97,8 +97,12 @@ public protocol ChatCache: Sendable {
     /// Publish all fields or none. On a race, return the current cursor to reconcile; never retry a purged generation.
     func commit(_ next: TranscriptSnapshot, replacing base: ChatCacheRead) async throws -> ChatCacheCommit
 
-    /// Both purges must fence outstanding reads, including those that had no cached rows yet.
+    /// Both purges must fence outstanding reads, including those that had no cached rows yet. A workspace purge also
+    /// rejects its reads and queue saves until `activate` confirms access to that workspace again.
     func purge(_ scope: ChatCacheKey.Workspace) async throws
+    func activate(_ scope: ChatCacheKey.Workspace) async throws
+    /// Erases every organization of the account except these, the account's complete membership list.
+    func purgeOrganizations(of account: ChatCacheKey.Account, keeping organizationIDs: Set<String>) async throws
     /// Sign-out also rejects new reads and workspace purges until sign-in explicitly activates the account.
     func purge(_ scope: ChatCacheKey.Account) async throws
     func activate(_ account: ChatCacheKey.Account) async throws
