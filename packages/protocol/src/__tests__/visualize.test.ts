@@ -85,6 +85,8 @@ describe("visualize", () => {
   it("keeps the second dimension of a heatmap shortcut when it is also the filter", () => {
     expect(shown({ title: "Load", chart: "heatmap", filter: "Day", columns: ["Hour", "Day", "Requests"], rows: [["9", "Mon", 4]] }))
       .toMatchObject({ blocks: [{ chart: "heatmap", x: "Hour", group: "Day", y: ["Requests"] }] });
+    expect(shown({ title: "Load", chart: "heatmap", filter: "Region", columns: ["Hour", "Day", "Requests", "Region"], rows: [["9", "Mon", 4, "EU"]] }))
+      .toMatchObject({ blocks: [{ chart: "heatmap", x: "Hour", group: "Day", y: ["Requests"] }] });
   });
 
   it("restores line breaks a model escaped twice in Mermaid", () => {

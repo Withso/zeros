@@ -182,7 +182,8 @@ function directDocument(input: unknown): Visualization {
   const { chart, ...metadata } = quick.parse(input);
   const [x, ...rest] = metadata.columns;
   const grouped = ["graph", "sankey", "heatmap"].includes(chart);
-  const measures = rest.filter(name => (grouped || name !== metadata.filter) && name !== metadata.group);
+  // The second dimension of a matrix or flow stays even when it is also the filter.
+  const measures = rest.filter((name, index) => (grouped && !index || name !== metadata.filter) && name !== metadata.group);
   const series = metadata.group && !["graph", "sankey", "heatmap"].includes(chart) ? { group: metadata.group } : {};
   delete metadata.group;
   const y = grouped ? measures.slice(1) : measures;
