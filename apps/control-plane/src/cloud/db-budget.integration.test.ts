@@ -35,6 +35,9 @@ type Budget = { actions: Record<string, number>; turn: number; workerSessionCach
   creatorTurn: Record<string, number>; creatorTurnCached: Record<string, number>;
   /** A creator (legacy) workspace's worker GitHub credential: a repeat, and one minutes later once the source lease ran out. */
   creatorGithubToken: Record<string, number>;
+  /** The same request once its source verification is due (the in-memory lease ran out and the stored one is past its
+   * renewal age but inside its grace) or expired (past its grace): the request and every renewal it starts. */
+  creatorGithubTokenRenewal: Record<string, number>;
   /** A worker's MCP sign-in for a server the workspace delivers, with a usable token (no provider call): on an active turn, and
    * in a creator (legacy) workspace. Each is a gateway authorization cache miss or refresh. */
   mcpAuthorization: Record<string, number>;
@@ -283,6 +286,47 @@ suite("cloud database budget per call", () => {
     const ceiling = budget.mcpAuthorization[name]!, report = JSON.stringify({ [name]: measured });
     expect(measured, `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
     expect(measured, `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+  }, 60_000);
+
+  it("keeps a held GitHub credential's renewal within its ceiling once its source verification is due or expired", async () => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    const measured: Record<string, number> = {};
+    try {
+      const features = `${f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",")},github-token-hold-v1,github-token-hold-v2`;
+      expect((await f.hello(features)).status).toBe(200);
+      const request = () => f.worker("github-token", { purpose: "git" }, { features });
+      expect((await request()).status).toBe(200);
+      const verification = async () => (await pool.query<{ verified_at: Date; repository_observed_at: Date | null }>(
+        `SELECT v.verified_at,g.repository_observed_at FROM cloud_github_source_verifications v
+         LEFT JOIN cloud_v2_github_workspaces g ON g.workspace_id=$2 WHERE v.owner_user_id=$1`, [f.creator.id, f.workspace.id])).rows[0]!;
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+      // A two-hour hold renews on its worker's next Git request. `due`: the workspace's other source checks kept the stored
+      // verification inside its grace, so the request is served while a renewal (and the binding refresh after it) runs
+      // in the background. `expired`: nothing did, so the request verifies the source itself.
+      for (const [name, ageMinutes] of [["worker.github-token(due)", 9], ["worker.github-token(expired)", 122]] as const) {
+        await pool.query(`UPDATE cloud_github_source_verifications SET verified_at=clock_timestamp()-make_interval(mins=>$2)
+          WHERE owner_user_id=$1`, [f.creator.id, ageMinutes]);
+        const stale = (await verification()).verified_at.getTime();
+        vi.setSystemTime(Date.now() + ageMinutes * 60_000);
+        counts.set(name, 0);
+        const response = await scope.run(name, request);
+        expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+        // Every renewal the request started has written its outcome and the workspace's binding.
+        await vi.waitFor(async () => {
+          const current = await verification();
+          expect(current.verified_at.getTime()).toBeGreaterThan(stale);
+          expect(current.repository_observed_at?.getTime() ?? 0).toBeGreaterThanOrEqual(ageMinutes > 60 ? 0 : current.verified_at.getTime());
+        }, { timeout: 10_000 });
+        await new Promise(resolve => setTimeout(resolve, 250));
+        measured[name] = counts.get(name)!;
+      }
+    } finally { vi.useRealTimers(); await f.close(); }
+    const report = JSON.stringify(measured);
+    expect(Object.keys(measured).sort(), report).toEqual(Object.keys(budget.creatorGithubTokenRenewal).sort());
+    for (const [name, ceiling] of Object.entries(budget.creatorGithubTokenRenewal)) {
+      expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+      expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
+    }
   }, 60_000);
 
   it("keeps an idle device stream's presence minute within its ceiling", async () => {

@@ -1,7 +1,7 @@
 import type pg from "pg";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { z } from "zod";
-import { withSystemTx } from "../db.js";
+import { withSystemTx, type Tx } from "../db.js";
 import { HttpError } from "../authz.js";
 import { GithubTemporaryError, isGithubAccessRevoked, isGithubTemporary } from "../github-availability.js";
 import type { GithubVerification, GithubVerificationStore } from "./github-verification-store.js";
@@ -32,7 +32,8 @@ export type CloudSourceProof = { accessEpoch: string; loginRevision: string };
 export type CloudSourceContinuation = { recheckAt: number; refresh?: Promise<void>; graceUntil?: number };
 export type CloudViewerSourceProof = { fingerprint: string; until: number; recheckAt: number; continuation: boolean };
 type SourceVerifier = Pick<GithubRepositoryAuthority, "check" | "fingerprintFor"> & {
-  verify?(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: readonly CloudSourceTarget[] }>;
+  /** `current`: the verifier checked the connection still at `fingerprint` after its last GitHub exchange. */
+  verify?(input: RepositoryRequest): Promise<{ fingerprint: string; repositories: readonly CloudSourceTarget[]; current?: boolean }>;
 };
 type WorkspaceLease = { proof: string; revision: SourceRevision; organizationId: string; userId: string; value: CloudSourceContinuation };
 
@@ -70,7 +71,8 @@ export class CloudV2SourceAuthority {
   private nextRevision = 0;
   constructor(private readonly pool: pg.Pool, private readonly github: SourceVerifier,
     private readonly now = () => Date.now(),
-    private readonly sourceTargets?: (workspace: CloudV2Workspace, sources: readonly string[]) => Promise<readonly CloudSourceTarget[]>,
+    /** `tx`: the transaction that read the workspace's source names. */
+    private readonly sourceTargets?: (workspace: CloudV2Workspace, sources: readonly string[], tx?: Tx) => Promise<readonly CloudSourceTarget[]>,
     private readonly verificationStore?: GithubVerificationStore,
     private readonly random = Math.random) {}
 
@@ -213,9 +215,17 @@ export class CloudV2SourceAuthority {
       if (!renewal) { await this.actorTurn(actor, deadline); held = true; }
       this.assertRevision(scope, revision);
       let blocked = this.backoffs.get(actor);
+      // The first claim the loop below would make, taken in the shared backoff read's transaction when that finds none.
+      let first: { claim: GithubVerification | null } | undefined;
       if ((!blocked || blocked.until <= this.now()) && persistent) {
-        const shared = await this.verificationStore!.backoff(persistent);
-        if (shared?.failure && shared.retryAt > this.now()) blocked = { until: shared.retryAt, error: shared.failure };
+        const other = previous;
+        const claimable = !!this.verificationStore!.backoffThenClaim && this.now() < deadline &&
+          !(other?.verifiedAt != null && !other.failure && other.verifiedAt + renewAfter > this.now()) &&
+          !(other?.failure && other.retryAt > this.now()) && (!other?.claimId || other.claimUntil <= this.now());
+        const shared = claimable ? await this.verificationStore!.backoffThenClaim!(persistent, renewAfter)
+          : { backoff: await this.verificationStore!.backoff(persistent) };
+        if ("claim" in shared) first = { claim: shared.claim ?? null };
+        if (shared.backoff?.failure && shared.backoff.retryAt > this.now()) blocked = { until: shared.backoff.retryAt, error: shared.backoff.failure };
       }
       if (blocked && blocked.until > this.now()) {
         this.assertRevision(scope, revision);
@@ -228,12 +238,17 @@ export class CloudV2SourceAuthority {
       if (persistent) {
         let other = previous;
         for (let attempt = 0; ; attempt++) {
-          this.assertRevision(scope, revision);
-          if (this.now() >= deadline) throw new GithubTemporaryError("github_verification_busy");
-          if (other?.verifiedAt != null && !other.failure && other.verifiedAt + renewAfter > this.now()) return other;
-          if (other?.failure && other.retryAt > this.now()) throw other.failure;
-          if (!other?.claimId || other.claimUntil <= this.now()) {
-            claim = await (renewAfter !== CLOUD_SOURCE_ADMISSION_MS ? this.verificationStore!.claim(persistent, renewAfter) : this.verificationStore!.claim(persistent));
+          // A first claim already taken passed these checks just before its transaction.
+          if (!first) {
+            this.assertRevision(scope, revision);
+            if (this.now() >= deadline) throw new GithubTemporaryError("github_verification_busy");
+            if (other?.verifiedAt != null && !other.failure && other.verifiedAt + renewAfter > this.now()) return other;
+            if (other?.failure && other.retryAt > this.now()) throw other.failure;
+          }
+          if (first || !other?.claimId || other.claimUntil <= this.now()) {
+            claim = first ? first.claim
+              : await (renewAfter !== CLOUD_SOURCE_ADMISSION_MS ? this.verificationStore!.claim(persistent, renewAfter) : this.verificationStore!.claim(persistent));
+            first = undefined;
             this.assertRevision(scope, revision);
             if (claim?.claimId) break;
           }
@@ -249,14 +264,16 @@ export class CloudV2SourceAuthority {
       const started = claim?.claimStartedAt ?? this.now();
       let verified: string;
       let canonicalRepository: string | undefined;
+      let current = false;
       try {
         if (this.github.verify) {
           const result = await this.github.verify(scope);
           verified = result.fingerprint;
+          current = result.current === true;
           const identity = result.repositories.find(value => value.repositoryId === scope.repositoryIds?.[0]);
           if (identity) canonicalRepository = identity.repository;
         } else verified = await this.github.check(scope);
-        if (verified !== fingerprint || await this.fingerprint(scope) !== fingerprint)
+        if (verified !== fingerprint || (!current && await this.fingerprint(scope) !== fingerprint))
           throw new HttpError(409, "github_authorization_changed", "GitHub authorization changed. Try again.");
         this.assertRevision(scope, revision);
       } catch (error) {
@@ -385,21 +402,27 @@ export class CloudV2SourceAuthority {
   }
 
   private async sources(workspace: CloudV2Workspace): Promise<{ names: string[]; ids?: string[] }> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ source_repositories: unknown; source_pending: boolean }>(
-      `SELECT source_repositories,source_pending FROM cloud_v2_workspaces
-       WHERE id=$1 AND org_id=$2 AND creator_user_id=$3 AND state NOT IN ('deleted','deleting')`,
-      [workspace.id, workspace.organizationId, workspace.creatorUserId]));
+    // The names and their recorded identities are read in one transaction; a refusal is raised after it commits.
+    const { pending, parsed, targets } = await withSystemTx(this.pool, async tx => {
+      const { rows } = await tx.query<{ source_repositories: unknown; source_pending: boolean }>(
+        `SELECT source_repositories,source_pending FROM cloud_v2_workspaces
+         WHERE id=$1 AND org_id=$2 AND creator_user_id=$3 AND state NOT IN ('deleted','deleting')`,
+        [workspace.id, workspace.organizationId, workspace.creatorUserId]);
+      const parsed = z.array(repositorySchema).min(1).max(100).safeParse(rows[0]?.source_repositories);
+      const pending = rows[0]?.source_pending === true;
+      const named = parsed.success && parsed.data.some(repo => repo.toLowerCase() === workspace.repository.toLowerCase());
+      return { pending, parsed, targets: !pending && named && this.sourceTargets ? await this.sourceTargets(workspace, parsed.data, tx) : undefined };
+    });
     // Nothing a source check protects exists before the lifecycle's own
     // checks end a pending create; callers that may skip it do so first.
-    if (rows[0]?.source_pending) throw new HttpError(409, "cloud_source_pending", "This workspace is still being prepared.");
-    const sources = z.array(repositorySchema).min(1).max(100).safeParse(rows[0]?.source_repositories);
-    if (!sources.success || !sources.data.some(repo => repo.toLowerCase() === workspace.repository.toLowerCase()))
+    if (pending) throw new HttpError(409, "cloud_source_pending", "This workspace is still being prepared.");
+    if (!parsed.success || !parsed.data.some(repo => repo.toLowerCase() === workspace.repository.toLowerCase()))
       throw new HttpError(409, "cloud_source_review_required", "This older workspace needs its source access verified. Its files have been retained.");
-    if (!this.sourceTargets) return { names: sources.data };
-    const targets = await this.sourceTargets(workspace, sources.data);
-    if (targets.length !== sources.data.length || targets.some((target, index) => target.repository.toLowerCase() !== sources.data[index]!.toLowerCase() || !CloudSourceTargetSchema.safeParse(target).success))
+    const sources = parsed.data;
+    if (!targets) return { names: sources };
+    if (targets.length !== sources.length || targets.some((target, index) => target.repository.toLowerCase() !== sources[index]!.toLowerCase() || !CloudSourceTargetSchema.safeParse(target).success))
       throw new HttpError(409, "cloud_source_review_required", "This workspace needs its original source identities verified. Its files have been retained.");
-    return { names: sources.data, ids: targets.map(target => target.repositoryId) };
+    return { names: sources, ids: targets.map(target => target.repositoryId) };
   }
 
   async workspace(workspace: CloudV2Workspace, renew = false, requireFresh = false): Promise<void> {

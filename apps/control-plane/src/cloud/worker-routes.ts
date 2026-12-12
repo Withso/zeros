@@ -100,9 +100,10 @@ export type CloudV2WorkerRouteDeps = {
    * broker deadline for a worker that drops a held credential on revocation signals (github-token-hold-v1). */
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string, holdMs?: number): Promise<{ token: string; expiresAt: number }>;
   /** githubToken's common case (the first repository, no refused credential) in two transactions, each opened by
-   * `session` (the worker's session read): the authority read, and the recheck after GitHub confirmed access. Null, with
-   * nothing granted, when `session` declines or a credential renewal or source verification is due: githubToken
-   * serves it. */
+   * `session` (the worker's session read): the authority read, and the recheck after GitHub confirmed access. A due
+   * source verification first runs the route's own continueSource step, then the authority read again. Null, with
+   * nothing granted, when `session` declines, a credential renewal is due or the source still needs verifying:
+   * githubToken serves it. */
   githubWorkerToken?(session: (tx: Tx) => Promise<CloudV2WorkerSession | null>, purpose: "git" | "gh", holdMs?: number): Promise<{ token: string; expiresAt: number } | null>;
   /** CLOUD_V2_HISTORY_CADENCE=conductor: config.historyCadence "turn-30s" for workers that advertise history-cadence-v1. */
   historyCadence?: boolean;

@@ -118,8 +118,12 @@ export function cloudGithubRequestContext(deps: {
 
   /** open() in one transaction that `fence` opens, as it opens every recheck. Null, granting nothing, when the fence
    * declines or the request needs work outside a transaction now or soon: a credential renewal, or a source
-   * verification that is missing, failed or due for renewal (open() and the source lease do that work). */
-  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }, renewBelowMs?: number) => {
+   * verification that is missing, failed or due for renewal (open() and the source lease do that work).
+   * `source.due`: called when only the source verification declined it. `source.continued`: the caller consulted the
+   * source lease since, which renews a due verification in the background, so (as open() does) the admission serves
+   * until its deadline rather than its renewal time. */
+  const current = async (fence: CloudGithubRequestFence, options = { checkout: true }, renewBelowMs?: number,
+    source: { due?: () => void; continued?: boolean } = {}) => {
     let subject: { workspaceId: string; userId: string } | null = null;
     const recheck = async (tx: Tx) => {
       const again = await fence(tx);
@@ -131,7 +135,12 @@ export function cloudGithubRequestContext(deps: {
       const started = request(subject.workspaceId, subject.userId, options, undefined, recheck);
       return { started, initial: await started.read(tx, undefined, renewBelowMs) };
     });
-    if (!opened || !opened.initial.credential || !opened.initial.admission || Date.now() >= opened.initial.admission.refreshAt) return null;
+    if (!opened || !opened.initial.credential) return null;
+    const { admission } = opened.initial;
+    if (!admission || Date.now() >= (source.continued ? admission.until : admission.refreshAt)) {
+      source.due?.();
+      return null;
+    }
     return opened.started.bind(opened.initial);
   };
   return Object.assign(open, { current });
