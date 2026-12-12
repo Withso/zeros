@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 
 import { AgentGateway } from "../gateway";
-import { OrganizationMcpRuntime } from "../gateway/organization-runtime";
-import type { GatewayBackend } from "../mcp-registry";
+import { OrganizationMcpRuntime, organizationLocalServers } from "../gateway/organization-runtime";
+import { resolveMcpServersForRepo, type GatewayBackend } from "../mcp-registry";
 import type { McpServerRegistration } from "../types";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 import {
@@ -120,8 +120,14 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     });
     const resolve = (ws: Workspace, env: Record<string, string> = {}) =>
       (gateway as unknown as Internals).resolveSessionMcp("codex", ws.path, ws.repoRoot, env, ws.id);
-    return { host, organizationGateways, projectGateways, resolve, organization };
+    // What the engine runs after a This computer save or sign-in.
+    const refresh = (force = true) =>
+      organization.refreshLocal(async (checkout) => organizationLocalServers(await resolveMcpServersForRepo(checkout)), force);
+    return { host, organizationGateways, projectGateways, resolve, organization, refresh };
   }
+
+  let settingsDir: string;
+  const writeSettings = (text: string) => writeFileSync(path.join(settingsDir, "settings.toml"), text);
 
   const shape = (servers: McpServerRegistration[]) =>
     servers.map((server) => [server.name, server.transport === "stdio" ? server.command : server.url]);
@@ -130,10 +136,10 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     root = mkdtempSync(path.join(tmpdir(), "zeros-local-mcp-"));
     repoRoot = path.join(root, "repo");
     mkdirSync(repoRoot, { recursive: true });
-    const settings = path.join(root, "settings");
-    mkdirSync(settings, { recursive: true });
-    writeFileSync(path.join(settings, "settings.toml"), USER_SETTINGS);
-    vi.stubEnv("ZEROS_USER_SETTINGS_DIR", settings);
+    settingsDir = path.join(root, "settings");
+    mkdirSync(settingsDir, { recursive: true });
+    writeSettings(USER_SETTINGS);
+    vi.stubEnv("ZEROS_USER_SETTINGS_DIR", settingsDir);
     setStateRootForTesting(path.join(root, "state"));
   });
 
@@ -201,6 +207,63 @@ describe("Local chat MCP servers by workspace owner (D91)", () => {
     const cloud = workspace("ws_cloud", ORG_A, "cloud");
     await expect(resolve(cloud)).rejects.toThrow(/unavailable in this runtime/);
     expect(host.resolve).toHaveBeenCalledTimes(calls);
+    await organization.reset();
+  });
+
+  it("drops the organization's and Myself server of a name turned off on This computer", async () => {
+    const { organizationGateways, resolve, organization } = fixture();
+    writeSettings(`${USER_SETTINGS}
+[[mcp.servers]]
+name = "deploy"
+transport = "stdio"
+command = "my-deploy"
+enabled = false
+
+[[mcp.servers]]
+name = "docs"
+transport = "http"
+url = "https://my-docs.example.test/mcp"
+auth = "header"
+enabled = false
+`);
+    const owned = workspace("ws_off", ORG_A);
+
+    expect(shape(await resolve(owned)).map(([name]) => name)).toEqual(["zeros-gateway", "notes", "shared"]);
+    expect(organizationGateways.get(`organization:${owned.id}`)!.map((backend) => backend.name)).toEqual(["linear"]);
+    await organization.reset();
+  });
+
+  it("updates an organization-owned workspace's open gateway when This computer's servers change, leaving device-owned gateways to the project refresh", async () => {
+    const { organizationGateways, projectGateways, resolve, organization, refresh } = fixture();
+    const owned = workspace("ws_refresh", ORG_A);
+    const device = workspace("ws_device", null);
+    await resolve(owned);
+    await resolve(device);
+    const key = `organization:${owned.id}`;
+    const catalog = () => organizationGateways.get(key)!.map((backend) => [backend.name, backend.url]);
+    expect(catalog()).toEqual([["linear", "https://linear.example.test/mcp"], ["docs", "https://docs.example.test/mcp"]]);
+    const project = projectGateways.get(repoRoot);
+
+    // Removed on This computer: the organization's "linear" takes the name back.
+    writeSettings(USER_SETTINGS.replace(/\[\[mcp\.servers\]\]\nname = "linear"[\s\S]*$/, ""));
+    await refresh();
+    expect(catalog()).toEqual([["linear", "https://linear.example.test/org"], ["docs", "https://docs.example.test/mcp"]]);
+
+    // Re-keyed to another endpoint, and "docs" turned off: the new endpoint runs, the organization's "docs" is gone.
+    writeSettings(`${USER_SETTINGS.replace("https://linear.example.test/mcp", "https://linear.example.test/work")}
+[[mcp.servers]]
+name = "docs"
+transport = "http"
+url = "https://my-docs.example.test/mcp"
+auth = "header"
+enabled = false
+`);
+    await refresh();
+    expect(catalog()).toEqual([["linear", "https://linear.example.test/work"]]);
+
+    // The device-owned workspace's project gateway is not touched by the organization refresh.
+    expect(projectGateways.get(repoRoot)).toBe(project);
+    expect(organizationGateways.has(`organization:${device.id}`)).toBe(false);
     await organization.reset();
   });
 });

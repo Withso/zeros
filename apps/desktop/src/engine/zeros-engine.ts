@@ -3,7 +3,7 @@ import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protoco
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
+import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -832,8 +832,8 @@ export class ZerosEngine {
       const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
       return organizationRepositoryOfOrigin(stdout.trim());
     },
-    gateway: async (key, backends) => {
-      const gateway = await this.scopedMcpGateways.get(key, backends);
+    gateway: async (key, backends, force) => {
+      const gateway = await this.scopedMcpGateways.get(key, backends, force);
       this.agents.registerGatewayCatalog(gateway.url, () => gateway.catalogRevision);
       return { url: gateway.url, authorization: gateway.authorization };
     },
@@ -2406,6 +2406,8 @@ export class ZerosEngine {
         try { await this.scopedMcpGateways.get(root, (await resolveMcpServersForRepo(root)).gatewayBackends, force); }
         catch { /* A scoped failure is reported by that project’s next operation. */ }
       }
+      // An organization's Local workspace gateway also fronts This computer's sign-in servers (D91).
+      await this.organizationMcp.refreshLocal(async root => organizationLocalServers(await resolveMcpServersForRepo(root)), force);
     };
     this.gatewayReloadChain = this.gatewayReloadChain.then(refresh, refresh);
   }

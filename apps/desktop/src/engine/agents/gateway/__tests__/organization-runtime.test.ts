@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { OrganizationMcpRuntime, organizationRepositoryOfOrigin, type McpWorkspaceIdentity } from "../organization-runtime";
+import { OrganizationMcpRuntime, organizationLocalServers, organizationRepositoryOfOrigin, type McpWorkspaceIdentity } from "../organization-runtime";
 import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-extensions/customize/customize-view-model";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
@@ -10,6 +10,7 @@ function setup(servers: RuntimeMcpServer[]) {
   let workspace: McpWorkspaceIdentity = { organizationId: one, placement: "local", repoRoot: "/repo", path: "/worktree" };
   let generation = 0;
   let backends: GatewayBackend[] = [];
+  const forced: (boolean | undefined)[] = [];
   const host = {
     get generation() { return generation; },
     isCurrent: (epoch: number, account: string) => epoch === generation && account === "account",
@@ -19,9 +20,9 @@ function setup(servers: RuntimeMcpServer[]) {
   const removeGateway = vi.fn(async () => {});
   const runtime = new OrganizationMcpRuntime({ host, workspace: () => workspace,
     repository: async () => "example/repo", removeGateway,
-    gateway: async (_key, values) => { backends = values; return { url: "http://127.0.0.1:1234/mcp", authorization: `Bearer ${"a".repeat(43)}` }; },
+    gateway: async (_key, values, force) => { backends = values; forced.push(force); return { url: "http://127.0.0.1:1234/mcp", authorization: `Bearer ${"a".repeat(43)}` }; },
   });
-  return { runtime, host, removeGateway, backends: () => backends,
+  return { runtime, host, removeGateway, backends: () => backends, forced,
     switchAccount: () => generation++, setWorkspace: (value: McpWorkspaceIdentity) => { workspace = value; } };
 }
 describe("organisation MCP admission on Local", () => {
@@ -94,5 +95,43 @@ describe("organisation MCP admission on Local", () => {
       expect(() => organizationRepositoryOfOrigin(origin), origin).toThrow(/not a GitHub repository/);
       expect(githubRepositoryOfRemote(origin), origin).toBeNull();
     }
+  });
+  it("re-reads This computer's servers into an open gateway, a turned-off name still shadowing the organization's (D91)", async () => {
+    const fixture = setup([
+      { id: one, name: "linear", transport: "http", url: "https://example.test/org-linear", auth: "oauth" },
+      { id: two, name: "docs", transport: "http", url: "https://example.test/docs", auth: "header" },
+    ]);
+    const own = (name: string, url: string): GatewayBackend => ({ name, url, auth: "oauth", source: "user" });
+    const registry = (gatewayBackends: GatewayBackend[], disabled: string[] = []) =>
+      organizationLocalServers({ servers: [], gatewayBackends, unavailable: [], disabled });
+    await fixture.runtime.resolve("workspace", {}, undefined, registry([own("linear", "https://linear.test/mine")]));
+    const names = () => fixture.backends().map(backend => [backend.name, backend.url]);
+    expect(names()).toEqual([["linear", "https://linear.test/mine"], ["docs", "https://example.test/docs"]]);
+
+    // Removed on This computer: the organization's server of that name returns.
+    const read = vi.fn(async () => registry([]));
+    await fixture.runtime.refreshLocal(read, true);
+    expect(read).toHaveBeenCalledWith("/repo");
+    expect(names()).toEqual([["linear", "https://example.test/org-linear"], ["docs", "https://example.test/docs"]]);
+    expect(fixture.forced.at(-1)).toBe(true);
+
+    // Re-keyed and a turned-off "docs": the new URL runs and the organization's "docs" stays out.
+    await fixture.runtime.refreshLocal(async () => registry([own("linear", "https://linear.test/work")], ["docs"]));
+    expect(names()).toEqual([["linear", "https://linear.test/work"]]);
+    expect(fixture.forced.at(-1)).toBe(false);
+
+    // A removed workspace's gateway is not reopened.
+    await fixture.runtime.remove("workspace");
+    const calls = fixture.forced.length;
+    await fixture.runtime.refreshLocal(read, true);
+    expect(fixture.forced).toHaveLength(calls);
+  });
+  it("turns a disabled This computer name into a shadowing name", () => {
+    const local = organizationLocalServers({
+      servers: [{ name: "notes", transport: "stdio", command: "notes" }],
+      gatewayBackends: [{ name: "linear", url: "https://linear.test", auth: "oauth", source: "user" }],
+      unavailable: [{ name: "broken", detail: "x" }], disabled: ["github"],
+    });
+    expect([...local.names].sort()).toEqual(["broken", "github", "linear", "notes"]);
   });
 });

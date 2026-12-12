@@ -1,7 +1,7 @@
 import type { CodexProviderCommand, ProviderResult } from "@zeros/protocol/codex-providers";
 import { ProviderDeviceSession } from "./adapters/codex/provider-device";
 import { gatewayRegistration, MCP_GATEWAY_SERVER_NAME, type McpGatewayEndpoint } from "./gateway/capability";
-import type { OrganizationMcpLocalServers } from "./gateway/organization-runtime";
+import { organizationLocalServers, type OrganizationMcpLocalServers } from "./gateway/organization-runtime";
 import { McpWorkingDirectoryError, validateMcpWorkingDirectory } from "./mcp-working-directory";
 import { unavailableMcpServer, type UnavailableMcpServer } from "./mcp-registration";
 import {
@@ -160,7 +160,7 @@ import {
   advertiseAgentCapabilities,
   resolveAgentCapabilityPorts,
 } from "./capabilities";
-import { dedupeMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./mcp-registry";
+import { dedupeMcpServers, resolveMcpServersForRepo, type ResolvedMcpRegistry } from "./mcp-registry";
 import { AgentSessionToolRegistry } from "./session-tools";
 import {
   coerceProviderBinding,
@@ -4259,10 +4259,10 @@ export class AgentGateway {
       const local = await this.resolveLocalSessionMcp(agentId, mainRepoRoot ?? cwd, unavailable);
       // This computer servers are the person's own: as in the local registry,
       // where the more specific and personal entry is first and wins, one of
-      // them keeps its name and an organization or Myself server of that name
-      // is left out. Its sign-in servers share the workspace's one gateway.
-      const names = new Set([...local.servers, ...local.gatewayBackends, ...unavailable].map((server) => server.name));
-      const delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, { backends: local.gatewayBackends, names });
+      // them, turned off or not, keeps its name and an organization or Myself
+      // server of that name is left out. Its sign-in servers share the
+      // workspace's one gateway; the engine refreshes them there.
+      const delivered = await this.organizationMcpResolver(workspaceId!, env ?? {}, signal, organizationLocalServers(local));
       const gateway = delivered.filter((server) => server.name === MCP_GATEWAY_SERVER_NAME);
       const organization = delivered.filter((server) => server.name !== MCP_GATEWAY_SERVER_NAME);
       const own = this.withSavedMcpValues(this.withoutReservedMcpNames(agentId, local.servers, gateway), env, unavailable);
@@ -4321,12 +4321,11 @@ export class AgentGateway {
     agentId: string,
     root: string,
     unavailable: UnavailableMcpServer[],
-  ): Promise<{ servers: McpServerRegistration[]; gatewayBackends: GatewayBackend[] }> {
-    const { servers, gatewayBackends, unavailable: unusable, warnings } =
-      await resolveMcpServersForRepo(root);
-    for (const w of warnings) console.warn(`[agents] ${agentId} MCP: ${w}`);
-    unavailable.push(...unusable);
-    return { servers, gatewayBackends };
+  ): Promise<ResolvedMcpRegistry> {
+    const registry = await resolveMcpServersForRepo(root);
+    for (const w of registry.warnings) console.warn(`[agents] ${agentId} MCP: ${w}`);
+    unavailable.push(...registry.unavailable);
+    return registry;
   }
 
   /** Fill each direct server's saved values into `env`; one whose values are
