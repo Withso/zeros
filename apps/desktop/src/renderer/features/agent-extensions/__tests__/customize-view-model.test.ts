@@ -37,8 +37,10 @@ describe("GitHub placement", () => {
 describe("Customize view ids", () => {
   it("are keyed per organization, with the device owner as local", () => {
     expect(customizeViewOwner(null)).toBe("local");
-    expect(customizeViewOwner({ id: "org-a", isPersonal: true })).toBe("local");
-    expect(customizeViewOwner({ id: "org-a", isPersonal: false })).toBe("org-a");
+    // The device entry keeps the device owner; a default organization is an organization.
+    expect(customizeViewOwner({ id: "local-personal" })).toBe("local");
+    expect(customizeViewOwner({ id: "default-org" })).toBe("default-org");
+    expect(customizeViewOwner({ id: "org-a" })).toBe("org-a");
     expect(customizeViewKey("org-a")).toBe("customize:view:org-a");
     expect(isCloudView("local")).toBe(false);
     expect(isCloudView("repo:p1")).toBe(false);

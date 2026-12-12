@@ -13,6 +13,7 @@
 // decodeCustomizeScope: a removed repository falls back to This computer.
 
 import { asString, transportOf, type RawServer } from "../mcp-server-model";
+import { isDeviceOrganizationEntry } from "../../team/personal-organization";
 
 export type CustomizeViewId = "local" | "user" | "org" | `repo:${string}` | `gh:${string}`;
 
@@ -20,11 +21,11 @@ export const CUSTOMIZE_VIEW_KEY_PREFIX = "customize:view:";
 /** The owners that have a remembered view, oldest first (bounded). */
 export const CUSTOMIZE_VIEW_OWNERS_KEY = "customize:view-owners";
 export const CUSTOMIZE_VIEW_OWNERS_MAX = 16;
-/** The device Personal owner; organizations use their id. */
+/** The device entry's owner; organizations, a default one included, use their id. */
 export const LOCAL_VIEW_OWNER = "local";
 
-export function customizeViewOwner(organization: { id: string; isPersonal: boolean } | null | undefined): string {
-  return !organization || organization.isPersonal ? LOCAL_VIEW_OWNER : organization.id;
+export function customizeViewOwner(organization: { id: string } | null | undefined): string {
+  return !organization || isDeviceOrganizationEntry(organization) ? LOCAL_VIEW_OWNER : organization.id;
 }
 
 export function customizeViewKey(owner: string): string {

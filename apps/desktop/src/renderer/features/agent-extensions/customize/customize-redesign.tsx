@@ -30,7 +30,7 @@ import { useProjects } from "../../../state/use-projects";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { useAuth } from "../../auth/use-auth";
 import { useActiveOrganization, useTeams } from "../../team/team-store";
-import { cloudOrganizationFor } from "../../team/cloud-owner";
+import { usableCloudOrganization } from "../../team/cloud-owner";
 import { cloudMcpRecoverySnapshot, consumeCloudMcpRecovery, subscribeCloudMcpRecovery } from "../../agent/cloud-failure-navigation";
 import { SettingsGroup, SettingsList, SettingsRow } from "../../settings/settings-ui";
 import { CUSTOMIZE_CATEGORIES, decodeCustomizeSelection, type CustomizeCategory } from "../customize-model";
@@ -149,7 +149,9 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
   const { me } = useTeams();
   const auth = useAuth();
   const signedIn = auth.status === "authenticated";
-  const cloudOrganization = cloudOrganizationFor(organization);
+  // The owner the control plane keeps MCP servers for: an organization, or a
+  // default organization while its cloud is offered with Pro.
+  const cloudOrganization = usableCloudOrganization(organization);
   const organizationName = cloudOrganization?.name ?? null;
   const canAdmin = cloudOrganization?.role === "owner" || cloudOrganization?.role === "admin";
   const online = useSyncExternalStore(subscribeOnline, onlineSnapshot, onlineSnapshot);
@@ -165,7 +167,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
 
   // ── Repository placement per organization, as the legacy page offers it:
   // repository servers use the Mac's GitHub connection or Cloud GitHub.
-  const placementChoice = isFeatureEnabled("cloud-workspaces") && !!organization && !organization.isPersonal && !!cloudOrganization;
+  const placementChoice = isFeatureEnabled("cloud-workspaces") && !!cloudOrganization;
   const [storedPlacement, setStoredPlacement] = useState(() => ({ owner: viewOwner, raw: getSetting<unknown>(customizePlacementKey(viewOwner), "local") }));
   const rawPlacement = storedPlacement.owner === viewOwner ? storedPlacement.raw : getSetting<unknown>(customizePlacementKey(viewOwner), "local");
   const githubPlacement: GithubPlacement = placementChoice ? decodeGithubPlacement(rawPlacement) : "local";
