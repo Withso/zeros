@@ -87,6 +87,44 @@ export function describeBrowserClose(
   return CLOSE_COPY[reason](agent);
 }
 
+const CARD_ELEMENT_NAME_MAX = 40;
+const CARD_CHAT_TITLE_MAX = 48;
+
+/** Page or chat text for one card line: no control or direction-override
+ * characters (a page names its own components), one space between words,
+ * and an ellipsis past `max` characters. */
+export function browserCardText(text: string, max: number): string {
+  const clean = text
+    .replace(/\s/g, " ")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const characters = Array.from(clean);
+  if (characters.length <= max) return clean;
+  return `${characters.slice(0, max - 1).join("").trimEnd()}…`;
+}
+
+/** An element ⌥clicked into a chat's composer. */
+export function describeElementAddedToChat(
+  elementName: string,
+  chatTitle: string | null,
+): BrowserCardCopy {
+  const name = browserCardText(elementName, CARD_ELEMENT_NAME_MAX) || "the element";
+  const chat = chatTitle ? browserCardText(chatTitle, CARD_CHAT_TITLE_MAX) : "";
+  return { tone: "ok", title: `Added ${name} to ${chat || "the chat"}` };
+}
+
+export const ELEMENT_WITHOUT_CHAT_COPY: BrowserCardCopy = {
+  tone: "neutral",
+  title: "Open a chat to add this element",
+};
+
+export const CHAT_UNAVAILABLE_COPY: BrowserCardCopy = {
+  tone: "neutral",
+  title: "This chat isn’t available",
+};
+
 export function formatBrowserBytes(bytes: number): string {
   if (bytes < 1_000) return `${bytes} B`;
   const units = ["KB", "MB", "GB"];

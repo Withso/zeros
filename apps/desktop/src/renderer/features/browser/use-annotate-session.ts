@@ -15,11 +15,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
+import { MessageSquare } from "lucide-react";
 
-import { openSession } from "../../state/open-session";
 import { useWorkspaceStore, type Action } from "../../state/workspace-store";
-import { focusLiveChatComposer } from "../agent/composer-file-attachment-delivery";
 import { annotateKeyDownAction, annotateKeyUpAction } from "./annotate-keys";
+import { browserChatTitle, openChatFromBrowserCard } from "./browser-element-chat-notice";
+import { CHAT_UNAVAILABLE_COPY } from "./browser-notice-copy";
 import {
   ANNOTATE_NOTE_ITEMS_MAX,
   annotateId,
@@ -158,13 +159,6 @@ interface Options {
   onNavigate: (url: string) => void;
 }
 
-function chatTitle(chatId: string): string | null {
-  const chat = useWorkspaceStore.getState().chats.find((row) => row.id === chatId) as
-    | { title?: unknown }
-    | undefined;
-  return typeof chat?.title === "string" && chat.title.trim() ? chat.title.trim() : null;
-}
-
 function mergeItems(...lists: ReadonlyArray<readonly AnnotateItem[]>): AnnotateItem[] {
   const byId = new Map<string, AnnotateItem>();
   for (const list of lists) for (const item of list) byId.set(item.id, item);
@@ -297,9 +291,10 @@ export function useAnnotateSession({
   const closeCard = useCallback(() => setCard(null), []);
 
   const openChat = useCallback((chatId: string) => {
-    openSession(optionsRef.current.dispatch, chatId);
-    requestAnimationFrame(() => focusLiveChatComposer(chatId));
-  }, []);
+    if (!openChatFromBrowserCard(optionsRef.current.dispatch, chatId)) {
+      showCard({ ...CHAT_UNAVAILABLE_COPY, icon: MessageSquare });
+    }
+  }, [showCard]);
 
   // ── Picks → pills ────────────────────────────────────────
   const pickIdsRef = useRef<string[]>([]);
@@ -911,7 +906,7 @@ export function useAnnotateSession({
     }
     setAnnotateDraft(currentScope, current.pageUrl, null);
     finishNote();
-    const title = chatTitle(staged.chatId);
+    const title = browserChatTitle(staged.chatId);
     showCard({
       tone: "ok",
       title: title ? `Added to ${title}` : "Added to the chat",
@@ -1039,7 +1034,7 @@ export function useAnnotateSession({
       return;
     }
     const taken = takeAnnotateNotes(currentScope);
-    const title = chatTitle(staged.chatId);
+    const title = browserChatTitle(staged.chatId);
     const count = taken.length === 1 ? "1 note" : `${taken.length} notes`;
     showCard({
       tone: "ok",

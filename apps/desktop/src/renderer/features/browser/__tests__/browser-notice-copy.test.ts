@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CHAT_UNAVAILABLE_COPY,
+  ELEMENT_WITHOUT_CHAT_COPY,
+  browserCardText,
   describeBrowserClose,
+  describeElementAddedToChat,
   describeBrowserFrameStatus,
   describeBrowserSessionNotice,
   formatBrowserBytes,
@@ -102,5 +106,40 @@ describe("Browser card copy", () => {
     expect(formatBrowserBytes(150_000_000)).toBe("150 MB");
     expect(formatBrowserBytes(3_200_000_000)).toBe("3.2 GB");
     expect(popupDisplayAddress("https://example.com/")).toBe("example.com");
+  });
+});
+
+describe("Element to chat card copy", () => {
+  it("names the element and the chat, as the design does", () => {
+    expect(describeElementAddedToChat("LoginForm", "Fix login redirect")).toEqual({
+      tone: "ok",
+      title: "Added LoginForm to Fix login redirect",
+    });
+    expect(describeElementAddedToChat("button", null).title).toBe("Added button to the chat");
+    expect(ELEMENT_WITHOUT_CHAT_COPY).toEqual({
+      tone: "neutral",
+      title: "Open a chat to add this element",
+    });
+    expect(CHAT_UNAVAILABLE_COPY.title).toBe("This chat isn’t available");
+  });
+
+  it("cuts a long element name and chat title with an ellipsis", () => {
+    const title = describeElementAddedToChat("A".repeat(200), "B".repeat(200)).title;
+    expect(title).toBe(`Added ${"A".repeat(39)}… to ${"B".repeat(47)}…`);
+    expect(browserCardText("short", 10)).toBe("short");
+    expect(browserCardText("exactly10!", 10)).toBe("exactly10!");
+    expect(browserCardText("eleven char", 10)).toBe("eleven ch…");
+  });
+
+  it("never splits a character made of two code units", () => {
+    expect(browserCardText("😀".repeat(12), 10)).toBe(`${"😀".repeat(9)}…`);
+  });
+
+  it("keeps page-named text to one plain line", () => {
+    expect(browserCardText("Login\n\tForm\u0000", 40)).toBe("Login Form");
+    expect(browserCardText("\u202eevil\u202c\u2066Name\u2069\u200f", 40)).toBe("evilName");
+    expect(describeElementAddedToChat("  \u202e ", "  ").title).toBe(
+      "Added the element to the chat",
+    );
   });
 });

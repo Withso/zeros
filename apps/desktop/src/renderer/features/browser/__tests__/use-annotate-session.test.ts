@@ -222,6 +222,18 @@ describe("Annotate session", () => {
     expect(clear).toHaveBeenCalled();
   });
 
+  it("says the chat is gone when it was deleted before Open chat", () => {
+    useWorkspaceStore.setState({ chats: [] } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    draw();
+    const card = annotateCards()[0]!;
+    act(() => runBrowserNoticeAction(TAB_HOST, card.id, 0));
+    draw();
+    expect(session.card?.title).toBe("This chat isn’t available");
+  });
+
   it("keeps the note and says so when no chat is open", () => {
     useWorkspaceStore.setState({ activeChatId: null } as never);
     picksNow([pick("#h2", 0)], "click");
