@@ -4,11 +4,6 @@ import ZerosCore
 
 @MainActor @Observable
 final class ChatStore {
-    struct ComposerSelection: Equatable {
-        var model: String?
-        var effort: String?
-    }
-
     let key: ChatCacheKey
     private var markdown = TranscriptMarkdownCache()
     private(set) var requestedOlder = false
@@ -16,7 +11,8 @@ final class ChatStore {
     let queue = Resource<CloudChatPromptPages>()
     /// Your messages on their way to this chat.
     let sender: ChatSender
-    var selection = ComposerSelection()
+    /// The agent, model, effort and mode picked in this chat's composer, until the chat closes.
+    var picked: AgentChoice?
     /// Text typed in this chat's composer and not sent yet.
     var draft = ""
     /// Only the chat on screen reads on a change notice; a hidden one catches up when it is opened.
@@ -36,6 +32,24 @@ final class ChatStore {
         self.transport = transport
         lookup = metadata
         sender = ChatSender(key: key, transport: transport, journal: cache, now: now, uuid: uuid)
+    }
+
+    /// What this chat last ran with, from its summary.
+    var lastRun: AgentChoice? {
+        guard let chat = metadata else { return nil }
+        func text(_ key: String) -> String? {
+            guard case .string(let value) = chat.fields[key], !value.isEmpty else { return nil }
+            return value
+        }
+        guard let agent = text("agentId"), let model = text("model") else { return nil }
+        return AgentChoice(agent: agent, model: model, effort: text("effort"), permissionMode: text("permissionMode") ?? "")
+    }
+
+    /// What the next message runs with: your pick, else what the chat last ran with, kept to what the workspace offers.
+    /// Nil when the workspace offers no agent this app can use, so nothing can be sent.
+    func sendOptions(_ read: AgentOptionsRead?) -> SendOptions? {
+        guard case .options(let options) = read else { return SendOptions(continuing: metadata) }
+        return options.choice(preferring: picked ?? lastRun).flatMap { SendOptions($0) }
     }
 
     func open(older: Bool = false) async {
@@ -92,7 +106,7 @@ final class ChatStore {
         transcript.invalidate()
         markdown = TranscriptMarkdownCache()
         queue.invalidate()
-        selection = ComposerSelection()
+        picked = nil
         isVisible = false
         wantedRevision = 0
         sender.invalidate()

@@ -1,0 +1,116 @@
+import Foundation
+import Testing
+import ZerosCore
+@testable import Zeros
+
+@MainActor
+struct AgentOptionsTests {
+    private static let owner = OrganizationKey(account: .init(environment: "fixture", accountID: "11111111-1111-4111-8111-111111111111"),
+                                               organizationID: "22222222-2222-4222-8222-222222222222")
+    private static let workspace = owner.workspace("44444444-4444-4444-8444-444444444444")
+
+    private static func options(_ agents: String = """
+        {"id":"claude","name":"Claude","available":true,"defaultModel":"opus","models":[
+          {"id":"opus","label":"Claude Opus 5.5","effortLevels":["low","medium","high"],"defaultEffort":"medium"},
+          {"id":"sonnet","label":"Claude Sonnet 5.5","effortLevels":["low","high"]}]},
+        {"id":"codex","name":"Codex","available":false,"defaultModel":null,"models":[]}
+        """) throws -> CloudAgentOptions {
+        try JSONDecoder().decode(CloudAgentOptions.self, from: Data("""
+        {"workspaceId":"\(workspace.workspaceID)","agents":[\(agents)],
+         "permissionModes":[{"id":"bypass","label":"Full access"},{"id":"plan","label":"Plan"}],"defaultPermissionMode":"bypass"}
+        """.utf8))
+    }
+
+    private func chat(_ fields: String) throws -> CloudChatSummary {
+        try JSONDecoder().decode(CloudChatSummary.self, from: Data(#"{"id":"chat"\#(fields)}"#.utf8))
+    }
+
+    private func store(_ summary: CloudChatSummary?) -> ChatStore {
+        ChatStore(key: ChatCacheKey(workspace: Self.workspace, chatID: "chat"), cache: GRDBChatCache.inMemory(),
+                  transport: OptionsScript(), metadata: { _ in summary })
+    }
+
+    @Test func aChatContinuesWithItsOwnAgentWhileTheWorkspaceOffersIt() throws {
+        let store = store(try chat(#","agentId":"claude","model":"sonnet","effort":"high""#))
+        let options = try #require(store.sendOptions(.options(try Self.options())))
+        #expect(options == SendOptions(agent: .claude, model: "sonnet", effort: "high", permissionMode: .bypass))
+    }
+
+    @Test func yourPickWinsAndAModelItNoLongerOffersFallsBack() throws {
+        let store = store(try chat(#","agentId":"claude","model":"sonnet""#))
+        store.picked = AgentChoice(agent: "claude", model: "opus", effort: "low", permissionMode: "plan")
+        #expect(store.sendOptions(.options(try Self.options())) ==
+                SendOptions(agent: .claude, model: "opus", effort: "low", permissionMode: .plan))
+        store.picked = AgentChoice(agent: "claude", model: "retired", effort: "low", permissionMode: "plan")
+        #expect(store.sendOptions(.options(try Self.options())) ==
+                SendOptions(agent: .claude, model: "opus", effort: "medium", permissionMode: .plan))
+    }
+
+    @Test func anOlderServerOrAnUnreadListKeepsTheChatsOwnAgent() throws {
+        let store = store(try chat(#","agentId":"codex","model":"gpt-5","effort":"high""#))
+        let fallback = SendOptions(agent: .codex, model: "gpt-5", effort: "high")
+        #expect(store.sendOptions(.notServed) == fallback)
+        #expect(store.sendOptions(nil) == fallback)
+    }
+
+    @Test func aWorkspaceWithNoAgentThisAppCanUseCannotSend() throws {
+        let store = store(try chat(#","agentId":"claude","model":"opus""#))
+        let none = try Self.options(#"{"id":"claude","name":"Claude","available":false,"defaultModel":null,"models":[]}"#)
+        #expect(store.sendOptions(.options(none)) == nil)
+    }
+
+    @Test func optionsAreReadOncePerWorkspaceAgainOnRequestAndForgottenWithAccess() async throws {
+        let transport = OptionsScript()
+        await transport.answer(try Self.options())
+        let workspaces = WorkspaceStore(owner: Self.owner, transport: transport, now: Date.init)
+        await workspaces.loadAgentOptions(Self.workspace)
+        await workspaces.loadAgentOptions(Self.workspace)
+        #expect(await transport.reads == 1)
+        #expect(workspaces.agentOptions(Self.workspace)?.value == .options(try Self.options()))
+
+        await transport.answer(nil)
+        await workspaces.loadAgentOptions(Self.workspace, again: true)
+        #expect(await transport.reads == 2)
+        #expect(workspaces.agentOptions(Self.workspace)?.value == .notServed)
+
+        workspaces.revoke(Self.workspace.workspaceID)
+        #expect(workspaces.agentOptions(Self.workspace) == nil)
+        await workspaces.loadAgentOptions(Self.workspace)
+        #expect(await transport.reads == 2)
+    }
+}
+
+private actor OptionsScript: ShellTransport {
+    private(set) var reads = 0
+    private var next: CloudAgentOptions?
+
+    func answer(_ options: CloudAgentOptions?) { next = options }
+
+    func agentOptions(_ key: ChatCacheKey.Workspace) throws -> CloudAgentOptions? {
+        reads += 1
+        return next
+    }
+
+    func range(_ key: ChatCacheKey, request: CloudHistoryRequest) throws -> CloudHistoryReply<TranscriptRange> {
+        throw ShellError.missingFixture
+    }
+    func since(_ key: ChatCacheKey, revision: Int) throws -> CloudHistoryReply<CloudMessageDeltaResult> {
+        throw ShellError.missingFixture
+    }
+    func detail(_ key: ChatCacheKey.Workspace) throws -> CloudWorkspaceResponse { throw ShellError.missingFixture }
+    func repositories(_ owner: OrganizationKey) throws -> RepositoryListing { throw ShellError.missingFixture }
+    func identity(for account: ChatCacheKey.Account) throws -> CloudMeResponse { throw ShellError.missingFixture }
+    func workspaces(_ owner: OrganizationKey, query: CloudWorkspaceListQuery) throws -> CloudWorkspaceListResponse {
+        throw ShellError.missingFixture
+    }
+    func sessions(_ workspace: ChatCacheKey.Workspace) throws -> CloudHistoryReply<CloudChatListResult> {
+        throw ShellError.missingFixture
+    }
+    func prompts(_ key: ChatCacheKey, query: CloudPromptListQuery) throws -> CloudPromptListResponse {
+        throw ShellError.missingFixture
+    }
+    func send(_ key: ChatCacheKey, body: Data) -> CloudSendOutcome { .refused("unexpected_send") }
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) throws -> CloudPromptStopOutcome {
+        throw ShellError.missingFixture
+    }
+}

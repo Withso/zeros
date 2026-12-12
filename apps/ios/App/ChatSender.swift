@@ -18,6 +18,13 @@ nonisolated struct SendOptions: Equatable, Sendable {
         self.permissionMode = permissionMode
     }
 
+    /// A choice from the workspace's agent options. Nil for an agent or mode this version can't send.
+    init?(_ choice: AgentChoice) {
+        guard let agent = CloudAgentID(rawValue: choice.agent) else { return nil }
+        self.init(agent: agent, model: choice.model, effort: choice.effort,
+                  permissionMode: CloudPromptPermissionMode(rawValue: choice.permissionMode))
+    }
+
     /// The agent, model and effort the chat last ran with, from its saved summary.
     init(continuing chat: CloudChatSummary?) {
         func text(_ key: String) -> String? {
