@@ -37,4 +37,10 @@ describe("reportedServerIcons", () => {
     expect(reportedServerIcons(undefined)).toBeUndefined();
     expect(reportedServerIcons({ icons: "nope" })).toBeUndefined();
   });
+
+  it("keeps one server's icons under 32 KB together", () => {
+    const big = `data:image/png;base64,${"A".repeat(20_000)}`;
+    const icons = reportedServerIcons({ icons: [{ src: big }, { src: big }, { src: "https://example.com/a.png" }] });
+    expect(icons?.map((icon) => icon.src.length)).toEqual([big.length, "https://example.com/a.png".length]);
+  });
 });
