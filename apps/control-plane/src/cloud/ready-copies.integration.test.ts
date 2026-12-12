@@ -30,6 +30,7 @@ import { submoduleGitDirName } from "./submodules.js";
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
+import { installRuntimeCommand } from "./runtime.js";
 
 it.each(["trunk", null])("builds and refreshes an empty source with project defaultBranch=%s", defaultBranch => {
   const root = mkdtempSync(join(tmpdir(), "ready-copy-empty-"));
@@ -189,6 +190,15 @@ d("cloud v2 ready copies", () => {
     expect(own.at(-2)).toContain("rm -rf /tmp/zeros-command-input-*");
     expect(own.at(-1)).toContain("zeros-checkouts-read");
     expect(await new CloudV2Store(pool).installedRepositories(org)).toEqual([]);
+  });
+
+  it.each([false, true])("installs the worker watchdog into a ready copy only when it is enabled (enabled=%s)", async enabled => {
+    await liveBase();
+    await copyBuilder(enabled ? { workerWatchdog: true } : {}).tick();
+    const copy = await row(1);
+    const install = boat.commands.filter(command => command.machineId === copy.machineId).map(command => command.command)
+      .find(command => command.includes("zeros-worker.service"));
+    expect(install).toBe(installRuntimeCommand({ sha256: runtime.sha256, url: await runtime.url() }, { watchdog: enabled }));
   });
 
   describe("a copy's archive holds its checkout", () => {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cloudV2PreviewResourceScope } from "./resource-names.js";
-import { WORKER_UNIT, cloudV2Runtime, installRuntimeCommand, prepareRuntimeCommand } from "./runtime.js";
+import { WORKER_UNIT, WORKER_WATCHDOG_SERVICE, WORKER_WATCHDOG_TIMER, cloudV2Runtime, installRuntimeCommand, prepareRuntimeCommand } from "./runtime.js";
 
 const sha256 = "a".repeat(64);
 const url = "https://r2.example.test/bucket/cloud-v2/runtime/aaa.tar.gz?X-Amz-Signature=abc&X-Amz-Expires=900";
@@ -171,5 +171,217 @@ describe("cloud v2 runtime install", () => {
     expect(() => installRuntimeCommand({ sha256: "abc", url })).toThrow();
     expect(() => installRuntimeCommand({ sha256, url: "http://r2.example.test/x" })).toThrow();
     expect(() => installRuntimeCommand({ sha256, url: "https://user:pw@r2.example.test/x" })).toThrow();
+  });
+});
+
+describe("cloud v2 worker watchdog", () => {
+  const execStart = WORKER_WATCHDOG_SERVICE.split("\n").find(line => line.startsWith("ExecStart=/bin/sh -c '"))!;
+  const quoted = execStart.slice("ExecStart=/bin/sh -c '".length, -1);
+  // systemd's ExecStart unescaping: `$$` and `%%` are literal; a lone `$` or `%` would be expanded by systemd.
+  const script = quoted.replace(/\$\$|%%/g, match => match[0]!);
+
+  it("keeps the script literal under systemd's ExecStart expansion and runs as root from a timer", () => {
+    expect(execStart.endsWith("'")).toBe(true);
+    expect(quoted.replace(/\$\$|%%/g, "")).not.toMatch(/[$%]/);
+    expect(script).not.toMatch(/['\\\n]/);
+    execFileSync("sh", ["-n", "-c", script]);
+    const sections = new Map(WORKER_WATCHDOG_TIMER.split(/^(?=\[)/m).map(section => [section.slice(0, section.indexOf("\n")), section.split("\n")]));
+    expect(sections.get("[Timer]")).toEqual(expect.arrayContaining(["OnBootSec=60s", "OnUnitActiveSec=30s", "AccuracySec=5s"]));
+    expect(WORKER_WATCHDOG_SERVICE).toContain("\nType=oneshot\n");
+    expect(WORKER_WATCHDOG_SERVICE).not.toMatch(/^User=/m);
+  });
+
+  type Vm = { active?: string; mainPid?: number; beat?: string | null; uptime: number };
+  function watchdog() {
+    const root = mkdtempSync(join(tmpdir(), "zeros-watchdog-")), bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "systemctl"), `#!/bin/sh\ncase "$1" in\n  is-active) cat ${root}/active ;;\n  show) cat ${root}/main ;;\n  kill) echo "$*" >> ${root}/kills ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
+    const local = script.replaceAll("/run/zeros-worker-watchdog", join(root, "state"))
+      .replaceAll("/home/user/.local/share/zeros/cloud-worker/heartbeat", join(root, "heartbeat")).replaceAll("/proc/uptime", join(root, "uptime"));
+    const run = ({ active = "active", mainPid = 4242, beat, uptime }: Vm) => {
+      writeFileSync(join(root, "active"), `${active}\n`);
+      writeFileSync(join(root, "main"), `${mainPid}\n`);
+      writeFileSync(join(root, "uptime"), `${uptime}.37 ${uptime * 2}.10\n`);
+      if (beat === null) rmSync(join(root, "heartbeat"), { force: true });
+      else if (beat !== undefined) writeFileSync(join(root, "heartbeat"), beat);
+      return execFileSync("sh", ["-c", local], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    };
+    const kills = () => existsSync(join(root, "kills")) ? readFileSync(join(root, "kills"), "utf8").trim().split("\n") : [];
+    return { run, kills, state: () => existsSync(join(root, "state")) ? readFileSync(join(root, "state"), "utf8") : null,
+      close: () => rmSync(root, { recursive: true, force: true }) };
+  }
+  const beat = (seq: number, pid = 4242) => `pid=${pid} seq=${seq}\n`;
+
+  it("never restarts a worker whose heartbeat advances", () => {
+    const vm = watchdog();
+    try {
+      for (let run = 0; run < 12; run++) expect(vm.run({ beat: beat(run * 3 + 1), uptime: 60 + run * 30 })).toBe("");
+      expect(vm.kills()).toEqual([]);
+    } finally { vm.close(); }
+  });
+
+  it("restarts a frozen worker on the fourth counted run without progress, once", () => {
+    const vm = watchdog();
+    try {
+      vm.run({ beat: beat(7), uptime: 60 });
+      for (const uptime of [90, 120, 150]) expect(vm.run({ uptime })).toBe("");
+      expect(vm.kills()).toEqual([]);
+      expect(vm.run({ uptime: 180 })).toBe("zeros-worker-watchdog: restarted stalled worker runs=4\n");
+      expect(vm.kills()).toEqual(["kill --signal=SIGKILL zeros-worker.service"]);
+      // The restarted worker has a new pid; until it beats, the old heartbeat is not its own.
+      for (const uptime of [210, 240, 270, 300, 330]) vm.run({ mainPid: 5151, uptime });
+      expect(vm.kills()).toHaveLength(1);
+    } finally { vm.close(); }
+  });
+
+  it.each<[string, Partial<Vm>]>([
+    ["another process", { mainPid: 9999 }], ["inactive", { active: "inactive" }], ["stopping", { active: "deactivating" }],
+    ["starting", { active: "activating" }], ["without a main process", { mainPid: 0 }], ["never beating", { beat: null }],
+    ["beating without a sequence", { beat: "pid=4242 seq=\n" }], ["beating garbage", { beat: "pid=4242 seq=1 x\n" }],
+    ["beating as a pid prefix", { beat: "pid=42 seq=1\n" }],
+  ])("never restarts a worker that is %s", (_name, overrides) => {
+    const vm = watchdog();
+    try {
+      for (let run = 0; run < 10; run++) expect(vm.run({ beat: beat(3), uptime: 60 + run * 30, ...overrides })).toBe("");
+      expect(vm.kills()).toEqual([]);
+      expect(vm.state()).toBeNull();
+    } finally { vm.close(); }
+  });
+
+  it("does not count runs less than 20 s of uptime apart", () => {
+    const vm = watchdog();
+    try {
+      vm.run({ beat: beat(7), uptime: 100 });
+      for (let uptime = 101; uptime < 120; uptime++) vm.run({ uptime });
+      for (const uptime of [130, 160, 190]) vm.run({ uptime });
+      for (let uptime = 191; uptime < 210; uptime += 3) vm.run({ uptime });
+      expect(vm.kills()).toEqual([]);
+      expect(vm.run({ uptime: 220 })).toContain("runs=4");
+      expect(vm.kills()).toHaveLength(1);
+    } finally { vm.close(); }
+  });
+
+  it("never restarts a healthy worker across a resume, even when the clocks jump and timers catch up", () => {
+    const vm = watchdog();
+    try {
+      vm.run({ beat: beat(5), uptime: 100 });
+      vm.run({ uptime: 125 });
+      // Resumed hours later: the first runs see the pre-freeze beat; the worker beats within 10 s.
+      for (const uptime of [9100, 9101, 9102]) vm.run({ uptime });
+      vm.run({ beat: beat(6), uptime: 9108 });
+      for (let run = 1; run < 8; run++) vm.run({ beat: beat(6 + run), uptime: 9108 + run * 30 });
+      expect(vm.kills()).toEqual([]);
+      // Uptime that went backwards is a new baseline, never a stall.
+      vm.run({ beat: beat(13), uptime: 50 });
+      expect(vm.state()).toBe("4242 13 0 50\n");
+      expect(vm.kills()).toEqual([]);
+    } finally { vm.close(); }
+  });
+});
+
+describe("cloud v2 worker watchdog install", () => {
+  function vm() {
+    const root = mkdtempSync(join(tmpdir(), "zeros-watchdog-install-")), bin = join(root, "bin"), log = join(root, "commands.log");
+    for (const dir of [bin, join(root, "opt/zeros"), join(root, "etc/systemd/system"), join(root, "etc/profile.d"), join(root, "run")]) mkdirSync(dir, { recursive: true });
+    const archive = (name: string) => {
+      mkdirSync(join(root, name), { recursive: true }); writeFileSync(join(root, name, "worker.mjs"), `export const runtime = "${name}";\n`);
+      execFileSync("tar", ["-czf", join(root, `${name}.tar.gz`), "-C", join(root, name), "."]);
+      const digest = createHash("sha256").update(readFileSync(join(root, `${name}.tar.gz`))).digest("hex");
+      writeFileSync(join(root, `${digest}.tar.gz`), readFileSync(join(root, `${name}.tar.gz`)));
+      return digest;
+    };
+    writeFileSync(join(bin, "sudo"), `#!/bin/bash\necho "sudo $*" >> ${log}\n[ "$1" = -n ] && shift\nexec "$@"\n`, { mode: 0o755 });
+    // Only the watchdog timer keeps state; every worker unit command succeeds.
+    writeFileSync(join(bin, "systemctl"), [
+      "#!/bin/bash", `echo "systemctl $*" >> ${log}`, "case \"$*\" in",
+      `  "is-enabled --quiet zeros-worker-watchdog.timer"|"is-active --quiet zeros-worker-watchdog.timer") [ -f ${root}/timer-on ] ;;`,
+      `  "enable --now zeros-worker-watchdog.timer") touch ${root}/timer-on ;;`,
+      `  "disable --now zeros-worker-watchdog.timer") rm -f ${root}/timer-on ;;`,
+      "esac", ""].join("\n"), { mode: 0o755 });
+    writeFileSync(join(bin, "chown"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "curl"), `#!/bin/bash\necho "curl $*" >> ${log}\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2;; https://*) src=$1;; esac; shift; done\nname=\${src%%\\?*}; cp ${root}/\${name##*/} "$out"\n`, { mode: 0o755 });
+    const local = (command: string) => execFileSync("bash", ["-c", `set -- ${command.slice("bash -c ".length)}; printf %s "$1"`], { encoding: "utf8" })
+      .replaceAll("/opt/zeros", join(root, "opt/zeros")).replaceAll("/etc/systemd/system", join(root, "etc/systemd/system"))
+      .replaceAll("/etc/profile.d", join(root, "etc/profile.d")).replaceAll("/home/user/.cache", join(root, "cache")).replaceAll("/run/", `${join(root, "run")}/`);
+    const run = (command: string) => execFileSync("bash", ["-c", local(command)], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    const commands = () => existsSync(log) ? readFileSync(log, "utf8") : "";
+    const unit = (name: string) => { const path = join(root, "etc/systemd/system", name); return existsSync(path) ? readFileSync(path, "utf8") : null; };
+    return { root, archive, run, commands, unit, timerOn: () => existsSync(join(root, "timer-on")), close: () => rmSync(root, { recursive: true, force: true }) };
+  }
+  const source = (sha: string) => `https://r2.example.test/bucket/cloud-v2/runtime/${sha}.tar.gz?X-Amz-Signature=abc`;
+
+  it("installs the watchdog only when enabled and removes it otherwise", () => {
+    const encoded = (text: string) => Buffer.from(text).toString("base64");
+    const on = installRuntimeCommand({ sha256, url }, { watchdog: true }), off = installRuntimeCommand({ sha256, url });
+    for (const command of [on, off]) execFileSync("bash", ["-c", `set -- ${command.slice("bash -c ".length)}; bash -n -c "$1"`]);
+    expect(on).toContain(encoded(WORKER_WATCHDOG_SERVICE)); expect(on).toContain(encoded(WORKER_WATCHDOG_TIMER));
+    expect(on).toContain("enable --now zeros-worker-watchdog.timer"); expect(on).not.toContain("disable --now zeros-worker-watchdog.timer");
+    expect(off).not.toContain(encoded(WORKER_WATCHDOG_SERVICE)); expect(off).not.toContain(encoded(WORKER_WATCHDOG_TIMER));
+    expect(off).toContain("disable --now zeros-worker-watchdog.timer"); expect(off).not.toContain("enable --now zeros-worker-watchdog.timer");
+  });
+
+  it("converges an existing VM's watchdog without a worker restart, leaves it untouched once converged, and removes it when turned off", () => {
+    const f = vm();
+    try {
+      const pin = f.archive("pin");
+      expect(f.run(installRuntimeCommand({ sha256: pin, url: source(pin) }))).toContain("runtime-changed");
+      expect(f.unit("zeros-worker-watchdog.service")).toBeNull();
+      const installed = f.commands();
+      expect(f.run(installRuntimeCommand({ sha256: pin, url: source(pin) }))).toBe("");
+      expect(f.commands().slice(installed.length)).not.toContain("sudo ");
+
+      const enabled = installRuntimeCommand({ sha256: pin, url: source(pin) }, { watchdog: true, restart: false });
+      const before = f.commands();
+      expect(f.run(enabled)).toBe("");
+      const converged = f.commands().slice(before.length);
+      expect(f.unit("zeros-worker-watchdog.service")).toBe(WORKER_WATCHDOG_SERVICE);
+      expect(f.unit("zeros-worker-watchdog.timer")).toBe(WORKER_WATCHDOG_TIMER);
+      expect(converged).toContain("sudo -n systemctl daemon-reload");
+      expect(converged).toContain("sudo -n systemctl enable --now zeros-worker-watchdog.timer");
+      expect(converged).not.toMatch(/(?:restart|stop|kill) zeros-worker\.service/);
+      expect(converged).not.toContain("curl ");
+      expect(f.timerOn()).toBe(true);
+
+      const settled = f.commands();
+      expect(f.run(enabled)).toBe("");
+      expect(f.commands().slice(settled.length)).not.toContain("sudo ");
+
+      // A stopped timer or a stale unit is repaired.
+      rmSync(join(f.root, "timer-on"));
+      writeFileSync(join(f.root, "etc/systemd/system/zeros-worker-watchdog.service"), "stale\n");
+      const stale = f.commands();
+      f.run(enabled);
+      expect(f.unit("zeros-worker-watchdog.service")).toBe(WORKER_WATCHDOG_SERVICE);
+      expect(f.commands().slice(stale.length)).toContain("sudo -n systemctl enable --now zeros-worker-watchdog.timer");
+      expect(f.timerOn()).toBe(true);
+
+      writeFileSync(join(f.root, "run/zeros-worker-watchdog"), "4242 7 2 600\n");
+      const rolled = f.commands();
+      expect(f.run(installRuntimeCommand({ sha256: pin, url: source(pin) }, { restart: false }))).toBe("");
+      const rollback = f.commands().slice(rolled.length);
+      expect(rollback).toContain("sudo -n systemctl disable --now zeros-worker-watchdog.timer");
+      expect(rollback).toContain("sudo -n systemctl daemon-reload");
+      expect(rollback).not.toMatch(/(?:restart|stop|kill) zeros-worker\.service/);
+      expect(f.unit("zeros-worker-watchdog.service")).toBeNull();
+      expect(f.unit("zeros-worker-watchdog.timer")).toBeNull();
+      expect(existsSync(join(f.root, "run/zeros-worker-watchdog"))).toBe(false);
+      expect(f.timerOn()).toBe(false);
+      const off = f.commands();
+      f.run(installRuntimeCommand({ sha256: pin, url: source(pin) }, { restart: false }));
+      expect(f.commands().slice(off.length)).not.toContain("sudo ");
+    } finally { f.close(); }
+  });
+
+  it("installs the watchdog on a VM keeping its previous runtime without downloading the pin", () => {
+    const f = vm();
+    try {
+      const previous = f.archive("previous"), pin = f.archive("pin");
+      f.run(installRuntimeCommand({ sha256: previous, url: source(previous) }));
+      const kept = f.commands();
+      expect(f.run(installRuntimeCommand({ sha256: pin, url: source(pin) }, { keep: previous, restart: false, watchdog: true }))).toContain("runtime-kept");
+      expect(f.commands().slice(kept.length)).not.toContain("curl ");
+      expect(f.unit("zeros-worker-watchdog.timer")).toBe(WORKER_WATCHDOG_TIMER);
+      expect(f.timerOn()).toBe(true);
+    } finally { f.close(); }
   });
 });

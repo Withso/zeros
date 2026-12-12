@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CloudRecovery } from "./recovery.js";
 import { WORKER_SAFETY_POLL_MS } from "../worker-scheduler.js";
 import { CHECKPOINT_PARTIAL, SUBMODULE_UNRESTORED } from "./checkpoint.js";
+import { installRuntimeCommand } from "./runtime.js";
 import type { RecoveryAttempt } from "./recovery-store.js";
 
 function fixture(phase: RecoveryAttempt["phase"] = "waiting") {
@@ -77,6 +78,22 @@ describe("fresh checkpoint recovery coordinator", () => {
       expect(command).toContain("https://github.com/fixture/web.git");
       expect(command).toContain(Buffer.from("synthetic-web-token-0123456789").toString("base64")); // gitleaks:allow
     });
+  });
+  it.each([false, true])("installs the worker watchdog on the replacement only when it is enabled (enabled=%s)", async enabled => {
+    const f = fixture("restoring");
+    Object.assign(f.attempt, { replacement_create: { name: "fixture-recovery", env: {}, from: "snapshot-fixture" }, replacement_sandbox_id: "bx_replacement",
+      replacement_runtime_sha256: "a".repeat(64), checkpoint_object: "object-fixture", checkpoint_sha256: "b".repeat(64), checkpoint_key: {} });
+    Object.assign(f.store, { claimRestore: vi.fn(async () => true), restored: vi.fn(async () => true) });
+    f.checkpoints.open.mockReturnValue(Buffer.alloc(32, 1) as never);
+    f.checkpoints.storage.downloadUrl.mockResolvedValue("https://r2.example.test/download?sig=1" as never);
+    f.compute.exec.mockResolvedValue({ exitCode: 0, timedOut: false, stdout: "zeros-checkpoint-restored\n" });
+    const deps = (f.recovery as unknown as { deps: { runtime: { url: ReturnType<typeof vi.fn> }; publicKeys: string[]; workerWatchdog?: boolean } }).deps;
+    deps.runtime.url.mockResolvedValue("https://runtime.example.test/worker.tgz");
+    deps.publicKeys = [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()];
+    if (enabled) deps.workerWatchdog = true;
+    await f.recovery.run(f.attempt.id);
+    const install = f.compute.exec.mock.calls.map(([, command]) => String(command)).find(command => command.includes("/opt/zeros/runtime/"))!;
+    expect(install).toBe(installRuntimeCommand({ sha256: "a".repeat(64), url: "https://runtime.example.test/worker.tgz", publicKeys: deps.publicKeys }, { watchdog: enabled }));
   });
   describe("a workspace with fetched submodules (C4B)", () => {
     const GIT_DIR = `modules/${"d".repeat(64)}`;
