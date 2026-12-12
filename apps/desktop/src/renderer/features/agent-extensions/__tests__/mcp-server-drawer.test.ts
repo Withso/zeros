@@ -270,6 +270,22 @@ describe("the server drawer", () => {
       expect(section("Used in")).toBeUndefined();
     });
 
+    it("gives your own server the same Used in, which you change (D85)", async () => {
+      const mine = (extra: Partial<CloudMcpExtension> = {}) => shared({ owner: "user", canEdit: true, ...extra });
+      await render(mine(), { repositories });
+      // Your own server has one Use switch: no member turn-off, no share.
+      expect(switches().map((node) => node.getAttribute("aria-label"))).toEqual(["Use notion"]);
+      expect(section("Used in")!.textContent).toContain("All but acme/old");
+      expect(boxes().map((box) => [box.checked, box.disabled])).toEqual([[true, false], [false, false]]);
+      await act(async () => boxes()[0]!.click());
+      expect(actions.onUsedIn).toHaveBeenCalledExactlyOnceWith("acme/app", false);
+      // Offline reads it; a repository server has none.
+      await render(mine(), { repositories, locked: "Offline · using saved settings" });
+      expect(boxes().every((box) => box.disabled)).toBe(true);
+      await render(mine({ repository: "acme/app" }), { repositories });
+      expect(section("Used in")).toBeUndefined();
+    });
+
     it("shows the account a repository signs in with in a repository view", async () => {
       const accounts = [{ id: "22222222-2222-4222-8222-222222222222", label: null, identity: "ada@example.test", isDefault: true, status: "connected" as const }];
       await render(shared({ accounts }), { repository: "acme/app", repositories });

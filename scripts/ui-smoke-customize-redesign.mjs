@@ -124,8 +124,8 @@ async function installCloudFixture(page, { role }) {
     updatedAt: new Date(0).toISOString(), ...extra });
   const state = {
     rows: [
-      extension("66666666-6666-4666-8666-666666666661", "user", { name: "my-tracker", transport: "http", url: "https://tracker.example.test/mcp", auth: "oauth" }, { oauth: { status: "needs-auth" } }),
-      extension("66666666-6666-4666-8666-666666666662", "organization", { name: "shared-docs", transport: "http", url: "https://shared.example.test/mcp" }),
+      extension("66666666-6666-4666-8666-666666666661", "user", { name: "my-tracker", transport: "http", url: "https://tracker.example.test/mcp", auth: "oauth" }, { oauth: { status: "needs-auth" }, usedIn: { excluded: [] } }),
+      extension("66666666-6666-4666-8666-666666666662", "organization", { name: "shared-docs", transport: "http", url: "https://shared.example.test/mcp" }, { usedIn: { excluded: [] } }),
       extension("66666666-6666-4666-8666-666666666663", "organization", { name: "app-search", transport: "http", url: "https://search.example.test/mcp" }, { repository: "acme/app" }),
     ],
     writes: [],
@@ -279,6 +279,23 @@ export async function runCustomizeRedesignSmoke({ page: parent, check }) {
     await expect(row(page, "app-search")).toBeVisible();
     await expect(page.getByRole("region", { name: "From your views" }).getByRole("button", { name: /^shared-docs/ })).toBeVisible();
     check("The picker shows a dot for Myself and searches repositories", true);
+    // D83: a member switches Used in here only for their own servers.
+    await expect(page.getByRole("switch", { name: "Use my-tracker in acme/app" })).toBeChecked();
+    await expect(page.getByRole("switch", { name: "Use shared-docs in acme/app" })).toHaveCount(0);
+    if (SHOTS) { await page.getByRole("switch", { name: "Use my-tracker in acme/app" }).scrollIntoViewIfNeeded(); await shot(page, "repository-switch"); }
+    check("A repository list offers its Used in switch only where you may change it", true);
+
+    // D84: a checkout on this Mac lists what its GitHub repository gets.
+    await page.getByRole("button", { name: /^Install MCPs for/ }).click();
+    await page.getByRole("menuitem", { name: /^Repositories/ }).hover();
+    await page.getByRole("option", { name: /Repo A/ }).click();
+    await expect(page.getByRole("button", { name: /^Install MCPs for Repo A/ })).toBeVisible();
+    const here = page.getByRole("region", { name: "Also here" });
+    await expect(here.getByRole("button", { name: /^shared-docs\s*Acme · / })).toBeVisible();
+    await expect(here.getByRole("button", { name: /^app-search\s*Acme · / })).toBeVisible();
+    await expect(here.getByRole("button", { name: /^docs\s*This computer · / })).toBeVisible();
+    await shot(page, "checkout-repository");
+    check("A checkout matched by its origin lists its organization repository's servers", true);
 
     // ── Myself: one sign-in through the control plane ──
     await chooseView(page, "Myself");

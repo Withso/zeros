@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   availableToLabel,
+  checkoutRepository,
   customizeOwnerSettingKeys,
   customizeViewKey,
   customizeViewOwner,
   decodeGithubPlacement,
   findDuplicateAddress,
+  githubRepositoryOfRemote,
   isCloudView,
   mcpAddress,
   pruneViewOwners,
@@ -146,5 +148,23 @@ describe("Labels", () => {
     expect(viewLabel("org", { organization: "Acme" })).toBe("Acme");
     expect(viewLabel("gh:acme/app", { organization: "Acme" })).toBe("acme/app");
     expect(viewLabel("repo:p1", { organization: null, repository: "App" })).toBe("App");
+  });
+});
+
+describe("D84: a checkout on this Mac as its GitHub repository", () => {
+  it("reads owner/name from a GitHub remote by the D54 identity", () => {
+    for (const url of [
+      "https://github.com/Acme/App.git", "https://github.com/acme/app", "git@github.com:Acme/App.git", "ssh://git@github.com/acme/app.git",
+      "ssh://git@ssh.github.com:443/acme/app.git", "https://token@github.com/acme/app.git", "github.com:acme/app",
+    ]) expect(githubRepositoryOfRemote(url), url).toBe("acme/app");
+    for (const url of ["https://gitlab.com/acme/app.git", "/Users/me/app", "file:///Users/me/app", "https://github.com/acme", "https://github.com/acme/app/tree", "", null, undefined])
+      expect(githubRepositoryOfRemote(url), String(url)).toBeNull();
+  });
+
+  it("matches only a repository the organization knows, in its spelling", () => {
+    expect(checkoutRepository("git@github.com:acme/app.git", ["Acme/App", "acme/web"])).toBe("Acme/App");
+    expect(checkoutRepository("git@github.com:someone/fork.git", ["acme/app"])).toBeNull();
+    expect(checkoutRepository(null, ["acme/app"])).toBeNull();
+    expect(checkoutRepository("https://github.com/acme/app", [])).toBeNull();
   });
 });
