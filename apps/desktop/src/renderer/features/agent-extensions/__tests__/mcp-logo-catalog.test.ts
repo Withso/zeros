@@ -8,6 +8,7 @@ import {
   packageName,
   stdioPackage,
 } from "../customize/mcp-logo-catalog";
+import { MCP_LOGO_MAX_CANDIDATES } from "../customize/mcp-logo-cache";
 
 const remote = (url: string, name = "server") => ({ name, transport: "http", url });
 const stdio = (command: string, args: string[], name = "server") => ({ name, transport: "stdio", command, args });
@@ -71,6 +72,17 @@ describe("MCP logo catalog", () => {
     expect(mcpLogoCandidates(mcpLogoIdentity(remote("https://mcp.example.com/mcp")), { icons, fetchHost: true })).toEqual([
       "https://cdn.example.com/any.png", "https://cdn.example.com/dark.png", "https://mcp.example.com/favicon.ico",
     ]);
+  });
+
+  it("bounds the candidates and keeps the favicon", () => {
+    const icons = Array.from({ length: 12 }, (_, index) => ({ src: `https://cdn.example.com/${index}.png` }));
+    const catalog = mcpLogoCandidates(mcpLogoIdentity(remote("https://mcp.linear.app/mcp")), { icons, fetchHost: true });
+    expect(catalog).toHaveLength(MCP_LOGO_MAX_CANDIDATES);
+    expect(catalog[0]).toBe("https://linear.app/favicon.ico");
+    const host = mcpLogoCandidates(mcpLogoIdentity(remote("https://mcp.example.com/mcp")), { icons, fetchHost: true });
+    expect(host).toHaveLength(MCP_LOGO_MAX_CANDIDATES);
+    expect(host.at(-1)).toBe("https://mcp.example.com/favicon.ico");
+    expect(host.slice(0, 2)).toEqual(["https://cdn.example.com/0.png", "https://cdn.example.com/1.png"]);
   });
 
   it("contacts only catalog domains for servers found in other tools", () => {

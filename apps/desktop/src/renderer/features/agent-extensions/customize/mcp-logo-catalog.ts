@@ -14,6 +14,7 @@ import { safeToolImageSource } from "@zeros/protocol/tool-artwork";
 
 import type { McpServerIconWire } from "../../../platform/bridge/workspace-bridge";
 import { asString, transportOf, type RawServer } from "../mcp-server-model";
+import { MCP_LOGO_MAX_CANDIDATES } from "./mcp-logo-cache";
 
 export interface McpCatalogEntry {
   id: string;
@@ -174,17 +175,14 @@ function orderedIcons(icons: readonly McpServerIconWire[] | undefined): string[]
     .flatMap((icon) => { const src = safeToolImageSource(icon.src); return src ? [src] : []; });
 }
 
-/** The image sources to try for one server, in lookup order. A host's own
- * favicon is fetched only for servers the person has in Zeros (`fetchHost`);
- * a server found in another tool's config contacts only catalog domains. */
+/** The image sources to try for one server, in lookup order, at most
+ * `MCP_LOGO_MAX_CANDIDATES` with any favicon kept. A host's own favicon is
+ * fetched only for servers the person has in Zeros (`fetchHost`); a server
+ * found in another tool's config contacts only catalog domains. */
 export function mcpLogoCandidates(identity: McpLogoIdentity, input: { icons?: readonly McpServerIconWire[]; fetchHost: boolean }): string[] {
-  const candidates: string[] = [];
   const catalogFavicon = identity.catalog ? faviconUrl(identity.catalog.domain) : null;
-  if (catalogFavicon) candidates.push(catalogFavicon);
-  candidates.push(...orderedIcons(input.icons));
-  if (!identity.catalog && identity.host && input.fetchHost) {
-    const hostFavicon = faviconUrl(identity.host);
-    if (hostFavicon) candidates.push(hostFavicon);
-  }
-  return [...new Set(candidates)];
+  const hostFavicon = !identity.catalog && identity.host && input.fetchHost ? faviconUrl(identity.host) : null;
+  const favicons = [catalogFavicon, hostFavicon].filter((src): src is string => src !== null);
+  const icons = [...new Set(orderedIcons(input.icons))].filter((src) => !favicons.includes(src)).slice(0, MCP_LOGO_MAX_CANDIDATES - favicons.length);
+  return [...(catalogFavicon ? [catalogFavicon] : []), ...icons, ...(hostFavicon ? [hostFavicon] : [])];
 }

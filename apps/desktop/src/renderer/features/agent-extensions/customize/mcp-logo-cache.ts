@@ -20,7 +20,9 @@ export const MCP_LOGO_MAX_ENTRIES = 64;
 /** Largest stored image; bigger ones are scaled down before they're kept. */
 export const MCP_LOGO_MAX_SOURCE = 24 * 1024;
 const MAX_TOTAL = 768 * 1024;
-const MAX_TRIED = 8;
+/** Candidates looked at per target; the history of tried ones holds as many,
+ * so an unchanged list is always recognised. */
+export const MCP_LOGO_MAX_CANDIDATES = 8;
 export const MCP_LOGO_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
 export const MCP_LOGO_RETRY_MS = 24 * 60 * 60 * 1000;
 
@@ -70,7 +72,7 @@ function decodeEntry(value: unknown): StoredLogo | null {
   return {
     src,
     from: typeof entry.from === "string" ? entry.from : null,
-    tried: Array.isArray(entry.tried) ? entry.tried.filter((hash): hash is string => typeof hash === "string").slice(0, MAX_TRIED) : [],
+    tried: Array.isArray(entry.tried) ? entry.tried.filter((hash): hash is string => typeof hash === "string").slice(0, MCP_LOGO_MAX_CANDIDATES) : [],
     at: entry.at,
   };
 }
@@ -82,7 +84,8 @@ interface Flight {
   next?: { target: McpLogoTarget; deps: McpLogoDeps; work: Promise<void> };
 }
 
-const signatureOf = (target: McpLogoTarget) => target.candidates.map(candidateHash).join(",");
+const lookup = (target: McpLogoTarget) => target.candidates.slice(0, MCP_LOGO_MAX_CANDIDATES);
+const signatureOf = (target: McpLogoTarget) => lookup(target).map(candidateHash).join(",");
 
 export class McpLogoStore {
   private entries: Map<string, StoredLogo> | null = null;
@@ -149,7 +152,7 @@ export class McpLogoStore {
     const entry = this.read().get(target.key);
     if (!target.candidates.length || (target.keepCached && entry?.src)) return false;
     if (!entry || now - entry.at >= (entry.src ? MCP_LOGO_REFRESH_MS : MCP_LOGO_RETRY_MS)) return true;
-    const hashes = target.candidates.map(candidateHash);
+    const hashes = lookup(target).map(candidateHash);
     const current = entry.from ? hashes.indexOf(entry.from) : -1;
     // A logo whose source isn't offered now (icons not reported yet) stays
     // until it is due; trying lower candidates would swap it back and forth.
@@ -190,9 +193,10 @@ export class McpLogoStore {
       return next.work;
     }
     const work = (async () => {
-      const hashes = target.candidates.map(candidateHash);
+      const candidates = lookup(target);
+      const hashes = candidates.map(candidateHash);
       const tried: string[] = [];
-      for (const [index, candidate] of target.candidates.entries()) {
+      for (const [index, candidate] of candidates.entries()) {
         tried.push(hashes[index]!);
         let image: string | null = null;
         try {
@@ -202,7 +206,7 @@ export class McpLogoStore {
           if (usable && !usable.startsWith("https:")) image = await deps.compact(usable);
         } catch { image = null; }
         if (image && image.length <= MCP_LOGO_MAX_SOURCE && safeToolImageSource(image) === image) {
-          this.record(target.key, { src: image, from: hashes[index]!, tried: tried.slice(-MAX_TRIED), at: deps.now() });
+          this.record(target.key, { src: image, from: hashes[index]!, tried: tried.slice(-MCP_LOGO_MAX_CANDIDATES), at: deps.now() });
           return;
         }
       }
@@ -210,7 +214,7 @@ export class McpLogoStore {
       this.record(target.key, {
         src: previous?.src ?? null,
         from: previous?.src ? previous.from : null,
-        tried: [...new Set([...tried, ...(previous?.tried ?? [])])].slice(0, MAX_TRIED),
+        tried: [...new Set([...tried, ...(previous?.tried ?? [])])].slice(0, MCP_LOGO_MAX_CANDIDATES),
         at: deps.now(),
       });
     })().finally(() => this.inflight.delete(target.key));

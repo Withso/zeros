@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getSetting, removeSetting, setSetting } from "../../../platform/settings";
 import {
+  MCP_LOGO_MAX_CANDIDATES,
   MCP_LOGO_MAX_ENTRIES,
   MCP_LOGO_MAX_SOURCE,
   MCP_LOGO_REFRESH_MS,
@@ -87,6 +88,17 @@ describe("McpLogoStore", () => {
     // Icons not reported yet don't swap the logo for a lower candidate.
     expect(store.needsCheck(target, now + 1000)).toBe(false);
     expect(store.needsCheck({ key: target.key, candidates: [] }, now + MCP_LOGO_REFRESH_MS)).toBe(false);
+  });
+
+  it("waits out the retry interval for an unchanged list longer than the candidate bound", async () => {
+    const store = new McpLogoStore(KEY);
+    const candidates = Array.from({ length: MCP_LOGO_MAX_CANDIDATES + 1 }, (_, index) => `https://cdn.example.com/${index}.png`);
+    const target = { key: "catalog:linear", candidates };
+    const fetches = deps({});
+    await store.resolve(target, fetches);
+    expect(fetches.load).toHaveBeenCalledTimes(MCP_LOGO_MAX_CANDIDATES);
+    expect(store.needsCheck(target, now + 1000)).toBe(false);
+    expect(store.needsCheck(target, now + MCP_LOGO_RETRY_MS)).toBe(true);
   });
 
   it("shares one resolution per key", async () => {
