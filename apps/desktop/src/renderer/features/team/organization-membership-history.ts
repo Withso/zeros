@@ -192,6 +192,20 @@ export function hasRecordedOrganizationOwnership(
   );
 }
 
+/** Whether `organizationId` is the default organization last confirmed for
+ * `userId`. Known default ids alone span every account on this device. */
+export function isRecordedDefaultOrganizationOf(
+  userId: string,
+  organizationId: string | null,
+): boolean {
+  return Boolean(
+    organizationId &&
+    readHistory().accounts.some(
+      (account) => account.userId === userId && account.personalId === organizationId,
+    ),
+  );
+}
+
 function currentSnapshot(me: Me): OrganizationMembershipSnapshot | null {
   const organizations = me.organizations ?? me.teams ?? [];
   // Every hierarchy-aware account has Personal. An empty response is therefore

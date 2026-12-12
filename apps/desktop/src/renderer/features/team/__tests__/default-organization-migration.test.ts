@@ -51,6 +51,13 @@ function seedDeviceSelections() {
   storage.set(`${SHELL_TABS_STORAGE_PREFIX}${PERSONAL_ORGANIZATION_ID}`, "device-strip");
 }
 
+function seedHistory({ userId, personalId }: { userId: string; personalId: string }) {
+  setSetting("organization:membership-history-v1", {
+    version: 1,
+    accounts: [{ userId, personalId, organizationIds: [personalId], retiredOrganizationIds: [], updatedAt: 1 }],
+  });
+}
+
 beforeEach(() => {
   storage.clear();
   sidebar.resetSidebarListPreferencesForTests();
@@ -143,6 +150,24 @@ describe("adopting device selections for the default organization", () => {
     expect(agentModelOwner(null)).toBe("personal");
     expect(readScopedSettingsSelection("local", "provider", "none")).toBe("codex");
     expect(sidebar.sidebarRepositoryIds(sidebar.sidebarRepositoryFilterOwner(USER, null))).toEqual(["repo-1", "repo-2"]);
+  });
+
+  it("never hands another account's tab strip to this account's default organization", () => {
+    const otherDefault = "0d7e2c1a-9b8f-4e6d-a5c4-3b2a19f8e7d6";
+    seedHistory({ userId: "someone-else", personalId: otherDefault });
+    storage.set(`${SHELL_TABS_STORAGE_PREFIX}${otherDefault}`, "other-account-strip");
+    setActiveOrganizationSelection(otherDefault, true);
+    acceptOrganizationSnapshot(account());
+    expect(storage.get(`${SHELL_TABS_STORAGE_PREFIX}${DEFAULT_ORGANIZATION_ID}`)).toBe("device-strip");
+  });
+
+  it("hands this account's own earlier default organization's tab strip forward", () => {
+    const earlierDefault = "5c4b3a29-1807-4f6e-9d5c-4b3a2918f7e6";
+    seedHistory({ userId: USER, personalId: earlierDefault });
+    storage.set(`${SHELL_TABS_STORAGE_PREFIX}${earlierDefault}`, "earlier-default-strip");
+    setActiveOrganizationSelection(earlierDefault, true);
+    acceptOrganizationSnapshot(account());
+    expect(storage.get(`${SHELL_TABS_STORAGE_PREFIX}${DEFAULT_ORGANIZATION_ID}`)).toBe("earlier-default-strip");
   });
 
   it("works for an older control plane that sends only isPersonal", () => {

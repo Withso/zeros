@@ -11,7 +11,7 @@ import { adoptLocalSettingsSelections, settingsOwnerKey } from "../settings/sett
 import { adoptLocalSidebarOwnerPreferences, sidebarRepositoryFilterOwner } from "../../state/sidebar-list-preferences";
 import { adoptOrganizationDestination } from "../../state/organization-destination-cache";
 import { adoptShellTabs } from "../../shell/shell-tabs-storage";
-import { getKnownPersonalOrganizationIds } from "./organization-membership-history";
+import { isRecordedDefaultOrganizationOf } from "./organization-membership-history";
 import { DEVICE_MODEL_OWNER, PERSONAL_ORGANIZATION_ID } from "./personal-organization";
 
 const ADOPTED_KEY = "organization:default-adoption-v1";
@@ -39,10 +39,12 @@ export function adoptDeviceSelectionsForDefaultOrganization(
   const marker = JSON.stringify([userId, organizationId]);
   const done = adopted();
   if (done.includes(marker)) return;
+  // Known default ids cover every account on this device: only this account's
+  // own earlier default organization may hand over its tab strip.
   const previousWasDevice =
     previousActiveId === null ||
     previousActiveId === PERSONAL_ORGANIZATION_ID ||
-    getKnownPersonalOrganizationIds().includes(previousActiveId);
+    isRecordedDefaultOrganizationOf(userId, previousActiveId);
   adoptLocalSettingsSelections(settingsOwnerKey(userId, organizationId));
   adoptLocalOpenCodeModelSelection(settingsOwnerKey(userId, organizationId));
   adoptLocalSidebarOwnerPreferences(sidebarRepositoryFilterOwner(userId, organizationId));
