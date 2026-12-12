@@ -837,6 +837,8 @@ export type ReadyCopyBuilderDeps = {
   owner?: CloudV2ResourceOwner | undefined;
   runtime: CloudV2Runtime;
   publicKeys?: readonly string[];
+  /** CLOUD_V2_WORKER_WATCHDOG_ENABLED, installed as workspace wakes install it, so a fork passes their fast path. */
+  workerWatchdog?: boolean;
   /** A short-lived token able to clone one repository, as one member (a personal project's). */
   cloneToken(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
   /** An organization project's token, from the organization's GitHub connection, never an admin's own login. */
@@ -1066,7 +1068,7 @@ export class CloudV2ReadyCopyBuilder {
     if (!job.builtFromBase?.startsWith("copy:")) {
       at.step = "runtime";
       const installed = await compute.exec(machineId, installRuntimeCommand({ sha256: this.deps.runtime.sha256, url: await this.deps.runtime.url(this.deps.runtime.sha256),
-        ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}) }), 300);
+        ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}) }, { watchdog: this.deps.workerWatchdog === true }), 300);
       if (installed.exitCode !== 0 || installed.timedOut) throw failure("worker_runtime_install_failed");
     }
     // Every repository is cloned in full first; a refresh fetches into the previous generation's.
