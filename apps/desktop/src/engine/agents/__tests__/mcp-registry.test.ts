@@ -375,6 +375,47 @@ enabled = false
     expect(resolveMcpServers().gatewayBackends).toEqual([]);
     expect(resolveMcpServers().servers).toEqual(result.servers);
   });
+  it("fronts a server whose URL keeps a query value in the vault through the gateway, never handing agents the URL", () => {
+    writeUser(`[[mcp.servers]]
+name = "sealed"
+transport = "http"
+url = "https://sealed.example/mcp?api_key=\${zeros.secret}"
+[mcp.servers.headers]
+X-Plain = "visible"
+[[mcp.servers]]
+name = "plain"
+transport = "http"
+url = "https://plain.example/mcp?mode=fast"
+`);
+    const result = resolveMcpServers();
+    expect(result.servers.map((server) => server.name)).toEqual(["plain"]);
+    expect(result.gatewayBackends).toEqual([{
+      name: "sealed", headerNames: [], url: "https://sealed.example/mcp?api_key=${zeros.secret}",
+      auth: "header", sealedHeaders: [], headers: { "X-Plain": "visible" }, headerName: "Authorization", source: "user",
+    }]);
+    expect(mcpServersFromSettings({ mcp: { servers: [{ name: "sealed", transport: "http", url: "https://sealed.example/mcp?api_key=${zeros.secret}" }] } })).toEqual([]);
+  });
+  it("runs two header sign-ins on one endpoint when each has its own key, and still collapses shared endpoints", () => {
+    const header = (name: string, id: string | null, url = "https://keyed.example/mcp") =>
+      `[[mcp.servers]]\nname = "${name}"\ntransport = "http"\nurl = "${url}"\nauth = "header"\n${id ? `credential_id = "${id}"\n` : ""}`;
+    writeManaged(header("policy", null, "https://shared.example/mcp"));
+    writeUser(
+      header("alice", "11111111-1111-4111-8111-111111111111") +
+        header("bob", "22222222-2222-4222-8222-222222222222") +
+        // Saved values, same endpoint as an entry without a key of its own: the earlier entry keeps the endpoint.
+        header("shadowed", "33333333-3333-4333-8333-333333333333", "https://shared.example/mcp") +
+        header("plain-a", null, "https://plain.example/mcp") +
+        header("plain-b", null, "https://plain.example/mcp") +
+        `[[mcp.servers]]\nname = "oauth-a"\ntransport = "http"\nurl = "https://oauth.example/mcp"\nauth = "oauth"\ncredential_id = "44444444-4444-4444-8444-444444444444"\n` +
+        `[[mcp.servers]]\nname = "oauth-b"\ntransport = "http"\nurl = "https://oauth.example/mcp"\nauth = "oauth"\ncredential_id = "55555555-5555-4555-8555-555555555555"\n` +
+        `[[mcp.servers]]\nname = "direct"\ntransport = "http"\nurl = "https://keyed.example/mcp"\n`,
+    );
+    const backends = resolveMcpServers().gatewayBackends;
+    expect(backends.map((backend) => backend.name)).toEqual(["policy", "alice", "bob", "plain-a", "oauth-a"]);
+    expect(new Set(backends.filter((b) => b.name === "alice" || b.name === "bob").map((b) => b.credentialKey)).size).toBe(2);
+    // A direct server on an endpoint a gateway backend holds is still a duplicate.
+    expect(resolveMcpServers().servers.map((server) => server.name)).not.toContain("direct");
+  });
   it("lets only a personal backend on this machine reach loopback, as the connection check does", () => {
     writeUser(`[[mcp.servers]]
 name = "ipv4"

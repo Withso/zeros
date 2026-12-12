@@ -2441,13 +2441,16 @@ export class ZerosEngine {
         // Once per boot, each reason by server and name (never a value), so a name that only looks secret is findable.
         console.warn(`[Zeros] MCP import is waiting: ${report.blocked.length} settings item(s) need attention; settings files stay in use.`);
         for (const { layer, server, kind, key } of report.secretNames)
-          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} looks secret; save its value as a secret or rename it.`);
+          console.warn(`[Zeros] MCP import waiting: ${layer} server "${server}" ${kind} ${key} could not move to the vault; edit it in the settings file or Customize.`);
         return;
       }
       if (report.status !== "imported") return;
       console.log(
-        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
+        `[Zeros] MCP servers imported: ${report.servers} server(s), ${report.vaultCopies} credential copy(ies), ${report.movedKeys.length} key(s) moved from settings files to the vault, ${report.vaultRecopies} refreshed copy(ies), ${report.notes.length} note(s)`,
       );
+      // Told once: the import commits once, and only that run reports these. Names only, never folders or values.
+      for (const notice of report.repositoryNotices)
+        console.log(`[Zeros] MCP servers a worktree set for itself now apply to its whole repository: ${notice.servers.join(", ")}`);
       if (report.vaultRecopyFailed) console.warn("[Zeros] MCP import: a sign-in refreshed during the import could not be saved to its account; sign in again if asked.");
     } catch (error) {
       console.warn("[Zeros] MCP import failed; settings files stay in use:", error instanceof Error ? error.message : String(error));
