@@ -39,6 +39,18 @@ variable font converted to TrueType, plus its light instance for branch labels.
 Both fonts ship with the SIL OFL notice. Provider names are text. To regenerate the original symbol masters, run
 `swift Tools/design-symbols.swift` from the iOS directory.
 
+Icons drawn from Lucide, the desktop's icon set, are `lucide-<name>` symbols, plus
+the `z-archived` and `z-tool-*` symbols. `Tools/lucide-symbols.json` lists them and
+maps SF Symbol names to their Lucide equivalents. Back, share and other system
+controls stay SF Symbols. After `pnpm install`, regenerate them from the root with
+`python3 apps/ios/Tools/lucide-symbols.py` (it needs `pip install picosvg==0.23.0`).
+
+Each channel has its own Icon Composer icon: `App/AppIconAlpha.icon` for Zeros Alpha
+and `App/AppIcon.icon` for Zeros. Both use the desktop's graphite tile and Zeros mark,
+in orange for Alpha and white for Production. iOS draws the dark, clear and tinted looks
+from these layers. Regenerate them with `python3 apps/ios/Tools/app-icons.py`, and add
+`--check` to verify them.
+
 The desktop puzzle model is the oracle for the Swift starting cells and timed
 moves. Regenerate the synthetic fixture from the root with
 `pnpm exec tsx scripts/__tests__/fixtures/ios-puzzle-vectors.ts`. Nothing in
