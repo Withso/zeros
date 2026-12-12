@@ -10,8 +10,9 @@ const COVER_MS = 1_000;
  * arrived after a check is never released on that check. Cover also ends at the deadline the check returns (the
  * admission it observed). A check inside a caller's transaction always runs (it holds that transaction's locks) and
  * ends any cover, so the first check after it commits observes current authority. A failed GitHub read ends it too. */
-export function coalescedAuthorityCheck(check: (tx?: Tx) => Promise<number | void>) {
-  let exchanges = 0, covered = -1, coverUntil = -Infinity;
+/** `checked`: the same check, run by its owner, passed just now with no exchange since; it covers the first call. */
+export function coalescedAuthorityCheck(check: (tx?: Tx) => Promise<number | void>, options: { checked?: boolean } = {}) {
+  let exchanges = 0, covered = options.checked ? 0 : -1, coverUntil = options.checked ? Date.now() + COVER_MS : -Infinity;
   return {
     /** Called as each GitHub request is sent and as its response (or failure) arrives. */
     exchanged(): void { exchanges++; },

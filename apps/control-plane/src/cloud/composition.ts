@@ -250,10 +250,20 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // Another repository of a workspace of several, checked as its creator, or a submodule it fetches (read-only).
     return workspaceRepositoryToken(pool, github.token, workspace, repository, purpose, () => authorizeSource(workspace), failedTokenSha256, holdMs);
   };
-  const githubWorkerToken: NonNullable<CloudV2WorkerRouteDeps["githubWorkerToken"]> = (session, purpose, holdMs) => github.workerToken(async tx => {
-    const workspace = await session(tx);
-    return workspace?.creatorUserId && !isDevFixture(workspace) ? { workspaceId: workspace.id, userId: workspace.creatorUserId } : null;
-  }, purpose, holdMs);
+  const githubWorkerToken: NonNullable<CloudV2WorkerRouteDeps["githubWorkerToken"]> = (session, purpose, holdMs) => {
+    let first: CloudV2WorkerSession | undefined;
+    return github.workerToken(async tx => {
+      const workspace = await session(tx);
+      first ??= workspace ?? undefined;
+      return workspace?.creatorUserId && !isDevFixture(workspace) ? { workspaceId: workspace.id, userId: workspace.creatorUserId } : null;
+    }, purpose, holdMs, async () => {
+      // The route's own source step before githubToken, with the session's revisions as the proof; a stopping workspace
+      // has none and is served there.
+      if (!first || first.state === "stopping") return false;
+      await continueSource(first, first);
+      return true;
+    });
+  };
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
   // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
   // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).

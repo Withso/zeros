@@ -83,7 +83,7 @@ it("forwards workspace ledger IDs without replacing the original source names", 
   const source = new CloudV2SourceAuthority(pool as unknown as pg.Pool, github, Date.now, resolver);
   const workspace = { id: "workspace", organizationId: "org", creatorUserId: "user", repository: "former/project" } as CloudV2Workspace;
   await source.workspace(workspace);
-  expect(resolver).toHaveBeenCalledWith(workspace, ["former/project", "other/private"]);
+  expect(resolver).toHaveBeenCalledWith(workspace, ["former/project", "other/private"], pool);
   expect(github.check).toHaveBeenCalledWith(expect.objectContaining({ owner: "former", repositories: ["project"], repositoryIds: ["42"] }));
   resolver.mockResolvedValueOnce([{ repository: "current/project", repositoryId: "42" }, targets[1]!]);
   await expect(source.workspace(workspace)).rejects.toMatchObject({ code: "cloud_source_review_required" });
