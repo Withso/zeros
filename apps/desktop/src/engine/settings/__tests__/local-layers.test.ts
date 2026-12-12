@@ -447,6 +447,27 @@ describe("settings in zeros.db, a file held open by another program", () => {
     expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "acknowledged" });
   });
 
+  it("refuses to archive a workspace with both private settings files, unless the branch tracks settings.toml", () => {
+    const main = repo("ws-two-files-main");
+    const commit = (cwd: string, ...args: string[]) =>
+      git(cwd, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", ...args);
+    commit(main, "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "ws-two-files-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    mkdirSync(path.join(worktree, ".zeros"), { recursive: true });
+    writeFileSync(path.join(worktree, ".zeros", "settings.toml"), '[scripts]\nsetup = "selected"\n');
+    // An archive hook can create the older name after settings were checked.
+    writeFileSync(path.join(worktree, ".zeros", "settings.local.toml"), '[scripts]\nsetup = "created-by-a-hook"\n');
+    expect(() => backupWorkspaceSettings("ws-two-files", worktree)).toThrow(/Both workspace settings\.toml and settings\.local\.toml exist/);
+    expect(existsSync(workspaceSettingsBackupPath("ws-two-files"))).toBe(false);
+
+    // A tracked settings.toml is the branch's own file: the private one is settings.local.toml.
+    git(worktree, "add", "-f", ".zeros/settings.toml");
+    commit(worktree, "-m", "track settings");
+    backupWorkspaceSettings("ws-two-files", worktree);
+    expect(readFileSync(workspaceSettingsBackupPath("ws-two-files"), "utf8")).toContain("created-by-a-hook");
+  });
+
   it("builds the next save on the values a held file is still owed", () => {
     const root = repo("mcp-held-next", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
     const file = path.join(root, ".zeros", "settings.local.toml");

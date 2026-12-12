@@ -19,12 +19,19 @@ export function workspaceSettingsBackupPath(workspaceId: string): string {
 /**
  * The checkout's private settings file, as the workspace layer reads it, without renaming anything: the selected
  * file (settings.local.toml when the branch tracks settings.toml), else an older settings.local.toml still in place.
+ * Both private names at once (an archive hook can create one after settings were checked) is refused: only one
+ * would be kept, and the other could be removed with the checkout.
  */
 function selectedWorkspaceSettingsFile(root: string): string {
   const checkout = personalWorkspaceRoot(root);
   const selected = workspaceSettingsPath(checkout);
   const legacy = repoLocalSettingsPath(checkout);
-  return selected !== legacy && !existsSync(selected) && existsSync(legacy) ? legacy : selected;
+  if (selected === legacy || !existsSync(legacy)) return selected;
+  if (existsSync(selected))
+    throw new Error(
+      "Both workspace settings.toml and settings.local.toml exist. Consolidate their overrides into settings.toml before removing the older personal file.",
+    );
+  return legacy;
 }
 
 /**
