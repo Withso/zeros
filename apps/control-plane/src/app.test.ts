@@ -792,6 +792,30 @@ describe("app assembly — request body limits", () => {
     expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
   });
 
+  it("gives follow-up feedback logs the same transport ceiling and their own throttle", async () => {
+    const large = await app.request("/v1/feedback/logs", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-real-ip": "192.0.2.11" },
+      body,
+    });
+    expect(large.status).toBe(401);
+
+    const attempts = async (path: string) => {
+      const statuses: number[] = [];
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        const response = await app.request(path, {
+          method: "POST",
+          headers: { "x-real-ip": "192.0.2.12" },
+        });
+        statuses.push(response.status);
+      }
+      return statuses;
+    };
+    expect(await attempts("/v1/feedback")).toEqual([401, 401, 401, 401, 401, 429]);
+    const statuses = await attempts("/v1/feedback/logs");
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
+  });
+
   it("keeps the 256 KiB ceiling on ordinary API routes", async () => {
     const response = await app.request("/v1/teams", {
       method: "POST",
