@@ -141,7 +141,12 @@ globalThis.chartOptions = function chartOptions(block, rows, columns, colors, th
       return { name: part === null ? name : y.length > 1 ? part + " · " + name : part, data: category.data.map(key => totals.get(key) ?? null) };
     }));
 
-  return { ...cartesian, xAxis: scatter ? { ...numeric, name: x, nameLocation: "middle", nameGap: 26, nameTextStyle: text } : { ...category, boundaryGap: bars, axisLabel: { ...category.axisLabel, alignMinLabel: bars ? undefined : "left", alignMaxLabel: bars ? undefined : "right" } },
+  // ECharts describes stacked bars from its internal stacking dimensions.
+  const aria = chart === "stacked" ? { enabled: true, label: { description: "Stacked bar chart of " + lines.length + " series. " +
+    lines.map(line => line.name + ": " + category.data.map((key, i) => key + " " + (line.data[i] === null ? "no value" : format(line.data[i]))).join(", ")).join(". ") + "." } }
+    : common.aria;
+
+  return { ...cartesian, aria, xAxis: scatter ? { ...numeric, name: x, nameLocation: "middle", nameGap: 26, nameTextStyle: text } : { ...category, boundaryGap: bars, axisLabel: { ...category.axisLabel, alignMinLabel: bars ? undefined : "left", alignMaxLabel: bars ? undefined : "right" } },
     grid: { ...grid, top: lines.length > 1 ? 36 : 12, bottom: scatter ? 22 : 2 },
     legend: lines.length > 1 ? legend : undefined,
     tooltip: scatter ? { ...tooltip, trigger: "item" } : { ...cartesian.tooltip, axisPointer: { ...pointer, type: bars ? "shadow" : "line" } },

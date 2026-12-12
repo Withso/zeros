@@ -19,3 +19,10 @@ it("forwards Escape from a focused visualization control to the enclosing dialog
   data.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   expect(post).toHaveBeenCalledWith({ type: "zeros-visualization-close" }, "*");
 });
+
+it("describes stacked bars by their values", async () => {
+  await import("../../apps/desktop/src/renderer/shared/visualize/charts.js");
+  const options = (globalThis as unknown as { chartOptions: (...input: unknown[]) => { aria: { label: { description: string } } } }).chartOptions(
+    { chart: "stacked", x: "Week", y: ["Count"], group: "Team" }, [["W1", "API", 8], ["W1", "Web", 12]], ["Week", "Team", "Count"], ["#000"], {}, String);
+  expect(options.aria.label.description).toBe("Stacked bar chart of 2 series. API: W1 8. Web: W1 12.");
+});
