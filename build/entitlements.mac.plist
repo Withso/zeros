@@ -29,6 +29,11 @@
       Zeros. The hardened app needs this entitlement to request user consent;
       it does not grant Accessibility, Screen Recording, or Automation access.
 
+    device.camera / device.audio-input
+      A page in a Browser tab (or the agent's browser) that the person allows
+      to use the camera or microphone. Under the hardened runtime macOS gives
+      the app no devices and no prompt without them.
+
   We intentionally do NOT request App Sandbox entitlements
   (network.client, files.user-selected, etc.) — Developer ID distribution is
   not sandboxed, and adding them would impose sandbox restrictions we don't want.
@@ -44,6 +49,10 @@
     <key>com.apple.security.cs.disable-library-validation</key>
     <true/>
     <key>com.apple.security.automation.apple-events</key>
+    <true/>
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
     <true/>
   </dict>
 </plist>

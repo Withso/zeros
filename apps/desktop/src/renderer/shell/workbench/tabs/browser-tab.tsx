@@ -104,6 +104,10 @@ import {
   useNativeBrowserTabNotices,
 } from "../../../features/browser/browser-tab-notices";
 import {
+  browserFramePermissionPolicy,
+  useIframeFrameAsks,
+} from "../../../features/browser/browser-frame-asks";
+import {
   browserEscapeExitsDesignMode,
   browserShortcutAllowed,
 } from "../../../features/browser/browser-shortcuts";
@@ -1209,6 +1213,14 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     failedUrl: failureCopy && loadFailure ? loadFailure.url : null,
     reload: webview.reload,
   });
+  // Camera, microphone, location, popup and crash cards for this frame.
+  useIframeFrameAsks({
+    electron,
+    frameName,
+    scope,
+    pageUrl: webview.state.currentUrl,
+    reload: webview.reload,
+  });
   const loadedUrl = webview.state.loadedUrl;
   useBrowserOfflineNotice({
     active,
@@ -1594,6 +1606,11 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   }, [active, designModeEnabled, webview.designModeActive, webview]);
 
   const hasUrl = Boolean(webview.state.currentUrl || safeTabUrl);
+  const frameSrc = hasUrl
+    ? nativeCloudPreview && (!webview.frameSrc || isLoopbackUrl(webview.frameSrc))
+      ? "about:blank"
+      : webview.frameSrc || safeTabUrl || ""
+    : "about:blank";
 
   // Canvas (⌘\) turns the iframe into a centered, resizable frame. The iframe
   // must stay mounted across modes, so it keeps one JSX position and only wrapper
@@ -2501,13 +2518,12 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   key={webview.frameNavigationKey}
                   ref={attachPreviewFrame}
                   name={frameName}
-                  src={
-                    hasUrl
-                      ? nativeCloudPreview && (!webview.frameSrc || isLoopbackUrl(webview.frameSrc))
-                        ? "about:blank"
-                        : webview.frameSrc || safeTabUrl || ""
-                      : "about:blank"
-                  }
+                  // Never clipboard-read. A web page may ask for the camera
+                  // and microphone, which main holds for the tab's card, and
+                  // for location, which main blocks with a card. Set before
+                  // src so a new address navigates under its policy.
+                  allow={browserFramePermissionPolicy(frameSrc)}
+                  src={frameSrc}
                   // The accessible name. Not a Tooltip: the iframe swallows pointerleave, so a
                   // tooltip could stick open.
                   title={tab.title}
@@ -2524,10 +2540,6 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                     colorScheme: tab.appearance,
                   }}
                   sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-pointer-lock allow-presentation allow-storage-access-by-user-activation allow-downloads"
-                  // Do not advertise clipboard-read, geolocation, camera, or
-                  // microphone to visited sites; the main-process permission
-                  // handler denies them anyway. Keep only low-risk features.
-                  allow="clipboard-write; fullscreen"
                   // Under the failure state, Chromium's error page stays out
                   // of Tab order and the accessibility tree.
                   {...(failureCopy ? { inert: "" } : {})}

@@ -113,6 +113,15 @@ function isBrowserTabFrame(
   );
 }
 
+/** The pinned name of `frame` when it is a top-level Browser frame of
+ *  `mainFrame`, or null. */
+export function browserTabFrameName(
+  frame: WebFrameMain,
+  mainFrame: WebFrameMain,
+): string | null {
+  return isBrowserTabFrame(frame, mainFrame) ? browserFrameName(frame) : null;
+}
+
 /** Callers have already proven `frame` is a named top-level Browser frame of
  *  the main window. Nested frames (ads, embeds) and app frames never qualify.
  *  Volatile cloud preview origins are ordinary https pages here; their

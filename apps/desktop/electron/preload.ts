@@ -186,6 +186,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "browser:inspect-frame",
   "browser:frame-sign-in",
   "browser:frame-continue-certificate",
+  "browser:frame-permission-answer",
   "browser_confirmation_respond",
   "browser_confirmation_requests",
   "browser_session_appearance",
