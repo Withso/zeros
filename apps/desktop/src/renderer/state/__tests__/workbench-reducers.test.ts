@@ -716,6 +716,27 @@ describe("REMOVE/UPDATE/ACTIVATE_WORKBENCH_TAB", () => {
   });
 });
 
+describe("a File tab's own Diff view request", () => {
+  it("keeps it on its file, then clears it for another file or a blank home", () => {
+    freshScope();
+    const tab = createFilesTab("src/a.ts", { diffView: true });
+    dispatch({ type: "ADD_WORKBENCH_TAB", tab });
+    expect(slice().tabs.find((item) => item.id === tab.id)?.diffView).toBe(true);
+
+    dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, updates: { viewerMode: "edit" } });
+    expect(slice().tabs.find((item) => item.id === tab.id)?.diffView).toBe(true);
+
+    dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, updates: { filePath: "src/b.ts" } });
+    expect(slice().tabs.find((item) => item.id === tab.id)?.diffView).toBeUndefined();
+
+    const home = slice().tabs.find((item) => item.fixed)!;
+    dispatch({ type: "UPDATE_WORKBENCH_TAB", id: home.id, updates: { filePath: "src/c.ts", diffView: true } });
+    expect(slice().tabs.find((item) => item.id === home.id)?.diffView).toBe(true);
+    dispatch({ type: "UPDATE_WORKBENCH_TAB", id: home.id, updates: { filePath: undefined } });
+    expect(slice().tabs.find((item) => item.id === home.id)?.diffView).toBeUndefined();
+  });
+});
+
 describe("Browser history", () => {
   it("records navigated pages, updates titles, deduplicates URLs, and survives close", () => {
     freshScope();

@@ -76,12 +76,16 @@ export function FileEditorOptions({
   active,
   controls,
   canDiff,
+  diffView,
   diffWaiting = false,
   onDiffViewChange,
 }: {
   active: boolean;
   controls: FileEditorControls | null;
   canDiff: boolean;
+  /** Whether this tab shows Diff view: the shared preference, or the tab's own
+   *  request (opened from a Changes card). */
+  diffView: boolean;
   /** Git still lists the file as conflicted, so Diff view waits. */
   diffWaiting?: boolean;
   onDiffViewChange: () => void;
@@ -94,7 +98,7 @@ export function FileEditorOptions({
   }, [active]);
   // Diff view replaces the source editor, the only surface that blame
   // annotates and that has Vim keys.
-  const diffShown = preferences.diffView && canDiff && !diffWaiting;
+  const diffShown = diffView && canDiff && !diffWaiting;
   const toggle = (field: "lineNumbers" | "wordWrap" | "autoSave", label: string) => (
     <OptionSwitch
       id={`${id}-${field}`}
@@ -145,7 +149,7 @@ export function FileEditorOptions({
           id={`${id}-diff`}
           label="Diff view"
           hint={diffWaiting ? "Resolve conflicts first" : undefined}
-          checked={preferences.diffView}
+          checked={diffView}
           disabled={!canDiff || diffWaiting}
           onCheckedChange={(diffView) => {
             setFileEditorPreferences({ diffView });

@@ -111,6 +111,9 @@ export interface OpenFileOpts {
   discardable?: boolean;
   /** True only when Git says the path is untracked or staged-new. */
   isNewFile?: boolean;
+  /** File tab: open in the editable Diff view without changing the shared
+   *  Diff view preference (a Changes card's Edit file). */
+  diffView?: boolean;
 }
 
 export function useOpenFileInWorkbench(): (
@@ -143,6 +146,7 @@ export function useOpenFileInWorkbench(): (
         // A file-open is a new navigation intent. The viewer follows its entry
         // point default until the user explicitly chooses another mode again.
         viewerMode: opts?.viewerMode,
+        diffView: opts?.diffView === true ? true : undefined,
       };
       // A tracked discard uses a non-zero revision to clear editor state and
       // land in Edit (including Markdown). A fresh user open is a new intent,
