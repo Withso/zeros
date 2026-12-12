@@ -211,6 +211,20 @@ describe("repository settings belong to the folder and follow it when it moves (
     expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(after)]));
   });
 
+  it("adopts them after a file save added only file bookkeeping ($schema) to the imported file", () => {
+    const before = repo("bookkept", '[scripts]\nsetup = "old"\n', WIDGETS);
+    expect(setup(before)).toBe("old");
+    opSettingsWrite("repo-local", { scripts: { setup: "new" } }, before);
+    // A literal env value stays in the file; that save writes $schema into it.
+    opSettingsWrite("repo-local", { env: { LITERAL_VALUE: "1" } }, before);
+    expect(readFileSync(path.join(before, ".zeros", "settings.local.toml"), "utf8")).toContain("$schema");
+    const after = path.join(dir, "bookkept-moved");
+    renameSync(before, after);
+    relaunch();
+    expect(setup(after)).toBe("new");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(after)]));
+  });
+
   it("shares the main checkout's settings with its worktrees", () => {
     const main = repo("main-checkout", undefined, WIDGETS);
     git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");

@@ -14,7 +14,7 @@ import {
   workspaceSettingsPath,
   type PersonalSettingsPath,
 } from "./personal-repo";
-import { cloneSettingsDoc, withoutSettingsHeldUntilScreen, type StoredSettingsLayer } from "./registry";
+import { cloneSettingsDoc, NOT_STORED_TOP_LEVEL_KEYS, withoutSettingsHeldUntilScreen, type StoredSettingsLayer } from "./registry";
 import type { RawSettingsDoc } from "./schema";
 import { SECRET_VALUE_MARKER, withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
 import { workspaceSettingsBackupPath } from "./workspace-settings-backup";
@@ -87,9 +87,12 @@ interface PreparedImport {
   digest?: string;
 }
 
-/** Hash of the values a repository import stores (never the MCP servers, literal env values or settings without a screen a file keeps). */
+/** Hash of the values a repository import stores (never the MCP servers, literal env values or settings without a screen a file keeps,
+ *  nor file bookkeeping such as `$schema`, which a later file save adds without changing a stored value). */
 function importDigest(doc: RawSettingsDoc): string {
-  return createHash("sha256").update(JSON.stringify(withoutSecretSettings(doc, "repo-local"))).digest("hex");
+  const stored = withoutSecretSettings(doc, "repo-local");
+  for (const key of NOT_STORED_TOP_LEVEL_KEYS) delete stored[key];
+  return createHash("sha256").update(JSON.stringify(stored)).digest("hex");
 }
 
 function markerDigest(marker: string | null): string | null {
