@@ -236,10 +236,30 @@ it("fetches another device's payload from the cursor, and a cause without payloa
 
 it("asks no cause for a cancellation this Mac's own Stop made", async () => {
   const runtime = await sent(), at = revision;
+  // The control plane says this Stop moved the conversation's epoch: it, not another stop, cancelled the turn.
+  vi.mocked(f.api.stop).mockResolvedValueOnce({ chatId: "chat", epoch: "1", applied: true });
   await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(0); f.api.list.mockClear();
   epoch = "1"; push(runtime, frame({ revision: at + 1 })); push(runtime, status("one", "cancelled", at + 1, true));
   await vi.advanceTimersByTimeAsync(60_000);
   expect(states().one).toBe("cancelled"); expect(listCalls()).toBe(0);
+});
+
+it.each([["found it already stopped", { applied: false }], ["could not say (an older control plane)", {}]] as const)(
+  "reads one cause, without payloads, for a turn this Mac's Stop %s", async (_, reply) => {
+  const runtime = await sent(), at = revision;
+  // The Mac prepares its Stop at epoch 0 (its fence read); the silent-worker stop wins, records its cause and moves the
+  // conversation to epoch 1; the Mac's Stop then finds epoch 1 and returns it.
+  vi.mocked(f.api.stop).mockImplementationOnce(async () => {
+    silentStop(rows[0]); rows[0].cancelRequested = true; epoch = "1"; revision++;
+    return { chatId: "chat", epoch: "1", ...reply };
+  });
+  await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(0);
+  push(runtime, frame({ revision: at + 1 })); push(runtime, status("one", "cancelled", at + 1, true));
+  await vi.advanceTimersByTimeAsync(60_000);
+  // The Stop's fence read, then one payload-free read for the cause.
+  expect(f.api.list.mock.calls).toEqual([["0", false], [expect.any(String), false]]);
+  expect(states().one).toBe("cancelled");
+  expect(presentations().one).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
 });
 
 it("reads exactly once for a revision gap", async () => {

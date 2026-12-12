@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { CLOUD_PROMPT_CANCEL_CAUSE_FEATURE, CLOUD_PROMPT_START_FAILED_FEATURE, CloudV2PromptCounterSchema, CloudV2PromptIdSchema, CloudV2PromptReceiptSchema, CloudV2PromptStatusSchema,
-  CloudV2PromptStopReplySchema, type CloudV2Prompt, type CloudV2PromptReceipt } from "@zeros/protocol/cloud-v2-prompts";
+  CloudV2PromptConversationStopReplySchema, type CloudV2Prompt, type CloudV2PromptReceipt } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudAccountRequest } from "./cloud-workspaces";
 import { sharingFor } from "./team-sharing-registry";
 import { localCommandDevice } from "./local-commands";
@@ -40,8 +40,10 @@ export function cloudPromptApi(target: CloudWorkspaceTarget, chatId: string) {
       return page;
     },
     async stop(throughEpoch: string) {
-      const reply = await cloudAccountRequest(`${path}/stop`, CloudV2PromptStopReplySchema,
-        { body: { chatId, throughEpoch }, idempotencyKey: `stop:${chatId}:${throughEpoch}` }, sharingFor(target.workspaceId));
+      // Reading cancel causes, this Mac also learns whether its Stop applied or found the conversation already stopped.
+      const reply = await cloudAccountRequest(`${path}/stop`, CloudV2PromptConversationStopReplySchema,
+        { body: { chatId, throughEpoch }, idempotencyKey: `stop:${chatId}:${throughEpoch}` },
+        { ...sharingFor(target.workspaceId), clientFeatures: [CLOUD_PROMPT_CANCEL_CAUSE_FEATURE] });
       if (reply.chatId !== chatId) throw new Error("Cloud Stop changed conversation identity.");
       return reply;
     },

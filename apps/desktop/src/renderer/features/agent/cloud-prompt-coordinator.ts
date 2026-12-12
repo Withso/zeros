@@ -13,8 +13,6 @@ type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean;
   causeSuspended?: boolean;
   /** The last owed read left a cancellation's cause unread and its one immediate follow-up was granted. */
   causeFollowed?: boolean;
-  /** The channel is new: once its journal loads, a cancellation still missing its cause owes the read again. */
-  causeCheck: boolean;
   /** The receipt stream the last complete status read was made on; its revision is proof only on that stream. */
   provenStream?: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
@@ -78,7 +76,7 @@ export class CloudPromptCoordinator {
       for (const [key, job] of this.jobs) if (!job.running && !job.committing && (!job.current() || !job.requested && !job.owed && !job.channel.pending)) { this.retire(job); this.jobs.delete(key); break; }
       if (this.jobs.size >= 64) throw new Error("Finish an active cloud conversation before opening another.");
     }
-    const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity, retryMs: 0, causeCheck: true,
+    const job: Job = { waiters: [], retired: false, running: false, refreshing: false, committing: false, due: 0, recover: false, requested: false, readStartedAt: -Infinity, retryMs: 0,
       current: () => !this.closed && !job.retired && current(),
       channel: new CloudPromptChannel(owner, this.journal, api, () => job.current(), changed, this.metrics),
     };
@@ -226,14 +224,12 @@ export class CloudPromptCoordinator {
         finally {
           if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; job.repairing = false; }
           this.inFlight--;
-          // A new channel's journal (a relaunch, or a conversation evicted at the bound and opened again) may hold a
-          // cancellation still missing its cause: that read is owed as if this run had been it, so a failure retries it.
-          if (!commitOnly && job.causeCheck && job.channel.hasSnapshot) {
-            job.causeCheck = false;
-            if (!owed && !job.owed && job.channel.causeOwed) {
-              this.metrics.repair("cause");
-              if (this.open(job.channel.owner)) owed = "cause"; else job.causeSuspended = true;
-            }
+          // The journal may hold a cancellation still missing its cause that no read is owed for: a new channel's (a
+          // relaunch, or a conversation evicted at the bound and opened again), or one a Stop reply settled without
+          // proving this Mac's Stop applied. That read is owed as if this run had been it, so a failure retries it.
+          if (!commitOnly && !owed && !job.owed && !job.causeSuspended && job.channel.hasSnapshot && job.channel.causeOwed) {
+            this.metrics.repair("cause");
+            if (this.open(job.channel.owner)) owed = "cause"; else job.causeSuspended = true;
           }
           // A cause read has nothing left to look for once the journal holds no cancellation without one.
           const moot = owed === "cause" && !job.owed && job.channel.hasSnapshot && !job.channel.causeUnread;

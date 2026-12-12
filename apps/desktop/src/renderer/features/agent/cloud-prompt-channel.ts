@@ -33,6 +33,9 @@ export interface PromptJournalEntry {
   startFailed?: true;
   /** What asked to cancel it, when the control plane recorded a cause. */
   cancelCause?: CloudV2PromptCancelCause;
+  /** This Mac's Stop of this turn applied: the control plane said it moved the conversation's epoch, so the turn's
+   * cancellation is that Stop's own and needs no read for its cause. */
+  stopApplied?: true;
   /** Client-only feedback; never used to admit, retry or retire delivery. */
   presentation?: CloudTurnPresentation;
   updatedAt: number;
@@ -53,7 +56,8 @@ export interface CloudPromptJournal {
 export interface CloudPromptApi {
   enqueue(payload: CloudV2Prompt): Promise<CloudV2PromptReceipt>;
   list(after: string, includePayload: boolean): Promise<{ epoch: string; items: CloudV2PromptStatus[]; nextAfter: string | null; queueRevision?: number }>;
-  stop(throughEpoch: string): Promise<{ chatId: string; epoch: string }>;
+  /** applied: absent from an older control plane, which cannot say whether this Stop or another one cancelled. */
+  stop(throughEpoch: string): Promise<{ chatId: string; epoch: string; applied?: boolean }>;
 }
 const httpStatus = (error: unknown) => Number(error && typeof error === "object" && "status" in error ? error.status : 0);
 const definitive = (error: unknown) => httpStatus(error) >= 400 && httpStatus(error) < 500 && ![408, 425, 429].includes(httpStatus(error));
@@ -78,9 +82,9 @@ const refusalCopy = (value: NonNullable<PromptJournalEntry["refusal"]>): string 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const causeOf = (row: CloudV2PromptStatus): Pick<PromptJournalEntry, "startFailed" | "cancelCause"> =>
   ({ ...(row.startFailed ? { startFailed: true as const } : {}), ...(row.cancelCause ? { cancelCause: row.cancelCause } : {}) });
-/** This Mac's own Stop made it, so its cause is known. The Stop's optimistic ending, once its cancellation is confirmed,
- * becomes the receipt's ending but keeps the Stop's operation id; only a Stop sets one. */
-const ownStop = (entry: PromptJournalEntry) => entry.presentation?.source === "stop" || entry.presentation?.operationId !== undefined;
+/** This Mac's own Stop cancelled it, so its cause is known. Only the control plane's reply proves that: a Stop that found
+ * the conversation already stopped (the silent-worker or idle stop won) still shows this Mac's ending, but not its cause. */
+const ownStop = (entry: PromptJournalEntry) => entry.stopApplied === true;
 /** A read names the cause of a cancellation this Mac settled without one (a pushed receipt carries none). */
 const lateCause = (entry: PromptJournalEntry, row: CloudV2PromptStatus) =>
   !!(row.startFailed || row.cancelCause) && entry.state === "cancelled" && !entry.startFailed && !entry.cancelCause;
@@ -250,8 +254,13 @@ export class CloudPromptChannel {
         if (reply.chatId !== this.owner.chatId) throw new Error("Invalid conversation Stop receipt.");
         if (!this.current()) return;
         await this.edit(record => ({ ...record, epoch: reply.epoch, stop: record.stop?.id === stop.id ? undefined : record.stop,
-          entries: record.entries.map(value => value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state)
-            ? { ...value, cancelRequested: true, ...(value.state === "queued" || value.state === "inboxed" ? { state: "cancelled" as const } : {}), updatedAt: Date.now() } : value) }));
+          entries: record.entries.map(value => {
+            // The turn this Stop ended (its ending keeps the Stop's id once confirmed), when the Stop itself applied.
+            const own = reply.applied === true && value.presentation?.operationId === stop.id ? { stopApplied: true as const } : {};
+            return value.receipt && BigInt(value.receipt.epoch) < BigInt(reply.epoch) && !promptTerminal(value.state)
+              ? { ...value, ...own, cancelRequested: true, ...(value.state === "queued" || value.state === "inboxed" ? { state: "cancelled" as const } : {}), updatedAt: Date.now() }
+              : { ...value, ...own };
+          }) }));
       } catch (error) {
         if (!this.current()) return;
         await this.edit(record => record.stop?.id === fence.id ? { ...record,

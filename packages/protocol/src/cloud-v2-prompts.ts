@@ -105,6 +105,11 @@ export const CloudPromptReceiptStreamFrameSchema = z.object({ type: z.literal("C
 export type CloudPromptReceiptStreamFrame = z.infer<typeof CloudPromptReceiptStreamFrameSchema>;
 export const CloudV2PromptStopSchema = z.object({ chatId: CloudV2PromptIdSchema, throughEpoch: CloudV2PromptCounterSchema }).strict();
 export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSchema, epoch: CloudV2PromptCounterSchema }).strict();
+/** A person's conversation Stop. `applied`, sent only to readers that send prompt-cancel-cause-v1: true when this Stop
+ * moved the conversation's epoch, so what it cancelled records its 'user' cause; false when another stop already had
+ * (the reply then names that stop's epoch). Absent: the reply cannot say which stop cancelled what. */
+export const CloudV2PromptConversationStopReplySchema = z.object({ chatId: CloudV2PromptIdSchema, epoch: CloudV2PromptCounterSchema,
+  applied: z.boolean().optional() }).strict();
 export const CloudV2PromptPullSchema = z.object({ waitMs: z.number().int().min(0).max(CLOUD_V2_PROMPT_PUSH_POLL_MS),
   held: z.array(CloudV2PromptIdSchema).max(128).optional() }).strict();
 /** A chat name chosen through the Zeros API: 1..120 characters once trimmed,

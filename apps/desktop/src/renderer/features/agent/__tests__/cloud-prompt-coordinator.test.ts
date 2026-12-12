@@ -270,17 +270,20 @@ it("owes a reopened conversation's cause read from its journal however many clos
 const ownStop = { source: "stop" as const, status: "cancelled" as const, stopReason: "cancelled" as const, operationId: "stop", startedAt: 0, endedAt: 1 };
 const confirmedStop = withCloudTurnPresentation({ one: ownStop }, "one",
   { source: "receipt", status: "cancelled", stopReason: "cancelled", startedAt: 0, endedAt: 2 }).one!;
-it.each([["optimistic", ownStop], ["confirmed", confirmedStop]] as const)("owes no cause read for a cancellation this Mac's own Stop made when reopening a conversation (%s)", async (_, presentation) => {
+// Exempt only when the control plane said this Mac's Stop applied (stopApplied); its ending alone does not prove it.
+it.each([["optimistic", ownStop, true, 1], ["confirmed", confirmedStop, true, 1], ["unproven", confirmedStop, false, 2]] as const)(
+  "owes a cause read for a reopened conversation's Stop ending only without the control plane's proof (%s)", async (_, presentation, applied, reads) => {
   vi.useFakeTimers();
   const f = fixture(), value = api();
   await seedAccepted(f, owner);
   await f.journal.change(owner, record => ({ ...record, entries: record.entries.map(entry => ({ ...entry, state: "cancelled" as const,
-    cancelRequested: true, presentation })) }));
+    cancelRequested: true, presentation, ...(applied ? { stopApplied: true as const } : {}) })) }));
   vi.mocked(value.list).mockRejectedValue(new TypeError("Failed to fetch"));
   const chat = f.coordinator.channel(owner, value, () => true, vi.fn());
   f.coordinator.wake(chat, true, "focus"); await vi.advanceTimersByTimeAsync(0);
   expect(value.list).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(120_000);
-  expect(value.list).toHaveBeenCalledTimes(1);
+  // Unproven: the failed read is retried once 2 s later (then backs off); proven: never.
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(value.list).toHaveBeenCalledTimes(reads);
   f.coordinator.stop();
 });

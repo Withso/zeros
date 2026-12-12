@@ -319,6 +319,24 @@ suite("durable cloud prompt delivery", () => {
       .toEqual([["cancelled", "user"], ["cancelled", "idle_stop"]]);
   });
 
+  it("tells a reader of causes whether its Stop applied, or found the conversation already stopped", async () => {
+    expect((await submit()).status).toBe(201);
+    const stopWith = async (throughEpoch: string, features?: string) => (await app().request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts/stop`, {
+      method: "POST", headers: { "content-type": "application/json", ...(features ? { "X-Zeros-Client-Features": features } : {}) },
+      body: JSON.stringify({ chatId: "native-chat", throughEpoch }) })).json();
+    // The silent-worker stop wins first and moves the conversation to epoch 1.
+    await withSystemTx(pool, async tx => {
+      await tx.query("SELECT set_config('app.prompt_cancel_cause','worker_silent',true)");
+      await tx.query("UPDATE cloud_v2_workspaces SET state='stopping' WHERE id=$1", [workspace.id]);
+    });
+    expect(await stopWith("0", "prompt-cancel-cause-v1")).toEqual({ chatId: "native-chat", epoch: "1", applied: false });
+    // A released strict decoder never receives the field.
+    expect(await stopWith("0")).toEqual({ chatId: "native-chat", epoch: "1" });
+    expect(await stopWith("1", "prompt-start-failed-v1,prompt-cancel-cause-v1")).toEqual({ chatId: "native-chat", epoch: "2", applied: true });
+    expect((await pool.query("SELECT cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1", [workspace.id])).rows)
+      .toEqual([{ cancel_cause: "worker_silent" }]);
+  });
+
   it("keeps the first cause of a cancellation, and names none for a Stop the worker relays", async () => {
     expect((await submit()).status).toBe(201);
     expect((await worker("stop", { chatId: "native-chat", throughEpoch: "0" })).status).toBe(200);
