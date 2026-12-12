@@ -1253,6 +1253,7 @@ export class ZerosEngine {
       holdVaultPersist: () => this.holdMcpVaultPersist(),
       // zeros.db has no file watcher: reload as a settings-file save and its watcher do.
       afterWrite: ({ credentials }) => { this.loadMcpRegistry(); this.reloadGateway(credentials); },
+      cloud: { save: input => this.mcpHost.saveServer(input), remove: input => this.mcpHost.removeServer(input) },
     });
     this.workspace.setMcpProbe(async (server, changes, root, id, cancel) => {
       if (!id || id.length > 128) throw new Error("Invalid connection check.");
