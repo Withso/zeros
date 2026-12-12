@@ -83,17 +83,20 @@ export class CloudApiReads {
   status(scope: ApiScope, workspaceId: string, id: string) {
     return this.read(scope, workspaceId, async tx => {
       await this.owned(tx, scope, workspaceId, id);
-      const { rows } = await tx.query<{ working: boolean; latest_state: string | null; epoch: string; updated_at: Date }>(`SELECT
+      const { rows } = await tx.query<{ working: boolean; running: boolean; latest_state: string | null; epoch: string; updated_at: Date }>(`SELECT
         EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
           WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id AND p.epoch=c.epoch
             AND p.state IN ('queued','inboxed','dispatching','accepted')) AS working,
+        EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p JOIN cloud_v2_prompt_chats c USING(workspace_id,chat_id)
+          WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id AND p.epoch=c.epoch
+            AND p.state IN ('dispatching','accepted')) AS running,
         (SELECT state FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id ORDER BY sequence DESC LIMIT 1) AS latest_state,
         coalesce((SELECT epoch::text FROM cloud_v2_prompt_chats c WHERE c.workspace_id=h.workspace_id AND c.chat_id=h.chat_id),'0') AS epoch,
         greatest(h.updated_at,(SELECT max(updated_at) FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=h.workspace_id AND p.chat_id=h.chat_id)) AS updated_at
         FROM cloud_v2_chats h WHERE workspace_id=$1 AND chat_id=$2`, [workspaceId, id]);
       const row = rows[0]!;
       return { epoch: row.epoch, status: row.working ? "working" as const : row.latest_state === "failed" ? "error" as const : "idle" as const,
-        updatedAt: row.updated_at.toISOString() };
+        running: row.running, updatedAt: row.updated_at.toISOString() };
     });
   }
 
