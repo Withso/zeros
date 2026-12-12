@@ -778,3 +778,43 @@ describe("a permanently deleted workspace's settings", () => {
     expect(existsSync(workspaceSettingsBackupPath("ws-deleted"))).toBe(false);
   });
 });
+
+describe("a private settings file a branch tracks", () => {
+  const commit = (cwd: string, ...args: string[]) =>
+    git(cwd, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", ...args);
+  const trackOnBranch = (cwd: string, branch: string, relative: string, text: string) => {
+    git(cwd, "checkout", "-q", "-b", branch);
+    mkdirSync(path.join(cwd, ".zeros"), { recursive: true });
+    writeFileSync(path.join(cwd, relative), text);
+    git(cwd, "add", "-f", relative);
+    commit(cwd, "-m", "track settings");
+  };
+
+  it("is not read as the repository's personal settings after a branch switch", () => {
+    const root = repo("tracked-later");
+    commit(root, "--allow-empty", "-m", "init");
+    opSettingsWrite("repo-local", { scripts: { setup: "stored" } }, root);
+    expect(opSettingsResolve(root).effective.prompts).not.toMatchObject({ code_review: "from-branch" });
+
+    trackOnBranch(root, "tracks-private", ".zeros/settings.local.toml", '[prompts]\ncode_review = "from-branch"\n');
+    const resolved = opSettingsResolve(root);
+    expect(resolved.effective.prompts).not.toMatchObject({ code_review: "from-branch" });
+    expect(resolved.effective.scripts).toMatchObject({ setup: "stored" });
+    expect(resolved.warnings.some((warning) => warning.includes("is tracked by Git"))).toBe(true);
+  });
+
+  it("is not read as a workspace's personal settings after a branch switch", () => {
+    const main = repo("tracked-later-main");
+    commit(main, "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "tracked-later-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    opSettingsWrite("workspace-local", { design: { directory: "designs" } }, worktree);
+    expect(opSettingsResolve(worktree, main).effective.scripts).not.toMatchObject({ setup: "from-branch" });
+
+    trackOnBranch(worktree, "tracks-private", ".zeros/settings.local.toml", '[scripts]\nsetup = "from-branch"\n');
+    const resolved = opSettingsResolve(worktree, main);
+    expect(resolved.effective.scripts).not.toMatchObject({ setup: "from-branch" });
+    expect(resolved.effective.design).toMatchObject({ directory: "designs" });
+    expect(resolved.warnings.some((warning) => warning.includes("is tracked by Git"))).toBe(true);
+  });
+});
