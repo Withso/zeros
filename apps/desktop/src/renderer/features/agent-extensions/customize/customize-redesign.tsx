@@ -66,6 +66,7 @@ import {
 import { AttentionDot, CustomizeViewPicker } from "./customize-view-picker";
 import { McpServerDrawerContent, statusLine } from "./mcp-server-drawer";
 import { McpAddDrawerContent } from "./mcp-add-drawer";
+import { McpLogo, useMcpLogoRefresh, type McpLogoSource } from "./mcp-logo";
 import { useCustomizeSkills } from "./skills-tab";
 import { useMcpSignIn, type McpSignInTarget } from "./mcp-sign-in";
 import {
@@ -467,6 +468,25 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
     return { ...openRow, status, tone: status.tone, ...(lastCheck.toolCount !== undefined ? { toolCount: lastCheck.toolCount } : {}) };
   })() : null;
 
+  // ── Logos: rendered from the device cache, resolved quietly. Servers the
+  // gateway connects wait for its status so their reported icons rank first.
+  const openIcons = openRow && lastCheck?.icons?.length ? lastCheck.icons : undefined;
+  const logoSources = useMemo((): McpLogoSource[] => {
+    const sources = allRows.map((row): McpLogoSource => {
+      const reports = (row.storage === "local" || row.storage === "repo-local") && transportOf(row.server) !== "stdio"
+        && (row.server.auth === "oauth" || row.server.auth === "header");
+      return {
+        server: row.server,
+        ...(row.icons ? { icons: row.icons } : {}),
+        iconsSettled: !reports || (row.repoRoot ? repoLocal.gatewayLoaded : local.gatewayLoaded),
+        fetchHost: row.storage !== "found",
+      };
+    });
+    if (openRow && openIcons) sources.push({ server: openRow.server, icons: openIcons, iconsSettled: true, fetchHost: openRow.storage !== "found" });
+    return sources;
+  }, [allRows, repoLocal.gatewayLoaded, local.gatewayLoaded, openRow, openIcons]);
+  useMcpLogoRefresh(logoSources, { active: mcpActive, online });
+
   // ── Cloud failure recovery: open that server's drawer ──
   const recoveryOrg = cloudOrganization?.id ?? null;
   const recovery = useSyncExternalStore(subscribeCloudMcpRecovery,
@@ -550,6 +570,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
             if (moveRowFocus(listRef.current, event.currentTarget, event.key)) event.preventDefault();
           }}
         >
+          <McpLogo server={row.server} />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-fg1 truncate text-xs leading-4.5 font-medium">{name}</span>
             <span className={cn("truncate text-3xxs leading-4", TONE_TEXT[row.tone])}>

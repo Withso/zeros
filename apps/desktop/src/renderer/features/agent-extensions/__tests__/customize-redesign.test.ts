@@ -41,6 +41,7 @@ vi.mock("../../auth/use-auth", () => ({ useAuth: () => fixture.auth }));
 const { CustomizeRedesign, localProjects, moveRowFocus } = await import("../customize/customize-redesign");
 const { mcpConnectionCache } = await import("../mcp-connection-status");
 const { removeSetting, setSetting } = await import("../../../platform/settings");
+const { mcpLogoStore, MCP_LOGO_STORAGE_KEY } = await import("../customize/mcp-logo-cache");
 
 const CLOUD_B: Identity = {
   kind: "cloud", organizationId: "org-b", workspaceId: "ws-b", generation: 1, authorityEpoch: 1, engineInstanceId: "engine-b",
@@ -81,6 +82,8 @@ beforeEach(() => {
     if (rows instanceof Error) throw rows;
     return rows ?? [];
   });
+  removeSetting(MCP_LOGO_STORAGE_KEY);
+  mcpLogoStore.reload();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -116,6 +119,30 @@ describe("the Customize redesign", () => {
     expect(fixture.resolveComposed.mock.calls.length).toBe(calls);
     await act(async () => rowButton("shared")!.click());
     expect(dialog()!.textContent).toContain("https://a.example/mcp");
+  });
+
+  it("shows each server's cached logo on first render, a letter tile otherwise, in every owner", async () => {
+    const logo = "data:image/png;base64,AAAA";
+    setSetting(MCP_LOGO_STORAGE_KEY, { v: 1, entries: { "host:docs.example": { src: logo, from: null, tried: [], at: Date.now() } } });
+    mcpLogoStore.reload();
+    await render();
+    const image = (name: string) => rowButton(name)!.querySelector("img")?.getAttribute("src") ?? null;
+    const tile = (name: string) => rowButton(name)!.querySelector("[data-mcp-letter-tile]")?.textContent ?? null;
+    expect(image("docs")).toBe(logo);
+    expect(tile("shared")).toBe("S");
+    // The logo is decorative: the row's name stays its accessible name.
+    expect(rowButton("docs")!.querySelector("img")!.getAttribute("alt")).toBe("");
+
+    await act(async () => rowButton("docs")!.click());
+    expect(dialog()!.querySelector("header img")?.getAttribute("src")).toBe(logo);
+
+    // The cache is keyed by the server's address, not its owner: B's rows
+    // read the same cache, and A's logo is still there on return.
+    await switchOwner(CLOUD_B);
+    expect(image("docs")).toBe(logo);
+    expect(tile("shared")).toBe("S");
+    await switchOwner({ kind: "local" });
+    expect(image("docs")).toBe(logo);
   });
 
   it("shows a failed inherited read instead of swallowing it", async () => {

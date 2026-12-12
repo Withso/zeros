@@ -52,15 +52,17 @@ describe("row builders", () => {
       { name: "fs", command: "npx" },
     ];
     const rows = localRows({ servers, gateway: { running: true, error: null, servers: [
-      { name: "docs", url: "https://docs.example/mcp", state: "connected", toolCount: 2, tools: ["a", "b"] },
+      { name: "docs", url: "https://docs.example/mcp", state: "connected", toolCount: 2, tools: ["a", "b"], icons: [{ src: "https://docs.example/icon.png" }] },
     ] }, view: "local", storage: "local", canEdit: true });
-    expect(rows[0]).toMatchObject({ key: "local:docs", toolCount: 2, tools: ["a", "b"], needsAttention: false });
+    expect(rows[0]).toMatchObject({ key: "local:docs", toolCount: 2, tools: ["a", "b"], needsAttention: false, icons: [{ src: "https://docs.example/icon.png" }] });
+    expect(rows[1]!.icons).toBeUndefined();
     expect(rows[1]!.status.label).toBe("Starts with agent");
     // A status for another URL under the same name is not this server's.
     const moved = localRows({ servers, gateway: { running: true, error: null, servers: [
       { name: "docs", url: "https://old.example/mcp", state: "connected", toolCount: 2 },
     ] }, view: "local", storage: "local", canEdit: true });
     expect(moved[0]!.toolCount).toBeUndefined();
+    expect(moved[0]!.icons).toBeUndefined();
     const down = localRows({ servers, gateway: { running: false, error: "Gateway can't start", servers: [] }, view: "local", storage: "local", canEdit: true });
     expect(down[0]).toMatchObject({ detail: "Gateway can't start", needsAttention: true });
     expect(down[1]!.needsAttention).toBe(false);

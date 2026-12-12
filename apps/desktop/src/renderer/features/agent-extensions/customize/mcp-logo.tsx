@@ -1,0 +1,76 @@
+// The logo beside an MCP server's name: the cached product logo, or a letter
+// tile. It renders from the device cache synchronously, so opening the page
+// or a drawer never shows a placeholder first.
+
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+
+import { cn } from "../../../shared/ui/cn";
+import { loadToolArtworkImage } from "../../../platform/native-app-artwork";
+import type { McpServerIconWire } from "../../../platform/bridge/workspace-bridge";
+import type { RawServer } from "../mcp-server-model";
+import { mcpLogoCandidates, mcpLogoIdentity, type McpLogoIdentity } from "./mcp-logo-catalog";
+import { candidateHash, compactMcpLogo, mcpLogoStore, type McpLogoDeps, type McpLogoStore, type McpLogoTarget } from "./mcp-logo-cache";
+
+const SIZE = {
+  row: "size-5 rounded-sm text-2xxs",
+  header: "size-4 rounded-sm text-2xxs",
+} as const;
+
+export function McpLogo({ server, size = "row", store = mcpLogoStore }: { server: RawServer; size?: keyof typeof SIZE; store?: McpLogoStore }) {
+  const identity = useMemo(() => mcpLogoIdentity(server), [server]);
+  const subscribe = useCallback((listener: () => void) => store.subscribe(identity.key, listener), [store, identity.key]);
+  const read = useCallback(() => store.get(identity.key), [store, identity.key]);
+  const src = useSyncExternalStore(subscribe, read, read);
+  if (src) {
+    return <img src={src} alt="" aria-hidden="true" draggable={false} decoding="sync" className={cn("shrink-0 object-contain", SIZE[size])} />;
+  }
+  return (
+    <span aria-hidden="true" data-mcp-letter-tile="" className={cn("bg-selected-bg text-fg1 flex shrink-0 items-center justify-center leading-none font-medium select-none", SIZE[size])}>
+      {identity.letter}
+    </span>
+  );
+}
+
+export interface McpLogoSource {
+  server: RawServer;
+  /** Icons the server reported when it connected, if known. */
+  icons?: readonly McpServerIconWire[];
+  /** Whether reported icons, if this server can report any, have been read. */
+  iconsSettled: boolean;
+  /** Whether the server's own host may be contacted for its favicon. */
+  fetchHost: boolean;
+}
+
+/** One target per identity. Icons any of its servers reported are tried
+ * after the catalog and before the host's favicon. */
+export function mcpLogoTargets(sources: readonly McpLogoSource[]): McpLogoTarget[] {
+  const byKey = new Map<string, { identity: McpLogoIdentity; icons: McpServerIconWire[]; fetchHost: boolean; settled: boolean }>();
+  for (const source of sources) {
+    const identity = mcpLogoIdentity(source.server);
+    if (!identity.key) continue;
+    const current = byKey.get(identity.key) ?? { identity, icons: [], fetchHost: false, settled: true };
+    current.icons.push(...(source.icons ?? []));
+    current.fetchHost ||= source.fetchHost;
+    current.settled &&= source.iconsSettled;
+    byKey.set(identity.key, current);
+  }
+  return [...byKey].flatMap(([key, value]) => {
+    if (!value.settled) return [];
+    const candidates = mcpLogoCandidates(value.identity, value);
+    return candidates.length ? [{ key, candidates }] : [];
+  });
+}
+
+const DEFAULT_DEPS: McpLogoDeps = { load: loadToolArtworkImage, compact: compactMcpLogo, now: () => Date.now() };
+
+/** Resolves due logos quietly while the page is active and online. */
+export function useMcpLogoRefresh(sources: readonly McpLogoSource[], input: { active: boolean; online: boolean; store?: McpLogoStore; deps?: McpLogoDeps }) {
+  const { active, online, store = mcpLogoStore, deps = DEFAULT_DEPS } = input;
+  const targets = useMemo(() => mcpLogoTargets(sources), [sources]);
+  const signature = useMemo(() => targets.map((target) => `${target.key}=${target.candidates.map(candidateHash).join(",")}`).join("|"), [targets]);
+  useEffect(() => {
+    if (!active || !online) return;
+    const now = deps.now();
+    for (const target of targets) if (store.needsCheck(target, now)) void store.resolve(target, deps).catch(() => {});
+  }, [signature, active, online, store, deps]); // eslint-disable-line react-hooks/exhaustive-deps
+}
