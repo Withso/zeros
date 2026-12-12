@@ -654,7 +654,6 @@ export function DesignWorkspaceColumn({
                   : "design-layers-panel"
               }
               expanded={layersExpanded}
-              onExpandedChange={setLayersExpanded}
             />
           }
           inspector={
@@ -680,6 +679,8 @@ export function DesignWorkspaceColumn({
               zoomActionsRef={zoomActionsRef}
               onAskAgent={askAgent}
               panelVisible={panelShown}
+              layersShown={layersExpanded}
+              onLayersShownChange={setLayersExpanded}
             />
             </div>
           }

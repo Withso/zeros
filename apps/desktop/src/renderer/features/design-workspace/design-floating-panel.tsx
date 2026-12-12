@@ -1,8 +1,7 @@
 // ============================================
 // COMPONENT: DesignFloatingPanel
-// PURPOSE: The floating right panel of the Design canvas: the Style
-//          inspector on top and the Layers drawer at its foot, with a
-//          draggable width and a draggable drawer height
+// PURPOSE: The floating right panel of the Design canvas: the inspector
+//          or, under its Layers tab, the Layers tree, with a draggable width
 // USED IN: DesignWorkspaceColumn
 // ============================================
 
@@ -13,23 +12,14 @@ import { cn } from "../../shared/ui/cn";
 
 import { DesignPanelResizeHandle } from "./design-panel-resize-handle";
 import {
-  DESIGN_WORKSPACE_LAYERS_HEIGHT_DEFAULT,
-  DESIGN_WORKSPACE_LAYERS_HEIGHT_KEY,
-  DESIGN_WORKSPACE_LAYERS_HEIGHT_MAX,
-  DESIGN_WORKSPACE_LAYERS_HEIGHT_MIN,
-  DESIGN_WORKSPACE_LAYERS_HEIGHT_VAR,
   DESIGN_WORKSPACE_STYLE_WIDTH_DEFAULT,
   DESIGN_WORKSPACE_STYLE_WIDTH_KEY,
   DESIGN_WORKSPACE_STYLE_WIDTH_MAX,
   DESIGN_WORKSPACE_STYLE_WIDTH_MIN,
   DESIGN_WORKSPACE_STYLE_WIDTH_VAR,
-  clampDesignWorkspaceLayersHeight,
   clampDesignWorkspaceStyleWidth,
-  persistDesignWorkspaceLayersHeight,
   persistDesignWorkspaceStyleWidth,
-  readPersistedDesignWorkspaceLayersHeight,
   readPersistedDesignWorkspaceStyleWidth,
-  sanitizeDesignWorkspaceLayersHeight,
   sanitizeDesignWorkspaceStyleWidth,
 } from "./design-workspace-width";
 
@@ -39,11 +29,11 @@ interface DesignFloatingPanelProps {
   /** Hidden stays mounted and inert: the inspector owns the document's save
    * and undo shortcuts, which must keep working with the panel put away. */
   visible: boolean;
-  /** Layers tree open, or folded down to its header row. */
+  /** The Layers tab is shown in place of the inspector's panels. */
   layersExpanded: boolean;
   layers: React.ReactNode;
   inspector: React.ReactNode;
-  /** The frame info panel, directly above Layers; null mounts nothing. */
+  /** The frame info panel, at the inspector's foot; null mounts nothing. */
   info?: React.ReactNode;
 }
 
@@ -55,11 +45,7 @@ export const DesignFloatingPanel = React.forwardRef<
   forwardedRef,
 ) {
   const panelRef = useRef<HTMLElement | null>(null);
-  const layersRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(readPersistedDesignWorkspaceStyleWidth);
-  const [layersHeight, setLayersHeight] = useState(
-    readPersistedDesignWorkspaceLayersHeight,
-  );
   const panelId = workspaceId ? `design-panel-${workspaceId}` : "design-panel";
   const layersSlotId = `${panelId}-layers`;
 
@@ -81,13 +67,6 @@ export const DesignFloatingPanel = React.forwardRef<
       `${width}px`,
     );
   }, [width]);
-
-  useLayoutEffect(() => {
-    panelRef.current?.style.setProperty(
-      DESIGN_WORKSPACE_LAYERS_HEIGHT_VAR,
-      `${layersHeight}px`,
-    );
-  }, [layersHeight]);
 
   // Retained workspaces share this app-wide preference. Storage events cover
   // other windows; same-window commits also notify panels that stay mounted.
@@ -122,38 +101,6 @@ export const DesignFloatingPanel = React.forwardRef<
     };
   }, []);
 
-  useLayoutEffect(() => {
-    const synchronize = (event: Event) => {
-      if (
-        event instanceof StorageEvent &&
-        event.key !== DESIGN_WORKSPACE_LAYERS_HEIGHT_KEY &&
-        event.key !== null
-      ) {
-        return;
-      }
-      const next =
-        event instanceof CustomEvent
-          ? sanitizeDesignWorkspaceLayersHeight(event.detail)
-          : readPersistedDesignWorkspaceLayersHeight();
-      // Paint before React's child layout effects measure the separator.
-      panelRef.current?.style.setProperty(
-        DESIGN_WORKSPACE_LAYERS_HEIGHT_VAR,
-        `${next}px`,
-      );
-      setLayersHeight(next);
-      document.documentElement.style.setProperty(
-        DESIGN_WORKSPACE_LAYERS_HEIGHT_VAR,
-        `${next}px`,
-      );
-    };
-    window.addEventListener("storage", synchronize);
-    window.addEventListener(DESIGN_WORKSPACE_LAYERS_HEIGHT_KEY, synchronize);
-    return () => {
-      window.removeEventListener("storage", synchronize);
-      window.removeEventListener(DESIGN_WORKSPACE_LAYERS_HEIGHT_KEY, synchronize);
-    };
-  }, []);
-
   const persistWidth = useCallback((next: number) => {
     const committed = persistDesignWorkspaceStyleWidth(next);
     setWidth(committed);
@@ -181,30 +128,14 @@ export const DesignFloatingPanel = React.forwardRef<
     },
     [width],
   );
-
-  const persistLayersHeight = useCallback((next: number) => {
-    const committed = persistDesignWorkspaceLayersHeight(next);
-    setLayersHeight(committed);
-    panelRef.current?.style.setProperty(
-      DESIGN_WORKSPACE_LAYERS_HEIGHT_VAR,
-      `${committed}px`,
-    );
-    document.documentElement.style.setProperty(
-      DESIGN_WORKSPACE_LAYERS_HEIGHT_VAR,
-      `${committed}px`,
-    );
-    window.dispatchEvent(
-      new CustomEvent(DESIGN_WORKSPACE_LAYERS_HEIGHT_KEY, { detail: committed }),
-    );
-  }, []);
-
   return (
     <aside
       ref={setPanelRef}
       id={panelId}
       data-design-floating-panel=""
       data-design-controls=""
-      aria-label="Layers and Inspector"
+      aria-label="Properties"
+      data-design-panel-view={layersExpanded ? "layers" : "properties"}
       {...popoverBoundaryProps}
       {...(!visible ? { inert: "", "aria-hidden": true } : {})}
       className={cn(
@@ -226,39 +157,20 @@ export const DesignFloatingPanel = React.forwardRef<
         ariaLabel="Resize properties panel"
         controlsId={panelId}
       />
+      {/* The inspector's tab strip names Layers too: under that tab the
+          inspector folds to its tabs and Layers takes the rest. */}
       <div
         data-design-inspector-slot=""
-        className="flex min-h-0 flex-1 flex-col"
+        className={cn("flex min-h-0 flex-col", layersExpanded ? "shrink-0" : "flex-1")}
       >
         {inspector}
       </div>
-      {info}
-      {/* Layers is a drawer at the foot of the Style panel: closed, its header
-          shows the path to the selection; open, it takes the height the
-          person drags from its top edge. */}
+      {layersExpanded ? null : info}
       <div
-        ref={layersRef}
         id={layersSlotId}
         data-design-layers-slot=""
-        data-collapsed={layersExpanded ? undefined : ""}
-        className="zd-design-layers-slot border-border1 relative flex min-h-0 shrink-0 flex-col border-t"
+        className={cn("relative min-h-0 flex-1 flex-col", layersExpanded ? "flex" : "hidden")}
       >
-        {layersExpanded ? (
-          <DesignPanelResizeHandle
-            active={active && visible}
-            panelRef={layersRef}
-            edge="top"
-            className="zd-design-layers-split"
-            value={layersHeight}
-            defaultValue={DESIGN_WORKSPACE_LAYERS_HEIGHT_DEFAULT}
-            minimum={DESIGN_WORKSPACE_LAYERS_HEIGHT_MIN}
-            maximum={DESIGN_WORKSPACE_LAYERS_HEIGHT_MAX}
-            clampValue={clampDesignWorkspaceLayersHeight}
-            onCommit={persistLayersHeight}
-            ariaLabel="Resize Layers panel"
-            controlsId={layersSlotId}
-          />
-        ) : null}
         {layers}
       </div>
     </aside>

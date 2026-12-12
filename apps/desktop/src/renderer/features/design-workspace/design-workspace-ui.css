@@ -986,21 +986,6 @@
     var(--shadow-dropdown);
 }
 
-/* The open Layers drawer takes the height the person drags from its top
- * edge, bounded so the Style panel above keeps its header and a section in
- * view. Closed, it is its header row alone. */
-.zd-design-layers-slot {
-  height: clamp(
-    96px,
-    var(--zeros-design-layers-height, 240px),
-    max(96px, calc(100% - 200px))
-  );
-}
-
-.zd-design-layers-slot[data-collapsed] {
-  height: auto;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .zd-design-directory-trigger {
     transition: none;
@@ -1729,30 +1714,6 @@
 
 .zd-design-layer-dimmed > svg {
   opacity: 0.6;
-}
-
-/* The Layers title folds the tree down to its header row. */
-.zd-design-layers-fold {
-  display: inline-flex;
-  height: 24px;
-  align-items: center;
-  gap: 4px;
-  margin-inline: -4px;
-  padding-inline: 4px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.zd-design-layers-fold:hover {
-  background-color: var(--bg1-hover);
-}
-
-.zd-design-layers-fold:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
 }
 
 /* The theme being edited is the shared selected fill, like any pressed

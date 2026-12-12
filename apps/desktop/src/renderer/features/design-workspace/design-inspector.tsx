@@ -1750,7 +1750,7 @@ export function rememberDesignInspectorSelectionTab(
   if (similarKey !== exactKey) rememberDesignInspectorTab(preferences, similarKey, value);
 }
 
-export function designInspectorPanelState(activeTab: DesignInspectorTab, tab: DesignInspectorTab) {
+export function designInspectorPanelState(activeTab: DesignInspectorTab | null, tab: DesignInspectorTab) {
   const active = activeTab === tab;
   return { active, inert: !active, ariaHidden: !active };
 }
@@ -1777,6 +1777,8 @@ export const DesignInspector = React.memo(function DesignInspector({
   zoomActionsRef,
   onAskAgent,
   panelVisible = true,
+  layersShown = false,
+  onLayersShownChange,
   selectionSettlingRef,
 }: DesignInspectorProps) {
   const styleOriginLabel = useDesignStyleOriginLabel(workspaceId);
@@ -3696,10 +3698,12 @@ export const DesignInspector = React.memo(function DesignInspector({
     : designInspectorTabForSelection(tabPreferencesRef.current, inspectorTabKey, similarTabKey);
   const inspectorTabs = designInspectorTabs(selectionKind);
   const activeTab = designInspectorActiveTab(selectionKind, storedTab) ?? "style";
+  // Under the Layers tab no inspector panel is shown, so none of them edits.
+  const shownTab = layersShown ? null : activeTab;
   // An instance's Size sits in its Controls panel, so the style fields are
   // live while whichever panel holds them is shown.
-  const styleActive = selectionKind === "instance" ? activeTab === "options" : inspectorTabs.includes("style") && activeTab === "style";
-  const cssActive = activeTab === "css";
+  const styleActive = selectionKind === "instance" ? shownTab === "options" : inspectorTabs.includes("style") && shownTab === "style";
+  const cssActive = shownTab === "css";
   // An instance whose main is gone renders nothing; it is named by the
   // component it asks for rather than read as an empty Frame.
   const missingComponent = frame && instanceNodeId && !selectedPart && !selectedSlot && styleNodeIds.length <= 1
@@ -3960,7 +3964,7 @@ export const DesignInspector = React.memo(function DesignInspector({
             </DesignStyleOriginLabelContext.Provider>
     );
   };
-  const optionsPanel = designInspectorPanelState(activeTab, "options");
+  const optionsPanel = designInspectorPanelState(shownTab, "options");
   // An instance's root size a control drives shows that control in Size.
   const boundSizeControl = (controls: readonly string[], axis: "x" | "y") => controls.length && optionsFrame && controlsTarget?.kind === "instance" && workspaceId ? (
     <React.Suspense key={axis} fallback={null}>
@@ -3984,8 +3988,8 @@ export const DesignInspector = React.memo(function DesignInspector({
     ? { x: boundSizeControl(instanceAxes.width, "x"), y: instanceAxes.heightShared ? SHARED_HEIGHT : boundSizeControl(instanceAxes.height, "y") }
     : undefined;
   const instanceSizeControls = instanceBoundSize ? [...(instanceRootSize?.width ?? []), ...(instanceRootSize?.height ?? [])] : [];
-  const stylePanel = designInspectorPanelState(activeTab, "style");
-  const cssPanel = designInspectorPanelState(activeTab, "css");
+  const stylePanel = designInspectorPanelState(shownTab, "style");
+  const cssPanel = designInspectorPanelState(shownTab, "css");
   // A main's own layers: what its controls drive, statically and as the
   // runtime reported for this layer.
   const mainBoundStyles = workspaceId && frame && styleContext && frameComponentPresentation?.kind === "main" && mainComponent
@@ -4057,23 +4061,36 @@ export const DesignInspector = React.memo(function DesignInspector({
       data-design-inspector=""
       data-design-source-filter={fieldOrigins.filter ? "" : undefined}
       data-design-state-held={heldState ?? undefined}
+      data-design-inspector-view={layersShown ? "layers" : undefined}
       className="bg-bg1 relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <Tabs value={activeTab} onValueChange={(value) => selectInspectorTab(value as DesignInspectorTab)} className="flex min-h-0 flex-1 flex-col">
-        {inspectorSelectionHeader}
-        {inspectorTabs.length > 1 ? (
+      <Tabs
+        value={shownTab ?? "layers"}
+        onValueChange={(value) => {
+          if (value === "layers") {
+            onLayersShownChange?.(true);
+            return;
+          }
+          onLayersShownChange?.(false);
+          selectInspectorTab(value as DesignInspectorTab);
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {inspectorTabs.length + (onLayersShownChange ? 1 : 0) > 1 ? (
           <PanelHeader data-design-style-panel-header="" size="window">
-            <TabsList aria-label="Inspector" className="h-7">
+            <TabsList aria-label="Properties" className="h-7">
               {inspectorTabs.includes("options") ? <TabsTrigger value="options">Controls</TabsTrigger> : null}
-              <TabsTrigger value="style">Design</TabsTrigger>
+              {inspectorTabs.includes("style") ? <TabsTrigger value="style">Design</TabsTrigger> : null}
+              {onLayersShownChange ? <TabsTrigger value="layers">Layers</TabsTrigger> : null}
               {inspectorTabs.includes("css") ? (
                 <TabsTrigger value="css" disabled={!styleContext && !cssActive}>Code</TabsTrigger>
               ) : null}
             </TabsList>
           </PanelHeader>
         ) : null}
+        {layersShown ? null : inspectorSelectionHeader}
         {/* A shown state changes what Options and Style both display. */}
-        {shownState && frame && workspaceId ? (
+        {shownState && frame && workspaceId && !layersShown ? (
           <DesignStateVariantNote state={shownState} onBack={() => showDesignComponentVariant(workspaceId, frame.file, null)} />
         ) : null}
         {workspaceId && frame && inspectorTabs.includes("options") ? (

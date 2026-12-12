@@ -80,7 +80,6 @@ import {
 import {
   designFrameLayerChildren,
   designLayerBlockEdges,
-  designLayerPathNodes,
   designLayerRevealPaths,
   designLayerRevealScrollTop,
   designLayerRovingTabStop,
@@ -124,9 +123,8 @@ interface DesignWorkspaceSidebarPanelsProps {
   workspace?: Workspace | null;
   folder?: string | null;
   panelId?: string;
-  /** The tree is open, or folded down to the Layers header row. */
+  /** The panel's Layers tab is shown; a hidden tree builds no rows. */
   expanded?: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }
 
 interface OwnedDesignWorkspaceSidebarPanelsProps {
@@ -136,7 +134,6 @@ interface OwnedDesignWorkspaceSidebarPanelsProps {
   panelId: string;
   isDesign: boolean;
   expanded: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }
 
 interface LayerWindowState {
@@ -489,7 +486,6 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
   folder: folderOverride,
   panelId = "design-layers-panel",
   expanded = true,
-  onExpandedChange,
 }: DesignWorkspaceSidebarPanelsProps) {
   if (workspaceOverride && folderOverride) {
     return (
@@ -500,7 +496,6 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
         panelId={panelId}
         isDesign
         expanded={expanded}
-        onExpandedChange={onExpandedChange}
       />
     );
   }
@@ -509,7 +504,6 @@ export const DesignWorkspaceSidebarPanels = React.memo(function DesignWorkspaceS
       surfaceActive={surfaceActive}
       panelId={panelId}
       expanded={expanded}
-      onExpandedChange={onExpandedChange}
     />
   );
 });
@@ -518,12 +512,10 @@ function ActiveDesignWorkspaceSidebarPanels({
   surfaceActive,
   panelId,
   expanded,
-  onExpandedChange,
 }: {
   surfaceActive: boolean;
   panelId: string;
   expanded: boolean;
-  onExpandedChange?: (expanded: boolean) => void;
 }) {
   const { workspace, folder } = useActiveWorkspace();
   const isDesign = Boolean(workspace?.id);
@@ -535,7 +527,6 @@ function ActiveDesignWorkspaceSidebarPanels({
       panelId={panelId}
       isDesign={isDesign}
       expanded={expanded}
-      onExpandedChange={onExpandedChange}
     />
   );
 }
@@ -547,7 +538,6 @@ function OwnedDesignWorkspaceSidebarPanels({
   panelId,
   isDesign,
   expanded,
-  onExpandedChange,
 }: OwnedDesignWorkspaceSidebarPanelsProps) {
   const savedEditing = useContext(DesignSavedEditingContext);
   const workspaceId = workspace?.id ?? null;
@@ -725,24 +715,11 @@ function OwnedDesignWorkspaceSidebarPanels({
     () => designLayerSelectionSubtreeIds(selectedTree, selectedNodeIds),
     [selectedTree, selectedNodeIds],
   );
-  // A closed drawer draws no rows, so it builds none either.
+  // A hidden tab draws no rows, so it builds none either.
   const panelRows = useMemo(
     () => (expanded ? designLayerPanelRows({ frames, treesByFile, disclosures }) : NO_PANEL_ROWS),
     [disclosures, expanded, frames, treesByFile],
   );
-  /** The closed drawer's path to the selection: its parent and itself. */
-  const selectionPath = useMemo(() => {
-    if (expanded || !selectedFrame) return null;
-    const names = [
-      designFrameDisplayName(selectedFrame),
-      ...(selectedNodeId
-        ? designLayerPathNodes(selectedTree, selectedNodeId).map((node) =>
-            designLayerDisplayName(selectedFrame, node, mainTitle),
-          )
-        : []),
-    ];
-    return names.slice(-2).join(" › ");
-  }, [expanded, selectedFrame, selectedNodeId, selectedTree, mainTitle]);
   // A retained tree must never revive another directory/page's draft, or
   // commit it when hiding/removing the input happens to produce a blur.
   useLayoutEffect(() => {
@@ -1411,38 +1388,7 @@ function OwnedDesignWorkspaceSidebarPanels({
     >
       <div className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3">
         <h2 id={headingId} className="text-fg1 flex min-w-0 flex-1 text-xs font-medium">
-          {onExpandedChange ? (
-            // The drawer at the foot of the Style panel opens from this
-            // header; closed, it shows where the selection sits, and the
-            // selection stays revealed for its return.
-            <button
-              type="button"
-              data-design-layers-fold=""
-              className="zd-design-layers-fold min-w-0"
-              aria-expanded={expanded}
-              aria-controls={expanded ? treeScrollId : undefined}
-              onClick={() => onExpandedChange(!expanded)}
-            >
-              {/* With a selection badge beside it the path truncates first;
-                  the chevron and the word keep their size. */}
-              {expanded ? (
-                <ChevronDown aria-hidden="true" className={cn(DISCLOSURE_ICON, "shrink-0")} />
-              ) : (
-                <ChevronRight aria-hidden="true" className={cn(DISCLOSURE_ICON, "shrink-0")} />
-              )}
-              <span className="shrink-0">Layers</span>
-              {selectionPath ? (
-                <span
-                  data-design-layers-path=""
-                  className="text-fg3 min-w-0 truncate font-normal"
-                >
-                  {selectionPath}
-                </span>
-              ) : null}
-            </button>
-          ) : (
-            "Layers"
-          )}
+          Layers
         </h2>
         {selectedNodeIds.length > 1 ? (
           <Badge className="tabular-nums">{selectedNodeIds.length} selected</Badge>
