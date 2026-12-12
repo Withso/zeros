@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Workspace } from "../../platform/git";
+import type { ChatThread } from "../../state/store";
 
 const harness = vi.hoisted(() => ({
   organizationId: null as string | null,
@@ -37,8 +38,8 @@ import {
 
 const ORG = "00000000-0000-4000-8000-000000000001";
 const CLOUD_WS = "00000000-0000-4000-8000-000000000002";
-const chat = (id: string, folder: string, updatedAt: number, extra: Record<string, unknown> = {}) =>
-  ({ id, folder, updatedAt, archived: false, kind: "chat", ...extra });
+const chat = (id: string, folder: string, updatedAt: number, extra: Partial<Pick<ChatThread, "archived" | "kind">> = {}) =>
+  ({ id, folder, updatedAt, archived: false, kind: "chat" as ChatThread["kind"], ...extra });
 
 beforeEach(() => {
   harness.organizationId = null;
