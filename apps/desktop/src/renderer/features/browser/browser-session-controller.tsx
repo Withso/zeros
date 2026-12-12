@@ -46,6 +46,7 @@ import {
   publishBrowserSessionActivity,
 } from "./browser-session-activity-store";
 import { removeBrowserConfirmationsForSession } from "./browser-confirmation-store";
+import { useBrowserAgentColors } from "./browser-agent-colors";
 import {
   browserSessionAppearanceToSync,
   browserSessionEndsAgentOwnership,
@@ -336,13 +337,15 @@ export function BrowserSessionController({
       });
   }, [availability]);
 
+  const agentColors = useBrowserAgentColors();
   useEffect(() => {
     if (!resolved.resolved) return;
     void nativeInvoke("browser_ui_preferences_update", {
       browserEnabled,
       showAgentCursor,
+      ...(agentColors ? { colors: agentColors } : {}),
     }).catch(() => {});
-  }, [browserEnabled, resolved.resolved, showAgentCursor]);
+  }, [agentColors, browserEnabled, resolved.resolved, showAgentCursor]);
 
   useEffect(() => {
     if (!resolved.resolved) return;

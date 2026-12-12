@@ -100,6 +100,8 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
 /** The state of the file a read was based on (`absent`, or `sha256:<hex>` of its bytes), when it is known. */
 interface ReadBase {
   base?: string;
+  /** What Zeros changed in the file since `base`, when the read used a pending copy that records it. */
+  change?: RawSettingsDoc;
 }
 
 function readSettingsFileAt(filePath: string, read: ReadBase = {}): ReadSettingsResult {
@@ -321,6 +323,7 @@ export function pendingSettingsFileCount(): number {
 
 export function resetPendingSettingsFilesForTesting(): void {
   replayPending = false;
+  onSetAside = null;
   rmSync(path.join(zerosDataDir(), "settings-pending"), { recursive: true, force: true });
 }
 
@@ -328,7 +331,12 @@ function errorCode(error: unknown): string {
   return (error as NodeJS.ErrnoException | null)?.code ?? "error";
 }
 
-/** The first line of a pending copy: the state of the file the save was based on (`absent`, or `sha256:<hex>`). */
+/**
+ * The first line of a pending copy: the state of the file the save was based on (`absent`, or `sha256:<hex>`), then,
+ * after a space, the change Zeros made to it as JSON. The change shares the base line because an older build reads
+ * the whole remainder as the base: it never matches, so that build sets the copy aside instead of writing the JSON
+ * into the person's file.
+ */
 const PENDING_BASE_PREFIX = "# zeros-pending-base: ";
 
 function textDigest(text: string): string {
@@ -354,32 +362,54 @@ function fileBase(filePath: string): string {
 interface PendingCopy {
   /** The file state the save was based on; null for a copy that does not record one. */
   base: string | null;
+  /** What Zeros changed in the file since `base`; absent for a copy that does not record it. */
+  change?: RawSettingsDoc;
   text: string;
 }
 
-function readPendingCopy(filePath: string): PendingCopy | null {
-  const pending = pendingSettingsFilePath(filePath);
-  if (!existsSync(pending)) return null;
+function parsePendingCopy(raw: string): PendingCopy {
+  if (!raw.startsWith(PENDING_BASE_PREFIX)) return { base: null, text: raw };
+  const end = raw.indexOf("\n");
+  if (end < 0) return { base: null, text: raw };
+  const line = raw.slice(PENDING_BASE_PREFIX.length, end);
+  const text = raw.slice(end + 1);
+  const space = line.indexOf(" ");
+  if (space < 0) return { base: line, text };
+  let change: RawSettingsDoc | undefined;
+  try {
+    const parsed = JSON.parse(line.slice(space + 1)) as unknown;
+    if (isPlainObject(parsed)) change = parsed as RawSettingsDoc;
+  } catch {
+    // An unreadable change record still leaves the copy's base and text usable.
+  }
+  return { base: line.slice(0, space), ...(change ? { change } : {}), text };
+}
+
+function readPendingCopyAt(file: string): PendingCopy | null {
   let raw: string;
   try {
-    raw = readBoundedUtf8FileSync(pending, 4 * 1024 * 1024, { noFollow: true });
+    raw = readBoundedUtf8FileSync(file, 4 * 1024 * 1024, { noFollow: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw err;
   }
-  if (!raw.startsWith(PENDING_BASE_PREFIX)) return { base: null, text: raw };
-  const end = raw.indexOf("\n");
-  if (end < 0) return { base: null, text: raw };
-  return { base: raw.slice(PENDING_BASE_PREFIX.length, end), text: raw.slice(end + 1) };
+  return parsePendingCopy(raw);
 }
 
-function writePendingText(filePath: string, text: string, base: string): void {
+function readPendingCopy(filePath: string): PendingCopy | null {
+  const pending = pendingSettingsFilePath(filePath);
+  if (!existsSync(pending)) return null;
+  return readPendingCopyAt(pending);
+}
+
+function writePendingText(filePath: string, text: string, base: string, change?: RawSettingsDoc): void {
   const pending = pendingSettingsFilePath(filePath);
   mkdirSync(path.dirname(pending), { recursive: true, mode: 0o700 });
   const tmp = `${pending}.tmp-${process.pid}-${randomUUID()}`;
+  const header = change && Object.keys(change).length > 0 ? `${base} ${JSON.stringify(change)}` : base;
   try {
-    writeFileSync(tmp, `${PENDING_BASE_PREFIX}${base}\n${text}`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, `${PENDING_BASE_PREFIX}${header}\n${text}`, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(tmp, pending);
   } catch (err) {
     try {
@@ -428,16 +458,44 @@ function writeText(filePath: string, text: string, delays?: readonly number[]): 
   retirePendingText(filePath, text);
 }
 
+/** A pending copy set aside because its file was edited first, with the change Zeros had made. */
+export interface SetAsideSettingsChange {
+  file: string;
+  /** The set-aside copy in the Zeros data folder. */
+  copy: string;
+  change: RawSettingsDoc;
+}
+
+let onSetAside: ((setAside: SetAsideSettingsChange) => void) | null = null;
+
+/** The engine is told of each copy set aside that records its change, so it can offer to apply that change. */
+export function setPendingSettingsSetAsideListener(listener: ((setAside: SetAsideSettingsChange) => void) | null): void {
+  onSetAside = listener;
+}
+
+/** The change a set-aside copy records; null when it records none or is gone. */
+export function readSetAsideSettingsChange(copy: string): RawSettingsDoc | null {
+  return readPendingCopyAt(copy)?.change ?? null;
+}
+
 /** A file edited after the save its pending copy holds: the edit stays, and the copy is kept aside rather than lost. */
-function setPendingCopyAside(filePath: string): void {
+function setPendingCopyAside(filePath: string, copy: PendingCopy): void {
   const pending = pendingSettingsFilePath(filePath);
+  const aside = `${pending}.conflict-${Date.now()}`;
   try {
-    renameSync(pending, `${pending}.conflict-${Date.now()}`);
+    renameSync(pending, aside);
     console.warn(
       `[Zeros] ${filePath} changed after a save that was waiting to be written to it; the file was kept, and the save's copy was set aside in the Zeros data folder (settings-pending)`,
     );
   } catch (err) {
     console.warn(`[Zeros] ${filePath} changed after a save that was waiting to be written to it; its copy could not be set aside (${errorCode(err)})`);
+    return;
+  }
+  if (!copy.change || !onSetAside) return;
+  try {
+    onSetAside({ file: filePath, copy: aside, change: copy.change });
+  } catch (err) {
+    console.warn(`[Zeros] could not record the settings change set aside for ${filePath} (${errorCode(err)})`);
   }
 }
 
@@ -454,6 +512,7 @@ function takePendingText(filePath: string, read: ReadBase = {}): string | null {
   } catch {
     // The file cannot be read now: the copy is what it should say, and nothing is put in place.
     if (pending.base !== null) read.base = pending.base;
+    if (pending.change) read.change = pending.change;
     return pending.text;
   }
   const currentBase = current === null ? "absent" : textDigest(current);
@@ -463,15 +522,17 @@ function takePendingText(filePath: string, read: ReadBase = {}): string | null {
     return pending.text;
   }
   if (pending.base === null || pending.base !== currentBase) {
-    if (replayPending) setPendingCopyAside(filePath);
+    if (replayPending) setPendingCopyAside(filePath, pending);
     return null;
   }
   read.base = currentBase;
+  if (pending.change) read.change = pending.change;
   // Never recreate a folder that is gone (a removed checkout): the copy waits until it is back.
   if (replayPending && existsSync(path.dirname(filePath))) {
     try {
       writeText(filePath, pending.text, []);
       read.base = textDigest(pending.text);
+      delete read.change;
     } catch {
       // Still held: reads keep using the pending copy.
     }
@@ -495,8 +556,11 @@ function retirePendingQuietly(filePath: string, text: string): void {
   }
 }
 
-/** `base`: the state of the file `text` was built from, as the save read it; a pending copy records it. */
-function stageText(filePath: string, text: string, base: string | undefined): StagedSettingsFile {
+/**
+ * `base`: the state of the file `text` was built from, as the save read it; `change`: what Zeros changed since then.
+ * A pending copy records both.
+ */
+function stageText(filePath: string, text: string, base: string | undefined, change: RawSettingsDoc): StagedSettingsFile {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   const discard = () => {
@@ -522,7 +586,7 @@ function stageText(filePath: string, text: string, base: string | undefined): St
         const code = errorCode(err);
         try {
           // The file as the save read it, not as it is now: an edit made since must not become the copy's base.
-          writePendingText(filePath, text, base ?? fileBase(filePath));
+          writePendingText(filePath, text, base ?? fileBase(filePath), change);
         } catch (pendingErr) {
           console.warn(`[Zeros] could not replace ${filePath} (${code}) or keep a pending copy (${errorCode(pendingErr)})`);
           throw new Error(
@@ -616,7 +680,21 @@ export function stageSettingsFileUpdate(
     );
   }
   const next = applySettingsPatch(current.doc, patch);
-  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }), read.base);
+  const change = composeSettingsPatches(read.change ?? {}, patch);
+  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }), read.base, change);
+}
+
+/** One patch with the effect of `first` and then `second`: a later table merges, a later value or null replaces. */
+export function composeSettingsPatches(first: RawSettingsDoc, second: RawSettingsDoc): RawSettingsDoc {
+  const out: RawSettingsDoc = { ...first };
+  for (const [key, value] of Object.entries(second)) {
+    if (value === undefined || DANGEROUS_KEYS.has(key)) continue;
+    out[key] =
+      isPlainObject(value) && isPlainObject(out[key])
+        ? composeSettingsPatches(out[key] as RawSettingsDoc, value)
+        : value;
+  }
+  return out;
 }
 
 export function schemaUrlForLayer(layer: "user" | "repo"): string {

@@ -230,6 +230,8 @@ const commandTable: Record<string, CommandHandler> = {
   browser_session_control: notImpl("browser_session_control", 0),
   browser_session_restore: notImpl("browser_session_restore", 0),
   browser_session_stop: notImpl("browser_session_stop", 0),
+  browser_session_take_over: notImpl("browser_session_take_over", 0),
+  browser_session_resume: notImpl("browser_session_resume", 0),
   browser_session_reveal_download: notImpl("browser_session_reveal_download", 0),
   browser_session_sign_in: notImpl("browser_session_sign_in", 0),
   browser_session_continue_certificate: notImpl(
@@ -327,6 +329,7 @@ const commandTable: Record<string, CommandHandler> = {
   gh_method_disconnect: notImpl("gh_method_disconnect", 3.7),
   gh_credential_clear: notImpl("gh_credential_clear", 3.7),
   gh_agent_credentials_use_own: notImpl("gh_agent_credentials_use_own", 3.7),
+  gh_settings_reset: notImpl("gh_settings_reset", 3.7),
 
   // ── Custom window chrome (drag + zoom via JS, not CSS drag region) ─
   // See apps/desktop/electron/ipc/commands/window.ts for the rationale (macOS

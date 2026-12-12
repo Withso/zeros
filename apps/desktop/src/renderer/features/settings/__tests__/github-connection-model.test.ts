@@ -10,8 +10,10 @@ import {
   githubMethodLabel,
   githubMethodStatusCopy,
   githubRefreshFailureSnapshot,
+  githubSettingsUnreadable,
   shouldShowGithubTopRefresh,
 } from "../github-connection-model";
+import { normalizeNativeInvokeError } from "../../../platform/runtime";
 
 function summary(
   patch: Partial<GithubCredentialSummary>,
@@ -245,5 +247,19 @@ describe("the account's GitHub App connection", () => {
     }
     expect(githubAccountStatusCopy("used")).toBeNull();
     expect(githubAccountStatusCopy("not-connected")).toBeNull();
+  });
+});
+
+describe("damaged GitHub settings (D67)", () => {
+  it("recognizes the unreadable-settings failure as Electron delivers it, and nothing else", () => {
+    const delivered = normalizeNativeInvokeError(
+      new Error("Error invoking remote method 'zeros:invoke': NativeCommandError(github_settings_unreadable): Can’t read your GitHub settings"),
+      "gh_auth_snapshot",
+    );
+    expect(githubSettingsUnreadable(delivered)).toBe(true);
+    expect(delivered.message).toBe("Can’t read your GitHub settings");
+    expect(githubSettingsUnreadable(normalizeNativeInvokeError(new Error("network down"), "gh_auth_snapshot"))).toBe(false);
+    expect(githubSettingsUnreadable(null)).toBe(false);
+    expect(githubSettingsUnreadable({ code: "NOT_AUTHENTICATED" })).toBe(false);
   });
 });

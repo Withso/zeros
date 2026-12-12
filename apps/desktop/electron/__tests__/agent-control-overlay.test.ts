@@ -89,8 +89,12 @@ function setup() {
   const ipc = fakeIpc();
   const views: FakeView[] = [];
   const onStop = vi.fn();
+  const onTakeOver = vi.fn();
+  const onResume = vi.fn();
   const load = vi.fn(async () => undefined);
   const host = createAgentControlOverlayHost({
+    onTakeOver,
+    onResume,
     ipc: ipc as never,
     createView: () => {
       const view = new FakeView();
@@ -115,7 +119,18 @@ function setup() {
       bounds: { x: 300, y: 80, width: 900, height: 700 },
       ...overrides,
     }) as AgentControlPresentation;
-  return { ipc, views, onStop, load, host, window, page, presentation };
+  return {
+    ipc,
+    views,
+    onStop,
+    onTakeOver,
+    onResume,
+    load,
+    host,
+    window,
+    page,
+    presentation,
+  };
 }
 
 describe("agent control bar overlay", () => {
@@ -309,5 +324,57 @@ describe("agent control bar overlay", () => {
     host.show("browser_a", presentation());
     expect(views).toHaveLength(2);
     expect(window.children).toEqual([page, views[1]]);
+  });
+  it("sends Take over, the page-click hint and Resume to the bar", () => {
+    const { ipc, views, host, presentation, onTakeOver, onResume } = setup();
+    host.show("browser_1", presentation({ takeOver: true, mode: "agent" }));
+    const contents = views[0]!.webContents;
+    ipc.fire(AGENT_CONTROL_CHANNELS.ready, contents);
+    expect(contents.sent.at(-1)).toMatchObject({
+      title: "Codex",
+      takeOver: true,
+      mode: "agent",
+    });
+    ipc.fire(AGENT_CONTROL_CHANNELS.takeOver, contents);
+    expect(onTakeOver).toHaveBeenCalledWith("browser_1");
+    // Resume is ignored until the page is actually paused.
+    ipc.fire(AGENT_CONTROL_CHANNELS.resume, contents);
+    expect(onResume).not.toHaveBeenCalled();
+
+    host.show(
+      "browser_1",
+      presentation({ takeOver: true, mode: "agent", attention: 1 }),
+    );
+    expect(contents.sent.at(-1)).toMatchObject({ attention: 1 });
+
+    host.show(
+      "browser_1",
+      presentation({
+        title: "You’re in control",
+        detail: "Codex is paused",
+        mode: "paused",
+        escapeHint: false,
+      }),
+    );
+    expect(contents.sent.at(-1)).toMatchObject({
+      mode: "paused",
+      escapeHint: false,
+    });
+    expect(contents.sent.at(-1)?.takeOver).toBeUndefined();
+    ipc.fire(AGENT_CONTROL_CHANNELS.takeOver, contents);
+    expect(onTakeOver).toHaveBeenCalledTimes(1);
+    ipc.fire(AGENT_CONTROL_CHANNELS.resume, contents);
+    expect(onResume).toHaveBeenCalledWith("browser_1");
+  });
+
+  it("ignores Take over from a hidden bar or a subframe", () => {
+    const { ipc, views, host, presentation, onTakeOver } = setup();
+    host.show("browser_1", presentation({ takeOver: true }));
+    const contents = views[0]!.webContents;
+    ipc.fire(AGENT_CONTROL_CHANNELS.takeOver, contents, { id: "child" });
+    expect(onTakeOver).not.toHaveBeenCalled();
+    host.hide("browser_1");
+    ipc.fire(AGENT_CONTROL_CHANNELS.takeOver, contents);
+    expect(onTakeOver).not.toHaveBeenCalled();
   });
 });

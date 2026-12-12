@@ -177,7 +177,13 @@ import {
   restoreConversationBrowser,
 } from "@/renderer/features/browser/browser-session-restore";
 import {
-  hasOpenNativeBrowserBlockingOverlay,
+  AgentBrowserReopenPrompt,
+  AgentBrowserTabCards,
+  AgentBrowserArchivedChat,
+  agentBrowserChatArchived,
+} from "@/renderer/features/browser/agent-browser-tab-chrome";
+import {
+  nativeBrowserOverlayCoversSurface,
   nativeBrowserOverlayShouldParkSurface,
   NativeBrowserSurfaceCommandQueue,
   requestImmediateNativeBrowserSurfacePark,
@@ -266,11 +272,17 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       ? state.chats.find((chat) => chat.id === conversationId)?.folder
       : undefined,
   );
+  const conversationArchived = useWorkspaceStore((state) =>
+    conversationId
+      ? state.chats.find((chat) => chat.id === conversationId)?.archived === true
+      : false,
+  );
   // The tab persists across a closed window, reload or relaunch; its native
   // page does not. A Local conversation's tab reopens its last address so the
   // user can take over without the agent. Cloud workspaces have no browser.
   const restoreAvailable =
     conversationFolder !== undefined &&
+    !conversationArchived &&
     !isCloudWorkspace(conversationFolder) &&
     !isCloudWorkspace(scope ?? "");
   const restoreUrl = restoreAvailable ? canonicalBrowsableHttpUrl(tab.url) : "";
@@ -375,20 +387,24 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const feedback = useBrowserTabFeedback();
   const noticeLayout = useBrowserNoticeLayout(useBrowserTabNoticeHost() ?? "");
   // Layout timing replaces the placeholder before the first paint. Each
-  // missing page reopens once per visible interval; Reload and Retry repeat it.
+  // page this run lost reopens once per visible interval; Reload and Retry
+  // repeat it. With no page at all since launch, the tab asks first (10A).
+  const askBeforeReopen = !activity && !browserSessionId && !!restoreUrl;
   useLayoutEffect(() => {
     if (!active) {
       autoRestoreKeyRef.current = null;
       return;
     }
     if (browserSessionId || !conversationId || !restoreUrl) return;
-    if (closedInBackground) return;
+    // 10A asks first; a background close waits for its card's Reopen.
+    if (askBeforeReopen || closedInBackground) return;
     const key = `${conversationId}\u0000${restoreUrl}\u0000${missingSessionId}`;
     if (autoRestoreKeyRef.current === key) return;
     autoRestoreKeyRef.current = key;
     void restorePage(restoreUrl);
   }, [
     active,
+    askBeforeReopen,
     browserSessionId,
     closedInBackground,
     conversationId,
@@ -456,18 +472,31 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
       setBlockingOverlayOpen(false);
       return;
     }
+    // 14A: the page freezes only while an overlay crosses its rectangle.
+    const covered = () => {
+      const host = hostRef.current;
+      return host
+        ? nativeBrowserOverlayCoversSurface(
+            document,
+            () => host.getBoundingClientRect(),
+            { width: window.innerWidth, height: window.innerHeight },
+          )
+        : false;
+    };
     const refresh = () => {
-      const next = hasOpenNativeBrowserBlockingOverlay(document);
+      const next = covered();
       setBlockingOverlayOpen((current) => (current === next ? current : next));
     };
     refresh();
     const observer = new MutationObserver(refresh);
+    // `style`: a popper places its menu after mounting it.
     observer.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["data-state", "role"],
+      attributeFilter: ["data-state", "role", "style"],
     });
+    window.addEventListener("resize", refresh);
     const unlistenIntent = listenForNativeSurfaceOverlayIntent((open) => {
       requestImmediateNativeBrowserSurfacePark(
         {
@@ -485,12 +514,11 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           return true;
         },
       );
-      setBlockingOverlayOpen(
-        open || hasOpenNativeBrowserBlockingOverlay(document),
-      );
+      setBlockingOverlayOpen(open || covered());
     });
     return () => {
       observer.disconnect();
+      window.removeEventListener("resize", refresh);
       unlistenIntent();
     };
   }, [active, browserSessionId]);
@@ -542,6 +570,8 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     };
   }, [activity?.url, blockingOverlayOpen, browserSessionId, tab.url]);
 
+  // An approval's card sits in the card band below the page (3A), so only
+  // overlays park it.
   const parkForOverlay = nativeBrowserOverlayShouldParkSurface({
     overlayOpen: blockingOverlayOpen,
   });
@@ -803,16 +833,26 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           : closedInBackground
             ? null
             : restoreUrl
-              ? "Reload to open this page again."
+              ? askBeforeReopen
+                ? null
+                : "Reload to open this page again."
               : closed
                 ? "This browser session has closed. The agent can open it again."
                 : lostSessionId
                   ? "The live browser session is no longer available."
                   : null;
+  // 11A: an archived chat's browser can't open again; the tab says so.
+  const unavailableChat = agentBrowserChatArchived({
+    hasPage: Boolean(browserSessionId) || !conversationId,
+    chat: { archived: conversationArchived },
+  });
+  const showReopenPrompt =
+    askBeforeReopen && !restorePending && !visibleError && !unavailableChat;
   // Before the agent opens a page, the tab shows the workspace's servers.
   // A page closed in the background also comes back to them; its card says
   // why and offers Reopen.
   const showServers =
+    !unavailableChat &&
     !blockingOverlayOpen &&
     !visibleError &&
     !browserSessionId &&
@@ -824,7 +864,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const cardBand = browserSessionId && !parkForFailure ? noticeLayout.height : 0;
 
   return (
-    <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="bg-bg1 relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorkbenchTabToolbar>
         <PanelHeader size="window" className="px-1.5">
           <Tooltip label="Back">
@@ -958,7 +998,23 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
             draggable={false}
           />
         ) : null}
-        {placeholder ? (
+        {unavailableChat ? (
+          <div className="absolute inset-0 flex">
+            <AgentBrowserArchivedChat
+              onClose={() =>
+                dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tab.id, scope })
+              }
+            />
+          </div>
+        ) : showReopenPrompt ? (
+          <div className="absolute inset-0 flex">
+            <AgentBrowserReopenPrompt
+              url={restoreUrl}
+              pending={restorePending}
+              onReopen={() => void restorePage(restoreUrl)}
+            />
+          </div>
+        ) : placeholder ? (
           <div className="text-fg2 absolute inset-0 flex items-center justify-center p-8 text-center text-sm">
             {placeholder}
           </div>
@@ -985,6 +1041,14 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           data-browser-card-band=""
           className="bg-bg1 shrink-0"
           style={{ height: cardBand }}
+        />
+      ) : null}
+      {/* The pill keeps the tab's bottom edge, under the card stack. */}
+      {active && conversationId && browserSessionId ? (
+        <AgentBrowserTabCards
+          conversationId={conversationId}
+          activity={activity}
+          parked={parkForOverlay}
         />
       ) : null}
     </div>

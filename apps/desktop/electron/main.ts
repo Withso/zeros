@@ -189,6 +189,7 @@ import {
 } from "./agent-control/runtime";
 import {
   browserRendererEventIsCurrent,
+  normalizeBrowserAgentColors,
   normalizeBrowserViewBoundsForHost,
   parseBrowserRestoreRequest,
   shouldRevokeBrowserSurfaceForNavigation,
@@ -1312,6 +1313,12 @@ app.whenReady().then(async () => {
     onStop: (browserSessionId) => {
       browserService?.stopFromControlBar(browserSessionId);
     },
+    onTakeOver: (browserSessionId) => {
+      browserService?.takeOver(browserSessionId);
+    },
+    onResume: (browserSessionId) => {
+      browserService?.resume(browserSessionId);
+    },
   });
   app.once("will-quit", () => agentControlBar.disposeAll());
   const browserReady = startZerosBrowserService({
@@ -1584,6 +1591,22 @@ app.whenReady().then(async () => {
     }
     return (await readyBrowserService()).stopBrowserAction(browserSessionId);
   });
+  setCommand("browser_session_take_over", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId)) {
+      throw new Error("Invalid browser take over request.");
+    }
+    return (await readyBrowserService()).takeOver(browserSessionId);
+  });
+  setCommand("browser_session_resume", async (args, event) => {
+    trustedBrowserWindow(event);
+    const browserSessionId = args.browserSessionId;
+    if (!isBrowserProductId(browserSessionId)) {
+      throw new Error("Invalid browser resume request.");
+    }
+    return (await readyBrowserService()).resume(browserSessionId);
+  });
   setCommand("browser_ui_preferences_update", async (args, event) => {
     trustedBrowserWindow(event);
     // An older renderer's codexNativeEnabled and navigationApproval are
@@ -1594,9 +1617,13 @@ app.whenReady().then(async () => {
     ) {
       throw new Error("Invalid browser UI preferences.");
     }
+    // Colours are optional: an older renderer sends none, and an invalid
+    // pair keeps the current colours.
+    const colors = normalizeBrowserAgentColors(args.colors);
     (await readyBrowserService()).setUiPreferences({
       browserEnabled: args.browserEnabled,
       showAgentCursor: args.showAgentCursor,
+      ...(colors ? { colors } : {}),
     });
     return true;
   });

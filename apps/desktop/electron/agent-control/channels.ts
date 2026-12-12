@@ -10,6 +10,10 @@ export const AGENT_CONTROL_CHANNELS = {
   /** Page → main: whether the pointer is over Stop. A bar floating over
    * other apps takes clicks only there. */
   pointer: "zeros:agent-control:pointer",
+  /** Page → main: the person pressed Take over on a Browser page. */
+  takeOver: "zeros:agent-control:take-over",
+  /** Page → main: the person pressed Resume on a taken-over page. */
+  resume: "zeros:agent-control:resume",
 } as const;
 
 export interface AgentControlOverlayState {
@@ -22,4 +26,11 @@ export interface AgentControlOverlayState {
    * Zeros browser answers to Esc; the computer-use bar floats over the
    * user's own apps and never takes their keys. Absent means true. */
   escapeHint?: boolean;
+  /** Browser pages: `waiting` while an approval waits in the chat, `paused`
+   * after Take over. Absent means the agent is in control. */
+  mode?: "agent" | "waiting" | "paused";
+  /** Browser pages offer Take over before Stop. */
+  takeOver?: boolean;
+  /** Bumped when the person clicks the page; the bar lights Take over. */
+  attention?: number;
 }

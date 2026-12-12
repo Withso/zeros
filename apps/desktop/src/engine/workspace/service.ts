@@ -105,6 +105,7 @@ import { collectExtensionInventory } from "../agents/extension-inventory";
 import { readCursorCommitCredit, writeCursorCommitCredit } from "../agents/adapters/cursor-sdk/commit-credit";
 import { syncPersonalPreferences } from "../settings/preferences";
 import { settingsStoreRevision } from "../settings/store";
+import { applySettingsNoticeChange, listSettingsNotices, markSettingsNoticeShown, SettingsNoticeError } from "../settings/notices";
 import { syncAgentPreferences } from "../settings/agent-preferences";
 import {
   designDirectoryFromSettings,
@@ -4053,6 +4054,24 @@ export class WorkspaceService {
         return this.settingsOp(() =>
           opSettingsMigrateLegacy((params ?? {}) as MigrateLegacyInput),
         );
+      }
+      // LOCAL-ONLY (not on any remote allowlist): notices about this Mac's own settings files. The renderer names a
+      // notice by id; the file and the change it applies come from the engine's own record, never from the client.
+      case "settings.notices.list": {
+        return { notices: listSettingsNotices() };
+      }
+      case "settings.notices.shown": {
+        markSettingsNoticeShown(reqStr(params, "id"));
+        return { ok: true };
+      }
+      case "settings.notices.apply": {
+        try {
+          applySettingsNoticeChange(reqStr(params, "id"));
+        } catch (error) {
+          if (error instanceof SettingsNoticeError) throw new GitError({ code: "VALIDATION_FAILED", message: error.message });
+          throw error;
+        }
+        return { ok: true };
       }
       // ── Chats (sidebar list). Not a restriction-gated write: a chat is the
       // user's own metadata and a remote client edits its list freely (it would

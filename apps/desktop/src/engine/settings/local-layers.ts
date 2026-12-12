@@ -10,6 +10,7 @@ import {
   repoLocalSettingsPath,
   repoSettingsPath,
   seedUserSettingsFromLegacyRoot,
+  setPendingSettingsSetAsideListener,
   stageSettingsFileUpdate,
   userSettingsPath,
   type ReadSettingsResult,
@@ -39,6 +40,7 @@ import {
   withSettingsHeldUntilScreen,
   type StoredSettingsLayer,
 } from "./registry";
+import { recordChangeNotApplied } from "./notices";
 import { settingsSnapshotFrom, writeSettingsSnapshot, writeUnavailableSettingsSnapshot } from "./snapshot";
 import { SCHEMA_URL_REPO, SCHEMA_URL_USER, SCHEMA_URL_WORKSPACE, type RawSettingsDoc } from "./schema";
 import {
@@ -166,6 +168,8 @@ function ensureUserImported(): boolean {
   attempted.clear();
   // This is the engine: a save's pending file copy (the file was held) goes in place on the file's next read.
   enablePendingSettingsReplay();
+  // A copy set aside because its file was edited first is offered back to the person once (D66).
+  setPendingSettingsSetAsideListener(recordChangeNotApplied);
   seedUserSettingsFromLegacyRoot();
   const signature = inputsSignature([userSettingsPath()]);
   userImportRetry = importUserFile() ? null : signature;

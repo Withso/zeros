@@ -71,6 +71,8 @@ export interface McpImportReport {
   /** Keys typed into a settings file that the import moved into the vault (status "imported"), or would have
    *  moved had the vault confirmed the write (status "blocked"). Names only. */
   movedKeys: McpImportSecretName[];
+  /** The settings files those keys were typed into, settings.toml first. Never logged. */
+  movedKeyFiles: string[];
   /** D60: worktree-only server choices that now apply to their whole repository. Reported once, on the run
    *  that imports; there is no stored notice yet. */
   repositoryNotices: McpImportRepositoryNotice[];
@@ -95,6 +97,7 @@ export interface McpImportPlan {
   notes: McpImportNote[];
   secretNames: McpImportSecretName[];
   movedKeys: McpImportSecretName[];
+  movedKeyFiles: string[];
   repositoryNotices: McpImportRepositoryNotice[];
   warnings: string[];
   blocked: string[];
@@ -158,6 +161,7 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
     notes: [],
     secretNames: [],
     movedKeys: [],
+    movedKeyFiles: [],
     repositoryNotices: [],
     warnings: [],
     blocked: [],
@@ -185,7 +189,7 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
     layer: McpImportLayer,
     entries: unknown[],
     out: PlannedServer[],
-    scope: { repoId: string | null; root?: string; secretRoot?: string; mainRoot?: string },
+    scope: { repoId: string | null; file: string; root?: string; secretRoot?: string; mainRoot?: string },
   ) => {
     const names = scopeNames(scope.repoId);
     const fromThisFile = new Set<string>();
@@ -277,6 +281,7 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
       const vaultBacked = !!s.credential_id || original?.auth === "oauth" || original?.auth === "header";
       const sealed = sealedValuesPresent(sealing.values) ? sealing.values : undefined;
       for (const { kind, key } of sealing.moved) plan.movedKeys.push({ layer, server: s.name, kind, key });
+      if (sealing.moved.length && !plan.movedKeyFiles.includes(scope.file)) plan.movedKeyFiles.push(scope.file);
       const planned: PlannedServer = {
         input: {
           id,
@@ -313,9 +318,10 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
     });
   };
 
-  const user = readSettingsFile(userSettingsPath());
+  const userFile = userSettingsPath();
+  const user = readSettingsFile(userFile);
   if (user.error) plan.blocked.push(`user settings file is unreadable: ${user.error}`);
-  else add("user", serverEntries(user.doc, "user"), plan.servers, { repoId: null });
+  else add("user", serverEntries(user.doc, "user"), plan.servers, { repoId: null, file: userFile });
 
   const targets = knownTargets();
   for (const root of targets.roots) {
@@ -326,7 +332,7 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
       plan.blocked.push(`repository settings file is unreadable: ${read.error}`);
       continue;
     }
-    add("repo-local", serverEntries(read.doc, "repo-local"), repoRows, { repoId: projectIdForRoot(root), root, secretRoot: root });
+    add("repo-local", serverEntries(read.doc, "repo-local"), repoRows, { repoId: projectIdForRoot(root), file, root, secretRoot: root });
   }
   const worktreeFiles: Array<{ checkout: string; main: string; file: string; modified: number }> = [];
   for (const checkout of targets.workspaces) {
@@ -353,6 +359,7 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
     }
     add("workspace-local", serverEntries(read.doc, "workspace-local"), workspaceRows, {
       repoId: projectIdForRoot(main),
+      file,
       root: checkout,
       secretRoot: checkout,
       mainRoot: main,
@@ -394,6 +401,7 @@ function emptyReport(status: McpImportReport["status"]): McpImportReport {
     notes: [],
     secretNames: [],
     movedKeys: [],
+    movedKeyFiles: [],
     repositoryNotices: [],
     warnings: [],
     blocked: [],
@@ -454,11 +462,12 @@ export async function importMcpServersFromToml(deps: McpImportDeps): Promise<Mcp
         notes: plan.notes,
         secretNames: plan.secretNames,
         movedKeys: plan.movedKeys,
+        movedKeyFiles: plan.movedKeyFiles,
         repositoryNotices: plan.repositoryNotices,
         warnings: plan.warnings,
         blocked: plan.blocked,
       };
-      if (plan.blocked.length) return { ...report, movedKeys: [], repositoryNotices: [] };
+      if (plan.blocked.length) return { ...report, movedKeys: [], movedKeyFiles: [], repositoryNotices: [] };
       const withAccounts = plan.servers.filter((server) => server.accountId);
       // Never wait for the seed while holding the settings lock: an unreadable host vault never sends one.
       if (withAccounts.length && !seeded) return "needs-seed";
