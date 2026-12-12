@@ -260,7 +260,7 @@ function chart(parent, block, index) {
   let fresh = true;
   const kind = () => state.types[index] || block.chart;
   const draw = () => {
-    instance.setOption(window.chartOptions({ ...block, chart: kind() }, rows, columns, colors, theme, format), fresh);
+    instance.setOption(window.chartOptions({ ...block, chart: kind() }, rows, columns, colors, theme, format), { notMerge: fresh, replaceMerge: ["series"] });
     fresh = false;
     mark();
   };
