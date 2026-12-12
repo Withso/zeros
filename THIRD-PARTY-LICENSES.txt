@@ -737,19 +737,19 @@ PACKAGE INVENTORY (673 resolved package/version records)
   Source: https://github.com/octokit/types.ts
   License documents: 8cd41c03a45e
 
-@openai/codex@0.175.0
+@openai/codex@0.177.0
   License: Apache-2.0
   Surfaces: control plane, root pnpm workspace
   Source: https://github.com/openai/codex
   License documents: 9d71575ecfd9, d17f227e4df5
 
-@openai/codex@0.175.0-darwin-arm64
+@openai/codex@0.177.0-darwin-arm64
   License: Apache-2.0
   Surfaces: desktop packaged runtime (macOS arm64)
   Source: https://github.com/openai/codex
   License documents: 9d71575ecfd9, d17f227e4df5
 
-@openai/codex@0.175.0-linux-x64
+@openai/codex@0.177.0-linux-x64
   License: Apache-2.0
   Surfaces: control plane native runtime (Linux x64)
   Source: https://github.com/openai/codex
@@ -18553,8 +18553,8 @@ the glyphs a terminal program prints.
 ================================================================================
 DOCUMENT 9d71575ecfd9
 SHA-256: 9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915
-Applies to: @openai/codex@0.175.0, @openai/codex@0.175.0-darwin-arm64, @openai/codex@0.175.0-linux-x64
-Source labels: @openai/codex@0.175.0 generated protocol — NOTICE; @openai/codex@0.175.0-darwin-arm64 staged native runtime — NOTICE; @openai/codex@0.175.0-linux-x64 staged native runtime — NOTICE
+Applies to: @openai/codex@0.177.0, @openai/codex@0.177.0-darwin-arm64, @openai/codex@0.177.0-linux-x64
+Source labels: @openai/codex@0.177.0 generated protocol — NOTICE; @openai/codex@0.177.0-darwin-arm64 staged native runtime — NOTICE; @openai/codex@0.177.0-linux-x64 staged native runtime — NOTICE
 ================================================================================
 
 OpenAI Codex
@@ -23457,8 +23457,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT d17f227e4df5
 SHA-256: d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc
-Applies to: @openai/codex@0.175.0, @openai/codex@0.175.0-darwin-arm64, @openai/codex@0.175.0-linux-x64, clean-git-ref@2.0.1
-Source labels: @openai/codex@0.175.0 generated protocol — LICENSE; @openai/codex@0.175.0-darwin-arm64 staged native runtime — LICENSE; @openai/codex@0.175.0-linux-x64 staged native runtime — LICENSE; clean-git-ref@2.0.1 — declared Apache-2.0 terms (archive omitted a standalone file)
+Applies to: @openai/codex@0.177.0, @openai/codex@0.177.0-darwin-arm64, @openai/codex@0.177.0-linux-x64, clean-git-ref@2.0.1
+Source labels: @openai/codex@0.177.0 generated protocol — LICENSE; @openai/codex@0.177.0-darwin-arm64 staged native runtime — LICENSE; @openai/codex@0.177.0-linux-x64 staged native runtime — LICENSE; clean-git-ref@2.0.1 — declared Apache-2.0 terms (archive omitted a standalone file)
 ================================================================================
 
                                  Apache License
