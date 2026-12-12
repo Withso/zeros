@@ -415,7 +415,10 @@ export class CloudV2PromptOutbox {
         SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('receipt',receipt,'payload',payload,'deliveryId',delivery_id)
           || CASE WHEN session_name IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sessionName',session_name) END
           || CASE WHEN person_activity THEN '{}'::jsonb ELSE jsonb_build_object('personActivity',false) END
-          || CASE WHEN $7 THEN jsonb_build_object('senderUserId',creator_user_id) ELSE '{}'::jsonb END
+          -- senderName: 100 characters stays within the contract's 200 UTF-16 units.
+          || CASE WHEN $7 THEN jsonb_build_object('senderUserId',creator_user_id) || coalesce((SELECT jsonb_build_object('senderName',left(name,100))
+            FROM (SELECT coalesce(nullif(btrim(u.display_name),''),nullif(split_part(u.email::text,'@',1),'')) AS name FROM users u
+              WHERE u.id=creator_user_id) sender WHERE name IS NOT NULL),'{}'::jsonb) ELSE '{}'::jsonb END
           ORDER BY created_at,chat_id,sequence) FROM delivered),'[]'::jsonb) AS prompts,
           coalesce((SELECT jsonb_agg(jsonb_build_object('chatId',chat_id,'epoch',epoch) ORDER BY chat_id)
             FROM (SELECT chat_id,epoch::text FROM cloud_v2_prompt_chats

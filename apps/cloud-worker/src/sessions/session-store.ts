@@ -45,6 +45,8 @@ export interface PromptInput {
   planReview?: CloudV2Prompt["planReview"];
   reviewerUserId?: string;
   senderUserId?: string;
+  /** Activated: the sender's name, told to the agent before the message; never part of the bubble. */
+  senderName?: string;
   /** Present only for capability-gated HTTPS sends, never for Local/legacy. */
   outbox?: OutboxInput;
 }
@@ -1200,6 +1202,7 @@ export class SessionStore {
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
         if (input.senderUserId) existing.senderUserId ??= input.senderUserId;
+        if (input.senderName) existing.senderName ??= input.senderName;
         return { entry: existing, duplicate: true };
       }
       if (input.planReview) {
@@ -1264,6 +1267,7 @@ export class SessionStore {
     const { entry } = await this.enqueue(payload.chatId, { requestId: `outbox:${payload.userMessageId}`,
       userMessageId: payload.userMessageId, prompt: payload.prompt, bubble: payload.bubble, startedAt: payload.startedAt,
       ...(item.senderUserId ? { senderUserId: item.senderUserId } : {}),
+      ...(item.senderUserId && item.senderName ? { senderName: item.senderName } : {}),
       ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
       outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit);
     return entry;
