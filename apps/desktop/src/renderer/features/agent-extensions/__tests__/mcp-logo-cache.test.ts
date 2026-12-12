@@ -152,6 +152,24 @@ describe("McpLogoStore", () => {
     expect(store.get(first.key)).toBe(B);
   });
 
+  it("starts no fetch or queued follow-up once the page that asked is gone", async () => {
+    const store = new McpLogoStore(KEY);
+    let shown = true;
+    let release!: (value: string | null) => void;
+    const load = vi.fn((_url: string) => new Promise<string | null>((resolve) => { release = resolve; }));
+    const first = { key: "host:mcp.example.com", candidates: ["https://mcp.example.com/favicon.ico", "https://mcp.example.com/other.png"] };
+    const running = store.resolve(first, deps({}, { load, active: () => shown }));
+    const queued = store.resolve({ key: first.key, candidates: [ICON, ...first.candidates] }, deps({}, { load, active: () => shown }));
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    shown = false;
+    release(null);
+    await running;
+    await queued;
+    expect(load).toHaveBeenCalledTimes(1);
+    // Nothing was recorded, so the logo is still due when the page comes back.
+    expect(store.needsCheck(first, now)).toBe(true);
+  });
+
   it("never stores a remote address, unsafe data or an image it couldn't shrink", async () => {
     const store = new McpLogoStore(KEY);
     await store.resolve({ key: "a", candidates: [FAVICON] }, deps({ [FAVICON]: "https://linear.app/redirected.png" }));

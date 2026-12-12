@@ -71,6 +71,27 @@ describe("MCP logos", () => {
     expect(store.needsCheck({ ...target!, keepCached: false }, 1_000 + 365 * 24 * 60 * 60 * 1000)).toBe(true);
   });
 
+  it("refreshes an expired logo once the failed icon read that kept it goes away", async () => {
+    const failed = { server: { ...linear, url: "https://mcp.linear.app/sse" }, iconsSettled: true, iconsFailed: true, fetchHost: true };
+    const fine = { server: linear, iconsSettled: true, fetchHost: true };
+    await render({ sources: [fine] });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const clock = 1_000 + 365 * 24 * 60 * 60 * 1000;
+    deps = { ...deps, now: () => clock };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render({ sources: [failed, fine] });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(load).toHaveBeenCalledTimes(1);
+
+    // Only keepCached changes: same key, same candidates.
+    await render({ sources: [fine] });
+    await act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it("fetches nothing while hidden, offline or waiting for the gateway, then swaps the tile for the logo", async () => {
     const settled = { server: linear, iconsSettled: true, fetchHost: true };
     await render({ sources: [settled], active: false });

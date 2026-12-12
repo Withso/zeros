@@ -51,6 +51,10 @@ export interface McpLogoDeps {
   /** A stored-size version of an image, or null when it can't be kept. */
   compact: (src: string) => Promise<string | null>;
   now: () => number;
+  /** Whether a page that wants this logo is still shown and online. Checked
+   * before each fetch and before a queued follow-up, so a page that was left
+   * starts no new loads; nothing is recorded for a stopped resolution. */
+  active?: () => boolean;
 }
 
 /** FNV-1a: a short, stable name for a candidate that may be a large data URL. */
@@ -187,7 +191,7 @@ export class McpLogoStore {
       }
       const next: NonNullable<Flight["next"]> = { target, deps, work: Promise.resolve() };
       next.work = running.work.catch(() => {}).then(() => (
-        this.needsCheck(next.target, next.deps.now()) ? this.resolve(next.target, next.deps) : undefined
+        next.deps.active?.() !== false && this.needsCheck(next.target, next.deps.now()) ? this.resolve(next.target, next.deps) : undefined
       ));
       running.next = next;
       return next.work;
@@ -201,6 +205,7 @@ export class McpLogoStore {
         let image: string | null = null;
         try {
           const safe = safeToolImageSource(candidate);
+          if (safe?.startsWith("https:") && deps.active?.() === false) return;
           const loaded = !safe ? null : safe.startsWith("https:") ? await deps.load(safe) : safe;
           const usable = loaded ? safeToolImageSource(loaded) : undefined;
           if (usable && !usable.startsWith("https:")) image = await deps.compact(usable);

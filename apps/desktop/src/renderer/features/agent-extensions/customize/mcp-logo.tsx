@@ -2,7 +2,7 @@
 // tile. It renders from the device cache synchronously, so opening the page
 // or a drawer never shows a placeholder first.
 
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { cn } from "../../../shared/ui/cn";
 import { loadToolArtworkImage } from "../../../platform/native-app-artwork";
@@ -68,9 +68,17 @@ const DEFAULT_DEPS: McpLogoDeps = { load: loadToolArtworkImage, compact: compact
 
 /** Resolves due logos quietly while the page is active and online. */
 export function useMcpLogoRefresh(sources: readonly McpLogoSource[], input: { active: boolean; online: boolean; store?: McpLogoStore; deps?: McpLogoDeps }) {
-  const { active, online, store = mcpLogoStore, deps = DEFAULT_DEPS } = input;
+  const { active, online, store = mcpLogoStore, deps: baseDeps = DEFAULT_DEPS } = input;
+  // Work already queued stops before its next fetch once the page is left.
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = active && online;
+    return () => { live.current = false; };
+  }, [active, online]);
+  const deps = useMemo<McpLogoDeps>(() => ({ ...baseDeps, active: () => live.current }), [baseDeps]);
   const targets = useMemo(() => mcpLogoTargets(sources), [sources]);
-  const signature = useMemo(() => targets.map((target) => `${target.key}=${target.candidates.map(candidateHash).join(",")}`).join("|"), [targets]);
+  // keepCached is part of it: losing it makes an expired logo due again.
+  const signature = useMemo(() => targets.map((target) => `${target.key}=${target.keepCached ? "keep:" : ""}${target.candidates.map(candidateHash).join(",")}`).join("|"), [targets]);
   useEffect(() => {
     if (!active || !online) return;
     const now = deps.now();
