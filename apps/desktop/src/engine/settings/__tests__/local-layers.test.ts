@@ -431,6 +431,29 @@ describe("settings in zeros.db, a file held open by another program", () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain("from-the-app");
   });
 
+  it("keeps a hand edit made while a save's rename was still failing, rather than recording it as the save's base", () => {
+    const root = repo("mcp-held-edited-during", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const edited = '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n[env]\nHAND_VALUE = "from-an-editor"\n';
+    // The editor that holds the file saves it between the save's read and its last rename attempt.
+    setSettingsFileRenameForTesting((from, to) => {
+      if (to === file) writeFileSync(file, edited);
+      held("EPERM")();
+    });
+    patchLocalLayer(ref, { env: { SAVED_VALUE: "from-the-app" } });
+    setSettingsFileRenameForTesting(null);
+
+    expect(readLocalLayer(ref).doc.env).toEqual({ HAND_VALUE: "from-an-editor" });
+    expect(readFileSync(file, "utf8")).toBe(edited);
+    expect(pendingSettingsFileCount()).toBe(0);
+    const kept = readdirSync(path.dirname(pendingSettingsFilePath(file))).filter((name) => name.includes(".conflict-"));
+    expect(kept).toHaveLength(1);
+    expect(JSON.stringify(warn.mock.calls)).toContain("changed after a save");
+  });
+
   it("archives a held workspace file with the save it is still owed, and restores that save", () => {
     const main = repo("ws-held-main");
     git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");

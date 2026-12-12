@@ -94,9 +94,18 @@ export interface ReadSettingsResult {
 }
 
 export function readSettingsFile(filePath: string): ReadSettingsResult {
+  return readSettingsFileAt(filePath);
+}
+
+/** The state of the file a read was based on (`absent`, or `sha256:<hex>` of its bytes), when it is known. */
+interface ReadBase {
+  base?: string;
+}
+
+function readSettingsFileAt(filePath: string, read: ReadBase = {}): ReadSettingsResult {
   let pending: string | null;
   try {
-    pending = takePendingText(filePath);
+    pending = takePendingText(filePath, read);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? "error";
     return { doc: {}, exists: true, error: `the saved copy waiting for ${filePath} could not be read (${code})` };
@@ -107,8 +116,10 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
     text = readBoundedUtf8FileSync(filePath, 4 * 1024 * 1024, { noFollow: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR")
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      read.base = "absent";
       return { doc: {}, exists: false };
+    }
     if (code === "EISDIR") {
       return {
         doc: {},
@@ -122,6 +133,7 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
       error: String((err as Error).message ?? err),
     };
   }
+  read.base = textDigest(text);
   return parseSettingsText(text);
 }
 
@@ -433,7 +445,7 @@ function setPendingCopyAside(filePath: string): void {
  * The text reads use in place of the file: its pending copy while the file is as the save found it. In the engine,
  * one attempt (no waiting) to put that copy in place first. Null when there is none, or the file changed since.
  */
-function takePendingText(filePath: string): string | null {
+function takePendingText(filePath: string, read: ReadBase = {}): string | null {
   const pending = readPendingCopy(filePath);
   if (pending === null) return null;
   let current: string | null | undefined;
@@ -441,20 +453,25 @@ function takePendingText(filePath: string): string | null {
     current = currentFileText(filePath);
   } catch {
     // The file cannot be read now: the copy is what it should say, and nothing is put in place.
+    if (pending.base !== null) read.base = pending.base;
     return pending.text;
   }
+  const currentBase = current === null ? "absent" : textDigest(current);
   if (current === pending.text) {
     if (replayPending) retirePendingQuietly(filePath, pending.text);
+    read.base = currentBase;
     return pending.text;
   }
-  if (pending.base === null || pending.base !== (current === null ? "absent" : textDigest(current))) {
+  if (pending.base === null || pending.base !== currentBase) {
     if (replayPending) setPendingCopyAside(filePath);
     return null;
   }
+  read.base = currentBase;
   // Never recreate a folder that is gone (a removed checkout): the copy waits until it is back.
   if (replayPending && existsSync(path.dirname(filePath))) {
     try {
       writeText(filePath, pending.text, []);
+      read.base = textDigest(pending.text);
     } catch {
       // Still held: reads keep using the pending copy.
     }
@@ -478,7 +495,8 @@ function retirePendingQuietly(filePath: string, text: string): void {
   }
 }
 
-function stageText(filePath: string, text: string): StagedSettingsFile {
+/** `base`: the state of the file `text` was built from, as the save read it; a pending copy records it. */
+function stageText(filePath: string, text: string, base: string | undefined): StagedSettingsFile {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   const discard = () => {
@@ -503,14 +521,8 @@ function stageText(filePath: string, text: string): StagedSettingsFile {
         discard();
         const code = errorCode(err);
         try {
-          // A copy already waiting was based on the same unchanged file (a read checked it), and so is this save.
-          let base: string;
-          try {
-            base = readPendingCopy(filePath)?.base ?? fileBase(filePath);
-          } catch {
-            base = fileBase(filePath);
-          }
-          writePendingText(filePath, text, base);
+          // The file as the save read it, not as it is now: an edit made since must not become the copy's base.
+          writePendingText(filePath, text, base ?? fileBase(filePath));
         } catch (pendingErr) {
           console.warn(`[Zeros] could not replace ${filePath} (${code}) or keep a pending copy (${errorCode(pendingErr)})`);
           throw new Error(
@@ -596,14 +608,15 @@ export function stageSettingsFileUpdate(
   patch: RawSettingsDoc,
   opts: WriteSettingsOptions = {},
 ): StagedSettingsFile {
-  const current = readSettingsFile(filePath);
+  const read: ReadBase = {};
+  const current = readSettingsFileAt(filePath, read);
   if (current.error) {
     throw new Error(
       `refusing to overwrite malformed settings file ${filePath}: ${current.error}`,
     );
   }
   const next = applySettingsPatch(current.doc, patch);
-  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }));
+  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }), read.base);
 }
 
 export function schemaUrlForLayer(layer: "user" | "repo"): string {
