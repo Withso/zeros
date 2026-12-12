@@ -9,6 +9,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Tooltip,
 } from "../../shared/ui/primitives";
 
 /** Asks before deleting a variable something reads: those values fall back
@@ -33,7 +34,12 @@ export function DesignThemeVariableDeleteDialog({
         if (!open) onCancel();
       }}
     >
-      <DialogContent size="sm">
+      <DialogContent
+        size="sm"
+        onSubmitShortcut={() => {
+          if (variable) onDelete(variable);
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Delete {token?.name}?</DialogTitle>
           <DialogDescription>
@@ -46,14 +52,17 @@ export function DesignThemeVariableDeleteDialog({
           <Button variant="ghost" onClick={onCancel}>
             Cancel
           </Button>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              if (variable) onDelete(variable);
-            }}
-          >
-            Delete
-          </Button>
+          <Tooltip label="Delete" shortcut="⌘↩">
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (variable) onDelete(variable);
+              }}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              Delete
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>

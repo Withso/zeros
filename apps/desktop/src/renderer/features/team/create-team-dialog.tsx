@@ -23,6 +23,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../shared/ui/primitives/dialog";
+import { Tooltip } from "../../shared/ui/primitives/tooltip";
 import { controlPlane } from "./control-plane";
 import { setActiveOrganizationSelection } from "./active-team";
 import { requestTeamResync } from "./team-sync";
@@ -116,7 +117,11 @@ export function CreateTeamDialog({
 
   return (
     <Dialog open={open} onOpenChange={(o) => !busy && onOpenChange(o)}>
-      <DialogContent className="max-w-md">
+      <DialogContent
+        className="max-w-md"
+        onSubmitShortcut={() => void create()}
+        submitDisabled={!canCreate}
+      >
         <DialogHeader>
           <DialogTitle>Create team</DialogTitle>
           <DialogDescription>
@@ -165,7 +170,10 @@ export function CreateTeamDialog({
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Acme Inc"
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void create();
+                    if (e.key !== "Enter") return;
+                    // Handled here, so the dialog's ⌘↩ doesn't create twice.
+                    e.preventDefault();
+                    void create();
                   }}
                 />
               </div>
@@ -217,9 +225,15 @@ export function CreateTeamDialog({
             <Button variant="ghost" disabled={busy} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button disabled={!canCreate} onClick={() => void create()}>
-              {busy ? "Creating…" : "Create"}
-            </Button>
+            <Tooltip label="Create team" shortcut="⌘↩">
+              <Button
+                disabled={!canCreate}
+                onClick={() => void create()}
+                aria-keyshortcuts="Meta+Enter Control+Enter"
+              >
+                {busy ? "Creating…" : "Create"}
+              </Button>
+            </Tooltip>
           </div>
         </DialogFooter>
       </DialogContent>

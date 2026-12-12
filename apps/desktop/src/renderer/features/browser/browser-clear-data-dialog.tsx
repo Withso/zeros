@@ -9,6 +9,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  Tooltip,
 } from "@/renderer/shared/ui/primitives";
 
 import { useBrowserTabFeedback } from "./browser-tab-notices";
@@ -94,7 +95,11 @@ export function BrowserClearDataDialog({
         onOpenChange(open);
       }}
     >
-      <DialogContent size="sm">
+      <DialogContent
+        size="sm"
+        onSubmitShortcut={() => void run()}
+        submitDisabled={pending}
+      >
         <DialogHeader>
           <DialogTitle>{copy.title}</DialogTitle>
         </DialogHeader>
@@ -109,13 +114,16 @@ export function BrowserClearDataDialog({
           >
             Cancel
           </Button>
-          <Button
-            variant="destructive"
-            disabled={pending}
-            onClick={() => void run()}
-          >
-            {copy.confirm}
-          </Button>
+          <Tooltip label={copy.confirm} shortcut="⌘↩">
+            <Button
+              variant="destructive"
+              disabled={pending}
+              onClick={() => void run()}
+              aria-keyshortcuts="Meta+Enter Control+Enter"
+            >
+              {copy.confirm}
+            </Button>
+          </Tooltip>
         </DialogFooter>
       </DialogContent>
     </Dialog>
