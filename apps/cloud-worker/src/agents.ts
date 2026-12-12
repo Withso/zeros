@@ -245,7 +245,7 @@ export class Agents {
     return [...this.routes.values()].some(route => sessions.has(route.driver!) && this.mcpRunning(route));
   }
   private mcpRunning(route: Runtime): boolean {
-    return !!route.driver && !route.driver.closed && (!!route.active || !!route.workflowRunning || this.hasBackground(route));
+    return !!route.driver && !route.driver.closed && (!!route.active || !!route.workflowRunning || this.hasBackgroundOrPending(route));
   }
   get runtimeBusy(): boolean {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
@@ -356,7 +356,8 @@ export class Agents {
       return action();
     })();
     this.chatMutations.set(chatId, operation);
-    void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); }).catch(() => {});
+    // Retiring the last route ends its MCP use without a driver callback.
+    void operation.finally(() => { if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId); this.activity(); }).catch(() => {});
     return operation;
   }
 

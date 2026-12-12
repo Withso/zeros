@@ -325,6 +325,25 @@ describe("worker bridge routing through a fake relay", () => {
       drivers[0].complete(); await worker.flush();
     });
 
+    it("keeps it while the turn's background discovery is pending, and drops it when the chat's history is cut", async () => {
+      const { relay, drivers, worker, chat, prompt, op } = await setup();
+      const chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", historyReplacement: 1, mcpServers: [chosen] });
+      const sessionId = await chat();
+      await op("messages.import", { chatId: "chat", messages: [{ msgId: "one", kind: "text", createdAt: 1,
+        payload: JSON.stringify({ id: "one", kind: "text", role: "user", text: "fixture", createdAt: 1 }) }] });
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      await relay.receive({ ...config, loginRevision: "2", historyReplacement: 1, mcpServers: [], mcpKeepRunning: [chosen.id] });
+      (drivers[0] as { backgroundWorkPending?: boolean }).backgroundWorkPending = true;
+      drivers[0].complete(); await worker.flush();
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // Cutting the history retires the chat's route without a driver callback.
+      expect(await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one" })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+      await worker.flush();
+      await expect.poll(() => status(drivers[0], chosen)).toBe(404);
+    });
+
     it("drops one at once when no turn is running", async () => {
       const { relay, drivers, worker, chat, prompt } = await setup();
       const chosen = server("chosen");
