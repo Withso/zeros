@@ -3,6 +3,24 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** A data folder where nothing can be removed or replaced: the pending copies there stay as they are. */
+const fsHooks = vi.hoisted(() => ({ pendingFolderLocked: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const locked = (file: unknown) =>
+    fsHooks.pendingFolderLocked && String(file).includes("settings-pending") && !String(file).includes(".tmp-");
+  const deny = () => {
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  };
+  return {
+    ...actual,
+    rmSync: (file: Parameters<typeof actual.rmSync>[0], options?: Parameters<typeof actual.rmSync>[1]) =>
+      locked(file) ? deny() : actual.rmSync(file, options),
+    renameSync: (from: Parameters<typeof actual.renameSync>[0], to: Parameters<typeof actual.renameSync>[1]) =>
+      locked(to) || locked(from) ? deny() : actual.renameSync(from, to),
+  };
+});
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { projectIdForRoot } from "../../db/projects";
 import {
@@ -20,7 +38,16 @@ import {
 } from "../files";
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
-import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
+import { configureWorkspaceSettingsKeyLookup, readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
+import { FILE_HELD_UNTIL_SCREEN, SETTINGS_REGISTRY, type StoredSettingsLayer } from "../registry";
+import { workspaceSettingsPath } from "../personal-repo";
+import { readDesignStyleBuildPreferences } from "../../design/style-builds";
+import {
+  backupWorkspaceSettings,
+  deleteWorkspaceWithSettings,
+  restoreWorkspaceSettings,
+  workspaceSettingsBackupPath,
+} from "../workspace-settings-backup";
 
 let dir: string;
 const saved = { settingsDir: process.env.ZEROS_USER_SETTINGS_DIR, dataDir: process.env.ZEROS_DATA_DIR };
@@ -208,6 +235,20 @@ describe("repository settings belong to the folder and follow it when it moves (
     expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(after)]));
   });
 
+  it("adopts them after a file save added only file bookkeeping ($schema) to the imported file", () => {
+    const before = repo("bookkept", '[scripts]\nsetup = "old"\n', WIDGETS);
+    expect(setup(before)).toBe("old");
+    opSettingsWrite("repo-local", { scripts: { setup: "new" } }, before);
+    // A literal env value stays in the file; that save writes $schema into it.
+    opSettingsWrite("repo-local", { env: { LITERAL_VALUE: "1" } }, before);
+    expect(readFileSync(path.join(before, ".zeros", "settings.local.toml"), "utf8")).toContain("$schema");
+    const after = path.join(dir, "bookkept-moved");
+    renameSync(before, after);
+    relaunch();
+    expect(setup(after)).toBe("new");
+    expect(new Set(repoRows().map((row) => row.repo_id))).toEqual(new Set([projectIdForRoot(after)]));
+  });
+
   it("shares the main checkout's settings with its worktrees", () => {
     const main = repo("main-checkout", undefined, WIDGETS);
     git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
@@ -344,6 +385,117 @@ describe("settings in zeros.db, a file held open by another program", () => {
     expect(readLocalLayer(ref).doc.env).toBeUndefined();
   });
 
+  it("does not report a save whose older pending copy can neither be removed nor replaced", () => {
+    const root = repo("mcp-held-stale", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+    patchLocalLayer(ref, { env: { FIRST_VALUE: "one" } });
+    setSettingsFileRenameForTesting(null);
+    fsHooks.pendingFolderLocked = true;
+    try {
+      expect(() => patchLocalLayer(ref, { env: { SECOND_VALUE: "two" } })).toThrow(/older copy .* could not be removed \(EACCES\)/);
+      expect(readFileSync(file, "utf8")).toContain('"two"');
+    } finally {
+      fsHooks.pendingFolderLocked = false;
+    }
+    // Once the folder is writable again the newer file wins over the older copy.
+    expect(readLocalLayer(ref).doc.env).toMatchObject({ FIRST_VALUE: "one", SECOND_VALUE: "two" });
+    expect(readFileSync(file, "utf8")).toContain('"two"');
+    expect(pendingSettingsFileCount()).toBe(0);
+  });
+
+  it("keeps a hand edit made after a held save, and keeps the save's copy aside instead of writing it over the edit", () => {
+    const root = repo("mcp-held-edited", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting(held("EPERM"));
+    patchLocalLayer(ref, { env: { SAVED_VALUE: "from-the-app" } });
+    const edited = '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n[env]\nHAND_VALUE = "from-an-editor"\n';
+    writeFileSync(file, edited);
+    setSettingsFileRenameForTesting(null);
+
+    expect(readLocalLayer(ref).doc.env).toEqual({ HAND_VALUE: "from-an-editor" });
+    expect(readFileSync(file, "utf8")).toBe(edited);
+    expect(pendingSettingsFileCount()).toBe(0);
+    const pendingFolder = path.dirname(pendingSettingsFilePath(file));
+    const kept = readdirSync(pendingFolder).filter((name) => name.includes(".conflict-"));
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(path.join(pendingFolder, kept[0]!), "utf8")).toContain("from-the-app");
+    expect(statSync(path.join(pendingFolder, kept[0]!)).mode & 0o777).toBe(0o600);
+    expect(JSON.stringify(warn.mock.calls)).toContain("changed after a save");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("from-the-app");
+  });
+
+  it("keeps a hand edit made while a save's rename was still failing, rather than recording it as the save's base", () => {
+    const root = repo("mcp-held-edited-during", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    readLocalLayer(ref);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const edited = '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n[env]\nHAND_VALUE = "from-an-editor"\n';
+    // The editor that holds the file saves it between the save's read and its last rename attempt.
+    setSettingsFileRenameForTesting((from, to) => {
+      if (to === file) writeFileSync(file, edited);
+      held("EPERM")();
+    });
+    patchLocalLayer(ref, { env: { SAVED_VALUE: "from-the-app" } });
+    setSettingsFileRenameForTesting(null);
+
+    expect(readLocalLayer(ref).doc.env).toEqual({ HAND_VALUE: "from-an-editor" });
+    expect(readFileSync(file, "utf8")).toBe(edited);
+    expect(pendingSettingsFileCount()).toBe(0);
+    const kept = readdirSync(path.dirname(pendingSettingsFilePath(file))).filter((name) => name.includes(".conflict-"));
+    expect(kept).toHaveLength(1);
+    expect(JSON.stringify(warn.mock.calls)).toContain("changed after a save");
+  });
+
+  it("archives a held workspace file with the save it is still owed, and restores that save", () => {
+    const main = repo("ws-held-main");
+    git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "ws-held-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    const file = path.join(worktree, ".zeros", "settings.toml");
+    opSettingsWrite("workspace-local", { scripts: { setup: "before-archive" } }, worktree);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    setSettingsFileRenameForTesting((from, to) => (to === file ? held("EPERM")() : renameSync(from, to)));
+    opSettingsWrite("workspace-local", { scripts: { setup: "acknowledged" } }, worktree);
+    expect(readFileSync(file, "utf8")).toContain("before-archive");
+
+    backupWorkspaceSettings("ws-held", worktree);
+    expect(readFileSync(workspaceSettingsBackupPath("ws-held"), "utf8")).toContain("acknowledged");
+    setSettingsFileRenameForTesting(null);
+    rmSync(path.join(worktree, ".zeros"), { recursive: true, force: true });
+    restoreWorkspaceSettings("ws-held", worktree);
+    expect(readFileSync(file, "utf8")).toContain("acknowledged");
+    expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "acknowledged" });
+  });
+
+  it("refuses to archive a workspace with both private settings files, unless the branch tracks settings.toml", () => {
+    const main = repo("ws-two-files-main");
+    const commit = (cwd: string, ...args: string[]) =>
+      git(cwd, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", ...args);
+    commit(main, "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "ws-two-files-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    mkdirSync(path.join(worktree, ".zeros"), { recursive: true });
+    writeFileSync(path.join(worktree, ".zeros", "settings.toml"), '[scripts]\nsetup = "selected"\n');
+    // An archive hook can create the older name after settings were checked.
+    writeFileSync(path.join(worktree, ".zeros", "settings.local.toml"), '[scripts]\nsetup = "created-by-a-hook"\n');
+    expect(() => backupWorkspaceSettings("ws-two-files", worktree)).toThrow(/Both workspace settings\.toml and settings\.local\.toml exist/);
+    expect(existsSync(workspaceSettingsBackupPath("ws-two-files"))).toBe(false);
+
+    // A tracked settings.toml is the branch's own file: the private one is settings.local.toml.
+    git(worktree, "add", "-f", ".zeros/settings.toml");
+    commit(worktree, "-m", "track settings");
+    backupWorkspaceSettings("ws-two-files", worktree);
+    expect(readFileSync(workspaceSettingsBackupPath("ws-two-files"), "utf8")).toContain("created-by-a-hook");
+  });
+
   it("builds the next save on the values a held file is still owed", () => {
     const root = repo("mcp-held-next", '[mcp]\n[[mcp.servers]]\nname = "docs"\ncommand = "docs-server"\n');
     const file = path.join(root, ".zeros", "settings.local.toml");
@@ -362,17 +514,17 @@ describe("settings in zeros.db, a file held open by another program", () => {
 });
 
 describe("settings in zeros.db", () => {
-  it("imports settings.toml once: later edits to the file do not replace stored Git settings, and saving them leaves the file as it is", () => {
+  it("imports settings.toml once: later edits to the file do not replace the stored branch prefix, and saving them leaves the file as it is", () => {
     const file = path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
-    writeFileSync(file, '[git]\nbase_branch = "develop"\n');
+    writeFileSync(file, '[git]\nbranch_prefix = "develop"\n');
     importLocalSettingsAtBoot();
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "develop" });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "develop" });
 
-    writeFileSync(file, '[git]\nbase_branch = "edited-by-hand"\n');
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "develop" });
-    opSettingsWrite("user", { git: { base_branch: "release" } });
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "release" });
-    expect(readFileSync(file, "utf8")).toBe('[git]\nbase_branch = "edited-by-hand"\n');
+    writeFileSync(file, '[git]\nbranch_prefix = "edited-by-hand"\n');
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "develop" });
+    opSettingsWrite("user", { git: { branch_prefix: "release" } });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "release" });
+    expect(readFileSync(file, "utf8")).toBe('[git]\nbranch_prefix = "edited-by-hand"\n');
     expect(opSettingsRead("user").path).toMatch(/zeros\.db#user$/);
   });
 
@@ -385,20 +537,26 @@ describe("settings in zeros.db", () => {
   });
 
   it("imports from each channel's own settings folder into its own database (D55)", () => {
-    writeFileSync(path.join(settingsDir("stable-settings"), "settings.toml"), '[git]\nbase_branch = "stable"\n');
+    // git.branch_prefix lives in zeros.db for this layer: a shared database would leak Beta's edit into Stable.
+    writeFileSync(path.join(settingsDir("stable-settings"), "settings.toml"), '[git]\nbranch_prefix = "stable"\n');
     useDb("stable");
     importLocalSettingsAtBoot();
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "stable" });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "stable" });
 
-    writeFileSync(path.join(settingsDir("beta-settings"), "settings.toml"), '[git]\nbase_branch = "beta"\n');
+    writeFileSync(path.join(settingsDir("beta-settings"), "settings.toml"), '[git]\nbranch_prefix = "beta"\n');
     useDb("beta");
     importLocalSettingsAtBoot();
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "beta" });
-    opSettingsWrite("user", { git: { base_branch: "beta-edit" } });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "beta" });
+    opSettingsWrite("user", { git: { branch_prefix: "beta-edit" } });
 
     process.env.ZEROS_USER_SETTINGS_DIR = path.join(dir, "stable-settings");
     useDb("stable");
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "stable" });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "stable" });
+
+    process.env.ZEROS_USER_SETTINGS_DIR = path.join(dir, "beta-settings");
+    useDb("beta");
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "beta-edit" });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "beta-edit" } });
   });
 
   it("keeps MCP servers in the repository file while other values go to zeros.db", () => {
@@ -452,5 +610,257 @@ describe("settings in zeros.db", () => {
     publishSettingsSnapshot();
     expect(existsSync(settingsSnapshotPath())).toBe(true);
     expect(readSettingsSnapshot().doc).toEqual({ providers: { claude: { executable_path: "/opt/claude/bin/claude" } } });
+  });
+});
+
+describe("the snapshot Electron reads", () => {
+  it("is published before a user save returns, and a save it does not reach is reported and retried", () => {
+    opSettingsWrite("user", { providers: { claude: { executable_path: "/opt/claude/a" } } });
+    expect(readSettingsSnapshot().doc).toEqual({ providers: { claude: { executable_path: "/opt/claude/a" } } });
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    // A folder where the snapshot belongs: it cannot be replaced.
+    rmSync(settingsSnapshotPath());
+    mkdirSync(path.join(settingsSnapshotPath(), "occupied"), { recursive: true });
+    expect(() => opSettingsWrite("user", { providers: { claude: { executable_path: "/opt/claude/b" } } })).toThrow(
+      /Settings were saved, but the copy of them Zeros uses to start sign-in could not be updated/,
+    );
+    expect(readSettingsLayer({ layer: "user" }).doc).toMatchObject({ providers: { claude: { executable_path: "/opt/claude/b" } } });
+    opSettingsResolve();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    rmSync(settingsSnapshotPath(), { recursive: true });
+    // Any later read publishes it; no other settings change is needed.
+    opSettingsResolve();
+    expect(readSettingsSnapshot().doc).toEqual({ providers: { claude: { executable_path: "/opt/claude/b" } } });
+  });
+});
+
+describe("settings that have no screen yet stay in the file (D62)", () => {
+  const userFile = () => path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
+  const build = (output: string, command: string) => `[[design.style_builds]]\noutput = "${output}"\ncommand = "${command}"\n`;
+
+  // The key/layer pairs a screen writes today; every other stored pair must be in FILE_HELD_UNTIL_SCREEN.
+  const SCREENS: Record<string, readonly StoredSettingsLayer[]> = {
+    // Repository settings (repositories-panel.tsx, run-actions-section.tsx, repository-behavior-settings.tsx,
+    // fetch-submodules-setting.tsx, files-to-copy-section.tsx) write the repository layer.
+    "scripts.setup": ["repo-local"],
+    "scripts.archive": ["repo-local"],
+    "scripts.run": ["repo-local"],
+    "scripts.run_actions": ["repo-local"],
+    "scripts.run_mode": ["repo-local"],
+    "scripts.auto_run_after_setup": ["repo-local"],
+    "git.remote": ["repo-local"],
+    "git.base_branch": ["repo-local"],
+    "git.delete_branch_on_archive": ["repo-local"],
+    "git.archive_on_merge": ["repo-local"],
+    "git.fetch_submodules": ["repo-local"],
+    "prompts.general": ["repo-local"],
+    "models.review": ["repo-local"],
+    "workspaces.path": ["repo-local"],
+    "file_include_globs": ["repo-local"],
+    // Git defaults (git-defaults-section.tsx) write the user layer.
+    "git.branch_prefix_type": ["user"],
+    "git.branch_prefix": ["user"],
+    // The Design directory menu writes the workspace layer; Design's adopt, rename and remove the repository layer.
+    "design.directory": ["repo-local", "workspace-local"],
+    "design.directory_id": ["repo-local", "workspace-local"],
+  };
+  const userScreen = (key: string) =>
+    ["models.", "browser.", "computer_use.", "simulators.", "preferences."].some((prefix) => key.startsWith(prefix)) || key === "providers";
+
+  it("lists every stored key/layer pair without a screen, and only those", () => {
+    for (const entry of SETTINGS_REGISTRY) {
+      const key = entry.path.join(".");
+      const held = FILE_HELD_UNTIL_SCREEN[key] ?? [];
+      if (entry.deprecated || entry.owner || entry.page === "internal" || key === "mcp.servers" || key === "env") {
+        expect(held, key).toEqual([]);
+        continue;
+      }
+      const screens = SCREENS[key] ?? (entry.layers.length === 1 && entry.layers[0] === "user" && userScreen(key) ? ["user"] : []);
+      for (const layer of entry.layers) expect([held.includes(layer), screens.includes(layer)], `${key} in ${layer}`).toContainEqual(true);
+      for (const layer of held) {
+        expect(entry.layers, `${key} in ${layer}`).toContain(layer);
+        expect(screens, `${key} in ${layer}`).not.toContain(layer);
+      }
+    }
+  });
+
+  it("picks up a personal style build added to settings.toml after the import, without keeping it in zeros.db", () => {
+    writeFileSync(userFile(), '[git]\nbranch_prefix = "develop"\n');
+    importLocalSettingsAtBoot();
+    const root = repo("styled");
+    expect(readDesignStyleBuildPreferences(root).personal.size).toBe(0);
+
+    writeFileSync(userFile(), `[git]\nbranch_prefix = "edited"\n${build(".zeros/design-styles/app.css", "pnpm styles")}`);
+    expect(opSettingsResolve(root).effective.design).toMatchObject({
+      style_builds: [{ output: ".zeros/design-styles/app.css", command: "pnpm styles" }],
+    });
+    expect(readDesignStyleBuildPreferences(root).personal.get(".zeros/design-styles/app.css")).toMatchObject({ command: "pnpm styles" });
+    // A setting with a screen in this layer still ignores the later edit.
+    expect(opSettingsResolve(root).effective.git).toMatchObject({ branch_prefix: "develop" });
+    expect(readSettingsLayer({ layer: "user" }).doc.design).toBeUndefined();
+
+    writeFileSync(userFile(), '[design]\nrepository_style_builds = false\n');
+    expect(readDesignStyleBuildPreferences(root)).toEqual({ personal: new Map(), repositoryBuilds: false });
+  });
+
+  it("picks up a settings.toml setup script edited after the import, while the repository's setup stays in zeros.db", () => {
+    writeFileSync(userFile(), '[scripts]\nsetup = "user-setup"\n[git]\nbranch_prefix = "mine"\n');
+    importLocalSettingsAtBoot();
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "mine" } });
+    expect(opSettingsResolve().effective.scripts).toMatchObject({ setup: "user-setup" });
+
+    // The user layer has no setup screen: a hand edit wins at once, and a write goes to the file.
+    writeFileSync(userFile(), '[scripts]\nsetup = "edited-setup"\n[git]\nbranch_prefix = "edited"\n');
+    expect(opSettingsResolve().effective.scripts).toMatchObject({ setup: "edited-setup" });
+    // Git defaults write the user layer's branch prefix: zeros.db keeps it and ignores the edit.
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "mine" });
+    opSettingsWrite("user", { scripts: { setup: "written-setup" }, git: { branch_prefix: "written" } });
+    expect(readFileSync(userFile(), "utf8")).toContain('setup = "written-setup"');
+    expect(readFileSync(userFile(), "utf8")).toContain('branch_prefix = "edited"');
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "written" } });
+
+    // Repository settings write the repository layer's setup: zeros.db keeps it and ignores the edit.
+    const root = repo("screened", '[scripts]\nsetup = "repo-setup"\n');
+    expect(setup(root)).toBe("repo-setup");
+    writeOwnFile(root, '[scripts]\nsetup = "edited-repo-setup"\n');
+    expect(setup(root)).toBe("repo-setup");
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: root }).doc).toEqual({ scripts: { setup: "repo-setup" } });
+  });
+
+  it("keeps a workspace's Design directory in zeros.db and its setup script in the workspace file", () => {
+    const main = repo("ws-main");
+    git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "ws-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    const ref = { layer: "workspace-local" as const, checkout: worktree };
+
+    opSettingsWrite("workspace-local", { design: { directory: "designs" }, scripts: { setup: "ws-setup" } }, worktree);
+    const file = path.join(worktree, ".zeros", "settings.toml");
+    expect(workspaceSettingsPath(worktree)).toBe(file);
+    expect(readFileSync(file, "utf8")).toContain('setup = "ws-setup"');
+    expect(readFileSync(file, "utf8")).not.toContain("designs");
+    expect(readSettingsLayer(ref).doc).toEqual({ design: { directory: "designs" } });
+
+    writeFileSync(file, '[design]\ndirectory = "edited"\n[scripts]\nsetup = "edited-setup"\n', { mode: 0o600 });
+    expect(opSettingsResolve(worktree, main).effective.design).toMatchObject({ directory: "designs" });
+    expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "edited-setup" });
+  });
+
+  it("writes a repository's setting without a screen into its personal file, and a screen-backed one into zeros.db", () => {
+    const root = repo("held", '[scripts]\nsetup = "make"\n');
+    const file = path.join(root, ".zeros", "settings.local.toml");
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    expect(setup(root)).toBe("make");
+
+    opSettingsWrite("repo-local", { scripts: { archive_required: true, archive_timeout_seconds: 90 }, design: { style_builds: [{ output: "a.css", command: "make css" }] } }, root);
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("archive_required = true");
+    expect(text).toContain("archive_timeout_seconds = 90");
+    expect(text).toContain('command = "make css"');
+    expect(readSettingsLayer(ref).doc).toEqual({ scripts: { setup: "make" } });
+    expect(opSettingsRead("repo-local", root).doc).toMatchObject({
+      scripts: { setup: "make", archive_required: true, archive_timeout_seconds: 90 },
+      design: { style_builds: [{ output: "a.css", command: "make css" }] },
+    });
+
+    // The file is the live source: a hand edit wins at once, while the screen-backed setup keeps its stored value.
+    writeFileSync(file, readFileSync(file, "utf8").replace('setup = "make"', 'setup = "edited"').replace("archive_timeout_seconds = 90", "archive_timeout_seconds = 5"));
+    expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "make", archive_timeout_seconds: 5 });
+
+    opSettingsWrite("repo-local", { scripts: { archive_timeout_seconds: null }, design: { style_builds: null } }, root);
+    expect(readFileSync(file, "utf8")).not.toMatch(/archive_timeout_seconds|style_builds/);
+    expect(opSettingsResolve(root).effective.scripts).toMatchObject({ setup: "make", archive_required: true });
+  });
+
+  it("ignores a copy an earlier import put in zeros.db and reads the file", () => {
+    const root = repo("earlier", '[design]\nrepository_style_builds = false\n');
+    const ref = { layer: "repo-local" as const, repoRoot: root };
+    expect(readLocalLayer(ref).doc).toEqual({ design: { repository_style_builds: false } });
+    withSettingsTransaction((tx) => tx.writeLayer(ref, { design: { repository_style_builds: true }, scripts: { setup: "make" } }));
+    expect(readLocalLayer(ref).doc).toEqual({ design: { repository_style_builds: false }, scripts: { setup: "make" } });
+
+    patchLocalLayer(ref, { scripts: { setup: "npm ci" } });
+    expect(readSettingsLayer(ref).doc).toEqual({ scripts: { setup: "npm ci" } });
+    expect(readLocalLayer(ref).doc).toEqual({ design: { repository_style_builds: false }, scripts: { setup: "npm ci" } });
+  });
+
+  it("keeps a value the retired committed file supplies when a save versions the personal file", () => {
+    const root = repo("committed");
+    mkdirSync(path.join(root, ".zeros"), { recursive: true });
+    writeFileSync(path.join(root, ".zeros", "settings.toml"), '[prompts]\ncode_review = "Be brief."\n');
+    expect(opSettingsResolve(root).effective.prompts).toMatchObject({ code_review: "Be brief." });
+
+    opSettingsWrite("repo-local", { scripts: { setup: "make" } }, root);
+    expect(readFileSync(path.join(root, ".zeros", "settings.local.toml"), "utf8")).toContain('code_review = "Be brief."');
+    expect(opSettingsResolve(root).effective.prompts).toMatchObject({ code_review: "Be brief." });
+    expect(setup(root)).toBe("make");
+  });
+});
+
+describe("a permanently deleted workspace's settings", () => {
+  it("are deleted with its record in one transaction, so a failed delete can be retried", () => {
+    const checkout = path.join(dir, "deleted-workspace");
+    configureWorkspaceSettingsKeyLookup((root) => (root === checkout ? "ws-deleted" : null));
+    const ref = { layer: "workspace-local" as const, checkout };
+    withSettingsTransaction((tx) => tx.writeLayer(ref, { design: { directory: "designs" } }));
+    mkdirSync(path.dirname(workspaceSettingsBackupPath("ws-deleted")), { recursive: true });
+    writeFileSync(workspaceSettingsBackupPath("ws-deleted"), "", { mode: 0o600, flag: "wx" });
+    const db = openZerosDb();
+    db.exec("CREATE TEMP TABLE workspace_records (id TEXT); INSERT INTO workspace_records VALUES ('ws-deleted')");
+    const deleteRecord = () => db.prepare("DELETE FROM workspace_records WHERE id = 'ws-deleted'").run();
+    db.exec("CREATE TEMP TRIGGER fail_settings_delete BEFORE DELETE ON workspace_settings BEGIN SELECT RAISE(ABORT, 'database is busy'); END");
+
+    expect(() => deleteWorkspaceWithSettings("ws-deleted", deleteRecord)).toThrow("database is busy");
+    expect(db.prepare("SELECT id FROM workspace_records").all()).toEqual([{ id: "ws-deleted" }]);
+    expect(readSettingsLayer(ref).doc).toEqual({ design: { directory: "designs" } });
+    expect(existsSync(workspaceSettingsBackupPath("ws-deleted"))).toBe(true);
+
+    db.exec("DROP TRIGGER fail_settings_delete");
+    deleteWorkspaceWithSettings("ws-deleted", deleteRecord);
+    expect(db.prepare("SELECT id FROM workspace_records").all()).toEqual([]);
+    expect(readSettingsLayer(ref).exists).toBe(false);
+    expect(existsSync(workspaceSettingsBackupPath("ws-deleted"))).toBe(false);
+  });
+});
+
+describe("a private settings file a branch tracks", () => {
+  const commit = (cwd: string, ...args: string[]) =>
+    git(cwd, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", ...args);
+  const trackOnBranch = (cwd: string, branch: string, relative: string, text: string) => {
+    git(cwd, "checkout", "-q", "-b", branch);
+    mkdirSync(path.join(cwd, ".zeros"), { recursive: true });
+    writeFileSync(path.join(cwd, relative), text);
+    git(cwd, "add", "-f", relative);
+    commit(cwd, "-m", "track settings");
+  };
+
+  it("is not read as the repository's personal settings after a branch switch", () => {
+    const root = repo("tracked-later");
+    commit(root, "--allow-empty", "-m", "init");
+    opSettingsWrite("repo-local", { scripts: { setup: "stored" } }, root);
+    expect(opSettingsResolve(root).effective.prompts).not.toMatchObject({ code_review: "from-branch" });
+
+    trackOnBranch(root, "tracks-private", ".zeros/settings.local.toml", '[prompts]\ncode_review = "from-branch"\n');
+    const resolved = opSettingsResolve(root);
+    expect(resolved.effective.prompts).not.toMatchObject({ code_review: "from-branch" });
+    expect(resolved.effective.scripts).toMatchObject({ setup: "stored" });
+    expect(resolved.warnings.some((warning) => warning.includes("is tracked by Git"))).toBe(true);
+  });
+
+  it("is not read as a workspace's personal settings after a branch switch", () => {
+    const main = repo("tracked-later-main");
+    commit(main, "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "tracked-later-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    opSettingsWrite("workspace-local", { design: { directory: "designs" } }, worktree);
+    expect(opSettingsResolve(worktree, main).effective.scripts).not.toMatchObject({ setup: "from-branch" });
+
+    trackOnBranch(worktree, "tracks-private", ".zeros/settings.local.toml", '[scripts]\nsetup = "from-branch"\n');
+    const resolved = opSettingsResolve(worktree, main);
+    expect(resolved.effective.scripts).not.toMatchObject({ setup: "from-branch" });
+    expect(resolved.effective.design).toMatchObject({ directory: "designs" });
+    expect(resolved.warnings.some((warning) => warning.includes("is tracked by Git"))).toBe(true);
   });
 });

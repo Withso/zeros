@@ -94,9 +94,18 @@ export interface ReadSettingsResult {
 }
 
 export function readSettingsFile(filePath: string): ReadSettingsResult {
+  return readSettingsFileAt(filePath);
+}
+
+/** The state of the file a read was based on (`absent`, or `sha256:<hex>` of its bytes), when it is known. */
+interface ReadBase {
+  base?: string;
+}
+
+function readSettingsFileAt(filePath: string, read: ReadBase = {}): ReadSettingsResult {
   let pending: string | null;
   try {
-    pending = takePendingText(filePath);
+    pending = takePendingText(filePath, read);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code ?? "error";
     return { doc: {}, exists: true, error: `the saved copy waiting for ${filePath} could not be read (${code})` };
@@ -107,8 +116,10 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
     text = readBoundedUtf8FileSync(filePath, 4 * 1024 * 1024, { noFollow: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR")
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      read.base = "absent";
       return { doc: {}, exists: false };
+    }
     if (code === "EISDIR") {
       return {
         doc: {},
@@ -122,6 +133,7 @@ export function readSettingsFile(filePath: string): ReadSettingsResult {
       error: String((err as Error).message ?? err),
     };
   }
+  read.base = textDigest(text);
   return parseSettingsText(text);
 }
 
@@ -281,9 +293,11 @@ function renameWithRetry(from: string, to: string, delays: readonly number[] = R
 
 /**
  * Text a committed save could not put in place (the file stayed held after the retries) waits in a pending copy:
- * what the file should say. Reads prefer it, and the engine's next read or write of the file puts it in place first,
- * also after a restart. The copy may hold MCP servers and env values that never go to zeros.db, so it is owner-only
- * and kept in this app's data folder, never in a checkout where `git add -A` could pick it up.
+ * what the file should say. It records the file it was based on; while the file is unchanged, reads prefer the copy
+ * and the engine's next read or write of the file puts it in place first, also after a restart. A file changed since
+ * (an editor saved it) wins: the copy is kept aside, never written over that edit. The copy may hold MCP servers and
+ * env values that never go to zeros.db, so it is owner-only and kept in this app's data folder, never in a checkout
+ * where `git add -A` could pick it up.
  */
 export function pendingSettingsFilePath(filePath: string): string {
   const name = createHash("sha256").update(path.resolve(filePath)).digest("hex");
@@ -314,12 +328,58 @@ function errorCode(error: unknown): string {
   return (error as NodeJS.ErrnoException | null)?.code ?? "error";
 }
 
-function writePendingText(filePath: string, text: string): void {
+/** The first line of a pending copy: the state of the file the save was based on (`absent`, or `sha256:<hex>`). */
+const PENDING_BASE_PREFIX = "# zeros-pending-base: ";
+
+function textDigest(text: string): string {
+  return `sha256:${createHash("sha256").update(text).digest("hex")}`;
+}
+
+/** The file's current text, null when it does not exist; other read errors are thrown. */
+function currentFileText(filePath: string): string | null {
+  try {
+    return readBoundedUtf8FileSync(filePath, 4 * 1024 * 1024, { noFollow: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
+}
+
+function fileBase(filePath: string): string {
+  const text = currentFileText(filePath);
+  return text === null ? "absent" : textDigest(text);
+}
+
+interface PendingCopy {
+  /** The file state the save was based on; null for a copy that does not record one. */
+  base: string | null;
+  text: string;
+}
+
+function readPendingCopy(filePath: string): PendingCopy | null {
+  const pending = pendingSettingsFilePath(filePath);
+  if (!existsSync(pending)) return null;
+  let raw: string;
+  try {
+    raw = readBoundedUtf8FileSync(pending, 4 * 1024 * 1024, { noFollow: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw err;
+  }
+  if (!raw.startsWith(PENDING_BASE_PREFIX)) return { base: null, text: raw };
+  const end = raw.indexOf("\n");
+  if (end < 0) return { base: null, text: raw };
+  return { base: raw.slice(PENDING_BASE_PREFIX.length, end), text: raw.slice(end + 1) };
+}
+
+function writePendingText(filePath: string, text: string, base: string): void {
   const pending = pendingSettingsFilePath(filePath);
   mkdirSync(path.dirname(pending), { recursive: true, mode: 0o700 });
   const tmp = `${pending}.tmp-${process.pid}-${randomUUID()}`;
   try {
-    writeFileSync(tmp, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    writeFileSync(tmp, `${PENDING_BASE_PREFIX}${base}\n${text}`, { encoding: "utf8", mode: 0o600, flag: "wx" });
     renameSync(tmp, pending);
   } catch (err) {
     try {
@@ -330,12 +390,25 @@ function writePendingText(filePath: string, text: string): void {
   }
 }
 
-/** The file now says what its pending copy held, or more; a copy left behind would hide later changes. */
-function removePendingText(filePath: string): void {
+/**
+ * The file now says `text`, which holds what its pending copy held, or more; a copy left behind would replace it on
+ * the next read. When the copy cannot be removed, it is replaced by `text`; when neither works, this throws, so the
+ * save is not reported as done while its older values would come back.
+ */
+function retirePendingText(filePath: string, text: string): void {
   try {
     rmSync(pendingSettingsFilePath(filePath), { force: true });
+    return;
   } catch (err) {
-    console.warn(`[Zeros] could not remove the saved copy waiting for ${filePath} (${errorCode(err)})`);
+    const code = errorCode(err);
+    try {
+      writePendingText(filePath, text, textDigest(text));
+    } catch (replaceErr) {
+      console.warn(`[Zeros] could not remove the older copy waiting for ${filePath} (${code}) or replace it (${errorCode(replaceErr)})`);
+      throw new Error(
+        `Settings were saved to ${filePath}, but an older copy of it waiting in the Zeros data folder could not be removed (${code}), so its earlier values could come back. Check that Zeros can write its data folder, then save again.`,
+      );
+    }
   }
 }
 
@@ -352,33 +425,78 @@ function writeText(filePath: string, text: string, delays?: readonly number[]): 
     }
     throw err;
   }
-  removePendingText(filePath);
+  retirePendingText(filePath, text);
 }
 
-/** The pending copy's text, if any; in the engine, one attempt (no waiting) to put it in place first. */
-function takePendingText(filePath: string): string | null {
+/** A file edited after the save its pending copy holds: the edit stays, and the copy is kept aside rather than lost. */
+function setPendingCopyAside(filePath: string): void {
   const pending = pendingSettingsFilePath(filePath);
-  if (!existsSync(pending)) return null;
-  let text: string;
   try {
-    text = readBoundedUtf8FileSync(pending, 4 * 1024 * 1024, { noFollow: true });
+    renameSync(pending, `${pending}.conflict-${Date.now()}`);
+    console.warn(
+      `[Zeros] ${filePath} changed after a save that was waiting to be written to it; the file was kept, and the save's copy was set aside in the Zeros data folder (settings-pending)`,
+    );
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw err;
+    console.warn(`[Zeros] ${filePath} changed after a save that was waiting to be written to it; its copy could not be set aside (${errorCode(err)})`);
   }
+}
+
+/**
+ * The text reads use in place of the file: its pending copy while the file is as the save found it. In the engine,
+ * one attempt (no waiting) to put that copy in place first. Null when there is none, or the file changed since.
+ */
+function takePendingText(filePath: string, read: ReadBase = {}): string | null {
+  const pending = readPendingCopy(filePath);
+  if (pending === null) return null;
+  let current: string | null | undefined;
+  try {
+    current = currentFileText(filePath);
+  } catch {
+    // The file cannot be read now: the copy is what it should say, and nothing is put in place.
+    if (pending.base !== null) read.base = pending.base;
+    return pending.text;
+  }
+  const currentBase = current === null ? "absent" : textDigest(current);
+  if (current === pending.text) {
+    if (replayPending) retirePendingQuietly(filePath, pending.text);
+    read.base = currentBase;
+    return pending.text;
+  }
+  if (pending.base === null || pending.base !== currentBase) {
+    if (replayPending) setPendingCopyAside(filePath);
+    return null;
+  }
+  read.base = currentBase;
   // Never recreate a folder that is gone (a removed checkout): the copy waits until it is back.
   if (replayPending && existsSync(path.dirname(filePath))) {
     try {
-      writeText(filePath, text, []);
+      writeText(filePath, pending.text, []);
+      read.base = textDigest(pending.text);
     } catch {
       // Still held: reads keep using the pending copy.
     }
   }
-  return text;
+  return pending.text;
 }
 
-function stageText(filePath: string, text: string): StagedSettingsFile {
+/**
+ * The file's text as reads see it, invalid TOML included: the save still waiting for a held file, else the file's
+ * own bytes; null when neither exists. A waiting copy that cannot be read is an error, not the older file.
+ */
+export function readSettingsFileText(filePath: string): string | null {
+  return takePendingText(filePath) ?? currentFileText(filePath);
+}
+
+function retirePendingQuietly(filePath: string, text: string): void {
+  try {
+    retirePendingText(filePath, text);
+  } catch {
+    // The copy says what the file says: reading it changes nothing.
+  }
+}
+
+/** `base`: the state of the file `text` was built from, as the save read it; a pending copy records it. */
+function stageText(filePath: string, text: string, base: string | undefined): StagedSettingsFile {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
   const discard = () => {
@@ -403,7 +521,8 @@ function stageText(filePath: string, text: string): StagedSettingsFile {
         discard();
         const code = errorCode(err);
         try {
-          writePendingText(filePath, text);
+          // The file as the save read it, not as it is now: an edit made since must not become the copy's base.
+          writePendingText(filePath, text, base ?? fileBase(filePath));
         } catch (pendingErr) {
           console.warn(`[Zeros] could not replace ${filePath} (${code}) or keep a pending copy (${errorCode(pendingErr)})`);
           throw new Error(
@@ -413,7 +532,7 @@ function stageText(filePath: string, text: string): StagedSettingsFile {
         console.warn(`[Zeros] could not replace ${filePath} (${code}); a pending copy will be written on its next read or save`);
         return;
       }
-      removePendingText(filePath);
+      retirePendingText(filePath, text);
     },
     discard,
   };
@@ -489,14 +608,15 @@ export function stageSettingsFileUpdate(
   patch: RawSettingsDoc,
   opts: WriteSettingsOptions = {},
 ): StagedSettingsFile {
-  const current = readSettingsFile(filePath);
+  const read: ReadBase = {};
+  const current = readSettingsFileAt(filePath, read);
   if (current.error) {
     throw new Error(
       `refusing to overwrite malformed settings file ${filePath}: ${current.error}`,
     );
   }
   const next = applySettingsPatch(current.doc, patch);
-  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }));
+  return stageText(filePath, settingsFileText(next, { ...opts, existingText: current.text }), read.base);
 }
 
 export function schemaUrlForLayer(layer: "user" | "repo"): string {

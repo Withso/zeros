@@ -246,13 +246,14 @@ describe("personal workspace overrides", () => {
   });
 
   it("saves workspace overrides without creating files the checkout's ignore rules would expose", () => {
-    opSettingsWrite("repo-local", { git: { remote: "origin" } }, repo);
+    opSettingsWrite("repo-local", { design: { directory: "design" } }, repo);
     writeFileSync(path.join(first, ".gitignore"), "!.zeros/settings.toml\n");
-    opSettingsWrite("workspace-local", { git: { remote: "fork" } }, first);
-    expect(opSettingsResolve(first).effective.git).toMatchObject({ remote: "fork" });
+    // The Design directory menu's workspace selection lives in zeros.db, so no file is written.
+    opSettingsWrite("workspace-local", { design: { directory: "fork" } }, first);
+    expect(opSettingsResolve(first).effective.design).toMatchObject({ directory: "fork" });
     expect(git(first, "status", "--porcelain")).toBe("?? .gitignore\n");
-    expect(opSettingsResolve(repo).effective.git).toMatchObject({
-      remote: "origin",
+    expect(opSettingsResolve(repo).effective.design).toMatchObject({
+      directory: "design",
     });
   });
 

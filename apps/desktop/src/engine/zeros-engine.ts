@@ -2925,15 +2925,19 @@ export class ZerosEngine {
     // Settings TOML watcher: external edits (editor, git checkout, an agent)
     // to any settings.toml nudge every client to re-resolve. Stat-poll —
     // bun-safe, immune to phantom FSEvents (full metadata-signature guard).
-    // The files still hold MCP servers and literal env values, so their
-    // edits keep reaching the registry and clients as before.
+    // The files still hold MCP servers, literal env values and settings that
+    // have no screen yet, so their edits keep reaching the registry and
+    // clients as before.
     this.settingsWatcher = startSettingsWatcher(
       () => this.workspace.settingsRepoRoots(),
       (changedPaths) => this.settingsChanged(this.settingsReconcileScope(changedPaths)),
     );
     // Every committed zeros.db change, from the bridge, boot migrations or
-    // Design operations, takes the same path, batched per tick.
+    // Design operations, takes the same path, batched per tick. The snapshot
+    // Electron reads is published at once, before the change is acknowledged
+    // or the engine stops; reloads and broadcasts wait for the batch.
     this.stopSettingsCommits = onSettingsCommit((refs) => {
+      if (this.running && refs.some((ref) => ref.layer === "user")) publishSettingsSnapshot();
       if (this.pendingSettingsCommit) {
         this.pendingSettingsCommit.push(...refs);
         return;
@@ -2943,7 +2947,6 @@ export class ZerosEngine {
         const batch = this.pendingSettingsCommit ?? [];
         this.pendingSettingsCommit = null;
         if (!this.running) return;
-        if (batch.some((ref) => ref.layer === "user")) publishSettingsSnapshot();
         this.settingsChanged(this.settingsCommitScope(batch));
       }, 0);
     });

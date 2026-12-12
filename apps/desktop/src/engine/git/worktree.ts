@@ -117,7 +117,7 @@ import {
 import {
   backupWorkspaceSettings,
   restoreWorkspaceSettings,
-  removeWorkspaceSettings,
+  deleteWorkspaceWithSettings,
 } from "../settings/workspace-settings-backup";
 import { isKnownRepoRoot, listKnownRepoRoots, listRemovedRepoRoots } from "../db/projects";
 import { deleteChat, getChat, rebindChatsFolder } from "../db/chats";
@@ -4853,8 +4853,7 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
   ) throw changed();
   // An external volume can reconnect after this check. Retire only Zeros state
   // so the checkout and Git branch survive.
-  deleteWorkspaceRow(workspaceId);
-  removeWorkspaceSettings(workspaceId);
+  deleteWorkspaceWithSettings(workspaceId, () => deleteWorkspaceRow(workspaceId));
   removeWorktreeSeed(current.path);
 }
 
@@ -4970,8 +4969,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceRow(ws.id);
-    removeWorkspaceSettings(ws.id);
+    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -4993,8 +4991,7 @@ async function deleteWorkspaceInner(
       });
     }
     await deleteArchiveSnapshotRef(repoRoot, ws.id);
-    deleteWorkspaceRow(ws.id);
-    removeWorkspaceSettings(ws.id);
+    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5023,8 +5020,7 @@ async function deleteWorkspaceInner(
     // Explicit removal can retire a row whose checkout AND source repo are
     // gone. There is no filesystem/branch cleanup to attempt; preserving the
     // stale row here resurrected it when the same repository was added again.
-    deleteWorkspaceRow(ws.id);
-    removeWorkspaceSettings(ws.id);
+    deleteWorkspaceWithSettings(ws.id, () => deleteWorkspaceRow(ws.id));
     removeWorktreeSeed(ws.path);
     return;
   }
@@ -5080,8 +5076,7 @@ async function deleteWorkspaceInner(
   // Drop the durable archive snapshot ref (if any) so its commit becomes
   // gc-able — best-effort, and a no-op for a workspace that was never archived.
   await deleteArchiveSnapshotRef(repoRoot, opts.workspaceId);
-  deleteWorkspaceRow(opts.workspaceId);
-  removeWorkspaceSettings(opts.workspaceId);
+  deleteWorkspaceWithSettings(opts.workspaceId, () => deleteWorkspaceRow(opts.workspaceId));
   stagedWorktree?.commit();
   removeWorktreeSeed(ws.path); // drop the app-data crash-recovery seed
 }

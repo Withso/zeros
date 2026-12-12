@@ -155,7 +155,7 @@ describe("WorkspaceService settings ops", () => {
   it("writes the user layer to the database and resolve shows user provenance", async () => {
     await svc.handle("settings.write", {
       layer: "user",
-      patch: { git: { remote: "upstream" } },
+      patch: { git: { branch_prefix: "upstream" } },
     });
     expect(fs.existsSync(path.join(userDir, "settings.toml"))).toBe(false);
 
@@ -163,8 +163,8 @@ describe("WorkspaceService settings ops", () => {
       effective: { git: Record<string, unknown> };
       sources: Record<string, string>;
     };
-    expect(r.effective.git.remote).toBe("upstream");
-    expect(r.sources["git.remote"]).toBe("user");
+    expect(r.effective.git.branch_prefix).toBe("upstream");
+    expect(r.sources["git.branch_prefix"]).toBe("user");
     expect(r.sources["git.base_branch"]).toBe("default");
   });
 

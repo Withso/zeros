@@ -14,7 +14,7 @@ import {
   workspaceSettingsPath,
   type PersonalSettingsPath,
 } from "./personal-repo";
-import { cloneSettingsDoc } from "./registry";
+import { cloneSettingsDoc, NOT_STORED_TOP_LEVEL_KEYS, withoutSettingsHeldUntilScreen, type StoredSettingsLayer } from "./registry";
 import type { RawSettingsDoc } from "./schema";
 import { SECRET_VALUE_MARKER, withSettingsTransaction, type SettingsLayerRef, type SettingsTransaction } from "./store";
 import { workspaceSettingsBackupPath } from "./workspace-settings-backup";
@@ -61,9 +61,10 @@ export function fillMissingSettings(current: RawSettingsDoc, incoming: RawSettin
  * Secrets never enter zeros.db. MCP servers carry literal env and header values and move to their own tables later,
  * and the env vault lives in the app's Keychain, which the engine cannot write; so this import leaves `mcp.servers`
  * and literal `env` values in their files (read-only here) for that later import, and copies only vault markers.
+ * Settings that have no screen in `layer` yet (FILE_HELD_UNTIL_SCREEN) stay in its file too, edited there until they get one.
  */
-export function withoutSecretSettings(doc: RawSettingsDoc): RawSettingsDoc {
-  const out = cloneSettingsDoc(doc);
+export function withoutSecretSettings(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = withoutSettingsHeldUntilScreen(doc, layer);
   if (isPlainObject(out.mcp) && Object.hasOwn(out.mcp, "servers")) {
     delete out.mcp.servers;
     if (Object.keys(out.mcp).length === 0) delete out.mcp;
@@ -86,9 +87,12 @@ interface PreparedImport {
   digest?: string;
 }
 
-/** Hash of the values an import stores (never the MCP servers or literal env values a file keeps). */
+/** Hash of the values a repository import stores (never the MCP servers, literal env values or settings without a screen a file keeps,
+ *  nor file bookkeeping such as `$schema`, which a later file save adds without changing a stored value). */
 function importDigest(doc: RawSettingsDoc): string {
-  return createHash("sha256").update(JSON.stringify(withoutSecretSettings(doc))).digest("hex");
+  const stored = withoutSecretSettings(doc, "repo-local");
+  for (const key of NOT_STORED_TOP_LEVEL_KEYS) delete stored[key];
+  return createHash("sha256").update(JSON.stringify(stored)).digest("hex");
 }
 
 function markerDigest(marker: string | null): string | null {
@@ -118,12 +122,12 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
       const { removed } = moveMcpRepository(adopted.fromId, adopted.toId);
       if (removed.length > 0)
         console.log(
-          `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (restorable with Undo): ${removed.map((row) => row.name).join(", ")}`,
+          `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (kept as removed; mcp.restoreServer brings one back under another name): ${removed.map((row) => row.name).join(", ")}`,
         );
       return { status: "adopted", from: adopted.from };
     }
   }
-  const doc = prepared.doc ? withoutSecretSettings(prepared.doc) : {};
+  const doc = prepared.doc ? withoutSecretSettings(prepared.doc, ref.layer) : {};
   if (Object.keys(doc).length > 0) tx.writeLayer(ref, fillMissingSettings(tx.readLayer(ref).doc, doc));
   tx.setMarker(
     ref,
@@ -154,7 +158,7 @@ export function importUserSettingsToml(file = userSettingsPath()): SettingsImpor
     if (read.exists)
       tx.writeLayer(
         { layer: "user" },
-        fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(withoutElectronOwnedSettings(read.doc))),
+        fillMissingSettings(tx.readLayer({ layer: "user" }).doc, withoutSecretSettings(withoutElectronOwnedSettings(read.doc), "user")),
       );
     tx.setFlag(USER_SETTINGS_IMPORT_FLAG, "1");
     return read.exists ? { status: "imported", source: file } : { status: "empty" };

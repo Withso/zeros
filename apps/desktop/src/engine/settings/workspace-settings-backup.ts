@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
+import { openZerosDb } from "../db/database";
 import { zerosDataDir } from "../db/paths";
-import { readBoundedUtf8FileSync } from "../files/bounded-read-sync";
-import { repoLocalSettingsPath, writeSettingsFileRaw } from "./files";
+import { readSettingsFileText, repoLocalSettingsPath, writeSettingsFileRaw } from "./files";
 import { ensureLocalSettingsIgnored, personalWorkspaceRoot, workspaceSettingsPath } from "./personal-repo";
 import { deleteWorkspaceSettings } from "./store";
 
@@ -20,32 +20,31 @@ export function workspaceSettingsBackupPath(workspaceId: string): string {
 /**
  * The checkout's private settings file, as the workspace layer reads it, without renaming anything: the selected
  * file (settings.local.toml when the branch tracks settings.toml), else an older settings.local.toml still in place.
+ * Both private names at once (an archive hook can create one after settings were checked) is refused: only one
+ * would be kept, and the other could be removed with the checkout.
  */
 function selectedWorkspaceSettingsFile(root: string): string {
   const checkout = personalWorkspaceRoot(root);
   const selected = workspaceSettingsPath(checkout);
   const legacy = repoLocalSettingsPath(checkout);
-  return selected !== legacy && !existsSync(selected) && existsSync(legacy) ? legacy : selected;
+  if (selected === legacy || !existsSync(legacy)) return selected;
+  if (existsSync(selected))
+    throw new Error(
+      "Both workspace settings.toml and settings.local.toml exist. Consolidate their overrides into settings.toml before removing the older personal file.",
+    );
+  return legacy;
 }
 
-/** The file's bytes, opened once without following links; null when it does not exist. */
-function readPrivateSettingsFile(file: string): string | null {
-  try {
-    return readBoundedUtf8FileSync(file, 4 * 1024 * 1024, { noFollow: true });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
-
-/** Keep workspace settings outside Git, including invalid TOML so archiving does not lose edits. */
+/**
+ * Keep workspace settings outside Git, including invalid TOML so archiving does not lose edits, and a save still
+ * waiting for a held file: that is what the file should say. A waiting copy that cannot be read stops the archive.
+ */
 export function backupWorkspaceSettings(
   workspaceId: string,
   root: string,
 ): void {
   if (!existsSync(root)) return; // retain the pre-hook recovery copy
-  const text = readPrivateSettingsFile(selectedWorkspaceSettingsFile(root));
+  const text = readSettingsFileText(selectedWorkspaceSettingsFile(root));
   if (text !== null) writeSettingsFileRaw(workspaceSettingsBackupPath(workspaceId), text);
   else removeWorkspaceSettingsBackup(workspaceId);
 }
@@ -71,12 +70,15 @@ export function removeWorkspaceSettingsBackup(workspaceId: string): void {
   rmSync(workspaceSettingsBackupPath(workspaceId), { force: true });
 }
 
-/** A permanently deleted workspace takes its stored overrides and its file backup with it. */
-export function removeWorkspaceSettings(workspaceId: string): void {
-  removeWorkspaceSettingsBackup(workspaceId);
-  try {
+/**
+ * A permanently deleted workspace takes its stored overrides and its file backup with it. `deleteRow` removes the
+ * workspace record in the same transaction as its settings rows (no foreign key ties them), so a failed delete leaves
+ * both, and the workspace can be deleted again. The file backup is removed after the commit.
+ */
+export function deleteWorkspaceWithSettings(workspaceId: string, deleteRow: () => void): void {
+  openZerosDb().transaction(() => {
+    deleteRow();
     deleteWorkspaceSettings(workspaceId);
-  } catch (error) {
-    console.warn("[Zeros] could not remove a deleted workspace's settings:", error instanceof Error ? error.message : String(error));
-  }
+  })();
+  removeWorkspaceSettingsBackup(workspaceId);
 }

@@ -85,7 +85,7 @@ function layerRefFor(layer: Exclude<ReadableLayer, "managed">, repoRoot?: string
 export interface SettingsReadOpResult extends ReadSettingsResult {
   layer: ReadableLayer;
   path: string;
-  /** The layer's file, which still holds its MCP servers and literal env values, could not be read: `doc` lacks them. */
+  /** The layer's file, which still holds its MCP servers, literal env values and settings without a screen, could not be read: `doc` lacks them. */
   fileError?: string;
 }
 
@@ -161,7 +161,7 @@ function resolveFrom(
   ] as const) {
     if (!r) continue;
     const stored = r as LocalLayerRead;
-    // The file still holds MCP servers and literal env values; a broken file drops only those.
+    // The file still holds MCP servers, literal env values and settings without a screen; a broken file drops only those.
     const fileError = name === "managed" ? r.error : stored.fileError;
     if (fileError)
       resolved.warnings.push(

@@ -32,7 +32,13 @@ import {
   readPersonalWorkspaceSettings,
   type PersonalSettingsPath,
 } from "./personal-repo";
-import { cloneSettingsDoc } from "./registry";
+import {
+  cloneSettingsDoc,
+  settingsHeldUntilScreen,
+  settingsHeldUntilScreenPatch,
+  withSettingsHeldUntilScreen,
+  type StoredSettingsLayer,
+} from "./registry";
 import { settingsSnapshotFrom, writeSettingsSnapshot, writeUnavailableSettingsSnapshot } from "./snapshot";
 import { SCHEMA_URL_REPO, SCHEMA_URL_USER, SCHEMA_URL_WORKSPACE, type RawSettingsDoc } from "./schema";
 import {
@@ -45,9 +51,10 @@ import {
 
 /**
  * This Mac, repository and workspace settings live in zeros.db. The TOML files are imported once and never
- * rewritten, except for the values zeros.db refuses to hold until they get their own stores: MCP servers
- * (`mcp.servers`, still read by the MCP registry from these files) and literal `env` values. Those stay in the
- * file they were in, read and written as before.
+ * rewritten, except for the values zeros.db does not hold: MCP servers (`mcp.servers`, still read by the MCP
+ * registry from these files) and literal `env` values, until they get their own stores, and settings that have no
+ * screen in that layer yet (FILE_HELD_UNTIL_SCREEN in registry.ts, such as `design.style_builds`, or `scripts.setup`
+ * in settings.toml), until they get one. Those stay in the file they were in, read live and written as before.
  */
 
 export type LocalLayerName = "user" | "repo" | "repo-local" | "workspace-local";
@@ -97,6 +104,8 @@ export function resetLocalSettingsLayersForTesting(): void {
   importedDb = null;
   attempted.clear();
   userImportRetry = null;
+  publishedSnapshot = null;
+  snapshotStale = false;
 }
 
 function logImportFailure(what: string, error: unknown): void {
@@ -150,7 +159,7 @@ function ensureUserImported(): boolean {
         // Electron was told settings are unavailable; give it the imported values now.
         publishSettingsSnapshot();
       } else userImportRetry = signature;
-    }
+    } else if (snapshotStale && !publishing) publishSettingsSnapshot();
     return true;
   }
   importedDb = db;
@@ -225,9 +234,9 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
 }
 
-/** The part of a document zeros.db does not hold: `mcp.servers` and literal `env` values. */
-export function fileHeldSettings(doc: RawSettingsDoc): RawSettingsDoc {
-  const out: RawSettingsDoc = {};
+/** The part of a `layer` document zeros.db does not hold: `mcp.servers`, literal `env` values and settings without a screen there. */
+export function fileHeldSettings(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out: RawSettingsDoc = settingsHeldUntilScreen(doc, layer);
   if (isPlainObject(doc.mcp) && Object.hasOwn(doc.mcp, "servers") && doc.mcp.servers !== undefined && doc.mcp.servers !== null)
     out.mcp = { servers: cloneSettingsDoc({ v: doc.mcp.servers }).v };
   if (isPlainObject(doc.env)) {
@@ -237,10 +246,12 @@ export function fileHeldSettings(doc: RawSettingsDoc): RawSettingsDoc {
   return out;
 }
 
-/** Stored values win over a file's literal for the same env name. */
-function mergeFileHeld(stored: RawSettingsDoc, held: RawSettingsDoc): RawSettingsDoc {
-  if (Object.keys(held).length === 0) return stored;
-  const out = cloneSettingsDoc(stored);
+/**
+ * Stored values win over a file's literal for the same env name. Settings without a screen come from the file alone;
+ * a copy an earlier import put in zeros.db is ignored (the file it came from still has the value).
+ */
+function mergeFileHeld(stored: RawSettingsDoc, held: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = withSettingsHeldUntilScreen(stored, held, layer);
   if (held.mcp) out.mcp = { ...(isPlainObject(out.mcp) ? out.mcp : {}), servers: (held.mcp as { servers: unknown }).servers };
   if (held.env) out.env = { ...(held.env as Record<string, unknown>), ...(isPlainObject(out.env) ? out.env : {}) };
   return out;
@@ -258,7 +269,7 @@ function readLayerFile(ref: SettingsLayerRef): ReadSettingsResult {
 }
 
 export interface LocalLayerRead extends ReadSettingsResult {
-  /** The file still holding MCP servers or literal env values could not be read. */
+  /** The file still holding MCP servers, literal env values or settings without a screen could not be read. */
   fileError?: string;
   warnings?: string[];
 }
@@ -268,8 +279,8 @@ export function readLocalLayer(ref: SettingsLayerRef): LocalLayerRead {
   const stored = readSettingsLayer(ref);
   const read = readLayerFile(ref);
   const file = ignored && !read.error ? { ...read, error: ignored } : read;
-  const held = file.error ? {} : fileHeldSettings(file.doc);
-  const doc = mergeFileHeld(stored.doc, held);
+  const held = file.error ? {} : fileHeldSettings(file.doc, ref.layer);
+  const doc = mergeFileHeld(stored.doc, held, ref.layer);
   return {
     doc,
     exists: stored.exists || Object.keys(held).length > 0,
@@ -279,14 +290,15 @@ export function readLocalLayer(ref: SettingsLayerRef): LocalLayerRead {
   };
 }
 
-/** The file a layer's MCP servers and env values are written to, created ignored and versioned like before. */
+/** The file a layer's file-held values are written to, created ignored and versioned like before. */
 function prepareLayerFile(ref: SettingsLayerRef): { file: string; schemaUrl: string; marker?: RawSettingsDoc } {
   switch (ref.layer) {
     case "user":
       return { file: userSettingsPath(), schemaUrl: SCHEMA_URL_USER };
     case "repo-local": {
       ensureLocalSettingsIgnored(ref.repoRoot);
-      // Only checked: the retired committed file's values are in zeros.db, not written back into this file.
+      // Only checked: the retired committed file's values are in zeros.db, not written back into this file, except the
+      // settings without a screen it still supplies (see layerFileOwnDoc).
       const read = readPersonalRepoSettings(ref.repoRoot, false);
       if (read.error) throw new Error(read.error);
       return { file: repoLocalSettingsPath(ref.repoRoot), schemaUrl: SCHEMA_URL_REPO, marker: { settings_version: PERSONAL_SETTINGS_VERSION } };
@@ -299,11 +311,23 @@ function prepareLayerFile(ref: SettingsLayerRef): { file: string; schemaUrl: str
   }
 }
 
-/** Patch only what changed in the file's own MCP servers and literal env values. */
-function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc): RawSettingsDoc | null {
-  const before = fileHeldSettings(currentFile);
-  const after = fileHeldSettings(next);
-  const patch: RawSettingsDoc = {};
+/**
+ * What the file a write patches holds itself. An unversioned repository file is read with the retired committed
+ * file's values beneath it; writing the version marker stops that, so the settings without a screen that committed
+ * file supplies are compared against the file alone and written into it.
+ */
+function layerFileOwnDoc(ref: SettingsLayerRef, read: ReadSettingsResult): RawSettingsDoc {
+  if (read.error) return {};
+  if (ref.layer !== "repo-local") return read.doc;
+  const own = readSettingsFile(repoLocalSettingsPath(ref.repoRoot));
+  return own.error ? read.doc : own.doc;
+}
+
+/** Patch only what changed in the file's own MCP servers, literal env values and settings without a screen. */
+function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc | null {
+  const before = fileHeldSettings(currentFile, layer);
+  const after = fileHeldSettings(next, layer);
+  const patch: RawSettingsDoc = settingsHeldUntilScreenPatch(before, after, layer) ?? {};
   const beforeServers = (before.mcp as { servers?: unknown } | undefined)?.servers;
   const afterServers = (after.mcp as { servers?: unknown } | undefined)?.servers;
   if (!isDeepStrictEqual(beforeServers, afterServers)) patch.mcp = { servers: afterServers ?? null };
@@ -317,16 +341,17 @@ function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc): RawSe
 }
 
 /**
- * Replace a layer with `next`: zeros.db receives everything it holds, in one transaction; MCP servers and literal
- * env values go to their file only when they changed. The file is written beside its target inside the transaction
- * (a failed write rolls the rows back) and renamed into place only after the commit, so a failed commit leaves it as it was.
+ * Replace a layer with `next`: zeros.db receives everything it holds, in one transaction; MCP servers, literal env
+ * values and settings without a screen go to their file only when they changed. The file is written beside its target
+ * inside the transaction (a failed write rolls the rows back) and renamed into place only after the commit, so a failed
+ * commit leaves it as it was.
  */
 export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): RawSettingsDoc {
   ensureScopeImported(ref);
   const file = readLayerFile(ref);
-  const patch = fileHeldPatch(file.error ? {} : file.doc, next);
+  const patch = fileHeldPatch(layerFileOwnDoc(ref, file), next, ref.layer);
   if (patch && file.error) throw new Error(`refusing to overwrite malformed settings file: ${file.error}`);
-  const stored = withoutSecretSettings(next);
+  const stored = withoutSecretSettings(next, ref.layer);
   withSettingsTransaction((tx) => {
     tx.writeLayer(ref, stored);
     if (!patch) return;
@@ -335,6 +360,11 @@ export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): 
     tx.onRollback(staged.discard);
     tx.afterCommit(staged.commit);
   });
+  // Electron reads this Mac's executable paths from the snapshot: the save is not done until it says what was saved.
+  if (ref.layer === "user" && !openZerosDb().inTransaction && !publishSettingsSnapshot())
+    throw new Error(
+      "Settings were saved, but the copy of them Zeros uses to start sign-in could not be updated, so it may still use the previous program. Check that Zeros can write its data folder; it will retry.",
+    );
   return readLocalLayer(ref).doc;
 }
 
@@ -344,16 +374,41 @@ export function patchLocalLayer(ref: SettingsLayerRef, patch: RawSettingsDoc): R
   return replaceLocalLayer(ref, applySettingsPatch(current.doc, patch));
 }
 
-/** Publish what Electron's main process reads without opening zeros.db; best effort, retried on the next commit. */
-export function publishSettingsSnapshot(): void {
+/** What this process last wrote to the snapshot, so a commit that leaves it unchanged does not rewrite it. */
+let publishedSnapshot: string | null = null;
+/** The last publication failed: reads retry it, so recovery does not wait for another settings change. */
+let snapshotStale = false;
+let publishing = false;
+
+function failSnapshotPublication(reason: string): false {
+  if (!snapshotStale) console.warn(`[Zeros] could not publish the settings snapshot (${reason}); retrying on the next settings read`);
+  snapshotStale = true;
+  return false;
+}
+
+/** Publish what Electron's main process reads without opening zeros.db; false when it could not be published. */
+export function publishSettingsSnapshot(): boolean {
+  if (publishing) return !snapshotStale;
+  publishing = true;
   try {
     const user = readLocalLayer({ layer: "user" });
-    if (user.error) return;
+    if (user.error) return failSnapshotPublication("settings are unavailable");
     // Before settings.toml is imported, zeros.db does not hold this Mac's choices: an empty snapshot would let
     // Electron pick the bundled executable instead of reporting the settings problem.
-    if (userImportRetry !== null) writeUnavailableSettingsSnapshot();
-    else writeSettingsSnapshot(settingsSnapshotFrom(user.doc));
+    const unavailable = userImportRetry !== null;
+    const doc = unavailable ? null : settingsSnapshotFrom(user.doc);
+    const content = JSON.stringify(doc);
+    if (content !== publishedSnapshot) {
+      if (doc === null) writeUnavailableSettingsSnapshot();
+      else writeSettingsSnapshot(doc);
+      publishedSnapshot = content;
+    }
+    if (snapshotStale) console.log("[Zeros] published the settings snapshot");
+    snapshotStale = false;
+    return true;
   } catch (error) {
-    console.warn("[Zeros] could not publish the settings snapshot:", error instanceof Error ? error.message : String(error));
+    return failSnapshotPublication((error as NodeJS.ErrnoException | null)?.code ?? "error");
+  } finally {
+    publishing = false;
   }
 }
