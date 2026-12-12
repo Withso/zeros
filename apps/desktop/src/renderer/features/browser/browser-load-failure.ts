@@ -14,16 +14,30 @@ export interface IframeLoadFailure {
   settling?: boolean;
 }
 
-export type BrowserLoadFailureKind = "not-responding" | "timed-out" | "not-found";
+export type BrowserLoadFailureKind =
+  | "not-responding"
+  | "timed-out"
+  | "not-found"
+  | "certificate"
+  | "offline"
+  | "failed";
 
 export interface BrowserLoadFailureCopy {
   kind: BrowserLoadFailureKind;
   title: string;
   detail: string;
+  /** A local HTTPS server whose certificate isn't trusted: the tab offers
+   * "Continue anyway". Never set for another host. */
+  localCertificate?: { host: string };
 }
 
 // Chromium net error codes (net/base/net_error_list.h).
 const TIMED_OUT = new Set([-7, -118]);
+const INTERNET_DISCONNECTED = -106;
+/** Chromium's certificate errors are -200 to -299. */
+function isCertificateError(code: number): boolean {
+  return code <= -200 && code >= -299;
+}
 const NAME_NOT_RESOLVED = new Set([-105, -137]);
 /** The local server is down, restarting or closed the connection. */
 const SERVER_UNREACHABLE = new Set([
@@ -52,15 +66,24 @@ function displayHost(url: string): string | null {
 
 /** The Zeros state that replaces Chromium's error page, or null to leave the
  * page as it is. Local servers get one for any connection failure; other sites
- * only when their name doesn't resolve. Certificate errors, offline and every
- * other code keep Chromium's page until they get their own state. */
+ * when their name doesn't resolve, their certificate isn't trusted or the Mac
+ * is offline. Other codes keep Chromium's page, unless `fallback` asks for a
+ * plain state (the agent's browser paints no error page). */
 export function describeBrowserLoadFailure(
   failure: IframeLoadFailure | null | undefined,
+  options: { fallback?: boolean } = {},
 ): BrowserLoadFailureCopy | null {
   if (!failure) return null;
   const host = displayHost(failure.url);
   if (!host) return null;
   const local = isLoopbackUrl(failure.url);
+  const fallback: BrowserLoadFailureCopy | null = options.fallback
+    ? {
+        kind: "failed",
+        title: `${host} couldn’t load`,
+        detail: "Try again in a moment.",
+      }
+    : null;
   if (failure.timedOut || TIMED_OUT.has(failure.errorCode ?? 0)) {
     return local
       ? {
@@ -68,10 +91,28 @@ export function describeBrowserLoadFailure(
           title: `${host} is taking too long`,
           detail: "Check the server, then try again.",
         }
-      : null;
+      : fallback;
   }
   const code = failure.errorCode;
   if (code === undefined) return null;
+  if (code === INTERNET_DISCONNECTED) {
+    return {
+      kind: "offline",
+      title: "You’re offline",
+      detail: "The page will reload when you’re back.",
+    };
+  }
+  if (isCertificateError(code)) {
+    const secure = new URL(failure.url).protocol === "https:";
+    return {
+      kind: "certificate",
+      title: `Can’t open ${host} securely`,
+      detail: "Its certificate isn’t trusted.",
+      ...(secure && isLocalCertificateHost(new URL(failure.url).hostname)
+        ? { localCertificate: { host } }
+        : {}),
+    };
+  }
   if (local && SERVER_UNREACHABLE.has(code)) {
     return {
       kind: "not-responding",
@@ -86,7 +127,44 @@ export function describeBrowserLoadFailure(
       detail: "Check the address, then try again.",
     };
   }
-  return null;
+  return fallback;
+}
+
+/** "Continue anyway" is offered for a dev server on this Mac only: the same
+ * hosts main accepts (`localhost`, `*.localhost`, 127.0.0.0/8, `::1`). */
+export function isLocalCertificateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1") {
+    return true;
+  }
+  const octets = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  return Boolean(octets?.slice(1).every((octet) => Number(octet) <= 255));
+}
+
+// Chromium net error names main reports for the agent's page
+// (net/base/net_error_list.h), mapped back to their codes.
+const NET_ERROR_CODES: Record<string, number> = {
+  ERR_FAILED: -2,
+  ERR_TIMED_OUT: -7,
+  ERR_CONNECTION_CLOSED: -100,
+  ERR_CONNECTION_RESET: -101,
+  ERR_CONNECTION_REFUSED: -102,
+  ERR_CONNECTION_ABORTED: -103,
+  ERR_CONNECTION_FAILED: -104,
+  ERR_NAME_NOT_RESOLVED: -105,
+  ERR_INTERNET_DISCONNECTED: -106,
+  ERR_ADDRESS_INVALID: -108,
+  ERR_ADDRESS_UNREACHABLE: -109,
+  ERR_CONNECTION_TIMED_OUT: -118,
+  ERR_NAME_RESOLUTION_FAILED: -137,
+  ERR_EMPTY_RESPONSE: -324,
+};
+
+/** The code behind a net error name; every ERR_CERT_* maps into the
+ * certificate range. Unknown names are -2 (ERR_FAILED). */
+export function browserNetErrorCode(name: string): number {
+  if (/^ERR_CERT_/.test(name)) return -200;
+  return NET_ERROR_CODES[name] ?? -2;
 }
 
 export type IframeLoadFailureEvent =

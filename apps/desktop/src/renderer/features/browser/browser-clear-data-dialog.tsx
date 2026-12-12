@@ -10,7 +10,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/renderer/shared/ui/primitives";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
+
+import { useBrowserTabFeedback } from "./browser-tab-notices";
 
 export type BrowserClearDataKind = "cookies" | "cache";
 
@@ -19,7 +20,14 @@ export type BrowserClearDataKind = "cookies" | "cache";
  * browsers have their own sessions and keep theirs. */
 export const BROWSER_CLEAR_DATA_COPY: Record<
   BrowserClearDataKind,
-  { title: string; description: string; confirm: string; done: string; failed: string }
+  {
+    title: string;
+    description: string;
+    confirm: string;
+    done: string;
+    doneDescription: string;
+    failed: string;
+  }
 > = {
   cookies: {
     title: "Clear cookies for every Browser tab?",
@@ -27,6 +35,7 @@ export const BROWSER_CLEAR_DATA_COPY: Record<
       "Sites in every Browser tab and preview window sign you out, not just this page. Agent browsers keep their cookies.",
     confirm: "Clear cookies",
     done: "Cookies cleared",
+    doneDescription: "Sites in every Browser tab are signed out.",
     failed: "Couldn’t clear cookies",
   },
   cache: {
@@ -35,6 +44,7 @@ export const BROWSER_CLEAR_DATA_COPY: Record<
       "Pages in every Browser tab and preview window load fresh copies next time. You stay signed in. Agent browsers keep their cache.",
     confirm: "Clear cache",
     done: "Cache cleared",
+    doneDescription: "Pages load fresh copies next time.",
     failed: "Couldn’t clear the cache",
   },
 };
@@ -51,6 +61,7 @@ export function BrowserClearDataDialog({
   clear: (kind: BrowserClearDataKind) => Promise<void>;
 }) {
   const [pending, setPending] = useState(false);
+  const feedback = useBrowserTabFeedback();
   // Keep the last copy while the dialog animates closed.
   const [shown, setShown] = useState<BrowserClearDataKind>(kind ?? "cookies");
   if (kind && kind !== shown) setShown(kind);
@@ -61,12 +72,16 @@ export function BrowserClearDataDialog({
     setPending(true);
     try {
       await clear(target);
-      toast.success(BROWSER_CLEAR_DATA_COPY[target].done);
+      feedback.done(
+        BROWSER_CLEAR_DATA_COPY[target].done,
+        BROWSER_CLEAR_DATA_COPY[target].doneDescription,
+      );
       onOpenChange(false);
     } catch (error) {
-      toast.error(BROWSER_CLEAR_DATA_COPY[target].failed, {
-        description: error instanceof Error ? error.message : undefined,
-      });
+      feedback.error(
+        BROWSER_CLEAR_DATA_COPY[target].failed,
+        error instanceof Error ? error.message : undefined,
+      );
     } finally {
       setPending(false);
     }

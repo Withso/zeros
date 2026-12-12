@@ -141,15 +141,26 @@ describe("Browser load failure state", () => {
     expect(failureState()?.querySelector("button")?.hasAttribute("aria-busy")).toBe(false);
   });
 
-  it("leaves other failures and other frames alone", async () => {
+  it("covers an untrusted certificate with its own state", async () => {
     const tab = createBrowserTab({ url: "https://localhost:8443/" });
     const frameName = `zeros-browser-${tab.id}`;
     await render(tab);
-    // A certificate error waits for its own state.
     emit("browser-frame-load-failed", { frameName, url: "https://localhost:8443/", errorCode: -202 });
     emit("browser-frame-navigated", { frameName, url: "https://localhost:8443/", loading: false });
+    expect(failureState()?.getAttribute("data-browser-load-failure")).toBe("certificate");
+    expect(failureState()?.textContent).toContain("Can’t open localhost:8443 securely");
+    expect(failureState()?.textContent).toContain("Its certificate isn’t trusted.");
+  });
+
+  it("leaves other failures and other frames alone", async () => {
+    const tab = createBrowserTab({ url: "https://acme.dev/" });
+    const frameName = `zeros-browser-${tab.id}`;
+    await render(tab);
+    // A refused public site keeps Chromium's own page.
+    emit("browser-frame-load-failed", { frameName, url: "https://acme.dev/", errorCode: -102 });
+    emit("browser-frame-navigated", { frameName, url: "https://acme.dev/", loading: false });
     expect(failureState()).toBeNull();
-    emit("browser-frame-load-failed", { frameName: "zeros-browser-other", url: "https://localhost:8443/", errorCode: -102 });
+    emit("browser-frame-load-failed", { frameName: "zeros-browser-other", url: "https://acme.dev/", errorCode: -105 });
     expect(failureState()).toBeNull();
   });
 

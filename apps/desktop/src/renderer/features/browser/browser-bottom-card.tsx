@@ -44,6 +44,8 @@ export interface BrowserBottomCardProps {
   title: string;
   /** One line under the title. */
   description?: string;
+  /** In place of the description, for a card that asks for input. */
+  body?: React.ReactNode;
   /** At most two; the first sits on the left. */
   actions?: readonly [BrowserBottomCardAction] | readonly [BrowserBottomCardAction, BrowserBottomCardAction];
   /** Shows the close button; Escape inside the card calls it too. */
@@ -96,6 +98,7 @@ export function BrowserBottomCard({
   icon,
   title,
   description,
+  body,
   actions,
   onClose,
   closeLabel = "Dismiss",
@@ -108,7 +111,7 @@ export function BrowserBottomCard({
     <div
       role={tone === "error" ? "alert" : "status"}
       aria-labelledby={titleId}
-      aria-describedby={description ? descriptionId : undefined}
+      aria-describedby={description && !body ? descriptionId : undefined}
       data-slot="browser-bottom-card"
       data-tone={tone}
       onKeyDown={(event) => {
@@ -119,7 +122,7 @@ export function BrowserBottomCard({
       }}
       className={cn(
         "border-border2 text-fg1 pointer-events-auto flex w-full max-w-130 gap-2.5 border py-3 pr-2.5 pl-3 text-xs leading-4.5 shadow-[var(--shadow-dropdown)]",
-        description ? "items-start" : "items-center",
+        description || body ? "items-start" : "items-center",
         FLOATING_SURFACE,
         MENU_SURFACE_RADIUS,
         className,
@@ -127,17 +130,18 @@ export function BrowserBottomCard({
     >
       <Icon
         aria-hidden="true"
-        className={cn("size-4 shrink-0", description && "mt-px", TONE_CLASS[tone])}
+        className={cn("size-4 shrink-0", (description || body) && "mt-px", TONE_CLASS[tone])}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span id={titleId} className="text-fg1 truncate font-medium">
+        <span id={titleId} dir="auto" className="text-fg1 truncate font-medium">
           {title}
         </span>
-        {description ? (
-          <span id={descriptionId} className="text-fg2 truncate">
-            {description}
-          </span>
-        ) : null}
+        {body ??
+          (description ? (
+            <span id={descriptionId} dir="auto" className="text-fg2 truncate">
+              {description}
+            </span>
+          ) : null)}
       </div>
       {actions?.length || onClose ? (
         <div className="flex shrink-0 items-center gap-1.5 self-center">
