@@ -72,7 +72,6 @@ describe("client label in the per-minute database report", () => {
     app.use("*", requestTiming({ slowMs: 60_000, log: () => {}, timingObserver: reporter.observe }));
     app.get("/v1/busy", c => { for (let n = 0; n < 40; n++) recordTransactionTiming(1, 5); return c.text("ok"); });
     await app.request("/v1/busy");
-    await new Promise(resolve => setTimeout(resolve, 0));
     reporter.flush();
     const counted = lines.filter(line => line.startsWith("[http] requests ")).map(line => JSON.parse(line.slice("[http] requests ".length)));
     expect(counted.flatMap(part => part.series)).toEqual([expect.objectContaining({ route: "/v1/busy", count: 1, transactions: 40 })]);
