@@ -77,7 +77,7 @@ database("local command sender binding through prompts", () => {
     expect(await f.store.prompts.stop(f.workspaceId, f.owner.id, "chat", "0")).toEqual({ chatId: "chat", epoch: "1" });
     expect((await f.submitFromIos()).status).toBe(201);
     expect(await sender()).toMatchObject(none);
-    expect((await f.submit(f.prompt(), { ...mac.headers, "x-test-client": "ios" })).status).toBe(401);
+    expect((await f.submitFromIos(f.prompt(), mac.headers)).status).toBe(401);
     expect((await f.submitFromIos(first)).status).toBe(200);
     expect((await pool.query("SELECT sender_device_id FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [first.userMessageId])).rows[0].sender_device_id)
       .toBe(mac.device.deviceId);
