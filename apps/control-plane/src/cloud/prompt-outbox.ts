@@ -231,14 +231,16 @@ export class CloudV2PromptOutbox {
       // A send racing stopping remains pending until the stop has completed.
       // Chat Stop cancels a turn, not its Mac. Inheritance still respects the
       // person's identity, access epoch and explicit binding-retirement fence.
+      // An iOS session never inherits: a phone turn must not drive the Mac
+      // that the same person last sent from on the desktop.
       await tx.query(`WITH sender AS (
         SELECT CASE WHEN $22 THEN b.device_id ELSE coalesce($16::uuid,p.sender_device_id) END AS device_id,
           CASE WHEN $22 THEN b.registration_id ELSE coalesce($17::uuid,p.sender_registration_id) END AS registration_id,
           CASE WHEN $22 THEN b.generation WHEN $16::uuid IS NOT NULL THEN c.local_command_generation ELSE p.sender_binding_generation END AS generation
         FROM cloud_v2_prompt_chats c LEFT JOIN cloud_v2_prompt_outbox p
           ON p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id AND p.sequence=c.next_sequence
-            AND p.creator_user_id=$4 AND p.access_epoch=$7 AND p.sender_binding_generation=c.local_command_generation
-        LEFT JOIN cloud_v2_chat_sender_bindings b ON $22 AND b.workspace_id=c.workspace_id AND b.chat_id=c.chat_id AND b.user_id=$4
+            AND p.creator_user_id=$4 AND p.access_epoch=$7 AND p.sender_binding_generation=c.local_command_generation AND NOT $24
+        LEFT JOIN cloud_v2_chat_sender_bindings b ON $22 AND NOT $24 AND b.workspace_id=c.workspace_id AND b.chat_id=c.chat_id AND b.user_id=$4
           AND b.access_epoch=$7 AND NOT b.retired
         WHERE c.workspace_id=$1 AND c.chat_id=$3),
       inserted AS (
@@ -269,7 +271,8 @@ export class CloudV2PromptOutbox {
         JSON.stringify(receipt), workspace.state === "stopping", chatRow, named.data ?? null, options?.createdBySessionId ?? null,
         options?.device?.deviceId ?? null, options?.device?.registrationId ?? null,
         authority?.authentication?.sessionId ?? null, options?.senderCredential?.kind ?? null, options?.senderCredential?.credentialId ?? null,
-        options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null]);
+        options?.senderCredential?.contextId ?? null, workspace.execution_mode === "active", executionAdmission ? executionIntentAuthority(executionAdmission) : null,
+        authority?.authentication?.clientKind === "ios"]);
       if (executionAdmission) await this.execution!.assertPrompt(tx, executionAdmission, payload);
       await options?.authorize?.(tx);
       return { receipt, replay: false, createdBySessionId: options?.createdBySessionId ?? null };
