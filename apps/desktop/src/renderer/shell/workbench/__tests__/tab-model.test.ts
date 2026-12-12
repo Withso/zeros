@@ -48,6 +48,16 @@ describe("tab factories", () => {
     expect(restored.find(tab => tab.fixed)?.skillSource).toBeUndefined();
     expect(blankFixedFilesTab(source).skillSource).toBeUndefined();
   });
+  it("restores a File tab's own Diff view request only as true on a file", () => {
+    const tab = createFilesTab("src/file.ts", { diffView: true });
+    const restore = (value: unknown) => normalizeWorkbenchTabs(
+      JSON.parse(JSON.stringify([{ ...tab, diffView: value }])),
+    ).find((item) => item.id === tab.id)?.diffView;
+    expect(restore(true)).toBe(true);
+    expect(restore("yes")).toBeUndefined();
+    expect(restore(false)).toBeUndefined();
+    expect(blankFixedFilesTab(tab).diffView).toBeUndefined();
+  });
   it("retains and validates a historical comparison when a file tab is restored", () => {
     const diffHistory = {
       kind: "turn-range" as const,

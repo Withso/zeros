@@ -123,7 +123,10 @@ describe("Files tab explorer placement", () => {
 
   it("shows Viewed only beside a diff and keeps a File tab on the file", () => {
     expect(fileViewer).toMatch(
-      /hasDiff && \(diffShown \|\| \(fileEditor && editorPreferences\.diffView\)\) && \(\s*<Checkbox\b/,
+      /hasDiff && \(diffShown \|\| editorDiffView\) && \(\s*<Checkbox\b/,
+    );
+    expect(fileViewer).toContain(
+      "const editorDiffView = fileEditor && (diffViewIntent || editorPreferences.diffView);",
     );
     // Only the Changes host walks on; a File tab has no onOpenPath.
     expect(fileViewer).toMatch(/if \(onOpenPath\) advance\(\);/);

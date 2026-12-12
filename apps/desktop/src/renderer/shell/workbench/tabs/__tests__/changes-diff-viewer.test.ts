@@ -6,6 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const doubles = vi.hoisted(() => ({
   loadChangesDiffData: vi.fn<() => Promise<{ message: string }>>(),
   result: { message: "" },
+  prefetchRead: vi.fn<(cwd: string | undefined, path: string | undefined) => void>(),
+}));
+
+vi.mock("../../../workspace-file-data-cache", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../workspace-file-data-cache")>()),
+  prefetchWorkspaceFileRead: doubles.prefetchRead,
 }));
 
 vi.mock("@pierre/diffs/react", async () => {
@@ -147,6 +153,9 @@ vi.mock("@/renderer/features/code-review/review-comment-reveal", () => ({
 
 import { ChangesDiffViewer } from "../changes-diff-viewer";
 import type { ChangedFile } from "../changes-parse";
+import { getFileEditorPreferences } from "../code-editor/editor-preferences";
+import { useWorkspaceStore } from "@/renderer/state/store";
+import { selectWorkbench } from "@/renderer/state/workspace-store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -154,6 +163,7 @@ const roots: Array<{ unmount(): void }> = [];
 const containers: HTMLElement[] = [];
 
 beforeEach(() => {
+  doubles.prefetchRead.mockReset();
   doubles.loadChangesDiffData.mockReset();
   doubles.loadChangesDiffData.mockImplementation(async () => doubles.result);
 });
@@ -217,5 +227,84 @@ describe("ChangesDiffViewer cold output-limit placeholder", () => {
     expect(container.textContent).toContain(message);
     expect(container.textContent).not.toContain("Loading diff…");
     expect(container.querySelector('[aria-label="Retry rewrite.txt"]')).toBeNull();
+  });
+});
+
+describe("ChangesDiffViewer Edit file", () => {
+  const change = (path: string, status: ChangedFile["status"], extra: Partial<ChangedFile> = {}) =>
+    ({ path, status, additions: 1, deletions: 0, patch: "", binary: false, ...extra }) as ChangedFile;
+  const files = [
+    change("src/modified.ts", "modified"),
+    change("src/added.ts", "added"),
+    change("notes/untracked.md", "untracked"),
+    change("src/new-name.ts", "renamed", { oldPath: "src/old-name.ts" }),
+    change("src/conflicted.ts", "conflicted"),
+    change("src/deleted.ts", "deleted"),
+    change("assets/data.bin", "modified", { binary: true }),
+    change("assets/logo.png", "added"),
+    change("assets/icon.svg", "modified"),
+  ];
+
+  async function mount(cwd: string) {
+    const container = document.createElement("div");
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => {
+      root.render(
+        createElement(ChangesDiffViewer, {
+          active: true,
+          files,
+          selected: null,
+          selectionRequest: 0,
+          workspaceId: cwd,
+          cwd,
+          ownerKey: cwd,
+          refreshKey: 0,
+          queryForFile: () => ({}) as never,
+          toolbarContainer: null,
+        }),
+      );
+    });
+    return container;
+  }
+
+  const editButton = (container: HTMLElement, path: string) =>
+    container.querySelector<HTMLButtonElement>(`[aria-label="Edit ${path}"]`);
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("offers it on %s cards the File tab can edit, never on a deletion", async (_placement, cwd) => {
+    const container = await mount(cwd);
+    const editable = files.filter((file) => editButton(container, file.path)).map((file) => file.path);
+    expect(editable).toEqual([
+      "src/modified.ts",
+      "src/added.ts",
+      "notes/untracked.md",
+      "src/new-name.ts",
+      "src/conflicted.ts",
+    ]);
+    expect(editButton(container, "src/old-name.ts")).toBeNull();
+  });
+
+  it.each([
+    ["Local", "/tmp/zeros"],
+    ["cloud", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ])("opens the %s file in the File tab with Diff view on, leaving the preference", async (_placement, cwd) => {
+    const container = await mount(cwd);
+    const button = editButton(container, "src/new-name.ts")!;
+    act(() => button.focus());
+    expect(doubles.prefetchRead).toHaveBeenCalledWith(cwd, "src/new-name.ts");
+    const preferenceBefore = getFileEditorPreferences().diffView;
+
+    act(() => button.click());
+
+    const workbench = selectWorkbench(useWorkspaceStore.getState());
+    const opened = workbench.tabs.find((tab) => tab.id === workbench.activeId);
+    expect(opened).toMatchObject({ type: "files", filePath: "src/new-name.ts", diffView: true });
+    expect(getFileEditorPreferences().diffView).toBe(preferenceBefore);
+    expect(preferenceBefore).toBe(false);
   });
 });
