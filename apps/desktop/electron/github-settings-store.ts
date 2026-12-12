@@ -174,9 +174,11 @@ function loadStored(file = githubSettingsPath()): StoredFile {
       logFailureOnce("read", `[github] GitHub settings are unreadable (${category}); using the ones read before`);
       return lastConfirmed;
     }
+    // Removing the file is no remedy: Zeros would copy settings.toml's older choices, which can lack the disconnection.
+    const repaired = JSON.stringify({ version: 1, imported: true, github: { disconnected_at: new Date().toISOString() } });
     logFailureOnce(
       "read",
-      `[github] GitHub settings are unreadable (${category}); GitHub sign-in stays paused until they can be read. If this repeats at each launch, remove ${GITHUB_SETTINGS_FILE} from the Zeros data folder: Zeros then copies the GitHub choices from settings.toml again`,
+      `[github] GitHub settings are unreadable (${category}); GitHub sign-in stays paused until they can be read. If this repeats at each launch, check that Zeros can read ${GITHUB_SETTINGS_FILE} in its data folder, or replace that file with one containing ${repaired}, which keeps the gh CLI disconnected until it is chosen again in Settings. Do not delete it: Zeros would then copy older GitHub choices from settings.toml`,
     );
     throw new GithubSettingsUnreadableError(category);
   }

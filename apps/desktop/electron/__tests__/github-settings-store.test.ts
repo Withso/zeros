@@ -80,7 +80,25 @@ it("reports a damaged file it never read, without bringing back settings.toml or
   expect(() => writeGithubSettings({ auth_method: "pat" })).toThrow(GithubSettingsUnreadableError);
   expect(readFileSync(githubSettingsPath(), "utf8")).toBe("{");
   expect(warn).toHaveBeenCalledTimes(1);
-  expect(String(warn.mock.calls[0]?.[0])).toContain(`remove ${GITHUB_SETTINGS_FILE}`);
+  expect(String(warn.mock.calls[0]?.[0])).not.toContain(`remove ${GITHUB_SETTINGS_FILE}`);
+});
+
+it("logs a remedy for a damaged file that cannot bring back a disconnected gh CLI login", () => {
+  // settings.toml predates the disconnection that the damaged file held.
+  writeFileSync(path.join(userDir, "settings.toml"), '[github]\nauth_method = "gh-cli"\n');
+  writeFileSync(githubSettingsPath(), "{");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(() => readGithubSettings()).toThrow(GithubSettingsUnreadableError);
+  const line = String(warn.mock.calls[0]?.[0]);
+  expect(line).toContain(`replace that file with one containing `);
+  // Follow the logged remedy, then launch again.
+  const replacement = /containing (\{.*?\}\}), which/.exec(line)?.[1];
+  expect(replacement).toBeDefined();
+  writeFileSync(githubSettingsPath(), replacement as string);
+  resetGithubSettingsStoreForTesting();
+  const settings = readGithubSettings();
+  expect(settings.disconnected_at).toEqual(expect.any(String));
+  expect(settings.auth_method).toBeUndefined();
 });
 
 it("keeps the last choices it read when the file later becomes unreadable, so a disconnected gh CLI stays disconnected", () => {
