@@ -38,6 +38,11 @@
 //   browser-frame-favicon { frameName, pageUrl, faviconDataUrl }
 //   browser-frame-load-failed { frameName, url, errorCode } (net error behind a failed Browser iframe load)
 //   browser-frame-sign-in { origin } (a Browser iframe's site asked for HTTP sign-in)
+//   browser-frame-permission { id, origin, kinds, frameNames } (camera/microphone ask) and
+//     browser-frame-permission-settled { id }
+//   browser-frame-permission-blocked { origin, kinds, reason, frameNames } (denied, say why)
+//   browser-frame-popup { frameNames, url } (a Browser iframe's page tried to open a window)
+//   browser-frame-crashed { frameName } (a Browser iframe's renderer process died)
 //   browser-session-notice { browserSessionId, workspaceId, conversationId, notice } (download, popup, dialog, sign-in, approval timeout)
 // ──────────────────────────────────────────────────────────
 

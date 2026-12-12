@@ -872,7 +872,19 @@ export function useIframeWebview(
     documentGenerationRef.current += 1;
     updateState({ isLoading: true });
     updateLoadFailure({ type: "retry" });
-    if (controlNativeFrame("reload")) return;
+    // Main can't reload a frame whose renderer process died (the crash card's
+    // Reload): like navigate, load the current entry into a fresh frame.
+    const current = historyRef.current[indexRef.current];
+    const previousHistory = snapshotIframeHistory(historyRef.current, indexRef.current);
+    if (
+      controlNativeFrame(
+        "reload",
+        undefined,
+        current ? () => requestFrameNavigation(current, previousHistory) : undefined,
+      )
+    ) {
+      return;
+    }
     // Same-origin: reload() preserves form state; cross-origin
     // falls back to re-setting src (forces a fresh load).
     try {
@@ -890,7 +902,7 @@ export function useIframeWebview(
         }, 0);
       }
     }
-  }, [controlNativeFrame, updateState, updateLoadFailure]);
+  }, [controlNativeFrame, requestFrameNavigation, updateState, updateLoadFailure]);
 
   const stop = useCallback(() => {
     // A pending navigation's cancel event restores the committed URL; the
