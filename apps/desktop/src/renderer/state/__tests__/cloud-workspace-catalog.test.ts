@@ -1037,6 +1037,33 @@ describe("a workspace of several repositories", () => {
     expect(getCloudProjects().map(group => group.name)).toEqual(["Fixture App"]);
   });
 
+  it("labels a one-repository group after the one project the person named, keeping its repository key", () => {
+    const one = (id: string, version: number, named?: { id: string; name: string }): CloudWorkspaceDocument =>
+      ({ ...doc(version), id, ...(named ? { project: named } : {}) });
+    const first = "44444444-4444-4444-8444-444444444444";
+    const second = "55555555-5555-4555-8555-555555555555";
+    const groupKey = `cloud-repository:${target.organizationId}:github.com:example/fixture`;
+    const label = () => getCloudProjects().map(group => [group.id, group.name, group.cloudProjectName]);
+    acceptCloudWorkspaceDocument(one(first, 1, project));
+    acceptCloudWorkspaceDocument(one(second, 1, project));
+    expect(label()).toEqual([[groupKey, "fixture", "Zeros App"]]);
+    // Two projects share the repository.
+    acceptCloudWorkspaceDocument(one(second, 2, { id: "66666666-6666-4666-8666-666666666666", name: "Other" }));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+    // A project named only after its repository.
+    clearCloudWorkspaceCatalog();
+    acceptCloudWorkspaceDocument(one(first, 1, { ...project, name: "FIXTURE" }));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+    // Ready copies off: no projects.
+    clearCloudWorkspaceCatalog();
+    acceptCloudWorkspaceDocument(one(first, 1));
+    acceptCloudWorkspaceDocument(one(second, 1));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+    // One workspace from before projects.
+    acceptCloudWorkspaceDocument(one(second, 2, project));
+    expect(label()).toEqual([[groupKey, "fixture", undefined]]);
+  });
+
   it("reads a malformed repository list as one repository, never as a misplaced folder", () => {
     const bad = several(1);
     bad.repositories![1] = { ...bad.repositories![1]!, checkoutPath: "/home/user/elsewhere/web" };

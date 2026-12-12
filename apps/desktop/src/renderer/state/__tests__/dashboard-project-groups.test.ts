@@ -32,6 +32,19 @@ describe("lists name one repository once", () => {
     expect(workspacePaletteEntries([cloudRow], projects, "all")[0].detail).toContain("zeros");
   });
 
+  it("name a cloud repository after its named project only while no Local clone is joined", () => {
+    const named = { ...cloud, cloudProjectName: "Zeros App" };
+    const bySlug = new Map([[named.repoSlug, named]]);
+    for (const lookup of [projectGroupLookup([named]), undefined]) {
+      expect(dashboardRowBuilder([named], [], new Map(), lookup)(cloudRow)).toMatchObject({ project: named, repoName: "Zeros App" });
+      expect(dashboardPendingRepository({ repoSlug: named.repoSlug }, bySlug, lookup)).toEqual({ project: named, repoName: "Zeros App" });
+      expect(workspacePaletteEntries([cloudRow], [named], "all", lookup)[0].detail).toContain("Zeros App");
+    }
+    const joined = [local, named];
+    expect(dashboardRowBuilder(joined, [], new Map(), projectGroupLookup(joined))(cloudRow)).toMatchObject({ project: local, repoName: "Zeros" });
+    expect(workspacePaletteEntries([cloudRow], joined, "all", projectGroupLookup(joined))[0].detail).not.toContain("Zeros App");
+  });
+
   it("name the repository rather than a clone folder named after its path", () => {
     const clone = { ...local, name: "zz-vlater-batch2-folder", repoRoot: "/repos/zz-vlater-batch2-folder" };
     const joined = [clone, cloud];
