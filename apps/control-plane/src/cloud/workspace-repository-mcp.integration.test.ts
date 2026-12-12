@@ -141,6 +141,15 @@ d("MCP sign-in for a workspace of several repositories", () => {
     expect(keptForSignIn(kept, randomUUID())).toBeUndefined();
   });
 
+  it("delivers a required server over its person's own same-name server to a cloud workspace without both run", async () => {
+    const id = await signedIn(null), copy = randomUUID(), target = await workspace("two");
+    await mcp.store.put(org, owner, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config });
+    expect(await delivered(target)).toEqual([copy]);
+    await mcp.store.setRequired(org, owner, id, { required: true });
+    expect(await delivered(target)).toEqual([id]);
+    expect((await authorize(target, id)).headers.Authorization).toBe("Bearer fixture-access");
+  });
+
   it("signs in with the account the delivering repository uses", async () => {
     const id = await signedIn("fixture/web"), target = await workspace("two"), second = randomUUID();
     await pool.query("INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default) VALUES($1,$2,$3,$4,false)", [second, id, org, owner]);

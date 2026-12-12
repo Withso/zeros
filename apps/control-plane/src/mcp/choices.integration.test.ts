@@ -370,6 +370,15 @@ d("organization MCP member choices", () => {
       expect(await (await request("POST", "/mcp/resolve", resolveBody, { [MCP_RESOLVE_FEATURES_HEADER]: "future-v9" })).json()).toEqual({ servers: body.servers });
     });
 
+    it("delivers a required server over a member's own same-name server to a Local client without both run", async () => {
+      const id = await shared(), copy = randomUUID();
+      await store.put(org, member, copy, { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config: tools });
+      const delivered = async () => (await (await routes(member)("POST", "/mcp/resolve", resolveBody)).json()).servers.map((server: { id: string }) => server.id);
+      expect(await delivered()).toEqual([copy]);
+      expect((await routes(admin)("PUT", `/${id}/mcp/required`, { required: true })).status).toBe(200);
+      expect(await delivered()).toEqual([id]);
+    });
+
     it("saves each choice through its route and lists it", async () => {
       const id = await shared(service), request = routes(admin);
       await signedIn(admin, id);
