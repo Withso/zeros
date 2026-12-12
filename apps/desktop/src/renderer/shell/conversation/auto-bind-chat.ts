@@ -45,6 +45,8 @@ export interface PriorChatIdentity {
   speed?: ChatThread["speed"];
   permissionMode?: ChatThread["permissionMode"];
   lastModeId?: string | null;
+  /** The chat's workspace: born defaults depend on its placement. */
+  folder?: string | null;
 }
 
 /**
@@ -99,7 +101,7 @@ export function resolveAutoBindChatSettings(
   const sameFamily = priorFamily !== "" && priorFamily === agentFamily(agentId);
   const keepsSession = Boolean(prior.sessionId) && sameFamily;
   const keepsBinding = Boolean(prior.providerBinding) && sameFamily;
-  const born = newChatBornDefaults(agentId);
+  const born = newChatBornDefaults(agentId, prior.folder);
   return {
     agentId,
     agentName: agent?.name ?? null,
