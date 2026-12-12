@@ -312,7 +312,6 @@ describe("member choices and repository views in the redesign", () => {
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
     await render();
-    // A row's text without the letter tile drawn in place of a logo.
     const label = (row: Element) => {
       const copy = row.cloneNode(true) as Element;
       copy.querySelectorAll("[data-mcp-letter-tile]").forEach((tile) => tile.remove());
