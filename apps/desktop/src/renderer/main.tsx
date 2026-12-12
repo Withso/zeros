@@ -24,6 +24,7 @@ import { installTrafficLightReserve } from "./shell/traffic-light-reserve";
 import { installRendererMemoryReports } from "./shell/renderer-memory-report";
 import { installExternalLinkRouter, isMacPlatform } from "./platform/external-links";
 import { isElectron } from "./platform/runtime";
+import { installShortcutChordCapture } from "./shell/shortcut-chord";
 import { localTranscriptPerformance } from "./features/agent/local-transcript-performance";
 import { getTranscriptBenchmarkNavigationState } from "./state/workspace-store";
 
@@ -57,6 +58,8 @@ installRendererMemoryReports();
 // The app's web links open in the person's browser through the shell command;
 // main opens nothing a window.open asks for (platform/external-links.ts).
 if (isElectron()) installExternalLinkRouter({ target: window, mac: isMacPlatform() });
+// Before any hotkey hook mounts, so the shortcuts search box records chords first.
+installShortcutChordCapture();
 
 const rootEl = document.getElementById("root");
 if (!rootEl) {
