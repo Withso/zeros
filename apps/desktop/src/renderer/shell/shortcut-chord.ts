@@ -110,9 +110,7 @@ function recordableTarget(target: EventTarget | null): HTMLInputElement | null {
     : null;
 }
 
-/** Installs the window capture listener. Capture listeners on one target run
- *  in registration order, so the renderer entry installs it before any hotkey
- *  hook mounts; later calls are no-ops. */
+/** Installs the window capture listener; later calls are no-ops. */
 export function installShortcutChordCapture(win: Window = window): void {
   if (installed.has(win)) return;
   installed.add(win);
@@ -142,3 +140,8 @@ export function registerShortcutChordRecorder(record: ChordRecorder, win: Window
     if (index >= 0) recorders.splice(index, 1);
   };
 }
+
+// Capture listeners on one target run in registration order. Installing on
+// import, before any hotkey hook mounts, lets the search box record a chord
+// before a global handler such as ⌘K runs it.
+if (typeof window !== "undefined") installShortcutChordCapture();

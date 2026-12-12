@@ -3,7 +3,6 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  installShortcutChordCapture,
   isShortcutChordQuery,
   matchesShortcutChord,
   shortcutChordGlyph,
@@ -75,8 +74,8 @@ describe("pressing a chord in the shortcuts search box", () => {
   }
 
   beforeEach(async () => {
-    installShortcutChordCapture();
-    // An app hotkey such as ⇧⌘T registers its capture listener after the entry.
+    // Importing the module installed the capture; an app hotkey such as ⌘K
+    // registers its own capture listener later, before the list opens.
     window.addEventListener("keydown", laterHotkey, true);
     onOpenChange = vi.fn<(open: boolean) => void>();
     host = document.createElement("div");
