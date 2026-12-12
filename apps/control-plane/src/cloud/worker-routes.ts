@@ -784,8 +784,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         // A verdict this process holds while it has had delivery proof throughout: the session and the empty read
         // stand until a notice for one of their inputs, a clock boundary or the age limit. The wait ends early on a
         // notice; whatever ended it, the entry is re-checked before the poll is answered without a read.
-        if (cached.session.executionMode === "active") return c.json({ updates: [] });
         credentialVerified(c);
+        if (cached.session.executionMode === "active") return c.json({ updates: [] });
         if (request.waitMs) {
           const held = reload.wait(cached.session.id, request.waitMs, c.req.raw.signal);
           try { await heldOpen(held.wait); } finally { held.dispose(); }

@@ -88,3 +88,29 @@ it("logs requests it turns away once per window, as counts without any address o
     await open;
   } finally { vi.useRealTimers(); }
 });
+
+it("spends an over-budget address's allowance only on a request that got a lookup", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const app = new Hono();
+    app.onError((error, c) => c.json({}, (error as HttpError).status as 429));
+    app.use("*", credentialAdmission({ name: "test", slots: new UnprovenRequests(1), credential: c => c.req.header("authorization") ?? "",
+      refused: response => response.status === 401 }, { warn: vi.fn() }));
+    app.get("/", async c => {
+      const credential = c.req.header("authorization");
+      if (credential === "synthetic-hold") { await held; return c.text("ok"); }
+      return credential === "synthetic-valid" ? c.text("ok") : c.json({}, 401);
+    });
+    const send = (credential: string, ip: string) => app.request("/", { headers: { authorization: credential, "x-real-ip": ip } });
+    for (let index = 0; index < CREDENTIAL_FAILURES_PER_ADDRESS; index++) expect((await send(`synthetic-${index}`, "203.0.113.7")).status).toBe(401);
+    const open = send("synthetic-hold", "198.51.100.4");
+    await new Promise(resolve => setImmediate(resolve));
+    vi.setSystemTime(Date.now() + 1_500);
+    expect((await send("synthetic-busy", "203.0.113.7")).status).toBe(429);
+    release();
+    expect((await open).status).toBe(200);
+    expect((await send("synthetic-valid", "203.0.113.7")).status).toBe(200);
+  } finally { vi.useRealTimers(); }
+});

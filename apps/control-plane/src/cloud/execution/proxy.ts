@@ -67,8 +67,11 @@ export async function proxyExecution(input: { execution: CloudExecutionContexts;
   let upstream: Response | undefined;
   const release = () => request.signal.removeEventListener("abort", aborted);
   try {
-    const access = await execution.proxyAccess(token);
-    input.identify?.(access.workspaceId);
+    // Identified as soon as the token is verified, so a login renewal holds no admission capacity; once either way.
+    let identified = false;
+    const identify = (workspaceId: string) => { if (!identified) { identified = true; input.identify?.(workspaceId); } };
+    const access = await execution.proxyAccess(token, identify);
+    identify(access.workspaceId);
     let coveredUntil = access.checkedAt + PROXY_CHECK_COVERS_MS;
     // With verdicts in memory (authorization-cache.ts) a check is a lookup: every chunk is checked, so a removal stops a
     // stream as soon as its notification arrives rather than after the window.

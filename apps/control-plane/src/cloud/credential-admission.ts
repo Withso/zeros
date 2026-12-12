@@ -109,10 +109,11 @@ export function credentialAdmission(options: CredentialAdmissionOptions, logger:
     const address = admissionAddress(c), window = failures.get(address, at);
     if (window && window.count >= CREDENTIAL_FAILURES_PER_ADDRESS) {
       if (at < window.nextAt) throw tooMany(c, (window.nextAt - at) / 1000, "budget");
-      window.nextAt = at + OVER_BUDGET_INTERVAL_MS;
     }
     let release = options.slots.take(), verified = false;
     if (!release) throw tooMany(c, UNPROVEN_RETRY_AFTER_S, "busy");
+    // The address's allowance is spent only by a request that got a lookup.
+    if (window && window.count >= CREDENTIAL_FAILURES_PER_ADDRESS) window.nextAt = at + OVER_BUDGET_INTERVAL_MS;
     verifiers.set(c, () => {
       verified = true; release?.(); release = null;
       if (token) prove(token);
