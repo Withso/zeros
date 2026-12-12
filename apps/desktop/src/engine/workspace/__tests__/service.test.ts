@@ -756,6 +756,31 @@ describe("WorkspaceService", () => {
     expect(local.turnOpening?.msgId).toBe("u1");
   });
 
+  it("answers the prompt index for prompts outside the tail window", async () => {
+    const { upsertChatMessagesBulk } = await import("../../db/messages");
+    const chatId = "indexed";
+    const row = (id: string, role: string) => ({
+      msgId: id,
+      kind: "text",
+      payload: JSON.stringify({ id, kind: "text", role, text: `${role} ${id}`, createdAt: 1 }),
+      createdAt: 1,
+    });
+    upsertChatMessagesBulk(chatId, [
+      row("u1", "user"),
+      ...Array.from({ length: 400 }, (_, i) => row(`a${i}`, "agent")),
+      row("u2", "user"),
+    ]);
+
+    const result = (await svc.handle("messages.prompts", { chatId })) as {
+      prompts: Array<{ msgId: string; text: string }>;
+    };
+    expect(result.prompts.map(({ msgId, text }) => ({ msgId, text }))).toEqual([
+      { msgId: "u1", text: "user u1" },
+      { msgId: "u2", text: "user u2" },
+    ]);
+    await expect(svc.handle("messages.prompts", {})).rejects.toThrow();
+  });
+
   it("registers transcript-window migrations with the owning workspace barrier", async () => {
     const { upsertChat } = await import("../../db/chats");
     upsertChat({
@@ -3773,6 +3798,9 @@ describe("WorkspaceService", () => {
       ),
     ).rejects.toThrow(/restricted/i);
     await expect(
+      svc.handle("messages.prompts", { chatId: "c1" }, { remote: true }),
+    ).rejects.toThrow(/restricted/i);
+    await expect(
       svc.handle(
         "messages.truncateFrom",
         { chatId: "c1", fromMsgId: "m1" },
@@ -5583,6 +5611,7 @@ describe("WorkspaceService", () => {
       "db.pull",
       "messages.window",
       "messages.windowOlder",
+      "messages.prompts",
       "messages.search",
       "file.tree",
       "file.read",

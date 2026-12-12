@@ -44,6 +44,8 @@ import {
   windowChatMessages,
   windowChatMessagesPage,
   windowOlderChatMessages,
+  listChatPromptIndex,
+  PROMPT_INDEX_TEXT_CHARS,
   queueStreamingChatMessages,
   flushStreamingChatMessages,
   searchMessages,
@@ -1026,6 +1028,31 @@ describe("Zeros DB (unified engine store)", () => {
     // unknown chat / unknown cursor → []
     expect(windowChatMessages("nope", 10)).toEqual([]);
     expect(windowOlderChatMessages("c1", 10, "missing")).toEqual([]);
+  });
+
+  it("chat_messages: the prompt index lists every rail prompt, oldest first, without paging", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    const row = (id: string, payload: Record<string, unknown>, kind = "text") => ({
+      msgId: id, kind, payload: JSON.stringify({ id, kind, ...payload }), createdAt: Number(id.slice(1)),
+    });
+    upsertChatMessagesBulk("c1", [
+      row("m1", { role: "user", text: "first prompt" }),
+      ...Array.from({ length: 300 }, (_, i) => row(`m${i + 2}`, { role: "agent", text: "work" })),
+      row("m302", { role: "user", text: "steer", steeredTurnId: "m1" }),
+      row("m303", { role: "user", text: "note", localNote: { kind: "x" } }),
+      row("m304", { role: "user", text: "", resumeBoundary: true }),
+      row("m305", { role: "user", text: "x".repeat(PROMPT_INDEX_TEXT_CHARS + 50) }),
+      row("m306", { role: "user", text: "tool-shaped" }, "tool"),
+      row("m308", { role: "user", text: "", attachments: [{ name: "a.png" }] }),
+    ]);
+    upsertChatMessagesBulk("c2", [row("m9", { role: "user", text: "other chat" })]);
+    expect(listChatPromptIndex("c1")).toEqual([
+      { msgId: "m1", text: "first prompt", createdAt: 1 },
+      { msgId: "m302", text: "steer", createdAt: 302 },
+      { msgId: "m305", text: "x".repeat(PROMPT_INDEX_TEXT_CHARS), createdAt: 305 },
+      { msgId: "m308", text: "", createdAt: 308 },
+    ]);
+    expect(listChatPromptIndex("missing")).toEqual([]);
   });
 
   // A turn is one user row followed by however many tool/reasoning/text rows the
