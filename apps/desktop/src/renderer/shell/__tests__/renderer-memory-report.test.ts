@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { RENDERER_MEMORY_COUNTS_REQUEST_EVENT } from "../../../../shared/renderer-memory";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { useTerminalStore } from "../terminal/terminal-store";
-import { collectRendererMemoryCounts } from "../renderer-memory-report";
+import { collectRendererMemoryCounts, installRendererMemoryReports, trackCanvasContexts } from "../renderer-memory-report";
 
 afterEach(() => { document.body.innerHTML = ""; delete (window as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__; });
 
@@ -42,4 +43,60 @@ it("adds canvas pixels and the preload's native memory, and reads zero when the 
   const counts = collectRendererMemoryCounts();
   expect(counts.blinkBytes).toBe(0);
   expect(Object.values(counts).every(value => Number.isSafeInteger(value) && value >= 0)).toBe(true);
+});
+
+it("counts live canvas contexts by kind, the renderer of each terminal view and hidden surfaces by kind", () => {
+  type Fake = { kind?: string };
+  const prototype = { getContext(this: Fake, kind: string) {
+    if (this.kind && this.kind !== kind) return null;
+    this.kind = kind;
+    return { lost: false, isContextLost() { return this.lost; } };
+  } };
+  trackCanvasContexts(prototype);
+  trackCanvasContexts(prototype);
+  document.body.innerHTML = `
+    <div class="xterm" id="webgl"><canvas></canvas></div>
+    <div class="xterm" id="canvas"><canvas></canvas></div>
+    <div class="xterm"><div class="xterm-rows"></div></div>
+    <div inert><div class="xterm"></div><iframe></iframe><div class="cm-editor"></div><canvas id="hidden"></canvas></div>
+    <canvas id="webgl2"></canvas><canvas id="lost"></canvas><canvas id="unused"></canvas>`;
+  const canvas = (id: string) => (document.querySelector(`#${id} canvas`) ?? document.getElementById(id)) as unknown as Fake;
+  const getContext = (id: string, kind: string) => prototype.getContext.call(canvas(id), kind);
+  getContext("webgl", "webgl");
+  getContext("webgl", "2d");
+  getContext("canvas", "2d");
+  getContext("webgl2", "webgl2");
+  getContext("lost", "webgl")!.lost = true;
+  getContext("hidden", "2d");
+  // A detached WebGL canvas is not in the document but was created.
+  prototype.getContext.call({}, "experimental-webgl");
+
+  expect(collectRendererMemoryCounts()).toMatchObject({
+    canvases: 6, webglContexts: 1, webgl2Contexts: 1, canvas2dContexts: 2, webglContextsCreated: 4,
+    terminalViews: 4, terminalViewsWebgl: 1, terminalViewsCanvas: 1, terminalViewsDom: 2,
+    hiddenRetainedSurfaces: 1, hiddenTerminalViews: 1, hiddenIframes: 1, hiddenEditors: 1, hiddenCanvases: 1,
+  });
+});
+
+it("adds the renderer's process memory split and script cache when supplied, zero otherwise", () => {
+  expect(collectRendererMemoryCounts()).toMatchObject({ processPrivateBytes: 0, processSharedBytes: 0, processResidentBytes: 0, scriptCacheBytes: 0 });
+  (window as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__ = { invoke: async () => true, on: () => () => {},
+    memoryBreakdown: () => ({ scriptCacheBytes: 9_000 }) };
+  expect(collectRendererMemoryCounts(document, { processPrivateBytes: 600, processSharedBytes: 1_400, processResidentBytes: 0 }))
+    .toMatchObject({ processPrivateBytes: 600, processSharedBytes: 1_400, processResidentBytes: 0, scriptCacheBytes: 9_000 });
+});
+
+it("answers main's request with its id after reading the process memory split, without a timer of its own", async () => {
+  const handlers = new Map<string, (payload: unknown) => void>();
+  const invoke = vi.fn(async () => true);
+  (window as { __ZEROS_NATIVE__?: unknown }).__ZEROS_NATIVE__ = { invoke, on: (name: string, handler: (payload: unknown) => void) => {
+    handlers.set(name, handler); return () => {}; },
+  processMemory: async () => ({ processPrivateBytes: 600, processSharedBytes: 1_400, processResidentBytes: -1 }) };
+  installRendererMemoryReports();
+  await vi.waitFor(() => expect(handlers.has(RENDERER_MEMORY_COUNTS_REQUEST_EVENT)).toBe(true));
+  handlers.get(RENDERER_MEMORY_COUNTS_REQUEST_EVENT)!({ step: 3, id: 7, reason: "periodic" });
+  handlers.get(RENDERER_MEMORY_COUNTS_REQUEST_EVENT)!({ step: 3 });
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+  expect(invoke).toHaveBeenCalledWith("renderer_memory_report", expect.objectContaining({ step: 3, id: 7,
+    counts: expect.objectContaining({ processPrivateBytes: 600, processSharedBytes: 1_400, processResidentBytes: 0 }) }));
 });
