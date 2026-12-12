@@ -32,6 +32,7 @@ import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
+import { startSettingsNoticesSync } from "./features/settings/settings-notices";
 import {
   BridgeProvider,
   useBridge,
@@ -556,6 +557,10 @@ function ReloadOnProjectChange() {
   );
   useEffect(
     () => (bridge ? startAgentPreferencesSync(bridge) : undefined),
+    [bridge],
+  );
+  useEffect(
+    () => (bridge ? startSettingsNoticesSync(bridge) : undefined),
     [bridge],
   );
 

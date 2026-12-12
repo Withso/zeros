@@ -32,6 +32,7 @@ const SETTINGS_MUTATIONS = new Set([
   "settings.write",
   "settings.writeRaw",
   "settings.migrateLegacy",
+  "settings.notices.apply",
 ]);
 
 const WORKSPACE_MUTATIONS = new Set([

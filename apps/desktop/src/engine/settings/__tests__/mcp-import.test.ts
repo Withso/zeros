@@ -627,6 +627,7 @@ describe("one-time MCP TOML import", () => {
     expect(text).not.toContain("runner-dir");
     expect(report.blocked).toHaveLength(2);
     expect(report.movedKeys).toEqual([]);
+    expect(report.movedKeyFiles).toEqual([]);
   });
 });
 
@@ -719,6 +720,8 @@ OFF_SECRET = "${ENV_VALUE}"
         { layer: "user", server: "off", kind: "env", key: "OFF_SECRET" },
       ]),
     );
+    // D68: the file the keys stay typed in, so the person can be shown it once.
+    expect(report.movedKeyFiles).toEqual([path.join(userDir, "settings.toml")]);
 
     expect(row("gh").env).toEqual({ GITHUB_TOKEN: SECRET, LOG_LEVEL: SECRET });
     expect(vault.readEntry(accountKeyOf("gh"))?.env).toEqual({ GITHUB_TOKEN: ENV_VALUE, LOG_LEVEL: "info" });

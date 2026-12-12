@@ -2761,6 +2761,31 @@ export async function bridgeSettingsWriteRaw(
   })) as SettingsWriteWire;
 }
 
+/** A notice about this Mac's own settings files (engine/settings/notices.ts). Never carries a value. */
+export interface SettingsNoticeWire {
+  id: string;
+  kind: "change-not-applied" | "mcp-keys-moved";
+  file: string;
+  fileLabel: string;
+  setting?: string;
+  more?: number;
+}
+
+/** Local engine only: notices no window has shown yet. */
+export async function bridgeSettingsNotices(bridge: RuntimeClient): Promise<SettingsNoticeWire[]> {
+  const result = (await workspaceOp(bridge, "settings.notices.list", {}, 10_000, true)) as { notices?: unknown };
+  return Array.isArray(result?.notices) ? (result.notices as SettingsNoticeWire[]) : [];
+}
+
+export async function bridgeSettingsNoticeShown(bridge: RuntimeClient, id: string): Promise<void> {
+  await workspaceOp(bridge, "settings.notices.shown", { id }, 10_000, true);
+}
+
+/** "Use Zeros’ change": the engine applies the change it set aside for this notice. */
+export async function bridgeSettingsNoticeApply(bridge: RuntimeClient, id: string): Promise<void> {
+  await workspaceOp(bridge, "settings.notices.apply", { id }, 20_000, true);
+}
+
 export interface SettingsMigrateLegacyResult {
   migratedRepos: string[];
   migratedProviders: string[];
