@@ -95,12 +95,13 @@ export type AccountStreamTopicSink = {
 export interface AccountStreamTopic<Request extends AccountStreamTopicRequest = AccountStreamTopicRequest> {
   /** `stop("token_end")`: the socket ended for its token (4002, or a refused reauthentication), and its client reopens.
    * `stop("revoked")`: the socket was refused its session (4001). `stop("deploy_drain")`: a deploy's drain closed the
-   * socket (1012), and its client reopens on another replica. */
+   * socket (1012), and its client reopens on another replica. `stop("missed_pong")`: the socket was terminated after it
+   * answered no ping (a lost network or a suspended Mac), not closed by its client. */
   open(request: Request, sink: AccountStreamTopicSink): Promise<{ ready: Record<string, unknown>; features?: string[]; stop(reason?: AccountStreamTopicStop): void }
     | { ended: AccountStreamTopicEnd }>;
 }
 /** topics-v1: one topic on one socket, from its subscribe until it ends. */
-export type AccountStreamTopicStop = "token_end" | "revoked" | "deploy_drain";
+export type AccountStreamTopicStop = "token_end" | "revoked" | "deploy_drain" | "missed_pong";
 type OpenTopic = { stop: (reason?: AccountStreamTopicStop) => void; opened: boolean; early: Array<{ event: string; data: unknown; offset?: number }>;
   /** Until `open` answers: aborted by the topic's end. */
   pending?: AbortController | undefined };
@@ -1174,6 +1175,8 @@ export class AccountStream {
       if (!stream.alive) {
         // Counted once: it stays registered until its close event.
         if (!stream.dropped) { stream.dropped = true; this.census.dropped++; }
+        // A socket already closing (its close handshake unanswered) keeps the reason that close gave, or none.
+        if (stream.ws.readyState === WebSocket.OPEN) stream.closedFor ??= "missed_pong";
         stream.ws.terminate(); continue;
       }
       stream.alive = false;

@@ -24,7 +24,7 @@ type DeviceRequest = Extract<AccountStreamTopicRequest, { topic: "device" }>;
 const OPEN_DEADLINE_MS = 6_000;
 /** After ready, reads failing this long end the topic `signals_unhealthy`, and the Mac subscribes again. */
 const READ_RETRY_LIMIT_MS = 60_000;
-const STOPS: ReadonlySet<unknown> = new Set<DeviceStreamStop>(["token_end", "revoked", "deploy_drain"]);
+const STOPS: ReadonlySet<unknown> = new Set<DeviceStreamStop>(["token_end", "revoked", "deploy_drain", "missed_pong"]);
 /** The socket's stop, carried as its sink signal's abort reason; anything else is the client's close. */
 const stopOf = (reason: unknown) => STOPS.has(reason) ? reason as DeviceStreamStop : undefined;
 
