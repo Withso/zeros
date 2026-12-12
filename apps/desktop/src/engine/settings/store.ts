@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
@@ -323,6 +324,14 @@ const listeners = new Set<(refs: SettingsLayerRef[]) => void>();
 /** Advances on every committed change, so derived caches can key on it. */
 export function settingsStoreGeneration(): number {
   return generation;
+}
+
+/** This engine run. The generation restarts with each run, so answers are ordered only within one. */
+const STORE_BOOT = randomUUID();
+
+/** Where an answer read now stands among this run's commits; windows drop answers older than one they applied. */
+export function settingsStoreRevision(): { boot: string; seq: number } {
+  return { boot: STORE_BOOT, seq: generation };
 }
 
 export function onSettingsCommit(listener: (refs: SettingsLayerRef[]) => void): () => void {

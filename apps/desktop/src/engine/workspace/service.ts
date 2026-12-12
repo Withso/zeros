@@ -104,6 +104,7 @@ import { nativeExtensionInventory } from "../agents/native-extensions";
 import { collectExtensionInventory } from "../agents/extension-inventory";
 import { readCursorCommitCredit, writeCursorCommitCredit } from "../agents/adapters/cursor-sdk/commit-credit";
 import { syncPersonalPreferences } from "../settings/preferences";
+import { settingsStoreRevision } from "../settings/store";
 import { syncAgentPreferences } from "../settings/agent-preferences";
 import {
   designDirectoryFromSettings,
@@ -3385,10 +3386,12 @@ export class WorkspaceService {
       case "settings.syncPreferences": {
         if (remote)
           throw new Error("Personal preferences belong to this device.");
-        return syncPersonalPreferences(
+        const preferences = syncPersonalPreferences(
           params.legacy ?? {},
           params.changes ?? {},
         );
+        // Read with the answer, before anything else can commit.
+        return { preferences, revision: settingsStoreRevision() };
       }
       case "settings.syncAgentPreferences": {
         if (remote) throw new Error("Agent preferences belong to this device.");
@@ -3446,6 +3449,9 @@ export class WorkspaceService {
           this.settingsOp(() => opSettingsRead(layer as ReadableLayer, repoRoot)),
           repoRoot,
         );
+        // Orders this answer against the personal preference sync's writes in other windows.
+        if (layer === "user" && !remote)
+          return { ...result, revision: settingsStoreRevision() };
         // Strip the raw `text` for remote — it's the unmasked file (secret-shaped
         // env VALUES would leak); the redacted `doc` is enough for the web form.
         return remote

@@ -1,13 +1,35 @@
 import {
+  personalPreferencesRevisionSchema,
+  type PersonalPreferencesRevision,
+} from "@zeros/protocol/personal-preferences";
+import {
   acceptPersonalPreferences,
   legacyPersonalPreferences,
   onPendingPreferences,
-  pendingPreferences,
+  preferencesToSend,
 } from "../../platform/personal-preferences";
 import { workspaceOp } from "../../platform/bridge/workspace-bridge";
 import type { RuntimeClient } from "../../platform/bridge/ws-client";
 import { isNativeRuntime } from "../../platform/runtime";
 import { toast } from "../../shared/ui/primitives/elements";
+
+const revisionOf = (value: unknown): PersonalPreferencesRevision | undefined => {
+  const parsed = personalPreferencesRevisionSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+/** A write answers with the preferences and their revision; an engine from
+ *  before revisions answered with the preferences alone. */
+function writeAnswer(result: unknown): {
+  preferences: unknown;
+  revision?: PersonalPreferencesRevision;
+} {
+  if (result && typeof result === "object" && "preferences" in result && "revision" in result) {
+    const revision = revisionOf(result.revision);
+    if (revision) return { preferences: result.preferences, revision };
+  }
+  return { preferences: result };
+}
 
 /** One serialized writer, scoped to this device. Synchronous stores are caches;
  * acknowledged TOML values hydrate them, and edits made during a read win over
@@ -39,7 +61,7 @@ export function startPersonalPreferencesSync(
       try {
         while (requested && local()) {
           requested = false;
-          const sent = pendingPreferences();
+          const sent = preferencesToSend();
           const epoch = connectionEpoch;
           const writing = !initialized || sent.size > 0;
           let result: unknown;
@@ -64,17 +86,25 @@ export function startPersonalPreferencesSync(
             const read = result as {
               doc: { preferences?: unknown };
               error?: string;
+              revision?: unknown;
             };
             if (read.error) throw new Error(read.error);
-            acceptPersonalPreferences(read.doc.preferences ?? {}, sent);
-          } else acceptPersonalPreferences(result, sent);
+            acceptPersonalPreferences(
+              read.doc.preferences ?? {},
+              sent,
+              revisionOf(read.revision),
+            );
+          } else {
+            const answer = writeAnswer(result);
+            acceptPersonalPreferences(answer.preferences, sent, answer.revision);
+          }
           initialized = true;
           failures = 0;
           if (notified) {
             toast.dismiss(noticeId);
             notified = false;
           }
-          if (pendingPreferences().size) requested = true;
+          if (preferencesToSend().size) requested = true;
         }
       } catch {
         if (local()) {
