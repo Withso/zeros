@@ -10,18 +10,30 @@ import {
   hasPendingFileDelivery,
 } from "../../agent/composer-file-attachment-delivery";
 import {
+  ANNOTATE_NOTES_MAX,
+  addAnnotateNote,
   annotateDraftFor,
   annotateNotesFor,
   resetAnnotateNotesForTesting,
   setAnnotateMultiEdit,
 } from "../annotate-notes-store";
 import { ANNOTATE_NOTE_TEXT_MAX } from "../annotate-model";
-import { AnnotateFrameLayer } from "../annotate-ui";
+import { AnnotateFrameLayer, useAnnotateCardNotice } from "../annotate-ui";
+import { BrowserNoticeHostContext } from "../browser-frame-notices";
+import {
+  BROWSER_FEEDBACK_MS,
+  browserNoticeTabHost,
+  browserNotices,
+  closeBrowserNotice,
+  resetBrowserNoticesForTests,
+  runBrowserNoticeAction,
+} from "../browser-notice-store";
 import { useAnnotateSession, type AnnotateSession, type AnnotateWebview } from "../use-annotate-session";
 import type { PicksChangeReason, SelectedElement } from "../use-iframe-webview";
 
 const SCOPE = "/Users/dev/app";
 const PAGE = "http://localhost:3000/login";
+const TAB_HOST = browserNoticeTabHost(SCOPE, "tab-1");
 
 const pick = (selector: string, colorIndex: number): SelectedElement => ({
   selector,
@@ -72,11 +84,24 @@ function Harness() {
     dispatch: () => {},
     onNavigate: () => {},
   });
+  useAnnotateCardNotice(session);
   return createElement(TooltipProvider, null, annotating ? createElement(AnnotateFrameLayer, { session }) : null);
 }
 
 function draw() {
-  act(() => root.render(createElement(Harness)));
+  act(() =>
+    root.render(
+      createElement(
+        BrowserNoticeHostContext.Provider,
+        { value: { scope: SCOPE, tabId: "tab-1" } },
+        createElement(Harness),
+      ),
+    ),
+  );
+}
+
+function annotateCards() {
+  return browserNotices(TAB_HOST).filter((notice) => notice.id.startsWith("annotate:"));
 }
 
 function setPicks(picks: SelectedElement[], reason: PicksChangeReason) {
@@ -129,6 +154,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   resetAnnotateNotesForTesting();
+  resetBrowserNoticesForTests();
   clearPendingFileDeliveriesForTesting();
   useWorkspaceStore.setState({ activeChatId: "chat-1" } as never);
   pageUrl = PAGE;
@@ -298,5 +324,64 @@ describe("Annotate session", () => {
     pageUrl = "http://localhost:3000/settings";
     draw();
     expect(session.card?.title ?? "").not.toContain("Draft note kept");
+  });
+
+  it("shows its card in the tab's card stack, timed by the stack", () => {
+    act(() => setAnnotateMultiEdit(true));
+    picksNow([pick("#h2", 0)], "click");
+    type("First ");
+    act(() => session.submitNote());
+    act(() => session.sendNotes());
+    const [card] = annotateCards();
+    expect(card?.title).toBe("Added 1 note to the chat");
+    expect(card?.tone).toBe("ok");
+    expect(card?.autoDismissMs).toBe(BROWSER_FEEDBACK_MS);
+    expect(card?.actions?.map((action) => action.label)).toEqual(["Undo", "Open chat"]);
+    act(() => runBrowserNoticeAction(TAB_HOST, card!.id, 0));
+    draw();
+    expect(annotateNotesFor(SCOPE)).toHaveLength(1);
+    expect(session.card).toBeNull();
+    expect(annotateCards()).toEqual([]);
+  });
+
+  it("clears the session's card when the person closes it, or the stack times it out", () => {
+    useWorkspaceStore.setState({ activeChatId: null } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    const [card] = annotateCards();
+    expect(card?.title).toBe("Open a chat to send this note");
+    expect(card?.autoDismissMs).toBe(BROWSER_FEEDBACK_MS);
+    act(() => closeBrowserNotice(TAB_HOST, card!.id));
+    draw();
+    expect(session.card).toBeNull();
+    expect(annotateCards()).toEqual([]);
+  });
+
+  it("keeps a warning card until it is closed", () => {
+    act(() => setAnnotateMultiEdit(true));
+    for (let index = 0; index < ANNOTATE_NOTES_MAX; index += 1) {
+      addAnnotateNote(SCOPE, {
+        pageUrl: PAGE,
+        segments: [{ type: "text", text: `Note ${index}` }],
+        items: [],
+      });
+    }
+    picksNow([pick("#h2", 0)], "click");
+    type("One more ");
+    act(() => session.submitNote());
+    const [card] = annotateCards();
+    expect(card?.title).toBe("This workspace has 100 notes");
+    expect(card?.tone).toBe("warn");
+    expect(card?.autoDismissMs).toBeUndefined();
+  });
+
+  it("replaces its card with the next one instead of stacking them", () => {
+    useWorkspaceStore.setState({ activeChatId: null } as never);
+    picksNow([pick("#h2", 0)], "click");
+    type("Make this bigger ");
+    act(() => session.submitNote());
+    act(() => session.submitNote());
+    expect(annotateCards()).toHaveLength(1);
   });
 });

@@ -109,10 +109,10 @@ import {
 } from "../../../features/browser/browser-shortcuts";
 import { publishBrowserTabLoading } from "../../../features/browser/browser-tab-loading-store";
 import {
-  AnnotateCardLayer,
   AnnotateFrameLayer,
   AnnotateToggleButton,
   AnnotateToolbar,
+  useAnnotateCardNotice,
 } from "../../../features/browser/annotate-ui";
 import { useAnnotateSession } from "../../../features/browser/use-annotate-session";
 import type { AnnotatePinEvent } from "../../../features/browser/use-iframe-webview";
@@ -1394,7 +1394,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
 
   // ⌥+click lands in a one-shot slot (`altClickedElement`), never the chip.
   // Format it as one compact block and append it to the active chat's composer
-  // via pendingComposerAppend. No active chat → toast; never spawn one.
+  // via pendingComposerAppend. No active chat → a card; never spawn one.
   useEffect(() => {
     if (!active) return;
     const el = webview.altClickedElement;
@@ -1405,9 +1405,10 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
     }
     const activeChatId = useWorkspaceStore.getState().activeChatId;
     if (!activeChatId) {
-      toast.error("No active chat to append this element to.", {
-        description: "Open or create a chat first.",
-      });
+      feedback.error(
+        "No active chat to append this element to",
+        "Open or create a chat first",
+      );
       webview.clearAltClickedElement();
       return;
     }
@@ -2229,6 +2230,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   annotatePinRef.current = annotate.onPinEvent;
   annotatePinsStatusRef.current = annotate.onPinsStatus;
   annotateEscapeRef.current = annotate.escape;
+  useAnnotateCardNotice(annotate);
   // Turning Canvas on or off leaves picking; Annotate's notes stay.
   const wasCanvasRef = useRef(canvasMode);
   useEffect(() => {
@@ -2358,7 +2360,6 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
         {floating && (
           <FloatingPreviewPlaceholder onDock={() => dockBrowserTab(floatKey)} />
         )}
-        <AnnotateCardLayer session={annotate} />
         {renderInViewportHost(
           showStartPage ? null : (
           <>

@@ -1,6 +1,6 @@
 // Annotate mode's surfaces: the toolbar button, the blue toolbar row with
 // Send and its notes list, and the layer over the page (the mode's ring, the
-// inline note, a pin's preview and the bottom card).
+// inline note, a pin's preview) and its card in the tab's bottom card stack.
 
 import * as React from "react";
 import {
@@ -41,7 +41,8 @@ import { Switch } from "@/renderer/shared/ui/primitives/switch";
 import { Tooltip } from "@/renderer/shared/ui/primitives/tooltip";
 
 import { BrowserAppearanceMenu } from "./browser-appearance-menu";
-import { BrowserBottomCard, BrowserBottomCardLayer } from "./browser-bottom-card";
+import { useBrowserTabNoticeHost } from "./browser-frame-notices";
+import { BROWSER_FEEDBACK_MS, useBrowserNotice } from "./browser-notice-store";
 import {
   annotateItemLabel,
   annotatePageLabel,
@@ -542,14 +543,27 @@ export function AnnotateFrameLayer({ session }: { session: AnnotateSession }) {
   );
 }
 
-/** The mode's bottom card, in the tab body. */
-export function AnnotateCardLayer({ session }: { session: AnnotateSession }) {
+/** The mode's card, in the tab's bottom card stack. Confirmations (ok and
+ * neutral) leave after the stack's feedback time, paused while the stack is
+ * hovered or focused; warnings and errors stay until closed. Call it from a
+ * component inside the tab frame, which provides the stack. */
+export function useAnnotateCardNotice(session: AnnotateSession): void {
   const card = session.card;
-  if (!card) return null;
-  const { id, ...props } = card;
-  return (
-    <BrowserBottomCardLayer>
-      <BrowserBottomCard key={id} {...props} onClose={session.closeCard} />
-    </BrowserBottomCardLayer>
+  useBrowserNotice(
+    useBrowserTabNoticeHost(),
+    card
+      ? {
+          id: `annotate:${card.id}`,
+          tone: card.tone ?? "neutral",
+          icon: card.icon,
+          title: card.title,
+          description: card.description,
+          body: card.body,
+          actions: card.actions,
+          autoDismissMs:
+            card.tone === "error" || card.tone === "warn" ? undefined : BROWSER_FEEDBACK_MS,
+          onClose: session.closeCard,
+        }
+      : null,
   );
 }

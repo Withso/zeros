@@ -52,8 +52,6 @@ import type {
 } from "./use-iframe-webview";
 import type { BrowserBottomCardProps } from "./browser-bottom-card";
 
-/** How long a confirmation card stays before it goes by itself. */
-export const ANNOTATE_CARD_DISMISS_MS = 8000;
 /** Grace before a pin's preview closes, so the pointer can reach it. */
 export const ANNOTATE_PIN_PREVIEW_CLOSE_MS = 200;
 
@@ -168,14 +166,10 @@ export function useAnnotateSession({
     cardIdRef.current += 1;
     setCard({ ...next, id: cardIdRef.current });
   }, []);
+  // The tab's card stack shows it (useAnnotateCardNotice) and runs the
+  // timer for confirmations; closing it there, or its time running out,
+  // clears it here.
   const closeCard = useCallback(() => setCard(null), []);
-  useEffect(() => {
-    if (!card || card.tone === "error" || card.tone === "warn") return;
-    const timer = window.setTimeout(() => {
-      setCard((current) => (current?.id === card.id ? null : current));
-    }, ANNOTATE_CARD_DISMISS_MS);
-    return () => window.clearTimeout(timer);
-  }, [card]);
 
   const openChat = useCallback((chatId: string) => {
     openSession(optionsRef.current.dispatch, chatId);
