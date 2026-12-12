@@ -235,6 +235,10 @@ export class Agents {
     return [...this.routes.values()].some(route =>
       route.workflowRunning || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));
   }
+  /** D87: a turn, or its background work, may still call the MCP servers it started with. */
+  get mcpInUse(): boolean {
+    return [...this.routes.values()].some(route => !!route.active || route.workflowRunning || this.hasBackground(route));
+  }
   get runtimeBusy(): boolean {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
       [...this.chats.values()].some(route => Boolean(route.admitting || route.opening || route.preparing || route.retiring || route.active ||

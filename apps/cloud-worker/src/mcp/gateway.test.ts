@@ -156,6 +156,31 @@ describe("worker MCP gateway", () => {
     expect(authorization).toHaveBeenCalledTimes(2); expect(authorization.mock.calls[1]?.[1]).toBe(false);
   });
 
+  it("keeps dropped servers for a running turn, applies changed and new ones at once, and drops them on settle (D87)", async () => {
+    const authorization = vi.fn(async () => ({ headers: { Authorization: "Bearer fixture" } }));
+    const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization }); cleanups.push(() => gateway.dispose());
+    const server = (name: string, id = randomUUID(), url = `https://${name}.example.test/mcp`) => ({ id, name, transport: "http" as const, url });
+    const kept = server("kept"), dropped = server("dropped"), changed = server("changed"), added = server("added");
+    await gateway.configure([kept, dropped, changed], "1");
+    const before = await gateway.providers();
+    await gateway.configure([kept, { ...changed, url: "https://changed.example.test/v2" }, added], "1", { retainRemoved: true });
+    expect(gateway.retaining).toBe(true);
+    const during = await gateway.providers();
+    const key = (entry: { name: string; id: string }) => `${entry.name}_${entry.id.replaceAll("-", "")}`;
+    expect(Object.keys(during).sort()).toEqual([key(kept), key(dropped), key(changed), key(added)].sort());
+    expect(during[key(dropped)]).toEqual(before[key(dropped)]);
+    expect(during[key(kept)]).toEqual(before[key(kept)]);
+    // The changed server is a new capability at once.
+    expect(during[key(changed)]).not.toEqual(before[key(changed)]);
+    await gateway.settle();
+    expect(gateway.retaining).toBe(false);
+    expect(Object.keys(await gateway.providers()).sort()).toEqual([key(kept), key(changed), key(added)].sort());
+    // Nothing dropped: nothing retained.
+    await gateway.configure([kept], "1", { retainRemoved: false });
+    await gateway.configure([kept], "1", { retainRemoved: true });
+    expect(gateway.retaining).toBe(false);
+  });
+
   it("rejects browser origins, wrong credentials and redirects without leaking upstream headers", async () => {
     const fetched: string[] = [], id = randomUUID();
     const gateway = new McpGateway({ workspaceRoot: process.cwd(), fetch: async input => {

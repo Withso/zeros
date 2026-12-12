@@ -848,7 +848,9 @@ export class CloudWorker {
             await entry?.service?.configure(scope.forRepository(repository).workspace);
           }
         }, timing);
-      await measureStartup("worker_reconfigure_mcp", () => this.mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
+      // D87: a server the new configuration drops stays until no turn can still call it, so a change applies from the next turn.
+      await measureStartup("worker_reconfigure_mcp", () => this.mcp!.configure(config.mcpServers ?? [], config.loginRevision,
+        { retainRemoved: this.agents!.mcpInUse }), timing);
       if (!this.stopping) await (config.actingUser === 1 ? this.reviews!.configurePerRequester() : this.reviews!.configure(config.codeReview));
       if (!this.reviews!.enabled) this.workspaceMcp.revokeReview();
       this.agents!.configure(config);
@@ -1064,7 +1066,10 @@ export class CloudWorker {
         claude: () => new ClaudeDriver({ gitEnvironment: currentGitEnvironment(), checkNativeSessions: true }),
         cursor: () => new CursorDriver({ gitEnvironment: currentGitEnvironment() }),
       }, config,
-        (frame) => this.broadcast(frame), () => { this.runtimeGate.activity(); void this.reportIdle(); }, this.options.onTiming, this.options.modelDiscovery,
+        (frame) => this.broadcast(frame), () => {
+          this.runtimeGate.activity(); void this.reportIdle();
+          if (agents && mcp?.retaining && !agents.mcpInUse) void mcp.settle().catch(() => {});
+        }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
         async input => this.workspaceMcp.admit(input.executionId, new WorkspaceAgentTools({ assertCurrent: () => input.assertExecutionCurrent(),
           terminalOutput: async ({ source, ...request }) => {

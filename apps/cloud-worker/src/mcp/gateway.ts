@@ -58,6 +58,8 @@ export class McpGateway {
   private origin?: string;
   private listening?: Promise<void>;
   private authorizationRevision?: string;
+  /** D87: the last configuration while it dropped a server a running turn may still call; settle() applies it in full. */
+  private retained?: { servers: RuntimeMcpServer[]; authorizationRevision?: string };
   private disposed = false;
   private readonly activity: McpRuntimeActivity;
   get runtimeBusy(): boolean { return this.activity.busy || this.pending.size > 0 || [...this.entries.values()].some(entry => !!entry.authorizing); }
@@ -73,7 +75,10 @@ export class McpGateway {
     this.http.keepAliveTimeout = 5_000; this.http.maxRequestsPerSocket = 200;
   }
 
-  async configure(servers: readonly RuntimeMcpServer[], authorizationRevision?: string): Promise<void> {
+  /** `retainRemoved`: a turn may still call the servers this configuration drops, so they stay until settle(); changed and
+   * new servers apply at once. A sign-in revision still withdraws every cached authorization, so the control plane decides
+   * again whether a kept server may sign in. */
+  async configure(servers: readonly RuntimeMcpServer[], authorizationRevision?: string, options: { retainRemoved?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
     if (servers.length > 128 || new Set(servers.map(server => server.id)).size !== servers.length) throw new Error("Invalid MCP configuration.");
     const parsed = servers.map(server => RuntimeMcpServerSchema.parse(server));
@@ -91,6 +96,14 @@ export class McpGateway {
     }
     // Constructors validate launch/endpoints without starting anything. Only a
     // complete valid replacement can withdraw existing connections/secrets.
+    this.retained = undefined;
+    if (options.retainRemoved) {
+      const kept = [...this.entries.values()].filter(entry => !next.has(entry.config.id));
+      if (kept.length) {
+        this.retained = { servers: parsed, authorizationRevision };
+        for (const entry of kept) next.set(entry.config.id, entry);
+      }
+    }
     if (authorizationRevision !== this.authorizationRevision) {
       for (const entry of next.values()) {
         entry.authorizing?.controller.abort();
@@ -102,6 +115,14 @@ export class McpGateway {
     for (const entry of removed) entry.controller.abort();
     this.entries.clear(); for (const [id, entry] of next) this.entries.set(id, entry);
     await Promise.all(removed.map(entry => this.closeEntry(entry)));
+  }
+
+  /** Whether servers a configuration dropped are still kept for a running turn. */
+  get retaining(): boolean { return !!this.retained; }
+  /** Drops the servers kept for a turn that has ended, applying the last configuration in full. */
+  async settle(): Promise<void> {
+    const retained = this.retained;
+    if (retained) await this.configure(retained.servers, retained.authorizationRevision);
   }
 
   async providers(executionId?: string): Promise<DriverMcpServers> {

@@ -275,6 +275,41 @@ describe("worker bridge routing through a fake relay", () => {
     drivers[1].complete(); await worker.flush();
   });
 
+  it("keeps a server a configuration drops for the running turn and drops it once the worker is idle (D87)", async () => {
+    const { relay, drivers, worker, chat, prompt } = await setup();
+    const kept = { id: randomUUID(), name: "kept", transport: "http", url: "https://kept.example.test" };
+    const dropped = { id: randomUUID(), name: "dropped", transport: "http", url: "https://dropped.example.test" };
+    await relay.receive({ ...config, loginRevision: "1", mcpServers: [kept, dropped] });
+    const sessionId = await chat();
+    await relay.request(CLIENT_A, prompt(sessionId));
+    await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+    const server = Object.values(drivers[0].opened!.mcpServers!).find(entry => entry.url.endsWith(`/mcp/${dropped.id}`))!;
+    // A method the gateway refuses on a server it still serves (405), and on one it no longer has (404).
+    const status = async () => (await fetch(server.url, { method: "PUT", headers: server.headers })).status;
+    expect(await status()).toBe(405);
+    await relay.receive({ ...config, loginRevision: "2", mcpServers: [kept] });
+    expect(await status()).toBe(405);
+    drivers[0].complete(); await worker.flush();
+    await expect.poll(status).toBe(404);
+    await relay.request(CLIENT_A, prompt(sessionId));
+    await expect.poll(() => drivers.length).toBe(2);
+    expect(Object.keys(drivers[1].opened?.mcpServers ?? {}).filter(name => name !== "zeros_workspace")).toEqual([`kept_${kept.id.replaceAll("-", "")}`]);
+    drivers[1].complete(); await worker.flush();
+  });
+
+  it("drops a server at once when no turn is running (D87)", async () => {
+    const { relay, drivers, worker, chat, prompt } = await setup();
+    const dropped = { id: randomUUID(), name: "dropped", transport: "http", url: "https://dropped.example.test" };
+    await relay.receive({ ...config, loginRevision: "1", mcpServers: [dropped] });
+    const sessionId = await chat();
+    await relay.request(CLIENT_A, prompt(sessionId));
+    await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+    const server = Object.values(drivers[0].opened!.mcpServers!).find(entry => entry.url.endsWith(`/mcp/${dropped.id}`))!;
+    drivers[0].complete(); await worker.flush();
+    await relay.receive({ ...config, loginRevision: "2", mcpServers: [] });
+    expect((await fetch(server.url, { method: "PUT", headers: server.headers })).status).toBe(404);
+  });
+
   it.each(["low", "high", "max", "ultracode"])("opens a pinned chat with its %s effort at the native driver", async effort => {
     const { relay, drivers, op } = await setup();
     await op("chats.upsert", { chat: { id: "cheap-chat", folder: WORKSPACE_KEY, agentId: "codex", model: "gpt-6-luna", effort } });
