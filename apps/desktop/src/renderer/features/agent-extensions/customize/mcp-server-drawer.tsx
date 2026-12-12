@@ -1,4 +1,4 @@
-// The server drawer: Use, the one account, Used in for organization servers,
+// The server drawer: Use, the one account, Used in for servers in every repository,
 // Tools (Off / Allow where the runtime enforces it, otherwise a list), the
 // connection for servers you can edit, Remove, and Metadata last. Changes save
 // as you go; only the connection fields wait for Save.
@@ -87,7 +87,7 @@ export interface McpServerDrawerActions {
   onUse?: (use: boolean) => void;
   /** An organization server's admins: whether members can turn it off (D81). */
   onRequired?: (required: boolean) => void;
-  /** An organization server: include or exclude one repository (D45). */
+  /** A server for every repository: include or exclude one (D45, D85). */
   onUsedIn?: (repository: string, used: boolean) => void;
   /** A repository view: the account this repository signs in with. */
   onRepositoryAccount?: (accountId: string) => void;
@@ -139,15 +139,15 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
   const [toolLimit, setToolLimit] = useState(TOOL_PAGE);
   const matchingTools = toolQuery.trim() ? toolList.filter((tool) => tool.toLowerCase().includes(toolQuery.trim().toLowerCase())) : toolList;
   const shownTools = matchingTools.slice(0, toolLimit);
-  // An organization server: each member's own Use (D5), and Used in (D45),
-  // which only those who can edit it change. Control planes before these
-  // choices send neither.
+  // An organization server: each member's own Use (D5). Used in (D45) for
+  // shared servers and your own (D85), which only those who can edit it
+  // change. Control planes before these choices send neither.
   const shared = row.storage === "cloud" && row.owner === "organization";
   const memberUse = shared && row.cloud?.use !== undefined && !!actions.onUse;
   // D81: admins require it, so no one turns it off for themselves. Control
   // planes before this choice send no `required`.
   const required = shared && row.cloud?.required === true;
-  const usedIn = shared && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
+  const usedIn = row.storage === "cloud" && !row.repository && row.cloud?.usedIn !== undefined ? row.cloud.usedIn.excluded : null;
   const usedInEditable = editable && !!actions.onUsedIn;
   const [repoQuery, setRepoQuery] = useState("");
   const [repoLimit, setRepoLimit] = useState(TOOL_PAGE);
