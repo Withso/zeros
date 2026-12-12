@@ -39,6 +39,7 @@
   ],
   [
     "design-playback",
+    "design-system",
     "local-storage",
     "app-sidebar",
     "terminal-workbench",

@@ -1,0 +1,40 @@
+// `?designSystem`: the Design directory holds a design-system folder, read
+// through the bridge's file.read. Without the flag the folder is missing.
+
+const ROOT = "North One - Design/design-system";
+
+const TOKENS = {
+  name: "North One",
+  version: 1,
+  meta: { paths: { tokens: ["src/styles/tokens.css"] }, components: { Button: "src/ui/button.tsx", Badge: "src/ui/badge.tsx" } },
+  color: {
+    themes: [{ id: "dark", name: "Dark" }, { id: "light", name: "Light" }],
+    tokens: [
+      { name: "bg1", value: { dark: "black", light: "white" }, usage: "App backdrop and every pane." },
+      { name: "accent", value: { dark: "royalblue" }, usage: "Focus, checked controls and links." },
+    ],
+  },
+  spacing: { note: "4px steps.", tokens: [{ name: "space-1", value: "4px", usage: "Gaps inside controls." }] },
+  radius: { tokens: [{ name: "radius-md", value: "6px", usage: "Buttons and inputs." }] },
+  type: {
+    families: { sans: "system-ui, sans-serif" },
+    groups: [{ name: "Chrome", family: "sans", styles: [{ name: "text-xs", fontSize: "13px", fontWeight: 450, usage: "Buttons and rows.", sample: "Create pull request" }] }],
+  },
+};
+
+const FILES: Readonly<Record<string, string>> = {
+  [`${ROOT}/tokens.json`]: JSON.stringify(TOKENS),
+  [`${ROOT}/README.md`]: "North One is quiet and dense.\n\n## Principles\n\n- Tokens only.",
+  [`${ROOT}/preview.css`]: ".n1-btn{font:13px system-ui;padding:4px 8px;border-radius:6px}",
+  [`${ROOT}/components/Button/README.md`]: "# Button\n\nThe one button for every text action.",
+  [`${ROOT}/components/Button/preview.html`]: "<!-- @dsCard height=120 -->\n<!doctype html><button class=\"n1-btn\">Create pull request</button>",
+};
+
+export function harnessDesignSystemRead(path: unknown, present: boolean) {
+  const rel = typeof path === "string" ? path : "";
+  if (!rel.startsWith(`${ROOT}/`)) return undefined;
+  const content = present ? FILES[rel] : undefined;
+  return content === undefined
+    ? { kind: "error", path: rel, bytes: 0, error: "file no longer exists on disk" }
+    : { kind: "text", path: rel, bytes: content.length, content };
+}

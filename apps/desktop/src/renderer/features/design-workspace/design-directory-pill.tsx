@@ -7,7 +7,7 @@
 // ============================================
 
 import React from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { BookOpen, SlidersHorizontal } from "lucide-react";
 
 import type { Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
@@ -29,6 +29,8 @@ export function DesignDirectoryPill({
   panelVisible,
   onTogglePanel,
   findings,
+  designSystemOpen,
+  onToggleDesignSystem,
   zoomActionsRef,
   onActionsSlot,
 }: {
@@ -39,6 +41,8 @@ export function DesignDirectoryPill({
   onTogglePanel: () => void;
   /** Lint findings on the active page's frames. */
   findings?: { total: number; errors: number };
+  designSystemOpen: boolean;
+  onToggleDesignSystem: () => void;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** Where the canvas mounts the tools it owns: their state lives with it. */
   onActionsSlot: (slot: HTMLElement | null) => void;
@@ -67,9 +71,22 @@ export function DesignDirectoryPill({
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           <DesignZoomMenu
             workspaceId={workspace.id}
-            disabled={!active}
+            disabled={!active || designSystemOpen}
             zoomActionsRef={zoomActionsRef}
           />
+          <Tooltip label={designSystemOpen ? "Back to canvas" : "Design system"} side="bottom">
+            <IconButton
+              label="Design system"
+              size="standard"
+              className="hover:bg-bg1-hover"
+              data-design-system-trigger=""
+              aria-pressed={designSystemOpen}
+              disabled={!active}
+              onClick={onToggleDesignSystem}
+            >
+              <BookOpen />
+            </IconButton>
+          </Tooltip>
           <span ref={onActionsSlot} data-design-header-actions="" className="contents" />
           <Tooltip
             label={
