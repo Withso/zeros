@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
+import { insertMcpServer } from "../../db/mcp-servers";
 import { projectIdForRoot } from "../../db/projects";
+import { importRepoLocalSettingsForRoot } from "../import";
 import {
   readSettingsLayer,
   repoFolderMovedTo,
@@ -166,5 +168,22 @@ describe("a moved repository folder takes over its settings only when the old fo
     openZerosDb().prepare("UPDATE repo_settings SET deprecated_at = datetime('now')").run();
     const after = move(before, "code/widgets-renamed");
     expect(adopt(after)).toBeNull();
+  });
+});
+
+describe("a moved folder's MCP servers", () => {
+  it("names the operation that restores a moved server removed for its name", () => {
+    const before = savedIn("code/widgets");
+    const after = move(before, "code/widgets-renamed");
+    const server = (repoId: string) => ({ name: "search", transport: "http" as const, url: "https://mcp.example.test/mcp", source: "added" as const, repoId });
+    insertMcpServer(server(projectIdForRoot(before)));
+    insertMcpServer(server(projectIdForRoot(after)));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(importRepoLocalSettingsForRoot(after)).toEqual({ status: "adopted", from: before });
+      expect(log.mock.calls.map(([line]) => String(line)).find((line) => line.includes("search"))).toContain("mcp.restoreServer");
+    } finally {
+      log.mockRestore();
+    }
   });
 });

@@ -122,7 +122,7 @@ function applyPrepared(tx: SettingsTransaction, prepared: PreparedImport): Setti
       const { removed } = moveMcpRepository(adopted.fromId, adopted.toId);
       if (removed.length > 0)
         console.log(
-          `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (kept as removed; restorable under another name): ${removed.map((row) => row.name).join(", ")}`,
+          `[Zeros] removed ${removed.length} moved MCP server(s) whose name the folder already used (kept as removed; mcp.restoreServer brings one back under another name): ${removed.map((row) => row.name).join(", ")}`,
         );
       return { status: "adopted", from: adopted.from };
     }
