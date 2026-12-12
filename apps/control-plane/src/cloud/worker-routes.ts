@@ -40,6 +40,7 @@ import { CLOUD_RECOVERY_QUIESCE_FEATURE, CloudRecoveryRequestSchema, CloudRecove
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { DIRECT_GRANT_LIFE_FEATURE, DIRECT_READS_FEATURE, DIRECT_TERMINALS_FEATURE, SYNC_FEATURE, SYNC_CONTEXT_FEATURE } from "./workspace-sync/contract.js";
 import { heldOpen } from "../request-timing.js";
+import { credentialVerified } from "./credential-admission.js";
 
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ActorBusy, ExecutionActive, ExecutionInactive, executionWorkerRequired } from "./execution/errors.js";
@@ -242,6 +243,7 @@ async function session(c: Context, deps: CloudV2WorkerRouteDeps, privateBoot = f
   if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
   const workspace = await currentSession(deps, token, bootId, privateBoot ? c.req.header("x-zeros-runtime-handoff") : undefined);
   if (!workspace) throw unauthorized();
+  credentialVerified(c);
   return { token, bootId, workspace };
 }
 /** `current`: the session this request has just read or bound (hello's bind, the config route's own session read), used as
@@ -541,6 +543,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (!workerFeatures(c).has("runtime-update-v1") || !z.string().uuid().safeParse(handoff).success || !deps.runtimeUpdates) throw unauthorized();
       const identity = await deps.runtimeUpdates.session(token, input.bootId, handoff, input.runtimeSha256);
       if (!identity) throw unauthorized();
+      credentialVerified(c);
       await transaction(tx => advertise(handoff, tx));
       return c.json({ config: await configuration(deps, identity, token, input.bootId, workerFeatures(c), "admission", handoff) });
     }
@@ -549,6 +552,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       if (!deps.store.workerHelloIdentity) throw new HttpError(503, "worker_runtime_unavailable", "Worker runtime could not be verified");
       identity = await deps.store.workerHelloIdentity(token);
       if (!identity) throw unauthorized();
+      credentialVerified(c);
       const selected = await deps.runtimeSha256ForWorkspace(identity);
       runtimeSha256 = typeof selected === "string" ? selected : selected.sha256;
       channel = typeof selected === "string" ? selected === deps.runtimeSha256 : selected.channel;
@@ -574,6 +578,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         features.has(SYNC_CONTEXT_FEATURE), recoveryCapable, features.has(BOOT_TIMINGS_FEATURE), tx,
         deps.messageAuthority === true && features.has(MESSAGE_AUTHORITY_FEATURE));
       if (!bound) throw unauthorized();
+      credentialVerified(c);
       await advertise(undefined, tx);
       return bound;
     });
@@ -737,6 +742,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const handoff = c.req.header("x-zeros-runtime-handoff");
       const current = handoff ? await currentSession(deps, token, bootId, handoff) : null;
       if (!current) throw unauthorized();
+      credentialVerified(c);
       return c.json({ loginRevision: current.loginRevision, state: current.state });
     };
     if (deps.store.workerActivity) {
@@ -745,6 +751,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const waiting = report.waiting && liveWaitingOffered(deps, workerFeatures(c)) ? report.waiting : undefined;
       const workspace = await deps.store.workerActivity(token, bootId, report.idle, waiting);
       if (!workspace) return privateActivity(token, bootId);
+      credentialVerified(c);
       const loginRevision = workspace.executionMode === "active" ? await refreshLogins?.(workspace) : null;
       return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state, ...(waiting ? { waiting: waiting.seq } : {}) });
     }
@@ -778,6 +785,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         // stand until a notice for one of their inputs, a clock boundary or the age limit. The wait ends early on a
         // notice; whatever ended it, the entry is re-checked before the poll is answered without a read.
         if (cached.session.executionMode === "active") return c.json({ updates: [] });
+        credentialVerified(c);
         if (request.waitMs) {
           const held = reload.wait(cached.session.id, request.waitMs, c.req.raw.signal);
           try { await heldOpen(held.wait); } finally { held.dispose(); }
@@ -789,6 +797,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       let bounds: Awaited<ReturnType<typeof workerSessionBounds>> | undefined;
       const read = await reload.readWith!(async tx => {
         const current = await deps.store.workerSessionIn!(tx, token, bootId);
+        if (current) credentialVerified(c);
         if (current && sessions && current.creatorUserId) bounds = await workerSessionBounds(tx, current as typeof current & { creatorUserId: string });
         return current;
       }, current => {
@@ -1033,6 +1042,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
           return await outbox.pull(auth.token, auth.bootId, held, options(mode), async tx => {
             const workspace = await deps.store.workerSessionIn!(tx, auth.token, auth.bootId);
             if (!workspace) throw unauthorized();
+            credentialVerified(c);
             auth = { token: auth.token, bootId: auth.bootId, workspace };
             if (workspace.recoveryAttemptId && deps.recovery) { recovering = true; throw new HttpError(503, "worker_retry", "Recovery first"); }
             register(workspace.id);

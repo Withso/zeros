@@ -227,7 +227,7 @@ export function createApp(
   if (dependencies.cloudV2) {
     // Before the per-token limiters, so a refused request creates no bucket. Worker and proxy share the process's slots.
     const unproven = new UnprovenRequests();
-    app.use(`${CLOUD_V2_WORKER_API}/*`, workerCredentialAdmission(CLOUD_V2_WORKER_API, unproven));
+    app.use(`${CLOUD_V2_WORKER_API}/*`, workerCredentialAdmission(unproven));
     app.use(`${CLOUD_V2_WORKER_API}/*`, rateLimit("cloud-v2-worker", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? "")));
     app.route("/", createCloudV2WorkerRoutes(dependencies.cloudV2.workers));
