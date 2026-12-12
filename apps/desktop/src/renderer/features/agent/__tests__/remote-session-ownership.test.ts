@@ -9,6 +9,7 @@ type Payload<T> = Omit<T, "id" | "source" | "timestamp">;
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import type { ChatThread } from "../../../state/store";
 import { remoteGuardGlobals } from "./remote-guard-harness";
+import { remoteScopedId } from "@zeros/protocol/remote-host";
 
 // Run the production agent-action callbacks of sessions-provider with only
 // transport, credential and store boundaries replaced. Each remote case must
@@ -19,7 +20,7 @@ const ast = ts.createSourceFile("provider.tsx", source, ts.ScriptTarget.Latest, 
 const callbackNames = [
   "setMode", "setModel", "compactContext", "stopBackgroundTask", "updateConfig", "setConfigOption", "setGoal", "clearGoal",
   "retrySafetyReview", "openBoundaryPort", "listSessionsFor", "ensureSession", "loadIntoChat", "refreshProviderCapabilities",
-  "hydrateChat",
+  "hydrateChat", "refreshModelCatalog", "respondToPermission", "respondToQuestion",
 ] as const;
 type CallbackName = (typeof callbackNames)[number];
 const pieces: string[] = [];
@@ -51,6 +52,12 @@ function harness(cwd: string) {
     ...credentials, bridge, getStore: () => store, useWorkspaceStore, Error, Promise,
     changeSessionConfigOption: vi.fn(async () => {}), drainNextQueued: vi.fn(),
     envForChat: () => ({ ZEROS_MODEL: "gpt" }), agentAppliesConfigLive: () => true, chatEnvDriftKey: () => "key",
+    refreshAgentModelCatalog: vi.fn(), getActiveBridge: () => bridge, cloudCatalogGeneration: () => 0,
+    isCloudWorkspace: (value: unknown) => typeof value === "string" && value.startsWith("cloud://"),
+    cloudReplyOwnership: () => ({}), answerCloudInteraction: vi.fn(), trackAgentPermissionDecided: vi.fn(),
+    trackAgentQuestionAnswered: vi.fn(), promptActivityRef: { current: new Map() }, shellOpenUrl: vi.fn(async () => {}),
+    externalUrlsForQuestionResponse: () => ["https://example.com/authorize"], deliverOptionalAnswer: vi.fn(async () => {}),
+    questionFallbackPrompt: () => "answer", sendQueueRef: { current: new Map() }, sendPromptRef: { current: null }, steerQueuedRef: { current: null },
   };
   Object.assign(context, remoteGuardGlobals(context, vi.fn()));
   vm.runInNewContext(code, context);
@@ -170,5 +177,61 @@ describe("Local sessions keep their route (control)", () => {
     h.action("updateConfig")("chat");
     expect(h.bridge.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "AGENT_UPDATE_CONFIG", sessionId: "execution" }));
     expect(h.store.patchSession).toHaveBeenCalledExactlyOnceWith("chat", { appliedChatEnvKey: "key" });
+  });
+});
+
+const REMOTE_EXECUTION = remoteScopedId({ hostId: "44444444-4444-4444-8444-444444444444", workspaceId: "55555555-5555-4555-8555-555555555555" }, "execution");
+const WRAPPED_EXECUTION = `cloud:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222:${encodeURIComponent(REMOTE_EXECUTION)}`;
+const permission = (request: Record<string, unknown>) => ({ permissionId: "p1", request: { options: [], ...request } });
+const question = (request: Record<string, unknown>) => ({ questionId: "q1", request: { blocking: false, questions: [{}], ...request } });
+const answer = { outcome: { outcome: "answered", answers: {} } };
+
+describe("a remote execution behind a Local-looking slot", () => {
+  beforeEach(() => { useWorkspaceStore.setState({ chats: [row()] }); });
+
+  it.each([
+    ["sessionId", REMOTE_EXECUTION], ["executionId", REMOTE_EXECUTION], ["sessionId", WRAPPED_EXECUTION],
+  ])("refuses a permission answer whose pending %s is %s before dispatch or settlement", (key, value) => {
+    const h = harness("/repo");
+    Object.assign(h.slot, { pendingPermission: permission({ [key]: value }), pendingPermissions: [] });
+    Object.assign(h.store, { settlePendingPermission: vi.fn() });
+    h.action("respondToPermission")("chat", { outcome: { outcome: "cancelled" } });
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith("chat");
+    expect((h.store as unknown as { settlePendingPermission: ReturnType<typeof vi.fn> }).settlePendingPermission).not.toHaveBeenCalled();
+    expect(h.context.trackAgentPermissionDecided).not.toHaveBeenCalled();
+    expect(h.context.answerCloudInteraction).not.toHaveBeenCalled();
+    h.nothingCrossed();
+  });
+
+  it("refuses a question answer before the optional-answer queue or opening any URL", () => {
+    const h = harness("/repo");
+    Object.assign(h.slot, { pendingQuestions: [question({ executionId: REMOTE_EXECUTION })] });
+    h.action("respondToQuestion")("chat", answer, {});
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith("chat");
+    expect(h.context.deliverOptionalAnswer).not.toHaveBeenCalled();
+    expect(h.context.shellOpenUrl).not.toHaveBeenCalled();
+    expect(h.context.trackAgentQuestionAnswered).not.toHaveBeenCalled();
+    h.nothingCrossed();
+  });
+
+  it.each([["the slot's execution", { executionId: REMOTE_EXECUTION }], ["the slot's cwd", { cwd: REMOTE }]])(
+    "skips a model catalog refresh for %s without a toast", (_label, patch) => {
+      const h = harness("/repo");
+      Object.assign(h.slot, patch);
+      h.action("refreshModelCatalog")("chat");
+      expect(h.context.refreshAgentModelCatalog).not.toHaveBeenCalled();
+      expect(h.notify).not.toHaveBeenCalled();
+      h.nothingCrossed();
+    });
+
+  it("still answers a Local permission and refreshes a Local model catalog (control)", () => {
+    const h = harness("/repo");
+    Object.assign(h.slot, { pendingPermission: permission({ sessionId: "execution" }), pendingPermissions: [] });
+    Object.assign(h.store, { settlePendingPermission: vi.fn() });
+    h.action("respondToPermission")("chat", { outcome: { outcome: "cancelled" } });
+    expect(h.bridge.send).toHaveBeenCalledExactlyOnceWith({ type: "AGENT_PERMISSION_RESPONSE", permissionId: "p1", response: { outcome: { outcome: "cancelled" } } });
+    h.action("refreshModelCatalog")("chat");
+    expect(h.context.refreshAgentModelCatalog).toHaveBeenCalledOnce();
+    expect(h.notify).not.toHaveBeenCalled();
   });
 });

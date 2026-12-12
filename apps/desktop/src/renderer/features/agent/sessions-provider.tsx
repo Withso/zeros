@@ -64,7 +64,7 @@ import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspac
 import { claudeSessionWritesLostToast } from "./claude-session-writes-lost";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership, remoteUnavailableError } from "../../platform/bridge/cloud-runtime-wire";
-import { isRemoteSession, refuseRemoteSession } from "./remote-session";
+import { executionIdentities, isRemoteSession, refuseRemoteSession } from "./remote-session";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -2529,11 +2529,14 @@ export function AgentSessionsProvider({
   const refreshModelCatalog = useCallback((chatId: string) => {
     const slot = getStore().sessions[chatId];
     if (!bridge || !slot?.agentId) return;
+    // A background refresh: a remote session is skipped without a toast.
+    if (isRemoteSession(chatId, slot.cwd, ...executionIdentities(slot))) return;
     const agentId = slot.agentId;
     void refreshAgentModelCatalog({
       current: () => {
         const current = getStore().sessions[chatId];
         if (getActiveBridge() !== bridge || !current || current.agentId !== agentId) return null;
+        if (isRemoteSession(chatId, current.cwd, ...executionIdentities(current))) return null;
         return { bridge, key: JSON.stringify([chatId, current.cwd, current.agentId,
           current.executionId, current.sessionId, current.appliedChatEnvKey, cloudCatalogGeneration()]),
           initialize: current.initialize };
@@ -4733,7 +4736,7 @@ export function AgentSessionsProvider({
       const current = getStore().sessions[chatId];
       const pending = current?.pendingPermission;
       if (!pending) return;
-      if (refuseRemoteSession(chatId, current.cwd)) return;
+      if (refuseRemoteSession(chatId, current.cwd, ...executionIdentities(current, pending.request))) return;
       const reply = {
         type: "AGENT_PERMISSION_RESPONSE",
         ...cloudReplyOwnership(current.cwd, chatId, pending.request),
@@ -4775,7 +4778,7 @@ export function AgentSessionsProvider({
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
       if (!head || !bridge) return;
-      if (refuseRemoteSession(chatId, current.cwd)) return;
+      if (refuseRemoteSession(chatId, current.cwd, ...executionIdentities(current, head.request))) return;
       const cloud = isCloudWorkspace(current.cwd);
       const queueOptionalAnswer = () => {
         if (head.request.blocking || response.outcome.outcome !== "answered") return;

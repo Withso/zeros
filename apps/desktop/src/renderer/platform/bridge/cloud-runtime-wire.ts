@@ -11,6 +11,7 @@ import { runSessionId } from "@zeros/protocol/run-actions";
 import { turnIdentitySchema } from "@zeros/protocol/changes-history";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
+import { isRemoteUnavailableError, remoteUnavailableError } from "./remote-unavailable";
 
 export type WireRecord = Record<string, unknown>;
 export interface CloudRuntimeScope extends CloudWorkspaceTarget {
@@ -86,6 +87,13 @@ const REMOTE_ONLY_KEYS = [
   "optimisticChatId",
 ] as const;
 const REMOTE_ROW_KEYS = ["chats", "projects", "workspaces", "chatDeletions"] as const;
+/** Ops whose params name a host filesystem location rather than a path inside
+ * a workspace, where a `remote:` file name could be legitimate. */
+const HOST_PATH_PARAMS: Record<string, readonly string[]> = {
+  "fs.listDir": ["path"],
+  "workspace.locate": ["path"],
+  "mcp.validateWorkingDirectory": ["directory", "workspace"],
+};
 
 /** Every identity in the envelope, including each batch row, before any
  * grouping or dispatch. A row may be a bare id or a typed record. */
@@ -94,6 +102,8 @@ export function remoteIdentityValues(message: WireRecord): unknown[] {
   const params = record(message.params);
   for (const row of [message, params, record(params.chat), record(params.initialChat)])
     for (const key of REMOTE_ONLY_KEYS) values.push(row[key]);
+  if (message.type === "WORKSPACE_REQUEST" && typeof message.op === "string")
+    for (const key of HOST_PATH_PARAMS[message.op] ?? []) values.push(params[key]);
   for (const key of ["ids", "repoRoots", "workspaceIds"])
     if (Array.isArray(params[key])) values.push(...(params[key] as unknown[]));
   for (const key of REMOTE_ROW_KEYS) {
@@ -111,21 +121,28 @@ export function remoteIdentityValues(message: WireRecord): unknown[] {
   return values;
 }
 
-export const REMOTE_UNAVAILABLE_MESSAGE = "Remote workspaces aren't available yet";
-
-export function remoteUnavailableError(): Error {
-  return Object.assign(new Error(REMOTE_UNAVAILABLE_MESSAGE), { code: "REMOTE_UNAVAILABLE" });
-}
+export { REMOTE_UNAVAILABLE_MESSAGE, remoteUnavailableError, isRemoteUnavailableError } from "./remote-unavailable";
 
 /** For native and direct paths that never pass through cloudRequestTarget:
  * a value naming a remote host is refused before any IPC or socket. */
 export function refuseRemoteValues(...values: unknown[]): void {
-  if (values.some(isRemoteDestinationValue)) throw remoteUnavailableError();
+  if (values.some(namesRemote)) throw remoteUnavailableError();
+}
+
+/** A remote value, or a Cloud-scoped id that decodes into one. */
+export function namesRemote(value: unknown): boolean {
+  if (isRemoteDestinationValue(value)) return true;
+  try {
+    parseCloudScopedId(value);
+    return false;
+  } catch (error) {
+    return isRemoteUnavailableError(error);
+  }
 }
 
 /** Refuses the whole envelope when any identity in it names a remote host. */
 export function assertNoRemoteIdentity(message: WireRecord): void {
-  if (remoteIdentityValues(message).some(isRemoteDestinationValue)) throw remoteUnavailableError();
+  if (remoteIdentityValues(message).some(namesRemote)) throw remoteUnavailableError();
 }
 
 export function cloudRequestTarget(
@@ -178,6 +195,9 @@ function mapFields(
   chat = false,
 ): WireRecord {
   const mapped = { ...value };
+  // A Cloud peer never owns a remote identity; refuse before wrapping it as Cloud.
+  if (direction === "in")
+    refuseRemoteValues(...requestIdentityValues(value));
   for (const key of [
     "chatId",
     "conversationId",

@@ -25,6 +25,7 @@ import {
   record,
   assertNoRemoteIdentity,
   remoteUnavailableError,
+  isRemoteUnavailableError,
   requestIdentityValues,
   type CloudRuntimeScope,
   type WireRecord,
@@ -101,11 +102,24 @@ export { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 class CloudAdmissionGenerationChangedError extends Error {
   constructor(readonly generation: number) { super("Cloud workspace generation changed during admission"); }
 }
-/** The Local engine never owns a remote workspace; a row naming one is dropped
- * rather than shown as Local. */
+/** A Cloud peer frame naming a remote host is dropped, never emitted as Cloud. */
+function dropRemoteFrame(handle: () => void): void {
+  try {
+    handle();
+  } catch (error) {
+    if (!isRemoteUnavailableError(error)) throw error;
+  }
+}
+
+/** The Local engine never owns a remote workspace; a row naming one, by any
+ * identity or by placement, is dropped rather than shown as Local. */
 function withoutRemoteRows(result: WireRecord): WireRecord {
-  const keep = (row: unknown) => !isRemoteDestinationValue(row) && !isRemoteDestinationValue(record(row).path) &&
-    !requestIdentityValues(record(row)).some(isRemoteDestinationValue);
+  const keep = (row: unknown) => {
+    const value = record(row);
+    return !isRemoteDestinationValue(row) && value.placement !== "remote" &&
+      ![value.path, value.repoSlug, value.parentWorkspaceId, value.mainRepoRoot, value.worktreePath].some(isRemoteDestinationValue) &&
+      !requestIdentityValues(value).some(isRemoteDestinationValue);
+  };
   const out = { ...result };
   for (const key of ["chats", "chatDeletions", "workspaces", "projects"])
     if (Array.isArray(out[key])) out[key] = (out[key] as unknown[]).filter(keep);
@@ -1093,7 +1107,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (entry.retired || entry.unsubscribers.has(type)) return;
     entry.unsubscribers.set(
       type,
-      entry.client.on(type, (message) => {
+      entry.client.on(type, (message) => dropRemoteFrame(() => {
         if (
           entry.retired ||
           entry.identity !== this.identity(entry.scope) ||
@@ -1138,7 +1152,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         )
           return;
         this.emit(type, cloudIncoming(entry.scope, wire));
-      }),
+      })),
     );
   }
 

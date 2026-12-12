@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { remoteScopedId, remoteWorkspaceKey } from "@zeros/protocol/remote-host";
 import { RuntimeClient, parseRuntimeConnectionTarget } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
-import { cloudRequestTarget, REMOTE_UNAVAILABLE_MESSAGE } from "../cloud-runtime-wire";
+import { cloudIncoming, cloudOutgoing, cloudRequestTarget, REMOTE_UNAVAILABLE_MESSAGE } from "../cloud-runtime-wire";
 import { cloudScopedId, cloudWorkspaceKey, type CloudWorkspaceTarget } from "../cloud-workspace-key";
 import { resolveBridgeWorkspaceIdForCwd } from "../workspace-id-resolver";
-import { bridgeChatTitleSeedsByOwner } from "../workspace-bridge";
+import { bridgeChatTitleSeedsByOwner, bridgeListDir, bridgeMcpValidateWorkingDirectory, bridgeWorkspaceLocate } from "../workspace-bridge";
 import type { BridgeMessage } from "../messages";
 
 const HOST_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -282,6 +282,88 @@ describe("legacy organization-local workspaces keep Local routing", () => {
       expect(open).not.toHaveBeenCalled();
       expect(request).not.toHaveBeenCalled();
       expect(nativeInvoke).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
+});
+
+describe("host paths naming a remote host never reach the Local folder picker", () => {
+  it.each([remoteKey, `${remoteKey}/src`, remoteChat])("refuses fs.listDir, workspace.locate and working-directory checks for %s", async value => {
+    const { client, untouched } = setup();
+    try {
+      await expect(bridgeListDir(client, value)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      await expect(bridgeWorkspaceLocate(client, { workspaceId: "w1", path: value })).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      await expect(bridgeMcpValidateWorkingDirectory(client, value)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      untouched();
+    } finally { client.dispose(); }
+  });
+
+  it("still lists Local folders and reads a workspace file whose name starts with remote:", async () => {
+    const { client, localRequest, open } = setup();
+    localRequest.mockImplementation(async message => ({ type: "WORKSPACE_RESPONSE", op: (message as { op?: string }).op, result: { path: "/Users/me", parent: "/Users", entries: [] } }) as unknown as BridgeMessage);
+    try {
+      expect(await bridgeListDir(client, "/Users/me")).toMatchObject({ path: "/Users/me" });
+      await bridgeWorkspaceLocate(client, { workspaceId: "w1", path: "/Users/me/web" });
+      await client.request({ type: "WORKSPACE_REQUEST", op: "file.read", params: { workspaceId: "w1", path: "remote:notes.md" } } as never);
+      expect(localRequest).toHaveBeenCalledTimes(3);
+      expect(open).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
+});
+
+describe("Cloud replies cannot smuggle a remote identity", () => {
+  const scope = { ...cloud, root: "/workspace/repo", engineWorkspaceId: "local-main" };
+  const wrapped = `cloud:${cloud.organizationId}:${cloud.workspaceId}:${encodeURIComponent(remoteChat)}`;
+
+  it.each([
+    { type: "AGENT_SESSION_UPDATE", sessionId: remoteChat },
+    { type: "AGENT_SESSION_UPDATE", chatId: remoteChat },
+    { type: "AGENT_PERMISSION_REQUEST", request: { chatId: remoteChat } },
+    { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: [{ id: remoteChat, folder: "/workspace/repo" }] } },
+    { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: [{ id: "c1", folder: remoteKey }] } },
+    { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chatDeletions: [remoteChat] } },
+    { type: "WORKSPACE_RESPONSE", op: "messages.reset", result: { messageResets: [remoteChat] } },
+    { type: "DB_CHANGED", chatIds: [remoteChat] },
+  ])("refuses an incoming $type before scoping it as Cloud", message => {
+    expect(() => cloudIncoming(scope, message)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+  });
+
+  it("refuses a Cloud id that decodes into a remote one, in and out, before any peer", async () => {
+    expect(() => cloudScopedId(cloud, remoteChat)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+    expect(() => cloudOutgoing(scope, { type: "AGENT_CANCEL", sessionId: wrapped })).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+    expect(() => cloudRequestTarget({ params: { chatId: wrapped } })).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+    const { client, untouched } = setup();
+    try {
+      await expect(client.request({ type: "WORKSPACE_REQUEST", op: "chats.delete", params: { id: wrapped } } as never)).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
+      expect(() => client.send({ ...base, type: "AGENT_CANCEL", agentId: "codex", sessionId: wrapped } as never)).toThrow(REMOTE_UNAVAILABLE_MESSAGE);
+      untouched();
+    } finally { client.dispose(); }
+  });
+
+  it("round-trips an ordinary Cloud chat and leaves message content opaque", () => {
+    const content = { type: "text", text: `see ${remoteKey} and ${remoteChat}` };
+    const incoming = cloudIncoming(scope, { type: "AGENT_SESSION_UPDATE", sessionId: "chat-1", update: { content } });
+    expect(incoming.sessionId).toBe(cloudScopedId(cloud, "chat-1"));
+    expect(incoming.update).toEqual({ content });
+    expect(cloudOutgoing(scope, { type: "AGENT_CANCEL", sessionId: incoming.sessionId }).sessionId).toBe("chat-1");
+  });
+});
+
+describe("remote rows are dropped by placement and owner identities too", () => {
+  it.each([
+    { id: "w2", path: "/Users/me/far", placement: "remote" },
+    { id: "w2", path: "/Users/me/far", repoSlug: remoteKey },
+    { id: "w2", path: "/Users/me/far", parentWorkspaceId: remoteKey },
+    { id: "w2", path: "/Users/me/far", worktreePath: `${remoteKey}/x` },
+  ])("drops %o from a Local workspace list", async row => {
+    const { client, localRequest } = setup();
+    localRequest.mockResolvedValue({ type: "WORKSPACE_RESPONSE", op: "workspace.list", result: {
+      workspaces: [{ id: "w1", path: "/Users/me/web", placement: "local" }, row],
+    } } as unknown as BridgeMessage);
+    try {
+      const listed = await client.request({ type: "WORKSPACE_REQUEST", op: "workspace.list" } as never) as unknown as { result: Record<string, unknown[]> };
+      expect(listed.result.workspaces).toEqual([{ id: "w1", path: "/Users/me/web", placement: "local" }]);
+      const metadata = await client.requestLocalMetadata("workspace.list") as unknown as { result: Record<string, unknown[]> };
+      expect(metadata.result.workspaces).toEqual([{ id: "w1", path: "/Users/me/web", placement: "local" }]);
     } finally { client.dispose(); }
   });
 });

@@ -6,8 +6,8 @@ import {
   parseRemoteWorkspaceKey, reconcileRemoteOperation, REMOTE_OPERATIONS, REMOTE_PROTOCOL, RemoteCapabilitySchema,
   RemoteEventCursorSchema, RemoteGrantSchema, RemoteHelloSchema, RemoteOperationReceiptSchema,
   RemoteOperationRequestSchema, RemoteWorkspaceBindingSchema, remoteEventVisible, remoteOperationCapability,
-  remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
-  type RemoteAnswer, type RemoteGrant, type RemoteOperationAcceptance, type RemoteOperationLedger,
+  remoteOperationParamsAllowed, remoteScopedId, remoteTargetForValue, remoteWorkspaceKey,
+  type RemoteAnswer, type RemoteCapability, type RemoteGrant, type RemoteOperationAcceptance, type RemoteOperationLedger,
   type RemoteOperationReceipt, type RemoteOperationRequest, type RemotePendingAnswer, type RemotePrincipal,
   type RemoteWorkspaceBinding,
 } from '../remote-host';
@@ -56,8 +56,8 @@ describe('remote workspace identity', () => {
 
   it('binds the host-issued workspace UUID to a native engine id without sharing keys', () => {
     const native = 'ws_8f3a2c-add-canvas-zoom';
-    const onA = RemoteWorkspaceBindingSchema.parse({ workspaceId: uuid(30), hostId: HOST_A, profileId: PROFILE, repositoryId: 'web', nativeWorkspaceId: native });
-    const onB = RemoteWorkspaceBindingSchema.parse({ workspaceId: uuid(31), hostId: HOST_B, profileId: uuid(8), repositoryId: 'web', nativeWorkspaceId: native });
+    const onA = RemoteWorkspaceBindingSchema.parse({ workspaceId: uuid(30), hostId: HOST_A, profileId: PROFILE, repositoryId: 'web', nativeWorkspaceId: native, generation: 1 });
+    const onB = RemoteWorkspaceBindingSchema.parse({ workspaceId: uuid(31), hostId: HOST_B, profileId: uuid(8), repositoryId: 'web', nativeWorkspaceId: native, generation: 1 });
     expect(remoteWorkspaceKey(onA)).not.toBe(remoteWorkspaceKey(onB));
     expect(RemoteWorkspaceBindingSchema.safeParse({ ...onA, nativeWorkspaceId: 'ws_0a1b2c-fix-login-redirect' }).success).toBe(true);
     for (const bad of ['/Users/me/web', 'ws_xyz-a', native.replace('ws_', ''), `${native}/../x`])
@@ -65,6 +65,9 @@ describe('remote workspace identity', () => {
     expect(RemoteWorkspaceBindingSchema.safeParse({ ...onA, workspaceId: native }).success).toBe(false);
     const { repositoryId: _repository, ...unbound } = onA;
     expect(RemoteWorkspaceBindingSchema.safeParse(unbound).success).toBe(false);
+    const { generation: _generation, ...ungenerated } = onA;
+    expect(RemoteWorkspaceBindingSchema.safeParse(ungenerated).success).toBe(false);
+    for (const generation of [0, -1, 1.5]) expect(RemoteWorkspaceBindingSchema.safeParse({ ...onA, generation }).success).toBe(false);
   });
 });
 
@@ -132,46 +135,73 @@ describe('remote event filtering', () => {
 
 describe('remote permission and question answers', () => {
   const pending = (kind: RemotePendingAnswer['kind'], change: Partial<RemotePendingAnswer> = {}): RemotePendingAnswer => ({
-    requestId: 'perm-1', kind, workspaceId: WS, repositoryId: 'web', turnId: 'turn-1', turnOwnerId: ME,
-    grantEpoch: 2, resolverEpoch: 4, ...change,
+    requestId: 'perm-1', kind, workspaceId: WS, repositoryId: 'web', nativeWorkspaceId: BINDING.nativeWorkspaceId,
+    bindingGeneration: 1, turnId: 'turn-1', turnOwnerId: ME, grantEpoch: 2, resolverEpoch: 4, ...change,
   });
   const answer = (kind: RemoteAnswer['kind'], change: Partial<RemoteAnswer> = {}): RemoteAnswer => ({
-    requestId: 'perm-1', resolverEpoch: 4, turnId: 'turn-1', kind, ...change,
+    destination: { hostId: HOST_A, workspaceId: WS }, requestId: 'perm-1', resolverEpoch: 4, turnId: 'turn-1', kind, ...change,
   });
 
   it.each(['permission', 'question'] as const)('accepts the turn owner answering its own %s', kind => {
-    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind), NOW)).toEqual({ ok: true });
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind), BINDING, NOW)).toEqual({ ok: true });
   });
 
   it.each(['permission', 'question'] as const)('refuses a %s answer for another controller, request, kind, turn or resolver', kind => {
     const other = { ...me, controllerId: OTHER };
     const otherKind = kind === 'permission' ? 'question' : 'permission';
-    expect(authorizeRemoteAnswer(grant({ controllerId: OTHER }), other, pending(kind), answer(kind), NOW))
+    expect(authorizeRemoteAnswer(grant({ controllerId: OTHER }), other, pending(kind), answer(kind), BINDING, NOW))
       .toEqual({ ok: false, reason: 'not-turn-owner' });
-    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind, { requestId: 'perm-2' }), NOW))
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind, { requestId: 'perm-2' }), BINDING, NOW))
       .toEqual({ ok: false, reason: 'wrong-request' });
-    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(otherKind), NOW))
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(otherKind), BINDING, NOW))
       .toEqual({ ok: false, reason: 'wrong-kind' });
-    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind, { turnId: 'turn-2' }), NOW))
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind, { turnId: 'turn-2' }), BINDING, NOW))
       .toEqual({ ok: false, reason: 'wrong-turn' });
-    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind, { resolverEpoch: 3 }), NOW))
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind, { resolverEpoch: 3 }), BINDING, NOW))
       .toEqual({ ok: false, reason: 'stale-resolver' });
-    expect(authorizeRemoteAnswer(grant(), me, pending(kind, { repositoryId: 'api' }), answer(kind), NOW))
+    const onApi = { ...BINDING, repositoryId: 'api' };
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind, { repositoryId: 'api' }), answer(kind), onApi, NOW))
       .toEqual({ ok: false, reason: 'capability-not-granted' });
   });
 
   it.each(['permission', 'question'] as const)('refuses a %s raised under an older grant, even after re-issue to the same controller', kind => {
     const reissued = grant({ epoch: 3 });
-    expect(authorizeRemoteAnswer(reissued, { ...me, grantEpoch: 3 }, pending(kind), answer(kind), NOW))
+    expect(authorizeRemoteAnswer(reissued, { ...me, grantEpoch: 3 }, pending(kind), answer(kind), BINDING, NOW))
       .toEqual({ ok: false, reason: 'stale-grant' });
-    expect(authorizeRemoteAnswer(reissued, me, pending(kind), answer(kind), NOW))
+    expect(authorizeRemoteAnswer(reissued, me, pending(kind), answer(kind), BINDING, NOW))
       .toEqual({ ok: false, reason: 'stale-grant' });
   });
 
+  it.each(['permission', 'question'] as const)('refuses a %s answer addressed to another workspace in the same repository', kind => {
+    // Two workspaces of one repository raise prompts with identical request, turn and resolver ids.
+    const WS_2 = uuid(42);
+    const binding2 = { ...BINDING, workspaceId: WS_2, nativeWorkspaceId: 'ws_0a1b2c-fix-login-redirect' };
+    const onFirst = pending(kind);
+    const onSecond = pending(kind, { workspaceId: WS_2, nativeWorkspaceId: binding2.nativeWorkspaceId });
+    const toSecond = answer(kind, { destination: { hostId: HOST_A, workspaceId: WS_2 } });
+    expect(authorizeRemoteAnswer(grant(), me, onSecond, toSecond, binding2, NOW)).toEqual({ ok: true });
+    expect(authorizeRemoteAnswer(grant(), me, onFirst, toSecond, binding2, NOW)).toEqual({ ok: false, reason: 'wrong-workspace' });
+    expect(authorizeRemoteAnswer(grant(), me, onSecond, answer(kind), BINDING, NOW)).toEqual({ ok: false, reason: 'wrong-workspace' });
+    // The controller cannot borrow the other workspace's binding either.
+    expect(authorizeRemoteAnswer(grant(), me, onSecond, toSecond, BINDING, NOW)).toEqual({ ok: false, reason: 'unknown-workspace' });
+    expect(authorizeRemoteAnswer(grant(), me, onFirst, answer(kind, { destination: { hostId: HOST_B, workspaceId: WS } }), BINDING, NOW))
+      .toEqual({ ok: false, reason: 'wrong-host' });
+  });
+
+  it.each(['permission', 'question'] as const)('refuses a %s answer once the workspace was remapped since the prompt', kind => {
+    const remapped = { ...BINDING, nativeWorkspaceId: 'ws_0a1b2c-fix-login-redirect', generation: 2 };
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind), remapped, NOW)).toEqual({ ok: false, reason: 'binding-changed' });
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind), { ...BINDING, generation: 2 }, NOW))
+      .toEqual({ ok: false, reason: 'binding-changed' });
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind), undefined, NOW)).toEqual({ ok: false, reason: 'unknown-workspace' });
+    expect(authorizeRemoteAnswer(grant(), me, pending(kind), answer(kind), { ...BINDING, profileId: uuid(9) }, NOW))
+      .toEqual({ ok: false, reason: 'unknown-workspace' });
+  });
+
   it('refuses an answer that arrives after revocation, even for the turn owner', () => {
-    expect(authorizeRemoteAnswer(grant({ revokedAt: NOW - 1 }), me, pending('question'), answer('question'), NOW))
+    expect(authorizeRemoteAnswer(grant({ revokedAt: NOW - 1 }), me, pending('question'), answer('question'), BINDING, NOW))
       .toEqual({ ok: false, reason: 'revoked' });
-    expect(authorizeRemoteAnswer(grant({ expiresAt: NOW }), me, pending('permission'), answer('permission'), NOW))
+    expect(authorizeRemoteAnswer(grant({ expiresAt: NOW }), me, pending('permission'), answer('permission'), BINDING, NOW))
       .toEqual({ ok: false, reason: 'expired' });
   });
 });
@@ -222,7 +252,9 @@ describe('remote version handshake and event cursor', () => {
 const OP = uuid(20);
 const BINDING: RemoteWorkspaceBinding = RemoteWorkspaceBindingSchema.parse({
   workspaceId: WS, hostId: HOST_A, profileId: PROFILE, repositoryId: 'web', nativeWorkspaceId: 'ws_8f3a2c-add-canvas-zoom',
+  generation: 1,
 });
+const TARGET = { kind: 'workspace', repositoryId: 'web', nativeWorkspaceId: BINDING.nativeWorkspaceId, bindingGeneration: 1 } as const;
 const PARAMS = { prompt: 'hi', options: { b: 2, a: 1 } };
 const unsigned = (change: Partial<RemoteOperationRequest> = {}): Omit<RemoteOperationRequest, 'payloadDigest'> => ({
   operationId: OP, principal: me, destination: { kind: 'workspace', hostId: HOST_A, workspaceId: WS }, operation: 'AGENT_PROMPT',
@@ -268,17 +300,65 @@ const accept = (ledger: RemoteOperationLedger, change: Partial<RemoteOperationAc
 });
 
 describe('remote operation registry', () => {
-  it('maps every operation to exactly one known capability', () => {
-    const names = Object.keys(REMOTE_OPERATIONS);
-    expect(names.length).toBeGreaterThan(50);
-    for (const name of names) expect(RemoteCapabilitySchema.safeParse(REMOTE_OPERATIONS[name]).success).toBe(true);
-    expect(remoteOperationCapability('AGENT_PROMPT')).toBe('run-agent');
-    expect(remoteOperationCapability('git.push')).toBe('push-publish');
-    expect(remoteOperationCapability('PTY_WRITE')).toBe('terminal');
-    expect(remoteOperationCapability('workspace.create')).toBe('create-workspace');
-    for (const name of ['agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString'])
+  it('offers exactly the expected operations, each with its one capability', () => {
+    const expected: Record<RemoteCapability, string[]> = {
+      read: [
+        'workspace.get', 'workspace.list', 'chats.list', 'chats.titleSeeds', 'chats.summariesForFolder',
+        'messages.window', 'messages.windowOlder', 'messages.search', 'git.status', 'git.changeCounts',
+        'git.changeLineCounts', 'git.hasChanges', 'git.diff', 'git.show', 'git.blame', 'git.log', 'git.branches',
+        'git.remoteBranches', 'git.listAllBranches', 'git.stashList', 'git.tagList',
+      ],
+      edit: ['git.stage', 'git.unstage', 'git.stageHunk', 'git.unstageHunk', 'git.discard', 'git.discardHunk', 'git.restore', 'git.clean'],
+      'create-workspace': ['workspace.create', 'workspace.createFromBranch', 'workspace.prepareCreate'],
+      'commit-local': [
+        'git.commit', 'git.createBranch', 'git.checkoutBranch', 'git.deleteBranch', 'git.renameBranch', 'git.stashSave',
+        'git.stashPop', 'git.stashApply', 'git.stashDrop', 'git.revert', 'git.cherryPick', 'git.reset', 'git.merge',
+        'git.rebase', 'git.abort', 'git.continue', 'git.tagCreate', 'git.tagDelete',
+      ],
+      'push-publish': ['git.fetch', 'git.push'],
+      'run-agent': [
+        'AGENT_PROMPT', 'AGENT_CANCEL', 'AGENT_STEER', 'AGENT_NEW_SESSION', 'AGENT_LOAD_SESSION', 'AGENT_CLOSE_SESSION',
+        'AGENT_SET_MODE', 'AGENT_SET_MODEL', 'AGENT_COMPACT', 'AGENT_STOP_BACKGROUND_TASK', 'chats.upsert', 'chats.createChild',
+      ],
+      terminal: ['PTY_CREATE', 'PTY_WRITE', 'PTY_RESIZE', 'PTY_KILL', 'PTY_LIST'],
+    };
+    const matrix = Object.fromEntries(Object.entries(expected).flatMap(([capability, ops]) => ops.map(op => [op, capability])));
+    expect({ ...REMOTE_OPERATIONS }).toEqual(matrix);
+    expect(Object.keys(REMOTE_OPERATIONS)).toHaveLength(69);
+    for (const capability of RemoteCapabilitySchema.options) expect(expected[capability].length).toBeGreaterThan(0);
+    for (const name of [
+      'agent.send', 'workspace.delete', 'settings.write', 'constructor', '__proto__', 'toString',
+      'fs.listDir', 'file.tree', 'file.read', 'file.write', 'workspace.proposeBranchName', 'chats.delete', 'git.pull',
+      'workspace.locate', 'workspace.archive',
+    ])
       expect(remoteOperationCapability(name)).toBeUndefined();
     expect(Object.isFrozen(REMOTE_OPERATIONS)).toBe(true);
+  });
+
+  it.each([
+    ['git.status', { includeFirstPush: true }, { includeFirstPush: false }],
+    ['git.status', { includeFirstPush: 'yes' }, {}],
+    ['git.reset', { mode: 'hard', confirm: true }, { mode: 'mixed' }],
+    ['git.reset', {}, { mode: 'soft' }],
+    ['git.clean', {}, { paths: ['tmp.txt'] }],
+    ['git.clean', { paths: [] }, { paths: ['a', 'b'] }],
+    ['git.deleteBranch', { branchName: 'x', force: true }, { branchName: 'x' }],
+  ] as const)('refuses %s with %j before claiming, and admits %j', async (operation, refused, admitted) => {
+    expect(remoteOperationParamsAllowed(operation, refused)).toBe(false);
+    expect(remoteOperationParamsAllowed(operation, admitted)).toBe(true);
+    const { ledger, rows } = memoryLedger();
+    const grantAll = () => grant({ repositories: { web: ['read', 'edit', 'commit-local'] } });
+    expect(await accept(ledger, { input: signed({ operation }, refused), params: refused, grant: grantAll }))
+      .toEqual({ action: 'reject', reason: 'invalid-request' });
+    expect(rows.size).toBe(0);
+    expect(await accept(ledger, { input: signed({ operation }, admitted), params: admitted, grant: grantAll }))
+      .toMatchObject({ action: 'execute', target: TARGET });
+  });
+
+  it('refuses params that are not an object for any operation', () => {
+    for (const params of ['x', 1, [], true]) expect(remoteOperationParamsAllowed('AGENT_PROMPT', params)).toBe(false);
+    expect(remoteOperationParamsAllowed('AGENT_PROMPT', undefined)).toBe(true);
+    expect(remoteOperationParamsAllowed('fs.listDir', { path: '/' })).toBe(false);
   });
 
   it('derives the capability on the host; a request cannot state its own', async () => {
@@ -288,7 +368,7 @@ describe('remote operation registry', () => {
     const onApi = { ...BINDING, repositoryId: 'api' };
     expect(await accept(ledger, { binding: () => onApi })).toEqual({ action: 'reject', reason: 'capability-not-granted' });
     expect(await accept(ledger, { input: signed({ operation: 'git.status' }), params: PARAMS, binding: () => onApi })).toMatchObject({
-      action: 'execute', repositoryId: 'api', capability: 'read',
+      action: 'execute', target: { ...TARGET, repositoryId: 'api' }, capability: 'read',
     });
     expect(rows.size).toBe(1);
   });
@@ -319,7 +399,7 @@ describe('remote operation registry', () => {
     const create = (repositoryId: string, op = uuid(50)) =>
       signed({ operationId: op, operation: 'workspace.create', destination: { kind: 'repository', hostId: HOST_A, repositoryId } });
     expect(await accept(ledger, { input: create('web'), binding: () => undefined }))
-      .toMatchObject({ action: 'execute', repositoryId: 'web', capability: 'create-workspace' });
+      .toMatchObject({ action: 'execute', target: { kind: 'repository', repositoryId: 'web' }, capability: 'create-workspace' });
     expect(await accept(ledger, { input: create('api', uuid(51)) })).toEqual({ action: 'reject', reason: 'capability-not-granted' });
     expect(await accept(ledger, { input: signed({ operation: 'workspace.create' }) })).toEqual({ action: 'reject', reason: 'invalid-request' });
     const promptOnRepository = signed({ destination: { kind: 'repository', hostId: HOST_A, repositoryId: 'web' } });
@@ -399,7 +479,7 @@ describe('remote operation digest', () => {
 describe('remote operation receipts', () => {
   const receipt = (change: Partial<RemoteOperationReceipt> = {}): RemoteOperationReceipt => RemoteOperationReceiptSchema.parse({
     operationId: OP, controllerId: ME, hostId: HOST_A, profileId: PROFILE, payloadDigest: signed().payloadDigest,
-    state: 'succeeded', recordedAt: NOW, ...change,
+    target: TARGET, state: 'succeeded', recordedAt: NOW, ...change,
   });
 
   it('admits concurrent submissions of one operation exactly once', async () => {
@@ -418,9 +498,9 @@ describe('remote operation receipts', () => {
   });
 
   it('rejects the same id with another payload or identity', () => {
-    expect(reconcileRemoteOperation(receipt({ payloadDigest: 'b'.repeat(64) }), signed())).toEqual({ action: 'reject', reason: 'payload-changed' });
-    expect(reconcileRemoteOperation(receipt({ controllerId: OTHER }), signed())).toEqual({ action: 'reject', reason: 'identity-changed' });
-    expect(reconcileRemoteOperation(receipt({ profileId: uuid(9) }), signed())).toEqual({ action: 'reject', reason: 'identity-changed' });
+    expect(reconcileRemoteOperation(receipt({ payloadDigest: 'b'.repeat(64) }), signed(), TARGET)).toEqual({ action: 'reject', reason: 'payload-changed' });
+    expect(reconcileRemoteOperation(receipt({ controllerId: OTHER }), signed(), TARGET)).toEqual({ action: 'reject', reason: 'identity-changed' });
+    expect(reconcileRemoteOperation(receipt({ profileId: uuid(9) }), signed(), TARGET)).toEqual({ action: 'reject', reason: 'identity-changed' });
   });
 
   it('validates the request before anything is claimed', async () => {
@@ -474,6 +554,39 @@ describe('remote operation receipts', () => {
     }
   });
 
+  it('records the resolved native workspace and binding generation on the receipt', async () => {
+    const { ledger, rows } = memoryLedger();
+    expect(await accept(ledger)).toMatchObject({ action: 'execute', target: TARGET });
+    expect(rows.get(OP)?.target).toEqual(TARGET);
+    expect(RemoteOperationReceiptSchema.safeParse({ ...rows.get(OP), target: undefined }).success).toBe(false);
+  });
+
+  it.each([
+    ['another native worktree', { nativeWorkspaceId: 'ws_0a1b2c-fix-login-redirect', generation: 2 }],
+    ['a new binding generation', { generation: 2 }],
+  ] as const)('does not execute when the workspace is remapped to %s in the same repository mid-claim', async (_label, change) => {
+    const { ledger, rows, hold } = memoryLedger();
+    let binding: RemoteWorkspaceBinding = BINDING;
+    const { release, claimed } = hold();
+    const pending = accept(ledger, { binding: () => binding });
+    await claimed;
+    binding = { ...BINDING, ...change };
+    release();
+    // Both destinations are in `web`, which the grant allows.
+    expect(await pending).toEqual({ action: 'reject', reason: 'binding-changed' });
+    expect(rows.get(OP)?.state).toBe('failed');
+  });
+
+  it.each(['succeeded', 'failed', 'accepted', 'unknown'] as const)(
+    'does not replay a %s receipt after the workspace was remapped in the same repository', async state => {
+      const { ledger, rows } = memoryLedger(receipt({ state }));
+      const remapped = { ...BINDING, nativeWorkspaceId: 'ws_0a1b2c-fix-login-redirect', generation: 2 };
+      expect(await accept(ledger, { binding: () => remapped })).toEqual({ action: 'reject', reason: 'binding-changed' });
+      expect(rows.get(OP)).toEqual(receipt({ state }));
+      expect(reconcileRemoteOperation(receipt({ state }), signed(), { ...TARGET, bindingGeneration: 2 }))
+        .toEqual({ action: 'reject', reason: 'binding-changed' });
+    });
+
   it('settles a claimed receipt when the workspace moves to another repository mid-claim', async () => {
     const { ledger, rows, hold } = memoryLedger();
     let binding = BINDING;
@@ -482,7 +595,7 @@ describe('remote operation receipts', () => {
     await claimed;
     binding = { ...BINDING, repositoryId: 'api' };
     release();
-    expect((await pending).action).toBe('reject');
+    expect(await pending).toEqual({ action: 'reject', reason: 'capability-not-granted' });
     expect(rows.get(OP)?.state).toBe('failed');
   });
 });
@@ -525,7 +638,7 @@ describe('two hosts with identical names', () => {
     const ledgerB = memoryLedger();
     const onHostB = signed({ principal: onB, destination: { kind: 'workspace', hostId: HOST_B, workspaceId: WS } });
     expect(await accept(ledgerB.ledger, { input: onHostB, authenticated: onB, grant: () => grantB, binding: () => bindingB }))
-      .toMatchObject({ action: 'execute', repositoryId: 'web' });
+      .toMatchObject({ action: 'execute', target: TARGET });
     expect(rows.size).toBe(0);
     expect(ledgerB.rows.get(OP)?.hostId).toBe(HOST_B);
   });

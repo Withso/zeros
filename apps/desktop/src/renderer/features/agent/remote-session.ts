@@ -1,6 +1,5 @@
-import { isRemoteDestinationValue } from "@zeros/protocol/remote-host";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import { REMOTE_UNAVAILABLE_MESSAGE } from "../../platform/bridge/cloud-runtime-wire";
+import { REMOTE_UNAVAILABLE_MESSAGE, namesRemote } from "../../platform/bridge/cloud-runtime-wire";
 import { isRemoteChatRow } from "../../state/remote-destination";
 import { useWorkspaceStore } from "../../state/workspace-store";
 
@@ -15,7 +14,7 @@ import { useWorkspaceStore } from "../../state/workspace-store";
  * and the stored chat row (id, folder, source, parent, root). A remote folder
  * behind an ordinary execution id is still remote. */
 export function isRemoteSession(chatId: string | undefined, ...cwds: Array<string | null | undefined>): boolean {
-  if (isRemoteDestinationValue(chatId) || cwds.some(isRemoteDestinationValue)) return true;
+  if (namesRemote(chatId) || cwds.some(namesRemote)) return true;
   if (!chatId) return false;
   const row = useWorkspaceStore.getState().chats.find((chat) => chat.id === chatId);
   return row ? isRemoteChatRow(row) : false;
@@ -39,4 +38,17 @@ export function refuseRemoteSession(
   if (!isRemoteSession(chatId, ...cwds)) return false;
   if (chatId) notifyRemoteUnavailable(chatId);
   return true;
+}
+
+/** The execution identities a slot or a pending ask carries. A Local-looking
+ * slot can still hold a remote execution, so these are checked with its cwd. */
+export function executionIdentities(...owners: unknown[]): Array<string | undefined> {
+  const values: Array<string | undefined> = [];
+  for (const owner of owners) {
+    if (!owner || typeof owner !== "object") continue;
+    const row = owner as Record<string, unknown>;
+    for (const key of ["sessionId", "executionId", "chatId"])
+      if (typeof row[key] === "string") values.push(row[key] as string);
+  }
+  return values;
 }

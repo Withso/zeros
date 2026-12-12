@@ -89,11 +89,15 @@ const NATIVE_WORKSPACE_ID = /^ws_[0-9a-f]{6,32}-[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** Maps the host-issued remote workspace UUID to the host's native workspace
  * and to the repository it belongs to. Only the host holds this binding, and it
- * is the authority for which repository a workspace operation touches;
- * controllers address the UUID and never name the repository themselves. */
+ * is the authority for which repository and worktree a workspace operation
+ * touches; controllers address the UUID and never name either themselves.
+ * The host bumps `generation` whenever it points the UUID at another native
+ * workspace, so receipts and pending prompts taken under an older mapping
+ * never apply to the new one, even inside the same repository. */
 export const RemoteWorkspaceBindingSchema = z.object({
   workspaceId: uuid, hostId: uuid, profileId: uuid, repositoryId,
   nativeWorkspaceId: z.string().regex(NATIVE_WORKSPACE_ID),
+  generation: epoch,
 }).strict();
 export type RemoteWorkspaceBinding = z.infer<typeof RemoteWorkspaceBindingSchema>;
 
@@ -115,8 +119,8 @@ export type RemotePrincipal = z.infer<typeof RemotePrincipalSchema>;
 export type RemoteDenial =
   | 'wrong-host' | 'wrong-profile' | 'wrong-controller' | 'stale-grant' | 'revoked' | 'expired'
   | 'repository-not-granted' | 'capability-not-granted' | 'not-turn-owner' | 'identity-changed' | 'payload-changed'
-  | 'invalid-request' | 'unknown-operation' | 'unknown-workspace'
-  | 'wrong-request' | 'wrong-kind' | 'wrong-turn' | 'stale-resolver';
+  | 'invalid-request' | 'unknown-operation' | 'unknown-workspace' | 'binding-changed'
+  | 'wrong-request' | 'wrong-kind' | 'wrong-turn' | 'stale-resolver' | 'wrong-workspace';
 
 export type RemoteDecision = { ok: true } | { ok: false; reason: RemoteDenial };
 
@@ -145,6 +149,18 @@ export function authorizeRemote(
   const allowed = Object.hasOwn(grant.repositories, repositoryId) ? grant.repositories[repositoryId] : undefined;
   if (!allowed) return deny('repository-not-granted');
   return allowed.includes(capability) ? { ok: true } : deny('capability-not-granted');
+}
+
+/** The host's binding for `workspaceId`, only if it is well formed and belongs
+ * to the authenticated host profile. */
+function trustedBinding(
+  found: RemoteWorkspaceBinding | undefined,
+  destination: { hostId: string; workspaceId: string },
+  profileId: string,
+): RemoteWorkspaceBinding | undefined {
+  const binding = found && RemoteWorkspaceBindingSchema.safeParse(found).success ? found : undefined;
+  return binding && binding.workspaceId === destination.workspaceId && binding.hostId === destination.hostId &&
+    binding.profileId === profileId ? binding : undefined;
 }
 
 export const RemoteEventKindSchema = z.enum(['transcript', 'permission', 'question', 'terminal', 'metadata', 'error', 'files', 'git']);
@@ -177,12 +193,15 @@ export function remoteEventVisible(grant: RemoteGrant | undefined, principal: Re
 }
 
 /** A pending permission prompt or blocking question, bound when the host
- * issues it to the authority and the exact turn that raised it. */
+ * issues it to the authority, the exact turn that raised it, and the workspace
+ * binding that turn ran in. */
 export interface RemotePendingAnswer {
   requestId: string;
   kind: 'permission' | 'question';
   workspaceId: string;
   repositoryId: string;
+  nativeWorkspaceId: string;
+  bindingGeneration: number;
   turnId: string;
   turnOwnerId: string;
   /** Epoch of the grant the turn ran under. A re-issued grant, even to the
@@ -193,6 +212,8 @@ export interface RemotePendingAnswer {
 }
 
 export interface RemoteAnswer {
+  /** The workspace the authenticated session addressed the answer to. */
+  destination: RemoteWorkspaceTarget;
   requestId: string;
   resolverEpoch: number;
   turnId: string;
@@ -201,16 +222,27 @@ export interface RemoteAnswer {
 
 /** Inbound permission and question answers. Only the controller that started
  * the turn may answer, under the grant epoch the turn ran with, for the exact
- * request, kind, turn and resolver epoch, and only while its grant still allows
- * running the agent. A disconnect never moves the request to another controller. */
+ * workspace, request, kind, turn and resolver epoch, and only while its grant
+ * still allows running the agent. `binding` is the host's current binding for
+ * the answer's destination; a workspace remapped since the prompt was raised
+ * cannot answer it. A disconnect never moves the request to another controller. */
 export function authorizeRemoteAnswer(
   grant: RemoteGrant | undefined,
   principal: RemotePrincipal,
   pending: RemotePendingAnswer,
   answer: RemoteAnswer,
+  binding: RemoteWorkspaceBinding | undefined,
   now: number,
 ): RemoteDecision {
-  const decision = authorizeRemote(grant, principal, pending.repositoryId, 'run-agent', now);
+  const { destination } = answer;
+  if (destination.hostId.toLowerCase() !== principal.hostId.toLowerCase()) return deny('wrong-host');
+  if (destination.workspaceId.toLowerCase() !== pending.workspaceId.toLowerCase()) return deny('wrong-workspace');
+  const bound = trustedBinding(binding, destination, principal.profileId);
+  if (!bound) return deny('unknown-workspace');
+  if (bound.repositoryId !== pending.repositoryId || bound.nativeWorkspaceId !== pending.nativeWorkspaceId ||
+    bound.generation !== pending.bindingGeneration)
+    return deny('binding-changed');
+  const decision = authorizeRemote(grant, principal, bound.repositoryId, 'run-agent', now);
   if (!decision.ok || !grant) return decision;
   if (grant.epoch !== pending.grantEpoch) return deny('stale-grant');
   if (pending.turnOwnerId !== principal.controllerId) return deny('not-turn-owner');
@@ -288,13 +320,16 @@ export function authorizeRemoteResume(
  * the host engine names them (WORKSPACE_REQUEST ops and agent/PTY message
  * types), each with the one capability it requires. The host derives the
  * capability from this table; a request never states its own. Anything not
- * listed, including workspace archive/delete, settings, MCP and project
- * administration, is refused.
+ * listed is refused. Deliberately absent until they have scoped contracts:
+ * host filesystem browsing (fs.listDir), file.* operations, branch renaming of
+ * an existing workspace (workspace.proposeBranchName), chat deletion (it also
+ * drops turn history and snapshot refs), pull (fetch plus a checkout
+ * mutation), workspace archive/delete, settings, MCP and project administration.
  */
 export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Object.freeze(Object.assign(
   Object.create(null) as Record<string, RemoteCapability>,
   {
-    'workspace.get': 'read', 'workspace.list': 'read', 'fs.listDir': 'read',
+    'workspace.get': 'read', 'workspace.list': 'read',
     'chats.list': 'read', 'chats.titleSeeds': 'read', 'chats.summariesForFolder': 'read',
     'messages.window': 'read', 'messages.windowOlder': 'read', 'messages.search': 'read',
     'git.status': 'read', 'git.changeCounts': 'read', 'git.changeLineCounts': 'read', 'git.hasChanges': 'read',
@@ -305,7 +340,7 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'git.discard': 'edit', 'git.discardHunk': 'edit', 'git.restore': 'edit', 'git.clean': 'edit',
 
     'workspace.create': 'create-workspace', 'workspace.createFromBranch': 'create-workspace',
-    'workspace.prepareCreate': 'create-workspace', 'workspace.proposeBranchName': 'create-workspace',
+    'workspace.prepareCreate': 'create-workspace',
 
     'git.commit': 'commit-local', 'git.createBranch': 'commit-local', 'git.checkoutBranch': 'commit-local',
     'git.deleteBranch': 'commit-local', 'git.renameBranch': 'commit-local', 'git.stashSave': 'commit-local',
@@ -314,17 +349,45 @@ export const REMOTE_OPERATIONS: Readonly<Record<string, RemoteCapability>> = Obj
     'git.merge': 'commit-local', 'git.rebase': 'commit-local', 'git.abort': 'commit-local',
     'git.continue': 'commit-local', 'git.tagCreate': 'commit-local', 'git.tagDelete': 'commit-local',
 
-    'git.fetch': 'push-publish', 'git.pull': 'push-publish', 'git.push': 'push-publish',
+    'git.fetch': 'push-publish', 'git.push': 'push-publish',
 
     AGENT_PROMPT: 'run-agent', AGENT_CANCEL: 'run-agent', AGENT_STEER: 'run-agent',
     AGENT_NEW_SESSION: 'run-agent', AGENT_LOAD_SESSION: 'run-agent', AGENT_CLOSE_SESSION: 'run-agent',
     AGENT_SET_MODE: 'run-agent', AGENT_SET_MODEL: 'run-agent', AGENT_COMPACT: 'run-agent',
     AGENT_STOP_BACKGROUND_TASK: 'run-agent',
-    'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent', 'chats.delete': 'run-agent',
+    'chats.upsert': 'run-agent', 'chats.createChild': 'run-agent',
 
     PTY_CREATE: 'terminal', PTY_WRITE: 'terminal', PTY_RESIZE: 'terminal', PTY_KILL: 'terminal', PTY_LIST: 'terminal',
   } satisfies Record<string, RemoteCapability>,
 ));
+
+const paramsRecord = (params: unknown): Record<string, unknown> | null =>
+  params === undefined || params === null ? {}
+    : typeof params === 'object' && !Array.isArray(params) ? params as Record<string, unknown> : null;
+
+/** Parameter limits for registered operations whose engine handler has a
+ * broader mode than its capability covers: a first-push probe that contacts
+ * the remote under `read`, a hard reset, a pathless clean that sweeps every
+ * untracked file, and a forced branch delete. Those modes are refused. */
+type ParamsLimit = (params: Record<string, unknown>) => boolean;
+const REMOTE_OPERATION_PARAMS: Readonly<Record<string, ParamsLimit>> = Object.freeze(Object.assign(
+  Object.create(null) as Record<string, ParamsLimit>,
+  {
+    'git.status': params => params.includeFirstPush === undefined || params.includeFirstPush === false,
+    'git.reset': params => typeof params.mode === 'string' && params.mode !== 'hard',
+    'git.clean': params => Array.isArray(params.paths) && params.paths.length > 0,
+    'git.deleteBranch': params => params.force === undefined || params.force === false,
+  } satisfies Record<string, ParamsLimit>,
+));
+
+/** Whether the params fit the operation's limits. Unregistered operations
+ * never fit. */
+export function remoteOperationParamsAllowed(operation: string, params: unknown): boolean {
+  if (!Object.hasOwn(REMOTE_OPERATIONS, operation)) return false;
+  const record = paramsRecord(params);
+  if (!record) return false;
+  return Object.hasOwn(REMOTE_OPERATION_PARAMS, operation) ? REMOTE_OPERATION_PARAMS[operation](record) : true;
+}
 
 /** The capability an operation requires, or undefined for an operation the
  * host does not offer. Permission and question answers are not operations;
@@ -412,9 +475,27 @@ export function canonicalRemoteOperationInput(
   }, new Set()));
 }
 
+/** What the host resolved the destination to when it admitted the operation:
+ * the repository, and for a workspace destination the native workspace and
+ * binding generation. */
+export const RemoteResolvedTargetSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('workspace'), repositoryId,
+    nativeWorkspaceId: z.string().regex(NATIVE_WORKSPACE_ID), bindingGeneration: epoch,
+  }).strict(),
+  z.object({ kind: z.literal('repository'), repositoryId }).strict(),
+]);
+export type RemoteResolvedTarget = z.infer<typeof RemoteResolvedTargetSchema>;
+
+const sameTarget = (a: RemoteResolvedTarget, b: RemoteResolvedTarget) =>
+  a.kind === b.kind && a.repositoryId === b.repositoryId &&
+  (a.kind === 'repository' || (b.kind === 'workspace' &&
+    a.nativeWorkspaceId === b.nativeWorkspaceId && a.bindingGeneration === b.bindingGeneration));
+
 export const RemoteOperationReceiptSchema = z.object({
   operationId: uuid, controllerId: uuid, hostId: uuid, profileId: uuid,
   payloadDigest: z.string().regex(DIGEST),
+  target: RemoteResolvedTargetSchema,
   state: z.enum(['accepted', 'succeeded', 'failed', 'unknown']),
   recordedAt: time,
 }).strict();
@@ -431,7 +512,7 @@ export interface RemoteOperationLedger {
 }
 
 export type RemoteReconciliation =
-  | { action: 'execute'; receipt: RemoteOperationReceipt; repositoryId: string; capability: RemoteCapability }
+  | { action: 'execute'; receipt: RemoteOperationReceipt; target: RemoteResolvedTarget; capability: RemoteCapability }
   | { action: 'replay'; receipt: RemoteOperationReceipt }
   | { action: 'report-unknown'; receipt: RemoteOperationReceipt }
   | { action: 'reject'; reason: RemoteDenial };
@@ -441,14 +522,20 @@ export type RemoteReconciliation =
  * same identity and payload returns the recorded outcome and never starts a
  * provider or worktree again. An `accepted` or `unknown` receipt is never
  * re-executed automatically; the caller reports it until the host records a
- * final state.
+ * final state. `target` is the destination as the host resolves it now; a
+ * receipt taken under another binding is never replayed against it.
  */
-export function reconcileRemoteOperation(receipt: RemoteOperationReceipt, request: RemoteOperationRequest): RemoteReconciliation {
+export function reconcileRemoteOperation(
+  receipt: RemoteOperationReceipt,
+  request: RemoteOperationRequest,
+  target: RemoteResolvedTarget,
+): RemoteReconciliation {
   if (receipt.operationId !== request.operationId) throw new Error('Receipt lookup returned another operation');
   const { principal } = request;
   if (receipt.controllerId !== principal.controllerId || receipt.hostId !== principal.hostId || receipt.profileId !== principal.profileId)
     return { action: 'reject', reason: 'identity-changed' };
   if (receipt.payloadDigest !== request.payloadDigest) return { action: 'reject', reason: 'payload-changed' };
+  if (!sameTarget(receipt.target, target)) return { action: 'reject', reason: 'binding-changed' };
   return receipt.state === 'succeeded' || receipt.state === 'failed'
     ? { action: 'replay', receipt }
     : { action: 'report-unknown', receipt };
@@ -476,20 +563,24 @@ export interface RemoteOperationAcceptance {
 const samePrincipal = (a: RemotePrincipal, b: RemotePrincipal) =>
   a.hostId === b.hostId && a.profileId === b.profileId && a.controllerId === b.controllerId && a.grantEpoch === b.grantEpoch;
 
-type Resolved = { ok: true; repositoryId: string } | { ok: false; reason: RemoteDenial };
+type Resolved = { ok: true; target: RemoteResolvedTarget } | { ok: false; reason: RemoteDenial };
 
-/** The repository an operation touches, decided by the host: from its own
- * workspace binding, or from the repository destination of a create. */
-async function resolveRepository(request: RemoteOperationRequest, accept: RemoteOperationAcceptance): Promise<Resolved> {
+/** What an operation touches, decided by the host: from its own workspace
+ * binding, or from the repository destination of a create. */
+async function resolveTarget(request: RemoteOperationRequest, accept: RemoteOperationAcceptance): Promise<Resolved> {
   const { destination } = request;
   if (destination.hostId !== accept.authenticated.hostId) return { ok: false, reason: 'wrong-host' };
-  if (destination.kind === 'repository') return { ok: true, repositoryId: destination.repositoryId };
-  const found = await accept.binding(destination.workspaceId);
-  const binding = found && RemoteWorkspaceBindingSchema.safeParse(found).success ? found : undefined;
-  if (!binding || binding.workspaceId !== destination.workspaceId || binding.hostId !== destination.hostId ||
-    binding.profileId !== accept.authenticated.profileId)
-    return { ok: false, reason: 'unknown-workspace' };
-  return { ok: true, repositoryId: binding.repositoryId };
+  if (destination.kind === 'repository')
+    return { ok: true, target: { kind: 'repository', repositoryId: destination.repositoryId } };
+  const binding = trustedBinding(await accept.binding(destination.workspaceId), destination, accept.authenticated.profileId);
+  if (!binding) return { ok: false, reason: 'unknown-workspace' };
+  return {
+    ok: true,
+    target: {
+      kind: 'workspace', repositoryId: binding.repositoryId,
+      nativeWorkspaceId: binding.nativeWorkspaceId, bindingGeneration: binding.generation,
+    },
+  };
 }
 
 async function authorizeAcceptance(
@@ -497,9 +588,9 @@ async function authorizeAcceptance(
   capability: RemoteCapability,
   accept: RemoteOperationAcceptance,
 ): Promise<Resolved> {
-  const resolved = await resolveRepository(request, accept);
+  const resolved = await resolveTarget(request, accept);
   if (!resolved.ok) return resolved;
-  const decision = authorizeRemote(await accept.grant(), accept.authenticated, resolved.repositoryId, capability, accept.now());
+  const decision = authorizeRemote(await accept.grant(), accept.authenticated, resolved.target.repositoryId, capability, accept.now());
   return decision.ok ? resolved : decision;
 }
 
@@ -507,15 +598,19 @@ async function authorizeAcceptance(
  * The host's acceptance boundary, in this order:
  *
  * 1. Validate the request; its principal must be the authenticated session's.
- * 2. Derive the capability from REMOTE_OPERATIONS; unknown operations fail, and
- *    the destination kind must fit the operation.
- * 3. Resolve the repository from the host's own binding and authorize.
+ * 2. Derive the capability from REMOTE_OPERATIONS; unknown operations fail,
+ *    the destination kind must fit the operation, and the params must fit its
+ *    limits.
+ * 3. Resolve the repository and native workspace from the host's own binding
+ *    and authorize.
  * 4. Recompute the digest from the received params and compare.
  * 5. Claim the receipt atomically.
- * 6. Authorize again with a fresh grant, binding and clock. If access ended
- *    while the claim was pending, nothing is executed or replayed; a receipt
- *    this call inserted is settled as `failed` because no work started.
- * 7. Execute only if this call inserted the receipt; otherwise reconcile.
+ * 6. Authorize again with a fresh grant, binding and clock. If access ended or
+ *    the binding changed while the claim was pending, nothing is executed or
+ *    replayed; a receipt this call inserted is settled as `failed` because no
+ *    work started.
+ * 7. Execute only if this call inserted the receipt, against the target it
+ *    records; otherwise reconcile against the current target.
  *
  * Authorization runs before any replay, so a revoked controller cannot read an
  * old outcome. Once `execute` is returned the work belongs to the host: a
@@ -533,6 +628,7 @@ export async function acceptRemoteOperation(accept: RemoteOperationAcceptance): 
   if (!capability) return { action: 'reject', reason: 'unknown-operation' };
   if ((capability === 'create-workspace') !== (request.destination.kind === 'repository'))
     return { action: 'reject', reason: 'invalid-request' };
+  if (!remoteOperationParamsAllowed(request.operation, accept.params)) return { action: 'reject', reason: 'invalid-request' };
 
   const before = await authorizeAcceptance(request, capability, accept);
   if (!before.ok) return { action: 'reject', reason: before.reason };
@@ -548,16 +644,16 @@ export async function acceptRemoteOperation(accept: RemoteOperationAcceptance): 
   const receipt: RemoteOperationReceipt = {
     operationId: request.operationId, controllerId: request.principal.controllerId,
     hostId: request.principal.hostId, profileId: request.principal.profileId,
-    payloadDigest: request.payloadDigest, state: 'accepted', recordedAt: accept.now(),
+    payloadDigest: request.payloadDigest, target: before.target, state: 'accepted', recordedAt: accept.now(),
   };
   const existing = await accept.ledger.claim(receipt);
 
   const after = await authorizeAcceptance(request, capability, accept);
-  if (!after.ok || after.repositoryId !== before.repositoryId) {
+  if (!after.ok || !sameTarget(after.target, before.target)) {
     if (!existing) await accept.ledger.settle(request.operationId, 'failed', accept.now());
-    return { action: 'reject', reason: after.ok ? 'unknown-workspace' : after.reason };
+    return { action: 'reject', reason: after.ok ? 'binding-changed' : after.reason };
   }
   return existing
-    ? reconcileRemoteOperation(existing, request)
-    : { action: 'execute', receipt, repositoryId: after.repositoryId, capability };
+    ? reconcileRemoteOperation(existing, request, after.target)
+    : { action: 'execute', receipt, target: after.target, capability };
 }
