@@ -312,10 +312,16 @@ describe("member choices and repository views in the redesign", () => {
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();
     await render();
+    // A row's text without the letter tile drawn in place of a logo.
+    const label = (row: Element) => {
+      const copy = row.cloneNode(true) as Element;
+      copy.querySelectorAll("[data-mcp-letter-tile]").forEach((tile) => tile.remove());
+      return copy.textContent;
+    };
     const own = host.querySelector("[aria-label='acme/app']")!;
-    expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map((row) => row.textContent)).toEqual(["repo-docsMyself · Needs connection"]);
+    expect([...own.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual(["repo-docsMyself · Needs connection"]);
     const also = host.querySelector("[aria-label='From your views']")!;
-    expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map((row) => row.textContent)).toEqual([
+    expect([...also.querySelectorAll("button[aria-haspopup='dialog']")].map(label)).toEqual([
       "notionAcme · Needs connection", "linearMyself · Needs connection", "sentryAcme · Not used in this repository",
     ]);
   });
