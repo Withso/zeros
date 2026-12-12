@@ -62,23 +62,25 @@ export function cloudAgentOptions(workspaceId: string, presentation: CloudAgentP
 }
 
 type ReadDeps = { pool: pg.Pool; logins: Pick<CloudExecutionLogins, "presentation">;
-  execution?: Pick<CloudExecutionContexts, "active" | "workspace"> };
+  execution?: Pick<CloudExecutionContexts, "active" | "workspace"> & { deps: Pick<CloudExecutionContexts["deps"], "authority"> } };
 
-/** One read-only snapshot holds the access check and everything it returns, so a removal either precedes the
- * read (refused) or follows it. Database only: the worker is never asked, so a sleeping workspace stays asleep.
- * Access is a send's: an activated workspace admits its members, any other only its creator (the API's owned()). */
+/** Database only: the worker is never asked, so a sleeping workspace stays asleep. Access is a send's: an activated
+ * workspace admits its members, any other only its creator (the API's owned()). The access check and the read share
+ * one snapshot, and access is checked again after it, outside that snapshot, so a removal during the read is refused. */
 export async function readCloudAgentOptions(deps: ReadDeps, workspaceId: string, user: AuthedUser): Promise<CloudAgentOptions> {
-  const presentation = await withSystemTx(deps.pool, async (tx): Promise<CloudAgentPresentation> => {
+  const { presentation, proof } = await withSystemTx(deps.pool, async tx => {
     if (deps.execution && await deps.execution.active(workspaceId, tx, user.id)) {
-      const { workspace } = await deps.execution.workspace(workspaceId, user.id, user, tx);
-      return withoutExpired(tx, { mode: "active", ...await deps.logins.presentation(workspaceId, tx) },
-        workspace.organizationId, workspace.creatorUserId);
+      const { workspace, proof } = await deps.execution.workspace(workspaceId, user.id, user, tx);
+      return { proof, presentation: await withoutExpired(tx, { mode: "active", ...await deps.logins.presentation(workspaceId, tx) },
+        workspace.organizationId, workspace.creatorUserId) };
     }
     const workspace = await cloudV2OwnedWorkspace(tx, workspaceId, user.id);
-    return withoutExpired(tx, { mode: "creator", agentLogins: workspace.creatorUserId
+    return { proof: null, presentation: await withoutExpired(tx, { mode: "creator", agentLogins: workspace.creatorUserId
       ? await selectedAgentLoginAvailability(tx, workspace.organizationId, workspace.creatorUserId) : {} },
-    workspace.organizationId, workspace.creatorUserId);
+    workspace.organizationId, workspace.creatorUserId) };
   }, { consistentRead: true });
+  if (proof) await deps.execution!.deps.authority.assert(proof);
+  else await withSystemTx(deps.pool, tx => cloudV2OwnedWorkspace(tx, workspaceId, user.id));
   return CloudAgentOptionsSchema.parse(cloudAgentOptions(workspaceId, presentation));
 }
 

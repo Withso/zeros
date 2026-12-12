@@ -85,6 +85,30 @@ database("GET /v1/cloud-v2/workspaces/:id/agent-options", () => {
     expect((await cursor()).available).toBe(true);
   });
 
+  it("refuses a member removed while the options are read", async () => {
+    await f.login(f.creator, "claude"); await f.activate();
+    const presentation = f.cp.execution.deps.logins.presentation.bind(f.cp.execution.deps.logins);
+    vi.spyOn(f.cp.execution.deps.logins, "presentation").mockImplementationOnce(async (...args) => {
+      // Commits outside the read's snapshot, after its access check.
+      await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [f.organizationId, f.viewer.id]);
+      return presentation(...args);
+    });
+    const refused = await read(f.viewer), send = await f.send(f.prompt(), f.viewer);
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect([refused.status, (await refused.json()).error?.code]).toEqual([send.status, (await send.json()).error?.code]);
+  });
+
+  it("refuses the creator of a workspace deleted while the options are read", async () => {
+    await f.login(f.creator, "claude");
+    const active = f.cp.execution.active.bind(f.cp.execution);
+    vi.spyOn(f.cp.execution, "active").mockImplementationOnce(async (...args) => {
+      const result = await active(...args);
+      await pool.query("UPDATE cloud_v2_workspaces SET state='deleted' WHERE id=$1", [f.workspace.id]);
+      return result;
+    });
+    expect((await read()).status).toBe(404);
+  });
+
   it("follows an all-models selection and a disconnect", async () => {
     await f.login(f.creator, "cursor"); await f.activate();
     await select("cursor", [cloudAgentModels("cursor")[0]!], true);
