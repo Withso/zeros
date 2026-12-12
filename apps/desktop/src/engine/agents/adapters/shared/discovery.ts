@@ -33,6 +33,7 @@
 //
 // ──────────────────────────────────────────────────────────
 
+import type { Dirent } from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -77,9 +78,13 @@ export function resolveCommandRoots(args: {
 /** Scan a single directory of .md files into AvailableCommand[]. Returns
  *  empty array on missing/unreadable dir (not an error). */
 export async function scanCommandDir(dir: string): Promise<AvailableCommand[]> {
-  const files = await readDirSafe(dir);
+  const entries = await readDirSafe(dir);
   const out: AvailableCommand[] = [];
-  for (const file of files) {
+  for (const entry of entries) {
+    // Electron main also scans a chosen repository before any session exists;
+    // a FIFO or device named *.md must not hold a pool thread.
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    const file = entry.name;
     if (!file.endsWith(".md")) continue;
     const full = path.join(dir, file);
     const meta = await readFrontmatter(full);
@@ -124,9 +129,9 @@ export async function discoverCommands(args: {
 
 // ── internals ─────────────────────────────────────────────
 
-async function readDirSafe(dir: string): Promise<string[]> {
+async function readDirSafe(dir: string): Promise<Dirent[]> {
   try {
-    return await fsp.readdir(dir);
+    return await fsp.readdir(dir, { withFileTypes: true });
   } catch {
     return [];
   }
@@ -147,15 +152,17 @@ interface ParsedMeta {
  *  callers tolerate undefined keys. */
 async function readFrontmatter(filePath: string): Promise<ParsedMeta> {
   let raw: string;
+  let handle: fsp.FileHandle | undefined;
   try {
-    // Electron main also scans a chosen repository before any session exists.
-    // A FIFO or huge file named *.md must not hold a pool thread or memory.
-    const stat = await fsp.stat(filePath);
+    handle = await fsp.open(filePath, "r");
+    const stat = await handle.stat();
     if (!stat.isFile() || stat.size > MAX_COMMAND_BYTES)
       return { frontmatter: {}, firstLine: null, skip: true };
-    raw = await fsp.readFile(filePath, "utf-8");
+    raw = await handle.readFile("utf-8");
   } catch {
     return { frontmatter: {}, firstLine: null };
+  } finally {
+    await handle?.close().catch(() => {});
   }
   const out: Record<string, unknown> = {};
   let body = raw;
