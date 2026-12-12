@@ -25,12 +25,14 @@ import { modelContextOptions } from "@zeros/protocol/model-context";
 import { MODEL_PREFERENCES_KEY } from "./model-preference-key";
 import { cursorCommitCreditEnv } from "./cursor-commit-credit-preference";
 import {
+  getClaudeAutoCompactWindow,
   getClaudeAutoMemoryEnabled,
   getClaudeIdleCompactionEnabled,
   getClaudeIdleTimeoutMinutes,
   getClaudeOutputStyle,
 } from "./reliability-settings";
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR } from "@zeros/protocol/context-usage";
 import { outputStyleForChat } from "./chat-output-style";
 import catalogJson from "../../../../../../catalogs/models-v1.json";
 import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
@@ -1354,6 +1356,9 @@ export function envForChatSettings(args: {
     env.ZEROS_CLAUDE_IDLE_COMPACTION = getClaudeIdleCompactionEnabled() ? "1" : "0";
     const outputStyle = args.outputStyle ?? getClaudeOutputStyle();
     if (outputStyle !== DEFAULT_CLAUDE_OUTPUT_STYLE) env[CLAUDE_OUTPUT_STYLE_ENV_VAR] = outputStyle;
+    // Absent is Default: Claude's own auto-compact rule applies.
+    const autoCompactWindow = getClaudeAutoCompactWindow();
+    if (autoCompactWindow !== null) env[CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR] = String(autoCompactWindow);
   }
   if (agentFamily(args.agentId) === "cursor") Object.assign(env, cursorCommitCreditEnv());
   return env;

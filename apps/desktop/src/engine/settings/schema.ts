@@ -1,6 +1,7 @@
 
 import { z } from "zod";
 import { CLAUDE_OUTPUT_STYLES } from "@zeros/protocol/claude-output-style";
+import { CLAUDE_AUTO_COMPACT_WINDOWS } from "@zeros/protocol/context-usage";
 import { foldRetiredAgentControl } from "./retired-agent-control";
 import { personalPreferencesSchema, readPersonalPreferences } from "@zeros/protocol/personal-preferences";
 import { GITHUB_AUTH_METHODS } from "@zeros/protocol/github-auth";
@@ -421,6 +422,9 @@ const claudeModelsSchema = z
     output_style: z
       .enum(CLAUDE_OUTPUT_STYLES)
       .describe("Claude Code output style for new chats. Default leaves your own Claude configuration in charge."),
+    auto_compact_window: z
+      .literal(CLAUDE_AUTO_COMPACT_WINDOWS)
+      .describe("Claude Code compacts as the context nears this many tokens. Omit to leave Claude's own rule in charge."),
   })
   .partial();
 const codexModelsSchema = z

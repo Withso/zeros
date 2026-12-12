@@ -170,3 +170,28 @@ export function mapClaudeContextUsage(
     }),
   };
 }
+
+/** Claude Code's `autoCompactWindow` setting, in tokens. Claude compacts as
+ * the context nears this size, or the model's own window if that is smaller.
+ * Claude ignores values under 100K. Absent ("Default") sends nothing, so
+ * Claude's own rule and the user's own Claude configuration still apply. */
+export const CLAUDE_AUTO_COMPACT_WINDOWS = [100_000, 150_000, 200_000, 300_000, 500_000, 1_000_000] as const;
+
+export type ClaudeAutoCompactWindow = (typeof CLAUDE_AUTO_COMPACT_WINDOWS)[number];
+
+/** Carries the choice from the app to the Claude adapter and cloud driver. */
+export const CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR = "ZEROS_CLAUDE_AUTO_COMPACT_WINDOW";
+
+export function isClaudeAutoCompactWindow(value: unknown): value is ClaudeAutoCompactWindow {
+  return typeof value === "number" && (CLAUDE_AUTO_COMPACT_WINDOWS as readonly number[]).includes(value);
+}
+
+/** The offered window carried in `env`; anything else means Default. */
+export function claudeAutoCompactWindowFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): ClaudeAutoCompactWindow | undefined {
+  const raw = env?.[CLAUDE_AUTO_COMPACT_WINDOW_ENV_VAR];
+  if (raw === undefined || !/^\d+$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return isClaudeAutoCompactWindow(value) ? value : undefined;
+}

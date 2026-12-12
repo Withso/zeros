@@ -97,6 +97,7 @@ const SPECS: readonly Spec[] = [
   ["models.claude_code.auto_memory_enabled", "boolean", PERSONAL, "account", "models"],
   ["models.claude_code.idle_compaction_enabled", "boolean", PERSONAL, "account", "models"],
   ["models.claude_code.output_style", "string", PERSONAL, "account", "models"],
+  ["models.claude_code.auto_compact_window", "number", PERSONAL, "account", "models"],
   ["models.codex.default_thinking_level", "string", PERSONAL, "account", "models"],
 
   ["workspaces.path", "string", USER_AND_REPO, "mac", "general"],

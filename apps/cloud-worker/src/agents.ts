@@ -1,4 +1,5 @@
 import { CLAUDE_OUTPUT_STYLE_ENV_VAR, DEFAULT_CLAUDE_OUTPUT_STYLE, isClaudeOutputStyle, type ClaudeOutputStyle } from "@zeros/protocol/claude-output-style";
+import { claudeAutoCompactWindowFromEnv, type ClaudeAutoCompactWindow } from "@zeros/protocol/context-usage";
 import { cursorCommitCreditFromEnv } from "@zeros/protocol/cursor-commit-credit";
 import type { SessionToolQuery, SessionToolsInventorySnapshot } from "@zeros/protocol/agent-extensions";
 import { codexSpeedFromEnv, type ChatSpeed } from "@zeros/protocol/codex-service-tiers";
@@ -46,6 +47,8 @@ interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean; speed?: ChatSpeed;
   /** Claude's output style (ZEROS_CLAUDE_OUTPUT_STYLE) when this chat's route opened; not persisted. */
   outputStyle?: ClaudeOutputStyle;
+  /** Claude's auto-compact window (ZEROS_CLAUDE_AUTO_COMPACT_WINDOW); carried by every open and update, not persisted. */
+  autoCompactWindow?: ClaudeAutoCompactWindow;
   /** The model's context size (ZEROS_MODEL_CONTEXT); carried by every open and update, not persisted. */
   modelContext?: string;
   /** Cursor's commit credit (ZEROS_CURSOR_COMMIT_CREDIT), as the app last sent it. */
@@ -634,6 +637,7 @@ export class Agents {
           const fast = speed !== "off";
           if (model) route.model = model;
           route.effort = effort; route.fast = fast; route.speed = speed; route.modelContext = modelContext(message.env);
+          if (route.agentId === "claude") route.autoCompactWindow = claudeAutoCompactWindowFromEnv(message.env);
           route.commitCredit = cursorCommitCreditFromEnv(message.env) ?? route.commitCredit;
           await this.store.update(route.chatId, draft => {
             this.assertCurrent(route);
@@ -649,7 +653,8 @@ export class Agents {
           // its provider's live-versus-next-prompt application boundary.
           await route.driver?.updateConfig?.({ ...(route.model ? { model: route.model } : {}), effort: route.effort, ...(route.speed === "ultrafast" ? { speed: route.speed } : {}), fast: route.fast === true,
             ...(route.modelContext ? { context: route.modelContext } : {}),
-            ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}) });
+            ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
+            ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}) });
           return;
         }
         case "AGENT_COMPACT": return await this.compact(message);
@@ -852,6 +857,7 @@ export class Agents {
         selected.model = chat.model ?? undefined; selected.effort = chat.effort || undefined; selected.fast = chat.fast; selected.speed = chat.speed;
         selected.modelContext = modelContext(message.env);
         selected.outputStyle = agentId === "claude" ? claudeOutputStyle(message.env) : undefined;
+        selected.autoCompactWindow = agentId === "claude" ? claudeAutoCompactWindowFromEnv(message.env) : undefined;
         selected.commitCredit = cursorCommitCreditFromEnv(message.env);
         selected.permissionMode = (message.env?.ZEROS_PERMISSION_MODE ?? chat.permissionMode) === "plan" ? "plan" : "bypass";
       })();
@@ -1064,7 +1070,7 @@ export class Agents {
         const catalogRevision = this.config.loginRevision;
         const instructions = await this.instructions?.().catch(() => undefined);
         this.assertCurrent(route);
-        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}),
+        const native = await driver.open({ ...(instructions ? { instructions } : {}), reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast, speed: route.speed, ...(route.modelContext ? { context: route.modelContext } : {}), ...(route.outputStyle ? { outputStyle: route.outputStyle } : {}), ...(route.autoCompactWindow !== undefined ? { autoCompactWindow: route.autoCompactWindow } : {}),
           ...(route.commitCredit !== undefined ? { commitCredit: route.commitCredit } : {}),
           onLog,
           onCodexCatalog: models => {
