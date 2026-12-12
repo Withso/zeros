@@ -7,7 +7,11 @@ import * as React from "react";
 import { KeyRound } from "lucide-react";
 
 import { Input } from "@/renderer/shared/ui/primitives/input";
-import { dismissBrowserNotice, showBrowserNotice } from "./browser-notice-store";
+import {
+  browserNotices,
+  dismissBrowserNotice,
+  showBrowserNotice,
+} from "./browser-notice-store";
 
 export function browserSignInNoticeId(origin: string): string {
   return `sign-in:${origin}`;
@@ -29,6 +33,11 @@ export function showBrowserSignInNotice(
   submit: (username: string, password: string) => Promise<boolean>,
 ): void {
   const id = browserSignInNoticeId(origin);
+  // The site asking again (a reload, a page polling a protected address)
+  // never wipes fields the person has open.
+  if (browserNotices(host).some((notice) => notice.id === id && notice.body)) {
+    return;
+  }
   const site = siteName(origin);
   const ask = (description?: string) =>
     showBrowserNotice(host, {

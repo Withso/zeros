@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { browserDownloadDisplayName, saveBrowserDownloadCopy } from "../browser/files";
 import {
@@ -61,6 +61,20 @@ describe("HTTP sign-in gate", () => {
     expect(gate.challenge("https://intranet.example")).toBeNull();
     gate.clear();
     expect(gate.provide("https://intranet.example", "ada", "secret")).toBe(false);
+  });
+});
+
+describe("armed credentials", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("leave memory when no challenge used them in time", () => {
+    vi.useFakeTimers();
+    const gate = new SignInGate();
+    gate.challenge("https://intranet.example");
+    expect(gate.provide("https://intranet.example", "ada", "secret")).toBe(true);
+    expect(gate.isArmed("https://intranet.example")).toBe(true);
+    vi.advanceTimersByTime(60_000);
+    expect(gate.isArmed("https://intranet.example")).toBe(false);
   });
 });
 
@@ -183,6 +197,8 @@ describe("saving a finished download", () => {
     const saved = await saveBrowserDownloadCopy({ source, downloadsDir: downloads, name: "../../escape.sh" });
     expect(saved.startsWith(`${downloads}/`)).toBe(true);
     expect(browserDownloadDisplayName(`${"a".repeat(300)}.pdf`)).toHaveLength(120);
+    // A right-to-left override can't disguise the real extension.
+    expect(browserDownloadDisplayName("report\u202Efdp.app")).toBe("reportfdp.app");
     await expect(
       saveBrowserDownloadCopy({ source, downloadsDir: "relative/Downloads", name: "a.txt" }),
     ).rejects.toThrow();

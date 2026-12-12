@@ -132,6 +132,7 @@ export function describeBrowserSessionNotice(
 ): BrowserCardCopy | null {
   switch (notice.kind) {
     case "download": {
+      if (notice.state === "cancelled") return null;
       if (notice.state === "progress") {
         return {
           tone: "neutral",

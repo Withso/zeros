@@ -47,10 +47,38 @@ function openInPreviewTab(conversationId: string, url: string): boolean {
   return true;
 }
 
+/** Downloads whose progress card the person closed: later progress stays
+ * quiet, the result still shows. Bounded, oldest first out. */
+const closedDownloadProgress = new Set<string>();
+const MAX_CLOSED_DOWNLOADS = 64;
+
+function closeDownloadProgress(downloadId: string): void {
+  closedDownloadProgress.delete(downloadId);
+  closedDownloadProgress.add(downloadId);
+  while (closedDownloadProgress.size > MAX_CLOSED_DOWNLOADS) {
+    const oldest = closedDownloadProgress.values().next().value as string | undefined;
+    if (oldest === undefined) break;
+    closedDownloadProgress.delete(oldest);
+  }
+}
+
 export function presentBrowserSessionNotice(event: BrowserSessionNoticeEvent): void {
   const { notice, conversationId, browserSessionId } = event;
   const host = browserNoticeConversationHost(conversationId);
   const agent = agentNameFor(conversationId);
+  if (notice.kind === "download" && notice.state !== "progress") {
+    closedDownloadProgress.delete(notice.downloadId);
+    if (notice.state === "cancelled") {
+      // Stop or a closed page ended it on purpose: its progress card goes.
+      dismissBrowserNotice(host, `download:${notice.downloadId}`);
+      return;
+    }
+  } else if (
+    notice.kind === "download" &&
+    closedDownloadProgress.has(notice.downloadId)
+  ) {
+    return;
+  }
   if (notice.kind === "sign-in") {
     showBrowserSignInNotice(host, notice.origin, (username, password) =>
       nativeInvoke<boolean>("browser_session_sign_in", {
@@ -75,6 +103,10 @@ export function presentBrowserSessionNotice(event: BrowserSessionNoticeEvent): v
         id,
         ...copy,
         icon: notice.state === "failed" ? undefined : Download,
+        onClose:
+          notice.state === "progress"
+            ? () => closeDownloadProgress(notice.downloadId)
+            : undefined,
         actions:
           notice.state === "done"
             ? [

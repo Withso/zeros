@@ -26,6 +26,7 @@ import { presentBrowserSessionNotice } from "../browser-session-notices";
 import {
   browserNoticeConversationHost,
   browserNotices,
+  closeBrowserNotice,
   resetBrowserNoticesForTests,
   runBrowserNoticeAction,
 } from "../browser-notice-store";
@@ -57,6 +58,25 @@ describe("agent page notices", () => {
     expect(cards[0]).toMatchObject({ title: "Downloaded a.csv", tone: "ok" });
     runBrowserNoticeAction(HOST, cards[0]!.id, 0);
     expect(fixture.invoke).toHaveBeenCalledWith("browser_session_reveal_download", { downloadId: "download-1" });
+  });
+
+  it("drops the progress card when Stop or a closed page cancels the download", () => {
+    const download = { kind: "download", downloadId: "download-2", fileName: "b.zip", receivedBytes: 1, totalBytes: 10 } as const;
+    present({ ...download, state: "progress" });
+    expect(browserNotices(HOST)).toHaveLength(1);
+    present({ ...download, state: "cancelled" });
+    expect(browserNotices(HOST)).toEqual([]);
+  });
+
+  it("keeps a closed progress card closed, then still shows the result", () => {
+    const download = { kind: "download", downloadId: "download-3", fileName: "c.zip", receivedBytes: 1, totalBytes: 10 } as const;
+    present({ ...download, state: "progress" });
+    closeBrowserNotice(HOST, "download:download-3");
+    present({ ...download, state: "progress", receivedBytes: 5 });
+    expect(browserNotices(HOST)).toEqual([]);
+    present({ ...download, state: "done", receivedBytes: 10 });
+    expect(browserNotices(HOST)).toHaveLength(1);
+    expect(browserNotices(HOST)[0]).toMatchObject({ title: "Downloaded c.zip" });
   });
 
   it("opens a blocked popup in the person's own preview tab", () => {

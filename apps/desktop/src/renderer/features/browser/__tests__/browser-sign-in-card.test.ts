@@ -99,6 +99,21 @@ describe("HTTP sign-in card", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps open fields when the site asks again while the person types", async () => {
+    const submit = vi.fn(async () => true);
+    const view = mount();
+    act(() => showBrowserSignInNotice(TAB, "https://intranet.example", submit));
+    act(() => button(view, "Sign in").click());
+    const username = view.querySelector<HTMLInputElement>('input[aria-label="Username"]')!;
+    act(() => type(username, "ada"));
+    // A page polling a protected address raises the challenge again.
+    act(() => showBrowserSignInNotice(TAB, "https://intranet.example", submit));
+    expect(view.querySelector<HTMLInputElement>('input[aria-label="Username"]')).toBe(username);
+    expect(username.value).toBe("ada");
+    await act(async () => button(view, "Sign in").click());
+    expect(submit).toHaveBeenCalledWith("ada", "");
+  });
+
   it("goes away on Cancel without sending anything", () => {
     const submit = vi.fn(async () => true);
     const view = mount();

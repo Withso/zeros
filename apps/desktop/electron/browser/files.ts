@@ -175,9 +175,10 @@ export function allocateBrowserDownload(input: {
 }
 
 /** The name a download is shown and saved under: the site's suggestion as a
- * safe file name, at most 120 characters. */
+ * safe file name, at most 120 characters. Invisible format characters go, so
+ * a right-to-left override can't dress `report\u202Efdp.app` up as a PDF. */
 export function browserDownloadDisplayName(suggestedFilename: string): string {
-  const safe = sanitizeFilename(suggestedFilename);
+  const safe = sanitizeFilename(suggestedFilename.replace(/\p{Cf}/gu, ""));
   if (safe.length <= 120) return safe;
   const extension = extname(safe).slice(0, 20);
   return `${safe.slice(0, 120 - extension.length)}${extension}`;

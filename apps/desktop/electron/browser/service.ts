@@ -248,6 +248,7 @@ interface BrowserLease {
   dialogToken: string;
   popupNotices: NoticeThrottle;
   dialogNotices: NoticeThrottle;
+  signInNotices: NoticeThrottle;
   /** Last main-frame document the page started loading. */
   documentUrl: string;
 }
@@ -2271,6 +2272,7 @@ function createLease(
     dialogToken: pageDialogToken(),
     popupNotices: new NoticeThrottle(),
     dialogNotices: new NoticeThrottle(),
+    signInNotices: new NoticeThrottle(),
     documentUrl: "",
   };
   if (record.appearance) void lease.appearance.set(record.appearance);
@@ -2791,7 +2793,7 @@ async function handleBrowserDownload(
   const downloadId = downloadNoticeId();
   const fileName = browserDownloadDisplayName(item.getFilename());
   const notify = (
-    state: "progress" | "done" | "failed",
+    state: "progress" | "done" | "failed" | "cancelled",
     extra: { fileName?: string; failure?: "too-large" | "timed-out" | "interrupted" | "not-saved" } = {},
   ) =>
     emitSessionNotice(context.options, record, {
@@ -2903,7 +2905,8 @@ async function handleBrowserDownload(
   ) {
     item.cancel();
     await unlink(target.path).catch(() => undefined);
-    // Stop and a closed page cancel on purpose; anything else is reported.
+    // Stop and a closed page cancel on purpose: the progress card just goes.
+    // Anything else is reported.
     if (
       record.lease === lease &&
       record.interruptionGeneration === interruptionGeneration
@@ -2911,6 +2914,8 @@ async function handleBrowserDownload(
       notify("failed", {
         failure: tooLarge ? "too-large" : timedOut ? "timed-out" : "interrupted",
       });
+    } else {
+      notify("cancelled");
     }
     publishState(context.options, record, "ready", "download");
     return;
@@ -2931,19 +2936,19 @@ async function handleBrowserDownload(
   await pruneBrowserDownloads(context.options.artifactRoot, record.id).catch(
     () => undefined,
   );
-  const downloadsDir = context.options.downloadsDir?.();
-  if (downloadsDir) {
-    try {
-      const saved = await saveBrowserDownloadCopy({
-        source: target.path,
-        downloadsDir,
-        name: fileName,
-      });
-      rememberSavedDownload(context.options, downloadId, saved);
-      notify("done", { fileName: basename(saved) });
-    } catch {
-      notify("failed", { failure: "not-saved" });
-    }
+  // The progress card always ends: saved, or why not.
+  try {
+    const downloadsDir = context.options.downloadsDir?.();
+    if (!downloadsDir) throw new Error("No Downloads folder.");
+    const saved = await saveBrowserDownloadCopy({
+      source: target.path,
+      downloadsDir,
+      name: fileName,
+    });
+    rememberSavedDownload(context.options, downloadId, saved);
+    notify("done", { fileName: basename(saved) });
+  } catch {
+    notify("failed", { failure: "not-saved" });
   }
   publishState(context.options, record, "ready", "download");
 }
@@ -4076,6 +4081,8 @@ function installPageNoticeHandlers(
       callback(credentials.username, credentials.password);
       return;
     }
+    // A page polling a protected address can't flood its tab.
+    if (!lease.signInNotices.take()) return;
     emitSessionNotice(options, record, { kind: "sign-in", origin });
   });
   contents.on(
@@ -4138,6 +4145,9 @@ async function destroyLease(lease: BrowserLease): Promise<void> {
   lease.disposeNetworkHandlers();
   lease.disposePermissionHandlers();
   lease.disposeDownloadHandler();
+  // Armed sign-in credentials and certificate choices end with the page.
+  lease.signIn.clear();
+  lease.certificates.clear();
   for (const item of lease.activeDownloads) item.cancel();
   lease.activeDownloads.clear();
   lease.view.setVisible(false);

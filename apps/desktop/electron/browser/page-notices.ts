@@ -95,12 +95,25 @@ export class SignInGate {
       return false;
     }
     this.challenges.delete(origin);
-    remember(this.credentials, origin, {
+    const armed = {
       username,
       password,
       expiresAt: this.now() + SIGN_IN_CREDENTIAL_MS,
-    });
+    };
+    remember(this.credentials, origin, armed);
+    // Credentials no challenge used don't wait in memory past their window.
+    const expire = setTimeout(() => {
+      if (this.credentials.get(origin) === armed) {
+        this.credentials.delete(origin);
+      }
+    }, SIGN_IN_CREDENTIAL_MS);
+    expire.unref?.();
     return true;
+  }
+
+  /** Whether credentials are waiting for `origin`'s next challenge. */
+  isArmed(origin: string): boolean {
+    return this.credentials.has(origin);
   }
 
   clear(): void {

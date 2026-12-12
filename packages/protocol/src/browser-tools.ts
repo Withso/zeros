@@ -433,7 +433,9 @@ export type BrowserSessionNotice =
       kind: "download";
       /** Host-generated; the reveal command takes it, never a path. */
       downloadId: string;
-      state: "progress" | "done" | "failed";
+      /** `cancelled`: Stop or a closed page ended it on purpose; its card
+       * goes without a word. */
+      state: "progress" | "done" | "failed" | "cancelled";
       fileName: string;
       receivedBytes: number;
       /** 0 when the site didn't say. */
@@ -512,7 +514,8 @@ export function parseBrowserSessionNoticeEvent(
         !isBrowserProductId(notice.downloadId) ||
         (notice.state !== "progress" &&
           notice.state !== "done" &&
-          notice.state !== "failed") ||
+          notice.state !== "failed" &&
+          notice.state !== "cancelled") ||
         !fileName ||
         receivedBytes === null ||
         totalBytes === null ||

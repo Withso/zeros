@@ -31,6 +31,10 @@ describe("browser session notice events", () => {
       failure: "too-large",
     };
     expect(parse(download)).toEqual({ ...base, notice: download });
+    const { failure: _failure, ...progress } = download;
+    expect(parse({ ...progress, state: "cancelled" })?.notice).toMatchObject({
+      state: "cancelled",
+    });
     expect(parse({ kind: "popup", url: "https://example.com/a" })?.notice).toEqual({
       kind: "popup",
       url: "https://example.com/a",
