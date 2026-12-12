@@ -385,6 +385,8 @@ type OrganizationRow = {
   logo: string | null;
   role: OrganizationRole;
   is_personal: boolean;
+  /** The member's own default (Personal) organization: is_personal and created by them. */
+  is_default?: boolean;
   cloud_workspaces_allowed: boolean;
   /** cloud_organization_enabled (0262): a Personal organization's also needs its owner's Pro. */
   cloud_enabled?: boolean;
@@ -400,7 +402,15 @@ export type OrganizationSummary = {
   name: string;
   logo: string | null;
   role: OrganizationRole;
+  /** Released desktops read this as "the device-local Personal entry" and keep its workspaces local.
+   * It stays the organization's classification until those clients have moved to `isDefault`. */
   isPersonal: boolean;
+  /** The signed-in member's own default organization, shown apart from the others (D26). It is a
+   * normal organization: its owner renames it, edits its settings and manages its members. */
+  isDefault: boolean;
+  /** Inviting people to a default organization waits for team plans (D58): a later UI shows the
+   * reason, which is also the error code the invitation route answers with. */
+  invitations: OrganizationInvitationAvailability;
   defaultTeamId: string | null;
   workspaceCapabilities: { local: boolean; cloud: boolean };
   teamCapabilities: { multiple: false; canCreate: false };
@@ -408,6 +418,13 @@ export type OrganizationSummary = {
    * `pro` with the owner's Pro, else `free` (which, unlike an organization's, opens nothing). */
   seat?: OrganizationSeat;
 };
+
+/** The code a later UI shows as "Coming with team plans". */
+export const PERSONAL_INVITATIONS_UNAVAILABLE = "personal_organization_invitations_unavailable";
+
+export type OrganizationInvitationAvailability =
+  | { available: true }
+  | { available: false; reason: typeof PERSONAL_INVITATIONS_UNAVAILABLE };
 
 function organizationSummary(row: OrganizationRow): OrganizationSummary {
   return {
@@ -417,6 +434,10 @@ function organizationSummary(row: OrganizationRow): OrganizationSummary {
     logo: row.logo,
     role: row.role,
     isPersonal: row.is_personal,
+    isDefault: row.is_default === true,
+    invitations: row.is_personal
+      ? { available: false, reason: PERSONAL_INVITATIONS_UNAVAILABLE }
+      : { available: true },
     defaultTeamId: row.default_team_id,
     workspaceCapabilities: {
       local: row.is_personal,
@@ -439,6 +460,7 @@ function requiredOrganizationSummary(
 
 const ORGANIZATION_SUMMARY_SQL = `
   SELECT o.id, o.slug, o.name, o.logo, om.role, o.is_personal,
+         (o.is_personal AND o.created_by = om.user_id) AS is_default,
          o.cloud_workspaces_allowed, cloud_organization_enabled(o) AS cloud_enabled,
          coalesce(current_setting('app.cloud_personal', true), '0') = '1' AS personal_cloud, dt.id AS default_team_id
   FROM organizations o
@@ -467,7 +489,8 @@ export function createRoutes(
       tx.query<OrganizationRow>(
         `${ORGANIZATION_SUMMARY_SQL}
          WHERE om.user_id = $1 AND o.deleted_at IS NULL
-         ORDER BY o.is_personal DESC, o.created_at, o.id`,
+         ORDER BY (o.is_personal AND o.created_by = om.user_id) DESC,
+                  o.is_personal DESC, o.created_at, o.id`,
         [user.id],
       ),
     );
@@ -948,8 +971,8 @@ function createOrganizationRouter(
       throw new HttpError(422, "invalid_input", "Nothing to update");
     }
     const organization = await withSystemTx(pool, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, user.id);
-      await requireOrganizationRole(tx, orgId, user.id, "admin");
+      const { isPersonal } = await lockMemberOrganization(tx, orgId, user.id);
+      await requireOrganizationRole(tx, orgId, user.id, organizationManagerRole(isPersonal));
       const updated = await tx.query<{
         name: string;
         data_revision: string | number;
@@ -983,7 +1006,8 @@ function createOrganizationRouter(
            )`,
           [orgId, Number(revision.data_revision)],
         );
-        if (workosEnabled && name !== undefined) {
+        // A default organization is never linked to WorkOS (workos_links_collaborative_only).
+        if (workosEnabled && name !== undefined && !isPersonal) {
           await enqueueWorkOSCommand(tx, {
             operation: "organization.update",
             idempotencyKey: `organization.${orgId}.${revision.workos_sync_revision}`,
@@ -1038,7 +1062,7 @@ function createOrganizationRouter(
       (body as { role?: unknown }).role,
     );
     await withSystemTx(pool, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, actor.id);
+      const organization = await lockMemberOrganization(tx, orgId, actor.id);
       const actorRole = await requireOrganizationRole(
         tx,
         orgId,
@@ -1083,6 +1107,7 @@ function createOrganizationRouter(
       }
       if (current === "owner" && role !== "owner") {
         await assertNotLastOwner(tx, orgId);
+        assertNotDefaultOrganizationCreator(organization, targetId);
       }
       const changed = await tx.query<{
         workos_sync_revision: string | number;
@@ -1131,7 +1156,10 @@ function createOrganizationRouter(
       );
       const targetRow = target.rows[0]!;
       const memberRevision = changed.rows[0];
-      if (workosEnabled && targetRow.workos_user_id && memberRevision) {
+      if (
+        workosEnabled && !organization.isPersonal &&
+        targetRow.workos_user_id && memberRevision
+      ) {
         await enqueueWorkOSCommand(tx, {
           operation: targetRow.workos_membership_id
             ? "membership.update"
@@ -1155,7 +1183,7 @@ function createOrganizationRouter(
     const orgId = param(c);
     const targetId = uuidParam(c.req.param("user"));
     await withSystemTx(pool, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, actor.id);
+      const organization = await lockMemberOrganization(tx, orgId, actor.id);
       const selfLeave = actor.id === targetId;
       const actorRole = selfLeave
         ? await requireOrganizationMembership(tx, orgId, actor.id)
@@ -1196,7 +1224,10 @@ function createOrganizationRouter(
           "Only owners can remove an owner",
         );
       }
-      if (current === "owner") await assertNotLastOwner(tx, orgId);
+      if (current === "owner") {
+        await assertNotLastOwner(tx, orgId);
+        assertNotDefaultOrganizationCreator(organization, targetId);
+      }
       // Audit before a self-leave: after removing the membership RLS no longer
       // permits this actor to insert an organization-scoped audit row.
       await audit(
@@ -1227,7 +1258,7 @@ function createOrganizationRouter(
                    workos_sync_revision`,
         [orgId, targetRow.user_email, workosEnabled],
       );
-      if (workosEnabled) {
+      if (workosEnabled && !organization.isPersonal) {
         const orderingKey = workOSInvitationOrderingKey(
           orgId,
           targetRow.user_email,
@@ -1314,8 +1345,16 @@ function createOrganizationRouter(
       body.role ?? "member",
     );
     const result = await withSystemTx(pool, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, user.id);
+      const { isPersonal } = await lockMemberOrganization(tx, orgId, user.id);
       await requireOrganizationRole(tx, orgId, user.id, "admin");
+      // D58: a default organization opens to other people with team plans.
+      if (isPersonal) {
+        throw new HttpError(
+          409,
+          PERSONAL_INVITATIONS_UNAVAILABLE,
+          "Inviting people to your personal organization is coming with team plans",
+        );
+      }
       const superseded = await tx.query<{
         id: string;
         email: string;
@@ -1421,7 +1460,6 @@ function createOrganizationRouter(
     const user = c.get("user");
     const orgId = param(c);
     const invitations = await withUserTx(pool, user.id, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, user.id);
       await requireOrganizationRole(tx, orgId, user.id, "admin");
       const result = await tx.query(
         `SELECT id, email, role, expires_at, created_at
@@ -1441,7 +1479,7 @@ function createOrganizationRouter(
     const orgId = param(c);
     const inviteId = uuidParam(c.req.param("id"));
     await withSystemTx(pool, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, user.id);
+      await lockMemberOrganization(tx, orgId, user.id);
       await requireOrganizationRole(tx, orgId, user.id, "admin");
       const result = await tx.query<{
         email: string;
@@ -1566,15 +1604,8 @@ function createOrganizationRouter(
     const scope = parse(ScopeSchema, c.req.query("scope") ?? "*");
     const document = await withUserTx(pool, user.id, async (tx) => {
       await requireOrganizationMembership(tx, orgId, user.id);
-      const org = await tx.query<{ is_personal: boolean }>(
-        `SELECT is_personal FROM organizations WHERE id = $1`,
-        [orgId],
-      );
-      // Personal configuration is device-local. Returning an empty document
-      // keeps released clients safe without ever persisting it in the cloud.
-      if (org.rows[0]!.is_personal) {
-        return { doc: {}, updated_at: null, localOnly: true };
-      }
+      // A default organization's settings are stored like any organization's.
+      // Released desktops never read them: they keep Personal device-local.
       const result = await tx.query<{ doc: unknown; updated_at: string }>(
         `SELECT doc, updated_at FROM organization_settings
          WHERE org_id = $1 AND scope = $2`,
@@ -1596,8 +1627,8 @@ function createOrganizationRouter(
     const scope = parse(ScopeSchema, body.scope ?? "*");
     const doc = parse(SettingsDocSchema, body.doc ?? {});
     await withSystemTx(pool, async (tx) => {
-      await assertCollaborativeOrganization(tx, orgId, user.id);
-      await requireOrganizationRole(tx, orgId, user.id, "admin");
+      const { isPersonal } = await lockMemberOrganization(tx, orgId, user.id);
+      await requireOrganizationRole(tx, orgId, user.id, organizationManagerRole(isPersonal));
       const reserved = isSettingsObject(doc.env) ? Object.keys(doc.env).find(isNewlyReservedProviderEnvName) : undefined;
       if (reserved) throw new HttpError(422, "invalid_input", `${reserved} is reserved for provider startup.`);
       await tx.query(
@@ -1631,26 +1662,59 @@ function createOrganizationRouter(
   return app;
 }
 
-async function assertCollaborativeOrganization(
+type LockedOrganization = { isPersonal: boolean; createdBy: string };
+
+/** Lock a live organization the actor belongs to, before any member or invitation row. */
+async function lockMemberOrganization(
   tx: Tx,
   orgId: string,
   actorId: string,
-): Promise<void> {
-  const result = await tx.query<{ is_personal: boolean }>(
-    `SELECT o.is_personal FROM organizations o
+): Promise<LockedOrganization> {
+  const result = await tx.query<{ is_personal: boolean; created_by: string }>(
+    `SELECT o.is_personal, o.created_by FROM organizations o
      WHERE o.id = $1 AND o.deleted_at IS NULL
        AND EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id=o.id AND m.user_id=$2)
      FOR UPDATE OF o`,
     [orgId, actorId],
   );
-  if (!result.rows[0]) {
+  const row = result.rows[0];
+  if (!row) {
     throw new HttpError(404, "not_found", "Organization not found");
   }
-  if (result.rows[0].is_personal) {
+  return { isPersonal: row.is_personal, createdBy: row.created_by };
+}
+
+async function assertCollaborativeOrganization(
+  tx: Tx,
+  orgId: string,
+  actorId: string,
+): Promise<void> {
+  if ((await lockMemberOrganization(tx, orgId, actorId)).isPersonal) {
     throw new HttpError(
       409,
       "personal_organization",
       "Personal is permanent and device-local",
+    );
+  }
+}
+
+/** Who may rename an organization and edit its settings. A default organization
+ * keeps that with its owners until team plans decide otherwise. */
+function organizationManagerRole(isPersonal: boolean): OrganizationRole {
+  return isPersonal ? "owner" : "admin";
+}
+
+/** Sign-in repairs a default organization's creator back to owner
+ * (ensurePersonalOrganization), so a removal or demotion would not hold. */
+function assertNotDefaultOrganizationCreator(
+  organization: LockedOrganization,
+  targetId: string,
+): void {
+  if (organization.isPersonal && organization.createdBy === targetId) {
+    throw new HttpError(
+      409,
+      "default_organization_owner",
+      "A personal organization's own account stays its owner",
     );
   }
 }
