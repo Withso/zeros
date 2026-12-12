@@ -40,7 +40,7 @@ export type ExecutionContext = { id: string; workspace_id: string; org_id: strin
   provider_session_id: string | null; access_epoch: string; stop_generation: string; worker_boot_id: string; worker_token_hash: Buffer;
   authority: VersionedExecutionAuthority & { signature: string }; source_fingerprint: string | null; agent: CloudV2Agent | null; selection: ExecutionSelection | null;
   state: "active" | "revoked" | "retired"; reason: CloudV2ContextReason | null; expires_at: Date; material: unknown; bootstrap_material_issued: boolean | null;
-  /** D86 (0314): the turn's account per MCP server; null for a turn sealed before. */
+  /** D86 (0315): the turn's account per MCP server; null for a turn sealed before. */
   mcp_accounts?: Record<string, string> | null;
   retirement_id: string | null; retirement_hash: Buffer | null; environment_version_id: string | null; mcp_fingerprint: string | null; intent_id: string | null;
   sender_device_id: string | null; sender_registration_id: string | null; sender_binding_generation: string | null;

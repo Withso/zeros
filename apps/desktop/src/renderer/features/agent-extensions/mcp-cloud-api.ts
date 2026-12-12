@@ -12,7 +12,7 @@ import { joinBasePath } from "../../../../shared/base-url";
 const uuid = z.string().uuid();
 /** A member's turn-off, Used in exclusions and the account each repository uses.
  * `required` (D81): admins require the shared server, so `use` stays true;
- * control planes before migration 0313 don't send it. */
+ * control planes before migration 0314 don't send it. */
 const choicesSchema = z.object({
   use: z.boolean(),
   required: z.boolean().optional(),

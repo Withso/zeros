@@ -468,7 +468,7 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
 
   it("adds required MCP servers beside existing servers without rewriting them, ending a turn or reloading a computer", async () => {
     await reset();
-    const boundary = LADDER.indexOf("0313_mcp_required_servers.sql");
+    const boundary = LADDER.indexOf("0314_mcp_required_servers.sql");
     expect(boundary).toBeGreaterThan(0);
     await applyThrough(boundary);
     const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID();
@@ -503,7 +503,7 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
 
   it("records a turn's MCP accounts beside its material and an older workspace's kept servers in their own table", async () => {
     await reset();
-    const boundary = LADDER.indexOf("0314_mcp_turn_accounts_and_kept_servers.sql");
+    const boundary = LADDER.indexOf("0315_mcp_turn_accounts_and_kept_servers.sql");
     expect(boundary).toBeGreaterThan(0);
     await applyThrough(boundary);
     const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), workspace = randomUUID();
