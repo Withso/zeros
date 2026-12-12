@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { McpConfigSchema, mergeMcpSecrets, materializeMcp, selectMcpEntries, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
+import { McpConfigSchema, mcpBothRunNames, mergeMcpSecrets, materializeMcp, selectMcpEntries, selectMcpEntriesByOwner, SECRET_REF, newOAuthBinding, sameOAuthIdentity,
   reconcileToolPermissions, toolPermissionsOf, unpromptedOffTools, withToolPermissions, TOO_MANY_MCP_TOOLS } from "./model.js";
 
 describe("organization MCP configuration", () => {
@@ -34,6 +34,62 @@ describe("organization MCP configuration", () => {
     ], "me", "org/one");
     expect(selected.map(row => row.id)).toEqual(["private"]);
     expect(selectMcpEntries([base, { ...base, id: "disabled", ownerUserId: "me", config: { ...base.config, enabled: false } }], "me", "org/one")).toEqual([]);
+  });
+
+  it("lets an own server and the organization's of the same name both run, claiming names within each owner (D2)", () => {
+    const base = { id: "shared", ownerUserId: null, repository: null, config: { name: "tool", transport: "stdio" as const, command: "shared" } };
+    const entries = [
+      base,
+      { ...base, id: "shared-project", repository: "org/one", config: { ...base.config, command: "project" } },
+      { ...base, id: "private", ownerUserId: "me", config: { ...base.config, command: "mine" } },
+      { ...base, id: "private-project", ownerUserId: "me", repository: "org/one", config: { ...base.config, command: "mine-project" } },
+      { ...base, id: "foreign", ownerUserId: "other" },
+      { ...base, id: "shared-two", repository: "org/two" },
+    ];
+    expect(selectMcpEntriesByOwner(entries, "me", "org/one")).toEqual({ entries: [entries[3], entries[1]], offByCopy: new Set() });
+    expect(selectMcpEntriesByOwner(entries, "me", "org/two").entries.map(entry => entry.id)).toEqual(["private", "shared-two"]);
+    // The previous rule is unchanged.
+    expect(selectMcpEntries(entries, "me", "org/one").map(entry => entry.id)).toEqual(["private-project"]);
+  });
+
+  it("keeps an organization server off while the member's own copy of it is off (D57)", () => {
+    const base = { id: "shared", ownerUserId: null, repository: null, config: { name: "tool", transport: "stdio" as const, command: "shared" } };
+    const off = { ...base, id: "copy", ownerUserId: "me", config: { ...base.config, enabled: false } };
+    expect(selectMcpEntriesByOwner([base, off], "me", "org/one")).toEqual({ entries: [base], offByCopy: new Set(["shared"]) });
+    // Only in the repository the copy is for, and only for its owner.
+    const projectOff = { ...off, repository: "org/one" };
+    expect(selectMcpEntriesByOwner([base, projectOff], "me", "org/one").offByCopy).toEqual(new Set(["shared"]));
+    expect(selectMcpEntriesByOwner([base, projectOff], "me", "org/two").offByCopy).toEqual(new Set());
+    expect(selectMcpEntriesByOwner([base, { ...off, ownerUserId: "other" }], "me", "org/one").offByCopy).toEqual(new Set());
+    // A copy that runs, or one of another name, does not.
+    expect(selectMcpEntriesByOwner([base, { ...off, config: base.config }], "me", "org/one").offByCopy).toEqual(new Set());
+    expect(selectMcpEntriesByOwner([base, { ...off, config: { ...off.config, name: "Tool" } }], "me", "org/one").offByCopy).toEqual(new Set());
+    // An own repository server that is on keeps the name even when an own
+    // every-repository copy is off, as it did before both run.
+    const onProject = { ...base, id: "on", ownerUserId: "me", repository: "org/one" };
+    expect(selectMcpEntriesByOwner([base, off, onProject], "me", "org/one")).toEqual({ entries: [onProject, base], offByCopy: new Set() });
+  });
+
+  it("names the organization's server by its owner only when an own server of that name also runs", () => {
+    const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+    expect(mcpBothRunNames([{ id: id(1), name: "Linear", owner: "user" }, { id: id(2), name: "Linear", owner: "organization" },
+      { id: id(3), name: "GitHub", owner: "organization" }])).toEqual(new Map([[id(2), "Linear-org"]]));
+    // A name another server's tool namespace already has gets the ID's first 8, then all of it.
+    expect(mcpBothRunNames([{ id: id(1), name: "a b", owner: "user" }, { id: id(2), name: "a b", owner: "organization" },
+      { id: id(3), name: "A_b-ORG", owner: "organization" }])).toEqual(new Map([[id(2), "a b-org-00000000"]]));
+    expect(mcpBothRunNames([{ id: id(1), name: "a", owner: "user" }, { id: id(2), name: "a", owner: "organization" },
+      { id: id(3), name: "a-org", owner: "user" }, { id: id(4), name: "a-org-00000000", owner: "user" }]).get(id(2)))
+      .toBe("a-org-00000000000040008000000000000002");
+    // Every candidate taken: count up after the whole ID instead of reusing a taken name.
+    expect(mcpBothRunNames([{ id: id(1), name: "a", owner: "user" }, { id: id(2), name: "a", owner: "organization" },
+      { id: id(3), name: "a-org", owner: "user" }, { id: id(4), name: "a-org-00000000", owner: "user" },
+      { id: id(5), name: "a-org-00000000000040008000000000000002", owner: "user" }]).get(id(2)))
+      .toBe("a-org-00000000000040008000000000000002-2");
+    // Within 128 characters, never splitting a character.
+    const long = `${"x".repeat(124)}\u{1F600}`;
+    const named = mcpBothRunNames([{ id: id(1), name: long, owner: "user" }, { id: id(2), name: long, owner: "organization" }]).get(id(2))!;
+    expect(named).toBe(`${"x".repeat(124)}-org`);
+    expect(named.length).toBeLessThanOrEqual(128);
   });
 
   it("compares the complete canonical OAuth identity without treating tool policy or names as credentials", () => {

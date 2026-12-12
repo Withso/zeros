@@ -11,7 +11,7 @@ import { McpOAuthProvider, MCP_CALLBACK_PATH, MCP_CLIENT_PATH, type OAuthMateria
 import { joinBasePath } from "../base-url.js";
 import { mcpPublicUrl, safeMcpFetch, withMcpSignal } from "./safe-fetch.js";
 import { defaultMcpAccount, mcpAccountBinding } from "./accounts.js";
-import { McpStore, mcpConflict, mcpNotFound, uuid, type McpRow } from "./store.js";
+import { McpStore, mcpConflict, mcpNotFound, uuid, type McpRow, type McpRuntimeDelivery } from "./store.js";
 import type { McpConfig, McpSecrets } from "./model.js";
 
 interface Attempt {
@@ -263,12 +263,13 @@ export class McpOAuth {
     return withSystemTx(this.store.pool, async tx => !!(await tx.query(`SELECT 1 FROM organization_mcp_accounts
       WHERE id=$1 AND extension_id=$2 AND owner_user_id=$3 AND is_default`, [uuid(account), uuid(id), uuid(user)])).rowCount);
   }
+  /** `delivery.bothRun` must match the resolve that delivered the server. */
   async authorizationForRepository(org: string, user: string, repository: string, id: string, force = false,
-    admittedWorkspace?: Parameters<McpStore["resolve"]>[3]): Promise<McpAuthorization> {
+    admittedWorkspace?: Parameters<McpStore["resolve"]>[3], delivery: Pick<McpRuntimeDelivery, "bothRun"> = {}): Promise<McpAuthorization> {
     id = uuid(id);
     // The server must still be this repository's, for the same account, after sign-in.
     const selected = async () => {
-      const resolution = await this.store.resolution(org, user, repository, admittedWorkspace);
+      const resolution = await this.store.resolution(org, user, repository, admittedWorkspace, undefined, { bothRun: delivery.bothRun === true });
       if (!resolution.servers.some(server => server.id === id)) throw mcpNotFound();
       return resolution.accounts.get(id) ?? null;
     };

@@ -25,3 +25,10 @@ describe("MCP sign-in addresses", () => {
       .toBe(`${expected}/.well-known/mcp-client.json?redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback`);
   });
 });
+
+describe("MCP both-run flag", () => {
+  it("is off unless MCP_BOTH_RUN turned it on", () => {
+    expect(createMcpServices(pool, config("https://api.example.test"))!.store.bothRun).toBe(false);
+    expect(createMcpServices(pool, { ...config("https://api.example.test"), mcpBothRun: true })!.store.bothRun).toBe(true);
+  });
+});

@@ -9,7 +9,7 @@ import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
 import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
-  materializeMcp, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
+  materializeMcp, mcpBothRunNames, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
 
 export interface McpRow {
@@ -31,7 +31,14 @@ export interface McpExtension {
 /** `toolPermissions` sends `tool_permissions`. Desktops and workers in the
  * field parse runtime servers strictly and cannot prompt, so by default they
  * receive only `disabled_tools`, with Ask projected to Off. */
-export interface McpRuntimeDelivery { toolPermissions?: boolean }
+export interface McpRuntimeDelivery {
+  toolPermissions?: boolean;
+  /** The consumer takes both-run resolution: an own server and an
+   * organization server of the same name both run, the organization's
+   * renamed (mcpBothRunNames). Applies only while the store's `bothRun` flag
+   * is on; otherwise the own server hides the organization's, as before. */
+  bothRun?: boolean;
+}
 /** What resolve selected for one repository. `accounts` maps a server to the
  * caller's account chosen for this repository; a server absent from it uses
  * the Default account. `omitted` names the servers the caller's choices left
@@ -66,6 +73,8 @@ export const mcpAccountLimit = () => new HttpError(409, "mcp_account_limit", "On
 
 export class McpStore {
   attachOAuth?: AttachOAuth;
+  /** MCP_BOTH_RUN: whether a consumer that asks for both-run receives it. */
+  bothRun = false;
   constructor(readonly pool: pg.Pool, readonly keys: CloudAgentCredentialKeys,
     private readonly repositories: (organizationId: string, userId: string, tx?: Tx) => Promise<readonly (string | McpRepository)[] | null>,
     private readonly cloudRepositoryAdmission?: CloudMcpRepositoryAdmission) {}
@@ -422,15 +431,26 @@ export class McpStore {
       // only this selection view so renamed repositories retain override order.
       // A server the caller's choices leave out still takes its name, as a
       // disabled one does: turning off an override never brings back the
-      // server it overrides.
-      const selected = selectMcpEntries(rows.map(row => ({ ...row, ownerUserId: row.owner_user_id,
-        repository: row.repository === null ? null : repository })), userId, repository);
+      // server it overrides. Both run claims names within each owner instead.
+      const view = rows.map(row => ({ ...row, ownerUserId: row.owner_user_id, repository: row.repository === null ? null : repository }));
+      const bothRun = this.bothRun && delivery.bothRun === true;
+      const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
+        : { entries: selectMcpEntries(view, userId, repository), offByCopy: new Set<string>() };
       const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
+      const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
-        const reason = row.turned_off ? "turned_off" : row.excluded ? "excluded" : undefined;
+        // D57 needs no stored conversion: the own copy that is off is read
+        // here, so nothing writes organization_extensions or the member's
+        // choices, and switching the copy on or removing it lets both run.
+        const reason = row.turned_off || offByCopy.has(row.id) ? "turned_off" : row.excluded ? "excluded" : undefined;
         if (reason) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
+        owners.set(row.id, row.owner_user_id ? "user" : "organization");
         if (row.chosen_account_id) result.accounts.set(row.id, row.chosen_account_id);
+      }
+      if (bothRun) {
+        const names = mcpBothRunNames(result.servers.map(server => ({ id: server.id, name: server.name, owner: owners.get(server.id)! })));
+        result.servers = result.servers.map(server => names.has(server.id) ? { ...server, name: names.get(server.id)! } : server);
       }
       return result;
     };

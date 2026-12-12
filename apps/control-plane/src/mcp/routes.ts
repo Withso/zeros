@@ -15,7 +15,11 @@ const runtime = z.object({ kind: z.literal("local"), id: McpUuidSchema, admitted
 /** Desktops in the field parse the resolve answer strictly, so its new fields
  * go only to a client that names them in this header (a comma-separated list;
  * unknown names are ignored). `member-choices-v1`: `omitted` lists the servers
- * the caller's turn-off and Used in choices left out for the repository. */
+ * the caller's turn-off and Used in choices left out for the repository.
+ * `both-run-v1`, on resolve and authorization alike, while MCP_BOTH_RUN is on:
+ * the caller's own server and an organization server of the same name both
+ * run (McpRuntimeDelivery.bothRun); without it the own server hides the
+ * organization's, as released desktops expect. */
 export const MCP_RESOLVE_FEATURES_HEADER = "x-zeros-mcp-features";
 const resolveFeatures = (c: Context) => new Set((c.req.header(MCP_RESOLVE_FEATURES_HEADER) ?? "").split(",").map(value => value.trim()).filter(Boolean));
 const githubPlacement = (c: Context) => {
@@ -42,8 +46,10 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
   app.get(`${base}/mcp/repositories`, async c => c.json({ repositories: await store.listRepositories(c.req.param("organization"), c.get("user").id) }));
   app.post(`${base}/mcp/resolve`, async c => {
     const input = await body(c, z.object({ repository: McpRepositorySchema, runtime }).strict());
-    const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository);
-    return c.json({ servers: resolution.servers, ...(resolveFeatures(c).has("member-choices-v1") ? { omitted: resolution.omitted } : {}) });
+    const features = resolveFeatures(c);
+    const resolution = await store.resolution(c.req.param("organization"), c.get("user").id, input.repository, undefined, undefined,
+      { bothRun: features.has("both-run-v1") });
+    return c.json({ servers: resolution.servers, ...(features.has("member-choices-v1") ? { omitted: resolution.omitted } : {}) });
   });
   app.post(`${base}/mcp/probe`, rateLimit("mcp-probe", 10, 60_000), async c =>
     c.json(await probeMcp(store, oauth, c.req.param("organization"), c.get("user").id, await c.req.json().catch(() => null), c.req.raw.signal)));
@@ -54,7 +60,8 @@ export function createMcpRoutes(store: McpStore, oauth: McpOAuth): Hono {
   app.post(`${base}/:id/mcp/authorization`, async c => {
     const input = await body(c, z.object({ runtime, repository: McpRepositorySchema, force: z.boolean().optional() }).strict());
     const org = c.req.param("organization"), user = c.get("user").id, id = c.req.param("id");
-    return c.json(await oauth.authorizationForRepository(org, user, input.repository, id, input.force));
+    return c.json(await oauth.authorizationForRepository(org, user, input.repository, id, input.force, undefined,
+      { bothRun: resolveFeatures(c).has("both-run-v1") }));
   });
   app.post(`${base}/:id/mcp/accounts`, async c =>
     c.json({ account: await store.addAccount(c.req.param("organization"), c.get("user").id, c.req.param("id"), await c.req.json().catch(() => null)) }, 201));
