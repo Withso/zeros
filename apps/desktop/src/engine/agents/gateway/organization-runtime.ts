@@ -44,7 +44,7 @@ export function organizationLocalServers(
 ): OrganizationMcpLocalServers {
   return {
     backends: registry.gatewayBackends,
-    names: new Set([...[...registry.servers, ...registry.gatewayBackends, ...registry.unavailable].map(server => server.name), ...registry.disabled]),
+    names: new Set([...[...registry.servers, ...registry.gatewayBackends, ...registry.unavailable].map(server => server.name), ...registry.disabled ?? []]),
   };
 }
 

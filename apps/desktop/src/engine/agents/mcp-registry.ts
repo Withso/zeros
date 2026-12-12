@@ -227,7 +227,7 @@ export interface ResolvedMcpRegistry {
   /** Names turned off here (`enabled: false`) that no more specific entry
    *  runs. Each shadows that name in less specific sources, organization
    *  and Myself servers included (D91). */
-  disabled: string[];
+  disabled?: string[];
   /** Human-readable notes (e.g. a committed-repo stdio server that was gated). */
   warnings: string[];
 }
