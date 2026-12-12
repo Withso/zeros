@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { access } from "node:fs/promises";
-import type { QuestionRequest, QuestionResponse, SessionNotification } from "@zeros/protocol/agent-events";
+import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import { ClaudeDriver } from "../driver";
 import { ApplicationEnvironment } from "../../../credentials/application-environment";
 import { harness, input, nativeId, result, text, tick } from "./fake-query";
@@ -353,6 +353,73 @@ it("shows a call Auto mode couldn't check as an explicit Approve once gate witho
     expect(onPermission).toHaveBeenCalledWith(expect.objectContaining({ requiresExplicitApproval: true, allowLocalPolicies: false,
       approveOnce: true, title: "Auto mode couldn't check this" }), expect.any(AbortSignal));
     expect(decision).toEqual({ behavior: "allow", updatedInput: { command: "git status" } });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
+  { optionId: "allow_once", updatedPermissions: undefined },
+  { optionId: "allow_always", updatedPermissions: undefined },
+  { optionId: "allow_project", updatedPermissions: [{ type: "addRules", behavior: "allow", destination: "localSettings", rules: [{ toolName: "WebFetch", ruleContent: "domain:example.com" }] }] },
+])("offers the Local chat and workspace choices on an ordinary cloud gate: $optionId", async ({ optionId, updatedPermissions }) => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!("WebFetch", { url: "https://example.com" }, {
+      signal: new AbortController().signal, toolUseID: "fetch",
+      suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: "WebFetch", ruleContent: "domain:example.com" }] },
+        { type: "setMode", mode: "acceptEdits", destination: "session" }],
+    } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.allowLocalPolicies).toBeUndefined();
+    expect(request.requiresExplicitApproval).toBeUndefined();
+    expect(request.options).toEqual([
+      { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+      { optionId: "allow_always", name: "Allow for this chat", kind: "allow_always" },
+      { optionId: "allow_project", name: "Allow for this workspace", kind: "allow_always_project" },
+      { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+    ]);
+    expect(decision).toEqual({ behavior: "allow", updatedInput: { url: "https://example.com" }, ...(updatedPermissions ? { updatedPermissions } : {}) });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
+  { tool: "Bash", project: undefined },
+  { tool: "Edit", project: "Allow all edits in this workspace" },
+])("never synthesizes a broad workspace rule except for edit tools: $tool", async ({ tool, project }) => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_project" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!(tool, {}, { signal: new AbortController().signal, toolUseID: "tool",
+      suggestions: [{ type: "setMode", mode: "acceptEdits", destination: "session" }] } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.options.find(option => option.kind === "allow_always_project")?.name).toBe(project);
+    expect(decision).toEqual(project
+      ? { behavior: "allow", updatedInput: {}, updatedPermissions: [{ type: "addRules", behavior: "allow", destination: "localSettings",
+        rules: ["Write", "Edit", "MultiEdit", "NotebookEdit"].map(toolName => ({ toolName })) }] }
+      : { behavior: "deny", message: "User denied this tool call." });
+  } finally { query.push(result(sent.uuid)); await turn; }
+});
+
+it.each([
+  { tool: "ExitPlanMode", flags: {} },
+  { tool: "WebFetch", flags: { defaultToNo: true } },
+  { tool: "WebFetch", flags: { autoModeUnchecked: true } },
+])("keeps a plan exit and an explicit gate once-only and refuses a broader stale choice: $tool $flags", async ({ tool, flags }) => {
+  const { driver, queries } = setup();
+  const onPermission = vi.fn(async () => ({ outcome: { outcome: "selected" as const, optionId: "allow_always" } }));
+  await driver.open({ ...input, modeId: "plan", onPermission });
+  const turn = driver.prompt(text("plan")), query = queries[0], sent = await query.read();
+  try {
+    const decision = await query.args.options.canUseTool!(tool, {}, { signal: new AbortController().signal, toolUseID: "once", ...flags,
+      suggestions: [{ type: "addRules", behavior: "allow", destination: "session", rules: [{ toolName: tool }] }] } as never);
+    const request = (onPermission.mock.calls[0] as unknown as [RequestPermissionRequest])[0];
+    expect(request.allowLocalPolicies).toBe(false);
+    expect(request.options.map(option => option.optionId)).toEqual(["allow_once", "reject_once"]);
+    expect(decision).toEqual({ behavior: "deny", message: "User denied this tool call." });
   } finally { query.push(result(sent.uuid)); await turn; }
 });
 
