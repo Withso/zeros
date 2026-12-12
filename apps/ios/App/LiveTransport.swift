@@ -82,6 +82,50 @@ actor LiveTransport: ShellTransport {
         return result
     }
 
+    /// Posts the saved bytes as they are. Nothing here retries: the caller decides from what the answer proved.
+    func send(_ key: ChatCacheKey, body: Data) async -> CloudSendOutcome {
+        do {
+            var request = try URLRequest(url: workspace(key.workspace).appending(component: "prompts"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
+            let data = try await auth.cloudRead(request, owner: key.workspace.account, route: .send)
+            guard let reply = try? JSONDecoder().decode(CloudPromptReply.self, from: data),
+                  reply.receipt.workspaceId == key.workspace.workspaceID, reply.receipt.chatId == key.chatID else { return .lost }
+            return .accepted(reply.receipt)
+        } catch let error as AuthHTTPError {
+            return CloudSendOutcome(status: error.status, code: error.code)
+        } catch let error as URLError {
+            return CloudSendOutcome(error.code)
+        } catch let error as AuthFailure {
+            switch error {
+            case .upgradeRequired, .clientDisabled: await stopped(error)
+            default: break
+            }
+            return .neverLeft
+        } catch is CancellationError {
+            return .neverLeft
+        } catch ShellError.mismatchedOwner {
+            return .refused("mismatched_owner")
+        } catch {
+            return .lost
+        }
+    }
+
+    func stop(_ key: ChatCacheKey, _ stop: CloudPromptStopRequest) async throws -> CloudPromptStopOutcome {
+        guard stop.chatId == key.chatID else { throw ShellError.mismatchedOwner }
+        var request = try URLRequest(url: workspace(key.workspace).appending(path: "prompts/stop"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(stop)
+        do {
+            let reply: CloudPromptStopReply = try await read(.stop, request, key.workspace.account)
+            return stop.outcome(for: reply)
+        } catch let refusal as CloudRefusal where refusal.code == CloudErrorCode.promptEpochChanged.rawValue {
+            return .readEpochAndOfferStop
+        }
+    }
+
     private func history<T>(_ route: CloudReadRoute, _ op: CloudHistoryRequest,
                             _ key: ChatCacheKey.Workspace) async throws -> CloudHistoryReply<T> {
         var request = try URLRequest(url: workspace(key).appending(component: "history"))

@@ -1,0 +1,320 @@
+import Foundation
+import Network
+import Observation
+import ZerosCore
+
+/// What a new message runs with. Without the workspace's agent list it continues the chat's own agent and model.
+nonisolated struct SendOptions: Equatable, Sendable {
+    var agent: CloudAgentID
+    var model: String?
+    var effort: String?
+    var permissionMode: CloudPromptPermissionMode?
+
+    init(agent: CloudAgentID = .claude, model: String? = nil, effort: String? = nil,
+         permissionMode: CloudPromptPermissionMode? = nil) {
+        self.agent = agent
+        self.model = model
+        self.effort = effort
+        self.permissionMode = permissionMode
+    }
+
+    /// The agent, model and effort the chat last ran with, from its saved summary.
+    init(continuing chat: CloudChatSummary?) {
+        func text(_ key: String) -> String? {
+            guard case .string(let value) = chat?.fields[key], !value.isEmpty else { return nil }
+            return value
+        }
+        self.init(agent: text("agentId").flatMap(CloudAgentID.init(rawValue:)) ?? .claude, model: text("model"),
+                  effort: text("effort"))
+    }
+}
+
+nonisolated enum SendError: Error, Equatable { case empty, notSaved }
+
+/// One chat's messages on their way from this phone. Every change is saved before anything is posted, so a relaunch
+/// or a lost signal never loses a message or sends it twice. Nothing here polls: reads happen on a notice, on opening
+/// the chat, or when you tap.
+@MainActor @Observable
+final class ChatSender {
+    enum StopState: Equatable {
+        case idle, stopping
+        /// The Stop never left: tapping Stop again is safe.
+        case failed
+        /// The Stop got no answer. Check reads; it never stops again by itself.
+        case unconfirmed(throughEpoch: String)
+    }
+
+    let key: ChatCacheKey
+    private(set) var queue = ChatSendQueue()
+    private(set) var loaded = false
+    private(set) var stop = StopState.idle
+    /// The chat's turn from the account stream; nil when idle or unknown.
+    var live: AccountStreamLiveState? {
+        didSet { if live != oldValue { liveChanged(from: oldValue) } }
+    }
+    /// The last post never reached the server.
+    private(set) var unreachable = false
+    /// The phone has a network path.
+    var pathOnline = true
+    private(set) var checking = false
+    private let transport: any ShellTransport
+    private let journal: any SendJournal
+    private let now: () -> Date
+    private let uuid: () -> UUID
+    private var draining = false
+    private var refreshing = false
+    private var lastSave: Task<Void, any Error>?
+    private var valid = true
+    private let settleDelay: Duration
+
+    init(key: ChatCacheKey, transport: any ShellTransport, journal: any SendJournal, now: @escaping () -> Date,
+         uuid: @escaping () -> UUID, settleDelay: Duration = .seconds(3)) {
+        self.settleDelay = settleDelay
+        self.key = key
+        self.transport = transport
+        self.journal = journal
+        self.now = now
+        self.uuid = uuid
+    }
+
+    /// The agent is busy with a turn this phone must not run ahead of.
+    var busy: Bool {
+        switch live {
+        case .queued, .working, .waiting, .stopping: true
+        case .idle, .failed, nil: false
+        }
+    }
+
+    var canStop: Bool { busy || queue.delivered != nil }
+
+    /// While a Stop is on its way or unanswered, nothing new may start.
+    private var holdsQueue: Bool {
+        switch stop {
+        case .stopping, .unconfirmed: true
+        case .idle, .failed: false
+        }
+    }
+
+    func card(inChat: Bool) -> SendCardStatus? {
+        SendCardStatus(queue, online: pathOnline && !unreachable, live: live, inChat: inChat)
+    }
+
+    func load() async {
+        guard !loaded else { return }
+        guard var saved = try? await journal.sendQueue(key), valid, !loaded else { return }
+        saved.restored()
+        queue = saved
+        loaded = true
+        try? await persist()
+        if queue.entries.contains(where: { $0.state == .unconfirmed }) { await check() }
+        await refreshDelivered()
+        await drain()
+    }
+
+    /// Saves the message on the phone, then sends it when the chat is free.
+    func send(_ text: String, options: SendOptions) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw SendError.empty }
+        if !loaded { await load() }
+        guard loaded, valid else { throw SendError.notSaved }
+        let id = uuid().uuidString.lowercased()
+        let created = now()
+        let request = CloudPromptRequest(chatId: key.chatID, userMessageId: id, agentId: options.agent, model: options.model,
+                                         effort: options.effort, permissionMode: options.permissionMode,
+                                         prompt: [.text(text: trimmed, annotations: nil)],
+                                         startedAt: Int((created.timeIntervalSince1970 * 1000).rounded(.down)))
+        let previous = queue
+        queue.enqueue(QueuedSend(try CloudPendingSend(request), id: id, text: trimmed, createdAt: created))
+        do { try await persist() } catch {
+            queue = previous
+            throw SendError.notSaved
+        }
+        // Saved: the composer can clear now, while posting goes on without it.
+        Task { await drain() }
+    }
+
+    /// Sends what can go now, one message at a time.
+    func drain() async {
+        guard loaded, valid, !draining else { return }
+        draining = true
+        defer { draining = false }
+        while valid, !holdsQueue, let head = queue.next(busy: busy) {
+            queue.begin(head.id)
+            do { try await persist() } catch {
+                queue.settle(head.id, .neverLeft, at: now())
+                return
+            }
+            let outcome = await transport.send(key, body: head.body)
+            guard valid else { return }
+            queue.settle(head.id, outcome, at: now())
+            unreachable = outcome == .neverLeft
+            try? await persist()
+            switch outcome {
+            case .accepted: continue
+            case .lost:
+                // Let a request that is still on its way land before asking whether it did.
+                try? await Task.sleep(for: settleDelay)
+                await check()
+                return
+            case .neverLeft, .refused: return
+            }
+        }
+    }
+
+    /// Asks the server whether an unconfirmed message arrived. It only reads; it never posts again.
+    func check() async {
+        guard valid, !checking, let entry = queue.entries.first(where: { $0.state == .unconfirmed }) else { return }
+        checking = true
+        defer { checking = false }
+        var after = "0"
+        for _ in 0..<100 {
+            guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after,
+                                                                             includePayload: .omitted)), valid else { return }
+            if let found = page.items.first(where: { $0.receipt.userMessageId == entry.id }) {
+                queue.confirm(entry.id, receipt: found.receipt, at: now())
+                queue.observe(found)
+                break
+            }
+            guard let next = page.nextAfter else {
+                queue.confirm(entry.id, receipt: nil, at: now())
+                break
+            }
+            after = next
+        }
+        try? await persist()
+        await drain()
+    }
+
+    /// Reads whether the turn this phone started has ended. Only asked while one is outstanding.
+    func refreshDelivered() async {
+        guard valid, !refreshing, let delivered = queue.delivered else { return }
+        refreshing = true
+        defer { refreshing = false }
+        let after = String(max(0, (Int64(delivered.sequence) ?? 1) - 1))
+        guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, after: after, limit: 1,
+                                                                         includePayload: .omitted)), valid else { return }
+        if let status = page.items.first { queue.observe(status) }
+        queue.observe(epoch: page.epoch)
+        try? await persist()
+        await drain()
+    }
+
+    /// Ends the running turn at once. Queued messages stay, paused until Resume.
+    func stopTurn() async {
+        guard valid, stop == .idle || stop == .failed else { return }
+        stop = .stopping
+        let epoch: String
+        do {
+            epoch = try await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)).epoch
+        } catch {
+            stop = .failed
+            return
+        }
+        await sendStop(through: epoch)
+    }
+
+    /// After an unanswered Stop, reads the epoch instead of stopping again.
+    func checkStop() async {
+        guard valid, case .unconfirmed(let sent) = stop else { return }
+        stop = .stopping
+        guard let page = try? await transport.prompts(key, query: .init(chatId: key.chatID, limit: 1, includePayload: .omitted)),
+              valid else {
+            stop = .unconfirmed(throughEpoch: sent)
+            return
+        }
+        if let observed = Int64(page.epoch), let through = Int64(sent), observed > through {
+            stopped(through: sent)
+        } else {
+            stop = .idle
+        }
+        try? await persist()
+    }
+
+    private func sendStop(through epoch: String) async {
+        do {
+            let outcome = try await transport.stop(key, CloudPromptStopRequest(chatId: key.chatID, throughEpoch: epoch))
+            guard valid else { return }
+            switch outcome {
+            case .epochAdvanced: stopped(through: epoch)
+            case .readEpochAndOfferStop: stop = .idle
+            }
+        } catch {
+            guard valid else { return }
+            stop = .unconfirmed(throughEpoch: epoch)
+        }
+        try? await persist()
+    }
+
+    private func stopped(through epoch: String) {
+        queue.stopped(through: epoch)
+        stop = .idle
+    }
+
+    func resume() async {
+        queue.resume()
+        try? await persist()
+        await drain()
+    }
+
+    func retry(_ id: String) async {
+        queue.retry(id)
+        try? await persist()
+        await drain()
+    }
+
+    /// Takes a message out of the queue, for Delete or for Edit (which puts its text back in the composer).
+    func remove(_ id: String) async -> String? {
+        let previous = queue
+        guard let removed = queue.remove(id) else { return nil }
+        do { try await persist() } catch {
+            queue = previous
+            return nil
+        }
+        await drain()
+        return removed.text
+    }
+
+    func moveToTop(_ id: String) async {
+        queue.moveToTop(id)
+        try? await persist()
+    }
+
+    /// The account stream says the chat's queue changed.
+    func receiptsChanged() async { await refreshDelivered() }
+
+    func connectivityReturned() async {
+        unreachable = false
+        await drain()
+    }
+
+    private func liveChanged(from old: AccountStreamLiveState?) {
+        guard !busy else { return }
+        Task {
+            await refreshDelivered()
+            await drain()
+        }
+    }
+
+    func invalidate() { valid = false }
+
+    /// Saves run in the order the queue changed, and each call returns once its snapshot is durable.
+    private func persist() async throws {
+        let snapshot = queue, previous = lastSave, journal = journal, key = key
+        let save = Task {
+            _ = await previous?.result
+            try await journal.save(snapshot, for: key)
+        }
+        lastSave = save
+        try await save.value
+    }
+}
+
+/// Whether the phone has a usable network path, as it changes. Queues wait offline and go when it returns.
+func networkPathUpdates() -> AsyncStream<Bool> {
+    AsyncStream { continuation in
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { continuation.yield($0.status == .satisfied) }
+        continuation.onTermination = { _ in monitor.cancel() }
+        monitor.start(queue: DispatchQueue(label: "build.zeros.ios.network-path"))
+    }
+}

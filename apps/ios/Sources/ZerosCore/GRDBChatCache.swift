@@ -76,6 +76,8 @@ public actor GRDBChatCache: ChatCache {
         _ = try writer.write { db in
             try ChatRecord.filter(Column("organizationID") == scope.organizationID && Column("workspaceID") == scope.workspaceID)
                 .deleteAll(db)
+            try SendQueueRecord.filter(Column("organizationID") == scope.organizationID && Column("workspaceID") == scope.workspaceID)
+                .deleteAll(db)
         }
     }
 
@@ -149,6 +151,15 @@ public actor GRDBChatCache: ChatCache {
                 t.primaryKey(["generation", "position"])
             }
         }
+        migrator.registerMigration("v2-send-queues") { db in
+            try db.create(table: SendQueueRecord.databaseTableName) { t in
+                t.column("organizationID", .text).notNull()
+                t.column("workspaceID", .text).notNull()
+                t.column("chatID", .text).notNull()
+                t.column("queue", .blob).notNull()
+                t.primaryKey(["organizationID", "workspaceID", "chatID"])
+            }
+        }
         try migrator.migrate(writer)
         databases[account] = writer
         return writer
@@ -187,4 +198,48 @@ private struct MessageRecord: Codable, Sendable, FetchableRecord, PersistableRec
     let generation: UUID
     let position: Int
     let message: CloudIndexedMessage
+}
+
+/// Queued messages share the account's database, so sign-out removes them with everything else the account saved, and
+/// no other account can ever post them. Unlike transcript rows they are not a cache: nothing evicts them.
+extension GRDBChatCache: SendJournal {
+    public func sendQueue(_ chat: ChatCacheKey) throws -> ChatSendQueue {
+        let writer = try database(for: chat.workspace.account)
+        guard let record = try writer.read({ db in try SendQueueRecord.lookup(chat).fetchOne(db) }) else { return ChatSendQueue() }
+        return try JSONDecoder().decode(ChatSendQueue.self, from: record.queue)
+    }
+
+    public func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) throws {
+        let writer = try database(for: chat.workspace.account)
+        let bytes = try JSONEncoder().encode(queue)
+        try writer.write { db in
+            if queue.isEmpty {
+                try SendQueueRecord.lookup(chat).deleteAll(db)
+            } else {
+                try SendQueueRecord(organizationID: chat.workspace.organizationID, workspaceID: chat.workspace.workspaceID,
+                                    chatID: chat.chatID, queue: bytes).upsert(db)
+            }
+        }
+    }
+
+    public func chatsWithSends(_ account: ChatCacheKey.Account) throws -> [ChatCacheKey] {
+        let writer = try database(for: account)
+        return try writer.read { db in try SendQueueRecord.fetchAll(db) }.map {
+            ChatCacheKey(workspace: .init(account: account, organizationID: $0.organizationID, workspaceID: $0.workspaceID),
+                         chatID: $0.chatID)
+        }
+    }
+}
+
+private struct SendQueueRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "send_queue"
+    let organizationID: String
+    let workspaceID: String
+    let chatID: String
+    let queue: Data
+
+    static func lookup(_ key: ChatCacheKey) -> QueryInterfaceRequest<Self> {
+        filter(Column("organizationID") == key.workspace.organizationID && Column("workspaceID") == key.workspace.workspaceID
+               && Column("chatID") == key.chatID)
+    }
 }

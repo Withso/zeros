@@ -136,6 +136,53 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testSendQueuesBehindTheTurnAndStopKeepsTheQueue() throws {
+        let app = fixtureApp()
+        app.launch()
+        openAllAgents(app)
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Planning session"].tap()
+        let composer = app.descendants(matching: .any)["composer"].firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["stop"].exists)
+        composer.tap()
+        composer.typeText("Run the parity tests")
+        app.buttons["send"].tap()
+        let card = app.buttons["queue-card"]
+        expect(card, label: "Waiting for agent")
+        XCTAssertTrue(app.buttons["stop"].exists)
+
+        composer.tap()
+        composer.typeText("Then open a PR")
+        app.buttons["send"].tap()
+        expect(card, label: "1 queued")
+        try app.performAccessibilityAudit()
+
+        app.buttons["stop"].tap()
+        expect(card, label: "Paused after Stop")
+        let resume = app.buttons["resume-queue"]
+        XCTAssertTrue(resume.exists)
+        let paused = XCTAttachment(screenshot: app.screenshot())
+        paused.name = "Queue paused after Stop"
+        paused.lifetime = .keepAlways
+        add(paused)
+        resume.tap()
+        expect(card, label: "Waiting for agent")
+        XCTAssertFalse(resume.exists)
+
+        // A read that shows the turn ended lets the chat take the next message.
+        app.scrollViews["transcript-timeline"].swipeDown()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor private func expect(_ element: XCUIElement, label: String, file: StaticString = #filePath, line: UInt = #line) {
+        let match = NSPredicate(format: "label CONTAINS %@", label)
+        let found = XCTNSPredicateExpectation(predicate: match, object: element)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 5), .completed, "Expected “\(label)” in “\(element.label)”",
+                       file: file, line: line)
+    }
+
+    @MainActor
     func testTwoMegabyteToolCanExpandAndCopyWithoutLayingOutFullOutput() {
         let app = fixtureApp()
         app.launch()

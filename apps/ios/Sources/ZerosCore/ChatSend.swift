@@ -1,0 +1,231 @@
+import Foundation
+
+/// A message of yours that is not in the chat yet. `body` is the exact validated request: every retry posts these bytes
+/// under this id, and the server answers a repeat with the first receipt, so one tap makes at most one turn.
+public struct QueuedSend: Codable, Sendable, Equatable, Identifiable {
+    public enum State: String, Codable, Sendable {
+        /// Never reached the server.
+        case waiting
+        /// Posted; no answer yet.
+        case sending
+        /// Posted, and the answer was lost. Only a read of the chat's receipts settles it.
+        case unconfirmed
+        /// The server refused it, or a read proved it never arrived.
+        case notSent
+    }
+
+    public let id: String
+    public let body: Data
+    public let text: String
+    public let createdAt: Date
+    public fileprivate(set) var state: State
+    /// The server's error code when it refused the message.
+    public fileprivate(set) var reason: String?
+
+    public init(_ pending: CloudPendingSend, id: String, text: String, createdAt: Date) {
+        self.id = id
+        body = pending.body
+        self.text = text
+        self.createdAt = createdAt
+        state = .waiting
+    }
+
+    /// Only a message the server cannot hold may be edited or deleted.
+    public var editable: Bool { state == .waiting || state == .notSent }
+}
+
+/// What one post of a queued message proved.
+public enum CloudSendOutcome: Sendable, Equatable {
+    case accepted(CloudPromptReceipt)
+    /// The request never reached the server.
+    case neverLeft
+    /// The server answered without saving it.
+    case refused(String)
+    /// It may or may not have been saved.
+    case lost
+
+    /// For a server answer other than success.
+    public init(status: Int, code: String?) {
+        switch status {
+        case 400, 403, 404, 409, 413, 422, 429: self = .refused(code ?? "http_\(status)")
+        // Maintenance and a stale session answer before the message is saved.
+        case 401, 426: self = .neverLeft
+        case 503 where code == "maintenance": self = .neverLeft
+        case 503 where code == "agent_credentials_unavailable": self = .refused(code!)
+        default: self = .lost
+        }
+    }
+
+    public init(_ error: URLError.Code) {
+        switch error {
+        case .notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed,
+             .internationalRoamingOff, .callIsActive, .secureConnectionFailed, .serverCertificateUntrusted,
+             .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot,
+             .clientCertificateRejected, .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+            self = .neverLeft
+        default: self = .lost
+        }
+    }
+}
+
+extension CloudPromptState {
+    public var isTerminal: Bool {
+        switch self {
+        case .completed, .failed, .cancelled, .interrupted: true
+        case .queued, .inboxed, .dispatching, .accepted: false
+        }
+    }
+}
+
+/// The phone's own queue for one chat, like the Mac's queued messages card: messages wait here while the agent works,
+/// and go one at a time in order. Stop pauses it and keeps every message.
+public struct ChatSendQueue: Codable, Sendable, Equatable {
+    /// The turn this phone started last, until a read shows it ended.
+    public struct Delivered: Codable, Sendable, Equatable {
+        public let id: String
+        public let text: String
+        public let sequence: String
+        public let epoch: String
+        public let workspaceState: CloudResponseValue<CloudWorkspaceState>
+        public let deliveredAt: Date
+    }
+
+    public private(set) var entries: [QueuedSend] = []
+    public private(set) var pausedAfterStop = false
+    public private(set) var delivered: Delivered?
+
+    public init() {}
+
+    public var isEmpty: Bool { entries.isEmpty && delivered == nil }
+
+    /// The message to post now, if any. `busy`: the chat has a turn running or waiting that this phone did not start.
+    public func next(busy: Bool) -> QueuedSend? {
+        guard !busy, !pausedAfterStop, delivered == nil, let head = entries.first, head.state == .waiting else { return nil }
+        return head
+    }
+
+    /// A message the person sent resumes a queue paused by Stop, as on the Mac.
+    public mutating func enqueue(_ send: QueuedSend) {
+        guard !entries.contains(where: { $0.id == send.id }) else { return }
+        entries.append(send)
+        pausedAfterStop = false
+    }
+
+    /// Mark the head as posted. Persist the result before the request leaves.
+    @discardableResult public mutating func begin(_ id: String) -> Bool {
+        guard let head = entries.first, head.id == id, head.state == .waiting else { return false }
+        entries[0].state = .sending
+        return true
+    }
+
+    public mutating func settle(_ id: String, _ outcome: CloudSendOutcome, at now: Date) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        switch outcome {
+        case .accepted(let receipt): accept(index, receipt, at: now)
+        case .neverLeft: entries[index].state = .waiting
+        case .refused(let code):
+            entries[index].state = .notSent
+            entries[index].reason = code
+        case .lost: entries[index].state = .unconfirmed
+        }
+    }
+
+    /// The answer to "did the server save this message?" for an unconfirmed one, from a complete read of the chat's
+    /// receipts made after the post failed.
+    public mutating func confirm(_ id: String, receipt: CloudPromptReceipt?, at now: Date) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .unconfirmed else { return }
+        if let receipt, receipt.userMessageId == id {
+            accept(index, receipt, at: now)
+        } else {
+            entries[index].state = .notSent
+            entries[index].reason = "not_received"
+        }
+    }
+
+    /// Retry posts the same bytes under the same id.
+    public mutating func retry(_ id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].state == .notSent else { return }
+        entries[index].state = .waiting
+        entries[index].reason = nil
+    }
+
+    public mutating func remove(_ id: String) -> QueuedSend? {
+        guard let index = entries.firstIndex(where: { $0.id == id }), entries[index].editable else { return nil }
+        return entries.remove(at: index)
+    }
+
+    public mutating func moveToTop(_ id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), index > 0, entries[index].state == .waiting,
+              entries[0].editable else { return }
+        entries.insert(entries.remove(at: index), at: 0)
+    }
+
+    /// Stop ended every turn through `epoch`; queued messages stay and wait for Resume.
+    public mutating func stopped(through epoch: String) {
+        if let delivered, let ended = Int64(epoch), let started = Int64(delivered.epoch), started <= ended {
+            self.delivered = nil
+        }
+        pausedAfterStop = entries.contains { $0.state == .waiting }
+    }
+
+    public mutating func resume() { pausedAfterStop = false }
+
+    /// The delivered turn's status, from a read of the chat's receipts.
+    public mutating func observe(_ status: CloudPromptStatus) {
+        guard status.receipt.userMessageId == delivered?.id, case .known(let state) = status.state, state.isTerminal else { return }
+        delivered = nil
+    }
+
+    /// The chat's current epoch from a read. A Stop from any device ends every turn of an older epoch, the delivered one
+    /// included, even when its receipt no longer says so.
+    public mutating func observe(epoch: String) {
+        guard let delivered, let current = Int64(epoch), let started = Int64(delivered.epoch), current > started else { return }
+        self.delivered = nil
+    }
+
+    /// After a relaunch nothing is in flight: a post that had no answer may have arrived.
+    public mutating func restored() {
+        for index in entries.indices where entries[index].state == .sending { entries[index].state = .unconfirmed }
+    }
+
+    private mutating func accept(_ index: Int, _ receipt: CloudPromptReceipt, at now: Date) {
+        let entry = entries.remove(at: index)
+        delivered = Delivered(id: entry.id, text: entry.text, sequence: receipt.sequence, epoch: receipt.epoch,
+                              workspaceState: receipt.workspaceState, deliveredAt: now)
+    }
+}
+
+/// What the queue card above the composer says, most urgent first.
+public enum SendCardStatus: Sendable, Equatable {
+    case unconfirmed
+    case notSent(reason: String?)
+    case pausedAfterStop(count: Int)
+    case offline(count: Int)
+    case starting(since: Date)
+    case queued(count: Int)
+
+    /// `live`: the chat's turn state from the account stream, nil when unknown or idle. `inChat`: the delivered
+    /// message is in the transcript.
+    public init?(_ queue: ChatSendQueue, online: Bool, live: AccountStreamLiveState?, inChat: Bool) {
+        let entries = queue.entries
+        if entries.contains(where: { $0.state == .unconfirmed }) { self = .unconfirmed; return }
+        if let failed = entries.first(where: { $0.state == .notSent }) { self = .notSent(reason: failed.reason); return }
+        if queue.pausedAfterStop { self = .pausedAfterStop(count: entries.count); return }
+        if !online && entries.contains(where: { $0.state == .waiting }) { self = .offline(count: entries.count); return }
+        if entries.isEmpty {
+            guard let delivered = queue.delivered, !inChat, live == nil || live == .queued else { return nil }
+            self = .starting(since: delivered.deliveredAt)
+            return
+        }
+        self = .queued(count: entries.count)
+    }
+}
+
+/// Where queued messages are kept. A write returns only once it is durable: a message is saved here, with its id,
+/// before it is posted.
+public protocol SendJournal: Sendable {
+    func sendQueue(_ chat: ChatCacheKey) async throws -> ChatSendQueue
+    func save(_ queue: ChatSendQueue, for chat: ChatCacheKey) async throws
+    /// Chats of this account with anything queued or delivered, so their queues can go on after a relaunch.
+    func chatsWithSends(_ account: ChatCacheKey.Account) async throws -> [ChatCacheKey]
+}

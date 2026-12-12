@@ -1,0 +1,219 @@
+import Foundation
+import Testing
+@testable import ZerosCore
+
+struct ChatSendQueueTests {
+    private let now = Date(timeIntervalSince1970: 1_790_000_000)
+
+    private func send(_ id: String, _ text: String = "hello") throws -> QueuedSend {
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: id, agentId: .claude,
+                                         prompt: [.text(text: text, annotations: nil)], startedAt: 1_790_000_000_000)
+        return QueuedSend(try CloudPendingSend(request), id: id, text: text, createdAt: now)
+    }
+
+    private func receipt(_ id: String, epoch: String = "3", state: String = "running") throws -> CloudPromptReceipt {
+        try JSONDecoder().decode(CloudPromptReceipt.self, from: Data("""
+        {"workspaceId":"00000000-0000-4000-8000-000000000001","chatId":"chat","userMessageId":"\(id)","sequence":"7",
+         "epoch":"\(epoch)","acceptedAt":"2026-12-12T10:00:00.000Z","workspaceState":"\(state)"}
+        """.utf8))
+    }
+
+    private func status(_ id: String, _ state: String) throws -> CloudPromptStatus {
+        let receipt = String(decoding: try JSONEncoder().encode(receipt(id)), as: UTF8.self)
+        return try JSONDecoder().decode(CloudPromptStatus.self, from: Data("""
+        {"receipt":\(receipt),"state":"\(state)","payload":null,"cancelRequested":false}
+        """.utf8))
+    }
+
+    @Test func messagesGoOneAtATimeAndWaitForTheTurnTheyStarted() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.enqueue(try send("b"))
+        #expect(queue.next(busy: true) == nil)
+        let first = try #require(queue.next(busy: false))
+        #expect(first.id == "a")
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        #expect(queue.next(busy: false) == nil)
+        queue.begin("b")
+        #expect(queue.entries.last?.state == .waiting)
+
+        queue.settle("a", .accepted(try receipt("a")), at: now)
+        #expect(queue.entries.map(\.id) == ["b"])
+        #expect(queue.delivered?.id == "a")
+        // The stream can report idle before the delivered turn has even started.
+        #expect(queue.next(busy: false) == nil)
+
+        queue.observe(try status("a", "accepted"))
+        #expect(queue.next(busy: false) == nil)
+        queue.observe(try status("a", "completed"))
+        #expect(queue.next(busy: false)?.id == "b")
+    }
+
+    @Test func aRetryPostsTheSameBytesUnderTheSameID() throws {
+        var queue = ChatSendQueue()
+        let original = try send("a")
+        queue.enqueue(original)
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .refused("prompt_outbox_full"), at: now)
+        #expect(queue.entries.first?.state == .notSent)
+        #expect(queue.entries.first?.reason == "prompt_outbox_full")
+        #expect(queue.next(busy: false) == nil)
+        queue.retry("a")
+        let again = try #require(queue.next(busy: false))
+        #expect(again.id == original.id && again.body == original.body)
+    }
+
+    @Test func aLostAnswerIsNeverReplayedUntilAReadSettlesIt() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.enqueue(try send("b"))
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .lost, at: now)
+        #expect(queue.entries.first?.state == .unconfirmed)
+        #expect(queue.next(busy: false) == nil)
+        #expect(queue.remove("a") == nil)
+        queue.retry("a")
+        #expect(queue.entries.first?.state == .unconfirmed)
+
+        var found = queue
+        found.confirm("a", receipt: try receipt("a"), at: now)
+        #expect(found.delivered?.id == "a" && found.entries.map(\.id) == ["b"])
+
+        queue.confirm("a", receipt: nil, at: now)
+        #expect(queue.entries.first?.state == .notSent && queue.entries.first?.reason == "not_received")
+        #expect(queue.remove("a")?.id == "a")
+        #expect(queue.next(busy: false)?.id == "b")
+    }
+
+    @Test func aRequestThatNeverLeftWaitsAndStaysEditable() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .neverLeft, at: now)
+        #expect(queue.entries.first?.state == .waiting && queue.entries.first?.editable == true)
+        #expect(queue.next(busy: false)?.id == "a")
+    }
+
+    @Test func stopKeepsTheQueueUntilResumeOrANewSend() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.enqueue(try send("b"))
+        queue.stopped(through: "3")
+        #expect(queue.delivered == nil && queue.pausedAfterStop)
+        #expect(queue.next(busy: false) == nil)
+        queue.resume()
+        #expect(queue.next(busy: false)?.id == "b")
+
+        queue.stopped(through: "3")
+        queue.enqueue(try send("c"))
+        #expect(!queue.pausedAfterStop && queue.next(busy: false)?.id == "b")
+    }
+
+    @Test func aStopForAnOlderEpochDoesNotForgetANewerTurn() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .accepted(try receipt("a", epoch: "4")), at: now)
+        queue.stopped(through: "3")
+        #expect(queue.delivered?.id == "a")
+        // Nothing waits, so Stop has no queue to pause.
+        #expect(!queue.pausedAfterStop)
+    }
+
+    @Test func aNewerEpochEndsTheDeliveredTurnWithoutResumingAPausedQueue() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        queue.settle("a", .accepted(try receipt("a", epoch: "3")), at: now)
+        queue.enqueue(try send("b"))
+        queue.stopped(through: "2")
+        #expect(queue.pausedAfterStop && queue.delivered != nil)
+        queue.observe(epoch: "3")
+        #expect(queue.delivered != nil)
+        queue.observe(epoch: "4")
+        #expect(queue.delivered == nil && queue.pausedAfterStop)
+    }
+
+    @Test func aRelaunchTurnsAnUnansweredPostIntoAQuestion() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        let saved = try JSONEncoder().encode(queue)
+        var restored = try JSONDecoder().decode(ChatSendQueue.self, from: saved)
+        restored.restored()
+        #expect(restored.entries.first?.state == .unconfirmed)
+        #expect(restored.next(busy: false) == nil)
+    }
+
+    @Test func onlyWaitingMessagesMoveAndNothingJumpsAPostedOne() throws {
+        var queue = ChatSendQueue()
+        for id in ["a", "b", "c"] { queue.enqueue(try send(id)) }
+        queue.moveToTop("c")
+        #expect(queue.entries.map(\.id) == ["c", "a", "b"])
+        queue.begin("c")
+        #expect(queue.entries.first?.state == .sending)
+        queue.moveToTop("b")
+        #expect(queue.entries.map(\.id) == ["c", "a", "b"])
+    }
+
+    @Test(arguments: [
+        (400, "invalid_request", CloudSendOutcome.refused("invalid_request")),
+        (409, "workspace_archived", .refused("workspace_archived")),
+        (429, "prompt_outbox_full", .refused("prompt_outbox_full")),
+        (404, nil, .refused("http_404")),
+        (503, "agent_credentials_unavailable", .refused("agent_credentials_unavailable")),
+        (503, "maintenance", .neverLeft),
+        (401, "session_revoked", .neverLeft),
+        (500, nil, .lost), (502, nil, .lost), (504, nil, .lost), (408, nil, .lost),
+    ] as [(Int, String?, CloudSendOutcome)])
+    func serverAnswersMapToWhatTheyProve(status: Int, code: String?, expected: CloudSendOutcome) {
+        #expect(CloudSendOutcome(status: status, code: code) == expected)
+    }
+
+    @Test func onlyAConnectionThatNeverOpenedProvesNothingWasSent() {
+        #expect(CloudSendOutcome(URLError.Code.notConnectedToInternet) == .neverLeft)
+        #expect(CloudSendOutcome(URLError.Code.cannotConnectToHost) == .neverLeft)
+        #expect(CloudSendOutcome(URLError.Code.timedOut) == .lost)
+        #expect(CloudSendOutcome(URLError.Code.networkConnectionLost) == .lost)
+        #expect(CloudSendOutcome(URLError.Code.cancelled) == .lost)
+    }
+
+    @Test func theCardShowsTheMostUrgentState() throws {
+        var queue = ChatSendQueue()
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false) == nil)
+        queue.enqueue(try send("a"))
+        queue.enqueue(try send("b"))
+        #expect(SendCardStatus(queue, online: true, live: .working, inChat: false) == .queued(count: 2))
+        #expect(SendCardStatus(queue, online: false, live: nil, inChat: false) == .offline(count: 2))
+        queue.stopped(through: "0")
+        #expect(SendCardStatus(queue, online: false, live: nil, inChat: false) == .pausedAfterStop(count: 2))
+        queue.resume()
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .lost, at: now)
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false) == .unconfirmed)
+        queue.confirm("a", receipt: nil, at: now)
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false) == .notSent(reason: "not_received"))
+    }
+
+    @Test func aDeliveredMessageShowsUntilTheAgentTakesIt() throws {
+        var queue = ChatSendQueue()
+        queue.enqueue(try send("a"))
+        queue.begin("a")
+        #expect(queue.entries.first?.state == .sending)
+        queue.settle("a", .accepted(try receipt("a", state: "starting")), at: now)
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: false) == .starting(since: now))
+        #expect(SendCardStatus(queue, online: true, live: .queued, inChat: false) == .starting(since: now))
+        #expect(SendCardStatus(queue, online: true, live: .working, inChat: false) == nil)
+        #expect(SendCardStatus(queue, online: true, live: nil, inChat: true) == nil)
+    }
+}

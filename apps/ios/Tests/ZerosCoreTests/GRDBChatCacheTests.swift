@@ -60,4 +60,40 @@ struct GRDBChatCacheTests {
         try await reopened.purge(production.workspace.account)
         #expect(try directories().isEmpty)
     }
+
+    @Test func queuedMessagesSurviveARelaunchAndLeaveWithTheAccount() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let chat = ChatCacheKey(environment: "alpha", accountID: "person", organizationID: "org", workspaceID: "workspace",
+                                chatID: "chat")
+        let other = ChatCacheKey(workspace: .init(account: chat.workspace.account, organizationID: "org", workspaceID: "other"),
+                                 chatID: "chat")
+        let request = CloudPromptRequest(chatId: "chat", userMessageId: "message", agentId: .claude,
+                                         prompt: [.text(text: "hello", annotations: nil)], startedAt: 1_790_000_000_000)
+        let pending = try CloudPendingSend(request)
+        var queue = ChatSendQueue()
+        queue.enqueue(QueuedSend(pending, id: "message", text: "hello", createdAt: Date(timeIntervalSince1970: 1)))
+        queue.begin("message")
+        do {
+            let cache = GRDBChatCache(directory: root)
+            #expect(try await cache.sendQueue(chat) == ChatSendQueue())
+            try await cache.save(queue, for: chat)
+            try await cache.save(queue, for: other)
+        }
+        let reopened = GRDBChatCache(directory: root)
+        let saved = try await reopened.sendQueue(chat)
+        #expect(saved == queue)
+        #expect(saved.entries.first?.body == pending.body)
+        #expect(Set(try await reopened.chatsWithSends(chat.workspace.account)) == [chat, other])
+
+        try await reopened.save(ChatSendQueue(), for: chat)
+        #expect(try await reopened.chatsWithSends(chat.workspace.account) == [other])
+        try await reopened.purge(other.workspace)
+        #expect(try await reopened.chatsWithSends(chat.workspace.account).isEmpty)
+
+        try await reopened.save(queue, for: chat)
+        try await reopened.purge(chat.workspace.account)
+        try await reopened.activate(chat.workspace.account)
+        #expect(try await reopened.sendQueue(chat) == ChatSendQueue())
+    }
 }

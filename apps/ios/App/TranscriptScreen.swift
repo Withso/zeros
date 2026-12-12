@@ -24,13 +24,6 @@ struct TranscriptScreen: View {
             header
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
-            } else if let row = workspaces.document(key) {
-                // Until the composer arrives, the read-only notice sits under the header, where it never reflows the timeline.
-                if row.archivedAt != nil {
-                    Label("Archived", systemImage: "archivebox")
-                } else if !row.access(for: key.account.accountID).allowsExecution {
-                    Label("View only", systemImage: "eye")
-                }
             }
             if store.transcript.failed {
                 Button("Couldn’t load chat. Try again") { Task { await store.open(older: store.requestedOlder) } }
@@ -44,6 +37,9 @@ struct TranscriptScreen: View {
             } else if !store.transcript.failed {
                 ProgressView("Loading chat").frame(maxHeight: .infinity)
             }
+            Spacer(minLength: 0)
+            // In the stack, not a safe-area inset over the timeline, so the timeline ends where the composer starts.
+            ChatComposerArea(store: store, workspaces: workspaces)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .toolbarVisibility(.hidden, for: .navigationBar)
@@ -208,7 +204,10 @@ struct TranscriptScreen: View {
                 }.buttonStyle(.borderedProminent).buttonBorderShape(.circle).padding()
             }
         }
-        .refreshable { await store.open() }
+        .refreshable {
+            await store.open()
+            await store.sender.refreshDelivered()
+        }
         .accessibilityIdentifier("transcript-timeline")
     }
 
