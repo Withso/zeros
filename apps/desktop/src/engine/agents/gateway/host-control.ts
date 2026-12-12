@@ -14,13 +14,22 @@ const authorized = z.object({ accountId: account,
     .refine(headers => Object.keys(headers).length <= 128),
   expiresAt: z.number().finite().optional(),
 }).strict();
+const saved = z.object({ accountId: account, id: z.uuid(), revision: z.number().int().positive().safe() }).strict();
+const removed = z.object({ accountId: account, ok: z.literal(true) }).strict();
+const RESPONSES = { resolve: resolved, authorization: authorized, put: saved, delete: removed } as const;
+type Action = keyof typeof RESPONSES;
 const failed = () => new Error("MCP request could not complete.");
+/** The control plane's refusals a person can act on; anything else stays the generic failure. */
+const REFUSALS: Record<string, string> = {
+  mcp_name_conflict: "You already have a server with this name in Zeros.",
+  mcp_limit: "You already have 64 MCP servers in Zeros.",
+};
 
 /** Private engine/main pipe only. No renderer courier, persisted account
  * bearer, idle polling, or late response surviving an account switch. */
 export class McpHostControl {
   private readonly pending = new Map<string, {
-    action: "resolve" | "authorization"; accountId?: string;
+    action: Action; accountId?: string;
     resolve: (value: unknown) => void; reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>; cleanup: () => void;
   }>();
@@ -39,7 +48,17 @@ export class McpHostControl {
     if (!accountId || accountId !== this.accountId) return Promise.reject(failed());
     return this.request({ ...admission, action: "authorization", accountId, serverId, force }, signal) as Promise<z.infer<typeof authorized>>;
   }
-  private request(input: McpLocalAdmission & { action: "resolve" | "authorization"; accountId?: string; serverId?: string; force?: boolean }, signal?: AbortSignal): Promise<unknown> {
+  /** Creates a Myself server in `organizationId` with these secret values (move to Zeros). */
+  saveServer(input: { organizationId: string; serverId: string; config: Record<string, unknown>; secrets: Record<string, unknown> }, signal?: AbortSignal): Promise<{ id: string; revision: number }> {
+    return (this.request({ ...input, action: "put" }, signal) as Promise<z.infer<typeof saved>>).then((result) => {
+      if (result.id !== input.serverId) throw failed();
+      return { id: result.id, revision: result.revision };
+    });
+  }
+  removeServer(input: { organizationId: string; serverId: string; expectedRevision: number }, signal?: AbortSignal): Promise<void> {
+    return this.request({ ...input, action: "delete" }, signal).then(() => undefined);
+  }
+  private request(input: { action: Action; accountId?: string } & Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     if (this.closed || this.pending.size >= 8 || signal?.aborted) return Promise.reject(failed());
     const requestId = randomUUID();
     return new Promise((resolve, reject) => {
@@ -63,8 +82,12 @@ export class McpHostControl {
     if (typeof msg.requestId !== "string") return true;
     const entry = this.finish(msg.requestId);
     if (!entry) return true;
-    const result = (entry.action === "resolve" ? resolved : authorized).safeParse(msg.data);
-    if (msg.error !== undefined || !result.success || (entry.accountId && entry.accountId !== result.data.accountId) ||
+    if (msg.error !== undefined) {
+      entry.reject(typeof msg.code === "string" && Object.hasOwn(REFUSALS, msg.code) ? new Error(REFUSALS[msg.code]) : failed());
+      return true;
+    }
+    const result = RESPONSES[entry.action].safeParse(msg.data);
+    if (!result.success || (entry.accountId && entry.accountId !== result.data.accountId) ||
         (this.accountId && this.accountId !== result.data.accountId)) { entry.reject(failed()); return true; }
     this.accountId = result.data.accountId;
     entry.resolve(result.data);

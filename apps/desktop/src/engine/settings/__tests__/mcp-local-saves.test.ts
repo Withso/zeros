@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openZerosDb, setZerosDbPathForTesting } from "../../db/database";
 import { projectIdForRoot, upsertRepoByRoot } from "../../db/projects";
-import { getMcpServer, insertMcpServer, listMcpAccounts, listMcpServers } from "../../db/mcp-servers";
+import { getMcpServer, insertMcpServer, listMcpAccounts, listMcpServers, updateMcpServer } from "../../db/mcp-servers";
 import { mcpAccountKey, mcpCredentialKey } from "../../agents/gateway/credential-key";
 import { OAuthVault } from "../../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../../agents/gateway/vault-persist";
@@ -17,9 +17,11 @@ import { commitMcpCredentials, MCP_SERVER_CHANGED_MESSAGE, MCP_SERVER_NAME_TAKEN
 import {
   deleteMcpServer,
   MCP_RESTORE_WINDOW_MS,
+  moveStoredMcpServerToCloud,
   restoreStoredMcpServer,
   saveMcpServer,
   withStoredMcpServers,
+  type McpCloudUpload,
   type McpLocalStoreDeps,
   type McpSettingsWriters,
 } from "../mcp-local-saves";
@@ -357,5 +359,109 @@ describe("This computer MCP saves with the switch off", () => {
     expect(listMcpServers({ includeDeleted: true })).toEqual(rowsBefore);
     expect(reloads).toEqual([]);
     expect(persisted).toEqual([]);
+  });
+});
+
+describe("moving a This computer server to Zeros with the local store active", () => {
+  const ORG = "c7cfd908-52ac-49c1-b559-484388f8ff22";
+  const CLOUD_ID = "2cbe0ff4-037d-4bb8-8989-68c0a8333ac0";
+  const cloud = (overrides: Partial<McpCloudUpload> = {}) => {
+    const calls = { save: [] as Parameters<McpCloudUpload["save"]>[0][], remove: [] as Parameters<McpCloudUpload["remove"]>[0][] };
+    const upload: McpCloudUpload = {
+      save: async (input) => { calls.save.push(input); return { id: input.serverId, revision: 1 }; },
+      remove: async (input) => { calls.remove.push(input); },
+      ...overrides,
+    };
+    return { calls, upload };
+  };
+
+  it("uploads the definition with its vault values, then soft-deletes it here so Undo stays possible", async () => {
+    const { calls, upload } = cloud();
+    const [account] = listMcpAccounts(FILES_ID);
+    const result = await moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload }));
+    expect(calls.save).toEqual([{
+      organizationId: ORG, serverId: CLOUD_ID,
+      config: { name: "files", transport: "stdio", command: "npx", args: ["-y", "files-server"], env: { FILES_TOKEN: SECRET, LOG_LEVEL: "info" } },
+      secrets: { env: { FILES_TOKEN: FILES_VALUE } },
+    }]);
+    expect(result).toMatchObject({ removedId: FILES_ID, extension: { id: CLOUD_ID, revision: 1 }, mcpServersInLocalStore: true });
+    expect(getMcpServer(FILES_ID)).toBeNull();
+    expect(getMcpServer(FILES_ID, { includeDeleted: true })?.deletedAt).not.toBeNull();
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE });
+    expect(calls.remove).toEqual([]);
+    expect(reloads).toEqual([{ credentials: true }]);
+  });
+
+  it("carries header values and tools set to Off", async () => {
+    const server = { name: "search", transport: "http", url: "https://search.example.test/mcp", auth: "header", header_name: "X-Fake", headers: { "X-Fake": SECRET }, disabled_tools: ["drop"] };
+    await saveMcpServer({ layer: "user", previous: null, server, secrets: { headers: { "X-Fake": NEW_VALUE } } }, writers());
+    const { calls, upload } = cloud();
+    await moveStoredMcpServerToCloud({ previous: entry("search"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload }));
+    expect(calls.save[0]).toMatchObject({
+      config: { name: "search", url: "https://search.example.test/mcp", auth: "header", header_name: "X-Fake", headers: { "X-Fake": SECRET }, disabled_tools: ["drop"] },
+      secrets: { headers: { "X-Fake": NEW_VALUE } },
+    });
+    expect(calls.save[0]!.config).not.toHaveProperty("credential_id");
+  });
+
+  it("leaves the server here when the upload fails", async () => {
+    const { calls, upload } = cloud({ save: async () => { throw new Error("You already have a server with this name in Zeros."); } });
+    await expect(moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toThrow("already have a server with this name");
+    expect(getMcpServer(FILES_ID)).not.toBeNull();
+    expect(calls.remove).toEqual([]);
+    expect(reloads).toEqual([]);
+  });
+
+  it("takes the Zeros copy back out when the server here changed during the upload", async () => {
+    const previous = entry("files");
+    const { calls, upload } = cloud({
+      save: async (input) => {
+        const row = getMcpServer(FILES_ID)!;
+        updateMcpServer(row.id, row.version, { enabled: false });
+        return { id: input.serverId, revision: 3 };
+      },
+    });
+    await expect(moveStoredMcpServerToCloud({ previous, organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toMatchObject({ code: "MCP_SERVER_CHANGED" });
+    expect(calls.remove).toEqual([{ organizationId: ORG, serverId: CLOUD_ID, expectedRevision: 3 }]);
+    expect(getMcpServer(FILES_ID)).not.toBeNull();
+  });
+
+  it("says both copies remain when the Zeros copy can’t be taken back out", async () => {
+    const previous = entry("files");
+    const { upload } = cloud({
+      save: async (input) => {
+        const row = getMcpServer(FILES_ID)!;
+        updateMcpServer(row.id, row.version, { enabled: false });
+        return { id: input.serverId, revision: 1 };
+      },
+      remove: async () => { throw new Error("offline"); },
+    });
+    await expect(moveStoredMcpServerToCloud({ previous, organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toThrow("now in Zeros and still on this computer");
+  });
+
+  it("refuses tool permissions Zeros can’t hold, and a missing secret value, before uploading", async () => {
+    const row = getMcpServer(FILES_ID)!;
+    updateMcpServer(row.id, row.version, { toolPermissions: { tools: { write_file: "off" } } });
+    const { calls, upload } = cloud();
+    await expect(moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toThrow("tool permissions can’t move");
+    vault.replaceEntry(mcpAccountKey(listMcpAccounts(FILES_ID)[0]!.id), {});
+    const fresh = getMcpServer(FILES_ID)!;
+    updateMcpServer(fresh.id, fresh.version, { toolPermissions: {} });
+    await expect(moveStoredMcpServerToCloud({ previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID }, store({ cloud: upload })))
+      .rejects.toThrow("Enter a value for FILES_TOKEN");
+    expect(calls.save).toEqual([]);
+  });
+
+  it("keeps mcp.moveToCloud on this device", async () => {
+    const service = new WorkspaceService(root);
+    const { upload } = cloud();
+    service.setMcpLocalStore(store({ cloud: upload }));
+    const params = { previous: entry("files"), organizationId: ORG, serverId: CLOUD_ID };
+    await expect(service.handle("mcp.moveToCloud", params, { remote: true, hostLocalResources: true })).rejects.toThrow("on this device");
+    await expect(service.handle("mcp.moveToCloud", params, { hostLocalResources: true })).resolves.toMatchObject({ removedId: FILES_ID });
   });
 });

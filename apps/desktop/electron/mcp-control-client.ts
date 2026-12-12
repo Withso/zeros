@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { RuntimeMcpServerSchema } from "@zeros/protocol/cloud-v2-relay";
 import { previewControlPlaneBase } from "./dev-workos-auth-policy";
@@ -34,10 +35,20 @@ const account = z.string().min(1).max(256).refine(value => [...value].every(char
 const common = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(),
   repository: z.string().max(255).regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).refine(value => !value.split("/").some(part => part === "." || part === "..")),
   runtimeId: z.string().uuid() };
+const secretValues = z.record(z.string().min(1).max(128), z.string().max(16384)).refine(value => Object.keys(value).length <= 128);
+// Moving a This computer server to Myself: the definition and its secret values, which never reach the renderer.
+const owned = { type: z.literal("mcp.request"), requestId: z.string().uuid(), organizationId: z.string().uuid(), serverId: z.string().uuid() };
 const RequestSchema = z.discriminatedUnion("action", [
   z.object({ ...common, action: z.literal("resolve"), accountId: account.optional() }).strict(),
   z.object({ ...common, action: z.literal("authorization"), accountId: account, serverId: z.string().uuid(), force: z.boolean().optional() }).strict(),
+  z.object({ ...owned, action: z.literal("put"), config: z.record(z.string(), z.unknown()),
+    secrets: z.object({ env: secretValues.optional(), headers: secretValues.optional(), oauthClientSecret: z.string().max(16384).optional() }).strict() }).strict(),
+  z.object({ ...owned, action: z.literal("delete"), expectedRevision: z.number().int().positive().safe() }).strict(),
 ]);
+/** Control-plane refusals the engine may name to the person; every other failure stays FAILURE. */
+const REFUSALS = new Set(["mcp_name_conflict", "mcp_limit"]);
+class Refusal extends Error { constructor(readonly code: string) { super(FAILURE); } }
+const REQUEST_MAX_BYTES = { resolve: 16 * 1024, authorization: 16 * 1024, put: 256 * 1024, delete: 16 * 1024 } as const;
 const AuthorizationSchema = z.object({ headers: z.record(z.string().min(1).max(128).regex(/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/),
   z.string().max(16384).refine(value => !/[\r\n\0]/.test(value))).refine(value => Object.keys(value).length <= 128),
   expiresAt: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional() });
@@ -67,6 +78,19 @@ function bounded<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+async function readBounded(stream: ReadableStream<Uint8Array>, signal: AbortSignal): Promise<string> {
+  const reader = stream.getReader(), chunks: Uint8Array[] = []; let size = 0;
+  try {
+    for (;;) {
+      const chunk = await bounded(reader.read(), signal); if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > MCP_CONTROL_MAX_BYTES) throw new Error(FAILURE);
+      chunks.push(chunk.value);
+    }
+  } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 /** One exact sidecar generation. Resolved values cross only the private pipe;
  * the renderer, logs, environment and provider credential stores are absent. */
 export class McpControlClient {
@@ -92,7 +116,8 @@ export class McpControlClient {
     if (!requestId || this.pending.has(requestId)) return true;
     let request: ControlRequest;
     try {
-      if (Buffer.byteLength(JSON.stringify(raw)) > 16 * 1024) throw new Error(FAILURE);
+      const action = "action" in raw && typeof raw.action === "string" && Object.hasOwn(REQUEST_MAX_BYTES, raw.action) ? raw.action as keyof typeof REQUEST_MAX_BYTES : "resolve";
+      if (Buffer.byteLength(JSON.stringify(raw)) > REQUEST_MAX_BYTES[action]) throw new Error(FAILURE);
       request = RequestSchema.parse(raw);
       if (this.pending.size >= 8) throw new Error(FAILURE);
     } catch { this.write({ type: "host.mcp.response", requestId, error: FAILURE }); return true; }
@@ -106,15 +131,15 @@ export class McpControlClient {
       const response = { type: "host.mcp.response", requestId, data };
       if (Buffer.byteLength(JSON.stringify(response)) + 1 > MCP_CONTROL_MAX_BYTES) throw new Error(FAILURE);
       if (!this.write(response)) throw new Error(FAILURE);
-    } catch {
-      if (generation === this.generation) this.write({ type: "host.mcp.response", requestId, error: FAILURE });
+    } catch (error) {
+      if (generation === this.generation) this.write({ type: "host.mcp.response", requestId, error: FAILURE, ...(error instanceof Refusal ? { code: error.code } : {}) });
     } finally { clearTimeout(deadline); if (this.pending.get(requestId) === controller) this.pending.delete(requestId); }
     return true;
   }
 
   private async request(request: ControlRequest, generation: number, signal: AbortSignal) {
     const session = await bounded(this.deps.session(), signal);
-    if (!session || !session.accessToken || (request.accountId !== undefined && request.accountId !== accountId(session))) throw new Error(FAILURE);
+    if (!session || !session.accessToken || ("accountId" in request && request.accountId !== undefined && request.accountId !== accountId(session))) throw new Error(FAILURE);
     const origin = this.deps.baseUrl(), url = new URL(origin);
     // An origin, or a Zeros Dev preview's exact router base.
     const preview = previewControlPlaneBase(url);
@@ -126,6 +151,7 @@ export class McpControlClient {
         throw new Error(FAILURE);
     };
     await assertCurrent();
+    if (request.action === "put" || request.action === "delete") return this.ownedServer(request, session, preview ?? url.origin, assertCurrent, signal);
     const admissionKey = JSON.stringify([request.organizationId, request.repository.toLowerCase(), request.runtimeId]);
     if (this.deps.admitRepository) {
       let admission = this.admissions.get(admissionKey);
@@ -153,19 +179,41 @@ export class McpControlClient {
       if (response.status === 404) this.admissions.delete(admissionKey);
       void response.body?.cancel().catch(() => {}); throw new Error(FAILURE);
     }
-    const reader = response.body.getReader(), chunks: Uint8Array[] = []; let size = 0;
-    try {
-      for (;;) {
-        const chunk = await bounded(reader.read(), signal); if (chunk.done) break;
-        size += chunk.value.byteLength;
-        if (size > MCP_CONTROL_MAX_BYTES) throw new Error(FAILURE);
-        chunks.push(chunk.value);
-      }
-    } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+    const text = await readBounded(response.body, signal);
     await assertCurrent();
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const body: unknown = JSON.parse(text);
     const result = request.action === "resolve" ? z.object({ servers: z.array(RuntimeMcpServerSchema).max(128) }).parse(body) : AuthorizationSchema.parse(body);
     return { accountId: accountId(session), ...result };
+  }
+
+  /** PUT or DELETE one Myself server. Only its id and revision come back. */
+  private async ownedServer(request: Extract<ControlRequest, { action: "put" | "delete" }>, session: Session, origin: string, assertCurrent: () => Promise<void>, signal: AbortSignal) {
+    let body: Record<string, unknown>;
+    if (request.action === "put") {
+      const config = { ...request.config };
+      // Published identity names this service's client document, as the renderer's own saves do.
+      if (config.oauth_client_mode === "metadata") {
+        if (!origin.startsWith("https://")) throw new Error(FAILURE);
+        config.oauth_client_id = `${origin}/.well-known/mcp-client.json`;
+      }
+      body = { kind: "mcp", owner: "user", repository: null, expectedRevision: null, config, secrets: request.secrets };
+    } else body = { expectedRevision: request.expectedRevision };
+    const response = await bounded(this.deps.fetch(`${origin}/v1/organizations/${request.organizationId}/extensions/${request.serverId}`, {
+      method: request.action === "put" ? "PUT" : "DELETE", redirect: "error", signal,
+      headers: { authorization: `Bearer ${session.accessToken}`, "content-type": "application/json", "idempotency-key": randomUUID() },
+      body: JSON.stringify(body),
+    }), signal);
+    const text = response.body ? await readBounded(response.body, signal) : "";
+    await assertCurrent();
+    let parsed: unknown = null;
+    try { parsed = JSON.parse(text); } catch { /* A non-JSON body is a plain failure. */ }
+    if (!response.ok) {
+      const code = z.object({ error: z.object({ code: z.string() }) }).safeParse(parsed);
+      throw code.success && REFUSALS.has(code.data.error.code) ? new Refusal(code.data.error.code) : new Error(FAILURE);
+    }
+    if (request.action === "delete") return { accountId: accountId(session), ...z.object({ ok: z.literal(true) }).parse(parsed) };
+    const { extension } = z.object({ extension: z.object({ id: z.string().uuid(), revision: z.number().int().positive().safe() }) }).parse(parsed);
+    return { accountId: accountId(session), id: extension.id, revision: extension.revision };
   }
 
   private write(message: object): boolean {

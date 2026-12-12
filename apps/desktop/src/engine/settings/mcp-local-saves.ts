@@ -18,7 +18,7 @@ import {
   type McpToolPermissions,
 } from "../db/mcp-servers";
 import { mcpAccountKey } from "../agents/gateway/credential-key";
-import type { OAuthVault } from "../agents/gateway/oauth-provider";
+import type { BackendCredentials, OAuthVault } from "../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
 import { MCP_SECRET_SENTINEL, mcpStoredServerSettings } from "../agents/mcp-registry";
 import { GitError } from "../git/errors";
@@ -55,6 +55,21 @@ export interface McpLocalStoreDeps {
   /** After a committed store write: reload the registry and gateways as a settings-file change does.
    *  `credentials` is true when the vault changed or the server signs in through the gateway. */
   afterWrite?: (change: { credentials: boolean }) => void;
+  /** The signed-in account's Zeros servers, reached over the private host pipe (move to Zeros). */
+  cloud?: McpCloudUpload;
+}
+
+/** Secret values a move uploads, by the names the definition marks as secret. */
+export interface McpCloudSecrets {
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+  oauthClientSecret?: string;
+}
+
+export interface McpCloudUpload {
+  /** Creates a Myself server (owner user, no repository) with this id; answers its id and revision. */
+  save(input: { organizationId: string; serverId: string; config: Record<string, unknown>; secrets: McpCloudSecrets }): Promise<{ id: string; revision: number }>;
+  remove(input: { organizationId: string; serverId: string; expectedRevision: number }): Promise<void>;
 }
 
 export interface McpSettingsWriters {
@@ -176,9 +191,11 @@ function storedLayerDoc(doc: RawSettingsDoc, repoId: string | null): RawSettings
   return { ...doc, mcp: { ...mcp, servers: scopeRows(repoId).map(settingsEntry) } };
 }
 
-function storedLayerResult(scope: StoreScope): McpSettingsWrite {
+/** Marked as settings.read marks it, so a write's result primes the same read: Customize offers Undo and moving
+ *  to Zeros by it. */
+function storedLayerResult(scope: StoreScope): McpSettingsWrite & { mcpServersInLocalStore: true } {
   const read = opSettingsRead(scope.layer, scope.repoRoot);
-  return { layer: scope.layer, path: read.path, doc: storedLayerDoc(read.doc, scope.repoId), warnings: [] };
+  return { layer: scope.layer, path: read.path, doc: storedLayerDoc(read.doc, scope.repoId), warnings: [], mcpServersInLocalStore: true };
 }
 
 /** The layers whose This computer servers live in zeros.db once the store is active. */
@@ -377,4 +394,82 @@ export async function restoreStoredMcpServer(
   });
   store.afterWrite?.({ credentials });
   return result;
+}
+
+const MOVE_TOOLS_UNSUPPORTED = "This server’s tool permissions can’t move to Zeros yet.";
+
+function headerValue(saved: BackendCredentials | undefined, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  const stored = Object.entries(saved?.headers ?? {}).find(([key]) => key.toLowerCase() === lower)?.[1];
+  return stored ?? (saved?.header?.name.toLowerCase() === lower ? saved.header.value : undefined);
+}
+
+function requiredSecret(value: string | undefined, name: string): string {
+  if (value === undefined) throw new Error(`Enter a value for ${name} before moving this server.`);
+  return value;
+}
+
+/** A stored server in the control plane's shape, with the values of its secrets from its account's vault entry.
+ *  Published-identity sign-in leaves the client id to the host, which names its own Zeros document. */
+export function mcpCloudMaterial(row: McpServerRecord, saved: BackendCredentials | undefined): { config: Record<string, unknown>; secrets: McpCloudSecrets } {
+  const tools = Object.entries(row.toolPermissions.tools ?? {});
+  // The control plane accepts only allowed defaults, and no limits on a command server.
+  if (Object.values(row.toolPermissions.defaults ?? {}).some((mode) => mode !== "allow")
+    || (row.transport === "stdio" && tools.some(([, mode]) => mode !== "allow"))) throw new Error(MOVE_TOOLS_UNSUPPORTED);
+  const config: Record<string, unknown> = mcpStoredServerSettings(row, false);
+  if (tools.some(([, mode]) => mode === "ask")) config.tool_permissions = { v: 1, tools: Object.fromEntries(tools) };
+  if (row.oauthClientMode === "metadata") delete config.oauth_client_id;
+  const secrets: McpCloudSecrets = {};
+  const env = Object.keys(row.env ?? {}).filter((name) => row.env![name] === MCP_SECRET_SENTINEL);
+  if (env.length) secrets.env = Object.fromEntries(env.map((name) => [name, requiredSecret(saved?.env?.[name], name)]));
+  if (row.transport !== "stdio") {
+    const names = new Set([
+      ...Object.keys(row.headers ?? {}).filter((name) => row.headers![name] === MCP_SECRET_SENTINEL),
+      ...[...(row.headerNames ?? []), ...(row.headerName ? [row.headerName] : [])].filter((name) => row.headers?.[name] === undefined),
+    ]);
+    if (names.size) secrets.headers = Object.fromEntries([...names].map((name) => [name, requiredSecret(headerValue(saved, name), name)]));
+    if (row.auth === "oauth" && row.oauthClientId && saved?.oauthSecret?.clientId === row.oauthClientId) secrets.oauthClientSecret = saved.oauthSecret.value;
+  }
+  return { config, secrets };
+}
+
+export const mcpMoveToCloudInputSchema = z
+  .object({ previous: z.record(z.string(), z.unknown()), organizationId: z.uuid(), serverId: z.uuid() })
+  .strict();
+
+export type McpMoveToCloudResult = McpStoredDeleteResult & { extension: { id: string; revision: number } };
+
+/** This computer → Myself: the copy in Zeros is written first, then the server here is soft-deleted, so a failure
+ *  leaves one copy. A failed removal here takes the Zeros copy back out; only if that also fails do both remain,
+ *  and the error says so. The settings lock is not held across the upload; the removal checks `previous` again. */
+export async function moveStoredMcpServerToCloud(
+  input: z.infer<typeof mcpMoveToCloudInputSchema>,
+  store: McpLocalStoreDeps,
+): Promise<McpMoveToCloudResult> {
+  const cloud = store.cloud;
+  if (!cloud) throw new Error("Zeros is unavailable. Sign in and try again.");
+  const vault = store.vault();
+  const material = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+    if (!mcpLocalStoreActive()) throw new Error("This server can’t move to Zeros from here.");
+    const current = matchPrevious(scopeRows(null), input.previous);
+    const account = defaultAccount(current.id);
+    return mcpCloudMaterial(current, account ? vault.readEntry(mcpAccountKey(account.id)) : undefined);
+  });
+  const uploaded = await cloud.save({ organizationId: input.organizationId, serverId: input.serverId, ...material });
+  let credentials = false;
+  try {
+    const result = await vault.exclusive(MCP_SETTINGS_LOCK, async () => {
+      if (!mcpLocalStoreActive()) throw changed();
+      const outcome = deleteStored({ layer: "user", previous: input.previous });
+      credentials = outcome.credentials;
+      return outcome.result;
+    });
+    store.afterWrite?.({ credentials });
+    return { ...result, extension: uploaded };
+  } catch (error) {
+    const rolledBack = await cloud.remove({ organizationId: input.organizationId, serverId: uploaded.id, expectedRevision: uploaded.revision })
+      .then(() => true, () => false);
+    if (!rolledBack) throw new Error("This server is now in Zeros and still on this computer. Remove one of them.");
+    throw error;
+  }
 }
