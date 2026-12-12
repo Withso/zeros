@@ -356,6 +356,7 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
       action: {
         label: "Undo",
         onClick: () => void restoreLocalServer(bridge, { id: removedId, ...(repoRoot ? { repoRoot } : {}) })
+          .then(() => source.refreshGateway())
           .catch((error: unknown) => toast.error(error instanceof Error && error.message ? error.message : "Couldn’t restore this MCP server.")),
       },
     });

@@ -195,7 +195,7 @@ export function McpServerDrawerContent({ row, organizationName, locked, busy, si
                 <p className="text-fg2 m-0 text-3xxs leading-4">{confirm.body}</p>
                 <div className="flex items-center justify-end gap-2">
                   <Button variant="ghost" size="compact" disabled={moving} onClick={() => setConfirmMove(null)}>Cancel</Button>
-                  <Button variant="primary" size="compact" loading={moving} onClick={() => void move(confirmMove!)}>Move</Button>
+                  <Button variant="primary" size="compact" loading={moving} disabled={busy || signingIn || !!placement.lock} onClick={() => void move(confirmMove!)}>Move</Button>
                 </div>
               </div>
             ) : null}
