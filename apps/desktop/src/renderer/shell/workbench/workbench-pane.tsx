@@ -46,7 +46,11 @@ import {
   loadWorkspaceFiles,
 } from "../workspace-files-cache";
 import { ZerosSpinner } from "../../shared/ui/loading";
-import { shouldInitializeFreshWorkspace } from "./fresh-workspace";
+import {
+  armFreshWorkspaceChangesSwitch,
+  disarmFreshWorkspaceChangesSwitch,
+  shouldInitializeFreshWorkspace,
+} from "./fresh-workspace";
 import {
   clearFirstTerminalLanding,
   firstPanelOwner,
@@ -422,6 +426,7 @@ export function WorkbenchPane({
   const lastWorkbenchInteractionRef = useRef(0);
   const markWorkbenchInteraction = () => {
     lastWorkbenchInteractionRef.current = Date.now();
+    disarmFreshWorkspaceChangesSwitch(scope);
   };
   const seenPrByWorkspace = useRef(new Map<string, number | null>());
   // The current repository's key: its pull request number is that repository's.
@@ -467,6 +472,7 @@ export function WorkbenchPane({
     if (firstPanel === "terminal") requestFirstTerminalLanding(scope);
     else clearFirstTerminalLanding(scope);
     dispatch({ type: "RESET_WORKBENCH_TABS", firstPanel });
+    if (firstPanel === "files") armFreshWorkspaceChangesSwitch(scope);
     useTerminalStore.getState().setActiveTerminalTab(folderKey, SETUP_SUBTAB);
   }, [activeWorkspace, chatCwd, folderKey, scope, dispatch]);
 
