@@ -13,6 +13,7 @@ interface BrowserTabFaviconEntry {
 const faviconByFrameName = new Map<string, BrowserTabFaviconEntry>();
 const faviconByOrigin = new Map<string, string>();
 const listenersByFrameName = new Map<string, Set<() => void>>();
+const listenersByOrigin = new Map<string, Set<() => void>>();
 
 function browserTabOrigin(value: string): string | null {
   try {
@@ -79,7 +80,9 @@ export function publishBrowserTabFavicon(
   if (!origin || current?.origin !== origin || !validFaviconDataUrl(dataUrl)) {
     return false;
   }
+  const originChanged = faviconByOrigin.get(origin) !== dataUrl;
   setBounded(faviconByOrigin, origin, dataUrl);
+  if (originChanged) for (const listener of listenersByOrigin.get(origin) ?? []) listener();
   if (current.dataUrl === dataUrl) return true;
   setBounded(faviconByFrameName, frameName, { origin, dataUrl });
   notifyBrowserTabFavicon(frameName);
@@ -122,6 +125,33 @@ export function useBrowserTabFavicon(
   const getSnapshot = useCallback(
     () => currentBrowserTabFavicon(key),
     [key],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+/** The last icon any tab confirmed for this page's origin, for lists of
+ * pages that are not open (the start page's servers). In memory only. */
+export function useBrowserOriginFavicon(pageUrl: string | undefined): string | null {
+  const origin = pageUrl ? (browserTabOrigin(pageUrl) ?? "") : "";
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!origin) return () => undefined;
+      let listeners = listenersByOrigin.get(origin);
+      if (!listeners) {
+        listeners = new Set();
+        listenersByOrigin.set(origin, listeners);
+      }
+      listeners.add(listener);
+      return () => {
+        listeners!.delete(listener);
+        if (listeners!.size === 0) listenersByOrigin.delete(origin);
+      };
+    },
+    [origin],
+  );
+  const getSnapshot = useCallback(
+    () => (origin ? (faviconByOrigin.get(origin) ?? null) : null),
+    [origin],
   );
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

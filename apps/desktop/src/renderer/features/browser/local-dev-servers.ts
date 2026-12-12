@@ -1,4 +1,5 @@
-// Workspace loopback dev servers for the Browser start page.
+// Workspace loopback dev servers for the Browser start page and the empty
+// agent browser tab.
 //
 // One module-level store owns the native probe (`browser:list-local-servers`)
 // and a bounded localStorage history, both keyed by the Local workspace folder
@@ -39,6 +40,8 @@ export interface LocalDevServerHistoryEntry extends LocalDevServer {
   lastSeenAt: number;
 }
 
+/** Persisted as `filter` under LOCAL_DEV_SERVERS_STORAGE_KEY: "all" shows
+ * stopped servers, "online" hides them. */
 export type LocalDevServerFilter = "all" | "online";
 export type LocalDevServerStatus = "online" | "offline" | "unknown";
 
@@ -271,34 +274,49 @@ export function clearOfflineHistory(
   return next.length === history.length ? (history as LocalDevServerHistoryEntry[]) : next;
 }
 
-export function buildLocalDevServerRows(input: {
+/** The start page's two lists. `running` holds the servers the last confirmed
+ * probe saw (port order); before any probe it holds every remembered server,
+ * since none is known to be stopped. `stopped` holds remembered servers the
+ * last probe did not see, most recently seen first. */
+export interface LocalDevServerList {
+  running: LocalDevServerRow[];
+  stopped: LocalDevServerRow[];
+}
+
+/** Rows keep the grouping of the last confirmed probe. While the latest probe
+ * failed every row is "unknown": the last known list stays in place instead of
+ * claiming a status nobody confirmed. */
+export function buildLocalDevServerList(input: {
   history: readonly LocalDevServerHistoryEntry[];
   probe: LocalDevServersProbe | null;
-  filter: LocalDevServerFilter;
-}): LocalDevServerRow[] {
-  const rows = new Map<string, LocalDevServerRow>();
-  const known = input.probe !== null;
-  for (const entry of input.history)
-    rows.set(entry.url, { ...entry, status: known ? "offline" : "unknown" });
+  error?: Error | null;
+  showStopped: boolean;
+}): LocalDevServerList {
+  const confirmed = input.probe !== null && !input.error;
+  const history = new Map(input.history.map((entry) => [entry.url, entry]));
+  const online = new Map<string, LocalDevServerRow>();
   for (const server of input.probe?.servers ?? []) {
-    const previous = rows.get(server.url);
-    rows.set(server.url, {
+    const previous = history.get(server.url);
+    online.set(server.url, {
       ...server,
       lastSeenAt: input.probe!.updatedAt,
-      status: "online",
+      status: confirmed ? "online" : "unknown",
       cwd: server.cwd ?? previous?.cwd,
       title: server.title ?? previous?.title,
       processName: server.processName ?? previous?.processName,
     });
   }
-  const rank = (row: LocalDevServerRow) => (row.status === "online" ? 0 : 1);
-  return [...rows.values()]
-    .filter((row) => input.filter === "all" || row.status === "online")
-    .sort(
-      (a, b) =>
-        rank(a) - rank(b) ||
-        (a.status === "online" ? a.port - b.port : b.lastSeenAt - a.lastSeenAt),
-    );
+  const remembered = input.history
+    .filter((entry) => !online.has(entry.url))
+    .map((entry): LocalDevServerRow => ({ ...entry, status: confirmed ? "offline" : "unknown" }))
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt || a.port - b.port);
+  if (input.probe === null) {
+    return { running: remembered.sort((a, b) => a.port - b.port), stopped: [] };
+  }
+  return {
+    running: [...online.values()].sort((a, b) => a.port - b.port),
+    stopped: input.showStopped ? remembered : [],
+  };
 }
 
 export interface LocalDevServerScopeRequest {
@@ -504,15 +522,40 @@ export function useLocalDevServers(
   const getState = useCallback(() => store.getState(scope), [store, scope]);
   const state = useSyncExternalStore(store.subscribe, getState, getState);
   const filter = useSyncExternalStore(store.subscribe, store.getFilter, store.getFilter);
-  const rows = useMemo(
-    () => buildLocalDevServerRows({ history: state.history, probe: state.probe, filter }),
-    [state.history, state.probe, filter],
+  const showStopped = filter === "all";
+  const list = useMemo(
+    () =>
+      buildLocalDevServerList({
+        history: state.history,
+        probe: state.probe,
+        error: state.error,
+        showStopped,
+      }),
+    [state.history, state.probe, state.error, showStopped],
   );
   const hasOffline = useMemo(() => {
     const online = new Set((state.probe?.servers ?? []).map((server) => server.url));
     return state.history.some((entry) => !online.has(entry.url));
   }, [state.history, state.probe]);
   const clearHistory = useCallback(() => store.clearHistory(scope), [store, scope]);
-  const setFilter = useCallback((next: LocalDevServerFilter) => store.setFilter(next), [store]);
-  return { available, state, filter, rows, hasOffline, clearHistory, setFilter };
+  const setShowStopped = useCallback(
+    (next: boolean) => store.setFilter(next ? "all" : "online"),
+    [store],
+  );
+  /** An explicit check: skips the polling gap and shares a probe in flight. */
+  const checkNow = useCallback(() => store.refresh(scope, { force: true }), [store, scope]);
+  // Nothing has answered for this workspace yet: a genuine cold read.
+  const checking = available && nativeReady && state.probe === null && state.error === null;
+  return {
+    available,
+    nativeReady,
+    state,
+    list,
+    checking,
+    showStopped,
+    hasOffline,
+    clearHistory,
+    setShowStopped,
+    checkNow,
+  };
 }

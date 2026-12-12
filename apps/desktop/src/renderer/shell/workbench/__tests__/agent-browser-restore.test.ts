@@ -498,3 +498,76 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     expect(currentBrowserSessionActivity(restored.browserSessionId)).toBeNull();
   });
 });
+
+describe("an agent's Browser tab before its first page", () => {
+  function blankAgentTab(conversation: string): WorkbenchTab {
+    return createBrowserTab({ browserConversationId: conversation });
+  }
+
+  function serveLocalServers() {
+    // Server checks poll only for a focused, visible window.
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "browser_session_capture") return { dataUrl: null };
+      if (command === "browser:list-local-servers") {
+        return {
+          root: FOLDER,
+          servers: [{ port: 5173, url: "http://localhost:5173", title: "Vite App", cwd: FOLDER }],
+        };
+      }
+      return null;
+    });
+  }
+
+  it("lists the workspace's servers and opens one in a new preview tab", async () => {
+    const conversation = conversationId();
+    const tab = blankAgentTab(conversation);
+    await seedConversation(conversation, tab);
+    serveLocalServers();
+    const { useWorkspaceStore } = await import("../../../state/store");
+    const { defaultScopeFor } = await import("../tab-model");
+    useWorkspaceStore.setState({
+      chats: [{ id: conversation, folder: FOLDER, title: "Browse", agentName: "Claude Code" } as ChatThread],
+      workbenchByScope: { [FOLDER]: { ...defaultScopeFor(FOLDER), tabs: [tab], activeId: tab.id } },
+    });
+
+    await render(tab, true);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(host.textContent).toContain("Claude Code’s browser opens here when it visits a page.");
+    expect(host.textContent).not.toContain("will appear here");
+    const row = host.querySelector<HTMLButtonElement>('[aria-label="Open Vite App in a new tab, Running"]');
+    expect(row).not.toBeNull();
+
+    act(() => row!.click());
+
+    const slice = useWorkspaceStore.getState().workbenchByScope[FOLDER]!;
+    const opened = slice.tabs.find((candidate) => candidate.id !== tab.id)!;
+    expect(opened).toMatchObject({ type: "browser", url: "http://localhost:5173/" });
+    expect(opened.browserConversationId).toBeUndefined();
+    expect(slice.activeId).toBe(opened.id);
+    // The agent's own page is never opened as the user from the list.
+    expect(restoreCalls()).toEqual([]);
+  });
+
+  it("gives way to the agent's page once it opens one", async () => {
+    const conversation = conversationId();
+    const tab = blankAgentTab(conversation);
+    await seedConversation(conversation, tab);
+    serveLocalServers();
+
+    await render(tab, true);
+    expect(host.textContent).toContain("Local servers");
+
+    const { publishBrowserSessionActivity } = await import(
+      "../../../features/browser/browser-session-activity-store"
+    );
+    await act(async () => {
+      publishBrowserSessionActivity(liveState(conversation, { actor: "agent", loading: false }));
+    });
+
+    expect(host.textContent).not.toContain("Local servers");
+  });
+});

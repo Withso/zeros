@@ -4,7 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { Command, CommandItem, CommandList } from "../command";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "../dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../dropdown-menu";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -60,6 +67,27 @@ describe("the current choice in a menu", () => {
     expect(classes(current)).toContain("data-[state=checked]:bg-selected-bg");
     expect(classes(current)).not.toContain("pr-8");
     expect(other!.getAttribute("data-state")).toBe("unchecked");
+  });
+
+  it("puts a lone on/off option's check at the row's end when asked", () => {
+    const toggle = (indicator?: "column" | "end") => createElement(
+      DropdownMenu, { open: true },
+      createElement(DropdownMenuTrigger, null, "Options"),
+      createElement(DropdownMenuContent, null,
+        createElement(DropdownMenuCheckboxItem, { checked: true, indicator }, "Show stopped servers")),
+    );
+    mount(toggle("end"));
+    const row = document.querySelector('[role="menuitemcheckbox"]');
+    expect(row!.getAttribute("aria-checked")).toBe("true");
+    expect(classes(row)).toContain("pr-8");
+    expect(classes(row)).not.toContain("pl-8");
+    expect(classes(row!.querySelector("svg")?.closest("span.absolute") ?? null)).toContain("right-2");
+    act(() => root?.unmount());
+    host?.remove();
+    mount(toggle());
+    const column = document.querySelector('[role="menuitemcheckbox"]');
+    expect(classes(column)).toContain("pl-8");
+    expect(classes(column!.querySelector("svg")?.closest("span.absolute") ?? null)).toContain("left-2");
   });
 
   it("marks a Command row as current without a check", () => {
