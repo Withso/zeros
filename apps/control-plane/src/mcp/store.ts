@@ -7,7 +7,7 @@ import { McpUuidSchema, type RuntimeMcpServer } from "../cloud/contract.js";
 import { openMcpMaterial, sealMcpMaterial, type McpBinding, type McpEnvelope } from "./envelope.js";
 import type { McpRepository } from "./repositories.js";
 import { defaultMcpAccount, MCP_GRANT_CONNECTED, mcpAccounts, type McpAccount } from "./accounts.js";
-import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, type McpChoices, type McpOmission } from "./choices.js";
+import { mcpChoices, mcpRepositoryChoice, mcpRepositoryChoiceTarget, mcpRequired, type McpChoices, type McpOmission } from "./choices.js";
 import { McpConfigSchema, McpDraftSchema, McpRepositorySchema, McpRepositoryIdSchema, McpSecretsPatchSchema, McpWriteSchema,
   materializeMcp, mcpBothRunNames, mergeMcpSecrets, newOAuthBinding, reconcileToolPermissions, sameOAuthIdentity, selectMcpEntries, selectMcpEntriesByOwner, TOO_MANY_MCP_TOOLS, tooManyMcpTools, toolPermissionsOf,
   unpromptedOffTools, withToolPermissions, type McpConfig, type McpDraft, type McpSecrets } from "./model.js";
@@ -17,7 +17,7 @@ export interface McpRow {
   config: McpConfig; secret_names: { env: string[]; headers: string[]; oauthClientSecret: boolean };
   secret_envelope: McpEnvelope; oauth_binding: string; updated_at: Date; connected?: boolean; legacy_grant?: boolean;
   /** Resolve only: the caller's choices for the repository resolved. */
-  turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null;
+  turned_off?: boolean; excluded?: boolean; chosen_account_id?: string | null; required?: boolean;
 }
 export interface McpExtension {
   id: string; kind: "mcp"; owner: "organization" | "user"; repository: string | null; revision: number; config: McpConfig;
@@ -26,7 +26,7 @@ export interface McpExtension {
    * response loosely and ignore it; `oauth.status` stays the Default's. */
   accounts: McpAccount[];
   /** Ignored by clients in the field like `accounts`. See McpChoices. */
-  use: McpChoices["use"]; usedIn: McpChoices["usedIn"]; accountRepositories: McpChoices["accountRepositories"];
+  use: McpChoices["use"]; required: McpChoices["required"]; usedIn: McpChoices["usedIn"]; accountRepositories: McpChoices["accountRepositories"];
 }
 /** `toolPermissions` sends `tool_permissions`. Desktops and workers in the
  * field parse runtime servers strictly and cannot prompt, so by default they
@@ -67,7 +67,7 @@ export function uuid(value: string): string {
   if (!result.success) throw mcpNotFound();
   return result.data.toLowerCase();
 }
-const noChoices = (): McpChoices => ({ use: true, usedIn: { excluded: [] }, accountRepositories: [] });
+const noChoices = (): McpChoices => ({ use: true, required: false, usedIn: { excluded: [] }, accountRepositories: [] });
 const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts: McpAccount[], choices: McpChoices): McpExtension => ({
   id: row.id, kind: row.kind, owner: row.owner_user_id ? "user" : "organization", repository: row.repository,
   revision: row.revision, config: withToolPermissions(McpConfigSchema.parse(row.config)), secrets: row.secret_names,
@@ -75,6 +75,27 @@ const publicRow = (row: McpRow, userId: string, role: OrganizationRole, accounts
   updatedAt: row.updated_at.toISOString(), oauth: { status: row.connected ? "connected" : "needs-auth" }, accounts, ...choices,
 });
 const connected = MCP_GRANT_CONNECTED;
+export const mcpServerRequired = () => new HttpError(409, "mcp_server_required", "Your organization's admins require this server, so it stays on");
+/** D87: an older one-per-person cloud workspace receives its servers in its
+ * worker configuration, which follows login_revision. A member choice that
+ * changes the servers it delivers publishes another configuration, so the
+ * change reaches the worker before its next turn; the worker applies it once
+ * idle. Shared workspaces resolve each turn and need nothing. `userId` null:
+ * every creator in the organization. */
+export async function reloadCreatorWorkspaces(tx: Tx, organizationId: string, userId: string | null): Promise<void> {
+  const reloaded = await tx.query(`UPDATE cloud_v2_workspaces SET login_revision=login_revision+1
+    WHERE org_id=$1 AND ($2::uuid IS NULL OR creator_user_id=$2) AND execution_mode<>'active' AND state IN ('creating','starting','running')`,
+  [organizationId, userId]);
+  if (reloaded.rowCount) await tx.query("SELECT pg_notify('zeros_cloud_v2_logins',$1)", [JSON.stringify({ organizationId, ownerUserId: userId })]);
+}
+/** D81 without both run: a required organization server that runs in this
+ * repository takes its name from the caller's own server of the same name,
+ * which this resolve skips, switched off or not. Both run delivers both. */
+function withoutCopiesOfRequired<T extends McpRow & Parameters<typeof selectMcpEntries>[0][number]>(view: readonly T[], userId: string, repository: string): T[] {
+  const shared = selectMcpEntries(view.filter(row => row.owner_user_id === null), userId, repository);
+  const required = new Set(shared.filter(row => row.required && !row.excluded).map(row => row.config.name));
+  return required.size ? view.filter(row => row.owner_user_id === null || !required.has(row.config.name)) : view.slice();
+}
 /** Until the grant key moves to account_id, a member has one account per server. */
 export const mcpAccountLimit = () => new HttpError(409, "mcp_account_limit", "Only one account per MCP server is available for now");
 
@@ -292,9 +313,30 @@ export class McpStore {
       const row = await this.read(tx, organizationId, userId, id);
       if (row.owner_user_id !== null) throw new HttpError(422, "mcp_use_unsupported", "Only a server your organization shares can be turned off for yourself");
       userId = uuid(userId);
-      if (parsed.data.use) await tx.query("DELETE FROM organization_mcp_member_off WHERE extension_id=$1 AND user_id=$2", [row.id, userId]);
-      else await tx.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [row.id, row.org_id, userId]);
+      // D81: a required server stays on for everyone, its admins included.
+      if (!parsed.data.use && (await tx.query<{ required: boolean }>(`SELECT ${mcpRequired("$1")} AS required`, [row.id])).rows[0]!.required)
+        throw mcpServerRequired();
+      const changed = parsed.data.use ? await tx.query("DELETE FROM organization_mcp_member_off WHERE extension_id=$1 AND user_id=$2", [row.id, userId])
+        : await tx.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [row.id, row.org_id, userId]);
+      if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, userId);
       return (await mcpChoices(tx, userId, [row.id])).get(row.id)!;
+    });
+  }
+  /** D81: an organization admin requires a shared server ("Members can turn
+   * it off" off), or lets members turn it off again. Members' turn-offs are
+   * kept and ignored while it is required, so they return when it is not. */
+  async setRequired(organizationId: string, userId: string, id: string, raw: unknown): Promise<McpChoices> {
+    const parsed = z.object({ required: z.boolean() }).strict().safeParse(raw);
+    if (!parsed.success) throw new HttpError(422, "invalid_mcp_request", "Invalid MCP request");
+    return withSystemTx(this.pool, async tx => {
+      const role = await this.mutation(tx, organizationId, userId), row = await this.read(tx, organizationId, userId, id);
+      if (row.owner_user_id !== null) throw new HttpError(422, "mcp_required_unsupported", "Only a server your organization shares can be required");
+      if (!roleAtLeast(role, "admin")) throw new HttpError(403, "forbidden", "Requires admin role");
+      const changed = parsed.data.required
+        ? await tx.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1) ON CONFLICT DO NOTHING", [row.id])
+        : await tx.query("DELETE FROM organization_mcp_required WHERE extension_id=$1", [row.id]);
+      if (changed.rowCount) await reloadCreatorWorkspaces(tx, row.org_id, null);
+      return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
     });
   }
   /** D45 Used in: whoever can edit the server includes it in, or excludes it
@@ -312,10 +354,12 @@ export class McpStore {
       // Including again removes this repository's rows, so a repository
       // excluded under a former name is included too; another repository's
       // row under this name stays.
-      await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND ${mcpRepositoryChoiceTarget("x", "$2", "$3", "$4")}`,
-        [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository, admitted.repositoryId)]);
+      const removed = (await tx.query(`DELETE FROM organization_mcp_repository_exclusions x WHERE x.extension_id=$1 AND ${mcpRepositoryChoiceTarget("x", "$2", "$3", "$4")}`,
+        [row.id, repository, admitted.repositoryId, await this.recordedRepositoryIds(tx, row, uuid(userId), repository, admitted.repositoryId)])).rowCount ?? 0;
       if (!used) await tx.query("INSERT INTO organization_mcp_repository_exclusions(extension_id,repository,repository_id) VALUES($1,$2,$3)",
         [row.id, repository, admitted.repositoryId]);
+      // Only a choice that changes: a repeated one (a retry) publishes nothing.
+      if (used ? removed > 0 : removed === 0) await reloadCreatorWorkspaces(tx, row.org_id, row.owner_user_id);
       return (await mcpChoices(tx, uuid(userId), [row.id])).get(row.id)!;
     });
   }
@@ -425,7 +469,9 @@ export class McpStore {
       if (admittedWorkspace && !repositoryId)
         throw new HttpError(409, "mcp_repository_identity_required", "Verify this workspace's original repository before loading its tools.");
       const rows = (await tx.query<McpRow>(`SELECT e.*,
-          (e.owner_user_id IS NULL AND EXISTS(SELECT 1 FROM organization_mcp_member_off o WHERE o.extension_id=e.id AND o.user_id=$2)) AS turned_off,
+          (e.owner_user_id IS NULL AND EXISTS(SELECT 1 FROM organization_mcp_member_off o WHERE o.extension_id=e.id AND o.user_id=$2)
+            AND NOT ${mcpRequired("e.id")}) AS turned_off,
+          (e.owner_user_id IS NULL AND ${mcpRequired("e.id")}) AS required,
           EXISTS(SELECT 1 FROM organization_mcp_repository_exclusions x WHERE x.extension_id=e.id AND ${mcpRepositoryChoice("x", "$3", "$4")}) AS excluded,
           (SELECT m.account_id FROM organization_mcp_account_repositories m WHERE m.extension_id=e.id AND m.owner_user_id=$2
             AND ${mcpRepositoryChoice("m", "$3", "$4")} ORDER BY m.repository=$3 DESC,m.created_at DESC LIMIT 1) AS chosen_account_id
@@ -442,14 +488,15 @@ export class McpStore {
       const view = rows.map(row => ({ ...row, ownerUserId: row.owner_user_id, repository: row.repository === null ? null : repository }));
       const bothRun = this.bothRun && delivery.bothRun === true;
       const { entries: selected, offByCopy } = bothRun ? selectMcpEntriesByOwner(view, userId, repository)
-        : { entries: selectMcpEntries(view, userId, repository), offByCopy: new Set<string>() };
+        : { entries: selectMcpEntries(withoutCopiesOfRequired(view, userId, repository), userId, repository), offByCopy: new Set<string>() };
       const result: McpResolution = { servers: [], accounts: new Map(), omitted: [] };
       const owners = new Map<string, "user" | "organization">();
       for (const row of selected) {
         // D57 needs no stored conversion: the own copy that is off is read
         // here, so nothing writes organization_extensions or the member's
         // choices, and switching the copy on or removing it lets both run.
-        const reason = row.turned_off || offByCopy.has(row.id) ? "turned_off" : row.excluded ? "excluded" : undefined;
+        // D81: a required server ignores the caller's turn-off and own off copy; Used in still applies.
+        const reason = row.turned_off || (offByCopy.has(row.id) && !row.required) ? "turned_off" : row.excluded ? "excluded" : undefined;
         if (reason && !delivery.startedWith?.has(row.id)) { result.omitted.push({ id: row.id, name: McpConfigSchema.parse(row.config).name, reason }); continue; }
         result.servers.push(this.runtime(row, delivery));
         owners.set(row.id, row.owner_user_id ? "user" : "organization");

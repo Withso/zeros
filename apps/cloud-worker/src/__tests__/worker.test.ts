@@ -275,6 +275,88 @@ describe("worker bridge routing through a fake relay", () => {
     drivers[1].complete(); await worker.flush();
   });
 
+  describe("servers a configuration leaves out (D87)", () => {
+    const server = (name: string) => ({ id: randomUUID(), name, transport: "http", url: `https://${name}.example.test` });
+    const upstream = (driver: FakeDriver) => Object.keys(driver.opened?.mcpServers ?? {}).filter(name => name !== "zeros_workspace");
+    const key = (entry: { name: string; id: string }) => `${entry.name}_${entry.id.replaceAll("-", "")}`;
+    // A method the gateway refuses on a server it still serves (405), and on one it no longer has (404).
+    const status = async (driver: FakeDriver, entry: { id: string }) => {
+      const served = Object.values(driver.opened!.mcpServers!).find(value => value.url.endsWith(`/mcp/${entry.id}`))!;
+      return (await fetch(served.url, { method: "PUT", headers: served.headers })).status;
+    };
+
+    it("keeps one its person's choice left out for the running turn only, never for a turn that starts meanwhile", async () => {
+      const { relay, drivers, worker, chat, prompt } = await setup();
+      const stays = server("stays"), chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", mcpServers: [stays, chosen] });
+      const first = await chat("first");
+      await relay.request(CLIENT_A, prompt(first));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      await relay.receive({ ...config, loginRevision: "2", mcpServers: [stays], mcpKeepRunning: [chosen.id] });
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // Another chat's turn starts while the first runs: it never gets the kept server.
+      const second = await chat("second");
+      await relay.request(CLIENT_A, prompt(second));
+      await expect.poll(() => drivers[1]?.prompts.length).toBe(1);
+      expect(upstream(drivers[1])).toEqual([key(stays)]);
+      // The first turn ends: the kept server goes, though the second turn still runs.
+      drivers[0].complete(); await worker.flush();
+      await expect.poll(() => status(drivers[0], chosen)).toBe(404);
+      await relay.request(CLIENT_A, prompt(first));
+      await expect.poll(() => drivers.length).toBe(3);
+      expect(upstream(drivers[2])).toEqual([key(stays)]);
+      drivers[1].complete(); drivers[2].complete(); await worker.flush();
+    });
+
+    it("drops one an admin turned off, deleted or scoped away at once, even while a turn runs", async () => {
+      const { relay, drivers, worker, chat, prompt } = await setup();
+      const removed = server("removed"), chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", mcpServers: [removed, chosen] });
+      const sessionId = await chat();
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      // Only the member's choice is listed to keep.
+      await relay.receive({ ...config, loginRevision: "2", mcpServers: [], mcpKeepRunning: [chosen.id] });
+      expect(await status(drivers[0], removed)).toBe(404);
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // From an older control plane (no list) nothing is kept.
+      await relay.receive({ ...config, loginRevision: "3", mcpServers: [] });
+      expect(await status(drivers[0], chosen)).toBe(404);
+      drivers[0].complete(); await worker.flush();
+    });
+
+    it("keeps it while the turn's background discovery is pending, and drops it when the chat's history is cut", async () => {
+      const { relay, drivers, worker, chat, prompt, op } = await setup();
+      const chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", historyReplacement: 1, mcpServers: [chosen] });
+      const sessionId = await chat();
+      await op("messages.import", { chatId: "chat", messages: [{ msgId: "one", kind: "text", createdAt: 1,
+        payload: JSON.stringify({ id: "one", kind: "text", role: "user", text: "fixture", createdAt: 1 }) }] });
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      await relay.receive({ ...config, loginRevision: "2", historyReplacement: 1, mcpServers: [], mcpKeepRunning: [chosen.id] });
+      (drivers[0] as { backgroundWorkPending?: boolean }).backgroundWorkPending = true;
+      drivers[0].complete(); await worker.flush();
+      expect(await status(drivers[0], chosen)).toBe(405);
+      // Cutting the history retires the chat's route without a driver callback.
+      expect(await op("messages.truncateFrom", { chatId: "chat", fromMsgId: "one" })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+      await worker.flush();
+      await expect.poll(() => status(drivers[0], chosen)).toBe(404);
+    });
+
+    it("drops one at once when no turn is running", async () => {
+      const { relay, drivers, worker, chat, prompt } = await setup();
+      const chosen = server("chosen");
+      await relay.receive({ ...config, loginRevision: "1", mcpServers: [chosen] });
+      const sessionId = await chat();
+      await relay.request(CLIENT_A, prompt(sessionId));
+      await expect.poll(() => drivers[0]?.prompts.length).toBe(1);
+      drivers[0].complete(); await worker.flush();
+      await relay.receive({ ...config, loginRevision: "2", mcpServers: [], mcpKeepRunning: [chosen.id] });
+      expect(await status(drivers[0], chosen)).toBe(404);
+    });
+  });
+
   it.each(["low", "high", "max", "ultracode"])("opens a pinned chat with its %s effort at the native driver", async effort => {
     const { relay, drivers, op } = await setup();
     await op("chats.upsert", { chat: { id: "cheap-chat", folder: WORKSPACE_KEY, agentId: "codex", model: "gpt-6-luna", effort } });
