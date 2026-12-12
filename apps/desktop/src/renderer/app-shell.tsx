@@ -60,6 +60,7 @@ import { UpdateNotifications } from "./features/update/update-notifications";
 import { ReleaseCandidatesSync } from "./features/update/release-candidates-sync";
 import { useCopyLogsHotkey } from "./shell/use-copy-logs-hotkey";
 import { useNewTabHotkeys } from "./shell/use-new-chat-hotkey";
+import { useGoHomeHotkey } from "./shell/use-go-home-hotkey";
 import { useOpenBrowserHotkey } from "./shell/use-open-browser-hotkey";
 import { useShortcutsHotkey } from "./shell/use-shortcuts-hotkey";
 import { ShortcutsPalette } from "./shell/shortcuts-palette";
@@ -751,6 +752,8 @@ function ShellRouter() {
     [],
   );
   useCommandPaletteHotkey(toggleCommands);
+  // ⇧⌘H goes Home from every page, Settings included.
+  useGoHomeHotkey();
 
   // ⇧⌘L copies recent app logs — an INTERNAL feature; the listener only
   // attaches for allowlisted accounts with the flag on (Settings →

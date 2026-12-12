@@ -269,6 +269,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
     label: "Workspace",
     shortcuts: [
       {
+        id: "go-home",
+        label: "Go to Home",
+        keys: ["⇧⌘H"],
+        keywords: ["dashboard", "workspaces"],
+      },
+      {
         id: "create-workspace",
         label: "New tab (create a workspace)",
         keys: ["⌘N"],

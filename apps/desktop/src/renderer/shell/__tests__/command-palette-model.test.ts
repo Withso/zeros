@@ -174,6 +174,13 @@ const capabilityInput = {
   feedback: false,
 };
 describe("supported command availability", () => {
+  it("shows the Go Home chord on Go to Dashboard", () => {
+    const home = actionPaletteEntries(paletteCapabilities(capabilityInput)).find(
+      (entry) => entry.id === "action:home",
+    );
+    expect(home?.shortcut).toBe("⇧⌘H");
+  });
+
   it("offers local workspace tools but never disabled experimental or feedback actions", () => {
     const ids = actionPaletteEntries(paletteCapabilities(capabilityInput)).map(
       (entry) => entry.id,
