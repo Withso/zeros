@@ -10,7 +10,8 @@ import { showcaseMiddleware } from "./scripts/showcase-server.mjs";
 const rendererServeRoots = [
   "index.html", "agent-control.html", "public", "apps/desktop/src/renderer", "apps/desktop/src/assets",
   "apps/desktop/shared", "apps/desktop/src/engine/runtime.ts", "apps/desktop/src/engine/git/branch-naming.ts",
-  "apps/desktop/src/engine/settings/env-names.ts", "apps/control-plane/src/cloud/channels.json",
+  "apps/desktop/src/engine/settings/env-names.ts", "apps/desktop/src/engine/settings/remote-identity-key.ts",
+  "apps/control-plane/src/cloud/channels.json",
   // Synthetic data shared by the Personal and sidebar development harnesses.
   "scripts/__tests__/fixtures/organization-list.json",
   "packages", "catalogs", "styles", "node_modules",

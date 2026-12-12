@@ -33,10 +33,11 @@ if (!getSetting("customize:selection", null))
 // fixture's catalog, including its backup, before adding its two projects.
 setSetting("projects-v1", []);
 setSetting("projects-v1-backup", []);
-upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A" });
+const redesignFixture = new URLSearchParams(location.search).get("servers") === "redesign";
+// The redesign's Repo A is a checkout of the organization's acme/app (D84).
+upsertProject({ repoRoot: "/fixture/repo-a", name: "Repo A", ...(redesignFixture ? { originUrl: "https://github.com/acme/app.git" } : {}) });
 upsertProject({ repoRoot: "/fixture/repo-b", name: "Repo B" });
 const libraries = new Map<string, ExtensionEntry[]>();
-const redesignFixture = new URLSearchParams(location.search).get("servers") === "redesign";
 // `?servers=redesign` also seeds the Skills tab: a skill, one whose front matter isn't closed,
 // the built-in skills and another tool's skill on disk.
 if (redesignFixture)

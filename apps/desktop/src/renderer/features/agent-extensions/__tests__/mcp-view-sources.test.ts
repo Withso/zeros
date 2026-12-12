@@ -30,7 +30,7 @@ vi.mock("../mcp-cloud-api", async () => {
 });
 
 const {
-  cloudRows, foundRows, inheritedRows, localRows, localWriteParams, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn,
+  canSwitchUsedIn, cloudRows, foundRows, inheritedRows, localRows, localWriteParams, repositoryViewRows, rowOrigin, setMemberUse, setRepositoryAccount, setServerUsedIn,
   useCloudMcpSource,
 } = await import("../customize/mcp-view-sources");
 
@@ -115,6 +115,49 @@ describe("member choices", () => {
     ]);
     expect(also.map((row) => rowOrigin(row, "Acme"))).toEqual(["Acme", "Acme", "Myself", "This computer", "Acme"]);
     expect(rowOrigin(also[0]!, null)).toBe("Organization");
+  });
+
+  it("keep a row switched in the list where it was until the view opens again (D83)", () => {
+    const cloud = cloudRows([
+      extension("a", "organization", "notion", { usedIn: { excluded: ["acme/app"] } }),
+      extension("b", "organization", "sentry", { usedIn: { excluded: [] } }),
+      extension("c", "organization", "vercel", { usedIn: { excluded: ["acme/app"] } }),
+    ], { editable: true });
+    const local = localRows({ servers: [{ name: "postgres", command: "pg" }], gateway: undefined, view: "local", storage: "local", canEdit: true });
+    const list = (placed?: ReadonlyMap<string, boolean>) => repositoryViewRows("acme/app", cloud, local, placed).also.map((row) => [row.key, row.notUsedHere ?? false]);
+    expect(list()).toEqual([["cloud:b", false], ["local:postgres", false], ["cloud:a", true], ["cloud:c", true]]);
+    // notion was just switched on (it was off) and sentry off (it was on): each keeps its place, with its new state.
+    const switched = cloudRows([
+      extension("a", "organization", "notion", { usedIn: { excluded: [] } }),
+      extension("b", "organization", "sentry", { usedIn: { excluded: ["acme/app"] } }),
+      extension("c", "organization", "vercel", { usedIn: { excluded: ["acme/app"] } }),
+    ], { editable: true });
+    const placed = new Map([["cloud:a", false], ["cloud:b", true]]);
+    expect(repositoryViewRows("acme/app", switched, local, placed).also.map((row) => [row.key, row.notUsedHere ?? false]))
+      .toEqual([["cloud:b", true], ["local:postgres", false], ["cloud:a", false], ["cloud:c", true]]);
+    // Opened again, each takes its usual place.
+    expect(repositoryViewRows("acme/app", switched, local).also.map((row) => row.key)).toEqual(["cloud:a", "local:postgres", "cloud:b", "cloud:c"]);
+  });
+
+  it("offer the list switch to whoever may change Used in (D83, D85)", () => {
+    const rows = cloudRows([
+      extension("admin", "organization", "notion", { canEdit: true, usedIn: { excluded: [] } }),
+      extension("member", "organization", "sentry", { canEdit: false, usedIn: { excluded: [] } }),
+      extension("mine", "user", "linear", { usedIn: { excluded: [] } }),
+      extension("repo", "user", "docs", { repository: "acme/app", usedIn: { excluded: [] } }),
+      extension("older", "organization", "vercel", { canEdit: true }),
+    ], { editable: false });
+    // Offline (not editable) still shows it; the page disables it.
+    expect(rows.map(canSwitchUsedIn)).toEqual([true, false, true, false, false]);
+    const local = localRows({ servers: [{ name: "postgres", command: "pg" }], gateway: undefined, view: "local", storage: "local", canEdit: true });
+    expect(canSwitchUsedIn(local[0]!)).toBe(false);
+  });
+
+  it("send Used in for your own server too (D85)", async () => {
+    fixture.choice.mockClear();
+    const [mine] = cloudRows([extension("33333333-3333-4333-8333-333333333333", "user", "linear")], { editable: true });
+    await setServerUsedIn("repo-key", mine!, "acme/app", false);
+    expect(fixture.choice.mock.calls).toEqual([["repo-key", "33333333-3333-4333-8333-333333333333", "acme/app", false]]);
   });
 
   it("send each choice for the server it names, and the Default as no choice", async () => {
