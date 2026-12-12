@@ -897,10 +897,19 @@ describe("a cloud PR's check annotations read on the Mac", () => {
     });
     const urls = githubFetch.mock.calls.map(([url]) => String(url));
     expect(urls).toEqual(["https://api.github.com/graphql",
-      "https://api.github.com/repos/withso/zeros-dev-fixture/check-runs/9001/annotations?per_page=20"]);
+      "https://api.github.com/repos/withso/zeros-dev-fixture/check-runs/9001/annotations?per_page=50", "https://api.github.com/graphql"]);
     const init = githubFetch.mock.calls[1]![1]!;
     expect(init).toMatchObject({ method: "GET", redirect: "error" });
     expect((init.headers as Record<string, string>).accept).toBe("application/vnd.github+json");
+  });
+
+  it("leaves the read to the control plane when the PR moved while its annotations were read", async () => {
+    const { reader, githubFetch } = annotated();
+    let revisions = 0;
+    githubFetch.mockImplementation(async (url) => String(url).includes("/check-runs/") ? Response.json(annotations)
+      : Response.json({ data: graph(++revisions > 1 ? { headRefOid: "c".repeat(40) } : {}) }));
+    expect(await code(reader.annotations(ask))).toBe("MAC_READ_UNAVAILABLE");
+    expect(githubFetch).toHaveBeenCalledTimes(3);
   });
 
   it("answers no reason for a run without annotations", async () => {

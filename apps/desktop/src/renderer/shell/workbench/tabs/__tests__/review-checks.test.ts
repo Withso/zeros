@@ -200,9 +200,9 @@ describe("pull request checks", () => {
       } as unknown as ReviewProvider;
     });
 
-    function View({ data, workspaceId = "local-ws", headSha = "a".repeat(40), withReader = true }: {
-      data: PrChecksResult; workspaceId?: string; headSha?: string; withReader?: boolean }) {
-      const reader = useReviewCheckAnnotations({ provider, workspaceId, prNumber: 7, headSha });
+    function View({ data, workspaceId = "local-ws", withReader = true }: {
+      data: PrChecksResult; workspaceId?: string; withReader?: boolean }) {
+      const reader = useReviewCheckAnnotations({ provider, workspaceId, prNumber: 7 });
       return createElement(ReviewChecksSection, {
         data, loading: false, error: null, prNumber: 7, branch: "topic", onAddToChat: () => {}, onRetry: () => {},
         checkAnnotations: withReader ? reader : undefined,
@@ -305,15 +305,36 @@ describe("pull request checks", () => {
       expect(details()?.textContent).toBe("From the second workspace");
     });
 
-    it("reads an open check again for a new head or run", async () => {
+    it("reads an open check again only when its run changes", async () => {
       await show({ data: failing });
       await act(async () => disclosure("test")!.click());
-      await act(async () => reads[0]!.resolve({ reason: "Old head" }));
-      await show({ data: failing, headSha: "b".repeat(40) });
+      await act(async () => reads[0]!.resolve({ reason: "First run" }));
+      await show({ data: result([check("test", "failure", { checkRunId: 41, completedAt: 1 })]) });
+      expect(details()?.textContent).toBe("First run");
+      await show({ data: result([check("test", "failure", { checkRunId: 51 })]) });
       expect(details()?.textContent).toBe("Loading…");
-      expect(provider.getCheckAnnotations).toHaveBeenCalledTimes(2);
-      await show({ data: result([check("test", "failure", { checkRunId: 51 })]), headSha: "b".repeat(40) });
-      expect(reads.map((read) => read.checkRunId)).toEqual([41, 41, 51]);
+      expect(reads.map((read) => read.checkRunId)).toEqual([41, 51]);
+    });
+
+    it("shows a pull request's reads again after visiting another, and finishes one that was loading", async () => {
+      await show({ data: failing, workspaceId: "local-a" });
+      await act(async () => disclosure("test")!.click());
+      await act(async () => reads[0]!.resolve({ reason: "From A" }));
+      await show({ data: failing, workspaceId: "local-b" });
+      expect(reads.map((read) => read.workspaceId)).toEqual(["local-a", "local-b"]);
+      await show({ data: failing, workspaceId: "local-a" });
+      expect(details()?.textContent).toBe("From A");
+      await act(async () => reads[1]!.resolve({ reason: "From B" }));
+      await show({ data: failing, workspaceId: "local-b" });
+      expect(details()?.textContent).toBe("From B");
+      expect(reads).toHaveLength(2);
+    });
+
+    it("announces what it read", async () => {
+      await show({ data: failing });
+      await act(async () => disclosure("test")!.click());
+      expect(details()?.getAttribute("role")).toBe("status");
+      expect(details()?.getAttribute("aria-live")).toBe("polite");
     });
   });
 });

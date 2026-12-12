@@ -134,7 +134,7 @@ function bounded(reason: string): string | undefined {
 }
 
 /** How many annotations one read asks GitHub for: its first page. */
-const CHECK_ANNOTATIONS_PAGE = 20;
+const CHECK_ANNOTATIONS_PAGE = 50;
 const ANNOTATION_LEVELS = ["failure", "warning", "notice"];
 
 /** Why a check run failed, from its annotations (where GitHub Actions puts a job's failure): failures first, then

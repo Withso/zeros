@@ -488,7 +488,7 @@ describe("cloud GitHub API", () => {
       reason: "Process completed with exit code 1.\nCache restored",
     });
     expect(paths).toContain("/repositories/42/pulls/7");
-    expect(paths).toContain("/repositories/42/check-runs/9001/annotations?per_page=20");
+    expect(paths).toContain("/repositories/42/check-runs/9001/annotations?per_page=50");
     await expect(api.checkAnnotations(target, 7, 9002)).resolves.toEqual({ reason: null });
     await expect(api.checkAnnotations(target, 7, 0)).rejects.toMatchObject({ status: 422 });
   });

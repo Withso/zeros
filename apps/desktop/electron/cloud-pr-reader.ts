@@ -1161,8 +1161,11 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const started = epoch;
       const resolved = await target(parsed.data);
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
-      await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
+      const before = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
       const result = await run(resolved.read, annotationsLookup(parsed.data.checkRunId), started);
+      // As for a diff: the PR must still be the pinned branch's own, at the same revision, once the read is done.
+      const after = await run(resolved.read, revisionLookup(resolved.read, parsed.data.prNumber), started);
+      if (after.headSha !== before.headSha || after.baseSha !== before.baseSha) throw failure.fallback();
       if (epoch !== started || !(await resolved.current())) throw failure.fallback("changed");
       return result;
     },

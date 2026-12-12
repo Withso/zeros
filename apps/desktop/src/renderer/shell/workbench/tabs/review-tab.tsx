@@ -236,7 +236,6 @@ export function ReviewView({
     provider,
     workspaceId,
     prNumber,
-    headSha: snap.pr?.headSha ?? null,
   });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
   const acting = useWorkspaceGitActionClaim(workspaceId);

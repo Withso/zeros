@@ -249,6 +249,8 @@ export function ReviewChecksSection({
               id={reasonId}
               data-review-check-reason=""
               data-review-check-details={details.state}
+              role="status"
+              aria-live="polite"
               aria-busy={details.state === "loading" || undefined}
               className={cn(
                 "m-0 min-w-0 text-xs break-words whitespace-pre-line",

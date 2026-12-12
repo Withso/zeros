@@ -136,7 +136,7 @@ describe("Local pull request checks", () => {
     await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 104 })).resolves.toEqual({
       reason: "Process completed with exit code 1.\nNode.js 16 actions are deprecated.",
     });
-    expect(oct.checks.listAnnotations).toHaveBeenCalledWith({ owner: "fixture", repo: "repository", check_run_id: 104, per_page: 20 });
+    expect(oct.checks.listAnnotations).toHaveBeenCalledWith({ owner: "fixture", repo: "repository", check_run_id: 104, per_page: 50 });
     oct.checks.listAnnotations.mockResolvedValue({ data: [] });
     await expect(getCheckRunAnnotations({ workspaceId: "ws-annotations", checkRunId: 105 })).resolves.toEqual({ reason: null });
   });

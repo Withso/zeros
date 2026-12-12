@@ -50,7 +50,7 @@ const provider = {
 } as Pick<ReviewProvider, "cacheKey" | "hostOrigin" | "getCheckAnnotations"> as ReviewProvider;
 
 function Checks() {
-  const checkAnnotations = useReviewCheckAnnotations({ provider, workspaceId: "harness", prNumber: 7, headSha: "a".repeat(40) });
+  const checkAnnotations = useReviewCheckAnnotations({ provider, workspaceId: "harness", prNumber: 7 });
   return (
     <ReviewChecksSection
       data={{ checks, deployments: [], total: 6, passed: 1, failed: 5, pending: 0 }}
