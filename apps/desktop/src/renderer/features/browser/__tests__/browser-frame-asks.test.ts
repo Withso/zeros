@@ -136,6 +136,30 @@ describe("preview frame asks", () => {
     expect(browserNotices(HOST)).toEqual([]);
   });
 
+  it("leaves a newer ask's card when a late reply settles an older one", async () => {
+    await render({ pageUrl: "http://localhost:5173/" });
+    let reply!: (value: boolean) => void;
+    native.invoke.mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => (reply = resolve)),
+    );
+    await act(async () => emit("browser-frame-permission", ask));
+    await act(async () => runBrowserNoticeAction(HOST, browserNotices(HOST)[0]!.id, 0));
+    // Main settled the first ask and the page asked again before the reply.
+    await act(async () => emit("browser-frame-permission-settled", { id: ask.id }));
+    await act(async () =>
+      emit("browser-frame-permission", { ...ask, id: "frame-permission-2", kinds: ["camera"] }),
+    );
+    await act(async () => reply(true));
+    expect(browserNotices(HOST).map((card) => card.title)).toEqual([
+      "localhost:5173 wants to use your camera",
+    ]);
+    // A settle for the old ask, arriving late too, leaves it as well.
+    await act(async () => emit("browser-frame-permission-settled", { id: ask.id }));
+    expect(browserNotices(HOST)).toHaveLength(1);
+    await act(async () => emit("browser-frame-permission-settled", { id: "frame-permission-2" }));
+    expect(browserNotices(HOST)).toEqual([]);
+  });
+
   it("shows nothing for another tab's frame and drops a card main moved away", async () => {
     await render({ pageUrl: "http://localhost:5173/" });
     await act(async () => emit("browser-frame-permission", { ...ask, frameNames: ["zeros-browser-tab-2"] }));

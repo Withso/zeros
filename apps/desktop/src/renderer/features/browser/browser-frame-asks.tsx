@@ -193,8 +193,15 @@ export function useIframeFrameAsks(input: {
 
   useEffect(() => {
     if (!host || !electron) return;
+    // The card id is per site, so the ask each site's card shows now: a late
+    // reply or settle for an older ask must not close a newer ask's card.
+    const showing = new Map<string, string>();
+    const dismissAsk = (askId: string, origin: string) => {
+      if (showing.get(origin) !== askId) return;
+      showing.delete(origin);
+      dismissBrowserNotice(host, browserFramePermissionNoticeId(origin));
+    };
     const answer = (ask: BrowserFramePermissionAsk, allow: boolean) => {
-      const id = browserFramePermissionNoticeId(ask.origin);
       if (allow) show(ask, true);
       void nativeInvoke<boolean>("browser:frame-permission-answer", {
         id: ask.id,
@@ -204,9 +211,10 @@ export function useIframeFrameAsks(input: {
         .catch(() => false)
         // Main settles the ask (and every tab's card) itself; an ask that was
         // already gone leaves nothing to answer here either.
-        .finally(() => dismissBrowserNotice(host, id));
+        .finally(() => dismissAsk(ask.id, ask.origin));
     };
     const show = (ask: BrowserFramePermissionAsk, answering = false) => {
+      showing.set(ask.origin, ask.id);
       const copy = describeFramePermissionAsk(ask.origin, ask.kinds);
       showBrowserNotice(host, {
         id: browserFramePermissionNoticeId(ask.origin),
@@ -237,14 +245,14 @@ export function useIframeFrameAsks(input: {
           show(ask);
         } else if (shownAsks.has(ask.id)) {
           shownAsks.delete(ask.id);
-          dismissBrowserNotice(host, browserFramePermissionNoticeId(ask.origin));
+          dismissAsk(ask.id, ask.origin);
         }
       }),
       listen<{ id?: unknown }>("browser-frame-permission-settled", (payload) => {
         const origin = typeof payload?.id === "string" ? shownAsks.get(payload.id) : undefined;
         if (origin === undefined) return;
         shownAsks.delete(payload.id as string);
-        dismissBrowserNotice(host, browserFramePermissionNoticeId(origin));
+        dismissAsk(payload.id as string, origin);
       }),
       listen<unknown>("browser-frame-permission-blocked", (payload) => {
         const blocked = parseFramePermissionBlocked(payload);
@@ -258,6 +266,7 @@ export function useIframeFrameAsks(input: {
               ? Camera
               : Mic;
         if (blocked.reason === "system") {
+          showing.delete(blocked.origin);
           dismissBrowserNotice(host, browserFramePermissionNoticeId(blocked.origin));
         }
         showBrowserNotice(host, {
