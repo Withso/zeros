@@ -218,6 +218,27 @@ describe("workbench default slice", () => {
     expect(slice().recentBrowsers).toEqual([]);
   });
 
+  it("resets a new workspace onto Setup when the owner prefers a terminal", () => {
+    freshScope();
+    dispatch({ type: "ADD_WORKBENCH_TAB", tab: createFilesTab("src/a.ts") });
+
+    dispatch({ type: "RESET_WORKBENCH_TABS", firstPanel: "terminal" });
+
+    const active = slice().tabs.find((tab) => tab.id === slice().activeId);
+    expect(active).toMatchObject({ type: "terminal", terminalId: "setup" });
+    expect(slice().tabs.map((tab) => tab.title)).toEqual([
+      "Open file",
+      "Design",
+      "Changes",
+      "Review",
+      "Agents",
+      "Setup",
+    ]);
+
+    dispatch({ type: "RESET_WORKBENCH_TABS", firstPanel: "files" });
+    expect(slice().activeId).toBe(slice().tabs[0].id);
+  });
+
   it("bounds the live per-worktree tab map and retains the newest scope", () => {
     const prefix = `/repo/bounded-${sequence}-`;
     for (

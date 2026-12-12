@@ -996,15 +996,22 @@ export function migrateDesignPresentation(
 export type WorkbenchScopeMap = Record<string, WorkbenchScopeState>;
 
 /** The default slice for a fresh worktree: the fixed blank Files home first,
- *  then pinned Design/Changes/Review and a closable Setup terminal tab. */
-export function defaultTabs(): WorkbenchScopeState {
+ *  then pinned Design/Changes/Review and a closable Setup terminal tab. Files is
+ *  active unless `first` asks for a terminal, which lands on Setup. */
+export function defaultTabs(
+  first: "files" | "terminal" = "files",
+): WorkbenchScopeState {
   const tabs = normalizeWorkbenchTabs([
     createEmptyFilesTab(),
     createTerminalWorkbenchTab("setup", "Setup"),
   ]);
+  const setup =
+    first === "terminal"
+      ? tabs.find((t) => t.type === "terminal" && t.terminalId === "setup")
+      : undefined;
   return {
     tabs,
-    activeId: defaultActiveId(tabs),
+    activeId: setup?.id ?? defaultActiveId(tabs),
     recentBrowsers: [],
     terminalTabsInitialized: true,
   };
