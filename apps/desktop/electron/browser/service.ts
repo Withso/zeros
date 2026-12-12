@@ -671,6 +671,15 @@ export async function startZerosBrowserService(
     const record = records.get(request.browserSessionId);
     if (!record) return failure("The Zeros browser session is unavailable.");
     // The turn's handoff (`close`) never waits: it ends the pause itself.
+    // Nor does a page that is gone: no one holds it, and no Resume shows.
+    if (
+      actor === "agent" &&
+      request.tool !== "close" &&
+      record.pause.paused &&
+      (!record.lease || record.lease.view.webContents.isDestroyed())
+    ) {
+      record.pause.release();
+    }
     if (actor === "agent" && request.tool !== "close" && record.pause.paused) {
       const pausedGeneration = record.interruptionGeneration;
       const outcome = await record.pause.wait();
@@ -1509,6 +1518,9 @@ async function executeTool(
   },
 ): Promise<BrowserToolResult> {
   const args = asRecord(rawArguments);
+  // The turn's handoff ends a Take over on every path, including a page that
+  // is already gone, so the next turn's first action never waits on it.
+  if (tool === "close") record.pause.release();
   let lease = record.lease;
   if (!lease) {
     if (tool === "close") {
@@ -1532,7 +1544,6 @@ async function executeTool(
   lease.navigationApproval = context.navigationApproval;
   if (tool === "close") {
     context.confirmations.clearSession(record.id);
-    record.pause.release();
     lease.actor = "user";
     lease.pointer = null;
     lease.action = null;
@@ -2698,6 +2709,9 @@ function createLease(
       `${details.reason}:${details.exitCode}`,
     );
     context.confirmations.clearSession(record.id);
+    // The page the person took over is gone; a paused agent action would
+    // otherwise wait with no Resume anywhere.
+    record.pause.release();
     record.lease = null;
     publishState(context.options, record, "closed", "renderer-crash");
     void destroyLease(lease);
