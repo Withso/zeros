@@ -136,18 +136,20 @@ export function mcpLogoIdentity(server: RawServer): McpLogoIdentity {
     return { key: catalog ? `catalog:${catalog.id}` : name ? `pkg:${name}` : null, catalog, host: null, letter };
   }
   let host: string | null = null;
+  let origin = "";
   let path = "";
   try {
     const url = new URL(asString(server.url).trim());
     host = url.hostname.toLowerCase().replace(/\.$/, "") || null;
+    origin = `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}`;
     path = url.pathname;
   } catch { /* no host */ }
   const catalog = host ? catalogForHost(host) : null;
-  // One host can serve many unrelated servers (gateways, hosting services), so
-  // an unknown server's logo is keyed by its path too, and one server's
-  // reported icon never becomes another's. The path is hashed because some
-  // servers carry a key in it.
-  return { key: catalog ? `catalog:${catalog.id}` : host ? `host:${host}:${pathKey(path)}` : null, catalog, host, letter };
+  // One host can serve many unrelated servers (gateways, hosting services,
+  // local ports), so an unknown server's logo is keyed by its origin and path,
+  // and one server's reported icon never becomes another's. The path is hashed
+  // because some servers carry a key in it.
+  return { key: catalog ? `catalog:${catalog.id}` : host ? `host:${origin}#${pathKey(path)}` : null, catalog, host, letter };
 }
 
 /** A short FNV-1a digest of a URL path, so cache keys never hold the path. */

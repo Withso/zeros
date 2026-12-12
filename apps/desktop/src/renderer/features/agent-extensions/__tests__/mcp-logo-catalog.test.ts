@@ -39,7 +39,7 @@ describe("MCP logo catalog", () => {
 
   it("keys a server by catalog product, host or package, never by owner", () => {
     expect(mcpLogoIdentity(remote("https://mcp.linear.app/mcp", "issues"))).toMatchObject({ key: "catalog:linear", host: "mcp.linear.app", letter: "I" });
-    expect(mcpLogoIdentity(remote("https://mcp.example.com/mcp?token=secret"))).toMatchObject({ key: expect.stringMatching(/^host:mcp\.example\.com:[0-9a-z]+$/), catalog: null });
+    expect(mcpLogoIdentity(remote("https://mcp.example.com/mcp?token=secret"))).toMatchObject({ key: expect.stringMatching(/^host:https:\/\/mcp\.example\.com#[0-9a-z]+$/), catalog: null });
     expect(mcpLogoIdentity(remote("https://mcp.example.com/mcp?token=other")).key).toBe(mcpLogoIdentity(remote("https://mcp.example.com/mcp")).key);
   });
 
@@ -48,6 +48,12 @@ describe("MCP logo catalog", () => {
     const two = mcpLogoIdentity(remote("https://server.example.net/s/abc123def456/mcp"));
     expect(one.key).not.toBe(two.key);
     expect(two.key).not.toContain("abc123def456");
+    const port = (url: string) => mcpLogoIdentity(remote(url)).key;
+    expect(port("http://localhost:3000/mcp")).not.toBe(port("http://localhost:3001/mcp"));
+    expect(port("http://localhost:3000/mcp")).not.toBe(port("https://localhost:3000/mcp"));
+    expect(port("https://Server.Example.net:443/one/mcp")).toBe(one.key);
+    expect(port("https://user:secret@server.example.net/one/mcp")).toBe(one.key);
+    expect(port("http://localhost:3000/mcp")).toMatch(/^host:http:\/\/localhost:3000#[0-9a-z]+$/);
     expect(mcpLogoIdentity(stdio("npx", ["-y", "@notionhq/notion-mcp-server"])).key).toBe("catalog:notion");
     expect(mcpLogoIdentity(stdio("npx", ["-y", "some-tool"])).key).toBe("pkg:some-tool");
     expect(mcpLogoIdentity(stdio("./run.sh", [], "  ")).key).toBeNull();
