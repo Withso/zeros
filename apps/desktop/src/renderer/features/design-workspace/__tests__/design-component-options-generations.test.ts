@@ -92,7 +92,7 @@ function render(target: Target) {
       React.createElement(DesignInspector, {
         workspaceId: target.workspaceId ?? "w", folder: "/repo", frame, frameSelected: !target.nodeId, selectedNodeId: target.nodeId ?? null,
         selectedNodeIds, details, lint: null, active: true, canvasBackground: "white",
-        onCanvasBackgroundChange: () => {}, motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {},
+        onCanvasBackgroundChange: () => {},
         zoomActionsRef: { current: null },
       } as never)),
   );

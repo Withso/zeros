@@ -74,21 +74,19 @@
 
 [data-design-workspace-surface],
 [data-design-theme-editor],
-[data-design-motion-settings],
 [data-design-popover] {
   font-family: var(--font-sans);
   font-size: 13px;
 }
 
 /* ── Design UI standard v1 ───────────────────────────────────────────────
- * One geometry for every Design surface (inspector, Layers, Motion, Theme,
+ * One geometry for every Design surface (inspector, Layers, Theme,
  * property popovers): 28px controls, 6px radii, 13px values, 12px in-field
  * labels, soft bg2 fills without resting borders, an inset focus ring. */
 
 /* Property popovers sit on bg3, so their fields, selects and tracks rest one
  * step above it. */
-[data-design-popover],
-[data-design-motion-settings] {
+[data-design-popover] {
   --zd-field-rest: var(--bg3-hover);
 }
 
@@ -330,14 +328,6 @@
   color: var(--fg1);
 }
 
-/* An animated property's diamond takes the Motion accent, under the pointer
- * too. A utility class cannot set it: this file is unlayered and outranks
- * Tailwind's utilities layer. */
-.zd-icon-button[data-motion-active],
-.zd-icon-button[data-motion-active]:hover:not(:disabled) {
-  color: var(--design-selection-stroke);
-}
-
 .zd-icon-button:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -508,14 +498,9 @@
 }
 
 /* W/H end in the word for their sizing (px, %, Hug, Fill), which opens the
- * sizing menu; the value keeps room for four digits in the 280px panel. In
- * Motion mode the keyframe diamond sits just before the word. */
+ * sizing menu; the value keeps room for four digits in the 280px panel. */
 .zd-size-control [data-design-inspector-field] input {
   padding-right: 36px;
-}
-
-.zd-size-control .zd-field-motion {
-  right: 35px;
 }
 
 /* The word is a 20px in-field button, 3px from the field's end, and changes
@@ -684,7 +669,6 @@
   .zd-field,
   .zd-segment,
   .zd-icon-button,
-  .zd-field-motion,
   .zd-field-token-detach {
     transition: none;
   }
@@ -754,36 +738,14 @@
   color: var(--fg1);
 }
 
-/* Motion mode puts a keyframe diamond at a field's trailing edge. It fades in
- * on intent, a 20px button on a 36px fade from the field's fill, and stays
- * for an animated property. */
-.zd-field-motion {
-  width: 36px;
-  justify-content: flex-end;
-  padding-right: 3px;
-  opacity: 0;
-  background-image: linear-gradient(
-    to left,
-    var(--zd-field-fill) 55%,
-    transparent
-  );
-  transition: opacity var(--duration-fast) ease-out;
-}
-
-.zd-inspector-field:hover .zd-field-motion,
-.zd-inspector-field:focus-within .zd-field-motion,
-.zd-field-motion:focus-within {
-  opacity: 1;
-}
-
 /* Detach on a field holding a token pill is laid over the field's trailing
- * edge like the keyframe diamond, so the pill keeps the full width at rest
+ * edge, so the pill keeps the full width at rest
  * and never moves under the pointer. Visibility goes with the opacity, so the
  * hidden button takes no pointer or Tab stop; it turns hidden after the fade. */
 .zd-field-token-detach {
   position: absolute;
   top: 0;
-  right: calc(var(--zd-token-detach-end, 0px) + var(--zd-token-detach-motion, 0px));
+  right: var(--zd-token-detach-end, 0px);
   bottom: 0;
   display: flex;
   width: 36px;
@@ -821,17 +783,10 @@
   position: static;
   width: auto;
   flex-shrink: 0;
-  margin-right: var(--zd-token-detach-motion, 0px);
   padding-right: 0;
   opacity: 1;
   visibility: visible;
   background-image: none;
-}
-
-/* In Motion mode the diamond keeps the field's last 36px; Detach sits
- * before it, clear of the diamond's fade. */
-.zd-field-token-detach[data-design-token-motion] {
-  --zd-token-detach-motion: 33px;
 }
 
 /* The size word sits over the field's end; a pill and Detach end before it. */
@@ -841,34 +796,6 @@
 
 .zd-size-control .zd-field-token-detach {
   --zd-token-detach-end: 35px;
-}
-
-/* An animated property keeps its value fully visible; its in-field label
- * takes the Motion accent instead of a permanent diamond. */
-[data-design-motion-tracked] > .zd-field-label {
-  color: var(--design-selection-stroke);
-}
-
-.zd-field-keyframe {
-  display: inline-flex;
-  width: 20px;
-  height: 20px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg2);
-}
-
-.zd-field-keyframe:hover,
-.zd-field-motion-active .zd-field-keyframe {
-  color: var(--design-selection-stroke);
-}
-
-.zd-field-keyframe:focus-visible:where(:not([data-zeros-focus-visible="false"])) {
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
 }
 
 /* Scrub handles brighten under the pointer to advertise the drag. */
@@ -942,10 +869,6 @@
   white-space: nowrap;
 }
 
-.zd-design-tools-rail[data-motion-open] {
-  bottom: calc(var(--zeros-design-motion-height, 240px) + 16px);
-}
-
 /* The former pill is now the full-width secondary workbench toolbar. */
 .zd-design-directory-pill {
   width: 100%;
@@ -1009,10 +932,6 @@
   border-radius: var(--radius-xl);
   transform: translateX(-50%);
   transition: bottom var(--duration-slow) ease-out;
-}
-
-.zd-design-agent-activity[data-motion-open] {
-  bottom: calc(var(--zeros-design-motion-height, 240px) + 60px);
 }
 
 .zd-design-agent-activity-status {
@@ -1491,23 +1410,6 @@
   cursor: var(--design-tool-cursor, crosshair) !important;
 }
 
-.zd-design-motion-keyframe {
-  border-color: var(--design-selection-stroke);
-  background-color: var(--bg1);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bg1) 72%, transparent);
-}
-
-.zd-design-motion-keyframe:hover,
-.zd-design-motion-keyframe-selected {
-  background-color: var(--design-selection-stroke);
-}
-
-.zd-design-motion-keyframe-selected {
-  box-shadow:
-    0 0 0 2px var(--bg1),
-    0 0 0 3px var(--design-selection-stroke);
-}
-
 .zd-design-inline-spacing-handle,
 .zd-design-inline-gap-handle {
   border: 0;
@@ -1841,42 +1743,6 @@
 .zd-design-theme-mode-active {
   background-color: var(--selected-bg);
   color: var(--fg1);
-}
-
-.zd-design-motion-inline-toolbar {
-  border-color: color-mix(
-    in srgb,
-    var(--design-selection-stroke) 48%,
-    transparent
-  );
-  background-color: color-mix(in srgb, var(--bg1) 92%, transparent);
-  color: var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-line {
-  stroke: var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-point {
-  background-color: var(--design-selection-handle-fill);
-  box-shadow: inset 0 0 0 1px var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-point:hover,
-.zd-design-motion-path-point-selected,
-.zd-design-motion-current-point {
-  background-color: var(--design-selection-stroke);
-}
-
-.zd-design-motion-path-point-selected {
-  box-shadow:
-    0 0 0 2px var(--design-selection-handle-fill),
-    0 0 0 3px var(--design-selection-stroke);
-}
-
-.zd-design-motion-property-active {
-  background-color: var(--design-selection-soft);
-  color: var(--design-selection-stroke);
 }
 
 @media (prefers-reduced-motion: reduce) {

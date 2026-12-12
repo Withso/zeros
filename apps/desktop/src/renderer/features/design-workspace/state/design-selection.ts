@@ -16,7 +16,6 @@ import type {
   DesignRuntimeNodeDetails,
   DesignRuntimeNodeGeometry,
   DesignRuntimeHitMode,
-  DesignRuntimeMotionPreview,
   DesignRuntimeRect,
   DesignRuntimeScreenshot,
   DesignRuntimeSnapshot,
@@ -2327,22 +2326,6 @@ export async function clearDesignNodeTextPreviewTransient(input: {
     throw new Error(
       "The design frame changed before text preview was cleared.",
     );
-  }
-  return details;
-}
-
-export async function previewDesignNodeMotionTransient(input: {
-  workspaceId: string;
-  frame: string;
-  sourceVersion: string;
-  nodeId: string;
-  motion: DesignRuntimeMotionPreview;
-}): Promise<DesignRuntimeNodeDetails> {
-  const runtime = designFrameRuntime(input.workspaceId, input.frame);
-  if (!runtime) throw new Error("The design frame is not ready.");
-  const details = await runtime.previewMotion(input.nodeId, input.motion);
-  if (details.sourceVersion !== input.sourceVersion) {
-    throw new Error("The design frame changed before motion was previewed.");
   }
   return details;
 }

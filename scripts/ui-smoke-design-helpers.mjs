@@ -59,9 +59,7 @@ export async function designCanvasPoint(
           if (
             hit &&
             canvas.contains(hit) &&
-            !hit.closest(
-              "[data-design-controls], [data-design-motion-timeline]",
-            ) &&
+            !hit.closest("[data-design-controls]") &&
             (!empty || !hit.closest("[data-design-frame]")) &&
             (!selector || hit.closest(selector))
           )
@@ -93,16 +91,13 @@ export async function designCanvasSafeRect(page) {
       left: bounds.left,
       top: visible("[data-design-directory-header]")?.bottom ?? bounds.top,
       right: visible("[data-design-floating-panel]")?.left ?? bounds.right,
-      bottom: Math.min(
-        visible('[aria-label="Canvas tools"]')?.top ?? bounds.bottom,
-        visible("[data-design-motion-timeline]")?.top ?? bounds.bottom,
-      ),
+      bottom: visible('[aria-label="Canvas tools"]')?.top ?? bounds.bottom,
     };
   });
 }
 
-/** Adds a Style section's first value. An empty section is one row with its
- * own plus (Stroke, Shadow, Blur, Transition, Motion, More styles), which
+/** Adds a Design tab section's first value. An empty section is one row with its
+ * own plus (Stroke, Shadow, Blur, Transition, More styles), which
  * runs the section's add: Shadow adds a drop shadow, Blur a layer blur.
  * Typography on a non-text layer and Transform draw nothing while unused and
  * are added from the Add property menu (Transform opens its editor). */

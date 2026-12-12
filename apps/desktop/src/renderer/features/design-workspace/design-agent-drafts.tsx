@@ -597,7 +597,6 @@ export const DesignAgentActivityChip = React.memo(function DesignAgentActivityCh
   activePageId,
   frames,
   active,
-  motionOpen,
   onReveal,
 }: {
   workspaceId: string;
@@ -607,7 +606,6 @@ export const DesignAgentActivityChip = React.memo(function DesignAgentActivityCh
   frames: readonly Pick<DesignCanvasFrameWire, "file" | "title" | "x" | "y" | "width" | "height">[];
   /** Hidden retained canvases show, follow and retire nothing. */
   active: boolean;
-  motionOpen: boolean;
   onReveal: (target: DesignAgentRevealTarget) => void;
 }) {
   const drafts = useDesignAgentDrafts(workspaceId);
@@ -670,7 +668,6 @@ export const DesignAgentActivityChip = React.memo(function DesignAgentActivityCh
       aria-label="Agent activity"
       data-design-agent-activity=""
       data-design-controls=""
-      data-motion-open={motionOpen ? "" : undefined}
       className="zd-design-floating-toolbar zd-design-agent-activity absolute z-chrome flex items-center"
     >
       <span role="status" className="zd-design-agent-activity-status">

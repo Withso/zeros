@@ -217,7 +217,7 @@ async function show(frameVersion = sourceVersion, details: DesignRuntimeNodeDeta
       React.createElement(DesignInspector, {
         workspaceId, folder: "/repo", frame, frameSelected: false, selectedNodeId: nodeId, selectedNodeIds: [nodeId],
         details, lint: null, active, canvasBackground: "white", onCanvasBackgroundChange: () => {},
-        motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {}, zoomActionsRef: { current: null },
+        zoomActionsRef: { current: null },
       } as never)));
   });
   await act(async () => {});
@@ -244,7 +244,7 @@ async function showFrameOnlyMain() {
       React.createElement(DesignInspector, {
         workspaceId: "w", folder: "/repo", frame, frameSelected: true, selectedNodeId: null, selectedNodeIds: [],
         details: null, lint: null, active: true, canvasBackground: "white", onCanvasBackgroundChange: () => {},
-        motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {}, zoomActionsRef: { current: null },
+        zoomActionsRef: { current: null },
       } as never)));
   });
   await act(async () => {});
@@ -299,7 +299,7 @@ async function showRuntime(
         React.createElement(DesignInspector, {
           workspaceId: "w", folder: "/repo", frame, frameSelected, selectedNodeId, selectedNodeIds,
           details, lint: null, active: true, canvasBackground: "white", onCanvasBackgroundChange: () => {},
-          motionTimelineOpen: false, motionProperties: [], onOpenMotionTimeline: () => {}, zoomActionsRef: { current: null },
+          zoomActionsRef: { current: null },
         } as never))));
   });
   await act(async () => {});

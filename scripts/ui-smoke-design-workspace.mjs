@@ -27,7 +27,7 @@ import { runDesignPreviewSmoke } from "./ui-smoke-design-preview.mjs";
 import { runDesignInteractionIntegritySmoke } from "./ui-smoke-design-interaction-integrity.mjs";
 import { runDesignPanelIntegritySmoke } from "./ui-smoke-design-panel-integrity.mjs";
 import { runDesignCanvasRefinementsSmoke } from "./ui-smoke-design-canvas-refinements.mjs";
-import { runDesignMotionRefinementsSmoke } from "./ui-smoke-design-motion-refinements.mjs";
+import { runDesignFramePlaybackSmoke } from "./ui-smoke-design-playback.mjs";
 import { runDesignStyleRefinementsSmoke } from "./ui-smoke-design-style-refinements.mjs";
 import { runDesignPagesSmoke } from "./ui-smoke-design-pages.mjs";
 
@@ -54,7 +54,7 @@ export async function runDesignWorkspaceSmoke({ page, waitFor, check }) {
   await runDesignInteractionIntegritySmoke({ page, check });
   await runDesignPanelIntegritySmoke({ page, check });
   await runDesignCanvasRefinementsSmoke({ page, check });
-  await runDesignMotionRefinementsSmoke({ page, check });
+  await runDesignFramePlaybackSmoke({ page, check });
   await runDesignStyleRefinementsSmoke({ page, check });
   await runDesignPagesSmoke({ page, check });
   await runDesignWorkspaceCanvasSmoke({ page, waitFor, check });
@@ -3541,307 +3541,18 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     (await page.locator("[data-design-lint-review]").count()) === 0,
   );
   check(
-    "style keyframe actions stay unavailable until Motion mode opens",
+    "the properties panel offers no keyframe actions",
     (await page
       .locator("[data-design-inspector]")
       .getByRole("button", { name: /^Animate /i })
       .count()) === 0,
   );
 
-  await page.getByRole("button", { name: "Toggle motion timeline" }).click();
-  const motionTimeline = page.getByRole("region", { name: "Motion timeline" });
-  check(
-    "motion opens as a persistent canvas timeline",
-    await motionTimeline.isVisible(),
-  );
-  check(
-    "motion starts with a readable Add property control and no empty footer",
-    (await motionTimeline
-      .getByLabel("Motion property")
-      .getAttribute("placeholder")) === "Add property" &&
-      (await motionTimeline.getByLabel("Motion property").inputValue()) ===
-        "" &&
-      (await motionTimeline
-        .getByText(/No motion on this layer|Inspector diamonds|tokens\.css/)
-        .count()) === 0 &&
-      (await motionTimeline.getByLabel("Selected keyframe time").count()) === 0,
-  );
-  check(
-    "motion uses a 240px panel, 28px fields, and a single aligned lane grid",
-    await motionTimeline.evaluate((element) => {
-      const time = element.querySelector('[aria-label="Motion current time"]');
-      const ruler = element.querySelector('[aria-label="Motion time ruler"]');
-      const lane = element.querySelector("[data-motion-track]");
-      if (!time || !ruler || !lane) return false;
-      const timeStyle = getComputedStyle(time);
-      return (
-        element.getBoundingClientRect().height === 240 &&
-        time.getBoundingClientRect().height === 28 &&
-        ruler.getBoundingClientRect().height === 28 &&
-        lane.getBoundingClientRect().height === 32 &&
-        timeStyle.fontSize === "13px" &&
-        !timeStyle.fontFamily.toLowerCase().includes("mono") &&
-        Math.abs(
-          ruler.getBoundingClientRect().left -
-            lane.getBoundingClientRect().left,
-        ) < 1 &&
-        Math.abs(
-          ruler.getBoundingClientRect().width -
-            lane.getBoundingClientRect().width,
-        ) < 1 &&
-        element.scrollWidth === element.clientWidth
-      );
-    }),
-  );
-  await motionTimeline.getByLabel("Motion property").fill("not a property");
-  await motionTimeline.getByLabel("Motion property").press("Enter");
-  check(
-    "invalid motion properties show an inline error without a toast",
-    (await motionTimeline
-      .getByLabel("Motion property")
-      .getAttribute("aria-invalid")) === "true" &&
-      (await page
-        .locator("[data-sonner-toast]")
-        .filter({ hasText: "Enter a valid CSS property." })
-        .count()) === 0 &&
-      (await motionTimeline.locator(".zd-design-motion-keyframe").count()) ===
-        0,
-  );
-  await motionTimeline.getByLabel("Motion property").fill("");
-  const motionResizeHandle = motionTimeline.getByRole("separator", {
-    name: "Resize motion timeline",
-  });
-  await motionResizeHandle.press("ArrowUp");
-  await motionResizeHandle.press("Shift+ArrowUp");
-  check(
-    "motion height supports 8px and 32px keyboard increments",
-    (await motionResizeHandle.getAttribute("aria-valuenow")) === "280" &&
-      (await motionResizeHandle.getAttribute("aria-orientation")) ===
-        "horizontal" &&
-      (await motionResizeHandle.boundingBox()).height === 6,
-  );
-  await motionResizeHandle.press("ArrowDown");
-  await motionResizeHandle.press("Shift+ArrowDown");
-  // The tools ease to their new height just above the handle; press it once
-  // they have arrived.
-  await page
-    .locator("[data-design-canvas-tools-rail]")
-    .evaluate((rail) => Promise.all(rail.getAnimations().map((animation) => animation.finished)));
-  const motionResizeBounds = await motionResizeHandle.boundingBox();
-  await page.mouse.move(
-    motionResizeBounds.x + motionResizeBounds.width / 2,
-    motionResizeBounds.y + 3,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    motionResizeBounds.x + motionResizeBounds.width / 2,
-    motionResizeBounds.y - 85,
-    { steps: 4 },
-  );
-  check(
-    "dragging motion height moves the tools immediately through the canvas variable",
-    await motionTimeline.evaluate(async (element) => {
-      // Pointer gestures coalesce their last sample into the next frame. Read
-      // that frame's geometry rather than racing the pending paint callback.
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      const root = element.offsetParent;
-      const toolbar = root.querySelector('[aria-label="Canvas tools"]');
-      const rail = root.querySelector("[data-design-canvas-tools-rail]");
-      const railBox = rail.getBoundingClientRect();
-      const toolbarBox = toolbar.getBoundingClientRect();
-      return (
-        element.getBoundingClientRect().height === 328 &&
-        root.style.getPropertyValue("--zeros-design-motion-height") ===
-          "328px" &&
-        root.hasAttribute("data-design-motion-resizing") &&
-        getComputedStyle(rail).transitionProperty === "none" &&
-        Math.abs(element.getBoundingClientRect().top - railBox.bottom - 8) < 1 &&
-        Math.abs(toolbarBox.y + toolbarBox.height / 2 -
-          (railBox.y + railBox.height / 2)) < 1
-      );
-    }),
-  );
-  await page.mouse.up();
-  await motionTimeline.getByLabel("Close motion timeline").click();
-  await page.getByRole("button", { name: "Toggle motion timeline" }).click();
-  check(
-    "motion height persists across closing and reopening",
-    (await motionResizeHandle.getAttribute("aria-valuenow")) === "328" &&
-      (await page.evaluate(() =>
-        localStorage.getItem("zeros.design.motion-timeline-height"),
-      )) === "328",
-  );
-  const restoredMotionResizeBounds = await motionResizeHandle.boundingBox();
-  await page.mouse.move(
-    restoredMotionResizeBounds.x + restoredMotionResizeBounds.width / 2,
-    restoredMotionResizeBounds.y + 3,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    restoredMotionResizeBounds.x + restoredMotionResizeBounds.width / 2,
-    -1000,
-  );
-  check(
-    "motion height is capped at 480px or 60 percent of the canvas",
-    await motionTimeline.evaluate(
-      async (element) => {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-        return element.getBoundingClientRect().height ===
-          Math.min(480, Math.floor(element.offsetParent.clientHeight * 0.6));
-      },
-    ),
-  );
-  await page.mouse.move(
-    restoredMotionResizeBounds.x + restoredMotionResizeBounds.width / 2,
-    2000,
-  );
-  await page.mouse.up();
-  check(
-    "motion height has a 160px floor and restores toolbar transitions after dragging",
-    (await motionResizeHandle.getAttribute("aria-valuenow")) === "160" &&
-      (await page.locator("[data-design-motion-resizing]").count()) === 0,
-  );
-  await motionResizeHandle.press("Shift+ArrowUp");
-  await motionResizeHandle.press("Shift+ArrowUp");
-  await motionResizeHandle.press("ArrowUp");
-  await motionResizeHandle.press("ArrowUp");
-  await motionTimeline.getByLabel("More motion settings").click();
-  check(
-    "secondary motion controls remain available in a focused settings popover",
-    (await page.getByLabel("Animation name").isVisible()) &&
-      (await page.getByLabel("Animation delay").isVisible()) &&
-      (await page.getByLabel("Animation iterations").isVisible()) &&
-      (await page.getByLabel("Animation direction").isVisible()) &&
-      (await page.getByLabel("Animation fill mode").isVisible()),
-  );
-  await page.keyboard.press("Escape");
-  check(
-    "motion settings dismiss without closing the timeline",
-    (await waitFor(
-      () => page.getByLabel("Animation name").isHidden(),
-      "design-motion-settings-dismiss",
-    )) && (await motionTimeline.isVisible()),
-  );
-  check(
-    "a new layer starts with no inherited or placeholder keyframes",
-    (await motionTimeline.locator(".zd-design-motion-keyframe").count()) ===
-      0 &&
-      (await motionTimeline.getByPlaceholder("Add property").isVisible()) &&
-      (await motionTimeline
-        .getByRole("button", { name: "Play motion preview" })
-        .isDisabled()) &&
-      (await motionTimeline.getByLabel("Animation duration").inputValue()) ===
-        "300",
-  );
-  await page.getByRole("button", { name: /^Animate opacity$/i }).click();
-  check(
-    "inspector diamonds create node-local draggable keyframes",
-    await waitFor(
-      async () =>
-        (await motionTimeline
-          .getByRole("button", { name: /opacity keyframe at/ })
-          .count()) === 2,
-      "design-motion-first-track",
-    ),
-  );
-  const firstOpacityKeyframe = motionTimeline
-    .getByRole("button", { name: /opacity keyframe at/ })
-    .first();
-  await firstOpacityKeyframe.click();
-  await firstOpacityKeyframe.press("ArrowRight");
-  check(
-    "keyboard arrows retime a focused keyframe",
-    (await motionTimeline
-      .getByRole("button", { name: /opacity keyframe at 1%/ })
-      .count()) === 1,
-  );
-  await motionTimeline
-    .getByRole("button", { name: /opacity keyframe at 1%/ })
-    .press("Home");
-  const deleteSelectedKeyframe = motionTimeline.getByRole("button", {
-    name: "Delete selected keyframe",
-  });
-  check(
-    "endpoint keyframes can be deleted",
-    await deleteSelectedKeyframe.isEnabled(),
-  );
-  await deleteSelectedKeyframe.click();
-  check(
-    "deleting an endpoint removes that exact keyframe",
-    (await motionTimeline
-      .getByRole("button", { name: /opacity keyframe at/ })
-      .count()) === 1,
-  );
-  await motionTimeline
-    .getByRole("button", { name: "Clear motion draft" })
-    .click();
-  await waitFor(
-    async () =>
-      (await motionTimeline.locator(".zd-design-motion-keyframe").count()) ===
-      0,
-    "design-motion-draft-clear",
-  );
-  await page.getByRole("button", { name: /^Animate opacity$/i }).click();
-  await waitFor(
-    async () =>
-      (await motionTimeline
-        .getByRole("button", { name: /opacity keyframe at/ })
-        .count()) === 2,
-    "design-motion-track-restore",
-  );
-  const motionTrackRow = motionTimeline
-    .locator("[data-design-motion-track-row]")
-    .first();
-  const motionTrackVisual =
-    (await motionTrackRow.count()) > 0
-      ? await motionTrackRow.evaluate((element) => {
-          const style = getComputedStyle(element);
-          return {
-            background: style.backgroundColor,
-            borderBottomWidth: style.borderBottomWidth,
-          };
-        })
-      : null;
-  check(
-    "selected motion tracks use a quiet fill without a box",
-    !!motionTrackVisual &&
-      motionTrackVisual.background !== "rgba(0, 0, 0, 0)" &&
-      motionTrackVisual.borderBottomWidth === "0px",
-  );
-  check(
-    "motion ruler uses effect-local millisecond timing",
-    (
-      await motionTimeline.getByLabel("Motion time ruler").textContent()
-    )?.includes("300 ms"),
-  );
-  const motionDurationBeforeHotCommit =
-    motionTimeline.getByLabel("Animation duration");
-  await motionDurationBeforeHotCommit.fill("450ms");
-  await page.locator('[data-design-layer-id="home-copy"]').click();
-  await waitFor(
-    () =>
-      page
-        .locator('[data-design-layer-id="home-copy"][aria-selected="true"]')
-        .isVisible()
-        .catch(() => false),
-    "design-motion-draft-other-layer",
-  );
-  await page.locator('[data-design-layer-id="home-heading"]').click();
-  check(
-    "unsaved motion survives a layer selection round trip",
-    await waitFor(
-      async () =>
-        (await motionTimeline.getByLabel("Animation duration").inputValue()) ===
-        "450",
-      "design-motion-draft-selection-round-trip",
-    ),
-  );
   await page.evaluate(() => {
     const iframe = document.querySelector(
       '[data-design-frame="home.html"] iframe',
     );
     const styleEditor = document.querySelector("[data-design-style-editor]");
-    const timeline = document.querySelector('[aria-label="Motion timeline"]');
     const frame = iframe?.closest('[data-design-frame="home.html"]');
     const selection = frame?.querySelector(
       "[data-design-element-overlay].zd-design-selection-outline",
@@ -3850,8 +3561,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       !(iframe instanceof HTMLIFrameElement) ||
       !frame ||
       !selection ||
-      !styleEditor ||
-      !timeline
+      !styleEditor
     ) {
       throw new Error("The hot-generation identity surfaces are unavailable.");
     }
@@ -3864,7 +3574,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       frame,
       selection,
       styleEditor,
-      timeline,
       iframeLoads: () => iframeLoads,
     };
   });
@@ -3890,8 +3599,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
             ) === identity.selection &&
             document.querySelector("[data-design-style-editor]") ===
               identity.styleEditor &&
-            document.querySelector('[aria-label="Motion timeline"]') ===
-              identity.timeline &&
             document.querySelector("[data-design-lint-review]") === null &&
             identity.iframeLoads() === 0 &&
             iframe?.getAttribute("data-design-source-version") ===
@@ -3923,9 +3630,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
         editorIdentity:
           document.querySelector("[data-design-style-editor]") ===
           identity?.styleEditor,
-        timelineIdentity:
-          document.querySelector('[aria-label="Motion timeline"]') ===
-          identity?.timeline,
         advisoryHidden:
           document.querySelector("[data-design-lint-review]") === null,
         iframeLoads: identity?.iframeLoads() ?? null,
@@ -3938,11 +3642,10 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     { nextSourceVersion: adoptedSourceVersion },
   );
   check(
-    "style commits keep canvas, inspector, and motion draft continuously mounted",
+    "style commits keep canvas and inspector continuously mounted",
     hotGenerationStable &&
       hotGenerationDiagnostic.frameIdentity &&
-      hotGenerationDiagnostic.selectionIdentity &&
-      (await motionDurationBeforeHotCommit.inputValue()) === "450",
+      hotGenerationDiagnostic.selectionIdentity,
     JSON.stringify(hotGenerationDiagnostic),
   );
   await page.evaluate(() => {
@@ -4024,7 +3727,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       iframe,
       frame,
       styleEditor: hotIdentity.styleEditor,
-      timeline: hotIdentity.timeline,
       selection: hotIdentity.selection,
       incomingLoads: () => incomingLoads,
       sawDualDocumentBuffers: () => sawDualDocumentBuffers,
@@ -4083,9 +3785,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       editorIdentity:
         document.querySelector("[data-design-style-editor]") ===
         identity?.styleEditor,
-      timelineIdentity:
-        document.querySelector('[aria-label="Motion timeline"]') ===
-        identity?.timeline,
       reviewIdentity:
         document.querySelector("[data-design-lint-review]") === null,
       incomingLoads: identity?.incomingLoads() ?? null,
@@ -4110,7 +3809,6 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       structuralGenerationDiagnostic.outgoingReplaced &&
       structuralGenerationDiagnostic.outgoingDisconnected &&
       structuralGenerationDiagnostic.editorIdentity &&
-      structuralGenerationDiagnostic.timelineIdentity &&
       structuralGenerationDiagnostic.reviewIdentity &&
       structuralGenerationDiagnostic.selectionIdentity &&
       !structuralGenerationDiagnostic.selectionDisconnected &&
@@ -4118,204 +3816,9 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       structuralGenerationDiagnostic.sawDualDocumentBuffers &&
       structuralGenerationDiagnostic.maxDocumentBuffers === 2 &&
       structuralGenerationDiagnostic.outgoingStayedConnectedUntilReady &&
-      !structuralGenerationDiagnostic.sawRasterCover &&
-      (await motionDurationBeforeHotCommit.inputValue()) === "450",
+      !structuralGenerationDiagnostic.sawRasterCover,
     JSON.stringify(structuralGenerationDiagnostic),
   );
-  await page.getByRole("button", { name: "Animate W", exact: true }).click();
-  check(
-    "inspector diamonds create a valid persistent motion track",
-    await waitFor(
-      async () =>
-        (await motionTimeline
-          .getByRole("button", { name: /width keyframe at/ })
-          .count()) === 2,
-      "design-motion-inspector-keyframe",
-    ),
-  );
-  await expandStyleSection("Transform");
-  await page
-    .getByRole("button", {
-      name: /^(Animate transform|Add transform keyframe at the playhead)$/,
-    })
-    .click();
-  const transformKeyframeValue = motionTimeline.getByLabel(
-    "transform keyframe value",
-  );
-  await transformKeyframeValue.fill("translateY(64px)");
-  await transformKeyframeValue.press("Enter");
-  // An animated property's diamond takes the Motion accent. A utility class
-  // cannot set it: the unlayered Design recipe outranks Tailwind's layer.
-  const activeDiamond = page.getByRole("button", {
-    name: "Add transform keyframe at the playhead",
-    exact: true,
-  });
-  await expect
-    .poll(() =>
-      activeDiamond.evaluate((button) => {
-        const probe = document.createElement("div");
-        probe.style.color = "var(--design-selection-stroke)";
-        button.parentElement.append(probe);
-        const accent = getComputedStyle(probe).color;
-        probe.remove();
-        return getComputedStyle(button).color === accent;
-      }),
-    )
-    .toBe(true);
-  check("an animated property's diamond takes the Motion accent", true);
-  const motionPathPoints = page.locator("[data-design-motion-path-point]");
-  check(
-    "style-editor diamonds expose selectable canvas motion paths",
-    await waitFor(
-      async () => (await motionPathPoints.count()) === 2,
-      "design-motion-canvas-path",
-    ),
-  );
-  await page.getByRole("button", { name: "Seek motion to 450ms" }).click();
-  const soughtMotionTime = await waitFor(
-    async () =>
-      (await motionTimeline.getByLabel("Motion current time").inputValue()) ===
-      "450",
-    "design-motion-canvas-seek",
-  );
-  check(
-    "canvas motion points seek the exact timeline time",
-    soughtMotionTime,
-    await motionTimeline.getByLabel("Motion current time").inputValue(),
-  );
-  const motionPreset = motionTimeline.getByLabel("Motion preset");
-  await motionPreset.click();
-  await page.getByRole("option", { name: "Pulse", exact: true }).click();
-  check(
-    "motion presets create editable multi-point tracks",
-    (await motionTimeline
-      .getByRole("button", { name: /transform keyframe at/ })
-      .count()) === 3 &&
-      (await motionTimeline.getByLabel("Animation duration").inputValue()) ===
-        "600" &&
-      (await motionPreset.textContent())?.includes("Pulse"),
-  );
-  const animationEasing = motionTimeline.getByLabel("Animation easing");
-  for (const label of [
-    "Linear",
-    "Ease",
-    "Ease in",
-    "Ease out",
-    "Ease in out",
-    "Spring-ish",
-    "Smooth",
-    "Steps",
-  ]) {
-    await motionTimeline.getByLabel("Choose easing curve").click();
-    await page.getByRole("menuitemradio", { name: label, exact: true }).click();
-    check(
-      `motion easing selects ${label} with a friendly field value`,
-      (await animationEasing.inputValue()) === label &&
-        (await animationEasing.getAttribute("aria-invalid")) === "false" &&
-        (await motionPreset.textContent())?.includes("Preset"),
-    );
-  }
-  await animationEasing.fill("steps(5, end)");
-  check(
-    "motion easing accepts editable CSS timing functions and marks a preset customized",
-    (await animationEasing.inputValue()) === "steps(5, end)" &&
-      (await motionPreset.textContent())?.includes("Preset"),
-  );
-  await animationEasing.fill("spring(1, 100, 10)");
-  check(
-    "invalid non-CSS easing cannot be saved",
-    (await animationEasing.getAttribute("aria-invalid")) === "true" &&
-      (await motionTimeline
-        .getByRole("button", { name: "Save", exact: true })
-        .isDisabled()),
-  );
-  await animationEasing.fill("steps(5, end)");
-  await animationEasing.press("Enter");
-  await page.setViewportSize({ width: 900, height: 700 });
-  await motionTimeline.getByLabel("More motion settings").click();
-  const compactMotionSettings = page.locator("[data-design-motion-settings]");
-  check(
-    "narrow motion canvases move editable timing into settings",
-    (await compactMotionSettings
-      .getByLabel("Animation duration")
-      .inputValue()) === "600" &&
-      (await compactMotionSettings
-        .getByLabel("Animation easing")
-        .inputValue()) === "steps(5, end)" &&
-      (await motionTimeline.getByLabel("Animation duration").count()) === 0,
-  );
-  await compactMotionSettings.getByLabel("Choose easing curve").click();
-  await page
-    .getByRole("menuitemradio", { name: "Ease out", exact: true })
-    .click();
-  check(
-    "choosing a curve inside compact settings preserves the open popover",
-    (await compactMotionSettings.isVisible()) &&
-      (await compactMotionSettings
-        .getByLabel("Animation easing")
-        .inputValue()) === "Ease out",
-  );
-  await compactMotionSettings
-    .getByLabel("Animation easing")
-    .fill("steps(5, end)");
-  await compactMotionSettings.getByLabel("Animation easing").press("Enter");
-  await page.keyboard.press("Escape");
-  await motionTimeline
-    .getByRole("button", { name: /transform keyframe at 50%/ })
-    .click();
-  check(
-    "narrow motion headers and selected keyframes fit without horizontal scrolling",
-    await motionTimeline.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const ruler = element
-        .querySelector('[aria-label="Motion time ruler"]')
-        ?.getBoundingClientRect();
-      const controls = [...element.querySelectorAll("input, button")].filter(
-        (control) => control.getBoundingClientRect().width > 0,
-      );
-      return (
-        element.scrollWidth === element.clientWidth &&
-        !!ruler &&
-        controls.every((control) => {
-          const rect = control.getBoundingClientRect();
-          return rect.left >= bounds.left && rect.right <= bounds.right;
-        }) &&
-        [...element.querySelectorAll("[data-motion-track]")].every((lane) => {
-          const rect = lane.getBoundingClientRect();
-          return (
-            Math.abs(rect.left - ruler.left) < 1 &&
-            Math.abs(rect.width - ruler.width) < 1
-          );
-        })
-      );
-    }),
-  );
-  const motionPanelWidth = (await floatingPanel.boundingBox()).width;
-  for (const width of [560, 720, 800, 900]) {
-    // The timeline keeps an 8px left inset and an 8px gap beside the panel,
-    // which floats 8px inside the canvas.
-    await page.setViewportSize({ width: width + motionPanelWidth + 24, height: 900 });
-    check(
-      `motion controls fit a ${width}px timeline container`,
-      await motionTimeline.evaluate((element, expectedWidth) => {
-        const header = element.querySelector(".zd-motion-header");
-        return (
-          Math.abs(element.getBoundingClientRect().width - expectedWidth) < 1 &&
-          element.scrollWidth === element.clientWidth &&
-          header.scrollWidth === header.clientWidth
-        );
-      }, width),
-    );
-  }
-  await page.setViewportSize({ width: 1440, height: 900 });
-  check(
-    "expanding the canvas restores timing controls with the same draft",
-    (await motionTimeline.getByLabel("Animation duration").inputValue()) ===
-      "600" && (await animationEasing.inputValue()) === "steps(5, end)",
-  );
-  await motionTimeline
-    .getByRole("button", { name: "Close motion timeline" })
-    .click();
   await page.getByRole("button", { name: "Text tool" }).click();
   check(
     "Text tool enters insertion mode with an I-beam cursor",
@@ -4417,7 +3920,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
 
   // Text-tool targeting refreshes semantic geometry from the runtime. Re-read
   // the selected overlay so this exercises the visible text rather than an
-  // earlier motion-preview coordinate or an edge resize hit target.
+  // earlier coordinate or an edge resize hit target.
   const selectedHeadingBox = await inlineHeadingOverlay.boundingBox();
   if (!selectedHeadingBox) {
     throw new Error("Selected heading overlay has no refreshed bounds");

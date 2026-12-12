@@ -45,13 +45,6 @@ import {
   formatDesignTransform,
   type DesignTransformValue,
 } from "./design-effect-values";
-import { type DesignMotionTimelineDraft } from "./design-motion-timeline";
-import {
-  designDurationMs,
-  designMotionTimeAtOffset,
-  designMotionTranslationAtOffset,
-  designMotionTranslationPoints,
-} from "./design-motion-values";
 import {
   DesignLayoutTools,
   type DesignLayoutSpacingControl,
@@ -70,7 +63,6 @@ import {
   type DesignLayoutToolsLiveGeometry,
 } from "./state/design-layout-tools-live";
 import { designLivePreviewValue } from "./state/design-live-preview";
-import { useDesignMotionPlayhead } from "./state/design-motion-playhead";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { DESIGN_CANVAS_CHIP_CLS } from "./design-canvas-chip";
 
@@ -959,11 +951,6 @@ export function designGesturePixelBase(
 /** One canvas spacing value; see `DesignLayoutSpacingControl`. */
 export type DesignInlineSpacingControl = DesignLayoutSpacingControl;
 
-export interface DesignMotionOverlayState {
-  owner: string;
-  draft: DesignMotionTimelineDraft | null;
-}
-
 /** The live-store key a mounted layout-tools island reads from. */
 function layoutToolsKeyOf(root: HTMLElement | null): string | null {
   return root?.dataset.designLayoutToolsKey ?? null;
@@ -1240,122 +1227,6 @@ export const DesignLayerHoverOverlay = React.memo(
           ...designStrokeWidth(1),
         }}
       />
-    );
-  },
-);
-
-export const DesignMotionCanvasOverlay = React.memo(
-  function DesignMotionCanvasOverlay({
-    owner,
-    details,
-    draft,
-    onSeek,
-  }: {
-    owner: string;
-    details: DesignRuntimeNodeDetails;
-    draft: DesignMotionTimelineDraft;
-    onSeek: (offset: number) => void;
-  }) {
-    const playhead = useDesignMotionPlayhead(owner);
-    const pathPoints = useMemo(
-      () => designMotionTranslationPoints(draft.keyframes),
-      [draft.keyframes],
-    );
-    const currentTranslation = designMotionTranslationAtOffset(
-      draft.keyframes,
-      playhead,
-    );
-    const duration = useMemo(
-      () => designDurationMs(draft.duration),
-      [draft.duration],
-    );
-    const center = useMemo(
-      () => ({
-        x: details.rect.width / 2,
-        y: details.rect.height / 2,
-      }),
-      [details.rect.height, details.rect.width],
-    );
-    return (
-      <>
-        <div
-          data-design-motion-inline-toolbar=""
-          className="zd-design-motion-inline-toolbar pointer-events-none absolute top-0 right-0 z-30 flex items-center gap-1 rounded-sm border px-1.5 py-0.5 shadow-[var(--shadow-dropdown)]"
-          style={{
-            marginTop: designCanvasScreenPixels(4),
-            marginRight: designCanvasScreenPixels(4),
-            transform: `scale(${DESIGN_CANVAS_INVERSE_ZOOM})`,
-            transformOrigin: "top right",
-          }}
-        >
-          <Diamond className="size-2.5 fill-current" />
-          <span className="text-2xxs font-medium whitespace-nowrap tabular-nums">
-            {designMotionTimeAtOffset(playhead, duration)} ms
-          </span>
-        </div>
-        {pathPoints.length > 1 ? (
-          <>
-            <svg
-              data-design-motion-path=""
-              aria-hidden="true"
-              className="pointer-events-none absolute overflow-visible"
-              style={{ left: center.x, top: center.y, width: 1, height: 1 }}
-            >
-              <polyline
-                className="zd-design-motion-path-line"
-                points={pathPoints
-                  .map((point) => `${point.x},${point.y}`)
-                  .join(" ")}
-                fill="none"
-                style={{
-                  strokeWidth: designCanvasScreenPixels(2),
-                  strokeDasharray: `${designCanvasScreenPixels(5)} ${designCanvasScreenPixels(3)}`,
-                }}
-              />
-            </svg>
-            {pathPoints.map((point) => {
-              const selected = Math.abs(point.offset - playhead) < 0.05;
-              return (
-                <button
-                  key={point.offset}
-                  data-design-controls
-                  data-design-motion-path-point={point.offset}
-                  type="button"
-                  className={cn(
-                    "zd-design-motion-path-point zd-design-screen-box pointer-events-auto absolute z-30 size-3 rounded-full",
-                    selected && "zd-design-motion-path-point-selected",
-                  )}
-                  style={{
-                    left: center.x + point.x,
-                    top: center.y + point.y,
-                  }}
-                  aria-label={`Seek motion to ${designMotionTimeAtOffset(point.offset, duration)}ms`}
-                  aria-pressed={selected}
-                  onPointerDown={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                  }}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onSeek(point.offset);
-                  }}
-                />
-              );
-            })}
-            {currentTranslation ? (
-              <span
-                data-design-motion-current-point=""
-                className="zd-design-motion-current-point zd-design-screen-box pointer-events-none absolute z-20 size-1.25 rounded-full"
-                style={{
-                  left: center.x + currentTranslation.x,
-                  top: center.y + currentTranslation.y,
-                }}
-              />
-            ) : null}
-          </>
-        ) : null}
-      </>
     );
   },
 );

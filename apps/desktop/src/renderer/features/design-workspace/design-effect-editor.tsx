@@ -6,7 +6,7 @@
 // ============================================
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Box, Diamond, Minus, Plus, RotateCcw, Sun } from "lucide-react";
+import { Box, Minus, Plus, RotateCcw, Sun } from "lucide-react";
 
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 
@@ -59,12 +59,6 @@ type RenderField = (
   value: string,
   options?: DesignLayoutFieldOptions,
 ) => React.ReactNode;
-
-interface DesignMotionActions {
-  timelineOpen: boolean;
-  properties: readonly string[];
-  onRequest: (property: string, value: string) => void;
-}
 
 // --- NUMBER FIELD ---
 
@@ -304,36 +298,6 @@ const EFFECT_KINDS: readonly { value: DesignEffectKind; label: string }[] = [
   { value: "background-blur", label: "Background blur" },
 ];
 
-function MotionDiamond({
-  label,
-  property,
-  value,
-  motion,
-  disabled,
-}: {
-  label: string;
-  property: string;
-  value: string;
-  motion?: DesignMotionActions;
-  disabled?: boolean;
-}) {
-  if (!motion?.timelineOpen) return null;
-  const active = motion.properties.includes(property);
-  return (
-    <InspectorIconButton
-      label={
-        active ? `Add ${label} keyframe at the playhead` : `Animate ${label}`
-      }
-      tooltip={active ? "Add keyframe" : "Animate"}
-      data-motion-active={active ? "" : undefined}
-      disabled={disabled}
-      onClick={() => motion.onRequest(property, value)}
-    >
-      <Diamond className={cn("size-3", active && "fill-current")} />
-    </InspectorIconButton>
-  );
-}
-
 interface DesignEffectsSectionProps {
   /** Shadows and blurs are two sections over the same effect properties. */
   group: DesignEffectGroup;
@@ -342,7 +306,6 @@ interface DesignEffectsSectionProps {
   disabled?: boolean;
   isAuthored: (property: string) => boolean;
   renderField: RenderField;
-  motion?: DesignMotionActions;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string | null>, label: string) => void;
@@ -355,7 +318,6 @@ export function DesignEffectsSection({
   disabled,
   isAuthored,
   renderField,
-  motion,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -415,27 +377,13 @@ export function DesignEffectsSection({
       data-design-effects-section=""
       data-design-effect-group={group}
       actions={
-        <>
-          {group === "blur" || entries.some(
-            (entry) =>
-              entry.property === (textLayer ? "text-shadow" : "box-shadow"),
-          ) ? null : (
-            <MotionDiamond
-              label={textLayer ? "text shadow" : "box shadow"}
-              property={textLayer ? "text-shadow" : "box-shadow"}
-              value={textLayer ? state.textShadow : state.boxShadow}
-              motion={motion}
-              disabled={disabled}
-            />
-          )}
-          <InspectorIconButton
-            label={`Add ${title.toLocaleLowerCase()}`}
-            disabled={disabled || addBlocked}
-            onClick={add}
-          >
-            <Plus />
-          </InspectorIconButton>
-        </>
+        <InspectorIconButton
+          label={`Add ${title.toLocaleLowerCase()}`}
+          disabled={disabled || addBlocked}
+          onClick={add}
+        >
+          <Plus />
+        </InspectorIconButton>
       }
     >
       {entries.map((entry) => (
@@ -446,7 +394,6 @@ export function DesignEffectsSection({
           state={state}
           textLayer={textLayer}
           disabled={disabled}
-          motion={motion}
           onPreview={onPreview}
           onCancelPreview={onCancelPreview}
           onCommit={(styles, label) => onCommit(settle(styles), label)}
@@ -535,7 +482,6 @@ function EffectRow({
   state,
   textLayer,
   disabled,
-  motion,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -545,7 +491,6 @@ function EffectRow({
   state: DesignEffectsState;
   textLayer: boolean;
   disabled?: boolean;
-  motion?: DesignMotionActions;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string>, label: string) => void;
@@ -652,13 +597,6 @@ function EffectRow({
         }}
       />
       <div className="flex items-center">
-        <MotionDiamond
-          label={label.toLocaleLowerCase()}
-          property={entry.property}
-          value={currentValue}
-          motion={motion}
-          disabled={disabled}
-        />
         <InspectorIconButton
           label={`Remove ${label.toLocaleLowerCase()}`}
           disabled={disabled}
@@ -756,7 +694,6 @@ interface DesignTransformSectionProps {
   disabled?: boolean;
   isAuthored: (property: string) => boolean;
   renderField: RenderField;
-  motion?: DesignMotionActions;
   onPreview?: (styles: Record<string, string | null>) => void;
   onCancelPreview?: () => void;
   onCommit: (styles: Record<string, string | null>, label: string) => void;
@@ -768,7 +705,6 @@ export function DesignTransformSection({
   disabled,
   isAuthored,
   renderField,
-  motion,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -791,24 +727,15 @@ export function DesignTransformSection({
             data-design-transform-section=""
             actions={
               empty ? (
-                <>
-                  <MotionDiamond
-                    label="transform"
-                    property="transform"
-                    value={transform}
-                    motion={motion}
-                    disabled={disabled}
-                  />
-                  <InspectorIconButton
-                    label="Edit transform"
-                    aria-haspopup="dialog"
-                    aria-expanded={open}
-                    disabled={disabled}
-                    onClick={() => setOpen(true)}
-                  >
-                    <Plus />
-                  </InspectorIconButton>
-                </>
+                <InspectorIconButton
+                  label="Edit transform"
+                  aria-haspopup="dialog"
+                  aria-expanded={open}
+                  disabled={disabled}
+                  onClick={() => setOpen(true)}
+                >
+                  <Plus />
+                </InspectorIconButton>
               ) : null
             }
           >
@@ -828,13 +755,6 @@ export function DesignTransformSection({
                 </span>
               </button>
               <div className="flex items-center">
-                <MotionDiamond
-                  label="transform"
-                  property="transform"
-                  value={transform}
-                  motion={motion}
-                  disabled={disabled}
-                />
                 <InspectorIconButton
                   label="Remove transform"
                   disabled={disabled}

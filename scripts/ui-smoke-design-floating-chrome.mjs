@@ -16,7 +16,6 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
         "zeros.design.layers.height",
         "zeros.design.style.width",
         "zeros:design-workspace-ui-v1",
-        "zeros.design.motion-timeline-height",
       ]) {
         localStorage.removeItem(key);
       }
@@ -69,12 +68,11 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           inspector: rect("[data-design-inspector]"),
           rail: rect("[data-design-canvas-tools-rail]"),
           toolbar: rect('[role="toolbar"][aria-label="Canvas tools"]'),
-          timeline: rect("[data-design-motion-timeline]"),
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       });
     const near = (a, b) => Math.abs(a - b) < 1;
-    const checkGeometry = async (label, motion = false) => {
+    const checkGeometry = async (label) => {
       const g = await geometry();
       check(
         `${label}: canvas fills the content area below the secondary toolbar`,
@@ -98,7 +96,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           near(g.layers.bottom, g.panel.bottom),
       );
       check(
-        `${label}: tools sit bottom centre of the space beside the panel, above Motion`,
+        `${label}: tools sit bottom centre of the space beside the panel`,
         (await page
           .getByRole("toolbar", { name: "Canvas tools" })
           .evaluate(
@@ -113,18 +111,8 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           ) &&
           g.toolbar.left >= g.canvas.left + 8 &&
           g.toolbar.right <= g.panel.left - 8 &&
-          (motion
-            ? near(g.toolbar.bottom, g.timeline.top - 8)
-            : near(g.toolbar.bottom, g.canvas.bottom - 8)),
+          near(g.toolbar.bottom, g.canvas.bottom - 8),
       );
-      if (motion)
-        check(
-          `${label}: Motion floats bottom-left clear of the panel`,
-          near(g.timeline.left, g.canvas.left + 8) &&
-            near(g.timeline.bottom, g.canvas.bottom - 8) &&
-            near(g.timeline.right, g.panel.left - 8) &&
-            g.toolbar.bottom + 8 <= g.timeline.top,
-        );
     };
     await checkGeometry("1440x900");
     check(
@@ -182,13 +170,7 @@ export async function runDesignFloatingChromeSmoke({ page, waitFor, check }) {
           .getByRole("region", { name: "Design workspace sidebar" })
           .count()) === 0,
     );
-    await page.getByRole("button", { name: "Toggle motion timeline" }).click();
-    await page.locator("[data-design-motion-timeline]").waitFor();
-    await page.waitForTimeout(200);
-    await checkGeometry("1440x900 Motion", true);
     await page.setViewportSize({ width: 700, height: 700 });
-    await checkGeometry("700x700 Motion", true);
-    await page.getByRole("button", { name: "Close motion timeline" }).click();
     await page.waitForTimeout(200);
     await checkGeometry("700x700");
     await page.setViewportSize({ width: 1440, height: 900 });

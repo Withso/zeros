@@ -17,7 +17,6 @@ import {
   type DesignWorkspaceSnapshotWire,
   type Workspace,
 } from "../../platform/git";
-import { type DesignMotionPropertyRequest } from "./design-motion-timeline";
 import type { DesignAgentBrief } from "./design-agent-brief";
 
 
@@ -53,11 +52,6 @@ export interface DesignCanvasProps {
   allowPassiveSelection: boolean;
   /** Concrete workspace-owned color, or the resolved --design-canvas-bg default. */
   canvasBackground: string;
-  motionTimelineOpen: boolean;
-  motionPropertyRequest: DesignMotionPropertyRequest | null;
-  onMotionTimelineOpenChange: (open: boolean) => void;
-  onMotionPropertyRequestHandled: (id: number) => void;
-  onMotionPropertiesChange: (properties: readonly string[]) => void;
   onDeleteFrame: (frame: DesignCanvasFrameWire) => Promise<void>;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** The Design toolbar slot for tools whose state the canvas owns. */
@@ -89,9 +83,6 @@ export interface DesignInspectorProps {
   active: boolean;
   canvasBackground: string;
   onCanvasBackgroundChange: (value: string) => void;
-  motionTimelineOpen: boolean;
-  motionProperties: readonly string[];
-  onOpenMotionTimeline: (property?: string, value?: string) => void;
   zoomActionsRef: React.MutableRefObject<DesignCanvasZoomActions | null>;
   /** Sends a brief to a new agent chat ("Ask agent to change"); absent
    * where no agent chat is available. */

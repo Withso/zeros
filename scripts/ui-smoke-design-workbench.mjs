@@ -249,7 +249,7 @@ async function exerciseSharedLayersHeight({ page, check, canvas }) {
 }
 
 /** A Design tab that goes inactive must not leave its tool window floating
- * over the next tab or keep Motion playing; both return with the tab. */
+ * over the next tab; it returns with the tab. */
 async function exerciseInactiveDesignTools({
   page,
   check,
@@ -288,33 +288,4 @@ async function exerciseInactiveDesignTools({
   );
   await themeWindow.getByRole("button", { name: "Close theme editor" }).click();
   await settle(themeWindow, "detached");
-
-  // The timeline hides its duration field below a 720px container, so play
-  // a long preview in a wide window.
-  await page.setViewportSize({ width: 2400, height: 900 });
-  await canvas.locator("[data-design-canvas-viewport]").focus();
-  await page.keyboard.press("Shift+M");
-  const timeline = canvas.locator("[data-design-motion-timeline]");
-  await timeline.waitFor({ state: "visible" });
-  await canvas.getByRole("button", { name: /^Animate opacity$/i }).click();
-  const duration = timeline.getByLabel("Animation duration");
-  await duration.fill("5000");
-  await duration.press("Enter");
-  const play = timeline.getByRole("button", { name: /motion preview$/ });
-  await play.click();
-  const playing =
-    (await play.getAttribute("aria-label")) === "Pause motion preview";
-  await filesTab.click();
-  await page.waitForTimeout(300);
-  await designTab.click();
-  check(
-    "switching away from Design stops Motion playback and keeps its draft",
-    playing &&
-      (await play.getAttribute("aria-label")) === "Play motion preview" &&
-      (await timeline
-        .getByRole("button", { name: /opacity keyframe at/ })
-        .count()) > 0,
-  );
-  await timeline.getByRole("button", { name: "Close motion timeline" }).click();
-  await page.setViewportSize({ width: 1440, height: 900 });
 }
