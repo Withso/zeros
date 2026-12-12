@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OrganizationMcpRuntime, type McpWorkspaceIdentity } from "../organization-runtime";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
+import { aggregateTools } from "../aggregate";
 
 const one = "0fab8b12-b6da-4cc8-b7b5-316af03225a0", two = "bdf387ea-d119-40f4-bcf3-34ef29879038";
 function setup(servers: RuntimeMcpServer[]) {
@@ -36,6 +37,20 @@ describe("organisation MCP admission on Local", () => {
     expect(JSON.stringify(servers)).not.toContain("second");
     expect(Object.values(env).sort()).toEqual(["first", "second"]);
     expect(Object.keys(env)).toHaveLength(2);
+    await runtime.reset();
+  });
+  it("delivers both servers of a both-run pair, even at one endpoint, each signing in as itself", async () => {
+    const { runtime, host, backends } = setup([
+      { id: one, name: "linear", transport: "http", url: "https://example.test/mcp", auth: "oauth" },
+      { id: two, name: "linear-org", transport: "http", url: "https://example.test/mcp", auth: "oauth", disabled_tools: ["delete"] },
+    ]);
+    await runtime.resolve("workspace", {});
+    expect(backends().map(backend => [backend.name, backend.disabledTools])).toEqual([["linear", undefined], ["linear-org", ["delete"]]]);
+    for (const backend of backends()) await backend.authorization!(false);
+    expect(host.authorize.mock.calls.map(call => (call as unknown[])[1])).toEqual([one, two]);
+    // Agents see two tool namespaces.
+    const tools = aggregateTools(backends().map(backend => ({ server: backend.name, tools: [{ name: "search" }] })));
+    expect(tools.tools.map(tool => tool.name)).toEqual(["linear__search", "linear-org__search"]);
     await runtime.reset();
   });
   it("never resolves cloud or Personal workspaces through Local org delivery", async () => {
