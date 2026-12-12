@@ -125,6 +125,14 @@ export async function authorizeWorkspaceMcpServer(mcp: { store: Pick<McpStore, "
     { ...CLOUD_DELIVERY, ...(startedWith ? { startedWith } : {}), ...(turn.account !== undefined ? { account: turn.account } : {}) });
 }
 
+/** D87: the running-turn exemption for signing in to kept server `id`: only that
+ * server, since a kept set can hold two same-name servers from successive
+ * configurations, and the name merge would then pick the other one. */
+export function keptForSignIn(kept: ReadonlySet<string>, id: string): ReadonlySet<string> | undefined {
+  const key = id.toLowerCase();
+  return kept.has(key) ? new Set([key]) : undefined;
+}
+
 /** D87: records the servers an older one-per-person workspace's configuration
  * delivers, and returns those of `leftOut` its worker may keep for a turn
  * already running: the ones an earlier configuration delivered, or let it

@@ -11,7 +11,7 @@ import { McpStore } from "../mcp/store.js";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { grantTestPro } from "../test-pro.js";
 import { CloudV2Store, type CloudV2Workspace } from "./store.js";
-import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { authorizeWorkspaceMcpServer, keptForSignIn, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const config = { name: "service", transport: "http" as const, url: "https://mcp.example.test/mcp", auth: "oauth" as const };
@@ -128,6 +128,17 @@ d("MCP sign-in for a workspace of several repositories", () => {
     // Without the turn's servers (a new turn, or the creator path) the choices apply.
     await expect(authorize(target, off)).rejects.toMatchObject({ code: "not_found" });
     await expect(authorize(target, excluded)).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("signs in to the kept server asked for when an earlier kept server has the same name (D87)", async () => {
+    const earlier = await signedIn("fixture/api"), later = await signedIn("fixture/web"), target = await workspace("two");
+    for (const id of [earlier, later]) await mcp.store.setUse(org, owner, id, { use: false });
+    const kept = new Set([earlier, later]);
+    // With the whole kept set both repositories deliver a "service", and the merge keeps the first repository's.
+    await expect(authorizeWorkspaceMcpServer(mcp, target, owner, { repositoryId: "42" }, later, false, kept)).rejects.toMatchObject({ code: "not_found" });
+    for (const id of [later, earlier])
+      expect((await authorizeWorkspaceMcpServer(mcp, target, owner, { repositoryId: "42" }, id, false, keptForSignIn(kept, id))).headers.Authorization).toBe("Bearer fixture-access");
+    expect(keptForSignIn(kept, randomUUID())).toBeUndefined();
   });
 
   it("signs in with the account the delivering repository uses", async () => {
