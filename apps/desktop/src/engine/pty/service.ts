@@ -46,6 +46,8 @@ export interface PtySpawnRequest {
   env?: Record<string, string>;
   /** Run opts into interactive startup for Terminal parity; Setup does not, because startup files could widen its scrubbed environment. */
   interactive?: boolean;
+  /** The one-shot command reads end-of-file, so a prompt fails instead of waiting; output stays on the terminal. */
+  noInput?: boolean;
   /** The prepared supervisor must establish ownership before repository shell startup. */
   wrapSpawn?: PtySpawnWrapper;
   /** Use the wrapper's actual PID to prove process-group retirement. */
@@ -83,6 +85,7 @@ export interface PtyCreateOptions {
   interactive?: boolean;
   /** Local Setup/Run only; retry a positively unstarted command once. */
   recoverShellPath?: boolean;
+  noInput?: boolean;
   wrapSpawn?: PtySpawnWrapper;
   /** Expose the PID and native-exit witness for this exact launch attempt. */
   onSpawned?: (pid: number, leaderExited: () => boolean) => void;
@@ -327,6 +330,7 @@ export class PtyService {
       command: recovery?.command ?? opts.command,
       env: opts.env,
       interactive: opts.interactive === true,
+      noInput: opts.noInput === true,
       wrapSpawn: opts.wrapSpawn,
     };
     const proc = this.spawnFn(request);
