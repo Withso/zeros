@@ -230,6 +230,32 @@ d("removing and restoring a Zeros MCP server", () => {
     expect(await listed(member)).not.toContain(id);
   });
 
+  it("restores a required server as required, with members' own turn-offs kept underneath (D81)", async () => {
+    const id = await save(admin, "organization");
+    await store.setUse(org, member, id, { use: false });
+    await store.setRequired(org, admin, id, { required: true });
+    await store.remove(org, admin, id, 1);
+    expect((await pool.query("SELECT count(*)::int AS count FROM organization_mcp_required")).rows[0].count).toBe(0);
+    await store.restore(org, admin, id);
+    expect((await pool.query("SELECT extension_id FROM organization_mcp_required")).rows).toEqual([{ extension_id: id }]);
+    expect(await ids(member)).toContain(id);
+    await store.setRequired(org, admin, id, { required: false });
+    expect(await ids(member)).not.toContain(id);
+  });
+
+  it("keeps every table that hangs off a server, or leaves it out on purpose", async () => {
+    // A new table below organization_extensions (directly or through another) must be kept by remove and
+    // brought back by restore, or be listed here as safe to lose.
+    const kept = ["organization_mcp_accounts", "organization_mcp_oauth", "organization_mcp_account_repositories",
+      "organization_mcp_member_off", "organization_mcp_repository_exclusions", "organization_mcp_required"];
+    const dropped = ["organization_mcp_oauth_attempts"]; // a sign-in under way; it expires within minutes anyway
+    const children = (await pool.query<{ name: string }>(`WITH RECURSIVE below(name) AS (
+        SELECT 'organization_extensions'::text
+        UNION SELECT c.conrelid::regclass::text FROM pg_constraint c JOIN below b ON c.confrelid=b.name::regclass WHERE c.contype='f')
+      SELECT name FROM below WHERE name<>'organization_extensions' ORDER BY 1`)).rows.map(row => row.name);
+    expect(children).toEqual([...kept, ...dropped].sort());
+  });
+
   it("can no longer restore after 30 days, and the purge erases what was kept", async () => {
     const old = await save(admin, "organization", service), recent = await save(member, "user");
     await signedIn(member, old);

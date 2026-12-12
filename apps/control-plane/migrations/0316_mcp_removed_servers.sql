@@ -16,6 +16,8 @@ CREATE TABLE organization_mcp_removed (
   owner_user_id uuid REFERENCES users(id) ON DELETE CASCADE,
   server jsonb NOT NULL CHECK (jsonb_typeof(server) = 'object'),
   exclusions jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(exclusions) = 'array'),
+  -- An admin had made this shared server required (0314), so members can't turn it off.
+  required boolean NOT NULL DEFAULT false,
   removed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   FOREIGN KEY (org_id, owner_user_id) REFERENCES organization_members(org_id, user_id) ON DELETE CASCADE
 );
