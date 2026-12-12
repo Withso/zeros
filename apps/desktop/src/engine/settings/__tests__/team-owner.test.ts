@@ -90,19 +90,45 @@ describe("organization settings layer follows the resolved workspace's owner", (
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("never applies an organization document to a Personal local workspace", () => {
-    const personal = workspace("ws_personal", null);
+  it("applies the open organization's document to a workspace this Mac owns, and follows a switch", () => {
+    const local = workspace("ws_local", null);
     setTeamContext({ teamId: ORG_A, doc: TEAM_DOC });
 
-    expect(baseBranch(personal.path)).toBe("main");
-    expect(baseBranch(path.join(personal.path, "src"))).toBe("main");
-    expect(resolveSpawnEnv(personal.path).env.TEAM_ONLY).toBeUndefined();
+    expect(baseBranch(local.path)).toBe("team-base");
+    expect(baseBranch(path.join(local.path, "src"))).toBe("team-base");
+    expect(opSettingsResolve(local.path).sources["git.base_branch"]).toBe("team");
+    expect(resolveSpawnEnv(local.path, repoRoot).env.TEAM_ONLY).toBe("1");
     // The preview names the user layer as the resolver does, so its value must show up in the result.
     const preview = opSettingsPreviewWrite("user", { git: { branch_prefix: "preview/" } });
-    const previewed = opSettingsResolveWithOverride(personal.path, repoRoot, preview);
-    expect(previewed.sources["git.base_branch"]).toBe("default");
+    const previewed = opSettingsResolveWithOverride(local.path, repoRoot, preview);
+    expect(previewed.sources["git.base_branch"]).toBe("team");
     expect((previewed.effective.git as Record<string, unknown>).branch_prefix).toBe("preview/");
     expect(previewed.sources["git.branch_prefix"]).toBe("user");
+
+    // Switching organization: the next resolve (a chat's next spawn) takes the newly open organization's document.
+    setTeamContext({ teamId: ORG_B, doc: { git: { base_branch: "b-base" }, env: { B_ONLY: "1" } } });
+    expect(baseBranch(local.path)).toBe("b-base");
+    const env = resolveSpawnEnv(local.path, repoRoot).env;
+    expect(env.B_ONLY).toBe("1");
+    expect(env.TEAM_ONLY).toBeUndefined();
+
+    // The device entry (signed out or Local) clears the slot: no organization layer.
+    clearTeamContext();
+    expect(baseBranch(local.path)).toBe("main");
+    expect(resolveSpawnEnv(local.path, repoRoot).env.B_ONLY).toBeUndefined();
+  });
+
+  it("keeps an organization-owned workspace on its own organization when another is open", () => {
+    const local = workspace("ws_local_switch", null);
+    const ownedA = workspace("ws_owned_switch", ORG_A);
+    setTeamContext({ teamId: ORG_A, doc: TEAM_DOC });
+    expect(baseBranch(ownedA.path)).toBe("team-base");
+    expect(baseBranch(local.path)).toBe("team-base");
+
+    setTeamContext({ teamId: ORG_B, doc: { git: { base_branch: "b-base" } } });
+    expect(baseBranch(ownedA.path)).toBe("main");
+    expect(resolveSpawnEnv(ownedA.path, repoRoot).env.TEAM_ONLY).toBeUndefined();
+    expect(baseBranch(local.path)).toBe("b-base");
   });
 
   it("applies the document to a historical workspace owned by that organization", () => {
@@ -138,12 +164,16 @@ describe("organization settings layer follows the resolved workspace's owner", (
 
   it("treats a shared main checkout as Personal unless the caller names the workspace owner", () => {
     const owned = workspace("ws_owned_repo", ORG_A);
-    workspace("ws_personal_repo", null);
-    setTeamContext({ teamId: ORG_A, doc: TEAM_DOC });
+    const local = workspace("ws_personal_repo", null);
+    setTeamContext({ teamId: ORG_B, doc: TEAM_DOC });
 
     expect(baseBranch(repoRoot)).toBe("main");
-    expect(baseBranch(repoRoot, owned)).toBe("team-base");
-    expect(baseBranch(repoRoot, { organizationId: null })).toBe("main");
+    expect(baseBranch(repoRoot, owned)).toBe("main");
+    expect(baseBranch(repoRoot, local)).toBe("team-base");
+    expect(baseBranch(repoRoot, { organizationId: null })).toBe("team-base");
+    expect(resolveRepoGit(local.repoRoot, local).baseBranch).toBe("team-base");
+    expect(resolveRepoGit(owned.repoRoot, owned).baseBranch).toBe("main");
+    setTeamContext({ teamId: ORG_A, doc: TEAM_DOC });
     expect(resolveRepoGit(owned.repoRoot, owned).baseBranch).toBe("team-base");
     expect(resolveRepoGit(owned.repoRoot, { organizationId: ORG_B }).baseBranch).toBe("main");
   });
@@ -158,7 +188,7 @@ describe("organization settings layer follows the resolved workspace's owner", (
       canonicalId: randomUUID(),
       branch: "zeros/ws_inner",
       path: innerPath,
-      organizationId: null,
+      organizationId: ORG_B,
     });
     setTeamContext({ teamId: ORG_A, doc: TEAM_DOC });
 

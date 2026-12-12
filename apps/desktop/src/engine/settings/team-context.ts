@@ -44,13 +44,16 @@ export function configureSettingsOwnerLookup(
   ownerLookup = lookup;
 }
 
-/** A workspace receives the organization layer only when that organization owns it; a resolve with no workspace is Personal. */
+/** The loaded document is the open organization's (D88): a workspace this Mac owns (no organization) shows under
+ * every organization and takes it, so switching organization changes what its next resolve gets. A workspace an
+ * organization owns only ever takes that organization's document. A resolve with no workspace, or a path outside
+ * every registered workspace, stays Personal. */
 export function teamDocFor(
   workspacePath: string | undefined,
   owner?: SettingsOwner,
 ): RawSettingsDoc | null {
   const { teamId, doc } = context;
-  if (!doc) return null;
+  if (!doc || teamId === null) return null;
   if (!owner && !workspacePath) return null;
   let resolvedOwner = owner ?? null;
   if (!owner && workspacePath) {
@@ -60,6 +63,7 @@ export function teamDocFor(
       return null;
     }
   }
-  const organizationId = resolvedOwner?.organizationId?.trim() || null;
-  return teamId !== null && organizationId === teamId ? doc : null;
+  if (!resolvedOwner) return null;
+  const organizationId = resolvedOwner.organizationId?.trim() || null;
+  return organizationId === null || organizationId === teamId ? doc : null;
 }
