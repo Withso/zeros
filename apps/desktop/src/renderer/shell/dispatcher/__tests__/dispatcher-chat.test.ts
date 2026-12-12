@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDispatcherChat } from "../dispatcher-chat";
+import { cloudDispatcherPayload, createDispatcherChat } from "../dispatcher-chat";
+import { setDefaultPlanMode } from "../../../features/agent/new-chat-defaults";
+import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import type { DispatcherCreatePayload } from "../dispatcher-composer";
 import {
   useWorkspaceStore,
@@ -44,6 +46,25 @@ describe("dispatcher chat destination", () => {
       pendingAutoSend: {},
       pendingWorkspaceValidationFolder: null,
     });
+  });
+
+  it("starts cloud Codex chats in Plan when Settings asks for it", () => {
+    const cloudFolder = cloudWorkspaceKey({
+      organizationId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+    });
+    const codex: DispatcherCreatePayload = {
+      ...payload,
+      selection: { agentId: "codex", agentName: "Codex", model: "gpt-6.1-sol" },
+      lastModeId: "auto-edit",
+    };
+    expect(cloudDispatcherPayload(codex, cloudFolder)).toBe(codex);
+    setDefaultPlanMode(true);
+    expect(cloudDispatcherPayload(codex, cloudFolder)).toMatchObject({
+      permissionMode: "plan",
+      lastModeId: "read-only",
+    });
+    expect(cloudDispatcherPayload(codex, folder)).toBe(codex);
   });
 
   it("opens empty chats in the existing folder with the exact selected configuration", () => {

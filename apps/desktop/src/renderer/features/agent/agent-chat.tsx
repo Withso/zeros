@@ -1381,7 +1381,7 @@ function AgentChatBody({
       };
       const apply = () => {
         if (!isCurrent()) return false;
-        const born = newChatBornDefaults(sel.agentId);
+        const born = newChatBornDefaults(sel.agentId, chatThread.folder);
         updateChatSettings({
           agentId: sel.agentId,
           agentName: sel.agentName || null,
@@ -1511,7 +1511,7 @@ function AgentChatBody({
       lastMessageAt: Date.now(),
       meta: { title: sourceLabel, folder: chatThread.folder },
     });
-    const born = newChatBornDefaults(pick.agentId);
+    const born = newChatBornDefaults(pick.agentId, chatThread.folder);
     const { effort, fast, speed } = pick.configuration ?? resolveModelConfiguration(pick.agentId, pick.model, null);
     const snapshot = await transcript.catch((error) => {
       console.error("[Zeros] agent switch transcript failed:", error);
