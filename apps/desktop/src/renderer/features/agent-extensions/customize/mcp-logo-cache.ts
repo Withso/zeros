@@ -75,10 +75,19 @@ function decodeEntry(value: unknown): StoredLogo | null {
   };
 }
 
+interface Flight {
+  signature: string;
+  work: Promise<void>;
+  /** One follow-up for a target whose candidates differ, run when `work` ends. */
+  next?: { target: McpLogoTarget; deps: McpLogoDeps; work: Promise<void> };
+}
+
+const signatureOf = (target: McpLogoTarget) => target.candidates.map(candidateHash).join(",");
+
 export class McpLogoStore {
   private entries: Map<string, StoredLogo> | null = null;
   private readonly listeners = new Map<string, Set<() => void>>();
-  private readonly inflight = new Map<string, Promise<void>>();
+  private readonly inflight = new Map<string, Flight>();
 
   constructor(private readonly storageKey = MCP_LOGO_STORAGE_KEY) {}
 
@@ -160,10 +169,26 @@ export class McpLogoStore {
   }
 
   /** Tries the candidates in order and keeps the first that produces an
-   * image. Nothing found keeps the logo already stored. Shared per key. */
+   * image. Nothing found keeps the logo already stored. Shared per key: the
+   * same candidates join the running resolution, other candidates run once it
+   * ends, with the latest target, if it still needs a check. */
   resolve(target: McpLogoTarget, deps: McpLogoDeps): Promise<void> {
+    const signature = signatureOf(target);
     const running = this.inflight.get(target.key);
-    if (running) return running;
+    if (running?.signature === signature) return running.work;
+    if (running) {
+      if (running.next) {
+        running.next.target = target;
+        running.next.deps = deps;
+        return running.next.work;
+      }
+      const next: NonNullable<Flight["next"]> = { target, deps, work: Promise.resolve() };
+      next.work = running.work.catch(() => {}).then(() => (
+        this.needsCheck(next.target, next.deps.now()) ? this.resolve(next.target, next.deps) : undefined
+      ));
+      running.next = next;
+      return next.work;
+    }
     const work = (async () => {
       const hashes = target.candidates.map(candidateHash);
       const tried: string[] = [];
@@ -189,7 +214,7 @@ export class McpLogoStore {
         at: deps.now(),
       });
     })().finally(() => this.inflight.delete(target.key));
-    this.inflight.set(target.key, work);
+    this.inflight.set(target.key, { signature, work });
     return work;
   }
 

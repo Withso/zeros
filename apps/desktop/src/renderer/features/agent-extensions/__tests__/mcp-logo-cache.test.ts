@@ -104,6 +104,28 @@ describe("McpLogoStore", () => {
     expect(store.get(target.key)).toBe(A);
   });
 
+  it("runs one follow-up with the latest target when other candidates arrive mid-resolution", async () => {
+    const store = new McpLogoStore(KEY);
+    const releases: Array<(value: string | null) => void> = [];
+    const load = vi.fn((_url: string) => new Promise<string | null>((resolve) => { releases.push(resolve); }));
+    const first = { key: "host:mcp.example.com", candidates: ["https://mcp.example.com/favicon.ico"] };
+    const running = store.resolve(first, deps({}, { load }));
+    const older = store.resolve({ key: first.key, candidates: ["https://cdn.example.com/older.png", ...first.candidates] }, deps({}, { load }));
+    const latest = store.resolve({ key: first.key, candidates: [ICON, ...first.candidates] }, deps({}, { load }));
+    expect(latest).toBe(older);
+    expect(store.resolve(first, deps({}, { load }))).toBe(running);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    releases[0]!(null);
+    await running;
+    expect(store.get(first.key)).toBeNull();
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(load).toHaveBeenLastCalledWith(ICON);
+    releases[1]!(B);
+    await latest;
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(store.get(first.key)).toBe(B);
+  });
+
   it("never stores a remote address, unsafe data or an image it couldn't shrink", async () => {
     const store = new McpLogoStore(KEY);
     await store.resolve({ key: "a", candidates: [FAVICON] }, deps({ [FAVICON]: "https://linear.app/redirected.png" }));
