@@ -662,6 +662,7 @@ describe("settings that have no screen yet stay in the file (D62)", () => {
     // Git defaults (git-defaults-section.tsx) write the user layer.
     "git.branch_prefix_type": ["user"],
     "git.branch_prefix": ["user"],
+    "git.name_branch_from_first_message": ["user"],
     // The Design directory menu writes the workspace layer; Design's adopt, rename and remove the repository layer.
     "design.directory": ["repo-local", "workspace-local"],
     "design.directory_id": ["repo-local", "workspace-local"],

@@ -644,6 +644,7 @@ export class RunManager {
         // narrow allowlist, deliberately does not opt in. Both are equally
         // repo-resident — see buildOneShotArgs for why that is not the reason.
         interactive: true,
+        repositoryScript: true,
         cols: 120,
         rows: 30,
         wrapSpawn: (request) => {

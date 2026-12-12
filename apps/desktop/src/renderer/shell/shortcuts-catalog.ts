@@ -185,6 +185,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["agent", "conversation", "right", "composer"],
       },
       {
+        id: "cycle-chat-tabs",
+        label: "Previous or next chat tab (also in composer)",
+        keys: ["⇧⌘[", "⇧⌘]"],
+        keywords: ["agent", "conversation", "switch", "cycle", "composer", "bracket"],
+      },
+      {
         id: "previous-message",
         label: "Previous user message (outside composer)",
         keys: ["⌘↑"],

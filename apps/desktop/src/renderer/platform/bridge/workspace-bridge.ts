@@ -1527,12 +1527,13 @@ export async function bridgeGitCreateBranchFrom(
 /** Only the engine knows the retained branch prefix; an older engine's ok-only reply leaves the caller's optimistic guess. */
 export async function bridgeGitRenameBranch(
   bridge: RuntimeClient,
-  args: { workspaceId: string; newName: string; expectedBranch?: string },
+  args: { workspaceId: string; newName: string; expectedBranch?: string; unpublishedOnly?: true },
 ): Promise<string | null> {
   const result = (await workspaceOp(bridge, "git.renameBranch", {
     workspaceId: args.workspaceId,
     newName: args.newName,
     expectedBranch: args.expectedBranch,
+    ...(args.unpublishedOnly ? { unpublishedOnly: true } : {}),
   })) as { branch?: unknown } | null;
   return typeof result?.branch === "string" ? result.branch : null;
 }
@@ -2377,21 +2378,23 @@ export async function bridgeWorkspaceRunLog(
   })) as { log: string; truncated: boolean };
 }
 
+/** Why the engine kept a workspace's branch name. */
+export type ProposeBranchNameSkip =
+  | "already-renamed"
+  | "no-keywords"
+  | "validation-failed"
+  | "not-placeholder"
+  | "published"
+  | "taken";
+
+/** Names a Local workspace's numbered, unpushed branch after its first prompt; the engine refuses any other branch. */
 export async function bridgeWorkspaceProposeBranchName(
   bridge: RuntimeClient,
-  args: { workspaceId: string; prompt: string; force?: boolean },
-): Promise<{
-  renamed: boolean;
-  branch: string;
-  reason?: "already-renamed" | "no-keywords" | "validation-failed";
-}> {
+  args: { workspaceId: string; prompt: string },
+): Promise<{ renamed: boolean; branch: string; reason?: ProposeBranchNameSkip }> {
   return (await workspaceOp(bridge, "workspace.proposeBranchName", {
     ...args,
-  })) as {
-    renamed: boolean;
-    branch: string;
-    reason?: "already-renamed" | "no-keywords" | "validation-failed";
-  };
+  })) as { renamed: boolean; branch: string; reason?: ProposeBranchNameSkip };
 }
 
 export async function bridgeDetachStart(
