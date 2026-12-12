@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runGit } from "../../git/git-exec";
+import { opSettingsRead } from "../../settings/ops";
 import { commitDesignMetadata, readDesignDirectoryRegistry, readDirectoryDesignManifest } from "../metadata";
 import {
   adoptExistingDesignDirectory,
@@ -54,9 +55,7 @@ describe("explicit existing Design folder adoption", () => {
     expect(readFileSync(path.join(root, "Brand/page-1/home.html"), "utf8")).toBe(
       source,
     );
-    expect(
-      readFileSync(path.join(root, ".zeros/settings.local.toml"), "utf8"),
-    ).toContain(manifest().id);
+    expect(opSettingsRead("repo-local", root).doc).toMatchObject({ design: { directory_id: manifest().id } });
     expect((await runGit(root, ["ls-files"])).stdout).toBe("");
   });
 
