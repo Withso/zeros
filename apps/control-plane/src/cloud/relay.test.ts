@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { createServer as createTcpServer, type Socket } from "node:net";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import { EventEmitter } from "node:events";
@@ -14,6 +15,7 @@ import { newCloudV2Token } from "./tokens.js";
 import { HttpError } from "../authz.js";
 import { APP_ACCESS_SAFETY_MS } from "./app-access-cache.js";
 import { WorkerSessionCache } from "./worker-session-cache.js";
+import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 
 const workspaceId = "6f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 const ticket = newCloudV2Token("connect").token;
@@ -209,6 +211,86 @@ describe("cloud v2 relay", () => {
       expect(deps.logger.warn).toHaveBeenCalledWith("[cloud-v2] carrier dial", expect.objectContaining({ reason: "gateway", statusClass: "5xx", status: 502, responseBodyClass: "empty" }));
       expect(JSON.stringify(vi.mocked(deps.logger.warn).mock.calls)).not.toMatch(/synthetic-private|synthetic-port|synthetic-grant/);
     } finally { await new Promise<void>(resolve => refused.close(() => resolve())); }
+  });
+
+  describe("dial backoff across opens of a dead worker", () => {
+    let dead: { url: string; dials: () => number; close: () => Promise<void> };
+    let now: number;
+    // A route that accepts TCP and never answers: each dial waits out its whole connect window.
+    const hanging = async () => {
+      const accepted: Socket[] = [];
+      const tcp = createTcpServer(socket => { accepted.push(socket); socket.on("error", () => {}); });
+      await new Promise<void>(resolve => tcp.listen(0, "127.0.0.1", resolve));
+      return { url: `http://127.0.0.1:${(tcp.address() as AddressInfo).port}`, dials: () => accepted.length,
+        close: () => new Promise<void>(resolve => { for (const socket of accepted) socket.destroy(); tcp.close(() => resolve()); }) };
+    };
+    const closed = (ws: WebSocket) => new Promise<[number, string]>(resolve => {
+      if (ws.readyState === WebSocket.CLOSED) resolve([0, "already closed"]);
+      ws.once("close", (code, reason) => resolve([code, String(reason)]));
+    });
+    const open = async (explicit: boolean) => { ticketWake = explicit; const ws = await app(); return closed(ws); };
+    let bootId: string;
+
+    beforeEach(async () => {
+      dead = await hanging(); now = 1_000_000; bootId = workspaceId; deps.timing = vi.fn();
+      vi.mocked(deps.workerRoute).mockImplementation(async () => ({ workspace: workspace(state), accessEpoch, url: dead.url, token: "synthetic-port-token", bootId }));
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 200, dialBackoff: new WorkerDialBackoff({ now: () => now, random: () => 1 }) });
+    });
+    afterEach(async () => { await dead.close(); });
+
+    it("shares one dial among concurrent opens", async () => {
+      relay.close();
+      relay = new CloudV2Relay({ ...deps, connectWindowMs: 600, dialBackoff: new WorkerDialBackoff({ now: () => now }) });
+      ticketWake = false;
+      const clients = await Promise.all([app(), app(), app()]);
+      expect(await Promise.all(clients.map(closed))).toEqual(Array(3).fill([1013, "workspace_starting"]));
+      expect(dead.dials()).toBe(1);
+    });
+
+    it("fails passive opens inside the window without dialing, with the same close, and grows the window", async () => {
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(1);
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(1);
+      now += 2_000;
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      now += 2_000;
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      relay.close();
+      expect(deps.timing).toHaveBeenCalledWith(expect.objectContaining({ phase: "relay_window", counters: expect.objectContaining({ dialsHeldBack: 2 }) }));
+    });
+
+    it("dials again at once after worker activity, a ready hint or a new boot", async () => {
+      await open(false);
+      relay.workerActive(workspaceId);
+      await open(false);
+      expect(dead.dials()).toBe(2);
+      relay.hintReady(workspaceId);
+      await open(false);
+      expect(dead.dials()).toBe(3);
+      bootId = "7a2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
+      await open(false);
+      expect(dead.dials()).toBe(4);
+      await open(false);
+      expect(dead.dials()).toBe(4);
+    });
+
+    it("lets one explicit open through the window, and its failure keeps passive opens held back", async () => {
+      await open(false);
+      expect(await open(true)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+      expect(await open(false)).toEqual([1013, "workspace_starting"]);
+      expect(dead.dials()).toBe(2);
+    });
+
+    it("still dials for Stop inside the window", async () => {
+      await open(false);
+      expect(await relay.stopWorkspace(workspace("running"), 400)).toBe(false);
+      expect(dead.dials()).toBe(2);
+    });
   });
 
   it("logs each app bridge close with its code and a closed reason, never a free-text one", async () => {

@@ -20,6 +20,7 @@ import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
 import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsCheckoutSource, workerSupportsMcp, workerSupportsMcpKeepRunning, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsLiveWaiting, workerSupportsBootTimings, workerSupportsCheckoutFailureCause, workerSupportsCheckoutUpstream, workerSupportsDirectGithub, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
+import { WorkerDialBackoff } from "./worker-dial-backoff.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
 import { HotPathMetrics } from "./hot-path-metrics.js";
@@ -50,6 +51,8 @@ const INVALID_FRAME = Symbol("invalid_frame");
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 type ActivityReply = Omit<Extract<CloudV2ControlFrame, { t: "activity-reply" }>, "t" | "id">;
 
+/** Network outcomes of a dial; a cancelled or malformed route says nothing about the worker. */
+const BACKOFF_REASONS = new Set<WorkerConnectionFailure["reason"]>(["gateway", "server_unavailable", "refused", "transport", "timeout"]);
 /** Gateway refusals in one connect before its route is asked for again. */
 const REROUTE_AFTER_GATEWAY_FAILURES = 3;
 
@@ -106,6 +109,8 @@ export type CloudV2RelayDeps = {
   /** Waits between runtime-admission retries (tests drive it). */
   admissionWait?: (ms: number, signal: AbortSignal) => Promise<void>;
   retryBaseMs?: number; retryMaxMs?: number; idleMs?: number;
+  /** Tests shorten a connect window and drive the dial backoff's clock. */
+  connectWindowMs?: number; dialBackoff?: WorkerDialBackoff;
 };
 type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; promise: Promise<boolean> };
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
@@ -132,6 +137,8 @@ type Room = {
   authorityEntry?: WorkerSessionCacheEntry; authoritySessions?: ReadonlySet<string>; authoritySparedUntil?: number;
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
+  /** An explicit open (a wake ticket) dials once through the worker dial backoff. */
+  dialBypass?: boolean;
   readyWaitAbort?: AbortController;
   clients: Map<string, RelayClient>; queued: Map<string, unknown[]>;
   admitting: Map<string, WebSocket>;
@@ -204,8 +211,10 @@ export class CloudV2Relay implements PromptReceiptSink {
   private promptReceiptsHealthy = false;
   private readonly clock = () => this.deps.now?.() ?? Date.now();
   private readonly metrics: HotPathMetrics;
+  private readonly dialBackoff: WorkerDialBackoff;
 
   constructor(private readonly deps: CloudV2RelayDeps) {
+    this.dialBackoff = deps.dialBackoff ?? new WorkerDialBackoff();
     this.metrics = new HotPathMetrics("relay_window", record => this.deps.timing?.(record), this.clock);
     this.ping.unref();
     // A pooled LISTEN socket can carry the async context of an earlier WorkOS
@@ -332,10 +341,14 @@ export class CloudV2Relay implements PromptReceiptSink {
   /** Best-effort latency hint: a room waiting for this workspace's worker
    * retries now instead of after its backoff. Polling remains the fallback. */
   hintReady(workspaceId: string): void {
+    this.dialBackoff.clear(workspaceId);
     const room = this.rooms.get(workspaceId);
     if (this.closed || !room?.dialing || room.ready || room.revoked) return;
     room.readyHinted = true; room.retryNow?.();
   }
+
+  /** An authenticated outbound request from the worker: the next open dials instead of waiting out a backoff. */
+  workerActive(workspaceId: string): void { this.dialBackoff.clear(workspaceId); }
 
   /** Used by lifecycle replicas too: Stop must work when no app is attached. */
   async stopWorkspace(workspace: CloudV2Workspace, timeoutMs = 25_000): Promise<boolean> {
@@ -549,16 +562,16 @@ export class CloudV2Relay implements PromptReceiptSink {
   }
   private wake(room: Room): void {
     if (room.acting || room.wakeRequested || room.revoked || room.workspace.state !== "stopped") return;
-    room.wakeRequested = true;
+    room.wakeRequested = true; this.dialBackoff.clear(room.workspace.id);
     void this.deps.wake(room.workspace).catch(() => { room.wakeRequested = false; });
   }
   private ensureConnected(room: Room): void {
     if (room.dialing || room.ready || !this.wanted(room)) return;
-    room.dialing = this.connect(room).finally(() => { delete room.dialing; });
+    room.dialing = this.connect(room).finally(() => { delete room.dialing; delete room.dialBypass; });
   }
   private async connect(room: Room): Promise<void> {
     const started = this.deps.now?.() ?? Date.now();
-    const deadline = Date.now() + 60_000;
+    const deadline = Date.now() + (this.deps.connectWindowMs ?? 60_000);
     const boundedRoute = Boolean(this.deps.waitReady) && room.stops.size === 0;
     let snapshot: WorkerRoute | undefined;
     let routeReads = 0, gatewayFailures = 0, gatewayStarted: number | undefined, reroutes = 0, reread = false;
@@ -571,7 +584,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       finally { if (room.readyWaitAbort === abort) delete room.readyWaitAbort; }
     }
     const readyWaitMs = Math.max(0, (this.deps.now?.() ?? Date.now()) - waiting);
-    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure } | undefined;
+    let lastFailure: { route: WorkerRoute; error: WorkerConnectionFailure } | undefined, backoffChecked = false;
     for (let attempt = 0, attempts = 0; this.wanted(room) && Date.now() < deadline; attempt++, attempts++) {
       if (await this.current(room) !== "allowed") return;
       if (reread) { snapshot = undefined; reread = false; }
@@ -598,6 +611,13 @@ export class CloudV2Relay implements PromptReceiptSink {
           snapshot = route;
         }
         if (route.url && route.token && bootId && (route.workspace.state === "running" || (route.workspace.state === "stopping" && room.stops.size))) {
+          // Opens of a route whose last connect window failed end as that window did, without dialing it again.
+          // Stop keeps its own deadline. Retries inside this window are not held back.
+          if (!backoffChecked && !room.stops.size) {
+            backoffChecked = true;
+            const bypass = room.dialBypass; delete room.dialBypass;
+            if (!bypass && this.dialBackoff.blocked(route)) { this.metrics.count(room.workspace.id, "dialsHeldBack"); break; }
+          }
           const dialStarted = this.deps.now?.() ?? Date.now();
           try {
             ws = await dialWorker(route, this.deps.mintWorkerToken(room.workspace.id, bootId),
@@ -622,7 +642,7 @@ export class CloudV2Relay implements PromptReceiptSink {
             }
             throw error;
           }
-          lastFailure = undefined;
+          lastFailure = undefined; this.dialBackoff.clear(room.workspace.id);
           void this.deps.liveRecovery?.connected(route).catch(() => {});
           const dialed = this.deps.now?.() ?? Date.now();
           if (!this.wanted(room) || await this.current(room) !== "allowed") { ws.terminate(); return; }
@@ -679,6 +699,8 @@ export class CloudV2Relay implements PromptReceiptSink {
       // A worker that has just become ready is retried from the base delay.
       if (await this.retryWait(room, Math.min(ms, Math.max(0, deadline - Date.now())))) attempt = -1;
     }
+    if (lastFailure && !room.revoked && !room.stops.size && lastFailure.route.workspace.state === "running" &&
+        BACKOFF_REASONS.has(lastFailure.error.reason)) this.dialBackoff.failed(lastFailure.route);
     if (!room.revoked && this.wanted(room)) {
       if (lastFailure && room.clients.size) void this.deps.liveRecovery?.exhausted(lastFailure.route, lastFailure.error).catch(() => {});
       const reason = room.workspace.errorCode === LIVE_CONNECTION_UNAVAILABLE ? LIVE_CONNECTION_UNAVAILABLE : "workspace_starting";
@@ -1066,6 +1088,7 @@ export class CloudV2Relay implements PromptReceiptSink {
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
       else {
         if (wake && !explicitWake(ws)) { room.wakeAllowed = true; this.wake(room); }
+        if (wake) room.dialBypass = true;
         this.ensureConnected(room);
       }
     }).catch(() => this.closeApp(ws, 1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
