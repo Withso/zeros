@@ -43,6 +43,7 @@ describe("SHORTCUT_CATEGORIES", () => {
     for (const [id, keys] of [
       ["go-home", ["⇧⌘H"]],
       ["create-workspace", ["⌘N"]],
+      ["create-workspace-from-source", ["⇧⌘N"]],
       ["workspace-by-number", ["⌘1–9"]],
       ["close-tab", ["⌘W"]],
       ["close-window", ["⇧⌘W"]],

@@ -293,6 +293,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["new", "page", "composer", "tab"],
       },
       {
+        id: "create-workspace-from-source",
+        label: "Create a workspace from a branch or PR",
+        keys: ["⇧⌘N"],
+        keywords: ["new", "pull request", "existing", "tab"],
+      },
+      {
         id: "close-tab",
         label: "Close tab",
         keys: ["⌘W"],

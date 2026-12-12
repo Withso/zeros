@@ -19,6 +19,8 @@ const s = vi.hoisted(() => ({
   computerSources: [] as unknown[],
   sourceProps: null as null | { branchRequest: unknown; onBranchRequestHandled: (id: number) => void },
   toastInfo: vi.fn(),
+  localSource: null as null | { openRequestId?: number | null },
+  cloudSource: null as null | { openRequestId?: number | null },
 }));
 vi.mock("../../../shared/ui/primitives/elements", async (original) => {
   const actual = await original<typeof import("../../../shared/ui/primitives/elements")>();
@@ -65,14 +67,15 @@ vi.mock("../../../platform/runtime", async (original) => ({
   useNativeRuntime: () => ({ ready: false, expectedElectron: false }),
 }));
 vi.mock("../create-from-source", () => ({
-  CreateFromSource: (props: NonNullable<typeof s.sourceProps>) => {
+  CreateFromSource: (props: NonNullable<typeof s.sourceProps> & { openRequestId?: number | null }) => {
     s.sourceProps = props;
+    s.localSource = props;
     return null;
   },
   warmCreateSourceProject: () => {},
 }));
 vi.mock("../cloud-computer-source", () => ({
-  CloudComputerSourcePicker: () => null,
+  CloudComputerSourcePicker: (props: { openRequestId?: number | null }) => { s.cloudSource = props; return null; },
   computerSourceReadKey: () => "source",
   computerBranchBase: (name: string) => ({ kind: "branch", branch: `refs/heads/${name}`, label: name, source: "github" }),
   warmComputerSources: () => {},
@@ -127,16 +130,17 @@ import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { createComposerDrafts, createComposerDraftKey, createComposerDraftOwner } from "../../../state/create-composer-drafts";
 import { CONTROL_PLANE_URL } from "../../../features/team/control-plane";
 import { peekCreateLinkRequest, requestCreateLink, resetCreateLinkRequestForTests } from "../create-link-request";
+import { peekCreateFromSourceRequest, requestCreateFromSource, resetCreateFromSourceRequestForTests } from "../create-source-request";
 
 let container: HTMLDivElement;
 let root: Root | null = null;
 const noop = () => {};
 
-function render() {
+function render(initialProjectId?: string | null) {
   act(() => {
     root?.render(
       createElement(TooltipProvider, null,
-        createElement(DispatcherPage, { active: true, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
+        createElement(DispatcherPage, { active: true, initialProjectId, onOpenProject: noop, onOpenGithubProject: noop, onQuickStart: noop })),
     );
   });
 }
@@ -178,6 +182,9 @@ beforeEach(() => {
   s.computerSources = [];
   s.sourceProps = null;
   resetCreateLinkRequestForTests();
+  s.localSource = null;
+  s.cloudSource = null;
+  resetCreateFromSourceRequestForTests();
   for (const key of [localDraft, cloudDraft()]) createComposerDrafts.delete(key);
 });
 afterEach(() => {
@@ -326,5 +333,37 @@ describe("Create links", () => {
     expect(peekCreateLinkRequest()).toBeNull();
     expect(s.selectComputerRepository).not.toHaveBeenCalled();
     expect(s.toastInfo).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("acme/unknown"));
+  });
+});
+
+describe("Create from a branch or pull request (⇧⌘N)", () => {
+  it("opens This Mac's source picker for the routed repository", () => {
+    requestCreateFromSource("local-zeros");
+    render("local-zeros");
+    expect(s.localSource?.openRequestId).toEqual(expect.any(Number));
+    expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+
+  it("opens the cloud source picker for a cloud repository", () => {
+    requestCreateFromSource("cloud-zeros");
+    render("cloud-zeros");
+    expect(tab("Cloud")?.getAttribute("aria-selected")).toBe("true");
+    expect(s.cloudSource?.openRequestId).toEqual(expect.any(Number));
+    expect(peekCreateFromSourceRequest()).toBeNull();
+  });
+
+  it("follows Create's own repository when the request names none", () => {
+    requestCreateFromSource(null);
+    render(null);
+    expect(s.localSource?.openRequestId).toEqual(expect.any(Number));
+  });
+
+  it("opens the repository menu first when there is no repository", () => {
+    s.organization = { id: "local-personal", name: "Personal", isPersonal: true };
+    s.projects = [];
+    requestCreateFromSource(null);
+    render(null);
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(peekCreateFromSourceRequest()).toBeNull();
   });
 });
