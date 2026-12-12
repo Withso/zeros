@@ -170,6 +170,25 @@ describe("McpLogoStore", () => {
     expect(store.needsCheck(first, now)).toBe(true);
   });
 
+  it("keeps a shared resolution going while any page that joined it is still shown", async () => {
+    const store = new McpLogoStore(KEY);
+    let firstShown = true;
+    const releases: Array<(value: string | null) => void> = [];
+    const load = vi.fn((_url: string) => new Promise<string | null>((resolve) => { releases.push(resolve); }));
+    const target = { key: "host:mcp.example.com", candidates: ["https://mcp.example.com/favicon.ico", ICON] };
+    const first = store.resolve(target, deps({}, { load, active: () => firstShown }));
+    const second = store.resolve(target, deps({}, { load, active: () => true }));
+    expect(second).toBe(first);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    firstShown = false;
+    releases[0]!(null);
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    expect(load).toHaveBeenLastCalledWith(ICON);
+    releases[1]!(B);
+    await first;
+    expect(store.get(target.key)).toBe(B);
+  });
+
   it("never stores a remote address, unsafe data or an image it couldn't shrink", async () => {
     const store = new McpLogoStore(KEY);
     await store.resolve({ key: "a", candidates: [FAVICON] }, deps({ [FAVICON]: "https://linear.app/redirected.png" }));

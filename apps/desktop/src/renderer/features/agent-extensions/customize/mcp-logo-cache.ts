@@ -51,9 +51,10 @@ export interface McpLogoDeps {
   /** A stored-size version of an image, or null when it can't be kept. */
   compact: (src: string) => Promise<string | null>;
   now: () => number;
-  /** Whether a page that wants this logo is still shown and online. Checked
-   * before each fetch and before a queued follow-up, so a page that was left
-   * starts no new loads; nothing is recorded for a stopped resolution. */
+  /** Whether the page that wants this logo is still shown and online. A
+   * shared resolution checks every page that joined it before each fetch and
+   * before a queued follow-up: once none is shown it starts no new loads, and
+   * nothing is recorded for it. */
   active?: () => boolean;
 }
 
@@ -81,11 +82,24 @@ function decodeEntry(value: unknown): StoredLogo | null {
   };
 }
 
+/** The pages waiting on one resolution: it goes on while any of them is
+ * shown. A caller without `active()` keeps it going. */
+class Consumers {
+  private always = false;
+  private readonly checks = new Set<() => boolean>();
+  add(deps: McpLogoDeps): void {
+    if (deps.active) this.checks.add(deps.active);
+    else this.always = true;
+  }
+  live = (): boolean => this.always || [...this.checks].some((check) => check());
+}
+
 interface Flight {
   signature: string;
   work: Promise<void>;
+  consumers: Consumers;
   /** One follow-up for a target whose candidates differ, run when `work` ends. */
-  next?: { target: McpLogoTarget; deps: McpLogoDeps; work: Promise<void> };
+  next?: { target: McpLogoTarget; deps: McpLogoDeps; consumers: Consumers; work: Promise<void> };
 }
 
 const lookup = (target: McpLogoTarget) => target.candidates.slice(0, MCP_LOGO_MAX_CANDIDATES);
@@ -182,20 +196,30 @@ export class McpLogoStore {
   resolve(target: McpLogoTarget, deps: McpLogoDeps): Promise<void> {
     const signature = signatureOf(target);
     const running = this.inflight.get(target.key);
-    if (running?.signature === signature) return running.work;
+    if (running?.signature === signature) {
+      running.consumers.add(deps);
+      return running.work;
+    }
     if (running) {
+      // Whoever waits for the follow-up also keeps the running one going.
+      running.consumers.add(deps);
       if (running.next) {
         running.next.target = target;
         running.next.deps = deps;
+        running.next.consumers.add(deps);
         return running.next.work;
       }
-      const next: NonNullable<Flight["next"]> = { target, deps, work: Promise.resolve() };
-      next.work = running.work.catch(() => {}).then(() => (
-        next.deps.active?.() !== false && this.needsCheck(next.target, next.deps.now()) ? this.resolve(next.target, next.deps) : undefined
-      ));
+      const next: NonNullable<Flight["next"]> = { target, deps, consumers: new Consumers(), work: Promise.resolve() };
+      next.consumers.add(deps);
+      next.work = running.work.catch(() => {}).then(() => {
+        if (!next.consumers.live() || !this.needsCheck(next.target, next.deps.now())) return undefined;
+        return this.resolve(next.target, { ...next.deps, active: next.consumers.live });
+      });
       running.next = next;
       return next.work;
     }
+    const consumers = new Consumers();
+    consumers.add(deps);
     const work = (async () => {
       const candidates = lookup(target);
       const hashes = candidates.map(candidateHash);
@@ -205,7 +229,7 @@ export class McpLogoStore {
         let image: string | null = null;
         try {
           const safe = safeToolImageSource(candidate);
-          if (safe?.startsWith("https:") && deps.active?.() === false) return;
+          if (safe?.startsWith("https:") && !consumers.live()) return;
           const loaded = !safe ? null : safe.startsWith("https:") ? await deps.load(safe) : safe;
           const usable = loaded ? safeToolImageSource(loaded) : undefined;
           if (usable && !usable.startsWith("https:")) image = await deps.compact(usable);
@@ -223,7 +247,7 @@ export class McpLogoStore {
         at: deps.now(),
       });
     })().finally(() => this.inflight.delete(target.key));
-    this.inflight.set(target.key, { signature, work });
+    this.inflight.set(target.key, { signature, work, consumers });
     return work;
   }
 
