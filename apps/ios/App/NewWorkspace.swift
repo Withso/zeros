@@ -1,3 +1,4 @@
+#if DEBUG
 import SwiftUI
 
 struct NewWorkspace: View {
@@ -128,3 +129,4 @@ private struct RepositoryPicker: View {
         .task { await store.loadRepositories() }
     }
 }
+#endif

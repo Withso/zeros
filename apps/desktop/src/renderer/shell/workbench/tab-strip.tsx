@@ -35,7 +35,7 @@ import { RunStream } from "../../shared/ui/loading";
 import { CloudTerminalIndicator } from "../terminal/cloud-terminal-indicator";
 import { cn } from "../../shared/ui/cn";
 import { DynamicIcon } from "../../shared/ui/icon-registry";
-import { CircleStop, MousePointer2, X } from "lucide-react";
+import { Check, CircleStop, MousePointer2, X } from "lucide-react";
 import { Tooltip } from "../../shared/ui/primitives";
 import { FileTypeIcon } from "../../features/agent/composer-editor/file-type-icon";
 import { useWorkspaceDispatch } from "../../state/store";
@@ -80,6 +80,8 @@ import {
   forgetBrowserTabFavicon,
   useBrowserTabFavicon,
 } from "../../features/browser/browser-tab-favicon-store";
+import { useBrowserTabLoading } from "../../features/browser/browser-tab-loading-store";
+import { browserTabPillMark, useBrowserAgentDone } from "./browser-tab-pill";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
@@ -290,17 +292,32 @@ function TabPill({
   const browserActivity = useConversationBrowserActivity(
     tab.type === "browser" ? tab.browserConversationId : undefined,
   );
-  const ordinaryBrowserFavicon = useBrowserTabFavicon(
+  const ordinaryBrowserFrame =
     tab.type === "browser" && !tab.browserConversationId
       ? `zeros-browser-${tab.id}`
-      : undefined,
-  );
+      : undefined;
+  const ordinaryBrowserFavicon = useBrowserTabFavicon(ordinaryBrowserFrame);
+  const ordinaryBrowserLoading = useBrowserTabLoading(ordinaryBrowserFrame);
   const favicon =
     tab.type === "browser"
       ? (browserActivity?.faviconDataUrl ?? ordinaryBrowserFavicon ?? undefined)
       : undefined;
   const browserWorking =
     tab.type === "browser" && browserSessionIsAgentActive(browserActivity);
+  const browserAgentDone = useBrowserAgentDone(
+    tab.type === "browser" ? browserActivity : null,
+  );
+  const browserMark =
+    tab.type === "browser"
+      ? browserTabPillMark({
+          agentWorking: browserWorking,
+          loading:
+            ordinaryBrowserLoading ||
+            (browserActivity?.status !== "closed" &&
+              browserActivity?.loading === true),
+          agentDone: browserAgentDone,
+        })
+      : null;
   const sessions = useAgentSessions();
   const sideChat = useWorkspaceStore((state) =>
     tab.type === "chat" && tab.chatId ? state.chats.find((chat) => chat.id === tab.chatId) : undefined);
@@ -380,11 +397,18 @@ function TabPill({
               )}
             />
           )
-        ) : browserWorking ? (
+        ) : browserMark === "agent" ? (
           <MousePointer2
-            className="text-accent-text size-3.5 shrink-0 fill-current drop-shadow-[0_0_5px_rgba(47,190,235,.45)]"
+            className="text-accent-text size-3.5 shrink-0 fill-current"
             aria-hidden="true"
           />
+        ) : browserMark === "loading" ? (
+          <RunStream
+            size={12}
+            className={cn("shrink-0", active ? "text-fg1" : "text-fg2")}
+          />
+        ) : browserMark === "done" ? (
+          <Check className="text-green-text size-3.5 shrink-0" aria-hidden="true" />
         ) : favicon ? (
           <img src={favicon} alt="" className="size-3.5 shrink-0 rounded-[2px]" />
         ) : iconPath ? (

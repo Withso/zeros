@@ -7,9 +7,10 @@ import { useId, useState } from "react";
 import { Input } from "../../../shared/ui";
 import { Button } from "../../../shared/ui/primitives/button";
 import { MessageRow } from "../../../shared/ui/primitives/message-row";
+import { SegmentedControl } from "../../../shared/ui/primitives/segmented-control";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/primitives/select";
 import { SideDrawerBody, SideDrawerFooter, SideDrawerHeader } from "../../../shared/ui/primitives/side-drawer";
-import { SettingsField } from "../../settings/settings-ui";
+import { SettingsField, SettingsRow } from "../../settings/settings-ui";
 import { parseMcpConfiguration } from "../mcp-configuration-import";
 import { mcpDraftError } from "../mcp-form-save";
 import { secureDraftFromServer, serverFromDraft, type Draft, type RawServer } from "../mcp-server-model";
@@ -20,9 +21,15 @@ function newDraft(): Draft {
   return { ...secureDraftFromServer(null), transport: "http", auth: "none" };
 }
 
-export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImport, findDuplicate, onAdd, onCancel }: {
+type AddOwner = "organization" | "user";
+
+export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImport, findDuplicate, onAdd, onCancel, owner, owners, onOwnerChange }: {
   /** The view the server is added to, for the title. */
   targetLabel: string;
+  /** A repository view, for someone who can share: who the server is for. */
+  owner?: AddOwner;
+  owners?: readonly { value: AddOwner; label: string }[];
+  onOwnerChange?: (owner: AddOwner) => void;
   takenNames: ReadonlySet<string>;
   canImport: boolean;
   onImport: () => void;
@@ -74,6 +81,11 @@ export function McpAddDrawerContent({ targetLabel, takenNames, canImport, onImpo
     <>
       <SideDrawerHeader title={`Add to ${targetLabel}`} />
       <SideDrawerBody>
+        {owner && owners && onOwnerChange ? (
+          <SettingsRow label="For" hint="Only in this repository.">
+            <SegmentedControl aria-label="Add for" value={owner} options={owners} disabled={saving} onValueChange={onOwnerChange} />
+          </SettingsRow>
+        ) : null}
         <SettingsField label="Paste a URL or command" htmlFor={`${id}-paste`} hint="MCP JSON and Codex TOML work too.">
           <Input
             id={`${id}-paste`}

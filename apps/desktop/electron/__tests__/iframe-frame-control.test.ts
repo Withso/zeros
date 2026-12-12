@@ -88,6 +88,24 @@ describe("ordinary Browser iframe controls", () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it("stops the frame's own loading from its current document", async () => {
+    const request = parseBrowserIframeControl({
+      frameName: "zeros-browser-tab-123",
+      action: "stop",
+    });
+    expect(request).toEqual({ frameName: "zeros-browser-tab-123", action: "stop" });
+    const executeJavaScript = vi.fn(() => Promise.resolve());
+    const reload = vi.fn(() => true);
+    await expect(
+      controlBrowserIframe(
+        { isDestroyed: () => false, executeJavaScript, reload },
+        { action: "stop" },
+      ),
+    ).resolves.toBe(true);
+    expect(executeJavaScript.mock.calls).toEqual([["window.stop()", false]]);
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it("fails closed for a destroyed frame or a dispatch error", async () => {
     await expect(
       controlBrowserIframe(
