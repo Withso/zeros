@@ -1,4 +1,4 @@
-import { defaultFilter } from "cmdk";
+import { NAME_MATCH_TIER, nameMatchTier } from "@zeros/protocol/workspace-paths";
 import type { Workspace } from "../platform/git";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import type { OrganizationSummary } from "../features/team/control-plane";
@@ -603,6 +603,58 @@ export function settingsPaletteEntries(
   return entries;
 }
 
+const foldSearchText = (value: string) => value.normalize("NFC").toLowerCase();
+
+interface PaletteSearchText {
+  label: string;
+  secondary: string[];
+}
+
+const searchTexts = new WeakMap<PaletteEntry, PaletteSearchText>();
+
+function paletteSearchText(entry: PaletteEntry): PaletteSearchText {
+  let text = searchTexts.get(entry);
+  if (!text) {
+    text = {
+      label: foldSearchText(entry.label),
+      secondary: [entry.detail ?? "", entry.group, ...(entry.keywords ?? [])]
+        .filter(Boolean)
+        .map(foldSearchText),
+    };
+    searchTexts.set(entry, text);
+  }
+  return text;
+}
+
+/** Label matches lead detail and keyword matches; every scattered match
+ * follows every contiguous one. */
+function fieldRank(tier: number, secondary: boolean): number {
+  const fuzzy = NAME_MATCH_TIER.fuzzy;
+  if (tier < fuzzy) return secondary ? tier + fuzzy : tier;
+  return secondary ? 2 * fuzzy + 1 : 2 * fuzzy;
+}
+
+/** The @-mention name tiers. Each word must match some field; the best word
+ * decides the rank. Lower is better. */
+function paletteMatchRank(
+  words: readonly string[],
+  text: PaletteSearchText,
+): number | null {
+  let best = Infinity;
+  for (const word of words) {
+    const label = nameMatchTier(word, text.label);
+    let wordBest = label === null ? Infinity : fieldRank(label, false);
+    for (const value of text.secondary) {
+      if (wordBest <= NAME_MATCH_TIER.substring) break;
+      const tier = nameMatchTier(word, value);
+      if (tier !== null) wordBest = Math.min(wordBest, fieldRank(tier, true));
+    }
+    if (wordBest === Infinity) return null;
+    best = Math.min(best, wordBest);
+  }
+  return best;
+}
+
 /** Filter before rendering: cmdk supplies selection/navigation while even a
  * large workspace/file catalog creates at most 100 interactive DOM rows. */
 export function selectPaletteEntries(
@@ -610,28 +662,22 @@ export function selectPaletteEntries(
   category: PaletteCategory,
   query: string,
 ): PaletteEntry[] {
-  const normalizedQuery = query.trim().normalize("NFC");
-  const searching = !!normalizedQuery;
+  const words = foldSearchText(query).split(/\s+/).filter(Boolean);
+  const searching = words.length > 0;
   const counts = new Map<PaletteEntry["category"], number>();
-  return entries
-    .filter((entry) => category === "all" || entry.category === category)
-    .map((entry, index) => ({
-      entry,
-      index,
-      // Files already have path-aware fuzzy ranking from the shared quick-open.
-      score:
-        !searching || entry.category === "files"
-          ? 1
-          : defaultFilter(entry.label.normalize("NFC"), normalizedQuery, [
-              entry.detail ?? "",
-              entry.group,
-              ...(entry.keywords ?? []),
-            ].map(value => value.normalize("NFC"))),
-    }))
-    .filter((row) => row.score > 0)
-    .sort((a, b) =>
-      searching ? b.score - a.score || a.index - b.index : a.index - b.index,
-    )
+  const matches: Array<{ entry: PaletteEntry; index: number; rank: number }> =
+    [];
+  for (const entry of entries) {
+    if (category !== "all" && entry.category !== category) continue;
+    // Files already have path-aware fuzzy ranking from the shared quick-open.
+    const rank =
+      !searching || entry.category === "files"
+        ? 0
+        : paletteMatchRank(words, paletteSearchText(entry));
+    if (rank !== null) matches.push({ entry, index: matches.length, rank });
+  }
+  if (searching) matches.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return matches
     .filter(({ entry }) => {
       const count = counts.get(entry.category) ?? 0;
       const limit =

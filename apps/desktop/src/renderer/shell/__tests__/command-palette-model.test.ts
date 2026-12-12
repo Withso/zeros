@@ -378,3 +378,76 @@ describe("command search", () => {
     }
   });
 });
+
+describe("palette match ranking", () => {
+  const titled = (id: string, title: string, lastActiveAt: number, overrides: Partial<Workspace> = {}) =>
+    workspace(id, { title, lastActiveAt, branch: `zeros/${id}`, ...overrides });
+  const labels = (entries: ReturnType<typeof selectPaletteEntries>) => entries.map((entry) => entry.label);
+
+  it("ranks exact, prefix, word-prefix, substring, then scattered workspace names", () => {
+    const rows = [
+      titled("w1", "my-api-index-new", 900),
+      titled("w2", "maintenance-x", 800),
+      titled("w3", "domain-tools", 700),
+      titled("w4", "feature/main-nav", 600, {
+        organizationId: "org-a",
+        placement: "cloud",
+        path: "cloud://org-a/w4",
+        repoRoot: "cloud://org-a/w4",
+      }),
+      titled("w5", "build_main", 500),
+      titled("w6", "main", 100),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual([
+      "main",
+      "maintenance-x",
+      "feature/main-nav",
+      "build_main",
+      "domain-tools",
+      "my-api-index-new",
+    ]);
+    expect(labels(selectPaletteEntries(entries, "all", "MAIN"))[0]).toBe("main");
+  });
+
+  it("puts prefix and word-prefix matches first for a single letter", () => {
+    const rows = [
+      titled("w1", "a-docs", 900),
+      titled("w2", "xdx", 800),
+      titled("w3", "deploy", 700),
+      titled("w4", "fix-dashboard", 600),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "d"))).toEqual([
+      "deploy",
+      "a-docs",
+      "fix-dashboard",
+      "xdx",
+    ]);
+  });
+
+  it("requires every word of a multi-word chat query and ranks by the best tier", () => {
+    const parent = workspace("parent");
+    const chats = [
+      { ...chat("c1", parent.path, 900), title: "Login flow cleanup" },
+      { ...chat("c2", parent.path, 800), title: "Bug in login" },
+      { ...chat("c3", parent.path, 700), title: "Fix login-bug" },
+      { ...chat("c4", parent.path, 600), title: "Debug blogin" },
+    ];
+    const entries = chatPaletteEntries(chats, [parent], [parent], 1_000);
+    expect(labels(selectPaletteEntries(entries, "chats", "login bug"))).toEqual([
+      "Bug in login",
+      "Fix login-bug",
+      "Debug blogin",
+    ]);
+  });
+
+  it("ranks a detail or keyword match after any name match", () => {
+    const rows = [
+      titled("w1", "Planner", 900, { branch: "main" }),
+      titled("w2", "domain-x", 800),
+    ];
+    const entries = workspacePaletteEntries(rows, [], "active");
+    expect(labels(selectPaletteEntries(entries, "workspaces", "main"))).toEqual(["domain-x", "Planner"]);
+  });
+});
