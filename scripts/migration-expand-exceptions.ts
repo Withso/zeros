@@ -180,7 +180,7 @@ BEGIN
 END;
 $$;`],
   },
-  "0312_cloud_v2_session_revoke_login_revision.sql": {
+  "0313_cloud_v2_session_revoke_login_revision.sql": {
     "privilege-tightening": ["REVOKE ALL ON FUNCTION cloud_v2_session_revoked_logins() FROM PUBLIC;"],
   },
   "0306_cloud_v2_app_access_session_notices.sql": {

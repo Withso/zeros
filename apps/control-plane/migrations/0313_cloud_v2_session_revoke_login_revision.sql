@@ -12,7 +12,9 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE organization uuid;
 BEGIN
-  IF TG_OP = 'UPDATE' AND (OLD.status = 'revoked' OR OLD.revoked_at IS NOT NULL) THEN RETURN NULL; END IF;
+  -- Only an active session's revocation: an expired one also carries revoked_at (0013_auth_lifecycle.sql), and a session
+  -- that already ended was counted when it did.
+  IF TG_OP = 'UPDATE' AND OLD.status <> 'active' THEN RETURN NULL; END IF;
   FOR organization IN
     WITH relogged AS (
       UPDATE public.cloud_v2_workspaces w SET login_revision = login_revision + 1
@@ -37,6 +39,6 @@ REVOKE ALL ON FUNCTION cloud_v2_session_revoked_logins() FROM PUBLIC;
 -- writer updates auth_sessions before it records the security event (which expires the tickets), and Postgres fires a
 -- row's AFTER triggers in name order, so this trigger is named to run before every other auth_sessions trigger
 -- (execution fencing, then Local Command fencing of the Mac): workspace, then contexts and Macs, then tickets.
-CREATE TRIGGER cloud_v2_a_session_revoked_logins AFTER INSERT OR UPDATE OF status, revoked_at ON auth_sessions
-  FOR EACH ROW WHEN (NEW.user_id IS NOT NULL AND (NEW.status = 'revoked' OR NEW.revoked_at IS NOT NULL))
+CREATE TRIGGER cloud_v2_a_session_revoked_logins AFTER INSERT OR UPDATE OF status ON auth_sessions
+  FOR EACH ROW WHEN (NEW.user_id IS NOT NULL AND NEW.status = 'revoked')
   EXECUTE FUNCTION cloud_v2_session_revoked_logins();

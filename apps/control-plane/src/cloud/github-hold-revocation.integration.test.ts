@@ -96,6 +96,28 @@ suite("a held GitHub credential after its person loses it", () => {
     expect((await token()).status).toBe(200);
   });
 
+  it("leaves the login revision alone when a session expires, or an ended session is revoked", async () => {
+    const revision = async () => (await pool.query("SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision as string;
+    const before = await revision();
+    // An expired session carries revoked_at too (0013_auth_lifecycle.sql), but it is not a revocation.
+    await pool.query("UPDATE auth_sessions SET status='expired',revoked_at=now() WHERE provider_session_id=$1", [f.creator.authentication.sessionId]);
+    expect(await revision()).toBe(before);
+    await listener.query("SELECT 1");
+    expect(announcedOn("zeros_cloud_v2_logins")).toBe(false);
+    // Revoking a session that has already ended changes nothing either.
+    await pool.query("UPDATE auth_sessions SET status='revoked',revocation_reason='user_requested_signout' WHERE provider_session_id=$1",
+      [f.creator.authentication.sessionId]);
+    expect(await revision()).toBe(before);
+  });
+
+  it("advances the login revision once when a revoked session is revoked again", async () => {
+    const revision = async () => (await pool.query("SELECT login_revision::text FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision as string;
+    await pool.query(SIGN_OUT, [f.creator.authentication.sessionId]);
+    const after = await revision();
+    await pool.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE provider_session_id=$1", [f.creator.authentication.sessionId]);
+    expect(await revision()).toBe(after);
+  });
+
   it("leaves an activated workspace's login revision alone when its creator signs out", async () => {
     // An activated workspace's credentials follow each turn's lease, not this hold.
     await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active',execution_initiator_user_id=$2,execution_intent_id=$3 WHERE id=$1",
