@@ -91,6 +91,8 @@ export class ClaudeDriver implements Driver {
   private running = false;
   private contextUsageRevision = 0;
   private contextUsageModelControl?: { process: Process };
+  /** A turnless /compact: its result settles it, as Local's compactContext. */
+  private compaction?: { uuid: string; done: Deferred<void> };
 
   constructor(private readonly options: ClaudeOptions = {}) {}
 
@@ -158,7 +160,7 @@ export class ClaudeDriver implements Driver {
       if (this.disposed || this.interruptions !== interruptions) return { stopReason: "cancelled" };
     }
     this.ready();
-    if (this.active || this.stopping) throw new Error("Claude already has an active turn.");
+    if (this.active || this.stopping || this.compaction) throw new Error("Claude already has an active turn.");
     const message = nativeContent(content);
     const configured = this.input?.reviewModel;
     const reviewModel = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review" && configured?.startsWith("claude-")
@@ -169,6 +171,26 @@ export class ClaudeDriver implements Driver {
     driverTiming(this.input, "turn_sent");
     process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: message }, parent_tool_use_id: null });
     return turn.promise;
+  }
+
+  /** Claude has no compact control: the CLI intercepts a literal "/compact"
+   * input. No turn exists, so no user message is recorded; the compaction
+   * narrates itself through status and compact_boundary. */
+  async compact(): Promise<{ settled: Promise<void> }> {
+    let start = this.options.query;
+    if (!start) {
+      const interruptions = this.interruptions;
+      start = await (this.options.loadQuery ?? loadClaudeQuery)();
+      if (this.disposed || this.interruptions !== interruptions) throw new Error("Claude stopped before compacting.");
+    }
+    this.ready();
+    if (this.active || this.stopping || this.compaction) throw new Error("Claude is busy. Compact when it finishes.");
+    const process = this.ensureQuery(start), uuid = randomUUID();
+    const compaction = { uuid, done: createDeferred<void>() };
+    this.compaction = compaction;
+    this.mapper!.expectManualCompaction();
+    process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: "/compact" }, parent_tool_use_id: null });
+    return { settled: compaction.done.promise };
   }
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {
@@ -437,6 +459,8 @@ export class ClaudeDriver implements Driver {
         const ids = [frame.user_message_uuid, ...(Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids : [])].filter((id): id is string => typeof id === "string" && !!id);
         const acknowledgement = isResult && isClaudeBackgroundAcknowledgement(frame);
         const owned = !!this.active && isResult && !acknowledgement && (ids.length ? ids.some(id => this.active!.uuids.has(id)) : !isUnownedClaudeResult(frame));
+        const compacted = !!this.compaction && isResult && !acknowledgement && !owned &&
+          (ids.length ? ids.includes(this.compaction.uuid) : !this.active && !isUnownedClaudeResult(frame));
         const accepted = this.mapper!.feed(raw, { preserveTurnActivity: frame.type === "result" && !!this.active && !owned });
         if (accepted && root && this.active && !this.active.observed && (!isResult || owned)) {
           this.active.observed = true; driverTiming(this.input, "first_provider_event");
@@ -450,6 +474,8 @@ export class ClaudeDriver implements Driver {
         // Like Local, refresh after every accepted settled root run, including
         // turnless compaction/continuations. A control read never holds a turn.
         if (accepted && !acknowledgement) this.emitContextUsage(process);
+        // The compaction row already narrates its own failure.
+        if (compacted) { this.finishCompaction(); continue; }
         if (typeof frame.queued_turn_count === "number" && frame.queued_turn_count > 0) {
           for (const receipt of this.steers.values()) { clearTimeout(receipt.timer); receipt.timer = undefined; }
         } else if (!acknowledgement && (!this.active || owned)) this.boundSteering();
@@ -569,12 +595,17 @@ export class ClaudeDriver implements Driver {
     if (this.process !== process) return;
     clearTimeout(process.contextRead?.timer); process.contextRead = undefined;
     this.process = undefined;
+    this.finishCompaction();
     for (const message of process.input.discardPending()) if (message.uuid) this.receipt(message.uuid, "queued");
     process.input.end();
     for (const id of this.steers.keys()) this.receipt(id, "interrupted");
     this.mapper!.endActivity();
     // An unused or unauthenticated init never established resume authority.
     if (!this.resumed) this.nativeSessionId = randomUUID();
+  }
+  private finishCompaction(): void {
+    const compaction = this.compaction; this.compaction = undefined;
+    compaction?.done.resolve();
   }
   private settle(error?: Error, result?: PromptResponse): void {
     const turn = this.active; if (!turn) return; this.active = undefined;
