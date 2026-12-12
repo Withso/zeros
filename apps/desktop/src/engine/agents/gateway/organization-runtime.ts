@@ -4,6 +4,7 @@ import { mcpSecretEnvAlias } from "@zeros/protocol/mcp-secrets";
 import type { McpServerRegistration } from "../types";
 import type { GatewayBackend } from "../mcp-registry";
 import type { McpHostControl } from "./host-control";
+import { githubRemoteRepository } from "../../settings/remote-identity-key";
 
 export interface McpWorkspaceIdentity {
   organizationId?: string | null;
@@ -17,6 +18,14 @@ interface Dependencies {
   repository: (repoRoot: string) => Promise<string>;
   gateway: (key: string, backends: GatewayBackend[]) => Promise<McpGatewayEndpoint>;
   removeGateway: (key: string) => Promise<void>;
+}
+
+/** The repository a checkout's organization servers resolve for: its origin, read as Customize matches a checkout
+ * (D84, D93), so the servers a view lists for a checkout are the ones its agents get. */
+export function organizationRepositoryOfOrigin(originUrl: string): string {
+  const repository = githubRemoteRepository(originUrl);
+  if (!repository) throw new Error("This checkout's origin is not a GitHub repository.");
+  return `${repository.owner}/${repository.repo}`;
 }
 
 /** Definitions and per-user authorizations come only from the admitted

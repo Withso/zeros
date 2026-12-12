@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { OrganizationMcpRuntime, type McpWorkspaceIdentity } from "../organization-runtime";
+import { OrganizationMcpRuntime, organizationRepositoryOfOrigin, type McpWorkspaceIdentity } from "../organization-runtime";
+import { githubRepositoryOfRemote } from "../../../../renderer/features/agent-extensions/customize/customize-view-model";
 import type { RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { GatewayBackend } from "../../mcp-registry";
 import { aggregateTools } from "../aggregate";
@@ -82,5 +83,16 @@ describe("organisation MCP admission on Local", () => {
     await expect(pending).rejects.toThrow(/account or workspace/);
     await fixture.runtime.reset();
     expect(fixture.removeGateway).toHaveBeenCalledWith("organization:workspace");
+  });
+  it("resolves a checkout by the repository Customize matches it to, a github.com-<account> SSH alias included (D93)", () => {
+    for (const origin of ["https://github.com/Acme/Web.git", "git@github.com:Acme/Web.git", "ssh://git@github.com/Acme/Web.git",
+      "git@github.com-work:Acme/Web.git", "ssh://git@github.com-work/Acme/Web.git"]) {
+      expect(organizationRepositoryOfOrigin(origin), origin).toBe("Acme/Web");
+      expect(githubRepositoryOfRemote(origin), origin).toBe(organizationRepositoryOfOrigin(origin).toLowerCase());
+    }
+    for (const origin of ["git@github.company.com:acme/web.git", "https://github.com-work/acme/web.git", "/srv/git/web.git"]) {
+      expect(() => organizationRepositoryOfOrigin(origin), origin).toThrow(/not a GitHub repository/);
+      expect(githubRepositoryOfRemote(origin), origin).toBeNull();
+    }
   });
 });

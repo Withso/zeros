@@ -3,7 +3,7 @@ import { CLAUDE_OUTPUT_STYLE_ENV_VAR, isClaudeOutputStyle } from "@zeros/protoco
 import { LaunchedMcpServers } from "./agents/gateway/launched-servers";
 import { McpVaultConfirmation } from "./agents/gateway/vault-confirmation";
 import { McpHostControl } from "./agents/gateway/host-control";
-import { OrganizationMcpRuntime } from "./agents/gateway/organization-runtime";
+import { OrganizationMcpRuntime, organizationRepositoryOfOrigin } from "./agents/gateway/organization-runtime";
 import { runFile } from "./git/git-exec";
 import { McpOAuthCallback } from "./agents/gateway/oauth-callback";
 import { acpSettingsOwner } from "./agents/acp-settings-owner";
@@ -206,7 +206,7 @@ import {
   runActionOneShot,
   runSessionId,
 } from "@zeros/protocol/run-actions";
-import { getAuthStatus, setTokenStore, parseGitHubRemote } from "./git/github";
+import { getAuthStatus, setTokenStore } from "./git/github";
 import { seedProviderCredentials } from "./agents/provider-credentials";
 import {
   agentGitCredentialsMode,
@@ -830,8 +830,7 @@ export class ZerosEngine {
     },
     repository: async repoRoot => {
       const { stdout } = await runFile("git", ["-C", repoRoot, "remote", "get-url", "origin"], { maxBufferBytes: 4096 });
-      const { owner, repo } = parseGitHubRemote(stdout.trim());
-      return `${owner}/${repo}`;
+      return organizationRepositoryOfOrigin(stdout.trim());
     },
     gateway: async (key, backends) => {
       const gateway = await this.scopedMcpGateways.get(key, backends);
