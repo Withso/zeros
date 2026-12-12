@@ -79,10 +79,12 @@ async function saveCloudMcpChoice(key: string, id: string, route: "use" | "used-
     method: "PUT", idempotencyKey: crypto.randomUUID(), body,
   });
   assertMcpOwnerKey(key);
-  const listKey = cloudMcpKey(organizationId, "local"), listed = cloudMcpCache.getSnapshot(listKey).data;
-  if (listed?.some((extension) => extension.id === id))
-    cloudMcpCache.setData(listKey, listed.map((extension) => extension.id === id ? { ...extension, ...choices } : extension));
-  else cloudMcpCache.invalidate(listKey);
+  for (const listKey of [cloudMcpKey(organizationId, "local"), cloudMcpKey(organizationId, "cloud")]) {
+    const listed = cloudMcpCache.getSnapshot(listKey).data;
+    if (listed?.some((extension) => extension.id === id))
+      cloudMcpCache.setData(listKey, listed.map((extension) => extension.id === id ? { ...extension, ...choices } : extension));
+    else cloudMcpCache.invalidate(listKey);
+  }
   return choices;
 }
 /** Turns an organization server off, or back on, for the caller alone. */
