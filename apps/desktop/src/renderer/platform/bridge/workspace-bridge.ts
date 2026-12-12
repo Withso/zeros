@@ -2441,8 +2441,6 @@ export interface SettingsReadWire {
   mcpServersInLocalStore?: true;
   /** Raw TOML; layers kept in zeros.db no longer send it. Stays on desktop either way. */
   text?: string;
-  /** This layer's MCP servers come from zeros.db (the local MCP store), where removing one can be undone. */
-  mcpServersInLocalStore?: true;
 }
 
 export interface SettingsWriteWire {
