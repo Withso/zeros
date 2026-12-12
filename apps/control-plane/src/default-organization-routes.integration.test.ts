@@ -29,15 +29,13 @@ d("default organization routes", () => {
   let actor: AuthedUser;
   let app: Hono;
 
-  const signup = (name: string) => {
-    const sub = randomUUID();
-    return ensureUser(pool, {
+  const signup = (name: string, sub = randomUUID(), displayName: string | null = name) =>
+    ensureUser(pool, {
       provider: "workos",
       providerSubject: sub,
       email: `${name.toLowerCase()}-${sub}@example.com`,
-      displayName: name,
+      displayName,
     });
-  };
 
   const request = async (
     as: AuthedUser,
@@ -174,6 +172,27 @@ d("default organization routes", () => {
     });
     expect(slug.status).toBe(422);
     expect(slug.body).toMatchObject({ error: { code: "organization_id_immutable" } });
+  });
+
+  it("keeps a name its owner chose at the next sign-in, even Personal", async () => {
+    const sub = randomUUID();
+    const owner = await signup("Pat", sub);
+    const personal = await defaultOrganization(owner);
+    expect(personal.name).toBe("Pat");
+    const renamed = await request(owner, `/v1/organizations/${personal.id}`, {
+      method: "PATCH",
+      body: { name: "Personal" },
+    });
+    expect(renamed.status).toBe(200);
+    await signup("Pat", sub);
+    expect((await defaultOrganization(owner)).name).toBe("Personal");
+
+    // The fallback label of an organization never renamed still takes a name the provider sends later.
+    const later = randomUUID();
+    const fallback = await signup("Quinn", later, null);
+    expect((await defaultOrganization(fallback)).name).toBe("Personal");
+    await signup("Quinn", later);
+    expect((await defaultOrganization(fallback)).name).toBe("Quinn");
   });
 
   it("lets its owner edit and read its organization settings", async () => {
@@ -316,5 +335,75 @@ d("default organization routes", () => {
       "member.left",
     ]);
     expect(await outbox(personal.id)).toBe(0);
+  });
+  it("refuses a second owner demoting or removing the account whose default organization it is", async () => {
+    const owner = await signup("Abe");
+    const second = await signup("Bea");
+    const personal = await defaultOrganization(owner);
+    await join(personal.id, second, "owner");
+    const path = `/v1/organizations/${personal.id}/members/${owner.id}`;
+    for (const [method, body] of [
+      ["PATCH", { role: "admin" }],
+      ["PATCH", { role: "member" }],
+      ["DELETE", undefined],
+    ] as const) {
+      const response = await request(second, path, { method, body });
+      expect(response.status, method).toBe(409);
+      expect(response.body).toMatchObject({ error: { code: "default_organization_owner" } });
+    }
+    expect((await pool.query(
+      `SELECT user_id, role FROM organization_members WHERE org_id = $1 ORDER BY role, user_id`,
+      [personal.id],
+    )).rows).toEqual(expect.arrayContaining([
+      { user_id: owner.id, role: "owner" },
+      { user_id: second.id, role: "owner" },
+    ]));
+  });
+
+  it("lets an admin of a default organization change roles and remove members, as in any organization", async () => {
+    const owner = await signup("Cy");
+    const admin = await signup("Dee");
+    const member = await signup("Eli");
+    const personal = await defaultOrganization(owner);
+    await join(personal.id, admin, "admin");
+    await join(personal.id, member, "member");
+    const path = (user: AuthedUser) => `/v1/organizations/${personal.id}/members/${user.id}`;
+
+    expect((await request(admin, path(member), { method: "PATCH", body: { role: "admin" } })).status).toBe(200);
+    expect((await request(admin, path(member), { method: "PATCH", body: { role: "member" } })).status).toBe(200);
+    // Owners stay with owners.
+    expect((await request(admin, path(owner), { method: "PATCH", body: { role: "member" } })).status).toBe(403);
+    expect((await request(admin, path(owner), { method: "DELETE" })).status).toBe(403);
+    expect((await request(admin, path(member), { method: "DELETE" })).status).toBe(200);
+    expect((await pool.query(
+      `SELECT user_id, role FROM organization_members WHERE org_id = $1 ORDER BY role`,
+      [personal.id],
+    )).rows).toEqual([{ user_id: owner.id, role: "owner" }, { user_id: admin.id, role: "admin" }]);
+    expect(await outbox(personal.id)).toBe(0);
+  });
+
+  it("cancels an invitation of a default organization like any organization's", async () => {
+    const owner = await signup("Fay");
+    const member = await signup("Gus");
+    const personal = await defaultOrganization(owner);
+    await join(personal.id, member, "member");
+    // Invitations can't be created for a default organization today; one saved earlier still cancels.
+    const invitation = (await pool.query<{ id: string }>(
+      `INSERT INTO invitations (org_id, email, token_hash, invited_by)
+       VALUES ($1, $2, $3, $4) RETURNING id`,
+      [personal.id, `friend-${randomUUID()}@example.com`, Buffer.from(randomUUID().replaceAll("-", ""), "hex"), owner.id],
+    )).rows[0]!.id;
+    const path = `/v1/organizations/${personal.id}/invitations/${invitation}`;
+    expect((await request(member, path, { method: "DELETE" })).status).toBe(403);
+    expect((await request(owner, `/v1/organizations/${personal.id}/invitations`)).body.invitations).toEqual([
+      expect.objectContaining({ id: invitation }),
+    ]);
+    expect(await request(owner, path, { method: "DELETE" })).toEqual({ status: 200, body: { ok: true } });
+    expect((await request(owner, `/v1/organizations/${personal.id}/invitations`)).body.invitations).toEqual([]);
+    expect((await request(owner, path, { method: "DELETE" })).status).toBe(404);
+    expect((await pool.query(
+      `SELECT 1 FROM audit_log WHERE org_id = $1 AND action = 'invitation.revoked'`,
+      [personal.id],
+    )).rowCount).toBe(1);
   });
 });

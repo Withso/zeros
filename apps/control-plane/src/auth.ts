@@ -1059,6 +1059,13 @@ async function ensureUserWithoutProviderLock(
   return result.user;
 }
 
+/** The rename route records every rename in the append-only audit log, so a
+ * name the owner chose, even "Personal", is told apart from the fallback. */
+const NEVER_RENAMED_SQL = `NOT EXISTS (
+  SELECT 1 FROM audit_log a
+  WHERE a.org_id = organizations.id AND a.action = 'organization.renamed'
+)`;
+
 /** Repair Personal membership and its default team during provisioning;
  * promote only the fallback label when the provider supplies a name. */
 export async function ensurePersonalOrganization(
@@ -1105,11 +1112,12 @@ export async function ensurePersonalOrganization(
   );
   if (current && invariantComplete) {
     // A provider name may arrive after the first token. Promote only the
-    // literal fallback so a future user-editable name is never overwritten.
+    // literal fallback so a name the owner chose is never overwritten.
     if (displayName !== "Personal" && current.name === "Personal") {
       await tx.query(
         `UPDATE organizations SET name = $2
-         WHERE id = $1 AND is_personal AND name = 'Personal'`,
+         WHERE id = $1 AND is_personal AND name = 'Personal'
+           AND ${NEVER_RENAMED_SQL}`,
         [current.id, displayName],
       );
     }
@@ -1150,11 +1158,12 @@ export async function ensurePersonalOrganization(
   if (!orgId) throw new Error("Couldn't provision Personal organization");
 
   // A provider name may arrive after the first token. Promote only the literal
-  // fallback so a future user-editable profile name is never overwritten.
+  // fallback so a name the owner chose is never overwritten.
   if (displayName !== "Personal") {
     await tx.query(
       `UPDATE organizations SET name = $2
-       WHERE id = $1 AND is_personal AND name = 'Personal'`,
+       WHERE id = $1 AND is_personal AND name = 'Personal'
+         AND ${NEVER_RENAMED_SQL}`,
       [orgId, displayName],
     );
   }
