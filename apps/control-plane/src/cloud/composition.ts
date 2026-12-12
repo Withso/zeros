@@ -727,10 +727,16 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
-      // D87: a server its creator's choices left out signs in only while the worker may keep it for a running turn.
-      const kept = await withSystemTx(pool, tx => keptWorkspaceMcpServers(tx, workspace.id));
-      return authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, await github.identities.primary(workspace), id, force,
-        keptForSignIn(kept, id));
+      const first = await github.identities.primary(workspace);
+      const authorize = (kept?: ReadonlySet<string>) => authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, first, id, force, kept);
+      try { return await authorize(); } catch (error) {
+        if (!(error instanceof HttpError && error.code === "not_found")) throw error;
+        // D87: a server its creator's choices left out signs in only while the worker may keep it for a running turn.
+        // Read only once the choices refuse it, so an ordinary sign-in costs no extra query.
+        const kept = keptForSignIn(await withSystemTx(pool, tx => keptWorkspaceMcpServers(tx, workspace.id)), id);
+        if (!kept) throw error;
+        return authorize(kept);
+      }
     } } : {}),
     promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",
