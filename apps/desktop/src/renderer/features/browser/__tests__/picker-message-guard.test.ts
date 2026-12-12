@@ -8,8 +8,13 @@ import {
   isPickerPageUrl,
   isPickerSenderOrigin,
   PICKER_BATCH_MAX,
+  PICKER_PIN_MAX,
   sanitizePickerBatch,
+  sanitizePickerPicks,
+  sanitizePickerPinEvent,
+  sanitizePickerPinsStatus,
   sanitizePickerSelection,
+  sanitizePickerSpaceHeld,
 } from "../picker-message-guard";
 
 const viewport = { width: 800, height: 600 };
@@ -274,5 +279,87 @@ describe("toggle requests and rate limits", () => {
     const allow = createPickerRateLimiter(3, 1000);
     expect([allow(0), allow(10), allow(20), allow(30)]).toEqual([true, true, true, false]);
     expect(allow(1000)).toBe(true);
+  });
+});
+
+describe("Annotate pick fields and messages", () => {
+  const context = { origin, viewport };
+
+  it("keeps a picker without colour fields valid (older page installs)", () => {
+    const picked = sanitizePickerSelection(selection(), context);
+    expect(picked).not.toBeNull();
+    expect(picked).not.toHaveProperty("colorIndex");
+    expect(picked).not.toHaveProperty("missing");
+  });
+
+  it("accepts colour index, text and missing, and rejects bad ones", () => {
+    expect(
+      sanitizePickerSelection(
+        selection({ colorIndex: 7, text: "Continue\u2028now", missing: true }),
+        context,
+      ),
+    ).toMatchObject({ colorIndex: 7, text: "Continue now", missing: true });
+    expect(sanitizePickerSelection(selection({ missing: false }), context)).not.toHaveProperty("missing");
+    for (const colorIndex of [-1, 8, 1.5, "1", null]) {
+      expect(sanitizePickerSelection(selection({ colorIndex }), context), String(colorIndex)).toBeNull();
+    }
+    expect(sanitizePickerSelection(selection({ text: 4 }), context)).toBeNull();
+    expect(sanitizePickerSelection(selection({ text: "x".repeat(513) }), context)).toBeNull();
+    expect(sanitizePickerSelection(selection({ text: "y".repeat(400) }), context)?.text).toHaveLength(160);
+    expect(sanitizePickerSelection(selection({ missing: "yes" }), context)).toBeNull();
+  });
+
+  it("validates a picks-changed snapshot whole", () => {
+    const picks = [selection({ colorIndex: 0 }), selection({ colorIndex: 1, tag: "form" })];
+    expect(sanitizePickerPicks({ picks, reason: "move", active: 1 }, context)).toMatchObject({
+      reason: "move",
+      activeIndex: 1,
+      picks: [{ colorIndex: 0 }, { colorIndex: 1, tag: "form" }],
+    });
+    expect(sanitizePickerPicks({ picks: [], reason: "escape", active: -1 }, context)).toEqual({
+      picks: [],
+      reason: "escape",
+      activeIndex: -1,
+    });
+    // One malformed or colourless pick drops the snapshot: indices must not shift.
+    expect(sanitizePickerPicks({ picks: [picks[0], { tag: 1 }], reason: "move" }, context)).toBeNull();
+    expect(sanitizePickerPicks({ picks: [selection()], reason: "move" }, context)).toBeNull();
+    expect(sanitizePickerPicks({ picks, reason: "teleport" }, context)).toBeNull();
+    expect(
+      sanitizePickerPicks(
+        { picks: Array.from({ length: PICKER_BATCH_MAX + 1 }, () => picks[0]), reason: "toggle" },
+        context,
+      ),
+    ).toBeNull();
+    expect(sanitizePickerPicks({ picks, reason: "move", active: 9 }, context)?.activeIndex).toBe(-1);
+    // Same-origin rule as single picks.
+    expect(
+      sanitizePickerPicks({ picks: [selection({ colorIndex: 0, href: "https://evil.test/" })], reason: "click" }, context),
+    ).toBeNull();
+  });
+
+  it("validates space-held and pin messages", () => {
+    expect(sanitizePickerSpaceHeld({ held: true })).toBe(true);
+    expect(sanitizePickerSpaceHeld({ held: false })).toBe(false);
+    expect(sanitizePickerSpaceHeld({ held: "yes" })).toBeNull();
+    expect(sanitizePickerSpaceHeld(null)).toBeNull();
+
+    expect(sanitizePickerPinEvent({ id: "note-1" })).toBe("note-1");
+    expect(sanitizePickerPinEvent({ id: null })).toBeNull();
+    for (const id of ["", "x".repeat(129), "a\nb", 3, undefined]) {
+      expect(sanitizePickerPinEvent({ id })).toBeUndefined();
+    }
+    // The control-character check is stateless across calls.
+    expect(sanitizePickerPinEvent({ id: "a\u0007" })).toBeUndefined();
+    expect(sanitizePickerPinEvent({ id: "a" })).toBe("a");
+
+    expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: true }, { id: "n2", found: false }] })).toEqual([
+      { id: "n1", found: true },
+      { id: "n2", found: false },
+    ]);
+    expect(sanitizePickerPinsStatus({ pins: [{ id: "n1", found: "yes" }] })).toBeNull();
+    expect(
+      sanitizePickerPinsStatus({ pins: Array.from({ length: PICKER_PIN_MAX + 1 }, (_, i) => ({ id: `n${i}`, found: true })) }),
+    ).toBeNull();
   });
 });
