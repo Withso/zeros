@@ -159,3 +159,29 @@ it("logs a fixed category, never the file's text, when the file is unreadable", 
   expect(JSON.stringify(warn.mock.calls)).not.toContain("NONSECRET_SENTINEL");
   expect(String(warn.mock.calls[0]?.[0])).toContain("not valid JSON");
 });
+
+const wrongShapes = [
+  { version: 1, imported: true, github: null },
+  { version: 1, imported: true },
+  { version: 1, imported: true, github: [] },
+  { version: 1, imported: true, github: { auth_method: "pat", disconnected_at: 1 } },
+  { version: 1, imported: true, github: { agent_credentials: null } },
+  { version: 1, imported: "yes", github: {} },
+  { version: 1, imported: true, github: {}, cleared: "disconnected_at" },
+];
+
+it.each(wrongShapes)("reads a wrong shape it never read before as unreadable, not as no choices: %j", (shape) => {
+  writeFileSync(githubSettingsPath(), JSON.stringify(shape));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  expect(() => readGithubSettings()).toThrow("This Mac's GitHub settings could not be read (unrecognized format)");
+  expect(warn).toHaveBeenCalledTimes(1);
+});
+
+it.each(wrongShapes)("keeps the last choices read when the file takes a wrong shape: %j", (shape) => {
+  const disconnected = { auth_method: "gh-cli", disconnected_at: "2026-12-01T00:00:00.000Z" };
+  writeGithubSettings(disconnected);
+  expect(readGithubSettings()).toEqual(disconnected);
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  writeFileSync(githubSettingsPath(), JSON.stringify(shape));
+  expect(readGithubSettings()).toEqual(disconnected);
+});

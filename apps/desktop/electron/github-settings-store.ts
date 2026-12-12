@@ -70,14 +70,25 @@ function readStored(file: string): StoredFile | null {
     throw error;
   }
   const parsed = JSON.parse(text) as unknown;
-  if (!isPlainObject(parsed) || parsed.version !== 1) throw new UnrecognizedGithubSettingsError();
+  // A wrong shape is unreadable, not "no choices": reading it as none would drop a `disconnected_at`.
+  const github = isPlainObject(parsed) ? parsed.github : undefined;
+  if (
+    !isPlainObject(parsed) ||
+    parsed.version !== 1 ||
+    typeof parsed.imported !== "boolean" ||
+    !isPlainObject(github) ||
+    KEYS.some((key) => github[key] !== undefined && typeof github[key] !== "string") ||
+    (parsed.cleared !== undefined && !Array.isArray(parsed.cleared))
+  ) {
+    throw new UnrecognizedGithubSettingsError();
+  }
   const cleared = Array.isArray(parsed.cleared)
     ? KEYS.filter((key) => (parsed.cleared as unknown[]).includes(key))
     : [];
   return {
     version: 1,
-    imported: parsed.imported === true,
-    github: pick(parsed.github),
+    imported: parsed.imported,
+    github: pick(github),
     ...(cleared.length > 0 ? { cleared } : {}),
   };
 }
