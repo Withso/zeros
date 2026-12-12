@@ -27,7 +27,7 @@ import { createCloudApiMcpRoutes } from "./cloud/api/mcp.js";
 import { createMcpPublicRoutes, createMcpRoutes } from "./mcp/routes.js";
 import { createCloudV2WorkerRoutes, CLOUD_V2_WORKER_API, type CloudV2WorkerRouteDeps } from "./cloud/worker-routes.js";
 import { createPrivateRateLimitKey, rateLimit } from "./ratelimit.js";
-import { proxyCredentialAdmission, workerCredentialAdmission } from "./cloud/credential-admission.js";
+import { proxyCredentialAdmission, UnprovenRequests, workerCredentialAdmission } from "./cloud/credential-admission.js";
 import { clientAddress } from "./client-address.js";
 import { createChatTitleRoutes } from "./chat-titles.js";
 import { createRoutes } from "./routes.js";
@@ -225,14 +225,15 @@ export function createApp(
     app.route("/api/mcp", createCloudApiMcpRoutes(dependencies.cloudApi));
   }
   if (dependencies.cloudV2) {
-    // Before the per-token limiters, so a refused address or request creates no bucket.
-    app.use(`${CLOUD_V2_WORKER_API}/*`, workerCredentialAdmission(CLOUD_V2_WORKER_API));
+    // Before the per-token limiters, so a refused request creates no bucket. Worker and proxy share the process's slots.
+    const unproven = new UnprovenRequests();
+    app.use(`${CLOUD_V2_WORKER_API}/*`, workerCredentialAdmission(CLOUD_V2_WORKER_API, unproven));
     app.use(`${CLOUD_V2_WORKER_API}/*`, rateLimit("cloud-v2-worker", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? "")));
     app.route("/", createCloudV2WorkerRoutes(dependencies.cloudV2.workers));
     // Workspace proxy tokens, not user sessions, authenticate the model proxy.
     // Keyed per workspace token: many VMs can share one provider egress address.
-    app.use(`${CLOUD_V2_PROXY_PREFIX}/*`, proxyCredentialAdmission());
+    app.use(`${CLOUD_V2_PROXY_PREFIX}/*`, proxyCredentialAdmission(unproven));
     app.use(`${CLOUD_V2_PROXY_PREFIX}/*`, rateLimit("cloud-v2-proxy", 600, 60_000,
       c => cloudTokenBucket(c.req.header("authorization") ?? c.req.header("x-api-key") ?? "")));
     app.route("/", createCloudV2ProxyRoutes(dependencies.cloudV2.proxy));

@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
-import { admissionAddress, credentialAdmission, CREDENTIAL_FAILURES_PER_ADDRESS } from "./credential-admission.js";
+import { admissionAddress, credentialAdmission, CREDENTIAL_FAILURES_PER_ADDRESS, UnprovenRequests } from "./credential-admission.js";
 
 const address = async (value?: string) => {
   let seen = "";
@@ -10,6 +10,15 @@ const address = async (value?: string) => {
   await app.request("/", value === undefined ? {} : { headers: { "x-real-ip": value } });
   return seen;
 };
+
+function guarded(slots: UnprovenRequests, handler: () => Promise<Response>, logger = { warn: vi.fn() }) {
+  const app = new Hono();
+  app.onError((error, c) => c.json({ error: { code: (error as HttpError).code } }, (error as HttpError).status as 401 | 429 | 503));
+  app.use("*", credentialAdmission({ name: "test", slots, credential: c => c.req.header("authorization") ?? "",
+    refused: response => response.status === 401, proves: () => true }, logger));
+  app.get("/", handler);
+  return { logger, send: (credential: string, ip = "203.0.113.7") => app.request("/", { headers: { authorization: credential, "x-real-ip": ip } }) };
+}
 
 it("derives the client address from X-Real-IP, grouping IPv6 by its /64", async () => {
   expect(await address("203.0.113.7")).toBe("203.0.113.7");
@@ -22,28 +31,44 @@ it("derives the client address from X-Real-IP, grouping IPv6 by its /64", async 
   for (const invalid of [undefined, "", "not-an-address", "203.0.113.7, 198.51.100.4"]) expect(await address(invalid)).toBe("unknown");
 });
 
-it("reserves budget for unproven requests in flight, bounding concurrent lookups from one address", async () => {
+it("frees a slot held by a request still open after the slot time, bounding how fast unproven reads start", async () => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
-  const lookup = vi.fn(async () => { await held; });
-  const app = new Hono();
-  app.onError((error, c) => c.json({ error: { code: (error as HttpError).code } }, (error as HttpError).status as 401 | 429));
-  app.use("*", credentialAdmission({ credential: c => c.req.header("authorization") ?? "", refused: response => response.status === 401, proves: () => true }, { warn: vi.fn() }));
-  app.get("/", async () => { await lookup(); throw new HttpError(401, "unauthorized", "Unknown"); });
-  const send = (index: number) => app.request("/", { headers: { authorization: `synthetic-${index}`, "x-real-ip": "203.0.113.7" } });
-  const pending = Array.from({ length: CREDENTIAL_FAILURES_PER_ADDRESS + 40 }, (_, index) => send(index));
-  await Promise.resolve();
+  const lookup = vi.fn(async () => { await held; return new Response("ok"); });
+  const f = guarded(new UnprovenRequests(2, 50), lookup);
+  const open = [f.send("synthetic-1"), f.send("synthetic-2")];
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+  const busy = await f.send("synthetic-3");
+  expect(busy.status).toBe(429);
+  expect(busy.headers.get("retry-after")).toBe("1");
+  await new Promise(resolve => setTimeout(resolve, 80));
+  const later = f.send("synthetic-4");
+  await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(3));
   release();
-  const statuses = (await Promise.all(pending)).map(response => response.status);
-  expect(lookup).toHaveBeenCalledTimes(CREDENTIAL_FAILURES_PER_ADDRESS);
-  expect(statuses.filter(status => status === 401)).toHaveLength(CREDENTIAL_FAILURES_PER_ADDRESS);
-  expect(statuses.filter(status => status === 429)).toHaveLength(40);
+  expect((await Promise.all([...open, later])).map(response => response.status)).toEqual([200, 200, 200]);
 });
 
 it("counts nothing for a request that fails for another reason", async () => {
-  const app = new Hono();
-  app.onError((error, c) => c.json({}, (error as HttpError).status as 503 | 429));
-  app.use("*", credentialAdmission({ credential: () => "synthetic", refused: response => response.status === 401, proves: () => true }, { warn: vi.fn() }));
-  app.get("/", () => { throw new HttpError(503, "busy", "Busy"); });
-  for (let index = 0; index < CREDENTIAL_FAILURES_PER_ADDRESS * 2; index++) expect((await app.request("/")).status).toBe(503);
+  const f = guarded(new UnprovenRequests(), async () => { throw new HttpError(503, "busy", "Busy"); });
+  for (let index = 0; index < CREDENTIAL_FAILURES_PER_ADDRESS + 10; index++) expect((await f.send(`synthetic-${index}`)).status).toBe(503);
+});
+
+it("logs requests it turns away once per window, as counts without any address or credential", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const f = guarded(new UnprovenRequests(1), async () => { await held; return new Response("ok"); });
+    const open = f.send("synthetic-open");
+    await new Promise(resolve => setImmediate(resolve));
+    for (let index = 0; index < 5; index++) expect((await f.send(`synthetic-${index}`)).status).toBe(429);
+    expect(f.logger.warn).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 61_000);
+    expect((await f.send("synthetic-late")).status).toBe(429);
+    expect(f.logger.warn).toHaveBeenCalledTimes(2);
+    expect(f.logger.warn.mock.calls[1]![0]).toBe("[cloud-v2] test admission turned away busy=5 budget=0");
+    for (const [line] of f.logger.warn.mock.calls) expect(line).not.toMatch(/203\.0|synthetic/);
+    release();
+    await open;
+  } finally { vi.useRealTimers(); }
 });

@@ -4,18 +4,43 @@ import { HttpError } from "../authz.js";
 import { clientAddress } from "../client-address.js";
 import { BoundedWindows, createPrivateRateLimitKey } from "../ratelimit.js";
 
-/** Refused credentials (unknown, malformed or missing) one client address may present per window before its
- * unproven requests are refused with 429 ahead of any database lookup. */
-export const CREDENTIAL_FAILURES_PER_ADDRESS = 60;
+/** Unproven requests (credentials without a recent success) in flight per process; more answer 429 at once. This, not
+ * the client address, bounds their database cost: many VMs share one provider egress address. */
+export const UNPROVEN_REQUESTS_IN_FLIGHT = 16;
+/** An unproven request frees its slot after this long even while still open (a held prompt poll): its credential read
+ * is done by then (the pool's connect deadline is 1 s), so the cap also bounds how fast such reads start. */
+export const UNPROVEN_SLOT_MS = 2_000;
+export const UNPROVEN_RETRY_AFTER_S = 1;
+/** A backstop for one external source only: far above what stale workers behind one shared egress address refuse
+ * (about two each per minute, with the refusal cache). */
+export const CREDENTIAL_FAILURES_PER_ADDRESS = 1_200;
 export const CREDENTIAL_FAILURE_WINDOW_MS = 60_000;
 /** How long the same refused request is answered 429 without a lookup. Short: a credential that becomes valid later
  * (a recovery cutover) waits at most this long, and the worker retries a 429 with its own backoff. */
 export const REFUSED_CREDENTIAL_MS = 30_000;
-/** A credential proven by a successful request skips the address budget this long after its last success. */
+/** A credential proven by a successful request skips every admission limit this long after its last success. */
 export const PROVEN_CREDENTIAL_MS = 10 * 60_000;
 export const CREDENTIAL_ADMISSION_MAX_KEYS = 20_000;
 
+/** The process-wide slots for unproven requests, shared by every admission that reads credentials from the database. */
+export class UnprovenRequests {
+  active = 0;
+  constructor(readonly max = UNPROVEN_REQUESTS_IN_FLIGHT, readonly slotMs = UNPROVEN_SLOT_MS) {}
+  /** A release function, or null when every slot is taken. */
+  take(): (() => void) | null {
+    if (this.active >= this.max) return null;
+    this.active++;
+    let held = true;
+    const release = () => { if (held) { held = false; this.active--; clearTimeout(timer); } };
+    const timer = setTimeout(release, this.slotMs);
+    timer.unref?.();
+    return release;
+  }
+}
+
 export type CredentialAdmissionOptions = {
+  /** A closed label for the window's log line. */
+  name: string;
   /** The presented credential, or "" without one. */
   credential(c: Context): string;
   /** Request parts besides the credential that a refusal may depend on; a refusal is cached for this exact request. */
@@ -24,6 +49,7 @@ export type CredentialAdmissionOptions = {
   refused(response: Response): boolean | Promise<boolean>;
   /** Whether this successful reply proved the credential. */
   proves(c: Context): boolean;
+  slots: UnprovenRequests;
   now?(): number;
 };
 
@@ -41,58 +67,54 @@ export function admissionAddress(c: Context): string {
   return `${all.slice(0, 4).map(group => parseInt(group, 16).toString(16)).join(":")}::/64`;
 }
 
-type Window = { count: number; resetAt: number; warned?: boolean };
-
 /** Pre-authentication admission for bearer-token APIs whose every unknown token costs a database lookup. Limits are
- * per process: each replica keeps its own budgets and caches.
- * Only refused credentials count against an address, so VMs that share a provider egress address are never limited by
- * each other's successful traffic. An unproven request reserves a slot of its address's budget until it succeeds,
- * which also bounds concurrent lookups. A credential proven recently skips the budget; a new one from an address over
- * budget waits for the window. Neither cache ever answers 401: a cached refusal is a retryable 429. Keys are HMACs
- * under a per-process key, never the credential or its stored hash. */
+ * per process: each replica keeps its own slots, budgets and caches. A credential proven recently skips them all.
+ * Neither cache nor a limit ever answers 401, so a worker never stops because of them: each refusal is a retryable
+ * 429. Keys are HMACs under a per-process key, never the credential or its stored hash. */
 export function credentialAdmission(options: CredentialAdmissionOptions, logger: Pick<Console, "warn"> = console): MiddlewareHandler {
   const now = options.now ?? Date.now;
   const key = createPrivateRateLimitKey();
-  const failures = new BoundedWindows<Window>(CREDENTIAL_ADMISSION_MAX_KEYS);
+  const failures = new BoundedWindows<{ count: number; resetAt: number }>(CREDENTIAL_ADMISSION_MAX_KEYS);
   const refused = new BoundedWindows<{ resetAt: number }>(CREDENTIAL_ADMISSION_MAX_KEYS);
   const proven = new BoundedWindows<{ resetAt: number }>(CREDENTIAL_ADMISSION_MAX_KEYS);
-  const tooMany = (c: Context, at: number, until: number) => {
-    c.header("Retry-After", String(Math.max(1, Math.ceil((until - at) / 1000))));
+  const turnedAway = { busy: 0, budget: 0, loggedAt: 0 };
+  const tooMany = (c: Context, seconds: number, reason?: "busy" | "budget") => {
+    if (reason) {
+      turnedAway[reason]++;
+      const at = now();
+      if (at - turnedAway.loggedAt >= CREDENTIAL_FAILURE_WINDOW_MS) {
+        logger.warn(`[cloud-v2] ${options.name} admission turned away busy=${turnedAway.busy} budget=${turnedAway.budget}`);
+        turnedAway.busy = turnedAway.budget = 0; turnedAway.loggedAt = at;
+      }
+    }
+    c.header("Retry-After", String(Math.max(1, Math.ceil(seconds))));
     return new HttpError(429, "rate_limited", "Too many requests — slow down");
   };
   return async (c, next) => {
-    const at = now(), address = admissionAddress(c), credential = options.credential(c);
+    const at = now(), credential = options.credential(c);
     const token = credential ? key(credential) : "";
     const attempt = credential ? key(`${credential}\n${options.attempt?.(c) ?? ""}`) : "";
     const cached = attempt ? refused.get(attempt, at) : undefined;
-    if (cached) throw tooMany(c, at, cached.resetAt);
-    let reserved: Window | undefined;
+    if (cached) throw tooMany(c, (cached.resetAt - at) / 1000);
+    let release: (() => void) | null = null, address: string | undefined;
     if (!(token && proven.get(token, at))) {
-      reserved = failures.get(address, at);
-      if (!reserved) failures.set(address, reserved = { count: 0, resetAt: at + CREDENTIAL_FAILURE_WINDOW_MS }, at);
-      if (reserved.count >= CREDENTIAL_FAILURES_PER_ADDRESS) {
-        if (!reserved.warned) { reserved.warned = true; logger.warn("[cloud-v2] credential failures over budget for one client address"); }
-        throw tooMany(c, at, reserved.resetAt);
-      }
-      reserved.count += 1;
+      address = admissionAddress(c);
+      const window = failures.get(address, at);
+      if (window && window.count >= CREDENTIAL_FAILURES_PER_ADDRESS) throw tooMany(c, (window.resetAt - at) / 1000, "budget");
+      release = options.slots.take();
+      if (!release) throw tooMany(c, UNPROVEN_RETRY_AFTER_S, "busy");
     }
-    let failed = false;
     try {
       await next();
-      failed = await options.refused(c.res);
-      if (!failed && token && c.res.ok && options.proves(c)) proven.set(token, { resetAt: now() + PROVEN_CREDENTIAL_MS }, now());
-    } finally {
-      if (!failed) { if (reserved) reserved.count = Math.max(0, reserved.count - 1); }
-      else {
-        const done = now();
-        if (!reserved) {
-          const current = failures.get(address, done);
-          if (current) current.count += 1;
-          else failures.set(address, { count: 1, resetAt: done + CREDENTIAL_FAILURE_WINDOW_MS }, done);
-        }
+      const failed = await options.refused(c.res), done = now();
+      if (failed) {
+        address ??= admissionAddress(c);
+        const window = failures.get(address, done);
+        if (window) window.count += 1;
+        else failures.set(address, { count: 1, resetAt: done + CREDENTIAL_FAILURE_WINDOW_MS }, done);
         if (attempt) refused.set(attempt, { resetAt: done + REFUSED_CREDENTIAL_MS }, done);
-      }
-    }
+      } else if (token && c.res.ok && options.proves(c)) proven.set(token, { resetAt: done + PROVEN_CREDENTIAL_MS }, done);
+    } finally { release?.(); }
   };
 }
 
@@ -101,8 +123,9 @@ export function credentialAdmission(options: CredentialAdmissionOptions, logger:
 const WORKER_PROOF_ROUTES = new Set(["hello", "activity", "config", "prompts/pull"]);
 /** Every worker refusal is the same 401, and some depend on the boot, the runtime handoff or the route as well as the
  * token: a refusal is cached for that exact request, so one stale boot never holds back another boot of its token. */
-export function workerCredentialAdmission(prefix: string, logger?: Pick<Console, "warn">): MiddlewareHandler {
+export function workerCredentialAdmission(prefix: string, slots: UnprovenRequests, logger?: Pick<Console, "warn">): MiddlewareHandler {
   return credentialAdmission({
+    name: "worker", slots,
     credential: c => c.req.header("authorization") ?? "",
     attempt: c => [c.req.header("x-zeros-worker-boot") ?? "", c.req.header("x-zeros-runtime-handoff") ?? "", c.req.method, c.req.path].join("\n"),
     refused: response => response.status === 401,
@@ -111,8 +134,9 @@ export function workerCredentialAdmission(prefix: string, logger?: Pick<Console,
 }
 
 /** Only proxy_token_invalid refuses the credential itself: other 401s (a missing Codex login) follow a verified token. */
-export function proxyCredentialAdmission(logger?: Pick<Console, "warn">): MiddlewareHandler {
+export function proxyCredentialAdmission(slots: UnprovenRequests, logger?: Pick<Console, "warn">): MiddlewareHandler {
   return credentialAdmission({
+    name: "proxy", slots,
     credential: c => c.req.header("authorization") ?? c.req.header("x-api-key") ?? "",
     refused: async response => {
       if (response.status !== 401) return false;
