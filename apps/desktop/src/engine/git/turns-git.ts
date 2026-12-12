@@ -336,12 +336,14 @@ export async function snapshotWorkingTree(
 }
 
 /** Remove .context entries the user's own index does not track from the
- *  scratch index, as an ignore rule would. */
+ *  scratch index, as an ignore rule would. Without the folder on disk,
+ *  `add -A` has already left no such entries, so no Git process is spent. */
 async function dropUntrackedContext(
   cwd: string,
   env: Record<string, string>,
   signal?: AbortSignal,
 ): Promise<void> {
+  if (!(await fs.lstat(nodePath.join(cwd, CONTEXT_FOLDER)).catch(() => null))) return;
   const list = async (indexEnv?: Record<string, string>) =>
     (await runGit(cwd, ["ls-files", "-z", "--", `:(literal)${CONTEXT_FOLDER}`], {
       env: indexEnv,
