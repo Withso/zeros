@@ -34,11 +34,6 @@ struct WorkspaceList: View {
                     if let title = section.title { Text(title) }
                 }
             }
-            if page?.value?.nextCursor != nil && page?.failed != true {
-                Button("Load more") { Task { await store.load(next: true, filter: filter) } }
-                    .buttonStyle(.bordered)
-                    .tint(Color(uiColor: .label))
-            }
         }
         .overlay {
             if rows.isEmpty {
@@ -61,7 +56,12 @@ struct WorkspaceList: View {
         .navigationTitle(title)
         .toolbar { ToolbarItem(placement: .topBarTrailing) { WorkspaceViewMenu(store: store) } }
         .safeAreaInset(edge: .bottom) {
-            if list == .archived { QuietBar(text: "Archived", systemImage: "archivebox") }
+            VStack(alignment: .leading, spacing: 8) {
+                if page?.value?.nextCursor != nil && page?.failed != true {
+                    LoadMoreButton { await store.load(next: true, filter: filter) }.padding(.horizontal)
+                }
+                if list == .archived { QuietBar(text: "Archived", systemImage: "archivebox") }
+            }
         }
     }
 
@@ -215,5 +215,15 @@ struct QuietBar: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
             .accessibilityElement(children: .combine)
+    }
+}
+
+struct LoadMoreButton: View {
+    let load: () async -> Void
+
+    var body: some View {
+        Button("Load more") { Task { await load() } }
+            .buttonStyle(.bordered)
+            .tint(Color(uiColor: .label))
     }
 }
