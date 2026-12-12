@@ -59,7 +59,7 @@ beforeEach(() => {
   harness.state = { activePage: "workspace", folder: null };
   harness.organizationId = null;
   showTabNumber.mockClear();
-  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber });
+  registerShellTabsActions({ closeTabsForWorkspace: () => null, showTabNumber, goBack: () => false });
 });
 afterEach(() => {
   registerShellTabsActions(null);
