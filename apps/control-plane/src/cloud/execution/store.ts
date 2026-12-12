@@ -52,7 +52,9 @@ export const continuationPrincipal = (row: ExecutionContext) => senderEnded(row)
 const senderAccessEnded = () => new HttpError(403, "github_cloud_access_denied", "The person who sent this message no longer has access");
 export type PromptExecutionAdmission = ExecutionAdmission & { agent: CloudV2Agent; selection: ExecutionSelection | null; parentContextId?: string };
 type Config = Extract<CloudV2ControlFrame, { t: "config" }>;
-type Material = { gitIdentity: Config["gitIdentity"]; environment?: CloudWorkspaceEnvironment; mcpServers?: RuntimeMcpServer[] };
+/** `mcpAccounts`: the account each of `mcpServers` signs in with, by server ID; a server absent from it uses the Default
+ * account. Sealed with the turn and never sent to the worker: the turn keeps these accounts (D86). */
+type Material = { gitIdentity: Config["gitIdentity"]; environment?: CloudWorkspaceEnvironment; mcpServers?: RuntimeMcpServer[]; mcpAccounts?: Record<string, string> };
 export type ExecutionDeps = {
   authority: CloudExecutionAuthority; logins: CloudExecutionLogins; keys: CloudAgentCredentialKeys; apiUrl: string; proxyBase: string;
   material(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, transaction?: Tx): Promise<Material>;
@@ -60,9 +62,10 @@ export type ExecutionDeps = {
     proxy: () => Promise<{ token: string; expiresAt: number }>): Promise<Config["agents"]>;
   /** `repository`: one of the workspace's repositories (workspace-repositories-v1); the first without one. */
   githubToken?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, purpose: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
-  /** `startedWith`: the IDs of the servers the turn's material delivered. */
+  /** `startedWith`: the IDs of the servers the turn's material delivered. `account`: the account the turn started with for
+   * this server, null for the Default; undefined for a turn sealed before accounts were (it uses the current account). */
   mcpAuthorization?(context: ExecutionContext, check: (tx?: Tx) => Promise<void>, id: string, force: boolean,
-    startedWith: ReadonlySet<string>): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
+    startedWith: ReadonlySet<string>, account?: string | null): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
 };
 type PromptRow = { user_message_id: string; chat_id: string; creator_user_id: string; sequence: string; epoch: string; access_epoch: string;
   state: CloudV2PromptState; cancel_requested: boolean; payload: CloudV2Prompt | null; delivery_id: string; dispatch_id: string | null;
@@ -162,10 +165,11 @@ export class CloudExecutionContexts {
   async mcpAuthorization(identity: ExecutionWorker, contextId: string | undefined, id: string, force: boolean) {
     const { context, check } = await this.authorizedContext(identity, contextId, ["turn"]);
     if (senderEnded(context)) throw new HttpError(403, "mcp_access_denied", "The person who sent this message no longer has access");
-    const material = context.material ? openExecution(context.material, envelopeBinding(context), this.deps.keys) as { mcpServers?: RuntimeMcpServer[] } : null;
+    const material = context.material ? openExecution(context.material, envelopeBinding(context), this.deps.keys) as Pick<Material, "mcpServers" | "mcpAccounts"> : null;
     if (!material?.mcpServers?.some(server => server.id === id) || !this.deps.mcpAuthorization) throw actorChanged();
     const startedWith = new Set(material.mcpServers.map(server => server.id));
-    try { const result = await this.deps.mcpAuthorization(context, check, id, force, startedWith); await check(); return result; }
+    const account = material.mcpAccounts ? material.mcpAccounts[id] ?? null : undefined;
+    try { const result = await this.deps.mcpAuthorization(context, check, id, force, startedWith, account); await check(); return result; }
     catch (error) { await check(); throw error; }
   }
 
@@ -701,7 +705,8 @@ export class CloudExecutionContexts {
         current = await this.issueLease(tx, current, proof, true);
         await dispatch(tx, current);
         assertExecutionLifetime(current.expires_at.getTime());
-        return CloudV2TurnLeaseSchema.parse({ ...value, expiresAt: current.expires_at.getTime() });
+        const { mcpAccounts: _pinned, ...lease } = value;
+        return CloudV2TurnLeaseSchema.parse({ ...lease, expiresAt: current.expires_at.getTime() });
         } catch (error) {
           // Same precedence as before: an access or context refusal wins over whatever the writes refused with
           // (a 503 from a login read included).

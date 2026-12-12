@@ -3,7 +3,7 @@ import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
-import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers } from "./workspace-repository-mcp.js";
+import { authorizeWorkspaceMcpServer, resolveWorkspaceMcpServers, resolveWorkspaceMcpTurn } from "./workspace-repository-mcp.js";
 import type { CloudWorkspaceEnvironment } from "./environment-contract.js";
 import { workspaceCheckoutPath } from "./workspace-layout.js";
 import { readyCopyRestoreSource } from "./retention-restore-source.js";
@@ -424,10 +424,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return submodule ? readOnlyToken(await github.token(scope, repositoryTarget, "read", "sync", () => check(), failed))
         : github.token(scope, repositoryTarget, "user", purpose, () => check(), failed);
     },
-    ...(mcp ? { mcpAuthorization: async (context, check, id, force, startedWith) => {
+    ...(mcp ? { mcpAuthorization: async (context, check, id, force, startedWith, account) => {
       const { workspace } = await execution.workspace(context.workspace_id, context.user_id!);
       const target = await github.identities.primary(workspace); await check();
-      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force, startedWith);
+      const result = await authorizeWorkspaceMcpServer(mcp, workspace, context.user_id!, target, id, force, startedWith,
+        account !== undefined ? { account } : {});
       await check(); return result;
     } } satisfies Pick<import("./execution/store.js").ExecutionDeps, "mcpAuthorization"> : {}),
     material: (context, check, transaction) => {
@@ -438,11 +439,11 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         const workspace = cloudV2WorkspaceFromRow(row);
         const gitIdentity = await storedGitIdentity(tx, { organizationId: context.org_id, userId: context.user_id! });
         const environment = context.kind === "client" ? undefined : await environments.resolveExecution(workspace, context.user_id!, context.id, tx);
-        // A workspace of several repositories: each repository's servers, together.
-        const mcpServers = context.kind === "turn" && mcp ? await resolveWorkspaceMcpServers(mcp.store, tx, workspace, context.user_id!,
+        // A workspace of several repositories: each repository's servers, together, with the account each signs in with.
+        const mcpTurn = context.kind === "turn" && mcp ? await resolveWorkspaceMcpTurn(mcp.store, tx, workspace, context.user_id!,
           await github.identities.primary(workspace, tx), line => console.warn(line)) : undefined;
         await check(tx);
-        return { ...(environment ? { environment } : {}), ...(mcpServers ? { mcpServers } : {}), gitIdentity };
+        return { ...(environment ? { environment } : {}), ...(mcpTurn ? { mcpServers: mcpTurn.servers, mcpAccounts: mcpTurn.accounts } : {}), gitIdentity };
       };
       return transaction ? read(transaction) : withSystemTx(pool, read);
     },
@@ -711,7 +712,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       { workspaceId: workspace.id, ...input }),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
       requireWorkspaceCreator(workspace);
-      return authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, await github.identities.primary(workspace), id, force);
+      // D87: this worker asks only for servers its configuration delivered, and keeps them until it is idle.
+      return authorizeWorkspaceMcpServer(mcp, workspace, workspace.creatorUserId, await github.identities.primary(workspace), id, force,
+        undefined, { keepChosen: true });
     } } : {}),
     promptOutbox: v2.promptOutbox === true, liveWaiting: v2.promptOutbox === true && v2.accountStreamLive === true, checkoutUpstream: v2.checkoutUpstream === true, directGithub: v2.directGithub === true,
     historyCadence: v2.historyCadence === "conductor",

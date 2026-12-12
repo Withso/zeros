@@ -230,6 +230,60 @@ database("execution material ownership and pins", () => {
     });
   });
 
+  describe("an account or required change during a turn applies from the next turn (D86, D81)", () => {
+    const service = { name: "service", transport: "http" as const, url: "https://service.example.test/mcp", auth: "oauth" as const };
+    const setup = async () => {
+      const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
+      const id = (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null,
+        expectedRevision: null, config: service })).id;
+      const authorization = vi.spyOn(McpOAuth.prototype, "authorization").mockResolvedValue({ headers: { Authorization: "Bearer fixture-access" } });
+      await ready();
+      return { mcp, id, authorization };
+    };
+    const started = async (chatId: string) => {
+      const active = await f.dispatch(f.prompt(randomUUID(), { chatId }), f.viewer), response = await f.worker("turn-lease", active.lease);
+      expect(response.status).toBe(200);
+      const lease = await response.json();
+      // The pinned accounts stay sealed with the turn; the worker's lease never carries them.
+      expect(lease).not.toHaveProperty("mcpAccounts");
+      return { contextId: active.begun.contextId as string, servers: ((lease.mcpServers ?? []) as { id: string }[]).map(server => server.id) };
+    };
+    const authorize = (contextId: string, id: string) => f.worker(`mcp/${id}/authorization`, { contextId, force: true });
+
+    it("keeps the account a running turn started with and uses the newly chosen one from the next turn", async () => {
+      const { mcp, id, authorization } = await setup();
+      const fallback = randomUUID(), work = randomUUID();
+      await pool.query(`INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label)
+        VALUES($1,$3,$4,$5,true,NULL),($2,$3,$4,$5,false,'Work')`, [fallback, work, id, f.organizationId, f.viewer.id]);
+      const running = await started("running");
+      expect((await authorize(running.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBeNull();
+      await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: work });
+      expect((await authorize(running.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBeNull();
+      const next = await started("next");
+      expect((await authorize(next.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(work);
+      // And back: the next turn keeps the Work account through a return to the Default.
+      await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: null });
+      expect((await authorize(next.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(work);
+    });
+
+    it("keeps a running turn's server when an admin stops requiring it, and ends no turn either way", async () => {
+      const { mcp, id } = await setup();
+      await mcp.setUse(f.organizationId, f.viewer.id, id, { use: false });
+      expect((await started("before")).servers).toEqual([]);
+      await mcp.setRequired(f.organizationId, f.creator.id, id, { required: true });
+      const running = await started("running");
+      expect(running.servers).toEqual([id]);
+      await mcp.setRequired(f.organizationId, f.creator.id, id, { required: false });
+      expect((await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [running.contextId])).rows[0].state).toBe("active");
+      expect((await authorize(running.contextId, id)).status).toBe(200);
+      expect((await started("next")).servers).toEqual([]);
+    });
+  });
+
   it("applies the creator's turn-off and the repository's exclusions to a creator workspace's servers", async () => {
     const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
     const shared = async (name: string) => (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null,
@@ -242,6 +296,24 @@ database("execution material ownership and pins", () => {
     const response = await f.hello(features);
     expect(response.status).toBe(200);
     expect(((await response.json()).config.mcpServers as { name: string }[]).map(server => server.name)).toEqual(["kept"]);
+  });
+
+  it("signs a creator workspace's worker in to a server it still runs after its creator turned it off, until an admin turns it off (D87)", async () => {
+    const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
+    const config = { name: "service", transport: "http" as const, url: "https://service.example.test/mcp", auth: "oauth" as const };
+    const id = (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config })).id;
+    vi.spyOn(McpOAuth.prototype, "authorization").mockResolvedValue({ headers: { Authorization: "Bearer fixture-access" } });
+    const features = f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+    expect((await f.hello(features)).status).toBe(200);
+    const revision = async () => Number((await pool.query("SELECT login_revision FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision);
+    const before = await revision();
+    await mcp.setUse(f.organizationId, f.creator.id, id, { use: false });
+    // The worker is told to read its configuration again; it drops the server once idle.
+    expect(await revision()).toBe(before + 1);
+    const authorize = () => f.worker(`mcp/${id}/authorization`, { force: true }, { features });
+    expect((await authorize()).status).toBe(200);
+    await mcp.put(f.organizationId, f.creator.id, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...config, enabled: false } });
+    expect((await authorize()).status).toBe(404);
   });
 
   it("selects a configured shared key first and never falls back when that configured key is unreadable", async () => {

@@ -263,16 +263,20 @@ export class McpOAuth {
     return withSystemTx(this.store.pool, async tx => !!(await tx.query(`SELECT 1 FROM organization_mcp_accounts
       WHERE id=$1 AND extension_id=$2 AND owner_user_id=$3 AND is_default`, [uuid(account), uuid(id), uuid(user)])).rowCount);
   }
-  /** `delivery.bothRun` must match the resolve that delivered the server. */
+  /** `delivery.bothRun` must match the resolve that delivered the server.
+   * `delivery.account`: the account a running turn started with (D86), null
+   * for the Default; the repository's account chosen since applies from the
+   * next turn. Absent: the repository's current account. */
   async authorizationForRepository(org: string, user: string, repository: string, id: string, force = false,
-    admittedWorkspace?: Parameters<McpStore["resolve"]>[3], delivery: Pick<McpResolutionOptions, "bothRun" | "startedWith"> = {}): Promise<McpAuthorization> {
+    admittedWorkspace?: Parameters<McpStore["resolve"]>[3],
+    delivery: Pick<McpResolutionOptions, "bothRun" | "startedWith" | "keepChosen"> & { account?: string | null } = {}): Promise<McpAuthorization> {
     id = uuid(id);
     // The server must still be this repository's, for the same account, after sign-in.
     const selected = async () => {
       const resolution = await this.store.resolution(org, user, repository, admittedWorkspace, undefined, { bothRun: delivery.bothRun === true,
-        ...(delivery.startedWith ? { startedWith: delivery.startedWith } : {}) });
+        ...(delivery.startedWith ? { startedWith: delivery.startedWith } : {}), ...(delivery.keepChosen ? { keepChosen: true } : {}) });
       if (!resolution.servers.some(server => server.id === id)) throw mcpNotFound();
-      return resolution.accounts.get(id) ?? null;
+      return delivery.account !== undefined ? delivery.account : resolution.accounts.get(id) ?? null;
     };
     const account = await selected();
     const result = await this.authorization(org, user, id, force, account);

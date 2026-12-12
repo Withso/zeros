@@ -466,6 +466,41 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     }
   });
 
+  it("adds required MCP servers beside existing servers without rewriting them, ending a turn or reloading a computer", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0313_mcp_required_servers.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), id = randomUUID(), workspace = randomUUID();
+    await pool.query(`INSERT INTO organization_extensions(id,org_id,owner_user_id,kind,repository,revision,config,secret_names,secret_envelope,oauth_binding)
+      VALUES($1,$2,NULL,'mcp',NULL,1,$3,$4,'{}',$5)`, [id, owner.organizationId,
+      { name: "service", transport: "stdio", command: "server" }, { env: [], headers: [], oauthClientSecret: false }, "ab".repeat(32)]);
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    await pool.query("INSERT INTO organization_mcp_member_off(extension_id,org_id,user_id) VALUES($1,$2,$3)", [id, owner.organizationId, owner.userId]);
+    const observed = async () => (await pool.query(`SELECT (SELECT to_jsonb(e) FROM organization_extensions e WHERE id=$1) AS server,
+      (SELECT login_revision::int FROM cloud_v2_workspaces WHERE id=$2) AS login_revision,
+      (SELECT count(*)::int FROM organization_mcp_member_off) AS off`, [id, workspace])).rows[0];
+    const before = await observed(), listener = await pool.connect(), notices: string[] = [];
+    try {
+      listener.on("notification", message => notices.push(message.channel));
+      await listener.query("LISTEN zeros_cloud_v2_logins");
+      await applyAndRecord(LADDER[boundary]!);
+      // Requiring a server writes its own table: the server row, a turn-off and the computer stay as they are.
+      await pool.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1)", [id]);
+      await listener.query("SELECT 1");
+      expect(notices).toEqual([]);
+      expect(await observed()).toEqual(before);
+    } finally { listener.release(); }
+    await expect(pool.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1)", [id])).rejects.toMatchObject({ code: "23505" });
+    await expect(pool.query("INSERT INTO organization_mcp_required(extension_id) VALUES($1)", [randomUUID()])).rejects.toMatchObject({ code: "23503" });
+    expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname='organization_mcp_required'")).rows[0])
+      .toEqual({ rls: true, forced: true });
+    expect(await withUserTx(pool, other.userId, tx => tx.query("SELECT 1 FROM organization_mcp_required"))).toMatchObject({ rowCount: 0 });
+    await pool.query("DELETE FROM organization_extensions WHERE id=$1", [id]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_required")).rows[0].n).toBe(0);
+  });
+
   const runLegacyMigrations = async () => {
     await pool.query("CREATE TABLE IF NOT EXISTS schema_migrations(name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())");
     const applied = new Set((await pool.query<{name:string}>("SELECT name FROM schema_migrations")).rows.map(row=>row.name));
