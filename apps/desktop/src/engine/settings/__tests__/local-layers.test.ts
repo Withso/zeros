@@ -21,7 +21,8 @@ import {
 import { opSettingsRead, opSettingsResolve, opSettingsWrite } from "../ops";
 import { readSettingsSnapshot, settingsSnapshotPath } from "../snapshot";
 import { readSettingsLayer, resetSettingsStoreForTesting, withSettingsTransaction } from "../store";
-import { FILE_HELD_UNTIL_SCREEN, SETTINGS_REGISTRY } from "../registry";
+import { FILE_HELD_UNTIL_SCREEN, SETTINGS_REGISTRY, type StoredSettingsLayer } from "../registry";
+import { workspaceSettingsPath } from "../personal-repo";
 import { readDesignStyleBuildPreferences } from "../../design/style-builds";
 
 let dir: string;
@@ -364,17 +365,17 @@ describe("settings in zeros.db, a file held open by another program", () => {
 });
 
 describe("settings in zeros.db", () => {
-  it("imports settings.toml once: later edits to the file do not replace stored Git settings, and saving them leaves the file as it is", () => {
+  it("imports settings.toml once: later edits to the file do not replace the stored branch prefix, and saving them leaves the file as it is", () => {
     const file = path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
-    writeFileSync(file, '[git]\nbase_branch = "develop"\n');
+    writeFileSync(file, '[git]\nbranch_prefix = "develop"\n');
     importLocalSettingsAtBoot();
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "develop" });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "develop" });
 
-    writeFileSync(file, '[git]\nbase_branch = "edited-by-hand"\n');
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "develop" });
-    opSettingsWrite("user", { git: { base_branch: "release" } });
-    expect(opSettingsResolve().effective.git).toMatchObject({ base_branch: "release" });
-    expect(readFileSync(file, "utf8")).toBe('[git]\nbase_branch = "edited-by-hand"\n');
+    writeFileSync(file, '[git]\nbranch_prefix = "edited-by-hand"\n');
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "develop" });
+    opSettingsWrite("user", { git: { branch_prefix: "release" } });
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "release" });
+    expect(readFileSync(file, "utf8")).toBe('[git]\nbranch_prefix = "edited-by-hand"\n');
     expect(opSettingsRead("user").path).toMatch(/zeros\.db#user$/);
   });
 
@@ -461,32 +462,111 @@ describe("settings that have no screen yet stay in the file (D62)", () => {
   const userFile = () => path.join(process.env.ZEROS_USER_SETTINGS_DIR!, "settings.toml");
   const build = (output: string, command: string) => `[[design.style_builds]]\noutput = "${output}"\ncommand = "${command}"\n`;
 
-  it("lists only registered, current settings", () => {
-    const registered = new Map(SETTINGS_REGISTRY.map((entry) => [entry.path.join("."), entry]));
-    for (const key of FILE_HELD_UNTIL_SCREEN) {
-      expect(registered.get(key), key).toBeDefined();
-      expect(registered.get(key)?.deprecated, key).toBeUndefined();
-      expect(registered.get(key)?.owner, key).toBeUndefined();
+  // The key/layer pairs a screen writes today; every other stored pair must be in FILE_HELD_UNTIL_SCREEN.
+  const SCREENS: Record<string, readonly StoredSettingsLayer[]> = {
+    // Repository settings (repositories-panel.tsx, run-actions-section.tsx, repository-behavior-settings.tsx,
+    // fetch-submodules-setting.tsx, files-to-copy-section.tsx) write the repository layer.
+    "scripts.setup": ["repo-local"],
+    "scripts.archive": ["repo-local"],
+    "scripts.run": ["repo-local"],
+    "scripts.run_actions": ["repo-local"],
+    "scripts.run_mode": ["repo-local"],
+    "scripts.auto_run_after_setup": ["repo-local"],
+    "git.remote": ["repo-local"],
+    "git.base_branch": ["repo-local"],
+    "git.delete_branch_on_archive": ["repo-local"],
+    "git.archive_on_merge": ["repo-local"],
+    "git.fetch_submodules": ["repo-local"],
+    "prompts.general": ["repo-local"],
+    "models.review": ["repo-local"],
+    "workspaces.path": ["repo-local"],
+    "file_include_globs": ["repo-local"],
+    // Git defaults (git-defaults-section.tsx) write the user layer.
+    "git.branch_prefix_type": ["user"],
+    "git.branch_prefix": ["user"],
+    // The Design directory menu writes the workspace layer; Design's adopt, rename and remove the repository layer.
+    "design.directory": ["repo-local", "workspace-local"],
+    "design.directory_id": ["repo-local", "workspace-local"],
+  };
+  const userScreen = (key: string) =>
+    ["models.", "browser.", "computer_use.", "simulators.", "preferences."].some((prefix) => key.startsWith(prefix)) || key === "providers";
+
+  it("lists every stored key/layer pair without a screen, and only those", () => {
+    for (const entry of SETTINGS_REGISTRY) {
+      const key = entry.path.join(".");
+      const held = FILE_HELD_UNTIL_SCREEN[key] ?? [];
+      if (entry.deprecated || entry.owner || entry.page === "internal" || key === "mcp.servers" || key === "env") {
+        expect(held, key).toEqual([]);
+        continue;
+      }
+      const screens = SCREENS[key] ?? (entry.layers.length === 1 && entry.layers[0] === "user" && userScreen(key) ? ["user"] : []);
+      for (const layer of entry.layers) expect([held.includes(layer), screens.includes(layer)], `${key} in ${layer}`).toContainEqual(true);
+      for (const layer of held) {
+        expect(entry.layers, `${key} in ${layer}`).toContain(layer);
+        expect(screens, `${key} in ${layer}`).not.toContain(layer);
+      }
     }
   });
 
   it("picks up a personal style build added to settings.toml after the import, without keeping it in zeros.db", () => {
-    writeFileSync(userFile(), '[git]\nbase_branch = "develop"\n');
+    writeFileSync(userFile(), '[git]\nbranch_prefix = "develop"\n');
     importLocalSettingsAtBoot();
     const root = repo("styled");
     expect(readDesignStyleBuildPreferences(root).personal.size).toBe(0);
 
-    writeFileSync(userFile(), `[git]\nbase_branch = "edited"\n${build(".zeros/design-styles/app.css", "pnpm styles")}`);
+    writeFileSync(userFile(), `[git]\nbranch_prefix = "edited"\n${build(".zeros/design-styles/app.css", "pnpm styles")}`);
     expect(opSettingsResolve(root).effective.design).toMatchObject({
       style_builds: [{ output: ".zeros/design-styles/app.css", command: "pnpm styles" }],
     });
     expect(readDesignStyleBuildPreferences(root).personal.get(".zeros/design-styles/app.css")).toMatchObject({ command: "pnpm styles" });
-    // A setting with a screen still ignores the later edit.
-    expect(opSettingsResolve(root).effective.git).toMatchObject({ base_branch: "develop" });
+    // A setting with a screen in this layer still ignores the later edit.
+    expect(opSettingsResolve(root).effective.git).toMatchObject({ branch_prefix: "develop" });
     expect(readSettingsLayer({ layer: "user" }).doc.design).toBeUndefined();
 
     writeFileSync(userFile(), '[design]\nrepository_style_builds = false\n');
     expect(readDesignStyleBuildPreferences(root)).toEqual({ personal: new Map(), repositoryBuilds: false });
+  });
+
+  it("picks up a settings.toml setup script edited after the import, while the repository's setup stays in zeros.db", () => {
+    writeFileSync(userFile(), '[scripts]\nsetup = "user-setup"\n[git]\nbranch_prefix = "mine"\n');
+    importLocalSettingsAtBoot();
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "mine" } });
+    expect(opSettingsResolve().effective.scripts).toMatchObject({ setup: "user-setup" });
+
+    // The user layer has no setup screen: a hand edit wins at once, and a write goes to the file.
+    writeFileSync(userFile(), '[scripts]\nsetup = "edited-setup"\n[git]\nbranch_prefix = "edited"\n');
+    expect(opSettingsResolve().effective.scripts).toMatchObject({ setup: "edited-setup" });
+    // Git defaults write the user layer's branch prefix: zeros.db keeps it and ignores the edit.
+    expect(opSettingsResolve().effective.git).toMatchObject({ branch_prefix: "mine" });
+    opSettingsWrite("user", { scripts: { setup: "written-setup" }, git: { branch_prefix: "written" } });
+    expect(readFileSync(userFile(), "utf8")).toContain('setup = "written-setup"');
+    expect(readFileSync(userFile(), "utf8")).toContain('branch_prefix = "edited"');
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "written" } });
+
+    // Repository settings write the repository layer's setup: zeros.db keeps it and ignores the edit.
+    const root = repo("screened", '[scripts]\nsetup = "repo-setup"\n');
+    expect(setup(root)).toBe("repo-setup");
+    writeOwnFile(root, '[scripts]\nsetup = "edited-repo-setup"\n');
+    expect(setup(root)).toBe("repo-setup");
+    expect(readSettingsLayer({ layer: "repo-local", repoRoot: root }).doc).toEqual({ scripts: { setup: "repo-setup" } });
+  });
+
+  it("keeps a workspace's Design directory in zeros.db and its setup script in the workspace file", () => {
+    const main = repo("ws-main");
+    git(main, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init");
+    const worktree = path.join(dir, "ws-feature");
+    git(main, "worktree", "add", "-q", "-b", "feature", worktree);
+    const ref = { layer: "workspace-local" as const, checkout: worktree };
+
+    opSettingsWrite("workspace-local", { design: { directory: "designs" }, scripts: { setup: "ws-setup" } }, worktree);
+    const file = workspaceSettingsPath(worktree);
+    expect(readFileSync(file, "utf8")).toContain('setup = "ws-setup"');
+    expect(readFileSync(file, "utf8")).not.toContain("designs");
+    expect(readSettingsLayer(ref).doc).toEqual({ design: { directory: "designs" } });
+
+    writeFileSync(file, '[design]\ndirectory = "edited"\n[scripts]\nsetup = "edited-setup"\n');
+    expect(opSettingsResolve(worktree, main).effective.design).toMatchObject({ directory: "designs" });
+    expect(opSettingsResolve(worktree, main).effective.scripts).toMatchObject({ setup: "edited-setup" });
   });
 
   it("writes a repository's setting without a screen into its personal file, and a screen-backed one into zeros.db", () => {

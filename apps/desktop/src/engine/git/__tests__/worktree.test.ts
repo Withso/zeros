@@ -3799,7 +3799,7 @@ printf ran > '${sentinel}'
     ]);
     opSettingsWrite(
       "workspace-local",
-      { prompts: { general: "Workspace private override" } },
+      { design: { directory: "workspace-private-designs" } },
       created.path,
     );
     // The private file beside the tracked one still holds what zeros.db does not (MCP servers).
@@ -3835,8 +3835,8 @@ printf ran > '${sentinel}'
       ),
     ).toBe(privateText);
     expect(
-      opSettingsRead("workspace-local", restored.path).doc.prompts,
-    ).toEqual({ general: "Workspace private override" });
+      opSettingsRead("workspace-local", restored.path).doc.design,
+    ).toEqual({ directory: "workspace-private-designs" });
   });
 
   it("does not copy a symbolic link's target into the workspace settings backup", async () => {

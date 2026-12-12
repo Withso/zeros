@@ -115,16 +115,16 @@ describe("personal repository settings", () => {
     expect(opSettingsRead("repo-local", worktree).path).toBe(opSettingsRead("repo-local", repo).path);
     opSettingsWrite(
       "workspace-local",
-      { git: { remote: "personal" } },
+      { design: { directory: "personal" } },
       worktree,
     );
     expect(
       (
-        opSettingsResolve(worktree, repo).effective.git as Record<
+        opSettingsResolve(worktree, repo).effective.design as Record<
           string,
           unknown
         >
-      ).remote,
+      ).directory,
     ).toBe("personal");
     expect(existsSync(path.join(worktree, ".zeros/settings.toml"))).toBe(false);
     expect(existsSync(local())).toBe(false);

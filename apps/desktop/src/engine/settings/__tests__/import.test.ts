@@ -88,13 +88,14 @@ describe("user settings.toml import", () => {
     const file = path.join(userDir, "settings.toml");
     writeFileSync(
       file,
-      '﻿preferences_version = 1\nfuture = "kept"\n[git]\nbase_branch = "develop"\nremote = "file"\n[env]\nTOKEN = "${zeros.secret}"\n[preferences]\nfollow_up_behavior = "steer"\n',
+      '﻿preferences_version = 1\nfuture = "kept"\n[git]\nbranch_prefix_type = "custom"\nbranch_prefix = "file"\nbase_branch = "develop"\n[env]\nTOKEN = "${zeros.secret}"\n[preferences]\nfollow_up_behavior = "steer"\n',
     );
     const before = snapshot(file);
-    writeSettingsLayer({ layer: "user" }, { git: { remote: "database" } });
+    writeSettingsLayer({ layer: "user" }, { git: { branch_prefix: "database" } });
     expect(importUserSettingsToml()).toEqual({ status: "imported", source: file });
+    // A user-layer base branch has no screen (Repository settings write the repository layer): it stays in the file.
     expect(readSettingsLayer({ layer: "user" }).doc).toEqual({
-      git: { remote: "database", base_branch: "develop" },
+      git: { branch_prefix: "database", branch_prefix_type: "custom" },
       env: { TOKEN: "${zeros.secret}" },
       preferences: { follow_up_behavior: "steer" },
       preferences_version: 1,
@@ -105,7 +106,7 @@ describe("user settings.toml import", () => {
   });
 
   it("runs once: a key deleted after the import is not refilled", () => {
-    writeFileSync(path.join(userDir, "settings.toml"), '[git]\nremote = "file"\n');
+    writeFileSync(path.join(userDir, "settings.toml"), '[git]\nbranch_prefix = "file"\n');
     importUserSettingsToml();
     writeSettingsLayer({ layer: "user" }, {});
     expect(importUserSettingsToml()).toEqual({ status: "already" });
@@ -118,17 +119,17 @@ describe("user settings.toml import", () => {
     expect(importUserSettingsToml()).toMatchObject({ status: "malformed", source: file });
     expect(flag(USER_SETTINGS_IMPORT_FLAG)).toBeNull();
     expect(readSettingsLayer({ layer: "user" }).exists).toBe(false);
-    writeFileSync(file, '[git]\nremote = "fixed"\n');
+    writeFileSync(file, '[git]\nbranch_prefix = "fixed"\n');
     expect(importUserSettingsToml()).toMatchObject({ status: "imported" });
-    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { remote: "fixed" } });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "fixed" } });
   });
 
   it("commits the flag with the rows", () => {
-    writeFileSync(path.join(userDir, "settings.toml"), '[git]\nremote = "file"\n');
+    writeFileSync(path.join(userDir, "settings.toml"), '[git]\nbranch_prefix = "file"\n');
     importUserSettingsToml();
     const rows = openZerosDb().prepare("SELECT key, scope FROM settings ORDER BY key").all();
     expect(rows).toEqual([
-      { key: "git_remote", scope: "mac" },
+      { key: "git_branch_prefix", scope: "mac" },
       { key: USER_SETTINGS_IMPORT_FLAG, scope: "local" },
     ]);
   });
@@ -207,25 +208,25 @@ describe("workspace settings import", () => {
     const worktree = path.join(root, "wt");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
     mkdirSync(path.join(worktree, ".zeros"), { recursive: true });
-    writeFileSync(path.join(worktree, ".zeros/settings.toml"), '[git]\nbase_branch = "feature-base"\n');
+    writeFileSync(path.join(worktree, ".zeros/settings.toml"), '[design]\ndirectory = "feature-design"\n');
     expect(importWorkspaceLocalSettings({ workspaceKey: "ws-1", checkout: worktree, workspaceId: "ws-1" })).toMatchObject({
       status: "imported",
     });
     expect(readSettingsLayer({ layer: "workspace-local", checkout: worktree, workspaceKey: "ws-1" }).doc).toEqual({
-      git: { base_branch: "feature-base" },
+      design: { directory: "feature-design" },
     });
   });
 
   it("imports an archived workspace's backup when its checkout is gone", () => {
     const backup = workspaceSettingsBackupPath("ws-archived");
     mkdirSync(path.dirname(backup), { recursive: true });
-    writeFileSync(backup, '[scripts]\narchive = "cleanup"\n');
+    writeFileSync(backup, '[design]\ndirectory = "archived-design"\n');
     const gone = path.join(root, "gone");
     expect(
       importWorkspaceLocalSettings({ workspaceKey: "ws-archived", checkout: gone, workspaceId: "ws-archived", archived: true }),
     ).toEqual({ status: "imported", source: backup });
     expect(readSettingsLayer({ layer: "workspace-local", checkout: gone, workspaceKey: "ws-archived" }).doc).toEqual({
-      scripts: { archive: "cleanup" },
+      design: { directory: "archived-design" },
     });
   });
   it("reads an archived workspace's backup when a folder without its own .git is left at the checkout path", () => {
@@ -235,12 +236,12 @@ describe("workspace settings import", () => {
     mkdirSync(leftover, { recursive: true });
     const backup = workspaceSettingsBackupPath("ws-archived");
     mkdirSync(path.dirname(backup), { recursive: true });
-    writeFileSync(backup, '[scripts]\narchive = "cleanup"\n');
+    writeFileSync(backup, '[design]\ndirectory = "archived-design"\n');
     expect(
       importWorkspaceLocalSettings({ workspaceKey: "ws-archived", checkout: leftover, workspaceId: "ws-archived", archived: true }),
     ).toEqual({ status: "imported", source: backup });
     expect(readSettingsLayer({ layer: "workspace-local", checkout: leftover, workspaceKey: "ws-archived" }).doc).toEqual({
-      scripts: { archive: "cleanup" },
+      design: { directory: "archived-design" },
     });
   });
 });
@@ -257,10 +258,10 @@ describe("secrets stay out of zeros.db", () => {
 
   it("leaves MCP servers and literal env values in the files, importing only vault markers", () => {
     const file = path.join(userDir, "settings.toml");
-    writeFileSync(file, `[git]\nremote = "file"\n[env]\nAPI_KEY = "literal-env"\nVAULTED = "\${zeros.secret}"\n${server}`);
+    writeFileSync(file, `[git]\nbranch_prefix = "file"\n[env]\nAPI_KEY = "literal-env"\nVAULTED = "\${zeros.secret}"\n${server}`);
     const before = snapshot(file);
     expect(importUserSettingsToml()).toEqual({ status: "imported", source: file });
-    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { remote: "file" }, env: { VAULTED: "${zeros.secret}" } });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "file" }, env: { VAULTED: "${zeros.secret}" } });
 
     const repo = makeRepo("repo");
     writeFileSync(path.join(repo, ".zeros/settings.local.toml"), `[scripts]\nsetup = "make"\n[env]\nAPI_KEY = "literal-env"\n${server}`);
@@ -287,10 +288,13 @@ describe("secrets stay out of zeros.db", () => {
 describe("settings that have no screen yet stay out of zeros.db (D62)", () => {
   it("imports the rest of a file and leaves those settings in it", () => {
     const file = path.join(userDir, "settings.toml");
-    writeFileSync(file, 'env_files = [".env"]\ntool_approvals_enabled = true\n[git]\nremote = "file"\n[[design.style_builds]]\noutput = "a.css"\ncommand = "make"\n');
+    writeFileSync(
+      file,
+      'env_files = [".env"]\ntool_approvals_enabled = true\n[git]\nbranch_prefix = "file"\nbase_branch = "develop"\n[scripts]\nsetup = "make"\n[[design.style_builds]]\noutput = "a.css"\ncommand = "make"\n',
+    );
     const before = snapshot(file);
     expect(importUserSettingsToml()).toEqual({ status: "imported", source: file });
-    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { remote: "file" } });
+    expect(readSettingsLayer({ layer: "user" }).doc).toEqual({ git: { branch_prefix: "file" } });
     expect(snapshot(file)).toEqual(before);
 
     const repo = makeRepo("repo");
@@ -312,11 +316,11 @@ describe("one-time sweep of every known repository and workspace", () => {
     const worktree = path.join(root, "wt");
     git(repo, "worktree", "add", "-q", "-b", "feature", worktree);
     mkdirSync(path.join(worktree, ".zeros"), { recursive: true });
-    writeFileSync(path.join(worktree, ".zeros/settings.toml"), '[git]\nbase_branch = "f"\n');
+    writeFileSync(path.join(worktree, ".zeros/settings.toml"), '[design]\ndirectory = "f"\n');
     addWorkspaceRow({ id: "ws-live", repoRoot: repo, path: worktree });
     const backup = workspaceSettingsBackupPath("ws-archived");
     mkdirSync(path.dirname(backup), { recursive: true });
-    writeFileSync(backup, '[scripts]\narchive = "cleanup"\n');
+    writeFileSync(backup, '[design]\ndirectory = "cleanup"\n');
     addWorkspaceRow({ id: "ws-archived", repoRoot: repo, path: path.join(root, "gone"), archivedAt: 1 });
     addWorkspaceRow({ id: "ws-cloud", repoRoot: "/home/user/org/repo", path: "/home/user/org/repo", placement: "cloud" });
 
@@ -326,10 +330,10 @@ describe("one-time sweep of every known repository and workspace", () => {
     expect(readSettingsLayer({ layer: "repo-local", repoRoot: hidden }).doc).toEqual({ scripts: { setup: "hidden" } });
     expect(readSettingsLayer({ layer: "repo-local", repoRoot: repo }).doc).toEqual({ scripts: { setup: "repo" } });
     expect(readSettingsLayer({ layer: "workspace-local", checkout: worktree, workspaceKey: "ws-live" }).doc).toEqual({
-      git: { base_branch: "f" },
+      design: { directory: "f" },
     });
     expect(readSettingsLayer({ layer: "workspace-local", checkout: "/x", workspaceKey: "ws-archived" }).doc).toEqual({
-      scripts: { archive: "cleanup" },
+      design: { directory: "cleanup" },
     });
     expect(sweep.workspaces.map((w) => w.workspaceKey).sort()).toEqual(["ws-archived", "ws-live"]);
     expect(importAllRepoLocalSettings().status).toBe("already");

@@ -337,9 +337,9 @@ describe("raw settings edits with the local store active", () => {
     expect(read.mcpServersInLocalStore).toBe(true);
 
     // Unrelated edits carry the file's MCP tables through unchanged, into zeros.db; the file is left alone.
-    await service.handle("settings.writeRaw", { layer: "user", text: `${USER_TOML}\n[git]\nbase_branch = "develop"\n` }, local);
+    await service.handle("settings.writeRaw", { layer: "user", text: `${USER_TOML}\n[git]\nbranch_prefix = "develop"\n` }, local);
     expect(userToml()).toBe(USER_TOML);
-    expect(opSettingsRead("user").doc.git).toEqual({ base_branch: "develop" });
+    expect(opSettingsRead("user").doc.git).toEqual({ branch_prefix: "develop" });
 
     const without = USER_TOML.slice(0, USER_TOML.indexOf("[[mcp.servers]]\nname = \"files\""));
     await expect(service.handle("settings.writeRaw", { layer: "user", text: without }, local))

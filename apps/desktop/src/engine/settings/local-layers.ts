@@ -37,6 +37,7 @@ import {
   settingsHeldUntilScreen,
   settingsHeldUntilScreenPatch,
   withSettingsHeldUntilScreen,
+  type StoredSettingsLayer,
 } from "./registry";
 import { settingsSnapshotFrom, writeSettingsSnapshot, writeUnavailableSettingsSnapshot } from "./snapshot";
 import { SCHEMA_URL_REPO, SCHEMA_URL_USER, SCHEMA_URL_WORKSPACE, type RawSettingsDoc } from "./schema";
@@ -52,8 +53,8 @@ import {
  * This Mac, repository and workspace settings live in zeros.db. The TOML files are imported once and never
  * rewritten, except for the values zeros.db does not hold: MCP servers (`mcp.servers`, still read by the MCP
  * registry from these files) and literal `env` values, until they get their own stores, and settings that have no
- * screen yet (FILE_HELD_UNTIL_SCREEN in registry.ts, such as `design.style_builds`), until they get one. Those stay
- * in the file they were in, read live and written as before.
+ * screen in that layer yet (FILE_HELD_UNTIL_SCREEN in registry.ts, such as `design.style_builds`, or `scripts.setup`
+ * in settings.toml), until they get one. Those stay in the file they were in, read live and written as before.
  */
 
 export type LocalLayerName = "user" | "repo" | "repo-local" | "workspace-local";
@@ -231,9 +232,9 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Date);
 }
 
-/** The part of a document zeros.db does not hold: `mcp.servers`, literal `env` values and settings without a screen. */
-export function fileHeldSettings(doc: RawSettingsDoc): RawSettingsDoc {
-  const out: RawSettingsDoc = settingsHeldUntilScreen(doc);
+/** The part of a `layer` document zeros.db does not hold: `mcp.servers`, literal `env` values and settings without a screen there. */
+export function fileHeldSettings(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out: RawSettingsDoc = settingsHeldUntilScreen(doc, layer);
   if (isPlainObject(doc.mcp) && Object.hasOwn(doc.mcp, "servers") && doc.mcp.servers !== undefined && doc.mcp.servers !== null)
     out.mcp = { servers: cloneSettingsDoc({ v: doc.mcp.servers }).v };
   if (isPlainObject(doc.env)) {
@@ -247,8 +248,8 @@ export function fileHeldSettings(doc: RawSettingsDoc): RawSettingsDoc {
  * Stored values win over a file's literal for the same env name. Settings without a screen come from the file alone;
  * a copy an earlier import put in zeros.db is ignored (the file it came from still has the value).
  */
-function mergeFileHeld(stored: RawSettingsDoc, held: RawSettingsDoc): RawSettingsDoc {
-  const out = withSettingsHeldUntilScreen(stored, held);
+function mergeFileHeld(stored: RawSettingsDoc, held: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = withSettingsHeldUntilScreen(stored, held, layer);
   if (held.mcp) out.mcp = { ...(isPlainObject(out.mcp) ? out.mcp : {}), servers: (held.mcp as { servers: unknown }).servers };
   if (held.env) out.env = { ...(held.env as Record<string, unknown>), ...(isPlainObject(out.env) ? out.env : {}) };
   return out;
@@ -276,8 +277,8 @@ export function readLocalLayer(ref: SettingsLayerRef): LocalLayerRead {
   const stored = readSettingsLayer(ref);
   const read = readLayerFile(ref);
   const file = ignored && !read.error ? { ...read, error: ignored } : read;
-  const held = file.error ? {} : fileHeldSettings(file.doc);
-  const doc = mergeFileHeld(stored.doc, held);
+  const held = file.error ? {} : fileHeldSettings(file.doc, ref.layer);
+  const doc = mergeFileHeld(stored.doc, held, ref.layer);
   return {
     doc,
     exists: stored.exists || Object.keys(held).length > 0,
@@ -321,10 +322,10 @@ function layerFileOwnDoc(ref: SettingsLayerRef, read: ReadSettingsResult): RawSe
 }
 
 /** Patch only what changed in the file's own MCP servers, literal env values and settings without a screen. */
-function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc): RawSettingsDoc | null {
-  const before = fileHeldSettings(currentFile);
-  const after = fileHeldSettings(next);
-  const patch: RawSettingsDoc = settingsHeldUntilScreenPatch(before, after) ?? {};
+function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc | null {
+  const before = fileHeldSettings(currentFile, layer);
+  const after = fileHeldSettings(next, layer);
+  const patch: RawSettingsDoc = settingsHeldUntilScreenPatch(before, after, layer) ?? {};
   const beforeServers = (before.mcp as { servers?: unknown } | undefined)?.servers;
   const afterServers = (after.mcp as { servers?: unknown } | undefined)?.servers;
   if (!isDeepStrictEqual(beforeServers, afterServers)) patch.mcp = { servers: afterServers ?? null };
@@ -346,9 +347,9 @@ function fileHeldPatch(currentFile: RawSettingsDoc, next: RawSettingsDoc): RawSe
 export function replaceLocalLayer(ref: SettingsLayerRef, next: RawSettingsDoc): RawSettingsDoc {
   ensureScopeImported(ref);
   const file = readLayerFile(ref);
-  const patch = fileHeldPatch(layerFileOwnDoc(ref, file), next);
+  const patch = fileHeldPatch(layerFileOwnDoc(ref, file), next, ref.layer);
   if (patch && file.error) throw new Error(`refusing to overwrite malformed settings file: ${file.error}`);
-  const stored = withoutSecretSettings(next);
+  const stored = withoutSecretSettings(next, ref.layer);
   withSettingsTransaction((tx) => {
     tx.writeLayer(ref, stored);
     if (!patch) return;

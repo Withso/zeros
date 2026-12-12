@@ -146,24 +146,52 @@ const SPECS: readonly Spec[] = [
 ];
 
 /**
- * Settings that have no screen yet (D62): zeros.db does not hold them. Like MCP servers and literal env values, the
- * TOML file of each layer stays their live source, read on every resolve and written by `settings.write`, so a
- * person keeps editing them there. A key leaves this list when it gets a screen; its file value is then imported once
- * like every other setting.
+ * Settings that have no screen yet (D62), per layer: zeros.db does not hold a key in the layers listed for it. Like
+ * MCP servers and literal env values, the TOML file of that layer (settings.toml, the repository's or the workspace's
+ * personal file) stays its live source, read on every resolve and written by `settings.write`, so a person keeps
+ * editing it there. A screen writes one layer: Repository settings write the repository layer, Git defaults write
+ * `git.branch_prefix*` in the user layer, the Design directory menu writes `design.directory*` in the workspace layer
+ * (and Design's adopt, rename and remove in the repository layer), and the personal panels and preference syncs write
+ * their user-layer keys. Every other key/layer pair is listed. A key/layer leaves the list when it gets a screen; its
+ * file value is then imported once like every other setting. Internal, Electron-owned and deprecated keys are never
+ * listed, and `mcp.servers` and `env` keep their own rules.
  */
-export const FILE_HELD_UNTIL_SCREEN: readonly string[] = [
-  "scripts.archive_required",
-  "scripts.archive_timeout_seconds",
-  "prompts.code_review",
-  "prompts.create_pr",
-  "prompts.fix_errors",
-  "prompts.rename_branch",
-  "prompts.resolve_merge_conflicts",
-  "design.repository_style_builds",
-  "design.style_builds",
-  "env_files",
-  "tool_approvals_enabled",
-];
+export const FILE_HELD_UNTIL_SCREEN: Readonly<Record<string, readonly StoredSettingsLayer[]>> = {
+  "scripts.setup": ["user", "workspace-local"],
+  "scripts.run": ["user", "workspace-local"],
+  "scripts.run_actions": ["user", "workspace-local"],
+  "scripts.archive": ["user", "workspace-local"],
+  "scripts.archive_required": ["user", "repo-local", "workspace-local"],
+  "scripts.archive_timeout_seconds": ["user", "repo-local", "workspace-local"],
+  "scripts.run_mode": ["user", "workspace-local"],
+  "scripts.auto_run_after_setup": ["user", "workspace-local"],
+
+  "git.remote": ["user", "workspace-local"],
+  "git.base_branch": ["user", "workspace-local"],
+  "git.branch_prefix_type": ["repo-local", "workspace-local"],
+  "git.branch_prefix": ["repo-local", "workspace-local"],
+  "git.delete_branch_on_archive": ["user", "workspace-local"],
+  "git.archive_on_merge": ["user", "workspace-local"],
+  "git.fetch_submodules": ["user", "workspace-local"],
+
+  "prompts.general": ["user", "workspace-local"],
+  "prompts.code_review": ["user", "repo-local", "workspace-local"],
+  "prompts.create_pr": ["user", "repo-local", "workspace-local"],
+  "prompts.fix_errors": ["user", "repo-local", "workspace-local"],
+  "prompts.rename_branch": ["user", "repo-local", "workspace-local"],
+  "prompts.resolve_merge_conflicts": ["user", "repo-local", "workspace-local"],
+
+  "design.directory": ["user"],
+  "design.directory_id": ["user"],
+  "design.repository_style_builds": ["user", "repo-local", "workspace-local"],
+  "design.style_builds": ["user", "repo-local", "workspace-local"],
+
+  "models.review": ["user", "workspace-local"],
+  "workspaces.path": ["user"],
+  "env_files": ["user"],
+  "file_include_globs": ["user"],
+  "tool_approvals_enabled": ["user"],
+};
 
 function lookupDefault(path: readonly string[]): unknown {
   let node: unknown = DEFAULT_SETTINGS;
@@ -192,16 +220,23 @@ export const SETTINGS_REGISTRY: readonly SettingKey[] = SPECS.map(([dotted, kind
 
 const BY_KEY = new Map(SETTINGS_REGISTRY.map((entry) => [entry.key, entry]));
 
-const FILE_HELD_PATHS: ReadonlyArray<readonly string[]> = FILE_HELD_UNTIL_SCREEN.map((dotted) => {
-  const entry = SETTINGS_REGISTRY.find((candidate) => candidate.path.join(".") === dotted);
-  if (!entry) throw new Error(`FILE_HELD_UNTIL_SCREEN names an unregistered setting: ${dotted}`);
-  return entry.path;
-});
+const FILE_HELD_PATHS: Readonly<Record<StoredSettingsLayer, ReadonlyArray<readonly string[]>>> = (() => {
+  const out: Record<StoredSettingsLayer, Array<readonly string[]>> = { user: [], "repo-local": [], "workspace-local": [] };
+  for (const [dotted, layers] of Object.entries(FILE_HELD_UNTIL_SCREEN)) {
+    const entry = SETTINGS_REGISTRY.find((candidate) => candidate.path.join(".") === dotted);
+    if (!entry) throw new Error(`FILE_HELD_UNTIL_SCREEN names an unregistered setting: ${dotted}`);
+    for (const layer of layers) {
+      if (!entry.layers.includes(layer)) throw new Error(`FILE_HELD_UNTIL_SCREEN names ${dotted} in a layer it is not stored in: ${layer}`);
+      out[layer].push(entry.path);
+    }
+  }
+  return out;
+})();
 
-/** The values of `doc` that live in its file because they have no screen yet; empty when it has none. */
-export function settingsHeldUntilScreen(doc: RawSettingsDoc): RawSettingsDoc {
+/** The values of `doc` that live in its `layer` file because they have no screen there yet; empty when it has none. */
+export function settingsHeldUntilScreen(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
   const out: RawSettingsDoc = {};
-  for (const path of FILE_HELD_PATHS) {
+  for (const path of FILE_HELD_PATHS[layer]) {
     const value = readPath(doc, path);
     if (value === undefined || value === null) continue;
     writePath(out, path, cloneSettingsValue(value, false));
@@ -209,20 +244,20 @@ export function settingsHeldUntilScreen(doc: RawSettingsDoc): RawSettingsDoc {
   return out;
 }
 
-/** `doc` without the values that have no screen yet, for zeros.db. */
-export function withoutSettingsHeldUntilScreen(doc: RawSettingsDoc): RawSettingsDoc {
+/** `doc` without the values that have no screen yet in `layer`, for zeros.db. */
+export function withoutSettingsHeldUntilScreen(doc: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
   const out = cloneSettingsDoc(doc);
-  for (const path of FILE_HELD_PATHS) if (readPath(out, path) !== undefined) removePath(out, path);
+  for (const path of FILE_HELD_PATHS[layer]) if (readPath(out, path) !== undefined) removePath(out, path);
   return out;
 }
 
 /**
- * `stored` with every value that has no screen yet taken from `file` alone: a copy zeros.db kept from an earlier
- * import is ignored, so removing a value from the file removes it.
+ * `stored` with every value that has no screen yet in `layer` taken from `file` alone: a copy zeros.db kept from an
+ * earlier import is ignored, so removing a value from the file removes it.
  */
-export function withSettingsHeldUntilScreen(stored: RawSettingsDoc, file: RawSettingsDoc): RawSettingsDoc {
-  const out = withoutSettingsHeldUntilScreen(stored);
-  for (const path of FILE_HELD_PATHS) {
+export function withSettingsHeldUntilScreen(stored: RawSettingsDoc, file: RawSettingsDoc, layer: StoredSettingsLayer): RawSettingsDoc {
+  const out = withoutSettingsHeldUntilScreen(stored, layer);
+  for (const path of FILE_HELD_PATHS[layer]) {
     const value = readPath(file, path);
     if (value !== undefined && value !== null) writePath(out, path, cloneSettingsValue(value, false));
   }
@@ -230,13 +265,17 @@ export function withSettingsHeldUntilScreen(stored: RawSettingsDoc, file: RawSet
 }
 
 /**
- * A file patch turning `before`'s values that have no screen yet into `after`'s; null when they are the same.
+ * A file patch turning `before`'s values that have no screen yet in `layer` into `after`'s; null when they are the same.
  * A removed value is a `null` leaf; a table value is replaced, not merged, so its removed keys go too.
  */
-export function settingsHeldUntilScreenPatch(before: RawSettingsDoc, after: RawSettingsDoc): RawSettingsDoc | null {
+export function settingsHeldUntilScreenPatch(
+  before: RawSettingsDoc,
+  after: RawSettingsDoc,
+  layer: StoredSettingsLayer,
+): RawSettingsDoc | null {
   const patch: RawSettingsDoc = {};
   let changed = false;
-  for (const path of FILE_HELD_PATHS) {
+  for (const path of FILE_HELD_PATHS[layer]) {
     const from = readPath(before, path) ?? null;
     const to = readPath(after, path) ?? null;
     if (isDeepStrictEqual(from, to)) continue;
