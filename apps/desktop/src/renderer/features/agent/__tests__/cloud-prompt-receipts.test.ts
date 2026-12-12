@@ -18,6 +18,8 @@ vi.mock("../../../platform/bridge/active-bridge", () => ({ getActiveBridge: () =
   statusForWorkspace: () => f.connected ? "connected" : "disconnected", promptReceiptsLiveForWorkspace: () => f.connected && f.push,
   promptReceiptStreamForWorkspace: () => f.connected && f.push ? f.stream : undefined }) }));
 import { CloudPromptRuntime } from "../use-cloud-prompt-outbox";
+import { cloudPromptTurnActivity, projectCloudPromptSession } from "../cloud-prompt-presentation";
+import { groupMessagesIntoTurns } from "../turn-grouping";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 
@@ -126,7 +128,7 @@ it("ignores a frame at or below the last read's revision, and one from an older 
   expect(states().one).toBe("queued"); expect(listCalls()).toBe(0);
 });
 
-it("applies every receipt a Stop changed under one revision without a read", async () => {
+it("applies every receipt a Stop changed under one revision, with one payload-free read for its cause", async () => {
   const runtime = await sent(["a", "b", "c"]), at = revision;
   push(runtime, status("a", "accepted", at + 1, false, "1")); await vi.advanceTimersByTimeAsync(0);
   epoch = "1";
@@ -139,7 +141,69 @@ it("applies every receipt a Stop changed under one revision without a read", asy
   const record = await f.journal.read(owner);
   expect(record.epoch).toBe("1");
   expect(record.entries.find((entry: any) => entry.payload.userMessageId === "a")?.cancelRequested).toBe(true);
-  expect(listCalls()).toBe(0);
+  // A frame names no cause, so the two cancellations share one read for it, without payloads.
+  expect(listCalls()).toBe(1); expect(payloadCalls()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(listCalls()).toBe(1);
+});
+
+const presentations = () => useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.presentations ?? {};
+const silentStop = (row: CloudV2PromptStatus) => Object.assign(row, { state: "cancelled", cancelRequested: false, cancelCause: "worker_silent" });
+
+it("labels an automatic stop from its pushed cancellation, with no read asked for", async () => {
+  const runtime = await sent(), at = revision;
+  silentStop(rows[0]); revision++;
+  push(runtime, status("one", "cancelled", at + 1)); await vi.advanceTimersByTimeAsync(0);
+  expect(presentations().one).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
+  expect(listCalls()).toBe(1); expect(payloadCalls()).toBe(0);
+  // Learned once: time and the chat coming back into view read nothing more.
+  await vi.advanceTimersByTimeAsync(60_000); runtime.refresh(chatId); await vi.advanceTimersByTimeAsync(5_000);
+  expect(listCalls()).toBe(1);
+});
+
+it("keeps a pushed cancellation's cause read owed through failures while the workspace is stopped", async () => {
+  const runtime = await sent(), at = revision;
+  f.doc = { ...f.doc, status: "stopped" }; f.listeners.forEach(listener => listener());
+  silentStop(rows[0]); revision++;
+  f.api.list.mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"));
+  push(runtime, status("one", "cancelled", at + 1)); await vi.advanceTimersByTimeAsync(0);
+  expect(listCalls()).toBe(1);
+  expect(presentations().one).toMatchObject({ status: "cancelled" }); expect(presentations().one?.stopCause).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_500); expect(listCalls()).toBe(2);
+  // Retries back off, bounded, and stop once a read succeeds.
+  await vi.advanceTimersByTimeAsync(3_000); expect(listCalls()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1_000); expect(listCalls()).toBe(3);
+  expect(presentations().one).toMatchObject({ status: "cancelled", stopCause: "worker_silent" });
+  await vi.advanceTimersByTimeAsync(120_000); expect(listCalls()).toBe(3);
+});
+
+const waitingSince = () => {
+  const projected = projectCloudPromptSession(useSessionsStore.getState().sessions[chatId]!), turns = groupMessagesIntoTurns(projected.messages);
+  return cloudPromptTurnActivity(projected, turns, turns.length - 1).waitingSince;
+};
+it("stops waiting on the cloud computer once the worker reports the message running, before its receipt says so", async () => {
+  const runtime = await sent(), at = revision;
+  expect(waitingSince()).toEqual(expect.any(Number));
+  runtime.observe(turn("one")); await vi.advanceTimersByTimeAsync(0);
+  expect(states().one).toBe("queued"); expect(waitingSince()).toBeUndefined();
+  push(runtime, status("one", "inboxed", at + 1)); await vi.advanceTimersByTimeAsync(0);
+  expect(states().one).toBe("inboxed"); expect(waitingSince()).toBeUndefined();
+});
+it("never waits on the cloud computer for a message the worker reported running before its first receipt", async () => {
+  const runtime = new CloudPromptRuntime(); cleanup = runtime.start();
+  await vi.advanceTimersByTimeAsync(0);
+  await runtime.send(chatId, { text: "one" }, { id: "one" });
+  runtime.observe(turn("one")); await vi.advanceTimersByTimeAsync(0);
+  push(runtime, status("one", "queued", 1)); await vi.advanceTimersByTimeAsync(1_500);
+  expect(states().one).toBe("queued"); expect(waitingSince()).toBeUndefined();
+});
+
+it("asks no cause for a cancellation this Mac's own Stop made", async () => {
+  const runtime = await sent(), at = revision;
+  await runtime.stop(chatId); await vi.advanceTimersByTimeAsync(0); f.api.list.mockClear();
+  epoch = "1"; push(runtime, frame({ revision: at + 1 })); push(runtime, status("one", "cancelled", at + 1, true));
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(states().one).toBe("cancelled"); expect(listCalls()).toBe(0);
 });
 
 it("reads exactly once for a revision gap", async () => {

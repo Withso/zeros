@@ -222,8 +222,10 @@ export function cloudPromptTurnActivity(slot: AgentSessionState, turns: Turn[], 
   const id = turn?.userPrompt?.id ?? turn?.recordedTurnId, state = id ? view.states[id] : undefined;
   const current = !!turn?.recordedTurnId && (turn.recordedTurnId === slot.foregroundTurnId || turn.recordedTurnId === view.pendingId);
   const active = !presentation && current && (slot.status === "streaming" || turn.recordedTurnId === view.pendingId && turn.recordedTurnId !== view.activeId) && !promptTerminal(view.states[turn.recordedTurnId!]);
-  // pendingId is set only while the workspace is ready or busy (cloudPromptView); queued and inboxed are not begun.
-  const notBegun = active && turn.recordedTurnId === view.pendingId && (state === "queued" || state === "inboxed");
+  // pendingId is set only while the workspace is ready or busy (cloudPromptView). A queued or inboxed receipt is not
+  // begun unless the worker already reported this exact message running, or its output is here.
+  const notBegun = active && turn.recordedTurnId === view.pendingId && (state === "queued" || state === "inboxed") &&
+    slot.cloudBegunTurnId !== id && !turn.providerEvents.length;
   const sentAt = notBegun ? view.rows.find(row => row.id === id)?.createdAt : undefined;
   return { active, activityTail: active && isProviderTurnTail(turns, index), current: current && isProviderTurnTail(turns, index),
     durable: !!id && view.rows.some(row => row.id === id), state, presentation, ...(sentAt !== undefined ? { waitingSince: sentAt } : {}),

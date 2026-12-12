@@ -160,8 +160,8 @@ describe("durable cloud prompt channel", () => {
   it("learns an automatic stop's cause for a cancellation a pushed receipt already settled, and asks for it", async () => {
     const f = fixture(); await f.api.enqueue(prompt("one"));
     await f.channel.refresh(true);
-    await f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "one",
-      sequence: "1", state: "cancelled", cancelRequested: true });
+    await expect(f.channel.applyReceipt({ type: "CLOUD_PROMPT_RECEIPT", chatId: owner.chatId, revision: 1, epoch: "0", userMessageId: "one",
+      sequence: "1", state: "cancelled", cancelRequested: true })).resolves.toMatchObject({ outcome: "applied", repair: expect.any(String) });
     Object.assign(f.rows.get("one")!, { state: "cancelled", cancelRequested: true, cancelCause: "worker_silent" });
     await f.channel.refresh();
     expect(f.channel.snapshot.entries[0]).toMatchObject({ state: "cancelled", cancelCause: "worker_silent" });

@@ -117,7 +117,7 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await shown()).toEqual(automatic);
   });
 
-  it("names itself as the cause of what it cancels, through the next boot, where a person's Stop names none", async () => {
+  it("names itself as the cause of what it cancels, through the next boot, where a workspace Stop names none", async () => {
     const causes = async () => (await system("SELECT state,cancel_cause FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 ORDER BY sequence",
       [f.workspace.id])).rows;
     await pend("accepted");

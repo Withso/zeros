@@ -282,15 +282,21 @@ export class CloudPromptChannel {
         (entry.state !== frame.state || entry.cancelRequested !== frame.cancelRequested) && promptStatusAdvances(entry, frame.state, frame.cancelRequested);
       if (!this.snapshot.entries.some(moves) && frame.epoch === this.snapshot.epoch)
         return { outcome: !id ? "applied" as const : unknown ? "ignored" as const : "stale" as const, ...(repair ? { repair } : {}) };
-      let applied = false;
+      let applied = false, uncaused = false;
       await this.edit(record => {
         if (BigInt(frame.epoch) < BigInt(record.epoch)) return record;
         // Status only: a send's own reply still owns its receipt and phase (deliver keeps a state set here).
-        const entries = record.entries.map(entry => moves(entry) && "state" in frame
-          ? (applied = true, { ...entry, state: frame.state, cancelRequested: frame.cancelRequested, updatedAt: Date.now() }) : entry);
+        const entries = record.entries.map(entry => {
+          if (!moves(entry) || !("state" in frame)) return entry;
+          applied = true;
+          // A frame names no cause, and this Mac's own Stop is its known cause: any other cancellation owes one read.
+          uncaused ||= frame.state === "cancelled" && !entry.startFailed && !entry.cancelCause && entry.presentation?.source !== "stop";
+          return { ...entry, state: frame.state, cancelRequested: frame.cancelRequested, updatedAt: Date.now() };
+        });
         return { ...record, epoch: frame.epoch, entries };
       });
-      return { outcome: applied || !id ? "applied" as const : "stale" as const, ...(repair ? { repair } : {}) };
+      const owed = repair ?? (uncaused ? "cause" as const : undefined);
+      return { outcome: applied || !id ? "applied" as const : "stale" as const, ...(owed ? { repair: owed } : {}) };
     });
     this.receipts = work.catch(() => {});
     return work;
@@ -301,7 +307,7 @@ export class CloudPromptChannel {
     const floor = outstanding.reduce((min, value) => value < min ? value : min, BigInt(this.snapshot.cursor));
     // The cursor is past a cancellation already settled without its cause (pushed receipts carry none, and the control
     // plane may record it later). Reach back for each one once; below the floor a row only names an entry's cause.
-    const uncaused = includePayload === false ? this.snapshot.entries.filter(entry => entry.receipt && entry.state === "cancelled" &&
+    const uncaused = includePayload !== true ? this.snapshot.entries.filter(entry => entry.receipt && entry.state === "cancelled" &&
       !entry.startFailed && !entry.cancelCause && !this.causeReread.has(entry.payload.userMessageId)) : [];
     const rereadOnly = (row: CloudV2PromptStatus) => includePayload !== true && BigInt(row.receipt.sequence) <= floor;
     let after = includePayload === true ? "0" : uncaused.map(entry => BigInt(entry.receipt!.sequence) - 1n)

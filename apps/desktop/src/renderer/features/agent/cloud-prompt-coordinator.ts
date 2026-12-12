@@ -26,7 +26,7 @@ const PROVEN_SAFETY_MS = 600_000;
 const FOCUS_READ_MS = 30_000;
 /** An owed read that failed is retried after a growing delay, up to this bound. */
 const REPAIR_RETRY_MAX_MS = 60_000;
-const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus" };
+const REPAIR_READS: Record<CloudPromptRepairCause, CloudPromptReadCause> = { gap: "gap", unknown: "foreignPayload", resync: "resync", attach: "focus", cause: "cause" };
 
 /** One bounded scheduler for explicit durable work, shared by every chat view.
  * It never opens a bridge or wakes a VM. Idle conversations have no timer. */
@@ -140,8 +140,9 @@ export class CloudPromptCoordinator {
   private repair(job: Job, cause: CloudPromptRepairCause): void {
     if (!job.current()) return;
     this.metrics.repair(cause);
-    // Another device's message needs its payload; that read also covers a gap or resync.
-    if (job.owed && (job.owed === "unknown" || cause !== "unknown")) return;
+    // Another device's message needs its payload; that read also covers a gap or resync. Every read also names a pushed
+    // cancellation's cause, so an owed cause read gives way to any other cause and covers none.
+    if (job.owed && (cause === "cause" || job.owed !== "cause" && (job.owed === "unknown" || cause !== "unknown"))) return;
     const waiting = job.owed !== undefined;
     job.owed = cause;
     if (waiting) return; // Keeps its retry delay; the pending read already covers this request.
@@ -210,7 +211,7 @@ export class CloudPromptCoordinator {
           this.inFlight--;
           if (!commitOnly && owed && !read) {
             // Stays owed until a read succeeds, whether or not this Mac still has a pending receipt.
-            if (!job.owed || job.owed !== "unknown" && owed === "unknown") job.owed = owed;
+            if (!job.owed || job.owed === "cause" || job.owed !== "unknown" && owed === "unknown") job.owed = owed;
             job.retryMs = Math.min(REPAIR_RETRY_MAX_MS, Math.max(POLL_MS, job.retryMs * 2));
             job.due = Date.now() + job.retryMs;
           } else {

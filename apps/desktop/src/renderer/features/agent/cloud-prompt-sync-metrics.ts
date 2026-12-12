@@ -1,9 +1,9 @@
 import { logEvent } from "../../platform/observability/logging/renderer-log";
 
 /** Why a prompt status list request was made. */
-export type CloudPromptReadCause = "event" | "poll" | "safety" | "gap" | "resync" | "foreignPayload" | "focus" | "sendFollowUp" | "explicit" | "stopFence";
-/** Why a pushed receipt stream owed this Mac a read. */
-export type CloudPromptRepairCause = "gap" | "unknown" | "resync" | "attach";
+export type CloudPromptReadCause = "event" | "poll" | "safety" | "gap" | "resync" | "foreignPayload" | "focus" | "sendFollowUp" | "explicit" | "stopFence" | "cause";
+/** Why a pushed receipt stream owed this Mac a read. cause: a pushed cancellation, whose frame names no cause. */
+export type CloudPromptRepairCause = "gap" | "unknown" | "resync" | "attach" | "cause";
 export type CloudPromptFrameOutcome = "applied" | "stale" | "ignored";
 
 export const CLOUD_PROMPT_SYNC_WINDOW_MS = 60_000;

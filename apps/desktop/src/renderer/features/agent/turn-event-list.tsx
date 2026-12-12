@@ -47,7 +47,8 @@ import { useShowInBetweenMessages } from "../settings/in-between-messages";
 import { useShowAllSteps } from "../settings/show-all-steps";
 import { tailIndicators } from "./tail-indicators";
 import { WorkflowActivity } from "./workflow-activity";
-import { CLOUD_COMPUTER_WAIT_LABEL, CLOUD_COMPUTER_WAIT_MS, cloudComputerWaitDue } from "./cloud-prompt-presentation";
+import { CLOUD_COMPUTER_WAIT_LABEL } from "./cloud-prompt-presentation";
+import { useCloudComputerWait } from "./use-cloud-computer-wait";
 
 interface TurnEventListProps {
   events: AgentMessage[];
@@ -142,7 +143,9 @@ export const TurnEventList = memo(function TurnEventList({
     (ctx.hasBlockingQuestion ?? ctx.pendingQuestionToolCallIds.size > 0) || !!ctx.pendingPermission;
   const tail = tailIndicators({ live, showActivity, awaitingUserInput });
   const showShimmer = tail.shimmer && surfaceActive;
-  const waitingOnComputer = useCloudComputerWait(showShimmer ? cloudWaitingSince : undefined);
+  // The turn's own element: the wait's clock runs only while it is visible in a foreground window.
+  const root = useRef<HTMLDivElement>(null);
+  const waitingOnComputer = useCloudComputerWait(showShimmer ? cloudWaitingSince : undefined, root);
   const [gibberish] = useExperimentalFeature("gibberishAgentThinking");
   const showBackgroundWaiting = isActive && showActivity && !live && !awaitingUserInput && !!backgroundTasks?.length;
   const workflowRow =
@@ -153,7 +156,6 @@ export const TurnEventList = memo(function TurnEventList({
   // When the turn stops (by the user, by itself, failed or interrupted) the
   // transcript is simply in its settled state: every dissolve, rise and glide
   // still running in the turn ends at once, before the next paint.
-  const root = useRef<HTMLDivElement>(null);
   const wasLive = useRef(live);
   useLayoutEffect(() => {
     if (wasLive.current && !live && root.current) settleTurnMotion(root.current);
@@ -230,19 +232,6 @@ export const TurnEventList = memo(function TurnEventList({
     </TurnDisclosureProvider>
   );
 });
-
-/** Whether a shown cloud turn has waited CLOUD_COMPUTER_WAIT_MS for its workspace to begin it. One timeout, only while
- * the line is shown; a hidden surface passes undefined and recomputes from the send time when it shows again. */
-function useCloudComputerWait(sentAt: number | undefined): boolean {
-  const [, wake] = useState(0);
-  const due = sentAt !== undefined && cloudComputerWaitDue(sentAt, Date.now());
-  useEffect(() => {
-    if (sentAt === undefined || due) return;
-    const timer = setTimeout(() => wake((value) => value + 1), sentAt + CLOUD_COMPUTER_WAIT_MS - Date.now() + 1);
-    return () => clearTimeout(timer);
-  }, [sentAt, due]);
-  return due;
-}
 
 /** A live call still waiting for its description (not drawn until it is
  * known): when it started, and whether it has waited PROVISIONAL_WAIT_MS,

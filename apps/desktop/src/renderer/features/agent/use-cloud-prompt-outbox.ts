@@ -387,7 +387,8 @@ export class CloudPromptRuntime {
         // worker's exact chat+message identity authorizes this route handoff;
         // a late terminal event for another message cannot replace it.
         const executionId = raw.executionId ?? raw.notification.executionId ?? raw.notification.sessionId;
-        if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId });
+        if (update.state === "running" || !slot.executionId) state.patchSession(raw.chatId, { executionId, sessionId: executionId,
+          ...(update.state === "running" ? { cloudBegunTurnId: update.turnId } : {}) });
       }
       // Pushed receipts carry the status; worker events still drive presentation.
       if (!chatReceiptsPushed(owner)) this.coordinator.wake(this.channel(owner), false, "event");
