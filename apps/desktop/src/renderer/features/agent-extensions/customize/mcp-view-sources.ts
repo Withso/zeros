@@ -319,6 +319,8 @@ export function localServerFromCloud(row: McpRow): RawServer {
   if (cloudSecretsOf(row)) throw new Error("Its API keys can’t be copied to this Mac yet.");
   if (permissions && typeof permissions === "object" && Object.values((permissions as { tools?: Record<string, unknown> }).tools ?? {}).includes("ask"))
     throw new Error("Its tool permissions can’t move yet.");
+  // Zeros' published identity names the control plane's client document; this Mac names its own.
+  if (server.oauth_client_mode === "metadata") delete server.oauth_client_id;
   return { ...server, credential_id: crypto.randomUUID() };
 }
 

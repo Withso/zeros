@@ -116,6 +116,17 @@ describe("moving to This computer", () => {
     expect(server.credential_id).not.toBe("old");
   });
 
+  it("drops Zeros' published client id so this Mac signs in with its own", () => {
+    const row = mine({ name: "docs", transport: "http", url: "https://docs.example/mcp", auth: "oauth", oauth_client_mode: "metadata",
+      oauth_client_id: "https://control.example/.well-known/mcp-client.json" });
+    const server = localServerFromCloud(row);
+    expect(server).toMatchObject({ auth: "oauth", oauth_client_mode: "metadata" });
+    expect(server).not.toHaveProperty("oauth_client_id");
+    expect(row.server.oauth_client_id).toBe("https://control.example/.well-known/mcp-client.json");
+    const custom = localServerFromCloud(mine({ name: "c", transport: "http", url: "https://c.example/mcp", auth: "oauth", oauth_client_mode: "custom", oauth_client_id: "client-1" }));
+    expect(custom.oauth_client_id).toBe("client-1");
+  });
+
   it("refuses servers whose secrets or tool choices can't move", () => {
     expect(() => localServerFromCloud(mine({ name: "a", transport: "http", url: "https://a.example" }, { secrets: { env: [], headers: ["X-Key"], oauthClientSecret: false } })))
       .toThrow("API keys");
