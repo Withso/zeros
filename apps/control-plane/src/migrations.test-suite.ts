@@ -501,6 +501,30 @@ partitioned(d)("migration ladder", { timeout: 30_000 }, () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM organization_mcp_required")).rows[0].n).toBe(0);
   });
 
+  it("records a turn's MCP accounts beside its material and an older workspace's kept servers in their own table", async () => {
+    await reset();
+    const boundary = LADDER.indexOf("0314_mcp_turn_accounts_and_kept_servers.sql");
+    expect(boundary).toBeGreaterThan(0);
+    await applyThrough(boundary);
+    const owner = await seedCredentialOwner(pool), other = await seedCredentialOwner(pool), workspace = randomUUID();
+    await pool.query(`INSERT INTO cloud_v2_workspaces(id,org_id,creator_user_id,name,repository,branch,base_branch,state)
+      VALUES($1,$2,$3,'Fixture','org/project','work','main','stopped')`, [workspace, owner.organizationId, owner.userId]);
+    const before = (await pool.query("SELECT to_jsonb(w) AS row FROM cloud_v2_workspaces w WHERE id=$1", [workspace])).rows[0].row;
+    await applyAndRecord(LADDER[boundary]!);
+    expect((await pool.query("SELECT to_jsonb(w) AS row FROM cloud_v2_workspaces w WHERE id=$1", [workspace])).rows[0].row).toEqual(before);
+    expect((await pool.query(`SELECT data_type,is_nullable FROM information_schema.columns
+      WHERE table_name='cloud_v2_execution_contexts' AND column_name='mcp_accounts'`)).rows).toEqual([{ data_type: "jsonb", is_nullable: "YES" }]);
+    const server = randomUUID();
+    await pool.query("INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id,delivered) VALUES($1,$2)", [workspace, [server]]);
+    expect((await pool.query("SELECT delivered::text[],kept::text[] FROM cloud_v2_workspace_mcp_servers")).rows).toEqual([{ delivered: [server], kept: [] }]);
+    await expect(pool.query("INSERT INTO cloud_v2_workspace_mcp_servers(workspace_id) VALUES($1)", [randomUUID()])).rejects.toMatchObject({ code: "23503" });
+    expect((await pool.query("SELECT relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class WHERE relname='cloud_v2_workspace_mcp_servers'")).rows[0])
+      .toEqual({ rls: true, forced: true });
+    expect(await withUserTx(pool, other.userId, tx => tx.query("SELECT 1 FROM cloud_v2_workspace_mcp_servers"))).toMatchObject({ rowCount: 0 });
+    await pool.query("DELETE FROM cloud_v2_workspaces WHERE id=$1", [workspace]);
+    expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_workspace_mcp_servers")).rows[0].n).toBe(0);
+  });
+
   const runLegacyMigrations = async () => {
     await pool.query("CREATE TABLE IF NOT EXISTS schema_migrations(name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())");
     const applied = new Set((await pool.query<{name:string}>("SELECT name FROM schema_migrations")).rows.map(row=>row.name));

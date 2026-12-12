@@ -1785,6 +1785,10 @@ export class CloudV2Store {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId);
       if (session && !idle) await markActiveIn(tx, session.id);
+      // D87: an idle worker runs no turn that keeps a server its creator's choices left out. A turn waiting for a person
+      // still may (live-waiting-v1 names its chat).
+      if (session && idle && !waiting?.chats.length)
+        await tx.query("UPDATE cloud_v2_workspace_mcp_servers SET kept='{}',updated_at=clock_timestamp() WHERE workspace_id=$1 AND kept<>'{}'", [session.id]);
       if (session && waiting) await tx.query(sql`WITH ${waitingCtes(waiting, session.id, bootId, sql`w.worker_token_hash=decode(${
         SqlFragment.text(hashCloudV2Token(token).toString("hex"), /^[0-9a-f]{64}$/)},'hex') AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`)} SELECT 1`.text);
       return session;

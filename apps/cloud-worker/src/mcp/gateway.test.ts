@@ -156,29 +156,53 @@ describe("worker MCP gateway", () => {
     expect(authorization).toHaveBeenCalledTimes(2); expect(authorization.mock.calls[1]?.[1]).toBe(false);
   });
 
-  it("keeps dropped servers for a running turn, applies changed and new ones at once, and drops them on settle (D87)", async () => {
+  it("keeps only the left-out servers it is told to for running turns, never for later ones, and drops the rest at once (D87)", async () => {
     const authorization = vi.fn(async () => ({ headers: { Authorization: "Bearer fixture" } }));
     const gateway = new McpGateway({ workspaceRoot: process.cwd(), authorization }); cleanups.push(() => gateway.dispose());
     const server = (name: string, id = randomUUID(), url = `https://${name}.example.test/mcp`) => ({ id, name, transport: "http" as const, url });
-    const kept = server("kept"), dropped = server("dropped"), changed = server("changed"), added = server("added");
-    await gateway.configure([kept, dropped, changed], "1");
+    const stays = server("stays"), chosen = server("chosen"), removed = server("removed"), changed = server("changed"), added = server("added");
+    await gateway.configure([stays, chosen, removed, changed], "1");
     const before = await gateway.providers();
-    await gateway.configure([kept, { ...changed, url: "https://changed.example.test/v2" }, added], "1", { retainRemoved: true });
-    expect(gateway.retaining).toBe(true);
-    const during = await gateway.providers();
     const key = (entry: { name: string; id: string }) => `${entry.name}_${entry.id.replaceAll("-", "")}`;
-    expect(Object.keys(during).sort()).toEqual([key(kept), key(dropped), key(changed), key(added)].sort());
-    expect(during[key(dropped)]).toEqual(before[key(dropped)]);
-    expect(during[key(kept)]).toEqual(before[key(kept)]);
+    // A method the gateway refuses on a server it still serves (405), and on one it no longer has (404).
+    const status = async (entry: { name: string; id: string }) => {
+      const { url, headers } = before[key(entry)]!;
+      return (await fetch(url, { method: "PUT", headers })).status;
+    };
+    // `chosen` left out by a member's choice; `removed` by an admin (off, delete or scope): not in the keep list.
+    await gateway.configure([stays, { ...changed, url: "https://changed.example.test/v2" }, added], "1", { keep: new Set([chosen.id, randomUUID()]) });
+    expect(gateway.retaining).toBe(true);
+    expect(await status(chosen)).toBe(405);
+    expect(await status(removed)).toBe(404);
+    // A turn that starts now never gets the kept server.
+    const during = await gateway.providers();
+    expect(Object.keys(during).sort()).toEqual([key(stays), key(changed), key(added)].sort());
+    expect(during[key(stays)]).toEqual(before[key(stays)]);
     // The changed server is a new capability at once.
     expect(during[key(changed)]).not.toEqual(before[key(changed)]);
+    // Another configuration while it is kept: still kept while it stays in the list, gone at once when it leaves it.
+    await gateway.configure([stays, { ...changed, url: "https://changed.example.test/v2" }, added], "1", { keep: new Set([chosen.id]) });
+    expect(await status(chosen)).toBe(405);
     await gateway.settle();
     expect(gateway.retaining).toBe(false);
-    expect(Object.keys(await gateway.providers()).sort()).toEqual([key(kept), key(changed), key(added)].sort());
-    // Nothing dropped: nothing retained.
-    await gateway.configure([kept], "1", { retainRemoved: false });
-    await gateway.configure([kept], "1", { retainRemoved: true });
+    expect(await status(chosen)).toBe(404);
+    expect(Object.keys(await gateway.providers()).sort()).toEqual([key(stays), key(changed), key(added)].sort());
+    // Nothing left out that it serves: nothing kept.
+    await gateway.configure([stays], "1", { keep: new Set([chosen.id]) });
     expect(gateway.retaining).toBe(false);
+  });
+
+  it("drops a kept server at once when a later configuration no longer lists it to keep (D87)", async () => {
+    const gateway = new McpGateway({ workspaceRoot: process.cwd() }); cleanups.push(() => gateway.dispose());
+    const chosen = { id: randomUUID(), name: "chosen", transport: "http" as const, url: "https://chosen.example.test/mcp" };
+    await gateway.configure([chosen], "1");
+    const { url, headers } = Object.values(await gateway.providers())[0]!;
+    await gateway.configure([], "2", { keep: new Set([chosen.id]) });
+    expect((await fetch(url, { method: "PUT", headers })).status).toBe(405);
+    // An admin deleted it meanwhile: the control plane no longer lists it.
+    await gateway.configure([], "3", { keep: new Set() });
+    expect(gateway.retaining).toBe(false);
+    expect((await fetch(url, { method: "PUT", headers })).status).toBe(404);
   });
 
   it("rejects browser origins, wrong credentials and redirects without leaking upstream headers", async () => {

@@ -6,6 +6,8 @@ import { McpOAuth } from "../../mcp/oauth.js";
 import { McpStore } from "../../mcp/store.js";
 import { pinCloudEnvironment } from "../environment-store.js";
 import { CloudExecutionLogins } from "./logins.js";
+import { CloudV2TurnLeaseSchema } from "../contract.js";
+import { openExecution } from "./envelope.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -270,6 +272,36 @@ database("execution material ownership and pins", () => {
       expect(authorization.mock.lastCall?.[4]).toBe(work);
     });
 
+    it("keeps the accounts beside the sealed material, so a replica that parses the lease strictly re-issues it", async () => {
+      const { mcp, id } = await setup();
+      const work = randomUUID();
+      await pool.query(`INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label)
+        VALUES($1,$2,$3,$4,false,'Work')`, [work, id, f.organizationId, f.viewer.id]);
+      const row = async (contextId: string) => (await pool.query("SELECT * FROM cloud_v2_execution_contexts WHERE id=$1", [contextId])).rows[0];
+      // No account chosen: recorded as none (each server uses the Default), never as a key of the material.
+      expect((await row((await started("plain")).contextId)).mcp_accounts).toEqual({});
+      await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: work });
+      const context = await row((await started("chosen")).contextId);
+      expect(context.mcp_accounts).toEqual({ [id]: work });
+      // What an older replica does on a repeated turn-lease: open the material and parse it strictly as the lease.
+      const material = openExecution(context.material, { id: context.id, workspaceId: context.workspace_id, organizationId: context.org_id,
+        userId: context.user_id, kind: "material" }, f.keys) as Record<string, unknown>;
+      expect(material).not.toHaveProperty("mcpAccounts");
+      expect(() => CloudV2TurnLeaseSchema.parse({ ...material, expiresAt: Date.now() + 60_000 })).not.toThrow();
+    });
+
+    it("signs a turn sealed before accounts were recorded in with the current account", async () => {
+      const { mcp, id, authorization } = await setup();
+      const work = randomUUID();
+      await pool.query(`INSERT INTO organization_mcp_accounts(id,extension_id,org_id,owner_user_id,is_default,label)
+        VALUES($1,$2,$3,$4,false,'Work')`, [work, id, f.organizationId, f.viewer.id]);
+      const running = await started("running");
+      await pool.query("UPDATE cloud_v2_execution_contexts SET mcp_accounts=NULL WHERE id=$1", [running.contextId]);
+      await mcp.setAccountRepository(f.organizationId, f.viewer.id, id, { repository: "example/project", accountId: work });
+      expect((await authorize(running.contextId, id)).status).toBe(200);
+      expect(authorization.mock.lastCall?.[4]).toBe(work);
+    });
+
     it("keeps a running turn's server when an admin stops requiring it, and ends no turn either way", async () => {
       const { mcp, id } = await setup();
       await mcp.setUse(f.organizationId, f.viewer.id, id, { use: false });
@@ -298,22 +330,64 @@ database("execution material ownership and pins", () => {
     expect(((await response.json()).config.mcpServers as { name: string }[]).map(server => server.name)).toEqual(["kept"]);
   });
 
-  it("signs a creator workspace's worker in to a server it still runs after its creator turned it off, until an admin turns it off (D87)", async () => {
-    const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
+  describe("an older one-per-person workspace's servers left out by its creator's choices (D87)", () => {
     const config = { name: "service", transport: "http" as const, url: "https://service.example.test/mcp", auth: "oauth" as const };
-    const id = (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null, expectedRevision: null, config })).id;
-    vi.spyOn(McpOAuth.prototype, "authorization").mockResolvedValue({ headers: { Authorization: "Bearer fixture-access" } });
-    const features = f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
-    expect((await f.hello(features)).status).toBe(200);
+    const features = () => f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+    const setup = async () => {
+      const mcp = new McpStore(pool, f.keys, async () => [{ repository: "example/project", repositoryId: "42" }]);
+      const shared = async (name: string) => (await mcp.put(f.organizationId, f.creator.id, randomUUID(), { kind: "mcp", owner: "organization", repository: null,
+        expectedRevision: null, config: { ...config, name } })).id;
+      vi.spyOn(McpOAuth.prototype, "authorization").mockResolvedValue({ headers: { Authorization: "Bearer fixture-access" } });
+      expect((await f.hello(features())).status).toBe(200);
+      return { mcp, shared };
+    };
+    const configuration = async (keep = true) => {
+      const response = await f.worker("config", undefined, { method: "GET", features: keep ? `${features()},mcp-keep-running-v1` : features() });
+      expect(response.status).toBe(200);
+      return (await response.json()).config as { mcpServers?: { id: string }[]; mcpKeepRunning?: string[] };
+    };
+    const authorize = (id: string) => f.worker(`mcp/${id}/authorization`, { force: true }, { features: features() });
     const revision = async () => Number((await pool.query("SELECT login_revision FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].login_revision);
-    const before = await revision();
-    await mcp.setUse(f.organizationId, f.creator.id, id, { use: false });
-    // The worker is told to read its configuration again; it drops the server once idle.
-    expect(await revision()).toBe(before + 1);
-    const authorize = () => f.worker(`mcp/${id}/authorization`, { force: true }, { features });
-    expect((await authorize()).status).toBe(200);
-    await mcp.put(f.organizationId, f.creator.id, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...config, enabled: false } });
-    expect((await authorize()).status).toBe(404);
+
+    it("lets its worker keep, and sign in to, only a server it had, until the worker reports idle; an admin's removal goes at once", async () => {
+      const { mcp, shared } = await setup();
+      const had = await shared("had"), excluded = await shared("excluded"), removed = await shared("removed");
+      // Left out of this workspace before its worker ever had it.
+      await mcp.setUsedIn(f.organizationId, f.creator.id, excluded, { repository: "example/project", used: false });
+      expect((await configuration()).mcpServers!.map(server => server.id).sort()).toEqual([had, removed].sort());
+      const before = await revision();
+      await mcp.setUse(f.organizationId, f.creator.id, had, { use: false });
+      await mcp.setUse(f.organizationId, f.creator.id, excluded, { use: false });
+      // The worker is told to read its configuration again.
+      expect(await revision()).toBe(before + 2);
+      const next = await configuration();
+      expect(next.mcpServers!.map(server => server.id)).toEqual([removed]);
+      expect(next.mcpKeepRunning).toEqual([had]);
+      // An older worker drops every left-out server at once, as before: it is never told to keep one.
+      expect(await configuration(false)).not.toHaveProperty("mcpKeepRunning");
+      expect((await authorize(had)).status).toBe(200);
+      expect((await authorize(excluded)).status).toBe(404);
+      // An admin turns `removed` off: never kept, refused at once.
+      await mcp.put(f.organizationId, f.creator.id, removed, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1,
+        config: { ...config, name: "removed", enabled: false } });
+      expect((await configuration()).mcpKeepRunning).toEqual([had]);
+      expect((await authorize(removed)).status).toBe(404);
+      // An idle worker runs no turn that keeps it.
+      expect((await f.worker("activity", { idle: true }, { features: features() })).status).toBe(200);
+      expect((await authorize(had)).status).toBe(404);
+      expect(await configuration()).not.toHaveProperty("mcpKeepRunning");
+    });
+
+    it("refuses a kept server once an admin turns it off", async () => {
+      const { mcp, shared } = await setup();
+      const id = await shared("service");
+      await configuration();
+      await mcp.setUse(f.organizationId, f.creator.id, id, { use: false });
+      expect((await configuration()).mcpKeepRunning).toEqual([id]);
+      expect((await authorize(id)).status).toBe(200);
+      await mcp.put(f.organizationId, f.creator.id, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: 1, config: { ...config, enabled: false } });
+      expect((await authorize(id)).status).toBe(404);
+    });
   });
 
   it("selects a configured shared key first and never falls back when that configured key is unreadable", async () => {

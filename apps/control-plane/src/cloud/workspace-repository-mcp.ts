@@ -44,8 +44,8 @@ export function mergeRepositoryMcpServers(perRepository: readonly { repository: 
 
 /** The first repository with its admitted identity, then every later one with its own. */
 async function repositoryServers(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
-  first: CloudMcpRepositoryTarget | undefined, startedWith?: ReadonlySet<string>, keepChosen?: boolean): Promise<RepositoryServers[]> {
-  const delivery = { ...CLOUD_DELIVERY, ...(startedWith ? { startedWith } : {}), ...(keepChosen ? { keepChosen: true } : {}) };
+  first: CloudMcpRepositoryTarget | undefined, startedWith?: ReadonlySet<string>): Promise<RepositoryServers[]> {
+  const delivery = startedWith ? { ...CLOUD_DELIVERY, startedWith } : CLOUD_DELIVERY;
   const servers: RepositoryServers[] = [{ repository: workspace.repository, admitted: first,
     servers: await store.resolve(workspace.organizationId, userId, workspace.repository, first, tx, delivery) }];
   for (const other of await otherRepositories(tx, workspace)) {
@@ -59,6 +59,24 @@ export async function resolveWorkspaceMcpServers(store: Pick<McpStore, "resolve"
   first: CloudMcpRepositoryTarget | undefined, log?: (line: string) => void): Promise<RuntimeMcpServer[]> {
   const servers = await repositoryServers(store, tx, workspace, userId, first);
   return servers.length === 1 ? servers[0]!.servers.slice() : mergeRepositoryMcpServers(servers, log);
+}
+
+/** An older one-per-person workspace's configuration (D87): its servers, as
+ * resolveWorkspaceMcpServers delivers them, and `leftOut`, the servers the
+ * person's choices (turn-off, D57 off copy, Used in) leave out of every
+ * repository. A turn already running may keep calling one of those; any other
+ * server the configuration leaves out goes at once. */
+export async function resolveWorkspaceMcpConfiguration(store: Pick<McpStore, "resolution">, tx: Tx, workspace: CloudV2Workspace, userId: string,
+  first: CloudMcpRepositoryTarget | undefined, log?: (line: string) => void): Promise<{ servers: RuntimeMcpServer[]; leftOut: string[] }> {
+  const perRepository = [{ repository: workspace.repository,
+    ...await store.resolution(workspace.organizationId, userId, workspace.repository, first, tx, CLOUD_DELIVERY) }];
+  for (const other of await otherRepositories(tx, workspace))
+    perRepository.push({ repository: other.repository,
+      ...await store.resolution(workspace.organizationId, userId, other.repository, { repositoryId: other.repositoryId }, tx, CLOUD_DELIVERY) });
+  const servers = perRepository.length === 1 ? perRepository[0]!.servers.slice() : mergeRepositoryMcpServers(perRepository, log);
+  const delivered = new Set(servers.map(server => server.id));
+  const leftOut = [...new Set(perRepository.flatMap(source => source.omitted.map(entry => entry.id)))].filter(id => !delivered.has(id));
+  return { servers, leftOut: leftOut.slice(0, LIMIT) };
 }
 
 /** A turn's servers, as resolveWorkspaceMcpServers delivers them, with the
@@ -83,8 +101,8 @@ export async function resolveWorkspaceMcpTurn(store: Pick<McpStore, "resolution"
 /** The repository whose server `id` resolveWorkspaceMcpServers delivers, or none when it does not deliver it.
  * `startedWith`: a running turn's servers (McpResolutionOptions). */
 export async function workspaceMcpServerSource(store: Pick<McpStore, "resolve">, tx: Tx, workspace: CloudV2Workspace, userId: string,
-  first: CloudMcpRepositoryTarget | undefined, id: string, startedWith?: ReadonlySet<string>, keepChosen?: boolean): Promise<{ repository: string; admitted: CloudMcpRepositoryTarget | undefined } | undefined> {
-  const servers = await repositoryServers(store, tx, workspace, userId, first, startedWith, keepChosen);
+  first: CloudMcpRepositoryTarget | undefined, id: string, startedWith?: ReadonlySet<string>): Promise<{ repository: string; admitted: CloudMcpRepositoryTarget | undefined } | undefined> {
+  const servers = await repositoryServers(store, tx, workspace, userId, first, startedWith);
   const source = servers.length === 1 ? servers[0]!.servers.some(server => server.id === id) ? servers[0] : undefined
     : merged(servers, () => {}).find(entry => entry.server.id === id)?.source;
   return source && { repository: source.repository, admitted: source.admitted };
@@ -92,18 +110,38 @@ export async function workspaceMcpServerSource(store: Pick<McpStore, "resolve">,
 
 /** Sign-in for one of the servers the workspace delivers, through the repository that delivers it.
  * `startedWith`: the servers of the running turn that asks, which its person's
- * turn-off and Used in choices since then do not take away (D71).
- * `turn.account`: the account that turn started with for this server, null
- * for the Default (D86). `turn.keepChosen`: an older one-per-person
- * workspace's worker, which keeps its servers until idle (D87). */
+ * turn-off and Used in choices since then do not take away (D71); for an
+ * older one-per-person workspace, the servers its worker keeps for a running
+ * turn (D87). `turn.account`: the account that turn started with for this
+ * server, null for the Default (D86). */
 export async function authorizeWorkspaceMcpServer(mcp: { store: Pick<McpStore, "resolve" | "pool">; oauth: Pick<McpOAuth, "authorizationForRepository"> },
   workspace: CloudV2Workspace, userId: string, first: CloudMcpRepositoryTarget | undefined, id: string, force?: boolean,
-  startedWith?: ReadonlySet<string>, turn: { account?: string | null; keepChosen?: boolean } = {}): Promise<McpAuthorization> {
+  startedWith?: ReadonlySet<string>, turn: { account?: string | null } = {}): Promise<McpAuthorization> {
   id = uuid(id);
-  const source = await withSystemTx(mcp.store.pool, tx => workspaceMcpServerSource(mcp.store, tx, workspace, userId, first, id, startedWith, turn.keepChosen));
+  const source = await withSystemTx(mcp.store.pool, tx => workspaceMcpServerSource(mcp.store, tx, workspace, userId, first, id, startedWith));
   if (!source) throw mcpNotFound();
   // authorizationForRepository checks the server is still that repository's before and after sign-in.
   return mcp.oauth.authorizationForRepository(workspace.organizationId, userId, source.repository, id, force, source.admitted,
-    { ...CLOUD_DELIVERY, ...(startedWith ? { startedWith } : {}), ...(turn.keepChosen ? { keepChosen: true } : {}),
-      ...(turn.account !== undefined ? { account: turn.account } : {}) });
+    { ...CLOUD_DELIVERY, ...(startedWith ? { startedWith } : {}), ...(turn.account !== undefined ? { account: turn.account } : {}) });
+}
+
+/** D87: records the servers an older one-per-person workspace's configuration
+ * delivers, and returns those of `leftOut` its worker may keep for a turn
+ * already running: the ones an earlier configuration delivered, or let it
+ * keep, since its worker last reported idle. Sorted. */
+export async function recordWorkspaceMcpDelivery(tx: Tx, workspaceId: string, delivered: readonly string[], leftOut: readonly string[]): Promise<string[]> {
+  const row = (await tx.query<{ kept: string[] }>(`INSERT INTO cloud_v2_workspace_mcp_servers AS d(workspace_id,delivered)
+      SELECT $1,$2::uuid[] WHERE EXISTS(SELECT 1 FROM cloud_v2_workspaces WHERE id=$1)
+    ON CONFLICT (workspace_id) DO UPDATE SET delivered=EXCLUDED.delivered,
+      kept=ARRAY(SELECT id FROM (SELECT unnest($3::uuid[]) INTERSECT SELECT unnest(d.delivered || d.kept)) kept(id) ORDER BY id),
+      updated_at=clock_timestamp()
+    RETURNING kept::text[] AS kept`, [workspaceId, [...delivered], [...leftOut]])).rows[0];
+  return row?.kept ?? [];
+}
+
+/** D87: the servers an older one-per-person workspace's worker may still sign in to for a running turn through its
+ * person's choices since (recordWorkspaceMcpDelivery). */
+export async function keptWorkspaceMcpServers(tx: Tx, workspaceId: string): Promise<ReadonlySet<string>> {
+  return new Set((await tx.query<{ kept: string[] }>("SELECT kept::text[] AS kept FROM cloud_v2_workspace_mcp_servers WHERE workspace_id=$1",
+    [workspaceId])).rows[0]?.kept ?? []);
 }

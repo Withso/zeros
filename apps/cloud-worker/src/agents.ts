@@ -235,9 +235,17 @@ export class Agents {
     return [...this.routes.values()].some(route =>
       route.workflowRunning || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));
   }
-  /** D87: a turn, or its background work, may still call the MCP servers it started with. */
-  get mcpInUse(): boolean {
-    return [...this.routes.values()].some(route => !!route.active || route.workflowRunning || this.hasBackground(route));
+  /** D87: the agent sessions whose turn, or its background work, runs now and may still call the MCP servers the session
+   * opened with. A session opened later never has a server a configuration left out before it opened. */
+  mcpSessions(): Set<object> {
+    return new Set([...this.routes.values()].filter(route => this.mcpRunning(route)).map(route => route.driver!));
+  }
+  /** Whether any of `sessions` (mcpSessions) still runs a turn or background work. */
+  mcpSessionsRunning(sessions: ReadonlySet<object>): boolean {
+    return [...this.routes.values()].some(route => sessions.has(route.driver!) && this.mcpRunning(route));
+  }
+  private mcpRunning(route: Runtime): boolean {
+    return !!route.driver && !route.driver.closed && (!!route.active || !!route.workflowRunning || this.hasBackground(route));
   }
   get runtimeBusy(): boolean {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
