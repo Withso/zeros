@@ -50,6 +50,12 @@ function emptyScope(): ScopeNotes {
 // ── Validation ─────────────────────────────────────────────
 
 const STRING_MAX = 8192;
+/** As long as a page address may be (annotatePageKey): a pick's href is the
+ * page's own address, normalised, so it can outgrow STRING_MAX. */
+const URL_MAX = 32_768;
+/** A note can hold every pick the page allows (200), each pill with the words
+ * after it. */
+const SEGMENTS_MAX = 1024;
 
 function str(value: unknown, max = STRING_MAX): value is string {
   return typeof value === "string" && value.length <= max;
@@ -70,7 +76,7 @@ function rect(value: unknown): AnnotateRect | null {
 function item(value: unknown): AnnotateItem | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  if (!str(raw.id, 128) || !raw.id || !str(raw.href)) return null;
+  if (!str(raw.id, 128) || !raw.id || !str(raw.href, URL_MAX)) return null;
   const box = rect(raw.rect);
   if (!box) return null;
   const colorIndex = annotateColorIndex(num(raw.colorIndex) ? raw.colorIndex : 0);
@@ -104,7 +110,7 @@ function item(value: unknown): AnnotateItem | null {
 }
 
 function segments(value: unknown): AnnotateSegment[] | null {
-  if (!Array.isArray(value) || value.length > 400) return null;
+  if (!Array.isArray(value) || value.length > SEGMENTS_MAX) return null;
   const out: AnnotateSegment[] = [];
   let textLength = 0;
   for (const raw of value) {
@@ -140,7 +146,7 @@ function note(value: unknown): AnnotateNote | null {
   if (!str(raw.id, 128) || !raw.id) return null;
   if (!num(raw.number) || !Number.isInteger(raw.number) || raw.number < 1 || raw.number > 9999)
     return null;
-  const pageUrl = str(raw.pageUrl) ? annotatePageKey(raw.pageUrl) : null;
+  const pageUrl = str(raw.pageUrl, URL_MAX) ? annotatePageKey(raw.pageUrl) : null;
   const parsedSegments = segments(raw.segments);
   const parsedItems = items(raw.items);
   if (!pageUrl || !parsedSegments || !parsedItems) return null;
@@ -158,7 +164,7 @@ function note(value: unknown): AnnotateNote | null {
 function draft(value: unknown): AnnotateDraft | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
-  const pageUrl = str(raw.pageUrl) ? annotatePageKey(raw.pageUrl) : null;
+  const pageUrl = str(raw.pageUrl, URL_MAX) ? annotatePageKey(raw.pageUrl) : null;
   const parsedSegments = segments(raw.segments);
   const parsedItems = items(raw.items);
   if (!pageUrl || !parsedSegments || !parsedItems) return null;

@@ -141,4 +141,32 @@ describe("annotate notes store", () => {
     expect(annotateScreenshot(`s${ANNOTATE_SCREENSHOTS_MAX}`)).toBeDefined();
     expect(window.localStorage.getItem(ANNOTATE_STORAGE_KEY) ?? "").not.toContain("data:image");
   });
+
+  it("keeps a note it saved after a restart: long addresses and every pill", () => {
+    const longPage = `${PAGE}?q=${"x".repeat(9000)}`;
+    const long = addAnnotateNote(A, {
+      pageUrl: longPage,
+      segments: [{ type: "text", text: "Long address" }, { type: "item", itemId: "i1" }],
+      items: [{ ...item, href: longPage }],
+    });
+    expect(long.ok).toBe(true);
+    const pills = Array.from({ length: 200 }, (_, index) => `p${index}`);
+    const many = addAnnotateNote(A, {
+      pageUrl: PAGE,
+      segments: [
+        { type: "text", text: "All of these" },
+        ...pills.flatMap((id) => [
+          { type: "item" as const, itemId: id },
+          { type: "text" as const, text: " " },
+        ]),
+      ],
+      items: pills.slice(0, 50).map((id) => ({ ...item, id })),
+    });
+    expect(many.ok).toBe(true);
+    const saved = annotateNotesFor(A);
+    const reloaded = parseAnnotateStorage(
+      serializeAnnotateStorage(useAnnotateNotesStore.getState()),
+    );
+    expect(reloaded.byScope[A]?.notes).toEqual(saved);
+  });
 });
