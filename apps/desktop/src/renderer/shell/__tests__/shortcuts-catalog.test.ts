@@ -51,6 +51,7 @@ describe("SHORTCUT_CATEGORIES", () => {
       ["next-workspace", ["⌥⌘↓"]],
       ["previous-chat", ["⌘←"]],
       ["next-chat", ["⌘→"]],
+      ["cycle-chat-tabs", ["⇧⌘[", "⇧⌘]"]],
       ["previous-side-tab", ["⌥⌘←"]],
       ["next-side-tab", ["⌥⌘→"]],
       ["scroll-agent-panel-top", ["⇧⌘↑"]],
@@ -65,6 +66,14 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(shortcuts.has("last-message")).toBe(false);
     // Workspace tabs (decision 7): ⌘1–⌘8 by position, ⌘9 the last tab.
     expect(shortcuts.get("workspace-by-number")?.label).toBe("Go to tab 1–8, ⌘9 for the last");
+  });
+
+  it("keeps Control+Tab on workspace tabs and gives chat tabs Shift+Command+[/]", () => {
+    const owners = (chord: string) => SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes(chord)).map(shortcut => shortcut.id);
+    expect(owners("⌃Tab")).toEqual(["next-tab"]);
+    expect(owners("⇧⌘[")).toEqual(["cycle-chat-tabs"]);
+    expect(owners("⇧⌘]")).toEqual(["cycle-chat-tabs"]);
   });
 
   it("gives every shortcut a label and non-empty key chords", () => {
