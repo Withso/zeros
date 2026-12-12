@@ -167,6 +167,19 @@ describe("D83: the Used in switch on a repository's rows", () => {
     expect(rowsOf("From your views")[0]).toEqual(["notionAcme · Needs connection", true]);
   });
 
+  it("Undo waits for the connection and makes no change offline", async () => {
+    setSetting(`customize:view:${ORG}`, "gh:acme/app");
+    await render();
+    await act(async () => switchFor("notion").click());
+    await flush();
+    const [, options] = fixture.toast.mock.calls[0] as [string, { action: { onClick: () => void } }];
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    await act(async () => options.action.onClick());
+    await flush();
+    expect(fixture.choices).toEqual([["used-in", KEY, NOTION, "acme/app", false]]);
+    expect(fixture.toast.error).toHaveBeenCalledWith("Offline · using saved settings");
+  });
+
   it("a server turned on here stays at the end until the view opens again", async () => {
     setSetting(`customize:view:${ORG}`, "gh:acme/app");
     await render();

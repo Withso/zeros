@@ -465,8 +465,13 @@ export function CustomizeRedesign({ surfaceActive = true }: { surfaceActive?: bo
         duration: UNDO_TOAST_MS,
         action: {
           label: "Undo",
-          onClick: () => void setServerUsedIn(repositoryKey, row, repository, !used)
-            .catch((error: unknown) => toast.error(error instanceof Error && error.message ? error.message : "Couldn’t update where this MCP server is used.")),
+          // Through the same guard as any write: one at a time, never offline.
+          onClick: () => {
+            if (!onlineSnapshot()) { toast.error("Offline · using saved settings"); return; }
+            if (mounted.current) setSwitching({ key: row.key, used: !used });
+            void run(() => setServerUsedIn(repositoryKey, row, repository, !used), "Couldn’t update where this MCP server is used.")
+              .finally(() => { if (mounted.current) setSwitching(null); });
+          },
         },
       });
     }, "Couldn’t update where this MCP server is used.").finally(() => { if (mounted.current) setSwitching(null); });
