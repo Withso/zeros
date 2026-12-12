@@ -163,10 +163,28 @@ database("a running workspace whose worker went silent with work pending", () =>
     expect(await state()).toBe("running");
   });
 
-  it("skips a cooling-down candidate before the limit, and the stop's recheck does not", async () => {
+  /** A second silent workspace: this one's rows copied under a new id, its worker's silence `later` minutes shorter. */
+  const twin = async (later: number) => {
+    const id = randomUUID();
+    const copy = (table: string, extra: string) => system(`INSERT INTO ${table} SELECT (jsonb_populate_record(NULL::${table},
+      to_jsonb(t) || jsonb_build_object('workspace_id',$2::uuid${extra}))).* FROM ${table} t WHERE workspace_id=$1`, [f.workspace.id, id]);
+    await system(`INSERT INTO cloud_v2_workspaces SELECT (jsonb_populate_record(NULL::cloud_v2_workspaces, to_jsonb(w) || jsonb_build_object(
+      'id',$2::uuid,'number',NULL,'boat_sandbox_id','bx_twin','worker_token_hash','\\x'||encode(sha256(convert_to($2::text,'UTF8')),'hex')))).* FROM cloud_v2_workspaces w WHERE id=$1`, [f.workspace.id, id]);
+    await copy("cloud_v2_prompt_chats", "");
+    await copy("cloud_v2_prompt_outbox", ",'user_message_id',t.user_message_id||'-twin'");
+    await system(`UPDATE cloud_v2_workspaces SET active_at=active_at+$2*interval '1 minute' WHERE id=$1`, [id, later]);
+    return id;
+  };
+
+  it("takes the next candidate past the cursor or an exclusion before the limit, and the stop's recheck takes neither", async () => {
     await silent("message");
-    expect(await f.cp.store.silentWorkers(before(), 1, [f.workspace.id])).toEqual([]);
-    expect((await f.cp.store.silentWorkers(before(), 1, [randomUUID()])).map(row => row.id)).toEqual([f.workspace.id]);
+    const second = await twin(0.5);
+    const [first] = await f.cp.store.silentWorkers(before(), 1);
+    expect(first!.id).toBe(f.workspace.id);
+    expect((await f.cp.store.silentWorkers(before(), 1, [f.workspace.id])).map(row => row.id)).toEqual([second]);
+    expect((await f.cp.store.silentWorkers(before(), 1, [], first!.cursor)).map(row => row.id)).toEqual([second]);
+    const [last] = await f.cp.store.silentWorkers(before(), 1, [], first!.cursor);
+    expect(await f.cp.store.silentWorkers(before(), 4, [], last!.cursor)).toEqual([]);
     expect(await f.cp.store.stopSilentWorker(f.workspace.id, before())).toBe(true);
   });
 
@@ -176,7 +194,7 @@ database("a running workspace whose worker went silent with work pending", () =>
     await system("UPDATE cloud_v2_prompt_outbox SET awaiting_input=true WHERE workspace_id=$1 AND state IN ('dispatching','accepted')", [f.workspace.id]);
     expect((await f.send({ ...f.prompt(), chatId: "other" })).status).toBe(201);
     await silentFor();
-    expect(await f.cp.store.silentWorkers(before())).toEqual([{ id: f.workspace.id, silentSince: expect.any(String), pending: "message" }]);
+    expect(await f.cp.store.silentWorkers(before())).toEqual([{ id: f.workspace.id, silentSince: expect.any(String), pending: "message", cursor: expect.any(String) }]);
   });
 
   it.each(["message", "accepted"] as const)("leaves it running with the switch off, with a %s pending", async pending => {
