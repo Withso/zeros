@@ -38,6 +38,12 @@ describe("SHORTCUT_CATEGORIES", () => {
     expect(matches.map(shortcut => shortcut.id)).toEqual(["command-palette"]);
   });
 
+  it("reserves Command+P for file search", () => {
+    const matches = SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts)
+      .filter(shortcut => shortcut.keys.includes("⌘P"));
+    expect(matches.map(shortcut => shortcut.id)).toEqual(["search-files"]);
+  });
+
   it("documents workspace positions, both tab strips, Create and user-message navigation", () => {
     const shortcuts = new Map(SHORTCUT_CATEGORIES.flatMap(category => category.shortcuts).map(shortcut => [shortcut.id, shortcut]));
     for (const [id, keys] of [

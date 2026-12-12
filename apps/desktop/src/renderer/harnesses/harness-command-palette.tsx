@@ -341,16 +341,28 @@ Object.assign(window, {
 });
 
 function Harness() {
-  const [palette, setPalette] = useState<"commands" | "shortcuts" | null>(null);
+  const [palette, setPalette] = useState<
+    "commands" | "files" | "shortcuts" | null
+  >(null);
   const toggleCommands = useCallback(
-    () => setPalette((value) => (value === "commands" ? null : "commands")),
+    () =>
+      setPalette((value) =>
+        value === "commands" || value === "files" ? null : "commands",
+      ),
+    [],
+  );
+  const toggleFileSearch = useCallback(
+    () =>
+      setPalette((value) =>
+        value === "commands" || value === "files" ? null : "files",
+      ),
     [],
   );
   const toggleShortcuts = useCallback(
     () => setPalette((value) => (value === "shortcuts" ? null : "shortcuts")),
     [],
   );
-  useCommandPaletteHotkey(toggleCommands);
+  useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
   useShortcutsHotkey(toggleShortcuts);
   const page = useWorkspaceStore((state) => state.activePage);
   return (
@@ -361,10 +373,13 @@ function Harness() {
         <Input aria-label="Composer" placeholder="Write a message…" />
       </div>
       <p className="text-fg2 py-4">Workspace · {page}</p>
-      {palette === "commands" && (
+      {(palette === "commands" || palette === "files") && (
         <CommandPaletteController
+          initialCategory={palette === "files" ? "files" : "all"}
           onDismiss={() =>
-            setPalette((value) => (value === "commands" ? null : value))
+            setPalette((value) =>
+              value === "commands" || value === "files" ? null : value,
+            )
           }
           onShowShortcuts={() => setPalette("shortcuts")}
           revealWorkbench={() => {

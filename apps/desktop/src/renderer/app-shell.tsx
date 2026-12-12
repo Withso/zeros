@@ -742,17 +742,22 @@ function ShellRouter() {
   // it fires inside editable surfaces too (⌥⌘/ types nothing, and the palette
   // must open from — and close over — a focused composer). See
   // apps/desktop/src/renderer/shell/use-shortcuts-hotkey.ts.
-  const [palette, setPalette] = React.useState<"commands" | "shortcuts" | null>(null);
+  const [palette, setPalette] = React.useState<"commands" | "files" | "shortcuts" | null>(null);
   const toggleShortcuts = React.useCallback(
     () => setPalette((prev) => prev === "shortcuts" ? null : "shortcuts"),
     [],
   );
   useShortcutsHotkey(toggleShortcuts);
+  // ⌘K and ⌘P both close an open command palette, whichever key opened it.
   const toggleCommands = React.useCallback(
-    () => setPalette((prev) => prev === "commands" ? null : "commands"),
+    () => setPalette((prev) => prev === "commands" || prev === "files" ? null : "commands"),
     [],
   );
-  useCommandPaletteHotkey(toggleCommands);
+  const toggleFileSearch = React.useCallback(
+    () => setPalette((prev) => prev === "commands" || prev === "files" ? null : "files"),
+    [],
+  );
+  useCommandPaletteHotkey(toggleCommands, toggleFileSearch);
   // ⇧⌘H goes Home from every page, Settings included.
   useGoHomeHotkey();
 
@@ -783,8 +788,9 @@ function ShellRouter() {
           toggleWorkbench={toggleWorkbench}
           revealWorkbench={revealWorkbench}
         />
-        {palette === "commands" && <CommandPaletteController
-          onDismiss={() => setPalette(current => current === "commands" ? null : current)}
+        {(palette === "commands" || palette === "files") && <CommandPaletteController
+          initialCategory={palette === "files" ? "files" : "all"}
+          onDismiss={() => setPalette(current => current === "commands" || current === "files" ? null : current)}
           onShowShortcuts={() => setPalette("shortcuts")}
           revealWorkbench={revealWorkbench}
           toggleWorkbench={toggleWorkbench}

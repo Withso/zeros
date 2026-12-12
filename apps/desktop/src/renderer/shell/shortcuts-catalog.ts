@@ -49,6 +49,12 @@ export const SHORTCUT_CATEGORIES: ShortcutCategory[] = [
         keywords: ["search", "commands", "workspaces", "chats", "files", "actions", "settings"],
       },
       {
+        id: "search-files",
+        label: "Search files",
+        keys: ["⌘P"],
+        keywords: ["open", "find", "go to file", "quick open", "palette"],
+      },
+      {
         id: "show-shortcuts",
         label: "Show all shortcuts",
         keys: ["⌥⌘/"],
