@@ -1410,7 +1410,7 @@ export async function bridgeGitPull(
   bridge: RuntimeClient,
   args: {
     workspaceId: string;
-    strategy: "rebase" | "merge";
+    strategy?: "rebase" | "merge";
     autoStash?: boolean;
     remote?: string;
   },

@@ -713,6 +713,28 @@ it("pushes and pulls a branch that shares its name with a tag", async () => {
   expect(await git("rev-parse", "HEAD")).toBe(theirs);
 });
 
+it.each([
+  [undefined, 1],
+  ["branch.topic.rebase=false", 2],
+  ["pull.rebase=false", 2],
+] as const)("pulls without a strategy by following Git's %s setting", async (setting, parents) => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git"), other = join(directory, "other");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("switch", "-c", "topic");
+  await git("push", "-u", "origin", "main", "topic");
+  const service = new GitService(new WorkspaceScope({ ...scope.workspace, branch: "topic", baseBranch: "main", sourceExisting: true }));
+  const run = commandRunner(directory), elsewhere = (...args: string[]) => commandRunner(other)("git", args);
+  await run("git", ["clone", "--branch", "topic", bare, other]);
+  await elsewhere("-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "--allow-empty", "-m", "theirs");
+  await elsewhere("push", "origin", "topic");
+  await git("commit", "--allow-empty", "-m", "mine");
+  if (setting) { const [key, value] = setting.split("="); await git("config", key!, value!); }
+  await expect(service.handle("git.pull", { autoStash: true })).resolves.toMatchObject({ applied: true, conflicts: [] });
+  expect((await git("rev-list", "--parents", "-n", "1", "HEAD")).split(" ")).toHaveLength(parents + 1);
+});
+
 it("pushes a branch to the destination its remote's push mapping names", async () => {
   const { directory, git, scope } = await repositoryFixture();
   const bare = join(directory, "remote.git");

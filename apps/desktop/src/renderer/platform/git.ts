@@ -1749,7 +1749,8 @@ export async function gitPush(args: {
 
 export async function gitPull(args: {
   workspaceId: string;
-  strategy: "rebase" | "merge";
+  /** Omitted follows the branch's Git pull setting in the engine or worker. */
+  strategy?: "rebase" | "merge";
   autoStash?: boolean;
   remote?: string;
 }): Promise<{ applied: number; conflicts: string[] }> {
