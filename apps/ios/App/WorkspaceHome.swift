@@ -9,7 +9,6 @@ struct WorkspaceHome: View {
     let open: (Route) -> Void
     @State private var accountSheet = false
     @State private var query = ""
-    @Environment(\.dynamicTypeSize) private var typeSize
     #if DEBUG
     @State private var diagnosticsSheet = false
     #endif
@@ -97,8 +96,7 @@ struct WorkspaceHome: View {
     }
 
     private func smartLists(_ statuses: [WorkspaceAgentStatus]) -> some View {
-        // One column at accessibility text sizes, where two cards side by side would cut their names.
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 2)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 2)
         return LazyVGrid(columns: columns, spacing: 8) {
             ForEach(WorkspaceSmartList.allCases, id: \.self) { list in
                 SmartListCard(owner: scope.key, open: open, list: list, count: list.count(statuses))
