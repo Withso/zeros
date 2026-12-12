@@ -91,6 +91,40 @@ async function render(tab: WorkbenchTab, active: boolean) {
   });
 }
 
+/** Renders `content` the way the tab frame does: with its notice host and
+ * the one card stack, including an agent tab's conversation cards. */
+async function renderInFrame(tab: WorkbenchTab, content: ReturnType<typeof createElement>) {
+  const { TooltipProvider } = await import("../../../shared/ui/primitives");
+  const { BrowserNoticeHostContext } = await import(
+    "../../../features/browser/browser-frame-notices"
+  );
+  const { BrowserNoticeStack } = await import(
+    "../../../features/browser/browser-notice-stack"
+  );
+  const { browserNoticeConversationHost, browserNoticeTabHost } = await import(
+    "../../../features/browser/browser-notice-store"
+  );
+  await act(async () => {
+    root.render(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          BrowserNoticeHostContext.Provider,
+          { value: { scope: FOLDER, tabId: tab.id } },
+          content,
+          createElement(BrowserNoticeStack, {
+            host: browserNoticeTabHost(FOLDER, tab.id),
+            conversationHost: tab.browserConversationId
+              ? browserNoticeConversationHost(tab.browserConversationId)
+              : null,
+          }),
+        ),
+      ),
+    );
+  });
+}
+
 /** Run the animation frames attach waits for, letting each frame's IPC settle,
  * until `done` holds. Frames are held, never timed. */
 async function runFrames(done: () => boolean) {
@@ -628,7 +662,7 @@ describe("taking over a conversation's Browser tab without a live page", () => {
 });
 
 describe("an agent's Browser tab while the agent works", () => {
-  it("points an approval to the chat and parks the page under its card (3A)", async () => {
+  it("points an approval to the chat on the card stack, below the live page (3A)", async () => {
     const conversation = conversationId();
     const tab = agentTab(conversation);
     await seedConversation(conversation, tab);
@@ -662,29 +696,87 @@ describe("an agent's Browser tab while the agent works", () => {
     });
     publishBrowserConfirmation(request as never);
     try {
-      await render(tab, true);
-      await runFrames(() => false);
-      expect(host.textContent).toContain("wants to click “Continue”");
-      expect(host.textContent).toContain(
+      const { BrowserTab } = await import("../tabs/browser-tab");
+      await renderInFrame(
+        tab,
+        createElement(BrowserTab, { tab, active: true, scope: FOLDER }),
+      );
+      await runFrames(() => attachCalls(waiting.browserSessionId) > 0);
+      const card = host.querySelector('[data-browser-notice="approval"]');
+      expect(card?.textContent).toContain("Claude Code wants to click “Continue”");
+      expect(card?.textContent).toContain(
         "Submitting information to an external service · cursor.com",
       );
-      expect(host.textContent).toContain("Open chat");
-      // The card covers the page, so the page waits parked under it, and
-      // the control pill moves into the tab with it.
-      expect(attachCalls(waiting.browserSessionId)).toBe(0);
-      expect(host.textContent).toContain("Waiting for approval");
-      expect(host.textContent).not.toContain("Take over");
+      expect(card?.textContent).toContain("Open chat");
+      // The person can't dismiss it; answering in the chat ends it.
+      expect(card?.querySelector('button[aria-label="Dismiss"]')).toBeNull();
+      // The card has a band of its own below the page, so the page stays
+      // attached and keeps its native pill.
+      expect(attachCalls(waiting.browserSessionId)).toBe(1);
+      expect(host.querySelector("[data-browser-card-band]")).not.toBeNull();
+      expect(host.textContent).not.toContain("Waiting for approval");
 
       await act(async () => {
         removeBrowserConfirmation(request.id);
         publishBrowserSessionActivity({ ...waiting, status: "working" });
       });
-      await runFrames(() => attachCalls(waiting.browserSessionId) > 0);
+      await runFrames(() => false);
+      expect(host.querySelector('[data-browser-notice="approval"]')).toBeNull();
       expect(attachCalls(waiting.browserSessionId)).toBe(1);
-      expect(host.textContent).not.toContain("Open chat");
     } finally {
       removeBrowserConfirmation(request.id);
     }
+  });
+
+  it("keeps the parked page's pill at the bottom edge, with the cards above it", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    const working = liveState(conversation, {
+      loading: false,
+      actor: "agent",
+      status: "working",
+      agent: "claude",
+    });
+    const { AgentBrowserTabCards } = await import(
+      "../../../features/browser/agent-browser-tab-chrome"
+    );
+    const { showBrowserNotice, browserNoticeTabHost } = await import(
+      "../../../features/browser/browser-notice-store"
+    );
+    showBrowserNotice(browserNoticeTabHost(FOLDER, tab.id), {
+      id: "probe",
+      tone: "neutral",
+      title: "A card",
+    });
+    await renderInFrame(
+      tab,
+      createElement(AgentBrowserTabCards, {
+        conversationId: conversation,
+        activity: working,
+        parked: true,
+      }),
+    );
+    expect(host.textContent).toContain("Take over");
+    const stack = host.querySelector<HTMLElement>(
+      '[data-slot="browser-bottom-cards"]:has([data-browser-notice])',
+    );
+    // 12px margin, the pill (600px in this layout) and the 8px gap.
+    expect(stack?.style.bottom).toBe("620px");
+
+    await renderInFrame(
+      tab,
+      createElement(AgentBrowserTabCards, {
+        conversationId: conversation,
+        activity: working,
+        parked: false,
+      }),
+    );
+    expect(host.textContent).not.toContain("Take over");
+    expect(
+      host.querySelector<HTMLElement>(
+        '[data-slot="browser-bottom-cards"]:has([data-browser-notice])',
+      )?.style.bottom,
+    ).toBe("");
   });
 
   it("offers Close tab instead of reopening an archived chat's page (11A)", async () => {

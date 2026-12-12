@@ -1,8 +1,8 @@
-// What an agent's Browser tab draws over its page in the renderer: the
-// approval card that points to the chat (3A), and the control pill while the
-// live page is parked under an overlay (the native pill parks with it).
+// What an agent's Browser tab adds in the renderer: the approval card that
+// points to the chat (3A), on the tab's card stack, and the control pill while
+// the live page is parked under an overlay (the native pill parks with it).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { History, MessageSquareOff } from "lucide-react";
 import {
   agentControlName,
@@ -18,15 +18,19 @@ import { EmptyState } from "../../shared/ui/layout/empty-state";
 import { toast } from "../../shared/ui/primitives/elements";
 import { AgentControlBar } from "../agent-control/agent-control-bar";
 import { useAgentSessions } from "../agent/sessions-hooks";
-import {
-  BrowserBottomCard,
-  BrowserBottomCardLayer,
-} from "./browser-bottom-card";
+import { BrowserBottomCardLayer } from "./browser-bottom-card";
 import {
   browserConfirmationCategoryLabel,
   useBrowserConfirmation,
   type BrowserConfirmationEvent,
 } from "./browser-confirmation-store";
+import { useBrowserTabNoticeHost } from "./browser-frame-notices";
+import {
+  browserNoticeConversationHost,
+  useBrowserNotice,
+  useBrowserNoticeInset,
+} from "./browser-notice-store";
+import { useBrowserTabFeedback } from "./browser-tab-notices";
 
 /** The agent's name on trusted chrome; "Agent" until the page names one. */
 export function browserAgentDisplayName(
@@ -63,11 +67,23 @@ export function browserApprovalCardCopy(
   };
 }
 
+function toastError(message: string): void {
+  toast.error(message);
+}
+
 /** Take over and Resume from trusted renderer chrome. Main answers with the
- * session's new state; `pending` covers the round trip. */
-export function useBrowserTakeOver(browserSessionId: string | undefined) {
+ * session's new state; `pending` covers the round trip. A failure goes to
+ * `onError`: the tab's card stack inside a tab, a toast elsewhere. */
+export function useBrowserTakeOver(
+  browserSessionId: string | undefined,
+  onError: (message: string) => void = toastError,
+) {
   const [pending, setPending] = useState(false);
   const mounted = useRef(true);
+  const reportError = useRef(onError);
+  useEffect(() => {
+    reportError.current = onError;
+  });
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -78,7 +94,7 @@ export function useBrowserTakeOver(browserSessionId: string | undefined) {
     (request: Promise<unknown>, failure: string) => {
       setPending(true);
       void request
-        .catch(() => toast.error(failure))
+        .catch(() => reportError.current(failure))
         .finally(() => {
           if (mounted.current) setPending(false);
         });
@@ -115,8 +131,15 @@ export function browserAgentChromeVisible(
   );
 }
 
-/** The tab's bottom cards and, while the live page is parked, its control
- * pill. The approval card itself parks the page: it covers it (14A). */
+/** The space between the pill and the card stack above it. */
+const PILL_GAP_PX = 8;
+
+export const BROWSER_APPROVAL_NOTICE = "approval";
+
+/** The tab's approval card, on its conversation's card stack, and, while the
+ * live page is parked, its control pill at the bottom edge with the cards
+ * above it. The stack has a band of its own below the page, so the approval
+ * card no longer covers it. */
 export function AgentBrowserTabCards({
   conversationId,
   activity,
@@ -130,37 +153,78 @@ export function AgentBrowserTabCards({
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
   const confirmation = useBrowserConfirmation(conversationId);
+  const feedback = useBrowserTabFeedback();
   const browserSessionId =
     activity && activity.status !== "closed"
       ? activity.browserSessionId
       : undefined;
-  const { pending, takeOver, resume } = useBrowserTakeOver(browserSessionId);
+  const { pending, takeOver, resume } = useBrowserTakeOver(
+    browserSessionId,
+    feedback.error,
+  );
   const [stopping, setStopping] = useState(false);
   const agentName = browserAgentDisplayName(activity);
   const approval =
     confirmation && confirmation.browserSessionId === browserSessionId
       ? confirmation
       : null;
+  useBrowserNotice(
+    browserNoticeConversationHost(conversationId),
+    approval
+      ? {
+          id: BROWSER_APPROVAL_NOTICE,
+          tone: "warn",
+          ...browserApprovalCardCopy(approval, agentName),
+          actions: [
+            {
+              label: "Open chat",
+              onClick: () => openSession(dispatch, conversationId),
+            },
+          ],
+          closable: false,
+        }
+      : null,
+  );
   const showPill = parked && browserAgentChromeVisible(activity);
-  if (!approval && !showPill) return null;
-  const copy = activity
-    ? browserControlBarCopy({
-        agentName,
-        state: activity,
-        paused: activity.paused === true,
-      })
-    : null;
+  const copy =
+    showPill && activity
+      ? browserControlBarCopy({
+          agentName,
+          state: activity,
+          paused: activity.paused === true,
+        })
+      : null;
+  const pillShown = copy !== null;
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const [pillHeight, setPillHeight] = useState(0);
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    if (!pillShown || !pill) {
+      setPillHeight(0);
+      return;
+    }
+    const measure = () => setPillHeight(Math.ceil(pill.getBoundingClientRect().height));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pill);
+    return () => observer.disconnect();
+  }, [pillShown]);
+  useBrowserNoticeInset(
+    useBrowserTabNoticeHost(),
+    pillShown && pillHeight > 0 ? pillHeight + PILL_GAP_PX : null,
+  );
+  if (!copy) return null;
   const stop = () => {
     if (!browserSessionId) return;
     setStopping(true);
     void sessions
       .stopBrowserUse(conversationId, browserSessionId)
-      .catch(() => toast.error("Couldn’t stop the agent."))
+      .catch(() => feedback.error("Couldn’t stop the agent."))
       .finally(() => setStopping(false));
   };
   return (
     <BrowserBottomCardLayer>
-      {showPill && copy ? (
+      <div ref={pillRef} className="flex max-w-full justify-center">
         <AgentControlBar
           variant="pill"
           className="pointer-events-auto"
@@ -174,19 +238,7 @@ export function AgentBrowserTabCards({
           onResume={copy.mode === "paused" ? resume : undefined}
           resuming={pending}
         />
-      ) : null}
-      {approval ? (
-        <BrowserBottomCard
-          tone="warn"
-          {...browserApprovalCardCopy(approval, agentName)}
-          actions={[
-            {
-              label: "Open chat",
-              onClick: () => openSession(dispatch, conversationId),
-            },
-          ]}
-        />
-      ) : null}
+      </div>
     </BrowserBottomCardLayer>
   );
 }

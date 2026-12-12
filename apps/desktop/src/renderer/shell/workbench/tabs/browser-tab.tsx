@@ -175,7 +175,6 @@ import {
   AgentBrowserArchivedChat,
   agentBrowserChatArchived,
 } from "@/renderer/features/browser/agent-browser-tab-chrome";
-import { useBrowserConfirmation } from "@/renderer/features/browser/browser-confirmation-store";
 import {
   nativeBrowserOverlayCoversSurface,
   nativeBrowserOverlayShouldParkSurface,
@@ -564,12 +563,10 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
     };
   }, [activity?.url, blockingOverlayOpen, browserSessionId, tab.url]);
 
-  // An approval's bottom card covers the page, so it parks it too (3A, 14A).
-  const confirmation = useBrowserConfirmation(conversationId);
-  const approvalShown =
-    !!browserSessionId && confirmation?.browserSessionId === browserSessionId;
+  // An approval's card sits in the card band below the page (3A), so only
+  // overlays park it.
   const parkForOverlay = nativeBrowserOverlayShouldParkSurface({
-    overlayOpen: blockingOverlayOpen || (active && approvalShown),
+    overlayOpen: blockingOverlayOpen,
   });
   // The page sits above every DOM layer: a spread card stack shows over its
   // snapshot, and a failed load over nothing.
@@ -860,7 +857,7 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
   const cardBand = browserSessionId && !parkForFailure ? noticeLayout.height : 0;
 
   return (
-    <div className="bg-bg1 flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="bg-bg1 relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorkbenchTabToolbar>
         <PanelHeader size="window" className="px-1.5">
           <Tooltip label="Back">
@@ -1015,13 +1012,6 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
             {placeholder}
           </div>
         ) : null}
-        {active && conversationId && browserSessionId ? (
-          <AgentBrowserTabCards
-            conversationId={conversationId}
-            activity={activity}
-            parked={parkForOverlay}
-          />
-        ) : null}
         {showServers && conversationId ? (
           <AgentBrowserStartPage
             conversationId={conversationId}
@@ -1044,6 +1034,14 @@ function NativeAgentBrowserTab({ tab, active, scope }: BrowserTabProps) {
           data-browser-card-band=""
           className="bg-bg1 shrink-0"
           style={{ height: cardBand }}
+        />
+      ) : null}
+      {/* The pill keeps the tab's bottom edge, under the card stack. */}
+      {active && conversationId && browserSessionId ? (
+        <AgentBrowserTabCards
+          conversationId={conversationId}
+          activity={activity}
+          parked={parkForOverlay}
         />
       ) : null}
     </div>
