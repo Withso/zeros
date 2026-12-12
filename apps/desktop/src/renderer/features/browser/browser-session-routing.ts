@@ -1,5 +1,6 @@
 import {
   BROWSER_TOOL_NAMES,
+  isAgentControlFamily,
   isBrowserProductId,
   type BrowserAppearance,
   type BrowserSessionState,
@@ -168,6 +169,8 @@ export function validBrowserSessionState(
       typeof state.cancellable !== "boolean") ||
     (state.surfaceHovered !== undefined &&
       typeof state.surfaceHovered !== "boolean") ||
+    (state.paused !== undefined && typeof state.paused !== "boolean") ||
+    (state.agent !== undefined && !isAgentControlFamily(state.agent)) ||
     (state.agentActivityUntil !== undefined &&
       (!Number.isSafeInteger(state.agentActivityUntil) ||
         state.agentActivityUntil < 0)) ||

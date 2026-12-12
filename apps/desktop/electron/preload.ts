@@ -195,6 +195,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "browser_session_restore",
   "browser_session_states",
   "browser_session_stop",
+  "browser_session_take_over",
+  "browser_session_resume",
   "browser_ui_preferences_update",
   // The agent control rollout, app/simulator approvals and computer use — the
   // Settings page and the chat's approval card answer these; see

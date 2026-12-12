@@ -404,6 +404,12 @@ export interface BrowserSessionState {
    * UI follows `actor` for the full provider-owned session instead of expiring
    * between individual actions. */
   agentActivityUntil?: number;
+  /** The person took the page over: the agent keeps its turn, but its next
+   * browser action waits until they press Resume. `actor` is `user` while
+   * paused. */
+  paused?: boolean;
+  /** The agent that last drove the page, named by trusted chrome. */
+  agent?: AgentControlFamily;
   /** Chromium's net error name for the last failed top-level load, such as
    * `ERR_NAME_NOT_RESOLVED`, until the next navigation starts. Electron paints
    * no error page, so trusted browser chrome reports it. */
@@ -432,10 +438,44 @@ export function browserControlDetail(
   state: Pick<BrowserSessionState, "status" | "action">,
 ): string {
   if (state.status === "awaiting-confirmation") return "Waiting for approval";
-  if (state.status === "working" && state.action?.label) {
-    return state.action.label;
+  if (state.status === "working") {
+    return state.action?.label || "Using the browser";
   }
-  return "Using the browser";
+  // Between actions the agent is deciding what to do next.
+  return "Thinking…";
+}
+
+/** What the page's control bar says and offers. Taking over is offered
+ * while the agent drives; an approval is answered in the chat, so a waiting
+ * page offers only Stop; a taken-over page offers only Resume. */
+export function browserControlBarCopy(input: {
+  agentName: string;
+  state: Pick<BrowserSessionState, "status" | "action">;
+  paused: boolean;
+}): {
+  title: string;
+  detail: string;
+  mode: "agent" | "waiting" | "paused";
+  takeOver: boolean;
+  escapeHint: boolean;
+} {
+  if (input.paused) {
+    return {
+      title: "You’re in control",
+      detail: `${input.agentName} is paused`,
+      mode: "paused",
+      takeOver: false,
+      escapeHint: false,
+    };
+  }
+  const waiting = input.state.status === "awaiting-confirmation";
+  return {
+    title: input.agentName,
+    detail: browserControlDetail(input.state),
+    mode: waiting ? "waiting" : "agent",
+    takeOver: !waiting,
+    escapeHint: true,
+  };
 }
 
 /** A Browser tab's explicit page color scheme. Absent means System: the page

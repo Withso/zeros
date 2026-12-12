@@ -230,6 +230,8 @@ const commandTable: Record<string, CommandHandler> = {
   browser_session_control: notImpl("browser_session_control", 0),
   browser_session_restore: notImpl("browser_session_restore", 0),
   browser_session_stop: notImpl("browser_session_stop", 0),
+  browser_session_take_over: notImpl("browser_session_take_over", 0),
+  browser_session_resume: notImpl("browser_session_resume", 0),
   browser_ui_preferences_update: notImpl("browser_ui_preferences_update", 0),
 
   // ── Agent control: rollout, app approvals and computer use ─
