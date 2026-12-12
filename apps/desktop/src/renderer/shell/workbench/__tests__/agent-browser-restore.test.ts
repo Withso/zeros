@@ -91,6 +91,40 @@ async function render(tab: WorkbenchTab, active: boolean) {
   });
 }
 
+/** Renders `content` the way the tab frame does: with its notice host and
+ * the one card stack, including an agent tab's conversation cards. */
+async function renderInFrame(tab: WorkbenchTab, content: ReturnType<typeof createElement>) {
+  const { TooltipProvider } = await import("../../../shared/ui/primitives");
+  const { BrowserNoticeHostContext } = await import(
+    "../../../features/browser/browser-frame-notices"
+  );
+  const { BrowserNoticeStack } = await import(
+    "../../../features/browser/browser-notice-stack"
+  );
+  const { browserNoticeConversationHost, browserNoticeTabHost } = await import(
+    "../../../features/browser/browser-notice-store"
+  );
+  await act(async () => {
+    root.render(
+      createElement(
+        TooltipProvider,
+        null,
+        createElement(
+          BrowserNoticeHostContext.Provider,
+          { value: { scope: FOLDER, tabId: tab.id } },
+          content,
+          createElement(BrowserNoticeStack, {
+            host: browserNoticeTabHost(FOLDER, tab.id),
+            conversationHost: tab.browserConversationId
+              ? browserNoticeConversationHost(tab.browserConversationId)
+              : null,
+          }),
+        ),
+      ),
+    );
+  });
+}
+
 /** Run the animation frames attach waits for, letting each frame's IPC settle,
  * until `done` holds. Frames are held, never timed. */
 async function runFrames(done: () => boolean) {
@@ -125,6 +159,19 @@ function addressInput(): HTMLInputElement {
   );
   if (!input) throw new Error("The agent Browser tab rendered no address bar.");
   return input;
+}
+
+/** After a relaunch the tab asks before it reopens its page (10A). */
+async function reopenFromPrompt() {
+  expect(host.textContent).toContain("Reopen cursor.com?");
+  expect(host.textContent).toContain("The page closed when Zeros quit.");
+  const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+    (candidate) => candidate.textContent === "Reopen page",
+  );
+  if (!button) throw new Error("The tab offered no Reopen page action.");
+  await act(async () => {
+    button.click();
+  });
 }
 
 async function seedConversation(conversation: string, tab: WorkbenchTab) {
@@ -199,7 +246,7 @@ afterEach(() => {
 });
 
 describe("taking over a conversation's Browser tab without a live page", () => {
-  it("restores the tab's last page in the conversation's browser when shown", async () => {
+  it("asks before it reopens the tab's last page after a relaunch (10A)", async () => {
     const conversation = conversationId();
     const tab = agentTab(conversation);
     await seedConversation(conversation, tab);
@@ -212,6 +259,10 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     await render(tab, true);
+    await runFrames(() => false);
+    // Showing the tab requests nothing on its own.
+    expect(restoreCalls()).toEqual([]);
+    await reopenFromPrompt();
     await runFrames(() => attachCalls(restored.browserSessionId) > 0);
 
     expect(restoreCalls()).toEqual([
@@ -252,6 +303,7 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     await render(tab, true);
+    await reopenFromPrompt();
     expect(host.textContent).toContain("Browser use is disabled in Settings.");
     const input = addressInput();
     expect(input.disabled).toBe(false);
@@ -323,6 +375,7 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     await render(tab, true);
+    await reopenFromPrompt();
     expect(restoreCalls()).toHaveLength(1);
     const reload = host.querySelector<HTMLButtonElement>(
       'button[aria-label="Reload"]',
@@ -460,6 +513,9 @@ describe("taking over a conversation's Browser tab without a live page", () => {
         ),
       );
     });
+    // No page since launch: the tab asks first (10A).
+    expect(restoreCalls()).toEqual([]);
+    await reopenFromPrompt();
     await runFrames(() => attachCalls(reopened.browserSessionId) > 0);
     expect(restoreCalls()).toHaveLength(1);
 
@@ -502,6 +558,7 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     await render(tab, true);
+    await reopenFromPrompt();
     expect(restoreCalls()).toHaveLength(1);
     await render(tab, false);
     await act(async () => {
@@ -546,6 +603,7 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
 
     await render(tab, true);
+    await reopenFromPrompt();
     expect(restoreCalls()).toHaveLength(1);
     const { useWorkspaceStore } = await import("../../../state/store");
     await act(async () => {
@@ -600,6 +658,156 @@ describe("taking over a conversation's Browser tab without a live page", () => {
     });
     expect(host.querySelector('button[aria-label="Stop"]')).toBeNull();
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Reload"]')?.disabled).toBe(true);
+  });
+});
+
+describe("an agent's Browser tab while the agent works", () => {
+  it("points an approval to the chat on the card stack, below the live page (3A)", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    await seedConversation(conversation, tab);
+    const waiting = liveState(conversation, {
+      loading: false,
+      actor: "agent",
+      status: "awaiting-confirmation",
+      agent: "claude",
+    });
+    const { publishBrowserSessionActivity } = await import(
+      "../../../features/browser/browser-session-activity-store"
+    );
+    const { publishBrowserConfirmation, removeBrowserConfirmation } =
+      await import("../../../features/browser/browser-confirmation-store");
+    publishBrowserSessionActivity(waiting);
+    const request = {
+      id: "44444444-4444-4444-8444-444444444444",
+      browserSessionId: waiting.browserSessionId,
+      workspaceId: "ws-local",
+      conversationId: conversation,
+      category: "external-submit" as const,
+      origin: "https://cursor.com",
+      url: "https://cursor.com/",
+      label: "Click “Continue”",
+      createdAt: 1,
+    };
+    native.invoke.mockImplementation(async (command) => {
+      if (command === "browser_session_attach") return waiting;
+      if (command === "browser_session_capture") return { dataUrl: null };
+      return null;
+    });
+    publishBrowserConfirmation(request as never);
+    try {
+      const { BrowserTab } = await import("../tabs/browser-tab");
+      await renderInFrame(
+        tab,
+        createElement(BrowserTab, { tab, active: true, scope: FOLDER }),
+      );
+      await runFrames(() => attachCalls(waiting.browserSessionId) > 0);
+      const card = host.querySelector('[data-browser-notice="approval"]');
+      expect(card?.textContent).toContain("Claude Code wants to click “Continue”");
+      expect(card?.textContent).toContain(
+        "Submitting information to an external service · cursor.com",
+      );
+      expect(card?.textContent).toContain("Open chat");
+      // The person can't dismiss it; answering in the chat ends it.
+      expect(card?.querySelector('button[aria-label="Dismiss"]')).toBeNull();
+      // The card has a band of its own below the page, so the page stays
+      // attached and keeps its native pill.
+      expect(attachCalls(waiting.browserSessionId)).toBe(1);
+      expect(host.querySelector("[data-browser-card-band]")).not.toBeNull();
+      expect(host.textContent).not.toContain("Waiting for approval");
+
+      await act(async () => {
+        removeBrowserConfirmation(request.id);
+        publishBrowserSessionActivity({ ...waiting, status: "working" });
+      });
+      await runFrames(() => false);
+      expect(host.querySelector('[data-browser-notice="approval"]')).toBeNull();
+      expect(attachCalls(waiting.browserSessionId)).toBe(1);
+    } finally {
+      removeBrowserConfirmation(request.id);
+    }
+  });
+
+  it("keeps the parked page's pill at the bottom edge, with the cards above it", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    const working = liveState(conversation, {
+      loading: false,
+      actor: "agent",
+      status: "working",
+      agent: "claude",
+    });
+    const { AgentBrowserTabCards } = await import(
+      "../../../features/browser/agent-browser-tab-chrome"
+    );
+    const { showBrowserNotice, browserNoticeTabHost } = await import(
+      "../../../features/browser/browser-notice-store"
+    );
+    showBrowserNotice(browserNoticeTabHost(FOLDER, tab.id), {
+      id: "probe",
+      tone: "neutral",
+      title: "A card",
+    });
+    await renderInFrame(
+      tab,
+      createElement(AgentBrowserTabCards, {
+        conversationId: conversation,
+        activity: working,
+        parked: true,
+      }),
+    );
+    expect(host.textContent).toContain("Take over");
+    const stack = host.querySelector<HTMLElement>(
+      '[data-slot="browser-bottom-cards"]:has([data-browser-notice])',
+    );
+    // 12px margin, the pill (600px in this layout) and the 8px gap.
+    expect(stack?.style.bottom).toBe("620px");
+
+    await renderInFrame(
+      tab,
+      createElement(AgentBrowserTabCards, {
+        conversationId: conversation,
+        activity: working,
+        parked: false,
+      }),
+    );
+    expect(host.textContent).not.toContain("Take over");
+    expect(
+      host.querySelector<HTMLElement>(
+        '[data-slot="browser-bottom-cards"]:has([data-browser-notice])',
+      )?.style.bottom,
+    ).toBe("");
+  });
+
+  it("offers Close tab instead of reopening an archived chat's page (11A)", async () => {
+    const conversation = conversationId();
+    const tab = agentTab(conversation);
+    await seedConversation(conversation, tab);
+    const { useWorkspaceStore } = await import("../../../state/store");
+    useWorkspaceStore.setState({
+      chats: [
+        {
+          id: conversation,
+          folder: FOLDER,
+          title: "Browse cursor.com",
+          archived: true,
+        } as ChatThread,
+      ],
+    });
+
+    await render(tab, true);
+    expect(host.textContent).toContain("This chat was archived");
+    expect(host.textContent).not.toContain("Reopen cursor.com?");
+    expect(restoreCalls()).toEqual([]);
+    const close = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (candidate) => candidate.textContent === "Close tab",
+    )!;
+    await act(async () => {
+      close.click();
+    });
+    expect(
+      useWorkspaceStore.getState().workbenchByScope[FOLDER]?.tabs ?? [],
+    ).not.toContainEqual(expect.objectContaining({ id: tab.id }));
   });
 });
 

@@ -150,7 +150,7 @@ describe("agent control chrome", () => {
       browserControlDetail({ status: "awaiting-confirmation", action }),
     ).toBe("Waiting for approval");
     expect(browserControlDetail({ status: "ready", action })).toBe(
-      "Using the browser",
+      "Thinking…",
     );
     expect(browserControlDetail({ status: "working" })).toBe(
       "Using the browser",

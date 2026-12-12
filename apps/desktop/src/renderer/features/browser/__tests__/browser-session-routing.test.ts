@@ -562,6 +562,13 @@ describe("agent browser workbench routing", () => {
       false,
     );
     expect(
+      validBrowserSessionState({ ...valid, paused: true, agent: "claude" }),
+    ).toBe(true);
+    expect(validBrowserSessionState({ ...valid, paused: "yes" })).toBe(false);
+    expect(validBrowserSessionState({ ...valid, agent: "<b>me</b>" })).toBe(
+      false,
+    );
+    expect(
       validBrowserSessionState({ ...valid, loadError: "ERR_NAME_NOT_RESOLVED" }),
     ).toBe(true);
     for (const loadError of ["", "Could not load https://x.test", 404]) {

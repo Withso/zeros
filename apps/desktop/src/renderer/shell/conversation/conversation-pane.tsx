@@ -397,9 +397,14 @@ export function ConversationPane({
           {!readOnly && <TerminalDeck />}
         </div>
       </div>
-      {/* Floated Browser tabs hover over the chat's bottom-right corner,
-          stacked above the agent browser picture in picture. */}
-      {!readOnly && <BrowserFloatStack onRevealWorkbench={revealWorkbench} />}
+      {/* Floated Browser tabs and working agents' pages share one deck in a
+          corner of the chat column. */}
+      {!readOnly && (
+        <BrowserFloatStack
+          onRevealWorkbench={revealWorkbench}
+          workbenchCollapsed={workbenchCollapsed}
+        />
+      )}
       {/* Hidden while workbench is collapsed; conversation pane is full width then. */}
       <div
         className={cn(

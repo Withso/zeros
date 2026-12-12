@@ -64,6 +64,38 @@ export function agentControlOverlayBounds(
   };
 }
 
+export function agentControlOverlayStateFor(
+  presentation: Pick<
+    AgentControlPresentation,
+    "title" | "detail" | "mode" | "takeOver" | "attention" | "escapeHint"
+  >,
+): AgentControlOverlayState {
+  return {
+    title: presentation.title,
+    detail: presentation.detail,
+    visible: true,
+    ...(presentation.escapeHint === false ? { escapeHint: false } : {}),
+    ...(presentation.mode ? { mode: presentation.mode } : {}),
+    ...(presentation.takeOver ? { takeOver: true } : {}),
+    ...(presentation.attention ? { attention: presentation.attention } : {}),
+  };
+}
+
+function sameAgentControlOverlayState(
+  left: AgentControlOverlayState,
+  right: AgentControlOverlayState,
+): boolean {
+  return (
+    left.title === right.title &&
+    left.detail === right.detail &&
+    left.visible === right.visible &&
+    left.escapeHint === right.escapeHint &&
+    left.mode === right.mode &&
+    left.takeOver === right.takeOver &&
+    left.attention === right.attention
+  );
+}
+
 /** The bar page is trusted app code, but it gets the same locked-down
  * renderer as every other Zeros surface. */
 export function agentControlOverlayWebPreferences(
@@ -87,6 +119,12 @@ export function agentControlOverlayWebPreferences(
 export interface AgentControlPresentation {
   title: string;
   detail: string;
+  /** Browser pages only; see `AgentControlOverlayState`. */
+  mode?: AgentControlOverlayState["mode"];
+  takeOver?: boolean;
+  attention?: number;
+  /** Absent means Esc stops the agent. */
+  escapeHint?: boolean;
   window: BaseWindow;
   /** The controlled page. The bar stacks directly above it, and focus returns
    * to it when Stop hands the page back. */
@@ -127,6 +165,10 @@ export function createAgentControlOverlayHost(options: {
   load(view: WebContentsView): Promise<void>;
   /** The user pressed Stop, or Esc while a bar that answers to it had focus. */
   onStop(sessionId: string): void;
+  /** The user pressed Take over on a Browser page's bar. */
+  onTakeOver?(sessionId: string): void;
+  /** The user pressed Resume on a taken-over page's bar. */
+  onResume?(sessionId: string): void;
   fadeMs?: number;
   releaseMs?: number;
 }): AgentControlOverlayHost {
@@ -188,8 +230,24 @@ export function createAgentControlOverlayHost(options: {
     options.onStop(sessionId);
   };
 
+  const onTakeOver = (event: IpcMainEvent): void => {
+    const sessionId = sessionForSender(event);
+    const state = sessionId ? entries.get(sessionId)?.state : undefined;
+    if (!sessionId || !state?.visible || !state.takeOver) return;
+    options.onTakeOver?.(sessionId);
+  };
+
+  const onResume = (event: IpcMainEvent): void => {
+    const sessionId = sessionForSender(event);
+    const state = sessionId ? entries.get(sessionId)?.state : undefined;
+    if (!sessionId || !state?.visible || state.mode !== "paused") return;
+    options.onResume?.(sessionId);
+  };
+
   options.ipc.on(AGENT_CONTROL_CHANNELS.ready, onReady);
   options.ipc.on(AGENT_CONTROL_CHANNELS.stop, onStop);
+  options.ipc.on(AGENT_CONTROL_CHANNELS.takeOver, onTakeOver);
+  options.ipc.on(AGENT_CONTROL_CHANNELS.resume, onResume);
 
   const dispose = (sessionId: string): void => {
     const entry = entries.get(sessionId);
@@ -272,16 +330,9 @@ export function createAgentControlOverlayHost(options: {
     }
     entry.above = presentation.above;
     entry.view.setBounds(bounds);
-    if (
-      !entry.state.visible ||
-      entry.state.title !== presentation.title ||
-      entry.state.detail !== presentation.detail
-    ) {
-      entry.state = {
-        title: presentation.title,
-        detail: presentation.detail,
-        visible: true,
-      };
+    const next = agentControlOverlayStateFor(presentation);
+    if (!entry.state.visible || !sameAgentControlOverlayState(entry.state, next)) {
+      entry.state = next;
       send(entry);
     }
   };
@@ -294,6 +345,8 @@ export function createAgentControlOverlayHost(options: {
       for (const sessionId of [...entries.keys()]) dispose(sessionId);
       options.ipc.removeListener(AGENT_CONTROL_CHANNELS.ready, onReady);
       options.ipc.removeListener(AGENT_CONTROL_CHANNELS.stop, onStop);
+      options.ipc.removeListener(AGENT_CONTROL_CHANNELS.takeOver, onTakeOver);
+      options.ipc.removeListener(AGENT_CONTROL_CHANNELS.resume, onResume);
     },
   };
 }
