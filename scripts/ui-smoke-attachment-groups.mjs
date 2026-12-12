@@ -25,10 +25,13 @@ export async function runSavedImageAttachmentSmoke({ page, check }) {
     .toBe(true);
   await page.evaluate(() => window.__showComposerMessage());
   const sent = page.getByTestId("sent-attachment-message");
-  await expect(sent.locator("img")).toBeVisible();
+  // The pill keeps its own thumbnail beside the message's thumbnail row.
+  const pillImage = sent.locator("[data-attachment-pill] img");
+  await expect(pillImage).toBeVisible();
   await expect
-    .poll(() => sent.locator("img").evaluate((image) => image.naturalWidth))
+    .poll(() => pillImage.evaluate((image) => image.naturalWidth))
     .toBe(8);
+  await expect(sent.locator("[data-sent-images] img")).toHaveCount(1);
   await sent
     .getByRole("button", { name: "Open saved.png", exact: true })
     .click();
