@@ -19,6 +19,8 @@ import { Hono } from "hono";
 import { ensureUser } from "../auth.js";
 import { createPool } from "../db.js";
 import { createSecurityEventRoutes, PostgresSecurityEventBroker } from "../security-events.js";
+import { McpStore } from "../mcp/store.js";
+import { sealMcpMaterial } from "../mcp/envelope.js";
 
 /** Transactions each recurring cloud call may cost, through the real HTTP path. The live census
  * (`[database] timing`) measures how often each call happens; this file pins what one call costs.
@@ -33,6 +35,9 @@ type Budget = { actions: Record<string, number>; turn: number; workerSessionCach
   creatorTurn: Record<string, number>; creatorTurnCached: Record<string, number>;
   /** A creator (legacy) workspace's worker GitHub credential: a repeat, and one minutes later once the source lease ran out. */
   creatorGithubToken: Record<string, number>;
+  /** A worker's MCP sign-in for a server the workspace delivers, with a usable token (no provider call): on an active turn, and
+   * in a creator (legacy) workspace. Each is a gateway authorization cache miss or refresh. */
+  mcpAuthorization: Record<string, number>;
   /** What an idle connection costs per minute: transactions and the statements inside them (not BEGIN/COMMIT). */
   idle: Record<string, { transactions: number; statements: number }>;
   /** One heartbeat of an idle /v1/auth/events stream, without AUTH_EVENTS_PUSH and with proven delivery. */
@@ -244,6 +249,40 @@ suite("cloud database budget per call", () => {
       expect(measured[name], `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
       expect(measured[name], `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
     }
+  }, 60_000);
+
+  it.each([["worker.mcp-authorization(turn)", true], ["worker.mcp-authorization(creator)", false]] as const)("keeps %s within its ceiling", async (name, active) => {
+    const f = await executionFixture(pool, { teamOwnership: true });
+    let measured: number;
+    try {
+      const store = new McpStore(pool, f.keys, async () => []), id = randomUUID();
+      const server = await store.put(f.organizationId, f.creator.id, id, { kind: "mcp", owner: "organization", repository: null, expectedRevision: null,
+        config: { name: "service", transport: "http", url: "https://mcp.example.test/mcp", auth: "oauth" } });
+      const binding = (await pool.query("SELECT oauth_binding FROM organization_extensions WHERE id=$1", [id])).rows[0].oauth_binding as string;
+      await pool.query(`INSERT INTO organization_mcp_oauth(extension_id,owner_user_id,org_id,binding,revision,envelope,access_expires_at,refreshable)
+        VALUES($1,$2,$3,$4,1,$5,$6,false)`, [id, f.creator.id, f.organizationId, binding, sealMcpMaterial({ tokens: { access_token: "synthetic-mcp-access", token_type: "Bearer" },
+        expiresAt: Date.now() + 3_600_000 }, { organizationId: f.organizationId, ownerUserId: f.creator.id, id, revision: 1, purpose: "oauth" }, f.keys),
+      new Date(Date.now() + 3_600_000)]);
+      expect(server.oauth.status).toBe("needs-auth");
+      let body: Record<string, unknown> = {}, features = f.features.split(",").filter(feature => feature !== "acting-user-v1").join(",");
+      if (active) {
+        await f.login(); await f.activate(); features = f.features;
+        expect((await f.hello()).status).toBe(200);
+        const turn = await f.dispatch(), lease = await f.worker("turn-lease", turn.lease);
+        expect(lease.status).toBe(200);
+        expect((await lease.json()).mcpServers).toMatchObject([{ id }]);
+        body = { contextId: turn.begun.contextId };
+      } else expect((await f.hello(features)).status).toBe(200);
+      counts.set(name, 0);
+      const response = await scope.run(name, () => f.worker(`mcp/${id}/authorization`, body, { features }));
+      expect(response.status, `${name} ${await response.clone().text()}`).toBe(200);
+      expect((await response.json()).headers.Authorization).toBe("Bearer synthetic-mcp-access");
+      measured = counts.get(name)!;
+    } finally { await f.close(); }
+    expect(Object.keys(budget.mcpAuthorization).sort()).toEqual(["worker.mcp-authorization(creator)", "worker.mcp-authorization(turn)"]);
+    const ceiling = budget.mcpAuthorization[name]!, report = JSON.stringify({ [name]: measured });
+    expect(measured, `${name} costs more than its ceiling: ${report}`).toBeLessThanOrEqual(ceiling);
+    expect(measured, `${name} got cheaper: lower its ceiling in db-budget.json. ${report}`).toBe(ceiling);
   }, 60_000);
 
   it("keeps an idle device stream's presence minute within its ceiling", async () => {

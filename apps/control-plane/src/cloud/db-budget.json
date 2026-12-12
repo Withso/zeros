@@ -38,6 +38,10 @@
     "worker.github-token(repeat)": 2,
     "worker.github-token(later)": 2
   },
+  "mcpAuthorization": {
+    "worker.mcp-authorization(turn)": 18,
+    "worker.mcp-authorization(creator)": 11
+  },
   "idle": {
     "device.presence-minute(snapshot)": {
       "transactions": 1,
