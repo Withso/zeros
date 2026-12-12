@@ -1,0 +1,104 @@
+/**
+ * The offline agent the gate 1 host proof runs instead of a real provider. It
+ * is deterministic, keeps no state outside this object, and never reads the
+ * network, HOME or any provider configuration. Host-only: the desktop's
+ * provider list never registers it.
+ */
+
+export type FixtureStep =
+  | { kind: "text"; text: string }
+  | { kind: "permission"; title: string }
+  | { kind: "question"; prompt: string };
+
+export type FixtureEvent =
+  | { kind: "text"; sessionId: string; turnId: string; text: string }
+  | { kind: "permission"; sessionId: string; turnId: string; requestId: string; title: string }
+  | { kind: "question"; sessionId: string; turnId: string; requestId: string; prompt: string }
+  | { kind: "done"; sessionId: string; turnId: string; stopReason: "end_turn" | "cancelled" };
+
+export const DEFAULT_FIXTURE_SCRIPT: readonly FixtureStep[] = Object.freeze([
+  { kind: "text", text: "Looking at the workspace." },
+  { kind: "permission", title: "Edit README.md" },
+  { kind: "question", prompt: "Which heading?" },
+  { kind: "text", text: "Done." },
+]);
+
+type Turn = {
+  sessionId: string;
+  turnId: string;
+  step: number;
+  waiting?: { requestId: string; kind: "permission" | "question" };
+  finished: boolean;
+};
+
+export class FixtureProviderError extends Error {
+  readonly code = "FIXTURE_PROVIDER";
+}
+
+export class FixtureProvider {
+  /** Times a turn was started; a retried operation must never raise it. */
+  invocations = 0;
+  private readonly turns = new Map<string, Turn>();
+  private requests = 0;
+
+  constructor(
+    private readonly emit: (event: FixtureEvent) => void,
+    private readonly script: readonly FixtureStep[] = DEFAULT_FIXTURE_SCRIPT,
+  ) {}
+
+  /** One turn per session at a time, as real providers behave. */
+  start(input: { sessionId: string; turnId: string; prompt: string }): void {
+    const running = this.turns.get(input.sessionId);
+    if (running && !running.finished) throw new FixtureProviderError("A turn is already running in this session.");
+    this.invocations += 1;
+    const turn: Turn = { sessionId: input.sessionId, turnId: input.turnId, step: 0, finished: false };
+    this.turns.set(input.sessionId, turn);
+    this.advance(turn);
+  }
+
+  answer(requestId: string, kind: "permission" | "question"): boolean {
+    for (const turn of this.turns.values()) {
+      if (turn.finished || turn.waiting?.requestId !== requestId) continue;
+      if (turn.waiting.kind !== kind) return false;
+      turn.waiting = undefined;
+      turn.step += 1;
+      this.advance(turn);
+      return true;
+    }
+    return false;
+  }
+
+  cancel(sessionId: string): boolean {
+    const turn = this.turns.get(sessionId);
+    if (!turn || turn.finished) return false;
+    turn.finished = true;
+    turn.waiting = undefined;
+    this.emit({ kind: "done", sessionId, turnId: turn.turnId, stopReason: "cancelled" });
+    return true;
+  }
+
+  running(sessionId: string): boolean {
+    const turn = this.turns.get(sessionId);
+    return Boolean(turn && !turn.finished);
+  }
+
+  private advance(turn: Turn): void {
+    while (turn.step < this.script.length) {
+      const step = this.script[turn.step];
+      if (step.kind === "text") {
+        this.emit({ kind: "text", sessionId: turn.sessionId, turnId: turn.turnId, text: step.text });
+        turn.step += 1;
+        continue;
+      }
+      this.requests += 1;
+      const requestId = `fixture-request-${this.requests}`;
+      turn.waiting = { requestId, kind: step.kind };
+      this.emit(step.kind === "permission"
+        ? { kind: "permission", sessionId: turn.sessionId, turnId: turn.turnId, requestId, title: step.title }
+        : { kind: "question", sessionId: turn.sessionId, turnId: turn.turnId, requestId, prompt: step.prompt });
+      return;
+    }
+    turn.finished = true;
+    this.emit({ kind: "done", sessionId: turn.sessionId, turnId: turn.turnId, stopReason: "end_turn" });
+  }
+}

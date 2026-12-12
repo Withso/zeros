@@ -62,6 +62,14 @@ export class HostWorkspaceBindings {
     return row ? bindingOf(row) : undefined;
   }
 
+  /** Every readable binding of one host profile; unreadable rows are skipped. */
+  list(hostId: string, profileId: string): RemoteWorkspaceBinding[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM remote_workspace_bindings WHERE host_id = ? AND profile_id = ? ORDER BY workspace_id",
+    ).all(hostId, profileId) as BindingRow[];
+    return rows.map(bindingOf).filter((binding): binding is RemoteWorkspaceBinding => binding !== undefined);
+  }
+
   /** Compare-and-set on the generation the caller last saw. */
   remap(
     workspaceId: string,
