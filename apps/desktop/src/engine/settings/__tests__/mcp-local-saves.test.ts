@@ -206,7 +206,8 @@ describe("This computer MCP saves with the local store active", () => {
     expect(getMcpServer(FILES_ID, { includeDeleted: true })?.deletedAt).not.toBeNull();
     expect(resolveMcpServers().servers.map((s) => s.name)).toEqual(["tracker"]);
     expect(userServers().servers.map((s) => s.name)).toEqual(["tracker"]);
-    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE });
+    // The import moved the literal LOG_LEVEL into the same entry (D59).
+    expect(vault.readEntry(mcpAccountKey(account!.id))?.env).toEqual({ FILES_TOKEN: FILES_VALUE, LOG_LEVEL: "info" });
     expect(userToml()).toBe(USER_TOML);
 
     const restored = await restoreStoredMcpServer({ id: FILES_ID }, store());

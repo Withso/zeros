@@ -1,5 +1,6 @@
 import { mcpAccountKey, mcpCredentialKey } from "./gateway/credential-key";
 import { isLoopbackHost } from "./gateway/oauth-url";
+import { mcpUrlHasSealedParams } from "./gateway/resource-headers";
 // ──────────────────────────────────────────────────────────
 // MCP registry helpers — normalize before handing to adapters.
 // ──────────────────────────────────────────────────────────
@@ -151,7 +152,7 @@ export function mcpServersFromSettings(
     // resolveMcpServers partition).
     if (
       parsed.data.transport !== "stdio" &&
-      (parsed.data.auth === "oauth" || parsed.data.auth === "header")
+      (parsed.data.auth === "oauth" || parsed.data.auth === "header" || mcpUrlHasSealedParams(parsed.data.url))
     ) {
       continue;
     }
@@ -557,7 +558,16 @@ function composeEntries(entries: readonly ComposeEntry[], warnings: string[]): R
   for (const { raw: entry, layer, secretRoot, credentialKey } of entries) {
     const parsed = mcpServerSchema.safeParse(entry);
     if (!parsed.success) continue;
-    const s = parsed.data;
+    // A URL whose query keeps a value in the vault is only ever opened by the gateway, which adds the value;
+    // agents never see it. Without other credentials it is a header backend with no headers of its own.
+    const s: McpSettingsServer =
+      parsed.data.transport !== "stdio" && (parsed.data.auth ?? "none") === "none" && mcpUrlHasSealedParams(parsed.data.url)
+        ? {
+            ...parsed.data,
+            auth: "header",
+            header_names: Object.entries(parsed.data.headers ?? {}).filter(([, value]) => value === MCP_SECRET_SENTINEL).map(([name]) => name),
+          }
+        : parsed.data;
     // Gateway-managed (auth:"oauth"|"header") servers are NOT injected
     // directly — the global gateway brokers auth + fronts them. Partition
     // them out (same name/url dedup namespace as direct servers, so a name

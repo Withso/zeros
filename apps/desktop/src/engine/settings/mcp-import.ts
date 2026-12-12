@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { openZerosDb } from "../db/database";
 import { projectIdForRoot } from "../db/projects";
@@ -18,7 +19,8 @@ import { mcpAccountKey, mcpCredentialKey } from "../agents/gateway/credential-ke
 import type { OAuthVault } from "../agents/gateway/oauth-provider";
 import type { VaultSnapshot } from "../agents/gateway/vault-persist";
 import { readSettingsFile, userSettingsPath } from "./files";
-import { MCP_SETTINGS_LOCK } from "./mcp-configuration";
+import { MCP_SETTINGS_LOCK, sameSavedValue } from "./mcp-configuration";
+import { sealedValuesPresent, sealImportedServer, withSealedValues, type McpSealedValues } from "./mcp-import-secrets";
 import { mcpLocalStoreEnabled, MCP_TOML_IMPORT_FLAG, readLocalFlag } from "./mcp-local-store";
 import { personalRepoRoot, personalWorkspaceRoot } from "./personal-repo";
 import { mcpServerSchema, sanitizeLayer, type McpSettingsServer } from "./schema";
@@ -35,12 +37,22 @@ export interface McpImportNote {
   storedAs?: string;
 }
 
-/** A settings value the store refuses to hold because its name looks secret. Never carries the value. */
+/** A key typed into a settings file, by name. Never carries the value. */
 export interface McpImportSecretName {
   layer: McpImportLayer;
   server: string;
-  kind: "env" | "header";
+  kind: "env" | "header" | "url";
+  /** The variable, header or query parameter name; "userinfo" for credentials before the host. */
   key: string;
+}
+
+/** Servers a worktree added, turned on or turned off for itself, now the repository's. One per repository. */
+export interface McpImportRepositoryNotice {
+  repoId: string;
+  /** The repository's main checkout. Never logged. */
+  root: string;
+  /** Server names as written in the settings files, sorted. */
+  servers: string[];
 }
 
 export interface McpImportReport {
@@ -56,6 +68,12 @@ export interface McpImportReport {
   notes: McpImportNote[];
   /** Names that keep the import waiting until their values move to the vault. */
   secretNames: McpImportSecretName[];
+  /** Keys typed into a settings file that the import moved into the vault (status "imported"), or would have
+   *  moved had the vault confirmed the write (status "blocked"). Names only. */
+  movedKeys: McpImportSecretName[];
+  /** D60: worktree-only server choices that now apply to their whole repository. Reported once, on the run
+   *  that imports; there is no stored notice yet. */
+  repositoryNotices: McpImportRepositoryNotice[];
   /** Files the resolver would not read (untracked/ignored gate) or that need attention first. */
   warnings: string[];
   /** Why the import cannot run yet; TOML stays the source until these are fixed. */
@@ -67,6 +85,8 @@ interface PlannedServer {
   accountId?: string;
   /** The vault key this server's credentials live under today. */
   oldKey?: string;
+  /** Values typed into the settings file that move to the account's vault entry. */
+  sealed?: McpSealedValues;
 }
 
 export interface McpImportPlan {
@@ -74,6 +94,8 @@ export interface McpImportPlan {
   exclusions: Array<{ serverId: string; repoId: string }>;
   notes: McpImportNote[];
   secretNames: McpImportSecretName[];
+  movedKeys: McpImportSecretName[];
+  repositoryNotices: McpImportRepositoryNotice[];
   warnings: string[];
   blocked: string[];
 }
@@ -130,7 +152,16 @@ function knownTargets(): KnownTargets {
 
 /** Reads the same inputs, through the same trust gate, that `resolveMcpServersForRepo` reads today. Writes nothing. */
 export async function planMcpTomlImport(): Promise<McpImportPlan> {
-  const plan: McpImportPlan = { servers: [], exclusions: [], notes: [], secretNames: [], warnings: [], blocked: [] };
+  const plan: McpImportPlan = {
+    servers: [],
+    exclusions: [],
+    notes: [],
+    secretNames: [],
+    movedKeys: [],
+    repositoryNotices: [],
+    warnings: [],
+    blocked: [],
+  };
   /** Live names per scope ("" = every repository), case-insensitive like the store's unique index. */
   const taken = new Map<string, Set<string>>();
   const scopeNames = (repoId: string | null) => {
@@ -145,17 +176,29 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
   const userByName = new Map<string, PlannedServer>();
   const workspaceRows: PlannedServer[] = [];
   const repoRows: PlannedServer[] = [];
+  /** The entry that decided each name in a repository, so a worktree entry that matches it changes nothing. */
+  const winners = new Map<string, McpSettingsServer>();
+  /** Per repository: names a worktree file decided for the whole repository, or whose worktree-only choice gave way. */
+  const changed = new Map<string, { root: string; names: Map<string, string> }>();
 
   const add = (
     layer: McpImportLayer,
     entries: unknown[],
     out: PlannedServer[],
-    scope: { repoId: string | null; root?: string; secretRoot?: string },
+    scope: { repoId: string | null; root?: string; secretRoot?: string; mainRoot?: string },
   ) => {
     const names = scopeNames(scope.repoId);
     const fromThisFile = new Set<string>();
     const note = (name: string, reason: McpImportNote["reason"], storedAs?: string) =>
       plan.notes.push({ layer, ...(scope.root ? { root: scope.root } : {}), name, reason, ...(storedAs ? { storedAs } : {}) });
+    const winnerKey = (lower: string) => `${scope.repoId ?? ""}\0${lower}`;
+    const markChanged = (name: string) => {
+      if (layer !== "workspace-local" || !scope.repoId || !scope.mainRoot) return;
+      let entry = changed.get(scope.repoId);
+      if (!entry) changed.set(scope.repoId, (entry = { root: scope.mainRoot, names: new Map() }));
+      const lower = name.trim().toLowerCase();
+      if (!entry.names.has(lower)) entry.names.set(lower, name.trim());
+    };
     entries.forEach((raw, index) => {
       const parsed = mcpServerSchema.safeParse(raw);
       if (!parsed.success || !parsed.data.name.trim()) return note(rawName(raw), "invalid");
@@ -164,24 +207,41 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
       if (fromThisFile.has(s.name)) return note(s.name, "duplicate");
       fromThisFile.add(s.name);
       const lower = s.name.trim().toLowerCase();
-      // Repository is the smallest unit: a workspace file adds only names its repository lacks.
-      if (layer === "workspace-local" && names.has(lower)) return note(s.name, "repository-has-server");
+      // D60: the repository is the smallest unit. A name the main checkout (or a more recently changed worktree)
+      // already decided stays as decided; a worktree that said otherwise now follows the repository.
+      if (layer === "workspace-local" && names.has(lower)) {
+        const winner = winners.get(winnerKey(lower));
+        if (!winner || !sameSavedValue(winner, s)) markChanged(s.name);
+        return note(s.name, "repository-has-server");
+      }
       if (layer !== "user" && s.enabled === false && scope.repoId) {
         const shadowed = userByName.get(s.name);
         if (shadowed) {
           if (!plan.exclusions.some((e) => e.serverId === shadowed.input.id && e.repoId === scope.repoId))
             plan.exclusions.push({ serverId: shadowed.input.id, repoId: scope.repoId });
+          // The name is decided for the repository: a worktree cannot turn it back on for itself.
+          names.add(lower);
+          winners.set(winnerKey(lower), s);
+          markChanged(s.name);
           return note(s.name, "excluded");
         }
       }
-      // Each value goes through the store's own guard on its own, so every name it refuses is reported.
-      const headerName = s.transport === "stdio" ? null : (s.header_name ?? null);
-      const headerNames = s.transport === "stdio" ? null : (s.header_names ?? null);
-      const values = [
-        ...Object.entries(s.env ?? {}).map(([key, value]) => ({ kind: "env" as const, key, value })),
-        ...Object.entries(s.transport === "stdio" ? {} : (s.headers ?? {})).map(([key, value]) => ({ kind: "header" as const, key, value })),
-      ];
+      // D59: a key typed into the file moves to the vault under the server's account; the row keeps the marker.
+      const sealing = sealImportedServer(s);
       let refused = false;
+      for (const { kind, key, reason } of sealing.refused) {
+        refused = true;
+        plan.secretNames.push({ layer, server: s.name, kind, key });
+        plan.blocked.push(`${layer} MCP server ${s.name}: ${kind} ${key} ${reason}`);
+      }
+      const sealedServer = sealing.server;
+      // Each value left as written goes through the store's own guard on its own, so every name it refuses is reported.
+      const headerName = sealedServer.transport === "stdio" ? null : (sealedServer.header_name ?? null);
+      const headerNames = sealedServer.transport === "stdio" ? null : (sealedServer.header_names ?? null);
+      const values = [
+        ...Object.entries(sealedServer.env ?? {}).map(([key, value]) => ({ kind: "env" as const, key, value })),
+        ...Object.entries(sealedServer.transport === "stdio" ? {} : (sealedServer.headers ?? {})).map(([key, value]) => ({ kind: "header" as const, key, value })),
+      ];
       for (const { kind, key, value } of values) {
         try {
           assertNoMcpSecretValues({
@@ -211,8 +271,12 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
           ? s.credential_id
           : stableUuid("server", layer, scope.root ?? "", s.name, String(index));
       usedIds.add(id);
-      const remote = s.transport !== "stdio" ? s : null;
-      const vaultBacked = !!s.credential_id || remote?.auth === "oauth" || remote?.auth === "header";
+      const original = s.transport !== "stdio" ? s : null;
+      const remote = sealedServer.transport !== "stdio" ? sealedServer : null;
+      // Where the server's credentials live today; a server that is vault-backed only because of moved keys has none.
+      const vaultBacked = !!s.credential_id || original?.auth === "oauth" || original?.auth === "header";
+      const sealed = sealedValuesPresent(sealing.values) ? sealing.values : undefined;
+      for (const { kind, key } of sealing.moved) plan.movedKeys.push({ layer, server: s.name, kind, key });
       const planned: PlannedServer = {
         input: {
           id,
@@ -224,7 +288,7 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
           args: s.transport === "stdio" ? (s.args ?? null) : null,
           cwd: s.transport === "stdio" ? (s.cwd ?? null) : null,
           listenUrl: s.transport === "stdio" ? (s.listen_url ?? null) : null,
-          env: s.env ?? null,
+          env: sealedServer.env ?? null,
           headers: remote?.headers ?? null,
           auth: remote?.auth ?? "none",
           headerName: remote?.header_name ?? null,
@@ -236,14 +300,15 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
           enabled: s.enabled !== false,
           toolPermissions: toolPermissions(s),
         },
-        ...(vaultBacked
-          ? {
-              accountId: stableUuid("account", id),
-              oldKey: mcpCredentialKey(s.credential_id, remote?.url, scope.secretRoot),
-            }
-          : {}),
+        ...(vaultBacked || sealed ? { accountId: stableUuid("account", id) } : {}),
+        ...(vaultBacked ? { oldKey: mcpCredentialKey(s.credential_id, original?.url, scope.secretRoot) } : {}),
+        ...(sealed ? { sealed } : {}),
       };
       if (layer === "user") userByName.set(s.name, planned);
+      else {
+        winners.set(winnerKey(lower), s);
+        markChanged(s.name);
+      }
       out.push(planned);
     });
   };
@@ -263,11 +328,24 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
     }
     add("repo-local", serverEntries(read.doc, "repo-local"), repoRows, { repoId: projectIdForRoot(root), root, secretRoot: root });
   }
+  const worktreeFiles: Array<{ checkout: string; main: string; file: string; modified: number }> = [];
   for (const checkout of targets.workspaces) {
     const main = personalRepoRoot(checkout);
     if (checkout === main) continue;
     const file = await trustedRepoLocalFile(checkout, plan.warnings, true);
     if (file === undefined) continue;
+    let modified = 0;
+    try {
+      modified = statSync(file).mtimeMs;
+    } catch {
+      // Read below reports it.
+    }
+    worktreeFiles.push({ checkout, main, file, modified });
+  }
+  // D60: when worktrees of one repository disagree, the most recently changed file wins (then the checkout path,
+  // so the order is stable). The main checkout's own file was read first and always wins.
+  worktreeFiles.sort((a, b) => b.modified - a.modified || (a.checkout < b.checkout ? -1 : a.checkout > b.checkout ? 1 : 0));
+  for (const { checkout, main, file } of worktreeFiles) {
     const read = readSettingsFile(file);
     if (read.error) {
       plan.blocked.push(`workspace settings file is unreadable: ${read.error}`);
@@ -277,8 +355,16 @@ export async function planMcpTomlImport(): Promise<McpImportPlan> {
       repoId: projectIdForRoot(main),
       root: checkout,
       secretRoot: checkout,
+      mainRoot: main,
     });
   }
+  plan.repositoryNotices = [...changed]
+    .map(([repoId, { root, names }]) => ({
+      repoId,
+      root,
+      servers: [...names.values()].sort((a, b) => a.localeCompare(b)),
+    }))
+    .sort((a, b) => (a.root < b.root ? -1 : a.root > b.root ? 1 : 0));
   // Workspace entries resolved ahead of repository entries; creation order keeps that for endpoint de-duplication.
   plan.servers.push(...workspaceRows, ...repoRows);
   return plan;
@@ -307,15 +393,23 @@ function emptyReport(status: McpImportReport["status"]): McpImportReport {
     vaultRecopies: 0,
     notes: [],
     secretNames: [],
+    movedKeys: [],
+    repositoryNotices: [],
     warnings: [],
     blocked: [],
   };
 }
 
 interface VaultCopy {
-  oldKey: string;
+  /** Absent for a server whose only vault values are the keys moved out of its settings file. */
+  oldKey?: string;
   accountKey: string;
-  copied: VaultSnapshot[string];
+  /** The old key's entry as copied; absent when there was none. */
+  copied?: VaultSnapshot[string];
+  /** Keys moved out of the settings file, laid over the copy. */
+  sealed?: McpSealedValues;
+  /** What the account's entry was set to. */
+  written: VaultSnapshot[string];
 }
 
 async function withPersistHeld<T>(deps: McpImportDeps, run: () => Promise<T>): Promise<T> {
@@ -359,43 +453,77 @@ export async function importMcpServersFromToml(deps: McpImportDeps): Promise<Mcp
         ...emptyReport("blocked"),
         notes: plan.notes,
         secretNames: plan.secretNames,
+        movedKeys: plan.movedKeys,
+        repositoryNotices: plan.repositoryNotices,
         warnings: plan.warnings,
         blocked: plan.blocked,
       };
-      if (plan.blocked.length) return report;
+      if (plan.blocked.length) return { ...report, movedKeys: [], repositoryNotices: [] };
       const withAccounts = plan.servers.filter((server) => server.accountId);
       // Never wait for the seed while holding the settings lock: an unreadable host vault never sends one.
       if (withAccounts.length && !seeded) return "needs-seed";
       // Each old key fences OAuth refresh of the entry being copied.
-      return withKeys(vault, withAccounts.map((server) => server.oldKey!), () =>
+      const oldKeys = withAccounts.flatMap((server) => (server.oldKey ? [server.oldKey] : []));
+      return withKeys(vault, oldKeys, () =>
         withPersistHeld(deps, async () => {
           const staged = vault.snapshot();
           const planned: VaultCopy[] = [];
           for (const server of withAccounts) {
-            const saved = staged[server.oldKey!];
-            // oauthConfig travels unchanged so bindOAuth keeps the tokens.
-            if (saved) planned.push({ oldKey: server.oldKey!, accountKey: mcpAccountKey(server.accountId!), copied: structuredClone(saved) });
+            const saved = server.oldKey ? staged[server.oldKey] : undefined;
+            // oauthConfig travels unchanged so bindOAuth keeps the tokens; moved keys are laid over the copy.
+            const written = withSealedValues(saved, server.sealed ?? { env: {}, headers: {}, query: {} });
+            if (!written) continue;
+            planned.push({
+              ...(server.oldKey ? { oldKey: server.oldKey } : {}),
+              accountKey: mcpAccountKey(server.accountId!),
+              ...(saved ? { copied: structuredClone(saved) } : {}),
+              ...(server.sealed ? { sealed: server.sealed } : {}),
+              written: structuredClone(written),
+            });
           }
           if (planned.length) {
-            for (const { accountKey, copied } of planned) staged[accountKey] = structuredClone(copied);
-            await deps.persist(staged);
+            for (const { accountKey, written } of planned) staged[accountKey] = structuredClone(written);
+            try {
+              await deps.persist(staged);
+            } catch {
+              // Nothing is saved: no rows, no flag, and the live vault never saw the staged entries. A key typed
+              // into a settings file stays there, and its server keeps working from it until the next boot retries.
+              const waiting = plan.movedKeys;
+              const servers = [...new Set(waiting.map((key) => key.server))];
+              return {
+                ...report,
+                secretNames: [...report.secretNames, ...waiting],
+                blocked: [
+                  servers.length
+                    ? `the vault did not confirm the write; ${servers.length} MCP server(s) keep their keys in settings files: ${servers.join(", ")}`
+                    : "the vault did not confirm the write; settings files stay in use",
+                ],
+              };
+            }
           }
           const db = openZerosDb();
-          const done = db.transaction(() => {
-            if (readLocalFlag(MCP_TOML_IMPORT_FLAG) !== null) return false;
-            for (const server of plan.servers) {
-              insertMcpServer(server.input);
-              if (server.accountId) addMcpAccount(server.input.id, { id: server.accountId });
-            }
-            for (const { serverId, repoId } of plan.exclusions) setMcpServerUsedInRepo(serverId, repoId, false);
-            db.prepare(
-              `INSERT INTO settings (key, value, scope, version, created_at, updated_at)
-               VALUES (?, '1', 'local', 1, datetime('now'), datetime('now'))`,
-            ).run(MCP_TOML_IMPORT_FLAG);
-            return true;
-          })();
+          let done: boolean;
+          try {
+            done = db.transaction(() => {
+              if (readLocalFlag(MCP_TOML_IMPORT_FLAG) !== null) return false;
+              for (const server of plan.servers) {
+                insertMcpServer(server.input);
+                if (server.accountId) addMcpAccount(server.input.id, { id: server.accountId });
+              }
+              for (const { serverId, repoId } of plan.exclusions) setMcpServerUsedInRepo(serverId, repoId, false);
+              db.prepare(
+                `INSERT INTO settings (key, value, scope, version, created_at, updated_at)
+                 VALUES (?, '1', 'local', 1, datetime('now'), datetime('now'))`,
+              ).run(MCP_TOML_IMPORT_FLAG);
+              return true;
+            })();
+          } catch (error) {
+            // Restore the confirmed vault, so no moved key outlives a refused commit.
+            if (planned.length) await deps.persist(vault.snapshot());
+            throw error;
+          }
           if (!done) return emptyReport("already");
-          for (const { accountKey, copied } of planned) vault.replaceEntry(accountKey, copied);
+          for (const { accountKey, written } of planned) vault.replaceEntry(accountKey, written);
           copies.push(...planned);
           return {
             ...report,
@@ -403,7 +531,7 @@ export async function importMcpServersFromToml(deps: McpImportDeps): Promise<Mcp
             servers: plan.servers.length,
             accounts: withAccounts.length,
             exclusions: plan.exclusions.length,
-            vaultCopies: planned.length,
+            vaultCopies: planned.filter((copy) => copy.copied).length,
           };
         }),
       );
@@ -433,15 +561,17 @@ async function recopyRotatedCredentials(deps: McpImportDeps, copies: readonly Va
   if (!copies.length) return 0;
   const { vault } = deps;
   return vault.exclusive(MCP_SETTINGS_LOCK, () =>
-    withKeys(vault, copies.flatMap(({ oldKey, accountKey }) => [oldKey, accountKey]), () =>
+    withKeys(vault, copies.flatMap(({ oldKey, accountKey }) => (oldKey ? [oldKey, accountKey] : [])), () =>
       withPersistHeld(deps, async () => {
         const updates: Array<[string, VaultSnapshot[string]]> = [];
-        for (const { oldKey, accountKey, copied } of copies) {
+        for (const { oldKey, accountKey, copied, sealed, written } of copies) {
+          if (!oldKey) continue;
           const current = vault.readEntry(oldKey);
           if (!current || isDeepStrictEqual(current, copied)) continue;
           const account = vault.readEntry(accountKey);
-          if (account && !isDeepStrictEqual(account, copied) && account.tokens) continue;
-          updates.push([accountKey, current]);
+          if (account && !isDeepStrictEqual(account, written) && account.tokens) continue;
+          // Keys moved out of the settings file stay on top of the refreshed entry.
+          updates.push([accountKey, sealed ? withSealedValues(current, sealed)! : current]);
         }
         if (!updates.length) return 0;
         const staged = vault.snapshot();

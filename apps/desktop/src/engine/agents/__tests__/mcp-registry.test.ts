@@ -375,6 +375,26 @@ enabled = false
     expect(resolveMcpServers().gatewayBackends).toEqual([]);
     expect(resolveMcpServers().servers).toEqual(result.servers);
   });
+  it("fronts a server whose URL keeps a query value in the vault through the gateway, never handing agents the URL", () => {
+    writeUser(`[[mcp.servers]]
+name = "sealed"
+transport = "http"
+url = "https://sealed.example/mcp?api_key=\${zeros.secret}"
+[mcp.servers.headers]
+X-Plain = "visible"
+[[mcp.servers]]
+name = "plain"
+transport = "http"
+url = "https://plain.example/mcp?mode=fast"
+`);
+    const result = resolveMcpServers();
+    expect(result.servers.map((server) => server.name)).toEqual(["plain"]);
+    expect(result.gatewayBackends).toEqual([{
+      name: "sealed", headerNames: [], url: "https://sealed.example/mcp?api_key=${zeros.secret}",
+      auth: "header", sealedHeaders: [], headers: { "X-Plain": "visible" }, headerName: "Authorization", source: "user",
+    }]);
+    expect(mcpServersFromSettings({ mcp: { servers: [{ name: "sealed", transport: "http", url: "https://sealed.example/mcp?api_key=${zeros.secret}" }] } })).toEqual([]);
+  });
   it("lets only a personal backend on this machine reach loopback, as the connection check does", () => {
     writeUser(`[[mcp.servers]]
 name = "ipv4"
