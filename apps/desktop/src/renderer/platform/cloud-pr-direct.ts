@@ -292,11 +292,24 @@ export function readCloudPrReviewDiff<T>(workspaceId: string, prNumber: number, 
   return reused(workspaceId, prNumber, "diff", () => readCloudPrReviewDiffOnce(workspaceId, prNumber, server));
 }
 
+/** The control plane's answer for a diff GitHub cannot produce (`gh.prReviewDiff`, 422), as this module names it. */
+function serverDiffUnavailable(error: unknown): { category: CloudPrDiffUnavailable; headSha?: unknown; baseSha?: unknown } | null {
+  const refused = error as { code?: unknown; details?: { reason?: unknown; headSha?: unknown; baseSha?: unknown } } | null;
+  if (refused?.code !== "github_diff_unavailable") return null;
+  return { category: refused.details?.reason === "too_large" ? "too_large" : "diff_unavailable",
+    headSha: refused.details?.headSha, baseSha: refused.details?.baseSha };
+}
+
 function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, server: () => Promise<T> | null): Promise<T> | null {
+  // Read only through Zeros (no pin, no lifetime, or not on the Mac app): nothing to remember it against, but the Review
+  // still names a diff GitHub cannot produce.
   const unreadable = () => {
     const read = server();
     if (read) cloudRequestCensus.prRead("diff", "not_readable");
-    return read;
+    return read?.catch((error: unknown) => {
+      const unavailable = serverDiffUnavailable(error);
+      throw unavailable ? diffUnavailable(unavailable.category) : error;
+    }) ?? null;
   };
   if (!isElectron()) return unreadable();
   let body: (NonNullable<ReturnType<typeof request>> & { prNumber: number }) | null;
@@ -327,9 +340,9 @@ function readCloudPrReviewDiffOnce<T>(workspaceId: string, prNumber: number, ser
     if (read) cloudRequestCensus.prRead("diff", why);
     // The control plane's answer for a diff GitHub cannot produce (`gh.prReviewDiff`, 422) holds for this revision too.
     return read?.catch((error: unknown) => {
-      const refused = error as { code?: unknown; details?: { reason?: unknown; headSha?: unknown; baseSha?: unknown } } | null;
-      if (refused?.code !== "github_diff_unavailable") throw error;
-      throw remember(refused.details?.reason, refused.details?.headSha, refused.details?.baseSha);
+      const unavailable = serverDiffUnavailable(error);
+      if (!unavailable) throw error;
+      throw remember(unavailable.category, unavailable.headSha, unavailable.baseSha);
     }) ?? Promise.reject(declinedReply());
   };
   if ((declined.get(key) ?? 0) > Date.now()) return throughZeros("declined_recently");

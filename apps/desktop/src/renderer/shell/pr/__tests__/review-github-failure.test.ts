@@ -71,7 +71,7 @@ function diffUnavailable(category: unknown) {
     ? "GitHub reports this pull request's diff is too large."
     : "GitHub can't produce this pull request's diff."), { code: "GITHUB_DIFF_UNAVAILABLE", category });
 }
-function Fixture(error: unknown, options: { workspaceId: string; active: boolean; prUrl?: string | null }) {
+function Fixture(error: unknown, options: { workspaceId: string; active: boolean; prUrl?: string | null; prNumber?: number | null }) {
   const value = useReviewGithubFailure(error, options);
   for (const effect of fixture.effects.splice(0)) effect();
   return value;
@@ -223,7 +223,7 @@ describe("useReviewGithubFailure", () => {
     ["diff_unavailable", "GitHub can't show this diff."],
   ] as const)("names a %s diff GitHub can't produce and offers it on GitHub, keeping Retry", async (category, message) => {
     const error = diffUnavailable(category);
-    const status = describeWorkbenchFailure("review", Fixture(error, { workspaceId: CLOUD, active: true, prUrl: PR_URL }));
+    const status = describeWorkbenchFailure("review", Fixture(error, { workspaceId: CLOUD, active: true, prUrl: PR_URL, prNumber: 42 }));
     expect(status).toMatchObject({
       tone: "error",
       message,
@@ -241,9 +241,33 @@ describe("useReviewGithubFailure", () => {
   });
 
   it("keeps Retry alone when the pull request has no URL to open", () => {
-    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"), { workspaceId: CLOUD, active: true, prUrl: null }));
+    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"), { workspaceId: CLOUD, active: true, prUrl: null, prNumber: 42 }));
     expect(status).toMatchObject({ message: "Diff too large to show.", action: "Retry" });
     expect(status.command).toBeUndefined();
+  });
+
+  it.each([
+    ["an http URL", "http://github.com/owner/repo/pull/42"],
+    ["another host", "https://github.com.evil.test/owner/repo/pull/42"],
+    ["a subdomain", "https://gist.github.com/owner/repo/pull/42"],
+    ["credentials in the URL", "https://user@github.com/owner/repo/pull/42"],
+    ["a port", "https://github.com:8443/owner/repo/pull/42"],
+    ["a non-PR path", "https://github.com/owner/repo/issues/42"],
+    ["another PR number", "https://github.com/owner/repo/pull/43"],
+    ["an unparseable URL", "not a url"],
+  ])("offers no GitHub link and keeps Retry guidance for %s", (_name, prUrl) => {
+    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"), { workspaceId: CLOUD, active: true, prUrl, prNumber: 42 }));
+    expect(status).toMatchObject({ message: "Diff too large to show.", action: "Retry" });
+    expect(status.command).toBeUndefined();
+    expect(status.empty).toBeUndefined();
+    expect(describeWorkbenchEmptyState("review", status)).not.toMatch(/GitHub/);
+  });
+
+  it("accepts the pull request's own github.com URL, with a trailing slash", () => {
+    const status = describeWorkbenchFailure("review", Fixture(diffUnavailable("too_large"),
+      { workspaceId: CLOUD, active: true, prUrl: `${PR_URL}/`, prNumber: 42 }));
+    expect(status.command?.label).toBe("Open on GitHub");
+    expect(status.empty).toBe("View the changes on GitHub.");
   });
 
   it("passes other failures through unchanged", async () => {

@@ -83,6 +83,17 @@ const DIFF_UNAVAILABLE_COPY = {
   diff_unavailable: "GitHub can't show this diff.",
 } as const;
 
+/** The pull request's own github.com page, or null. The URL comes from a GitHub read (on this Mac or through Zeros),
+ *  so only an https github.com pull request path for this number is offered. */
+export function githubPullRequestUrl(url: string | null | undefined, prNumber: number | null | undefined): string | null {
+  if (!url || !prNumber) return null;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  if (parsed.protocol !== "https:" || parsed.host !== "github.com" || parsed.username || parsed.password) return null;
+  const match = /^\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/pull\/(\d+)\/?$/.exec(parsed.pathname);
+  return match && Number(match[1]) === prNumber ? `https://github.com${parsed.pathname.replace(/\/$/, "")}` : null;
+}
+
 function openPullRequest(url: string): void {
   void shellOpenUrl(url).catch(() => {
     toast.error("Couldn’t open that link", { description: "Open it in your browser instead." });
@@ -132,13 +143,13 @@ export async function localGithubDiagnosis(
  *  refusals read the selected method's Settings summary, only while the tab is
  *  visible; cloud placements never consult the Mac's GitHub methods. Fixes
  *  that live in Settings offer it instead of Retry. A diff GitHub can't produce
- *  offers the pull request on GitHub, keeping Retry. */
+ *  offers this pull request's github.com page, when its URL is one, keeping Retry. */
 export function useReviewGithubFailure(
   error: unknown,
-  options: { workspaceId: string | null | undefined; active: boolean; prUrl?: string | null },
+  options: { workspaceId: string | null | undefined; active: boolean; prUrl?: string | null; prNumber?: number | null },
 ): unknown {
   const diff = reviewDiffUnavailable(error);
-  const prUrl = options.prUrl || null;
+  const prUrl = diff ? githubPullRequestUrl(options.prUrl, options.prNumber) : null;
   const code = reviewGithubFailureCode(error);
   const cloud = isCloudReviewWorkspace(options.workspaceId);
   const probe = code === "NOT_AUTHENTICATED" && !cloud && options.active;
@@ -156,8 +167,8 @@ export function useReviewGithubFailure(
         ? new WorkbenchConditionError(DIFF_UNAVAILABLE_COPY[diff], {
             cause: error,
             retry: true,
-            empty: "View the changes on GitHub.",
-            ...(prUrl ? { command: { label: "Open on GitHub", run: () => openPullRequest(prUrl) } } : {}),
+            ...(prUrl ? { empty: "View the changes on GitHub.",
+              command: { label: "Open on GitHub", run: () => openPullRequest(prUrl) } } : {}),
           })
         : code
         ? new WorkbenchConditionError(
