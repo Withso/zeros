@@ -46,11 +46,13 @@ export function cloudPromptView(record: PromptJournalRecord, workspaceStatus: st
     const ending = promptTerminal(state) || entry.phase === "refused";
     // The fence's cancellation for a failed start is not a Stop and must not read as one.
     const startFailed = state === "cancelled" && entry.startFailed === true, stopped = state === "cancelled" && !startFailed;
+    const status = entry.presentation?.source === "native" ? entry.presentation.status : state === "completed" ? "completed" : stopped ? "cancelled" : "failed";
+    const stopCause = stopped && status === "cancelled" && entry.cancelCause !== "user" ? entry.cancelCause : undefined;
     const presentation: CloudTurnPresentation | undefined = ending ? {
       startedAt: entry.presentation?.startedAt ?? payload.startedAt, endedAt: entry.presentation?.endedAt ?? entry.updatedAt,
-      source: entry.presentation?.source === "native" ? "native" : "receipt",
-      status: entry.presentation?.source === "native" ? entry.presentation.status : state === "completed" ? "completed" : stopped ? "cancelled" : "failed",
+      source: entry.presentation?.source === "native" ? "native" : "receipt", status,
       stopReason: entry.presentation?.source === "native" ? entry.presentation.stopReason : stopped ? "cancelled" : null,
+      ...(stopCause ? { stopCause } : {}),
     } : entry.presentation;
     if (presentation) presentations[payload.userMessageId] = presentation;
     if (pending) {
@@ -198,10 +200,18 @@ export function cloudPromptSessionPatch(slot: AgentSessionState, view: CloudProm
   };
 }
 
+/** How long a running workspace may leave a sent message unbegun before the turn shows it waits on the cloud computer
+ * rather than working: about one missed worker pull and lease, well before the silent-worker stop. */
+export const CLOUD_COMPUTER_WAIT_MS = 60_000;
+export const cloudComputerWaitDue = (sentAt: number, now: number) => now - sentAt >= CLOUD_COMPUTER_WAIT_MS;
+export const CLOUD_COMPUTER_WAIT_LABEL = "Waiting for cloud computer";
+
 /** Future saved bubbles can follow the running turn. Only its actual provider
  * segments own activity; being the transcript's visual tail is not evidence. */
 export function cloudPromptTurnActivity(slot: AgentSessionState, turns: Turn[], index: number): {
   active: boolean; activityTail: boolean; current: boolean; durable: boolean; state?: CloudV2PromptState; presentation?: CloudTurnEnding; startedAt?: number;
+  /** The send time of a message the running workspace has not begun (cloudComputerWaitDue). */
+  waitingSince?: number;
 } {
   const turn = turns[index], view = isCloudWorkspace(slot.cwd) ? slot.cloudOutbox : undefined;
   const presentation = cloudTurnEnding(slot, turn?.recordedTurnId);
@@ -212,8 +222,11 @@ export function cloudPromptTurnActivity(slot: AgentSessionState, turns: Turn[], 
   const id = turn?.userPrompt?.id ?? turn?.recordedTurnId, state = id ? view.states[id] : undefined;
   const current = !!turn?.recordedTurnId && (turn.recordedTurnId === slot.foregroundTurnId || turn.recordedTurnId === view.pendingId);
   const active = !presentation && current && (slot.status === "streaming" || turn.recordedTurnId === view.pendingId && turn.recordedTurnId !== view.activeId) && !promptTerminal(view.states[turn.recordedTurnId!]);
+  // pendingId is set only while the workspace is ready or busy (cloudPromptView); queued and inboxed are not begun.
+  const notBegun = active && turn.recordedTurnId === view.pendingId && (state === "queued" || state === "inboxed");
+  const sentAt = notBegun ? view.rows.find(row => row.id === id)?.createdAt : undefined;
   return { active, activityTail: active && isProviderTurnTail(turns, index), current: current && isProviderTurnTail(turns, index),
-    durable: !!id && view.rows.some(row => row.id === id), state, presentation,
+    durable: !!id && view.rows.some(row => row.id === id), state, presentation, ...(sentAt !== undefined ? { waitingSince: sentAt } : {}),
     // A running prompt's timer counts from the user's send, so it does not
     // restart when the worker's own start time arrives.
     startedAt: (state && !promptTerminal(state) ? view.rows.find(row => row.id === id)?.createdAt : undefined) ??

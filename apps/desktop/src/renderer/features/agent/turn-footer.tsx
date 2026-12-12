@@ -1,7 +1,7 @@
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
-import type { CloudTurnEnding } from "./cloud-turn-presentation";
+import type { CloudTurnEnding, CloudTurnStopCause } from "./cloud-turn-presentation";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 // ──────────────────────────────────────────────────────────
 // TurnFooter — the footer below a settled turn's answer
@@ -109,6 +109,12 @@ export function isInterruptedTurn(
   );
 }
 
+/** A cloud turn the control plane stopped on its own names why, never a person's Stop. */
+const CLOUD_STOP_CAUSE_LABELS: Record<CloudTurnStopCause, string> = {
+  worker_silent: "CLOUD COMPUTER STOPPED RESPONDING",
+  idle_stop: "CLOUD COMPUTER WENT TO SLEEP",
+};
+
 // Named endings use text-only pills with no severity dot, so every terminal
 // state reads in one glance from the label alone.
 // budget_exhausted is deliberately ABSENT — its "Turn stopped · BUDGET" tool
@@ -195,13 +201,14 @@ export function continuableStopReason(
 }
 
 export function turnFooterStatusLabel(
-  turn: Pick<TurnInfo, "status" | "stopReason"> | null,
+  turn: (Pick<TurnInfo, "status" | "stopReason"> & { stopCause?: CloudTurnStopCause }) | null,
   fallbackStopReason?: string | null,
   fallbackStatusLabel?: string | null,
   retrying?: boolean,
   recovered?: boolean,
 ): string | null {
-  if (isInterruptedTurn(turn, fallbackStopReason)) return "STOPPED BY USER";
+  if (isInterruptedTurn(turn, fallbackStopReason))
+    return turn?.stopCause ? CLOUD_STOP_CAUSE_LABELS[turn.stopCause] : "STOPPED BY USER";
   // A named stop reason beats the generic failure labels: these
   // turns SETTLED (with a named cause), they didn't fail.
   const named =
@@ -749,7 +756,7 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null, stopCause: presentation.stopCause } : turn;
   const commandCompletionLabel = !retrying && !turn?.usage &&
     (!turn?.agentId || turn.agentId === "opencode") &&
     (!footerTurn || footerTurn.status === "completed" && (!footerTurn.stopReason || footerTurn.stopReason === "end_turn")) &&

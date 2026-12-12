@@ -11,6 +11,7 @@ import { TurnEventList } from "../features/agent/turn-event-list";
 import { TurnFooter } from "../features/agent/turn-footer";
 import { ActionsCtx } from "../features/agent/sessions-context";
 import type { RendererContext } from "../features/agent/renderers/types";
+import type { CloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { setShowInBetweenMessages, useShowInBetweenMessages } from "../features/settings/in-between-messages";
 import { useStickyBottom } from "../features/agent/use-sticky-bottom";
 import { Button } from "../shared/ui/primitives/button";
@@ -134,17 +135,26 @@ function Turn({ id, events, live, permissionFor }: { id: string; events: AgentMe
 }
 
 /** A turn stopped by the user, with its real footer (the STOPPED BY USER
- * badge), for the air between a hovered last row and the badge. */
-function StoppedTurn({ id, events }: { id: string; events: AgentMessage[] }) {
+ * badge), for the air between a hovered last row and the badge. A cloud
+ * ending (`presentation`) may name a stop the control plane made itself. */
+function StoppedTurn({ id, events, presentation }: { id: string; events: AgentMessage[]; presentation?: CloudTurnEnding }) {
   const ctx = useMemo<RendererContext>(() => ({ ...context, chatId: `working-groups-${id}`, isStreaming: false }), [id]);
   return (
     <div data-stopped-turn={id}>
       <ActionsCtx.Provider value={{} as never}><TurnEventList events={events} isActive isStreaming={false} activityStartedAt={ago(65_000)} ctx={ctx}
         footer={<TurnFooter chatId={`working-groups-${id}`} turnId={`stopped-${id}`} threadTailKey={`stopped-${id}`}
-          events={events} startedAt={ago(65_000)} live={false} readOnly fallbackStopReason="cancelled" />} /></ActionsCtx.Provider>
+          events={events} startedAt={ago(65_000)} live={false} readOnly fallbackStopReason="cancelled" presentation={presentation} />} /></ActionsCtx.Provider>
     </div>
   );
 }
+
+/** A cloud message the running workspace has not begun for longer than the wait threshold. */
+function CloudWaitingTurn() {
+  const ctx = useMemo<RendererContext>(() => ({ ...context, chatId: "working-groups-cloud-waiting", isStreaming: true }), []);
+  return <TurnEventList events={[]} isActive isStreaming activityStartedAt={ago(75_000)} cloudWaitingSince={ago(75_000)} ctx={ctx} />;
+}
+const silentStop: CloudTurnEnding = { startedAt: ago(75_000), endedAt: ago(5_000), status: "cancelled", source: "receipt",
+  stopReason: "cancelled", stopCause: "worker_silent" };
 
 function Script({ id }: { id: string }) {
   const [step, setStep] = useState(1);
@@ -488,6 +498,12 @@ function Harness() {
           <StoppedTurn id="group" events={liveGroup.map((event) => ({ ...event, status: "completed" as const, settledAt: event.createdAt }))} />
           <StoppedTurn id="row" events={[tool({ id: "stop-row", t: "read", d: "package.json", at: ago(9_000), end: ago(8_000) })]} />
           <StoppedTurn id="message" events={[...between.slice(0, 3), say("stop-m", M2, ago(5_000))]} />
+        </Frame>
+        <Frame id="cloud-waiting" title="Cloud: a message the running workspace has not begun"><CloudWaitingTurn /></Frame>
+        <Frame id="cloud-stopped" title="Cloud: stopped by the control plane, not by you">
+          <StoppedTurn id="cloud-silent" events={[]} presentation={silentStop} />
+          <StoppedTurn id="cloud-silent-row" events={[tool({ id: "silent-row", t: "read", d: "package.json", at: ago(9_000), end: ago(8_000) })]}
+            presentation={silentStop} />
         </Frame>
       </main>
     </TooltipProvider>
